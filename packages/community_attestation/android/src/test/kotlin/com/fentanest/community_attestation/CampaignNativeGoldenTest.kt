@@ -25,7 +25,7 @@ class CampaignNativeGoldenTest {
         val root=generateSequence(File(System.getProperty("user.dir")!!)) {it.parentFile}.first {File(it,"contracts/campaign-control-v2/golden-transitions.json").isFile}
         return JSONObject(File(root,"contracts/campaign-control-v2/golden-transitions.json").readText())
     }
-    @Test fun allFourteenNativeAssignmentsExecuteActualRuntimeWithoutSkips() {
+    @Test fun allTwentyThreeNativeAssignmentsExecuteActualRuntime() {
         val v=vectors();val scenarios=v.getJSONArray("scenarios");var executed=0
         for(i in 0 until scenarios.length()) {
             val scenario=scenarios.getJSONObject(i)
@@ -36,18 +36,21 @@ class CampaignNativeGoldenTest {
             scenario.optJSONObject("seed")?.let {extra ->extra.keys().forEach {seed.put(it,extra.get(it))}}
             policy.optJSONObject("seed")?.let {extra ->extra.keys().forEach {seed.put(it,extra.get(it))}}
             val platformOnly=scenario.number("caseId")==14L
-            val driver=if(platformOnly)null else CampaignV2GoldenDriver(v).also {it.reset(seed)}
+            val barrierDriver=if(scenario.number("caseId") in 30L..35L)BarrierNativeGoldenDriver() else null
+            val processDriver=if(scenario.number("caseId")==38L)BarrierProcessScenario() else null
+            val corruptDriver=if(scenario.number("caseId") in setOf(42L,45L))CorruptNativeGoldenDriver() else null
+            val driver=if(platformOnly || barrierDriver!=null || processDriver!=null || corruptDriver!=null)null else CampaignV2GoldenDriver(v).also {it.reset(seed)}
             try {
                 for(j in 0 until steps.length()) {
                     val step=steps.getJSONObject(j)
-                    val actual=if(platformOnly)deliverRemovedVariants(step.getJSONObject("args")) else driver!!.act(step.text("action"),step.getJSONObject("args"))
+                    val actual=if(platformOnly)deliverRemovedVariants(step.getJSONObject("args")) else barrierDriver?.act(step.text("action"),step.getJSONObject("args")) ?: processDriver?.act(step.text("action"),step.getJSONObject("args")) ?: corruptDriver?.act(step.text("action"),step.getJSONObject("args")) ?: driver!!.act(step.text("action"),step.getJSONObject("args"))
                     val expected=step.getJSONObject("expect")
                     expected.keys().forEach {key ->assertEquals("case ${scenario.number("caseId")}/${step.text("action")}/$key",expected.get(key).toString(),actual.get(key).toString())}
                 }
-            }finally {driver?.close()}
+            }finally {driver?.close();barrierDriver?.close();processDriver?.close();corruptDriver?.close()}
             executed++
         }
-        assertEquals(14,executed)
+        assertEquals(23,executed)
     }
     private fun deliverRemovedVariants(args:JSONObject):JSONObject {
         val app=RuntimeEnvironment.getApplication()

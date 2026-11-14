@@ -70,35 +70,76 @@ object CampaignBarrierOwnerProcess {
     }
 }
 
-@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(sdk=[28],manifest=org.robolectric.annotation.Config.NONE)
-class CampaignBarrierProcessTest {
-    @Test fun actualProcessOwnershipAndRecoveryForAllThreeUnconfirmedOrigins() {
-        val root=generateSequence(File(System.getProperty("user.dir")!!)) {it.parentFile}.first {File(it,".agent-runs/control-v2-host/control-v2-host.jar").isFile}
-        val host=File(root,".agent-runs/control-v2-host")
+/** Stepwise actual OS-process fixture used by case38 and the standalone regression. */
+internal class BarrierProcessScenario:AutoCloseable {
+    private data class Run(val dir:File,val a:Process,val reader:java.io.BufferedReader,val ready:JSONObject)
+    private val runs=mutableListOf<Run>()
+    private val root=generateSequence(File(System.getProperty("user.dir")!!)) {it.parentFile}.first {File(it,".agent-runs/control-v2-host/control-v2-host.jar").isFile}
+    private val host=File(root,".agent-runs/control-v2-host")
+    private val cp:String
+    init {
         val classDirs=listOf("build/community_attestation/tmp/kotlin-classes/debugUnitTest","build/community_attestation/tmp/kotlin-classes/debug",
             "build/community_attestation/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes",
             "build/app_file_storage/intermediates/javac/debug/compileDebugJavaWithJavac/classes","build/app_file_storage/tmp/kotlin-classes/debug").map {File(root,it).path}
         val props=java.util.Properties().apply {File(root,"android/local.properties").inputStream().use(::load)}
-        val androidJar=File(props.getProperty("sdk.dir"),"platforms/android-36/android.jar")
-        check(androidJar.isFile)
-        val cp=(listOf(File(host,"control-v2-host.jar").path)+host.listFiles()!!.filter {it.extension=="jar"}.map {it.path}+classDirs+androidJar.path).distinct().joinToString(File.pathSeparator)
-        fun process(dir:File,mode:String,origin:String="ordinary_owner")=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-cp",cp,CampaignBarrierOwnerProcess::class.java.name,dir.path,mode,origin).redirectErrorStream(true).start()
-        var variants=0
-        for(origin in listOf("ordinary_owner","native_db_reset","unknown")) {
-            val dir=Files.createTempDirectory("barrier-process-$origin-").toFile();val a=process(dir,"hold",origin)
-            try {
-                val reader=a.inputStream.bufferedReader();val ready=JSONObject(reader.readLine())
-                assertEquals(1L,ready.number("barrierCount"));assertTrue(a.isAlive)
-                val blocked=process(dir,"try");assertEquals("Unavailable",blocked.inputStream.bufferedReader().readLine());assertTrue(blocked.waitFor(10,TimeUnit.SECONDS));assertEquals(2,blocked.exitValue())
-                a.outputStream.write("signals\n".toByteArray());a.outputStream.flush();val live=JSONObject(reader.readLine());assertEquals(1L,live.number("barrierCount"));assertTrue(live.flag("ownerValid"));assertEquals("CompletionRequired",live.text("legacyFinishError"));assertTrue(a.isAlive)
-                val stillBlocked=process(dir,"try");assertEquals("Unavailable",stillBlocked.inputStream.bufferedReader().readLine());assertTrue(stillBlocked.waitFor(10,TimeUnit.SECONDS));assertEquals(2,stillBlocked.exitValue())
-                a.outputStream.write("exit\n".toByteArray());a.outputStream.flush();assertTrue(a.waitFor(10,TimeUnit.SECONDS));assertEquals(0,a.exitValue())
-                val recovered=process(dir,"recover");recovered.outputStream.write((ready.getJSONObject("oldHandle").toString()+"\n").toByteArray());recovered.outputStream.flush()
-                val result=JSONObject(recovered.inputStream.bufferedReader().readLine());assertEquals(0L,result.number("barrierCount"));assertEquals("Stale",result.text("oldError"));assertNotEquals(ready.text("epoch"),result.text("newEpoch"))
-                assertTrue(recovered.waitFor(10,TimeUnit.SECONDS));assertEquals(0,recovered.exitValue());variants++
-            }finally {a.destroyForcibly();a.waitFor();dir.deleteRecursively()}
+        val androidJar=File(props.getProperty("sdk.dir"),"platforms/android-36/android.jar");check(androidJar.isFile)
+        cp=(listOf(File(host,"control-v2-host.jar").path)+host.listFiles()!!.filter {it.extension=="jar"}.map {it.path}+classDirs+androidJar.path).distinct().joinToString(File.pathSeparator)
+    }
+    private fun process(dir:File,mode:String,origin:String="ordinary_owner")=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-cp",cp,CampaignBarrierOwnerProcess::class.java.name,dir.path,mode,origin).redirectErrorStream(true).start()
+    fun act(action:String,args:JSONObject):JSONObject=when(action) {
+        "barrier_start_actual_process_A_unconfirmed_owners"->{
+            val origins=args.getJSONArray("origins")
+            for(i in 0 until origins.length()) {
+                val origin=origins.getString(i);val dir=Files.createTempDirectory("barrier-process-$origin-").toFile();val a=process(dir,"hold",origin)
+                val reader=a.inputStream.bufferedReader();val ready=JSONObject(reader.readLine());check(a.isAlive);runs.add(Run(dir,a,reader,ready))
+            }
+            obj("unconfirmedBarrierCount" to runs.sumOf {it.ready.number("barrierCount")})
         }
-        assertEquals(3,variants)
+        "barrier_second_OS_process_tries_owner_while_A_alive"->{
+            var acquired=false
+            for(run in runs) {
+                check(run.a.isAlive);val blocked=process(run.dir,"try");val result=blocked.inputStream.bufferedReader().readLine()
+                check(blocked.waitFor(10,TimeUnit.SECONDS));if(result=="OWNED")acquired=true else check(result=="Unavailable" && blocked.exitValue()==2)
+            }
+            obj("newOwnerAcquired" to acquired,"oldRowRecoveryCount" to 0L) // no failed owner enters/open SQLite at all
+        }
+        "barrier_engine_detach_ttl_worker_success_in_live_A"->{
+            var reclaimed=0L
+            for(run in runs) {
+                run.a.outputStream.write("signals\n".toByteArray());run.a.outputStream.flush();val live=JSONObject(run.reader.readLine())
+                check(live.flag("ownerValid"));check(live.text("legacyFinishError")=="CompletionRequired");check(run.a.isAlive)
+                reclaimed+=run.ready.number("barrierCount")-live.number("barrierCount")
+                val blocked=process(run.dir,"try");check(blocked.inputStream.bufferedReader().readLine()=="Unavailable");check(blocked.waitFor(10,TimeUnit.SECONDS) && blocked.exitValue()==2)
+            }
+            obj("oldRowRecoveryCount" to reclaimed)
+        }
+        "barrier_exit_A_start_actual_process_B_recover"->{
+            var remaining=0L;var executed=0L;var newEpoch=true
+            for(run in runs) {
+                run.a.outputStream.write("exit\n".toByteArray());run.a.outputStream.flush();check(run.a.waitFor(10,TimeUnit.SECONDS) && run.a.exitValue()==0)
+                val recovered=process(run.dir,"recover");recovered.outputStream.write((run.ready.getJSONObject("oldHandle").toString()+"\n").toByteArray());recovered.outputStream.flush()
+                val result=JSONObject(recovered.inputStream.bufferedReader().readLine());remaining+=result.number("barrierCount")
+                if(result.text("oldError")=="executed")executed++ else check(result.text("oldError")=="Stale")
+                newEpoch=newEpoch && run.ready.text("epoch")!=result.text("newEpoch")
+                check(recovered.waitFor(10,TimeUnit.SECONDS) && recovered.exitValue()==0)
+            }
+            obj("oldUnconfirmedBarrierCount" to remaining,"oldEpochExecuteCount" to executed,"newEpochIssued" to newEpoch)
+        }
+        else->throw ControlError("Unsupported")
+    }
+    override fun close(){runs.forEach {it.a.destroyForcibly();it.a.waitFor();it.dir.deleteRecursively()}}
+}
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk=[28],manifest=org.robolectric.annotation.Config.NONE)
+class CampaignBarrierProcessTest {
+    @Test fun actualProcessOwnershipAndRecoveryForAllThreeUnconfirmedOrigins() {
+        BarrierProcessScenario().use {scenario ->
+            assertEquals(3L,scenario.act("barrier_start_actual_process_A_unconfirmed_owners",obj("origins" to org.json.JSONArray(listOf("ordinary_owner","native_db_reset","unknown")))).number("unconfirmedBarrierCount"))
+            assertFalse(scenario.act("barrier_second_OS_process_tries_owner_while_A_alive",JSONObject()).flag("newOwnerAcquired"))
+            assertEquals(0L,scenario.act("barrier_engine_detach_ttl_worker_success_in_live_A",JSONObject()).number("oldRowRecoveryCount"))
+            val recovered=scenario.act("barrier_exit_A_start_actual_process_B_recover",JSONObject())
+            assertEquals(0L,recovered.number("oldUnconfirmedBarrierCount"));assertEquals(0L,recovered.number("oldEpochExecuteCount"));assertTrue(recovered.flag("newEpochIssued"))
+        }
     }
 }

@@ -50,6 +50,7 @@ internal object CampaignControl {
     private var owner:CampaignOwnerLock?=null
     private var failed:String?=null
     internal var beforeGetForTest:(()->Unit)?=null
+    internal var afterOwnerForTest:(()->Unit)?=null
     internal var afterOpenForTest:((SQLiteDatabase)->Unit)?=null
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     val runningWorkers=ConcurrentHashMap<String,Any>()
@@ -63,6 +64,7 @@ internal object CampaignControl {
             val app=context.applicationContext
             val lock=CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }
             owner=lock
+            afterOwnerForTest?.invoke()
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
             val quarantine=NativeStorage.quarantineFiles(app,file.path)
             // No automatic reconstruction/quarantine moves while the recovery decision is pending.
