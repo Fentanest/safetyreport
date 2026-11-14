@@ -1,6 +1,7 @@
 import '../support/auth_protocol_adapter.dart';
 import '../support/kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -646,6 +647,67 @@ void main() {
       expect(applied.status, PendingDbImportStatus.applied);
       expect(await PendingDbImportAction.read(), isNull);
       expect(await ids(), ['a-1']);
+    },
+  );
+
+  // P2-2: 가져오기·복원 주인 판정은 직접 확인(티켓) 번호로만 한다. 206 세션
+  // 번호는 근거가 아니다. currentKakaoId 스텁 없이 제품 기본값으로 검증한다.
+  // (스텁으로 가리면 불일치를 못 잡던 기존 시험의 빈틈.)
+  Future<void> setConflictingSession(String kakaoId) async {
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: jsonEncode({
+        'v': 1,
+        'access_token': 'conflict-access',
+        'refresh_token': 'conflict-refresh',
+        'expires_at': 4102444800,
+        'user_id': 'conflict-user',
+        'display_name': '충돌 세션',
+        'has_email': false,
+        'state': 'active',
+        'kakao_id': kakaoId,
+        'login_instance': 'conflict-instance',
+        'connected_at': '2026-10-01T00:00:00Z',
+      }),
+    });
+  }
+
+  test(
+    'restore uses the directly verified number even when the 206 session differs',
+    () async {
+      final file = await backup();
+      final fileStub = LocalDbService.currentKakaoId;
+      // 제품 기본값 그대로(스텁 없음): 직접 확인이 prefs에 남긴 번호를 읽는다.
+      LocalDbService.currentKakaoId =
+          () => DirectKakaoOwner.instance.currentKakaoId();
+      try {
+        await setConflictingSession('910002');
+        await restoreFreshDb(file, '910001');
+        expect(await LocalDbService.dbOwner(), '910001');
+        expect(await ids(), ['a-1']);
+      } finally {
+        LocalDbService.currentKakaoId = fileStub;
+      }
+    },
+  );
+
+  test(
+    'a 206 session matching the file cannot rescue a different direct number',
+    () async {
+      final file = await backup();
+      final fileStub = LocalDbService.currentKakaoId;
+      LocalDbService.currentKakaoId =
+          () => DirectKakaoOwner.instance.currentKakaoId();
+      try {
+        await setConflictingSession('910001');
+        await expectLater(
+          restoreFreshDb(file, '910002'),
+          throwsA(isA<ForeignDatabaseException>()),
+        );
+        expect(await LocalDbService.dbOwner(), '910001');
+        expect(await ids(), ['a-1']);
+      } finally {
+        LocalDbService.currentKakaoId = fileStub;
+      }
     },
   );
 }
