@@ -87,6 +87,13 @@ final class CampaignLedger {
   private func bump(_ k: String) throws { guard c.n(k) < Int64.max else { try ccError("Fault") }; c[k] = c.n(k)+1 }
   private func all(_ table: String) -> [Row] { (state.row(table)?.allValues ?? []).compactMap { $0 as? Row } }
   private func get(_ table: String, _ id: String) -> Row? { state.row(table)?.row(id) }
+  // Native storage classification only, never a public payload or caller
+  // proof. Rows written before origin existed read back as unknown and are
+  // never promoted. OwnerId text alone never classifies internal.
+  private func barrierOrigin(_ row: Row) -> String {
+    let o = row.s("origin")
+    return o.isEmpty ? "unknown" : o
+  }
   private func put(_ table: String, _ id: String, _ row: Row) throws {
     let budget = ["request_root","request_ticket"].contains(table) ? 4096 :
       (["participant","permit","barrier"].contains(table) && get(table,id) == nil ? 12288 : 16384)
@@ -188,6 +195,10 @@ final class CampaignLedger {
         guard let r = value as? Row else { try ccError("Fault") }
         if let allowed = states[table], !allowed.contains(r.s("state")) { try ccError("Fault") }
         if table == "permit" && !["business_write","community_prepare","personal_destructive","db_reset"].contains(r.s("kind")) { try ccError("Fault") }
+        if table == "barrier" {
+          let o = r.s("origin")
+          if !o.isEmpty && !["native_db_reset","ordinary_owner","unknown"].contains(o) { try ccError("Fault") }
+        }
         if table == "intent" {
           guard ["Ready","At","None"].contains(r.s("semantic")) else { try ccError("Fault") }
           if r.s("semantic") != "None" { guard let due = integer(r,"absDueMs"), due >= 0 else { try ccError("Fault") } }
@@ -473,7 +484,23 @@ final class CampaignLedger {
     // closes only after its original owned-end callbacks and ACKs have completed.
     // Detach seals/revokes only; it cannot supply original owned completion.
   }
+  // Native conditional release of its own internal stops. Runs inside the
+  // caller's serial/transaction boundary after mismatch recording, actual
+  // ends/closes, ACKs and the guaranteed finish drain — never on a timer and
+  // never waiting for another owner. Only origin native_db_reset rows qualify;
+  // unknown rows never auto-confirm. The DB fence and bound/target are
+  // preserved by construction (untouched here). Release is Released plus the
+  // actual confirmation together; later no-reference GC removes the row.
+  private func tryInternalRelease() {
+    for b in all("barrier") where barrierOrigin(b) == "native_db_reset" && !b.b("actualReleaseConfirmed") {
+      guard all("participant").allSatisfy({ ["Ended","Fenced"].contains($0.s("state")) }) else { continue }
+      guard !all("permit").contains(where: { $0.s("state") != "Closed" }) else { continue }
+      if let a = attachments[b.s("rootId")], !a.session.barrierReleaseReady() { continue }
+      b["state"] = "Released"; b["actualReleaseConfirmed"] = true
+    }
+  }
   private func collectResources() {
+    tryInternalRelease()
     var references = Set<String>()
     func scan(_ value: Any) {
       if let string = value as? String { references.insert(string) }
@@ -562,7 +589,7 @@ final class CampaignLedger {
     case "end":
       let p = try own("participant",a.s("handle"),e)
       if p.s("state") == "Ended", p.b("actualEndConfirmed") { return result("Ended") }
-      if !canEnd(p) { return result("Busy") }; end(p,p.s("state") == "Reserved" ? "never_entered" : "actual_end"); return result("Ended")
+      if !canEnd(p) { return result("Busy") }; end(p,p.s("state") == "Reserved" ? "never_entered" : "actual_end"); collectResources(); return result("Ended")
     case "beginWrite":
       let p = try own("participant",a.s("handle"),e,parentAccess:true); try bound(a)
       if try stopped() || p.s("state") != "Running" || !p.b("covered") || p.s("dbUuid") != a.s("dbUuid") || !ancestorsAdmit(p) { return result("Stopped") }
@@ -582,9 +609,9 @@ final class CampaignLedger {
     case "actualTxnEnd", "closeProtected", "abandonWrite":
       let p = try own("permit",a.s("permitId"),e)
       guard (p.s("kind") == "business_write") == (m != "closeProtected") else { try ccError("Invalid") }
-      if p.s("state") == "Closed" { p["actualEndConfirmed"] = true; return result("Closed") }
+      if p.s("state") == "Closed" { p["actualEndConfirmed"] = true; collectResources(); return result("Closed") }
       guard p.s("state") == (m == "abandonWrite" ? "Granted" : "InUse") else { try ccError("InvalidTransition") }
-      try close(p,actual:true); return result("Closed")
+      try close(p,actual:true); collectResources(); return result("Closed")
     case "acquireStop":
       if let old = try barrier() {
         if old.s("state") == "Held" || !permits(protection:true).isEmpty {
@@ -594,7 +621,7 @@ final class CampaignLedger {
         old["state"] = "Released"
       }
       try bump("barrierGeneration"); let id = ccUUID(), gen = c.n("barrierGeneration"), deadline = try self.deadline(after:a.n("ttlMs"))
-      try put("barrier",id,["id":id,"rootId":e,"processEpoch":processEpoch,"ownerId":a.s("ownerId"),"generation":gen,"state":"Held","deadlineElapsedMs":deadline,"consumerOwner":executingConsumer,"producer":executingProducer,"actualReleaseConfirmed":false])
+      try put("barrier",id,["id":id,"rootId":e,"processEpoch":processEpoch,"ownerId":a.s("ownerId"),"generation":gen,"state":"Held","deadlineElapsedMs":deadline,"consumerOwner":executingConsumer,"producer":executingProducer,"actualReleaseConfirmed":false,"origin":"ordinary_owner"])
       for p in all("participant") { try revoke(p) }; return result("Held",false,["barrierId":id,"generation":gen,"deadlineElapsedMs":deadline])
     case "renewStop":
       let b = try barrierOwned(a,e,held:false)
@@ -625,23 +652,32 @@ final class CampaignLedger {
       c["boundDbUuid"] = id; c["resetState"] = "Ready"; c.removeObject(forKey:"resetTargetUuid"); p["resetComplete"] = true; return result("Ready")
     case "dbResetObserved":
       let p = try own("participant",a.s("handle"),e)
-      if ["Ended","Fenced","Revoking"].contains(p.s("state")) { return result(p.s("state")) }
-      if p.s("state") == "Reserved" { try revoke(p); return result("Ended") }
+      // An ended handle reports Ended without changing DB state. A handle the
+      // owner already lost is Foreign via own(). Anything else below is checked
+      // against the current bound before any fence change.
+      if p.s("state") == "Ended" { return result("Ended") }
       guard p.s("dbUuid") == c.s("boundDbUuid") else { try ccError("Stale") }
       if a.s("observedDbUuid") == c.s("boundDbUuid") { return result(p.s("state")) }
+      // A valid live mismatch from the still-owned original handle records the
+      // DB fence first, whatever the participant disposition. Reserved ends as
+      // never_entered afterwards; Fenced/Revoking keep their actual join duty.
+      guard ["Reserved","Running","Fenced","Revoking"].contains(p.s("state")) else { return result(p.s("state")) }
       c["resetState"] = "InProgress"
+      if p.s("state") == "Reserved" { try revoke(p); collectResources(); tryInternalRelease(); return result("Ended") }
       if try !stopped() {
         try bump("barrierGeneration"); let id = ccUUID()
-        try put("barrier",id,["id":id,"rootId":e,"processEpoch":processEpoch,"ownerId":"db_reset_observed","generation":c.n("barrierGeneration"),"state":"Held","deadlineElapsedMs":try deadline(after:30000),"consumerOwner":executingConsumer,"producer":executingProducer,"actualReleaseConfirmed":false])
+        try put("barrier",id,["id":id,"rootId":e,"processEpoch":processEpoch,"ownerId":"db_reset_observed","generation":c.n("barrierGeneration"),"state":"Held","deadlineElapsedMs":try deadline(after:30000),"consumerOwner":executingConsumer,"producer":executingProducer,"actualReleaseConfirmed":false,"origin":"native_db_reset"])
       }
-      for r in all("participant") { try revoke(r) }; return result("Stopped")
+      for r in all("participant") { try revoke(r) }
+      collectResources(); tryInternalRelease()
+      return result("Stopped")
     case "finishDriverWithoutPlan":
       let p = try own("participant",a.s("handle"),e)
       guard p.s("unit") == "driver" else { try ccError("Invalid") }
       if p.s("state") == "Ended", p.b("actualEndConfirmed") { return result("Ended") }
       if !a.b("resourcesEnded") || !canEnd(p) { return result("Busy") }
       end(p,p.s("state") == "Reserved" ? "never_entered" : a.s("outcome"))
-      return result("Ended")
+      collectResources(); return result("Ended")
     default: try ccError("Unsupported")
     }
   }

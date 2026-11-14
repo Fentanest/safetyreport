@@ -39,6 +39,12 @@ final class CampaignControlV2Session {
   }
   func acquired(_ id: String) { bookkeeping.lock(); leases.insert(id); bookkeeping.unlock() }
   func released(_ id: String) { bookkeeping.lock(); leases.remove(id); bookkeeping.unlock() }
+  // Native barrier recheck reads this under the session leaf lock only; it
+  // never acquires ledger state, so ledger->session nesting cannot invert.
+  func barrierReleaseReady() -> Bool {
+    bookkeeping.lock(); defer { bookkeeping.unlock() }
+    return queued == 0 && active <= 1 && leases.isEmpty
+  }
   func withFinalBarrier(_ body: () throws -> Bool) throws -> Bool {
     bookkeeping.lock(); defer { bookkeeping.unlock() }
     guard candidate != nil, queued == 0, active <= 1, leases.isEmpty, !stopped else { return false }
