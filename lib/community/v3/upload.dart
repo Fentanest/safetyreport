@@ -797,7 +797,13 @@ class V3Upload {
       final id = entry.key.substring('batch:'.length), body = entry.value;
       if (body['purpose'] == 'campaign') continue;
       final originalEvent = _singleEvent(body);
-      if (purpose == 'upload' &&
+      // Recovery changes binding policy only. It cannot grant malformed old
+      // request bytes permission to make even a receipt HTTP request. Apply
+      // the original scope/shape/ACK classifier with the ORIGINAL binding first.
+      final originalDecision = await _decide(id, body, await state.read('ack:$id'),
+          datasetKey, compactV3Binding(body), accountId);
+      if (['resend', 'finalize'].contains(originalDecision.kind) &&
+          purpose == 'upload' &&
           headNamespace.isEmpty &&
           binding != null &&
           body['purpose'] == 'upload' &&

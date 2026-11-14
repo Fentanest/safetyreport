@@ -1,3 +1,7 @@
+## 2026-11-14 — binding 복구도 원 요청 형식 보호 유지
+
+- 같은 동의의 옛 binding 복구 전에 기존 원 scope·형식·ACK 분류기를 원 binding으로 먼저 적용한다. malformed writer_epoch/signature 등 옛 요청이 receipt HTTP 권한으로 들어가던 순서 결함을 고쳤다. 정상 C 복구를 포함한 기존 회귀56건 통과.
+
 ## 2026-11-14 — 실제 저장 의무로 전송 잔량 집계
 
 - v3 화면 잔량을 마지막 HTTP 실행 건수 대신 현재 동의의 최신 source journal과 원 receipt 증거에서 계산한다. 마지막 실행이 0건이어도 기존 미전송이 없어지지 않는다. 계정 증거가 없으면 완료를 추정하지 않는다.
