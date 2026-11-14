@@ -331,6 +331,7 @@ assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['sto
 assert {'engine_detach', 'timeout', 'other_engine_beginBootstrap'} <= set(orphan['notRelease'])
 assert not set(orphan['admissibleRelease']) & set(orphan['notRelease'])
 assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
+assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
 assert len(set(orphan['requiredMutations'])) == 8
 doc = (folder / orphan['document']).read_text()
 for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId']:

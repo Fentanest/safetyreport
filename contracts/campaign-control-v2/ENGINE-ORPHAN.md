@@ -134,6 +134,10 @@ acked cancel caches. For such a root native, in ONE `v2Transaction` on the origi
 - removes those terminal receipts/heads with cursor kept (original result preserved in
   `control`; completed `bootstrapDbVerified` is not reverted, no replay, no new grant);
 - runs internal closeActualRoot (admission already closed) and frees the session entry.
+The disposition is a separate native transition (`sourceLostDisposition`). It never sets
+`originalEndConfirmed`/`originalCloseConfirmed`, never writes participant/permit state
+and never opens the original-confirmation GC path; a root that still has a participant,
+permit or barrier row is by definition not bootstrap-only.
 Any other live reference (SQL/HTTP/permit/barrier/assigned head/unknown commit) keeps the
 root and the obligation; this disposition is not widened to it. Bootstrap-only orphan
 roots left by repeated engines must reach root/head/receipt/permit/bootstrap rows 0.

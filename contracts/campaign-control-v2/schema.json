@@ -7773,7 +7773,11 @@
         "terminal_bootstrap_receipts"
       ],
       "recordedAs": "source_lost",
-      "neverRecordedAs": "Acked"
+      "neverRecordedAs": "Acked",
+      "neverSets": [
+        "originalCloseConfirmed",
+        "originalEndConfirmed"
+      ]
     },
     "requiredMutations": [
       "detach_deletes_capability",
