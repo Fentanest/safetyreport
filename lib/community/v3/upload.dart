@@ -1160,7 +1160,24 @@ class V3Upload {
     // Stored batch/renewal events (not only fresh inputs) are judged by the
     // same rules; the HTTP boundary re-checks after any refresh.
     final heldRules = rules;
-    for (final e in events.values) {
+    // Normal selected sources lead the HTTP order, including their original
+    // batch/renewal. Other sources cannot make old failures a fresh prerequisite.
+    final ordered = <Map<String, Object?>>[];
+    final used = <String>{};
+    if (purpose == 'upload' && headNamespace.isEmpty) {
+      for (final input in inputs.take(20)) {
+        for (final event in events.values) {
+          if (event['source_report_id'] == input['source_report_id'] &&
+              used.add(event['event_id'] as String)) {
+            ordered.add(event);
+          }
+        }
+      }
+    }
+    for (final event in events.values) {
+      if (used.add(event['event_id'] as String)) ordered.add(event);
+    }
+    for (final e in ordered) {
       await fence();
       final id = e['event_id'] as String;
       // I10e common boundary: every producer (batch, renewal, fresh) reaches

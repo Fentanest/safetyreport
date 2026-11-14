@@ -89,11 +89,23 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
   // Source keys (D88 own exclusions) that must never be sent. Applied BEFORE
   // the raw snapshot is loaded or any event exists, not by server refusal.
   Set<String> excludedSourceKeys = const {},
+  bool discoverStored = true,
+  Future<void> Function(String sourceId)? refreshSource,
 }) async {
   final clock = now ?? DateTime.now;
+  var rediscover = false;
+  // Stored discovery is an explicit recovery pass. Production normal capture
+  // supplies discoverStored=false and is driven by its journal, not this scan.
+  final previous = await queue.cursor();
+  if (discoverStored &&
+      previous?['complete'] == 1 &&
+      await queue.pendingActionableCount(clock().millisecondsSinceEpoch) == 0) {
+    await queue.beginNextPass();
+  }
   Future<V3OutboxDrain> once() async {
     final nowMs = clock().millisecondsSinceEpoch;
-    if (await queue.pendingActionableCount(nowMs) < limit) {
+    if (discoverStored &&
+        await queue.historicalActionableCount(nowMs) < limit) {
       await queue.captureNext(source, limit: limit);
     }
     final inputs = <Map<String, Object?>>[];
@@ -137,76 +149,66 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
       }
     }
 
-    var offset = 0;
-    // Bounded scan over actionable rows only; deferred rows no longer
-    // occupy the scan window (P3-2). Expired exhausted rows are included
-    // again here (1-day retry, P2-C).
-    for (var pages = 0; pages < 5 && inputs.length < limit; pages++) {
-      final rows = await queue.pending(
-        limit: limit,
-        offset: offset,
-        actionableNowMs: nowMs,
-      );
-      if (rows.isEmpty) break;
-      offset += rows.length;
-      for (final row in rows) {
-        if (inputs.length >= limit) break;
-        final itemId = row['item_id'] as String;
-        final id = row['source_id'] as String;
-        final state = row['source_state'] as String?;
-        if (excludedSourceKeys.contains(v3SourceKey(id))) {
-          // same key rule as OwnershipLocalRules.holds
-          // Local queue bookkeeping only: no event, no ACK, no receipt.
-          await queue.acknowledge([itemId]);
-          continue;
-        }
-        if (state != 'ready' &&
-            state != 'unavailable' &&
-            state != 'unavailable_exhausted') {
-          if (v3FinalSourceStates.contains(state)) {
-            deliveredIds.add(itemId);
-            remember(row, state!, row['identity'] as String);
-          }
-          continue;
-        }
-        final loaded = await source.load(id);
-        final snapshot = loaded.snapshot;
-        if (loaded.state != RawSnapshotState.ready || snapshot == null) {
-          // Send-time failure: back off and retry, never supersede — the
-          // content may come back (P2-B). Missing gets only a few retries
-          // (P3-1); capture finalizes promptly when it observes deletion.
-          await deferOrExhaust(
-            row,
-            itemId,
-            sourceId: id,
-            maxRetries: loaded.state == RawSnapshotState.missing
-                ? 3
-                : v3MaxDeferRetries,
-          );
-          continue;
-        }
-        final identity = v3SourceIdentity(
-          sourceId: id,
-          state: 'ready',
-          rawSha256: (snapshot['raw'] as Map)['sha256'],
-          supplementSha256: v3Hash(snapshot['supplement']),
-        );
-        if (state == 'unavailable') {
-          // Recovered since capture: refresh the queued identity so the
-          // next pass does not requeue the same content.
-          await queue.setIdentity(itemId, identity, 'ready');
-        } else if (identity != row['identity']) {
-          // The queued observation is stale, but no newer identity row
-          // exists yet — supersede now; capture ignores superseded rows
-          // when deduping, so the next pass rediscovers live content.
-          // (Exhausted rows keep their retry history in retry_count.)
-          await queue.markSuperseded([itemId]);
-          continue;
-        }
-        remember(row, 'ready', identity);
-        inputs.add(v3ReadyInput(id, snapshot, clock()));
-        deliveredIds.add(itemId);
+    final window = await queue.selectionWindow(nowMs, limit: limit);
+    for (final row in window) {
+      if (inputs.length >= limit) break;
+      final itemId = row['item_id'] as String;
+      final id = row['source_id'] as String;
+      final state = row['source_state'] as String?;
+      if (excludedSourceKeys.contains(v3SourceKey(id))) {
+        // same key rule as OwnershipLocalRules.holds
+        // Local queue bookkeeping only: no event, no ACK, no receipt.
+        await queue.acknowledge([itemId]);
+        continue;
       }
+      if (state != 'ready' &&
+          state != 'unavailable' &&
+          state != 'unavailable_exhausted') {
+        if (v3FinalSourceStates.contains(state)) {
+          deliveredIds.add(itemId);
+          remember(row, state!, row['identity'] as String);
+        }
+        continue;
+      }
+      final loaded = await source.load(id);
+      final snapshot = loaded.snapshot;
+      if (loaded.state != RawSnapshotState.ready || snapshot == null) {
+        // Send-time failure: back off and retry, never supersede — the
+        // content may come back (P2-B). Missing gets only a few retries
+        // (P3-1); capture finalizes promptly when it observes deletion.
+        await deferOrExhaust(
+          row,
+          itemId,
+          sourceId: id,
+          maxRetries: loaded.state == RawSnapshotState.missing
+              ? 3
+              : v3MaxDeferRetries,
+        );
+        continue;
+      }
+      final identity = v3SourceIdentity(
+        sourceId: id,
+        state: 'ready',
+        rawSha256: (snapshot['raw'] as Map)['sha256'],
+        supplementSha256: v3Hash(snapshot['supplement']),
+      );
+      if (state == 'unavailable' || state == 'unavailable_exhausted') {
+        // Recovered since capture: refresh the queued identity so the
+        // next pass does not requeue the same content.
+        await queue.setIdentity(itemId, identity, 'ready');
+      } else if (identity != row['identity']) {
+        // The queued observation is stale, but no newer identity row
+        // exists yet — supersede now; capture ignores superseded rows
+        // when deduping, so the next pass rediscovers live content.
+        // (Exhausted rows keep their retry history in retry_count.)
+        await queue.markSuperseded([itemId]);
+        rediscover = true;
+        await refreshSource?.call(id);
+        continue;
+      }
+      remember(row, 'ready', identity);
+      inputs.add(v3ReadyInput(id, snapshot, clock()));
+      deliveredIds.add(itemId);
     }
     return V3OutboxDrain(
       inputs: inputs,
@@ -228,8 +230,13 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         drain.exhausted.isEmpty;
     i++
   ) {
-    if (await queue.pendingActionableCount(nowMs) != 0) break;
-    await queue.beginNextPass();
+    final cursor = await queue.cursor();
+    if (!rediscover && await queue.pendingActionableCount(nowMs) != 0) break;
+    if (cursor?['complete'] == 1) {
+      if (!discoverStored || !rediscover) break;
+      await queue.beginNextPass();
+    }
+    rediscover = false;
     drain = await once();
   }
   return drain;

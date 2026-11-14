@@ -1,3 +1,9 @@
+## 2026-11-14 — 일반 공유 writer와 큐 선택의 보호
+
+- HTTP 대기 중 개인 수집을 막지 않는 정상 공유 writer 어댑터를 추가했다. 원 auth ticket·scope와 HTTP 전 취소/접근 거절 revision을 유지하며 매 SQL 게시의 새 account fence와 함께 검사한다. 계정 변경의 drain 보호와 busy 종료를 유지한다. 아직 정상 runtime의 새 journal 경로에 연결하기 전 단계다.
+- binding별 큐 scope·priority migration·미완료 cursor reset 거절·고정 선택 창을 추가했다. 같은 내용의 재시도 예약은 승격해도 유지하고, 전송 시 사라진 원본이 실제 복원되면 영속 due 뒤 ready로 회복한다. 원본 상태 fixture를 호출 홀짝 대신 실제 절단점으로 고정했다.
+- 실제 SQLite/fence·HTTP fake 기반 신규/기존 v3 queue·upload·auth 시험 112건 통과, 변경 코드·신규 시험 분석 지적 0건. 실기기 native 검증은 미실행이다.
+
 ## 2026-11-14 — 같은 동의의 연결 변경 때 응답 복구
 
 - 같은 동의에서 연결이 바뀌어도 응답을 잃은 원 요청을 바로 폐기하지 않는다. 원 event로 receipt를 발견·검증하고, 필요하면 원 서명/요청을 그대로 조회한다. 로컬 거절·일반 403·세션/키 소실은 미수신 성공으로 바꾸지 않는다.

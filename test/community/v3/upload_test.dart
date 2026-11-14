@@ -423,37 +423,31 @@ void main() {
       );
       expect(api.sent, hasLength(1));
       final first = (api.sent.first['events'] as List).single as Map;
-      expect(
-        jsonEncode(await state.read('batch:${first['event_id']}')),
-        original,
-      );
+      expect(jsonEncode(await state.read('batch:${first['event_id']}')), original);
       expect(await state.read('superseded:${first['event_id']}'), isNull);
-      final recovery = await state.read(
-        'binding_recovery:${first['event_id']}',
-      );
+      final recovery = await state.read('binding_recovery:${first['event_id']}');
       expect((recovery!['receipt'] as Map)['state'], 'parse_pending');
       expect(recovery['binding'], oldBinding);
       expect(await state.read('ack:${first['event_id']}'), isNull);
+
     },
   );
-  test(
-    'same bytes retransmission sends once and reuses the durable ACK',
-    () async {
-      final state = Memory(), api = Api();
-      Future<Map<String, int>> run() => uploader(state, api).run(
-        inputs: [input()],
-        version: '2.7.0',
-        trigger: 'manual',
-        datasetKey: 'a' * 64,
-      );
-      final first = await run();
-      expect(first['acked'], 1);
-      final second = await run();
-      expect(second['acked'], 1);
-      expect(api.sent, hasLength(1));
-      expect(second['sent'], 0);
-    },
-  );
+  test('same bytes retransmission sends once and reuses the durable ACK',
+      () async {
+    final state = Memory(), api = Api();
+    Future<Map<String, int>> run() => uploader(state, api).run(
+          inputs: [input()],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+    final first = await run();
+    expect(first['acked'], 1);
+    final second = await run();
+    expect(second['acked'], 1);
+    expect(api.sent, hasLength(1));
+    expect(second['sent'], 0);
+  });
   test('envelopes carry the provided keyed run id (B2 join key)', () async {
     final state = Memory(), api = Api();
     await uploader(state, api).run(
@@ -465,126 +459,122 @@ void main() {
     expect(api.sent, hasLength(1));
     expect(api.sent.single['run_id'], '11111111-1111-4111-8111-111111111111');
   });
-  test(
-    'waiting receipts are re-polled when due and honor the poll interval',
-    () async {
-      final state = Memory(), api = Api();
-      var tick = DateTime.utc(2026, 10, 28);
-      V3Upload create() => V3Upload(
-        runId: () async => '11111111-1111-4111-8111-111111111111',
-        api: api,
-        state: state,
-        session: () async => issued(),
-        sequence: (_) async => 1,
-        sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-        current: () async => true,
-        now: () => tick,
-      );
-      Future<Map<String, int>> run(List<Map<String, Object?>> inputs) =>
-          create().run(
-            inputs: inputs,
-            version: '2.7.0',
-            trigger: 'manual',
-            datasetKey: 'a' * 64,
-          );
-      final first = await run([input()]);
-      expect(first['acked'], 1);
-      expect(first['waiting'], 1);
-      // 5분 뒤에는 아직 due가 아니다. 재조회 결과는 별도 키에 든다.
-      tick = tick.add(const Duration(minutes: 5));
-      final idle = await run([]);
-      expect(idle['repolled_waiting'], isNull);
-      expect(idle['waiting'], 0);
-      // 15분이 지나면 due: 영수증만 다시 조회하고 envelope은 보내지 않는다.
-      tick = tick.add(const Duration(minutes: 11));
-      final repolled = await run([]);
-      expect(repolled['repolled_waiting'], 1);
-      expect(repolled['waiting'], 0);
-      expect(repolled['sent'], 0);
-      expect(api.sent, hasLength(1));
-      // 공개로 바뀌면 repolled_published에 들고, 그 뒤에는 다시 묻지 않는다.
-      api.receiptState = 'published';
-      tick = tick.add(const Duration(minutes: 16));
-      final published = await run([]);
-      expect(published['repolled_published'], 1);
-      final quiet = await run([]);
-      expect(quiet['repolled_published'], isNull);
-      expect(quiet['repolled_waiting'], isNull);
-    },
-  );
-  test(
-    'old receipt rows without due keys are polled once after migration',
-    () async {
-      final state = Memory(), api = Api();
-      var tick = DateTime.utc(2026, 10, 28);
-      V3Upload create() => V3Upload(
-        runId: () async => '11111111-1111-4111-8111-111111111111',
-        api: api,
-        state: state,
-        session: () async => issued(),
-        sequence: (_) async => 1,
-        sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-        current: () async => true,
-        now: () => tick,
-      );
-      Future<Map<String, int>> run(List<Map<String, Object?>> inputs) =>
-          create().run(
-            inputs: inputs,
-            version: '2.7.0',
-            trigger: 'manual',
-            datasetKey: 'a' * 64,
-          );
-      await run([input()]);
-      final id =
-          ((api.sent.single['events'] as List).single as Map)['event_id']
-              as String;
-      // 옛 형식 행을 흉내: due 키와 이관 표시를 지우고 시각을 과거로 둔다.
-      await state.remove('receipt_due:$id');
-      await state.remove('receipt_due_backfilled');
-      final row = (await state.read('receipt:$id'))!;
-      await state.write('receipt:$id', {
-        ...row,
-        '_next_poll_ms': tick.millisecondsSinceEpoch,
-      });
-      tick = tick.add(const Duration(hours: 1));
-      final repolled = await run([]);
-      expect(repolled['repolled_waiting'], 1);
-      expect(await state.read('receipt_due:$id'), isNotNull);
-    },
-  );
-  test(
-    'a run stays within the uid 60/min budget with batched receipts',
-    () async {
-      final state = Memory(), api = Api();
-      var sessions = 0;
-      final u = V3Upload(
-        runId: () async => '11111111-1111-4111-8111-111111111111',
-        api: api,
-        state: state,
-        session: () async {
-          sessions++;
-          return issued();
-        },
-        sequence: (_) async => 1,
-        sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-        current: () async => true,
-      );
-      final rows = [for (var i = 0; i < 20; i++) input('batch-$i')];
-      final first = await u.run(
-        inputs: rows,
-        version: '2.7.0',
-        trigger: 'manual',
-        datasetKey: 'a' * 64,
-      );
-      expect(first['acked'], 20);
-      // session(nonce+session) 2 + ingest 20 + receipts 1(inline 20건 일괄).
-      expect(api.sent, hasLength(20));
-      expect(api.receiptCalls, 1);
-      expect(api.receiptBatchSizes.single, 20);
-      expect(sessions, 1);
-      expect(api.sent.length + api.receiptCalls + 2, lessThanOrEqualTo(30));
-    },
-  );
+  test('waiting receipts are re-polled when due and honor the poll interval',
+      () async {
+    final state = Memory(), api = Api();
+    var tick = DateTime.utc(2026, 10, 28);
+    V3Upload create() => V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
+          api: api,
+          state: state,
+          session: () async => issued(),
+          sequence: (_) async => 1,
+          sign: (_) async =>
+              Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          current: () async => true,
+          now: () => tick,
+        );
+    Future<Map<String, int>> run(List<Map<String, Object?>> inputs) =>
+        create().run(
+          inputs: inputs,
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+    final first = await run([input()]);
+    expect(first['acked'], 1);
+    expect(first['waiting'], 1);
+    // 5분 뒤에는 아직 due가 아니다. 재조회 결과는 별도 키에 든다.
+    tick = tick.add(const Duration(minutes: 5));
+    final idle = await run([]);
+    expect(idle['repolled_waiting'], isNull);
+    expect(idle['waiting'], 0);
+    // 15분이 지나면 due: 영수증만 다시 조회하고 envelope은 보내지 않는다.
+    tick = tick.add(const Duration(minutes: 11));
+    final repolled = await run([]);
+    expect(repolled['repolled_waiting'], 1);
+    expect(repolled['waiting'], 0);
+    expect(repolled['sent'], 0);
+    expect(api.sent, hasLength(1));
+    // 공개로 바뀌면 repolled_published에 들고, 그 뒤에는 다시 묻지 않는다.
+    api.receiptState = 'published';
+    tick = tick.add(const Duration(minutes: 16));
+    final published = await run([]);
+    expect(published['repolled_published'], 1);
+    final quiet = await run([]);
+    expect(quiet['repolled_published'], isNull);
+    expect(quiet['repolled_waiting'], isNull);
+  });
+  test('old receipt rows without due keys are polled once after migration',
+      () async {
+    final state = Memory(), api = Api();
+    var tick = DateTime.utc(2026, 10, 28);
+    V3Upload create() => V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
+          api: api,
+          state: state,
+          session: () async => issued(),
+          sequence: (_) async => 1,
+          sign: (_) async =>
+              Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          current: () async => true,
+          now: () => tick,
+        );
+    Future<Map<String, int>> run(List<Map<String, Object?>> inputs) =>
+        create().run(
+          inputs: inputs,
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+    await run([input()]);
+    final id = ((api.sent.single['events'] as List).single
+        as Map)['event_id'] as String;
+    // 옛 형식 행을 흉내: due 키와 이관 표시를 지우고 시각을 과거로 둔다.
+    await state.remove('receipt_due:$id');
+    await state.remove('receipt_due_backfilled');
+    final row = (await state.read('receipt:$id'))!;
+    await state.write('receipt:$id', {
+      ...row,
+      '_next_poll_ms': tick.millisecondsSinceEpoch,
+    });
+    tick = tick.add(const Duration(hours: 1));
+    final repolled = await run([]);
+    expect(repolled['repolled_waiting'], 1);
+    expect(await state.read('receipt_due:$id'), isNotNull);
+  });
+  test('a run stays within the uid 60/min budget with batched receipts',
+      () async {
+    final state = Memory(), api = Api();
+    var sessions = 0;
+    final u = V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
+      api: api,
+      state: state,
+      session: () async {
+        sessions++;
+        return issued();
+      },
+      sequence: (_) async => 1,
+      sign: (_) async =>
+          Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => true,
+    );
+    final rows = [for (var i = 0; i < 20; i++) input('batch-$i')];
+    final first = await u.run(
+      inputs: rows,
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(first['acked'], 20);
+    // session(nonce+session) 2 + ingest 20 + receipts 1(inline 20건 일괄).
+    expect(api.sent, hasLength(20));
+    expect(api.receiptCalls, 1);
+    expect(api.receiptBatchSizes.single, 20);
+    expect(sessions, 1);
+    expect(api.sent.length + api.receiptCalls + 2, lessThanOrEqualTo(30));
+  });
   test('wrong ACK never commits; wrong receipt cannot publish', () async {
     final state = Memory(), api = Api()..badAck = true;
     final uploader = V3Upload(
@@ -1472,40 +1462,17 @@ void main() {
     await sql.initialize();
     final api = InterveningApi()..receiptState = 'not_public';
     var tick = DateTime.utc(2026, 11, 2);
-    V3Upload worker() => V3Upload(
-      api: api,
-      state: sql,
-      session: () async => issued(),
-      sequence: (_) async => 1,
-      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-      current: () async => true,
-      runId: () async => 'run',
-      now: () => tick,
-    );
+    V3Upload worker() => V3Upload(api: api, state: sql, session: () async => issued(),
+      sequence: (_) async => 1, sign: (_) async => Uint8List.fromList([0x30,6,2,1,1,2,1,1]),
+      current: () async => true, runId: () async => 'run', now: () => tick);
     api.beforeReceiptReturn = (_) async {
-      await db.execute(
-        "CREATE TRIGGER receipt_failure BEFORE INSERT ON v3_client_state WHEN substr(NEW.key,1,12)='receipt_due:' BEGIN SELECT RAISE(FAIL,'synthetic'); END",
-      );
+      await db.execute("CREATE TRIGGER receipt_failure BEFORE INSERT ON v3_client_state WHEN substr(NEW.key,1,12)='receipt_due:' BEGIN SELECT RAISE(FAIL,'synthetic'); END");
     };
-    await expectLater(
-      worker().run(
-        inputs: [input('notpublic')],
-        version: '2.7.0',
-        trigger: 'manual',
-        datasetKey: 'a' * 64,
-      ),
-      throwsA(isA<V3StorageWait>()),
-    );
-    final id =
-        ((api.sent.single['events'] as List).single as Map)['event_id']
-            as String;
-    expect(
-      await sql.read('receipt:$id'),
-      isNull,
-      reason: 'receipt and due commit together',
-    );
-    expect(await sql.read('tracking:$id'), isNotNull);
-    expect(await sql.read('batch:$id'), isNull);
+    await expectLater(worker().run(inputs: [input('notpublic')], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64),
+      throwsA(isA<V3StorageWait>()));
+    final id = ((api.sent.single['events'] as List).single as Map)['event_id'] as String;
+    expect(await sql.read('receipt:$id'), isNull, reason: 'receipt and due commit together');
+    expect(await sql.read('tracking:$id'), isNotNull); expect(await sql.read('batch:$id'), isNull);
     await db.close();
     db = await databaseFactoryFfi.openDatabase(path);
     addTearDown(db.close);
@@ -1513,38 +1480,19 @@ void main() {
     await db.execute('DROP TRIGGER receipt_failure');
     api.beforeReceiptReturn = null;
     await sql.remove('retry');
-    await worker().run(
-      inputs: const [],
-      version: '2.7.0',
-      trigger: 'manual',
-      datasetKey: 'a' * 64,
-    );
+    await worker().run(inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64);
     final next = tick.add(const Duration(hours: 24)).millisecondsSinceEpoch;
     expect((await sql.read('receipt_due:$id'))!['ms'], next);
     // A legacy crash after receipt save but before due write restores EXACT time,
     // even after the one-time migration marker has already been written.
     await sql.remove('receipt_due:$id');
     final calls = api.receiptCalls;
-    await worker().run(
-      inputs: const [],
-      version: '2.7.0',
-      trigger: 'manual',
-      datasetKey: 'a' * 64,
-    );
+    await worker().run(inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64);
     expect((await sql.read('receipt_due:$id'))!['ms'], next);
-    expect(
-      api.receiptCalls,
-      calls,
-      reason: 'not_public fresh query is suppressed',
-    );
+    expect(api.receiptCalls, calls, reason: 'not_public fresh query is suppressed');
     tick = tick.add(const Duration(hours: 25));
     api.receiptState = 'published';
-    await worker().run(
-      inputs: const [],
-      version: '2.7.0',
-      trigger: 'manual',
-      datasetKey: 'a' * 64,
-    );
+    await worker().run(inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64);
     expect((await sql.read('receipt:$id'))!['state'], 'published');
     expect(await sql.read('receipt_due:$id'), isNull);
   });
@@ -1888,55 +1836,17 @@ void main() {
     var state = SqlV3State(db, 'scope');
     await state.initialize();
     var signs = 0;
-    V3Upload worker(V3Api api, String ns) => V3Upload(
-      api: api,
-      state: state,
-      session: () async => issued(),
-      sequence: (_) async => signs + 1,
-      sign: (_) async {
-        signs++;
-        return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
-      },
-      current: () async => true,
-      runId: () async =>
-          ns.isEmpty ? 'current-worker-run' : 'campaign-original-run',
-      headNamespace: ns,
-    );
+    V3Upload worker(V3Api api, String ns) => V3Upload(api: api, state: state, session: () async => issued(),
+      sequence: (_) async => signs + 1, sign: (_) async { signs++; return Uint8List.fromList([0x30,6,2,1,1,2,1,1]); },
+      current: () async => true, runId: () async => ns.isEmpty ? 'current-worker-run' : 'campaign-original-run', headNamespace: ns);
     final lost = Api()..lose = true;
-    await expectLater(
-      worker(lost, 'campaign:7:').run(
-        inputs: [input('renew-source')],
-        version: '2.7.0',
-        trigger: 'manual',
-        datasetKey: 'a' * 64,
-        purpose: 'campaign',
-        campaignGeneration: 7,
-        manifestVersion: 'manifest-7',
-        revisionOverrides: const {'renew-source': 1},
-      ),
-      throwsA(isA<TimeoutException>()),
-    );
+    await expectLater(worker(lost, 'campaign:7:').run(inputs: [input('renew-source')], version: '2.7.0', trigger: 'manual',
+      datasetKey: 'a' * 64, purpose: 'campaign', campaignGeneration: 7, manifestVersion: 'manifest-7', revisionOverrides: const {'renew-source':1}), throwsA(isA<TimeoutException>()));
     final original = lost.sent.single;
     final event = (original['events'] as List).single as Map;
     final id = event['event_id'] as String;
-    await expectLater(
-      worker(
-        ThrowApi(
-          ingestError: const V3Failure(
-            'upload_session_expired',
-            retryable: false,
-            httpStatus: 401,
-          ),
-        ),
-        '',
-      ).run(
-        inputs: const [],
-        version: '2.7.0',
-        trigger: 'manual',
-        datasetKey: 'a' * 64,
-      ),
-      throwsA(isA<V3Failure>()),
-    );
+    await expectLater(worker(ThrowApi(ingestError: const V3Failure('upload_session_expired', retryable: false, httpStatus: 401)), '').run(
+      inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64), throwsA(isA<V3Failure>()));
     expect(await state.read('batch:$id'), isNull);
     expect((await state.read('renewal:$id'))!['body'], original);
     await state.remove('head:campaign:7:renew-source');
@@ -1944,37 +1854,16 @@ void main() {
     db = await databaseFactoryFfi.openDatabase(path);
     addTearDown(db.close);
     state = SqlV3State(db, 'scope');
-    expect(
-      await v3NextDue(state, now: DateTime.now()),
-      isNotNull,
-      reason: 'renewal is discoverable work without a head',
-    );
+    expect(await v3NextDue(state, now: DateTime.now()), isNotNull, reason: 'renewal is discoverable work without a head');
     final api = Api()..receiptState = 'published';
-    final result = await worker(api, '').run(
-      inputs: const [],
-      version: '2.7.0',
-      trigger: 'manual',
-      datasetKey: 'a' * 64,
-    );
-    expect(result['sent'], 1);
-    expect(
-      signs,
-      2,
-      reason: 'only definitive renewal authorizes a new envelope',
-    );
+    final result = await worker(api, '').run(inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64);
+    expect(result['sent'], 1); expect(signs, 2, reason: 'only definitive renewal authorizes a new envelope');
     final replacement = api.sent.single;
-    expect(replacement['events'], original['events']);
-    expect(replacement['request_id'], isNot(original['request_id']));
-    expect(replacement['purpose'], 'campaign');
-    expect(replacement['campaign_generation'], 7);
-    expect(replacement['manifest_version'], 'manifest-7');
-    expect(replacement['run_id'], original['run_id']);
-    expect(
-      (await state.read('receipt:$id'))!['_head_namespace'],
-      'campaign:7:',
-    );
-    expect(await state.read('head:renew-source'), isNull);
-    expect(await v3NextDue(state, now: DateTime.now()), isNull);
+    expect(replacement['events'], original['events']); expect(replacement['request_id'], isNot(original['request_id']));
+    expect(replacement['purpose'], 'campaign'); expect(replacement['campaign_generation'], 7);
+    expect(replacement['manifest_version'], 'manifest-7'); expect(replacement['run_id'], original['run_id']);
+    expect((await state.read('receipt:$id'))!['_head_namespace'], 'campaign:7:');
+    expect(await state.read('head:renew-source'), isNull); expect(await v3NextDue(state, now: DateTime.now()), isNull);
   });
 
   test('resume_http_status_code_mode_matrix', () async {
@@ -2107,12 +1996,7 @@ void main() {
   test(
     'resume_late_responses_cannot_reactivate_or_delete_replaced_batch',
     () async {
-      for (final change in [
-        'marker',
-        'replacement',
-        'unknown_replacement',
-        'mismatch_replacement',
-      ]) {
+      for (final change in ['marker', 'replacement', 'unknown_replacement', 'mismatch_replacement']) {
         final state = Memory();
         final api = InterveningApi()
           ..unknownAck = change == 'unknown_replacement'
@@ -2196,8 +2080,7 @@ class InterveningApi extends Api {
         await beforeReceiptReturn?.call(id);
       }
     } else {
-      if (unknownAck)
-        ((result['results'] as List).single as Map)['status'] = 'future_status';
+      if (unknownAck) ((result['results'] as List).single as Map)['status'] = 'future_status';
       await afterIngest?.call(body);
     }
     return result;
