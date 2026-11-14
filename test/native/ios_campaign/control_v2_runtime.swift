@@ -272,6 +272,16 @@ final class V2ProcessDriver: ControlV2GoldenDriver {
     if CommandLine.arguments[1] == "--p2-1-probe" { try v2DbResetBarrierOrphanProbe(); return }
     if CommandLine.arguments[1] == "--p2-1-b" { try v2BarrierCaseBLateRelease(); return }
     if CommandLine.arguments[1] == "--p2-1-c" { try v2BarrierCaseCFencedObserved(); return }
+    if CommandLine.arguments[1] == "--barrier-x7" {
+      let r = try v2BarrierUncoveredHold()
+      guard (r["uncoveredBlocked"] as? Bool ?? false) && (r["uncoveredReleasedAfterEnd"] as? Bool ?? false) else { throw NSError(domain:"x7 probe failed",code:1) }
+      print("PASS X7 uncovered Running blocks release, end releases"); return
+    }
+    if CommandLine.arguments[1] == "--barrier-xroot" {
+      let r = try v2BarrierCrossRootEffects()
+      guard (r["crossRootBlocked"] as? Bool ?? false) && (r["crossRootReleasedAfterDrain"] as? Bool ?? false) else { throw NSError(domain:"xroot probe failed",code:1) }
+      print("PASS cross-root effect blocks internal release, drain releases"); return
+    }
     if CommandLine.arguments[1] == "--barrier38" { try v2Barrier38Child(URL(fileURLWithPath:CommandLine.arguments[2]),Array(CommandLine.arguments.dropFirst(3))); return }
     if CommandLine.arguments[1] == "--corrupt-child" { try v2CorruptChild(URL(fileURLWithPath:CommandLine.arguments[2]),Array(CommandLine.arguments.dropFirst(3))); return }
     if CommandLine.arguments[1] == "--auth-soak" {

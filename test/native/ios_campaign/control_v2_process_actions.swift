@@ -36,18 +36,21 @@ func v2Barrier38Child(_ folder: URL, _ args: [String]) throws {
     let store = try CampaignDurableStore(url:folder)
     let clock: Int64 = 1000
     let ledger = try CampaignLedger(saved:try store.load(),elapsed:{clock},ownerValid:{store.valid()},persist:{try store.save($0)})
-    var oldExecGrants = 0
+    // The old-epoch request must be rejected (Stale): measure the outcome
+    // instead of reporting a literal. Success would count 1.
+    var oldExecGrants = 0, oldExecCode = ""
     do {
       let t = try ledger.call("issueIntentTicket",["protocol":2,"ledgerEpoch":oldLedger,"processEpoch":oldEpoch,"rootId":oldRoot,"producer":"dartRoot","producerCapability":"x","intentOrdinal":1,"intentNonce":ccUUID(),"consumerOwner":ccUUID(),"lane":"work"],attachment:try ledger.attach())
-      if (t.row("ticket")?["intentTicket"] as? String ?? "").hasPrefix("ct2.") { oldExecGrants = 0 }
-    } catch { }
+      if (t.row("ticket")?["intentTicket"] as? String ?? "").hasPrefix("ct2.") { oldExecGrants = 1 } else { oldExecCode = "accepted-without-ticket" }
+    } catch let e as CampaignFailure { oldExecCode = ccErrorEnvelope(e).s("code") }
+    catch { oldExecCode = "unknown" }
     let st = try ledger.testState()
     let sql = try V2FixtureSQL()
     let b = try ledger.attach(), c = V2OwnedClient(ledger:ledger,attachment:b,db:ccUUID())
     try c.bootstrap { _ = try sql.rowCount() }
     try sql.close()
     let s = try ledger.call("status",["protocol":2],attachment:b)
-    v2ChildJSON(["oldUnconfirmedBarrierCount":st.row("barrier")?.count ?? -1,"oldEpochExecuteCount":oldExecGrants,"newEpochIssued":!(s.s("ledgerEpoch").isEmpty),"newProcessEpoch":ledger.processEpoch])
+    v2ChildJSON(["oldUnconfirmedBarrierCount":st.row("barrier")?.count ?? -1,"oldEpochExecuteCount":oldExecGrants,"oldEpochRejectCode":oldExecCode,"newEpochIssued":!(s.s("ledgerEpoch").isEmpty),"newProcessEpoch":ledger.processEpoch])
     return
   }
   // Role A: live owner holding the lock. Prints READY, then serves commands.
@@ -196,6 +199,9 @@ func v2CorruptChild(_ folder: URL, _ args: [String]) throws {
         } catch let e as CampaignFailure { fault = ccErrorEnvelope(e).s("code") }
         try sql.close()
         _ = before
+        // Opening the store must have swept interrupted-save stage files.
+        let stagesAfter = v2FamilyFiles(folder).filter { $0.hasPrefix("campaign-stage-") }
+        guard stagesAfter.isEmpty else { throw CampaignFailure.code("Fault") }
         v2ChildJSON(["granted":granted,"grantsAttempted":true,"familyPreserved":true,"unknownComplete":0,"noReconstruction":true,"fault":fault])
       }
     } catch let e as CampaignFailure {

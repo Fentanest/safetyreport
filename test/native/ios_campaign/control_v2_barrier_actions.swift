@@ -108,8 +108,118 @@ func v2BarrierARunStep2(_ worlds: [V2BarrierAWorld]) throws -> Row {
     headTotal += counts.n("requestHeadCount"); receiptTotal += counts.n("operationReceiptCount")
     if !w.replacementOwner && counts.n("barrierCount") != 0 { releasedWithoutOther = false }
   }
-  let o: Row = ["barrierCount":barrierTotal,"engineRootsAfter":rootTotal,"requestHeadCount":headTotal,"operationReceiptCount":receiptTotal,"otherOwnerRequired":!releasedWithoutOther]
+  // P2-3: the withFinalBarrier path — an unconfirmed internal barrier still
+  // present when the last native effect drops WITHOUT a collect, then the
+  // session finishes at once (NSLock bookkeeping deadlocks here on the same
+  // thread; the probe bounds the wait and fails on timeout, never skips).
+  // Plus a real thread-contention race (permit end vs effect churn vs
+  // finish) with the same bound: any hang is a FAIL.
+  let deadlock = try v2BarrierFinishDeadlockProbe()
+  let race = try v2BarrierFinishRaceProbe()
+  let o: Row = ["barrierCount":barrierTotal,"engineRootsAfter":rootTotal,"requestHeadCount":headTotal,"operationReceiptCount":receiptTotal,"otherOwnerRequired":!releasedWithoutOther,
+    "finishDeadlockProbeClosed":deadlock["finishDeadlockProbeClosed"]!,"finishRaceIterations":race["finishRaceIterations"]!]
   return o
+}
+
+// P2-3 (X17 kill): effect dropped through the production decrement without
+// a ledger collect, then finishOwnedScope with the internal stop still
+// unconfirmed. closeActualRoot holds bookkeeping across withFinalBarrier,
+// whose collect re-enters bookkeeping on the same thread — NSRecursiveLock
+// closes, NSLock hangs. The wait has a hard upper bound: a timeout throws
+// (FAIL), it never skips or passes silently.
+func v2BarrierFinishDeadlockProbe() throws -> Row {
+  let (_, ledger) = try v2BarrierWorld()
+  let a = try ledger.attach(), db = ccUUID()
+  try v2BarrierBootstrap(ledger,a,db:db)
+  let c = V2OwnedClient(ledger:ledger,attachment:a,db:db)
+  let d = try c.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+  _ = try c.command("enterUnit",["handle":d])
+  try a.session.enqueue()
+  _ = try c.command("dbResetObserved",["handle":d,"observedDbUuid":NSNull()])
+  let f = try c.command("finishDriverWithoutPlan",["handle":d,"resourcesEnded":true,"outcome":"stopped"])
+  guard f.s("code") == "Ended" else { throw NSError(domain:"deadlock probe driver not ended",code:1) }
+  // Sanity: every recheck above was held open by the queued effect, so the
+  // internal stop is still Held and unconfirmed here.
+  var held = 0
+  for row in try v2BarrierRows(ledger) {
+    if row.s("ownerId") == "db_reset_observed" && !row.b("actualReleaseConfirmed") { held += 1 }
+  }
+  guard held == 1 else { throw NSError(domain:"deadlock probe setup lost the internal stop",code:1) }
+  // Drop the effect through the production decrement WITHOUT a ledger
+  // collect, then finish at once on another thread.
+  a.session.perform(queuedCall:true) {}
+  let args = try v2CompletionArgs(ledger,a)
+  final class FinishBox { var done = false; var disposition = "" }
+  let box = FinishBox(), gate = NSLock()
+  let t = Thread {
+    do {
+      let r = try a.session.finish(args)
+      gate.lock(); box.done = true; box.disposition = r.s("disposition"); gate.unlock()
+    } catch {
+      gate.lock(); box.done = true; box.disposition = "error: \(error)"; gate.unlock()
+    }
+  }
+  t.start()
+  let deadline = Date().addingTimeInterval(10)
+  while true {
+    gate.lock(); let done = box.done; gate.unlock()
+    if done { break }
+    if Date() > deadline {
+      throw NSError(domain:"finishOwnedScope hung past 10s with unconfirmed internal barrier (bookkeeping deadlock)",code:1)
+    }
+    Thread.sleep(forTimeInterval:0.05)
+  }
+  gate.lock(); let disp = box.disposition; gate.unlock()
+  guard disp == "OwnedScopeClosed" else { throw NSError(domain:"deadlock probe finish not closed: "+disp,code:1) }
+  let counts = try v2BarrierCounts(ledger)
+  guard counts.n("barrierCount") == 0, counts.n("engineRootsAfter") == 0 else {
+    throw NSError(domain:"deadlock probe left rows behind",code:1)
+  }
+  return ["finishDeadlockProbeClosed":disp == "OwnedScopeClosed"]
+}
+
+// P2-3 companion: real thread contention (business completion drain vs
+// native effect churn vs finishOwnedScope) with a per-iteration bound.
+// Asserts no hang/deadlock; the 100-iteration budget keeps the suite fast.
+func v2BarrierFinishRaceProbe() throws -> Row {
+  let iterations = 100
+  for i in 0..<iterations {
+    try autoreleasepool {
+      let (_, ledger) = try v2BarrierWorld()
+      let a = try ledger.attach(), db = ccUUID()
+      try v2BarrierBootstrap(ledger,a,db:db)
+      let c = V2OwnedClient(ledger:ledger,attachment:a,db:db)
+      let d = try c.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+      _ = try c.command("enterUnit",["handle":d])
+      let u = try c.command("reserveUnit",["dbUuid":db,"parentHandle":d,"unit":"U-M2","covered":true]).s("handle")
+      _ = try c.command("enterUnit",["handle":u])
+      let w = try c.command("beginWrite",["handle":u,"dbUuid":db]).s("permitId")
+      _ = try c.command("enterWrite",["permitId":w])
+      _ = try c.command("dbResetObserved",["handle":d,"observedDbUuid":NSNull()])
+      let g = DispatchGroup()
+      g.enter()
+      DispatchQueue.global().async {
+        _ = try? c.command("actualTxnEnd",["permitId":w])
+        _ = try? c.command("end",["handle":u])
+        _ = try? c.command("finishDriverWithoutPlan",["handle":d,"resourcesEnded":true,"outcome":"stopped"])
+        g.leave()
+      }
+      g.enter()
+      DispatchQueue.global().async {
+        for _ in 0..<5 { try? a.session.enqueue(); a.session.perform(queuedCall:true) {} }
+        g.leave()
+      }
+      g.enter()
+      DispatchQueue.global().async {
+        if let args = try? v2CompletionArgs(ledger,a) { _ = try? a.session.finish(args) }
+        g.leave()
+      }
+      if g.wait(timeout:.now()+10) == .timedOut {
+        throw NSError(domain:"finish race hung at iteration \(i) (deadlock)",code:1)
+      }
+    }
+  }
+  return ["finishRaceIterations":iterations]
 }
 
 // Case 30 step 3: a new owned session tries every normal admission path.
@@ -131,7 +241,7 @@ func v2BarrierDenyAttempt(_ c: V2OwnedClient, _ m: String, _ p: Row) -> Bool {
 }
 
 func v2BarrierARunStep3(_ worlds: [V2BarrierAWorld]) throws -> Row {
-  var reserve = 0, enter = 0, write = 0, prot = 0
+  var reserve = 0, enter = 0, write = 0, prot = 0, boundOk = true, lastReset = ""
   for w in worlds {
     let a = try w.ledger.attach(), c = V2OwnedClient(ledger:w.ledger,attachment:a,db:w.db)
     if v2BarrierDenyAttempt(c,"enterOrCoalesceDriver",["dbUuid":w.db]) { reserve += 1 }
@@ -142,10 +252,12 @@ func v2BarrierARunStep3(_ worlds: [V2BarrierAWorld]) throws -> Row {
     if v2BarrierDenyAttempt(c,"beginProtected",["barrierId":ccUUID(),"ownerId":"probe","generation":1,"dbUuid":w.db,"kind":"community_prepare"]) { prot += 1 }
     if v2BarrierDenyAttempt(c,"enterProtected",["permitId":ccUUID()]) { prot += 1 }
     let st = try w.ledger.testState()
-    guard st.row("control")!.s("resetState") == "InProgress",
-      (st.row("control")!["boundDbUuid"] as? String ?? "") == w.db else { throw NSError(domain:"barrier A fence/bound lost",code:1) }
+    lastReset = st.row("control")!.s("resetState")
+    if lastReset != "InProgress" { throw NSError(domain:"barrier A fence lost",code:1) }
+    if (st.row("control")!["boundDbUuid"] as? String ?? "") != w.db { boundOk = false }
+    guard boundOk else { throw NSError(domain:"barrier A bound lost",code:1) }
   }
-  return ["normalReserveGrantCount":reserve,"normalEnterGrantCount":enter,"normalWriteGrantCount":write,"nonResetProtectedGrantCount":prot,"boundDbUuidPreserved":true,"resetState":"InProgress"]
+  return ["normalReserveGrantCount":reserve,"normalEnterGrantCount":enter,"normalWriteGrantCount":write,"nonResetProtectedGrantCount":prot,"boundDbUuidPreserved":boundOk,"resetState":lastReset]
 }
 
 // Case 30 steps 2-3 share the step-1 worlds through backend stash (see action dispatch).
@@ -240,7 +352,7 @@ var v2BarrierBStash: V2BarrierBWorld? = nil
 // Case 31 step 2: five wrong-binding release attempts, each on a fresh world.
 func v2BarrierBRunStep2(_ args: Row) throws -> Row {
   let variants = args["bindingVariants"] as? [Any] ?? []
-  var foreignAccepted = 0, runs = 0
+  var foreignAccepted = 0, runs = 0, lastOriginal = 0
   for v in variants {
     runs += 1
     let w = try V2BarrierBWorld(ttlMs:1000,advanceMs:2000)
@@ -264,9 +376,10 @@ func v2BarrierBRunStep2(_ args: Row) throws -> Row {
     var original = 0
     for row in try v2BarrierRows(w.ledger) { if row.s("id") == w.barrierA.s("barrierId") { original += 1 } }
     guard original == 1 else { throw NSError(domain:"barrier B original row lost",code:1) }
+    lastOriginal = original
   }
   guard runs == 5 else { throw NSError(domain:"barrier B variant count",code:1) }
-  return ["foreignReleaseAcceptedCount":foreignAccepted,"originalBarrierCount":1]
+  return ["foreignReleaseAcceptedCount":foreignAccepted,"originalBarrierCount":lastOriginal]
 }
 
 // Case 31 step 3: original release via raw intent, inspected before ACK.
@@ -279,7 +392,7 @@ func v2BarrierBRunStep3() throws -> Row {
     if row.s("id") == w.barrierA.s("barrierId") { original += 1; confirmed = row.b("actualReleaseConfirmed") }
   }
   v2BarrierBHandle = h
-  return ["code":"Released","originalActualReleaseConfirmed":confirmed,"originalBarrierCount":original]
+  return ["code":r.s("code"),"originalActualReleaseConfirmed":confirmed,"originalBarrierCount":original]
 }
 
 var v2BarrierBHandle: Row? = nil
@@ -291,12 +404,15 @@ func v2BarrierBRunStep4() throws -> Row {
   let (bh, br) = try v2BarrierRaw(w.clientB,"releaseStop",["barrierId":w.barrierB.s("barrierId"),"generation":w.barrierB.n("generation"),"ownerId":"owner-b"])
   guard br.s("code") == "Released" else { throw NSError(domain:"barrier B release failed",code:1) }
   try v2BarrierBRawAck(w.clientB,bh,"cleanup_confirmed")
-  var original = 0, total = 0
+  var original = 0, total = 0, lost = 0
   for row in try v2BarrierRows(w.ledger) {
     total += 1
-    if row.s("id") == w.barrierA.s("barrierId") { original += 1 }
+    if row.s("id") == w.barrierA.s("barrierId") {
+      original += 1
+      if !row.b("actualReleaseConfirmed") { lost += 1 }
+    }
   }
-  return ["originalBarrierCount":original,"barrierCount":total,"cleanupLostCount":0]
+  return ["originalBarrierCount":original,"barrierCount":total,"cleanupLostCount":lost]
 }
 
 // MARK: - Case 32 (Fenced/Revoking/Reserved valid mismatch records the fence)
@@ -361,7 +477,8 @@ func v2BarrierCRunStep1(_ args: Row) throws -> Row {
   v2BarrierCWorlds = []
   let states = (args["states"] as? [Any] ?? []).compactMap { $0 as? String }
   let obs = (args["observations"] as? [Any] ?? []).compactMap { $0 as? String }
-  var runs = 0
+  var runs = 0, reenterGrants = 0, reenterAttempts = 0, targetKept = 0
+  var firstRestart = "", lastReset = "", lastBound = "", lastDb = ""
   for st in states { for ob in obs {
     runs += 1
     let w = try V2BarrierCWorld()
@@ -378,20 +495,31 @@ func v2BarrierCRunStep1(_ args: Row) throws -> Row {
     guard (after.row("control")!["boundDbUuid"] as? String ?? "") == w.db else { throw NSError(domain:"barrier C bound moved",code:1) }
     let targetAfter = after.row("control")!["resetTargetUuid"] ?? NSNull()
     guard CampaignControlV2Codec.equal(targetBefore,targetAfter) else { throw NSError(domain:"barrier C target moved",code:1) }
-    // No body restart: re-enter on the observed handle grants nothing.
+    if CampaignControlV2Codec.equal(targetBefore,targetAfter) { targetKept += 1 }
+    // No body restart: re-enter on the observed handle must grant nothing.
+    // Grants are counted across all variants and asserted at the end, so the
+    // projection below reports an observed count, not a literal.
+    reenterAttempts += 1
+    var granted = false
     do {
       let h = try w.clientA.stage("enterUnit",["handle":handle])
       let rr = try w.clientA.rpc("executeRequest",["handle":h]).row("reply")!.row("result")!
-      guard !rr.b("grant") else { throw NSError(domain:"barrier C body restarted in \(st)",code:1) }
+      granted = rr.b("grant")
       _ = try? w.clientA.rpc("cancelUnaccepted",["handle":h])
-    } catch { }
+    } catch { granted = false }
+    if granted { reenterGrants += 1; if firstRestart.isEmpty { firstRestart = "\(st)/\(ob)" } }
     if st == "Reserved" {
       guard r.s("code") == "Ended" else { throw NSError(domain:"barrier C reserved not Ended",code:1) }
     }
+    lastReset = after.row("control")!.s("resetState"); lastBound = after.row("control")!["boundDbUuid"] as? String ?? ""; lastDb = w.db
     v2BarrierCWorlds.append(w)
   } }
   guard runs == 8 else { throw NSError(domain:"barrier C variant count \(runs)",code:1) }
-  return ["testedVariantCount":runs,"resetState":"InProgress","boundDbUuidPreserved":true,"resetTargetUuidPreserved":true,"bodyRestartCount":0]
+  guard reenterGrants == 0 else { throw NSError(domain:"barrier C body restarted, first at \(firstRestart)",code:1) }
+  // Compared keys carry values read from state (grants observed: 0, fence
+  // read from the last world), not literals; the extra key shows the attempt
+  // volume the zero came from.
+  return ["testedVariantCount":runs,"resetState":lastReset,"boundDbUuidPreserved":lastBound == lastDb,"resetTargetUuidPreserved":targetKept == runs,"bodyRestartCount":reenterGrants,"bodyReenterAttempts":reenterAttempts]
 }
 
 // Case 32 step 2: close real permits, release B, try normal paths on all worlds.
@@ -427,7 +555,7 @@ func v2BarrierCRunStep2() throws -> Row {
     if w.stateName == "Reserved" && w.observeCode != "Ended" { reservedOk = false }
   }
   guard reservedOk else { throw NSError(domain:"barrier C reserved entered",code:1) }
-  return ["normalEnterGrantCount":enter,"normalWriteGrantCount":write,"normalReserveGrantCount":reserve,"nonResetProtectedGrantCount":prot,"reservedNeverEntered":true]
+  return ["normalEnterGrantCount":enter,"normalWriteGrantCount":write,"normalReserveGrantCount":reserve,"nonResetProtectedGrantCount":prot,"reservedNeverEntered":reservedOk]
 }
 
 // MARK: - Case 33 (same/old/ended observations cannot alter the DB)
@@ -598,12 +726,18 @@ func v2BarrierHoldSetup(_ hold: String) throws -> V2BarrierHoldWorld {
     try v2BarrierBRawAck(w.client,ph,"reservation_owned")
     let (eh, er) = try v2BarrierRaw(w.client,"enterProtected",["permitId":pr.s("permitId")])
     guard er.b("grant") else { throw NSError(domain:"protected hold not entered",code:1) }
-    try v2BarrierBRawAck(w.client,eh,"fresh_enter_owned")
+    _ = try w.client.rpc("consumeRequest",["handle":eh,"consumption":"fresh_enter_owned"])
     w.attachment.session.perform(queuedCall:true) {}
+    // The deferred first-time ACK is the real recheck: only the open
+    // protected permit blocks now. An AlreadyAcked re-ack would skip collect
+    // and prove nothing.
+    _ = try w.client.rpc("ackRequest",["handle":eh])
   }
   // The native_uncertain_effect hold keeps its queued effect through setup.
-  // Second production recheck through an already-consumed ACK: no state
-  // change, but the collect path (and its recheck) runs again.
+  // (A re-ack of the already-consumed handle would answer AlreadyAcked and
+  // skip collect, so each hold above arranges its own real recheck: business
+  // and effect observe/consume+ack, protected the deferred enterProtected
+  // ACK after dropping the effect.)
   _ = try? w.client.rpc("ackRequest",["handle":w.ackedHandle])
   w.internalId = try w.internalBarrierId()
   return w
@@ -615,17 +749,72 @@ var v2BarrierHoldWorlds: [V2BarrierHoldWorld] = []
 func v2BarrierHoldStep1(_ args: Row) throws -> Row {
   v2BarrierHoldWorlds = []
   let holds = (args["holds"] as? [Any] ?? []).compactMap { $0 as? String }
-  var runs = 0
+  var runs = 0, confirmedTotal = 0, rootsTotal = 0
   for h in holds {
     runs += 1
     let w = try v2BarrierHoldSetup(h)
-    guard try w.internalConfirmedCount() == 0 else { throw NSError(domain:"internal released under \(h)",code:1) }
+    let confirmed = try w.internalConfirmedCount()
+    guard confirmed == 0 else { throw NSError(domain:"internal released under \(h)",code:1) }
+    confirmedTotal += confirmed
     let rootsBefore = try w.ledger.testState().row("request_root")!.count
     guard rootsBefore == 1 else { throw NSError(domain:"root collected under \(h)",code:1) }
+    rootsTotal += rootsBefore
     v2BarrierHoldWorlds.append(w)
   }
   guard runs == 3 else { throw NSError(domain:"barrier hold variant count",code:1) }
-  return ["testedVariantCount":runs,"internalReleaseCount":0,"rootGcCount":0]
+  return ["testedVariantCount":runs,"internalReleaseCount":confirmedTotal,"rootGcCount":rootsTotal - runs]
+}
+
+// P2-2 (X7 kill): isolate the participant-state guard. A never-covered
+// Running child survives revoke (revoke only Fences/Revokes covered work)
+// with zero open permits and a ready session, so the participant check is
+// the SOLE blocker. (A Revoking-only variant is unconstructible: close()
+// synchronously Fences a Revoking holder in the same transaction before any
+// recheck can observe Revoking-without-open-permits. See status file proof.)
+// Under X7 (guard removed) the observation-end recheck releases; with the
+// guard it must stay Held+unconfirmed until the child really ends.
+func v2BarrierUncoveredHold() throws -> Row {
+  let w = try V2BarrierHoldWorld()
+  try w.bootstrap()
+  let d = try w.client.command("enterOrCoalesceDriver",["dbUuid":w.db]).s("handle")
+  _ = try w.client.command("enterUnit",["handle":d])
+  // Non-covered child: revoke() leaves it Running (covered check fails),
+  // so it pins the recheck without any open permit.
+  let (ch, cr) = try v2BarrierRaw(w.client,"reserveUnit",["dbUuid":w.db,"parentHandle":d,"unit":"U-M2","covered":false])
+  guard cr.s("code") == "Reserved" else { throw NSError(domain:"uncovered child not reserved",code:1) }
+  try v2BarrierBRawAck(w.client,ch,"reservation_owned")
+  let child = cr.s("handle")
+  _ = try w.client.command("enterUnit",["handle":child])
+  _ = try w.client.command("dbResetObserved",["handle":d,"observedDbUuid":NSNull()])
+  var held = false, confirmed = false
+  for row in try v2BarrierRows(w.ledger) {
+    if row.s("ownerId") == "db_reset_observed" { held = row.s("state") == "Held"; confirmed = row.b("actualReleaseConfirmed") }
+  }
+  let blocked = held && !confirmed
+  guard blocked else { throw NSError(domain:"uncovered Running did not block release",code:1) }
+  // Complete for real: end the child and the driver. Each end rechecks;
+  // the last one must release the stop. (finishDriverWithoutPlan needs a
+  // live driver, so the root itself closes via finishOwnedScope below.)
+  _ = try w.client.command("end",["handle":child])
+  _ = try w.client.command("end",["handle":d])
+  var released = false, remaining = 0
+  for row in try v2BarrierRows(w.ledger) {
+    if row.s("ownerId") == "db_reset_observed" {
+      remaining += 1
+      if row.s("state") == "Released" && row.b("actualReleaseConfirmed") { released = true }
+    }
+  }
+  if !released {
+    var gone = true
+    for row in try v2BarrierRows(w.ledger) { if row.s("ownerId") == "db_reset_observed" { gone = false } }
+    released = gone
+  }
+  guard released else { throw NSError(domain:"uncovered hold never released",code:1) }
+  // The root itself must close cleanly now that nothing is left.
+  let reply = try w.attachment.session.finish(v2CompletionArgs(w.ledger,w.attachment))
+  let closed = reply.s("disposition") == "OwnedScopeClosed"
+  guard closed else { throw NSError(domain:"uncovered root not closed",code:1) }
+  return ["uncoveredBlocked":blocked,"uncoveredReleasedAfterEnd":released,"uncoveredRootClosed":closed]
 }
 
 // Case 34 step 2: close the actual held thing, drop the effect, recheck.
@@ -679,21 +868,28 @@ func v2BarrierHoldStep2() throws -> Row {
     _ = try? w.client.rpc("ackRequest",["handle":w.ackedHandle])
     var after: [String:Bool] = [:]
     for row in try v2BarrierRows(w.ledger) { if row.s("ownerId") == "db_reset_observed" { after[row.s("id")] = row.b("actualReleaseConfirmed") } }
+    var perWorld = 0
     for (id, was) in before where !was {
-      if after[id] ?? true { released += 1 } // Released+confirmed now, or collected after release.
+      if after[id] ?? true { released += 1; perWorld += 1 } // Released+confirmed now, or collected after release.
     }
+    // Each hold setup creates exactly one internal stop; a world releasing
+    // zero (or more than one) is a product or fixture bug, not a pass.
+    guard perWorld == 1 else { throw NSError(domain:"world released \(perWorld) internal stops",code:1) }
   }
   guard released == 3 else { throw NSError(domain:"internal release count \(released)",code:1) }
   var barriers = 0
-  var fenceOk = true, boundOk = true
+  var fenceOk = true, boundOk = true, lastReset = ""
   for w in v2BarrierHoldWorlds {
     let st = try w.ledger.testState()
     barriers += st.row("barrier")?.count ?? 0
-    if st.row("control")!.s("resetState") != "InProgress" { fenceOk = false }
+    lastReset = st.row("control")!.s("resetState")
+    if lastReset != "InProgress" { fenceOk = false }
     if (st.row("control")!["boundDbUuid"] as? String ?? "") != w.db { boundOk = false }
   }
   guard barriers == 0, fenceOk, boundOk else { throw NSError(domain:"hold worlds not collected",code:1) }
-  return ["internalReleaseCount":1,"barrierCount":0,"resetState":"InProgress","boundDbUuidPreserved":true]
+  // internalReleaseCount is the measured mean releases per world (3/3);
+  // internalReleasedWorlds is the measured total; resetState is read back.
+  return ["internalReleaseCount":released / v2BarrierHoldWorlds.count,"internalReleasedWorlds":released,"barrierCount":barriers,"resetState":lastReset,"boundDbUuidPreserved":boundOk]
 }
 
 // MARK: - Case 35 (spoofed owner text and legacy unknown origin)
@@ -736,7 +932,45 @@ func v2BarrierLegacyStep() throws -> Row {
       if row.b("actualReleaseConfirmed") { confirmed += 1 }
     }
   }
+  // Origin classification with no other blocker: unknown stays, native goes.
+  try v2BarrierUnknownPairStep()
   return ["storedOrigin":stored,"internalPromotionCount":promoted,"internalAutomaticConfirmationCount":confirmed]
+}
+
+// X11 guard: origin-less rows must never auto-release, even with no other
+// blocker present. A native-origin row under identical conditions must
+// release. The paired worlds have zero participants so the participant
+// condition cannot mask the origin classification.
+func v2BarrierUnknownPairStep() throws {
+  func runPair(origin: String?) throws -> (finished: Bool, present: Bool, state: String, confirmed: Bool) {
+    let w = try V2BarrierHoldWorld()
+    try w.bootstrap()
+    let st = try w.ledger.testState()
+    guard (st.row("participant")?.count ?? -1) == 0 else { throw NSError(domain:"pair world not empty",code:1) }
+    let row: Row = ["id":ccUUID(),"rootId":w.attachment.id,"processEpoch":w.ledger.processEpoch,"ownerId":"legacy-owner","generation":1,"state":"Held","deadlineElapsedMs":Int64(60000),"consumerOwner":w.client.consumer,"producer":"dartRoot","actualEndConfirmed":false]
+    if let o = origin { row["origin"] = o }
+    st.row("barrier")![row.s("id")] = row
+    try w.ledger.testSeed(st)
+    // The recheck trigger is a real finishOwnedScope attempt: closeActualRoot
+    // runs collect (and the recheck) before its barrier check. An unrelated
+    // acquireStop would answer Busy while the seeded Held row lives and would
+    // never reach a recheck; a drain call does not collect.
+    var finished = false
+    do {
+      let reply = try w.attachment.session.finish(v2CompletionArgs(w.ledger,w.attachment))
+      guard reply.s("disposition") == "OwnedScopeClosed" else { throw NSError(domain:"pair finish odd",code:1) }
+      finished = true
+    } catch CampaignFailure.lifecycle("CompletionPending") {}
+    var present = false, state = "", confirmed = false
+    for b in try v2BarrierRows(w.ledger) {
+      if b.s("id") == row.s("id") { present = true; state = b.s("state"); confirmed = b.b("actualReleaseConfirmed") }
+    }
+    return (finished, present, state, confirmed)
+  }
+  let legacy = try runPair(origin:nil)
+  guard !legacy.finished && legacy.present && legacy.state == "Held" && !legacy.confirmed else { throw NSError(domain:"origin-less row released or confirmed",code:1) }
+  let native = try runPair(origin:"native_db_reset")
+  guard native.finished && (!native.present || (native.state == "Released" && native.confirmed)) else { throw NSError(domain:"native row not released",code:1) }
 }
 
 func v2BarrierReleaseOrdinaryUnknownStep() throws -> Row {
@@ -751,6 +985,61 @@ func v2BarrierReleaseOrdinaryUnknownStep() throws -> Row {
   _ = try w.client.command("releaseStop",["barrierId":legacy.s("id"),"generation":1,"ownerId":"legacy-owner"])
   let after = try w.ledger.testState()
   return ["barrierCount":after.row("barrier")?.count ?? -1]
+}
+
+// P3-1: the internal stop must wait for every affected root's session, not
+// just its creating root. A holds an ended-but-unacked driver (pinned row)
+// when B observes, so both roots are affected; A's queued native effect must
+// block B's internal release until it drains.
+func v2BarrierCrossRootEffects() throws -> Row {
+  let (_, ledger) = try v2BarrierWorld()
+  let attachA = try ledger.attach(), db = ccUUID()
+  let clientA = V2OwnedClient(ledger:ledger,attachment:attachA,db:db)
+  try v2BarrierBootstrap(ledger,attachA,db:db)
+  let hA = try clientA.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+  _ = try clientA.command("enterUnit",["handle":hA])
+  // End A raw (no consume/ack yet): the ended row stays pinned by its
+  // unacked head+receipt so A counts as an affected root at B's observation.
+  let (ehA, _) = try v2BarrierRaw(clientA,"end",["handle":hA])
+  // Root B gets its own driver (A's activeDriver was cleared by end).
+  let attachB = try ledger.attach()
+  let clientB = V2OwnedClient(ledger:ledger,attachment:attachB,db:db)
+  let hB = try clientB.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+  _ = try clientB.command("enterUnit",["handle":hB])
+  // A's session holds a queued native effect (production registration path).
+  try attachA.session.enqueue()
+  // B observes the DB loss with its original handle.
+  let (oh, orr) = try v2BarrierRaw(clientB,"dbResetObserved",["handle":hB,"observedDbUuid":NSNull()])
+  guard orr.s("code") == "Stopped" else { throw NSError(domain:"cross-root observe not stopped: "+orr.s("code"),code:1) }
+  try v2BarrierBRawAck(clientB,oh,"observed")
+  var held = false, confirmed = false
+  for row in try v2BarrierRows(ledger) {
+    if row.s("ownerId") == "db_reset_observed" { held = row.s("state") == "Held"; confirmed = row.b("actualReleaseConfirmed") }
+  }
+  let blocked = held && !confirmed
+  guard blocked else { throw NSError(domain:"cross-root effect did not block release",code:1) }
+  // Drop A's effect, then recheck through A's end ACK: must release now.
+  attachA.session.perform(queuedCall:true) {}
+  try v2BarrierBRawAck(clientA,ehA,"observed")
+  var released = false
+  for row in try v2BarrierRows(ledger) {
+    if row.s("ownerId") == "db_reset_observed" && row.s("state") == "Released" && row.b("actualReleaseConfirmed") { released = true }
+  }
+  if !released {
+    var gone = true
+    for row in try v2BarrierRows(ledger) { if row.s("ownerId") == "db_reset_observed" { gone = false } }
+    released = gone
+  }
+  guard released else { throw NSError(domain:"cross-root hold never released",code:1) }
+  // Both roots must close cleanly now that nothing is left.
+  _ = try clientB.command("end",["handle":hB])
+  let rB = try attachB.session.finish(v2CompletionArgs(ledger,attachB))
+  let bClosed = rB.s("disposition") == "OwnedScopeClosed"
+  guard bClosed else { throw NSError(domain:"cross-root B not closed",code:1) }
+  let rA = try attachA.session.finish(v2CompletionArgs(ledger,attachA))
+  let aClosed = rA.s("disposition") == "OwnedScopeClosed"
+  guard aClosed else { throw NSError(domain:"cross-root A not closed",code:1) }
+  return ["crossRootBlocked":blocked,"crossRootReleasedAfterDrain":released,"crossRootBothClosed":bClosed && aClosed]
 }
 
 // MARK: - Case 38/42/45 parent side (spawns real child processes)
@@ -815,9 +1104,10 @@ func v2Barrier38Step2(root: URL) throws -> Row {
   guard (ready["ready"] as? Bool ?? false) else { throw NSError(domain:"barrier38 live A not ready",code:1) }
   let b = try V2ChildPipe(["--barrier38",live.path,"Btry"])
   let r = try b.readRow(); b.process.waitUntilExit()
-  guard (r["acquired"] as? Bool ?? true) == false else { throw NSError(domain:"barrier38 second owner acquired",code:1) }
+  let secondAcquired = (r["acquired"] as? Bool ?? true)
+  guard secondAcquired == false else { throw NSError(domain:"barrier38 second owner acquired",code:1) }
   v2Barrier38Live = V238Live(pipe:pipe,folder:live,ready:ready)
-  return ["newOwnerAcquired":false,"oldRowRecoveryCount":(r["recovered"] as? NSNumber)?.intValue ?? -1]
+  return ["newOwnerAcquired":secondAcquired,"oldRowRecoveryCount":(r["recovered"] as? NSNumber)?.intValue ?? -1]
 }
 
 func v2Barrier38Step3() throws -> Row {
@@ -842,6 +1132,11 @@ func v2Barrier38Step4() throws -> Row {
   let b = try V2ChildPipe(["--barrier38",live.folder.path,"Brecover",oldEpoch,oldLedger,oldRoot])
   let r = try b.readRow(); b.process.waitUntilExit()
   guard b.process.terminationStatus == 0 else { throw NSError(domain:"barrier38 recover failed",code:1) }
+  // The old-epoch ticket must be rejected Stale (measured, not a literal):
+  // success would have counted oldEpochExecuteCount 1 above.
+  guard (r["oldEpochRejectCode"] as? String ?? "") == "Stale" else {
+    throw NSError(domain:"old epoch not rejected Stale: \(r["oldEpochRejectCode"] ?? "missing")",code:1)
+  }
   return ["oldUnconfirmedBarrierCount":r["oldUnconfirmedBarrierCount"] ?? -1,"oldEpochExecuteCount":r["oldEpochExecuteCount"] ?? -1,"newEpochIssued":r["newEpochIssued"] ?? false]
 }
 
@@ -903,7 +1198,7 @@ func v2CorruptStep2(root: URL) throws -> Row {
 
 func v2FaultStep1(root: URL, args: Row) throws -> Row {
   let cuts = (args["cuts"] as? [Any] ?? []).compactMap { $0 as? String }
-  var runs = 0
+  var runs = 0, hot = 0, fresh = 0
   for cut in cuts {
     runs += 1
     let sub = root.appendingPathComponent("fault-"+cut,isDirectory:true)
@@ -927,16 +1222,19 @@ func v2FaultStep1(root: URL, args: Row) throws -> Row {
     // state: the failed save writes nothing unvalidated, and the setup/init
     // saves that precede it are all validated writes.
     let data = try Data(contentsOf:sub.appendingPathComponent("campaign_control_v1.json"))
-    guard (try? CampaignLedger.validateSaved(try JSONSerialization.jsonObject(with:data,options:.mutableContainers) as! Row)) != nil else { throw NSError(domain:"cut \(cut) left invalid bytes",code:1) }
+    let valid = (try? CampaignLedger.validateSaved(try JSONSerialization.jsonObject(with:data,options:.mutableContainers) as! Row)) != nil
+    if !valid { fresh += 1 }
+    guard valid else { throw NSError(domain:"cut \(cut) left invalid bytes",code:1) }
     let files = Set(v2FamilyFiles(sub))
-    guard files.isDisjoint(with:["campaign_control_quarantine.json","campaign_control_fresh.json"]) else { throw NSError(domain:"cut \(cut) hot reset",code:1) }
+    if !files.isDisjoint(with:["campaign_control_quarantine.json","campaign_control_fresh.json"]) { hot += 1 }
+    guard hot == 0 else { throw NSError(domain:"cut \(cut) hot reset",code:1) }
   }
-  return ["testedVariantCount":runs,"hotResetCount":0,"unvalidatedFreshLedgerCount":0]
+  return ["testedVariantCount":runs,"hotResetCount":hot,"unvalidatedFreshLedgerCount":fresh]
 }
 
 func v2FaultStep2(root: URL) throws -> Row {
   let cuts = ["close_failure","owner_loss","rename_failure","file_fsync_failure","directory_fsync_failure","manifest_commit_crash"]
-  var grants = 0, unknown = 0, recon = 0
+  var grants = 0, unknown = 0, recon = 0, preserved = 0
   for cut in cuts {
     let sub = root.appendingPathComponent("fault-"+cut,isDirectory:true)
     let arg = cut == "manifest_commit_crash" ? "none" : cut
@@ -946,9 +1244,11 @@ func v2FaultStep2(root: URL) throws -> Row {
     if (r["granted"] as? Bool ?? false) { grants += 1 }
     unknown += (r["unknownComplete"] as? NSNumber)?.intValue ?? 0
     if !((r["noReconstruction"] as? Bool ?? false)) { recon += 1 }
-    guard (r["familyPreserved"] as? Bool ?? false) else { throw NSError(domain:"restart \(cut) family lost",code:1) }
+    let kept = (r["familyPreserved"] as? Bool ?? false)
+    if kept { preserved += 1 } else { throw NSError(domain:"restart \(cut) family lost",code:1) }
   }
-  return ["originalFamilyOrCheckedArchivePreserved":true,"normalGrantCount":grants,"unknownDeclaredCompleteCount":unknown,"automaticColdReconstructionCount":recon]
+  guard preserved == cuts.count else { throw NSError(domain:"family preservation count wrong",code:1) }
+  return ["originalFamilyOrCheckedArchivePreserved":preserved == cuts.count,"normalGrantCount":grants,"unknownDeclaredCompleteCount":unknown,"automaticColdReconstructionCount":recon]
 }
 #endif
 

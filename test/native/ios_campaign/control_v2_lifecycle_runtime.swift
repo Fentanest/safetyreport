@@ -136,11 +136,11 @@ extension V2NativeBackend {
   }
 }
 
-// P2-1 (decision pending — this test FAILS now): dbResetObserved creates an
-// ownerless barrier that nothing can release, so the root stays
-// CompletionPending forever. Adapted from the reviewer's rv_probe.swift.
-// Kept out of the default bundle (run only via --p2-1-probe) so it does not
-// gate other stages. DO NOT fix by forcing actualReleaseConfirmed to true.
+// P2-1 A (regression: stays passing): dbResetObserved creates an internal
+// stop that the production rechecks release without another owner, so the
+// root closes. Adapted from the reviewer's rv_probe.swift. Kept out of the
+// default bundle (run only via --p2-1-probe) since it advances the clock.
+// Repairing this by forcing actualReleaseConfirmed to true is forbidden.
 func v2DbResetBarrierOrphanProbe() throws {
   var clock: Int64 = 1000
   let ledger = try CampaignLedger(saved:nil,elapsed:{clock},ownerValid:{true},persist:{_ in})
@@ -200,11 +200,11 @@ func v2BarrierCaseBLateRelease() throws {
   print("PASS B late release confirms Released, both barriers/roots collected")
 }
 
-// P2-1 case C (FAILS now — decision pending, do not repair before contract SHA):
-// A driver Running, B acquires (A Fenced), A reports DB loss with its original
-// handle (observedDbUuid null). The valid mismatch must reach the DB fence even
-// though the participant is Fenced: resetState InProgress and no new general
-// grant afterwards. DO NOT fix by forcing reset Ready or Ended mapping.
+// P2-1 case C (regression: stays passing): A driver Running, B acquires (A
+// Fenced), A reports DB loss with its original handle (observedDbUuid null).
+// The valid mismatch reaches the DB fence even though the participant is
+// Fenced: resetState InProgress and no new general grant afterwards.
+// Repairing this by forcing reset Ready or Ended mapping is forbidden.
 func v2BarrierCaseCFencedObserved() throws {
   let clock: Int64 = 1000
   let ledger = try CampaignLedger(saved:nil,elapsed:{clock},ownerValid:{true},persist:{_ in})
