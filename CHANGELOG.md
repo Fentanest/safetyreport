@@ -1,3 +1,8 @@
+## 2026-11-15 — 저장된 역사 ACK field 규칙의 원 검증 공유
+
+- 기존 ACK의 event ID·projection·durable status/receipt field 규칙을 순수 함수로 분리해 정상 해석과 역사 journal projection 읽기가 공유한다. 전체 ACK나 durable 성공 flag를 만들어내지 않고 저장된 field만 반환한다.
+- 기존 계약 vector와 정상/역사 field 대조8건 통과·분석0. 정상 ID/projection/durable 검사 호출을 각각 제거한 변이3개가 invalid_ack 값 단언으로 실패했다. v3 수신·서명·현재 서버 권한 증거로 재사용하지 않는다.
+
 ## 2026-11-15 — 원 H/proof·이력의 복구 읽기 연결
 
 - 실제 legacy 처리에서 만든 H·index·disposition·history를 원 순수 validator로 연결해 지원한다. 예약이면 event/서명을 만들지 않고, 현재 alias/head가 옮겨가도 원 H 관측과 원 서명 본문을 그대로 비교한다.
