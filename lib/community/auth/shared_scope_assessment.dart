@@ -11,7 +11,9 @@ part 'local_official_scope.dart';
 /// One bounded local change receipt + unresolved remote scope references, in
 /// existing meta. It is NOT another auth authority, queue or execution ledger.
 const sharedScopeChangeRecordKey = 'official_account_change_shared_scope_v1';
-const sharedScopeAccessReason = 'official_account_change_required';
+// Existing sharing-only reason: personal collection ignores it; original shared
+// writers still fail the changed access revision and canonical auth generation.
+const sharedScopeAccessReason = 'reauth_required';
 
 String _scopeStamp(Object? value) =>
     sha256.convert(utf8.encode(jsonEncode(value))).toString();

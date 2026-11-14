@@ -210,7 +210,7 @@ void main() {
         expect(await f.store.meta('local_dataset_id'), 'local');
         expect(
           await f.store.meta('access_explicit_denial_v1'),
-          sharedScopeAccessReason,
+          'reauth_required',
         );
         final receipt = jsonDecode(
           (await f.store.meta(sharedScopeChangeRecordKey))!,
