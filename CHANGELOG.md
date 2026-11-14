@@ -1,3 +1,9 @@
+## 2026-11-15 — 폐지된 campaign v3 시험의 남는 요구 실행
+
+- active candidate/audit/replay/renewal 차량 시험 원문3개를 .reference로 보존하고 폐지/남는 요구 대응표를 추가했다. campaign entry는 SQL/session/sequence/sign/HTTP0, 정상 원문은 독립 ID/revision으로1회·재개추가0을 실제SQLite/production wire·정상업로더로 확인한다.
+- batch/renewal/canonical·ACK/receipt·head/reverse index loss·quarantine/superseded 및 실제 owner/grant/run/manifest 변화·반복reopen 형태42건 통과·분석0. 원 full body/ACK/receipt 보존과 retired receipt 조회0을 단언한다. 제거된 scheduling index는 증거와 구별한다.
+- 일반 전송의 별도 경합·동일tx·revision 요구를 폐지로 돌리지 않는다. 추가 normal resume·PORT lane 대응의 실행 상태는 계속 별도로 정리한다.
+
 ## 2026-11-15 — 옛 campaign 원문이 normal alias로 전송되지 않게 수리
 
 - RetiredProductOrigins가 batch-only/renewal-only의 원 purpose/generation/manifest도 읽도록 고쳤다. normal처럼 보이는 head가 옛 campaign ID를 가리켜도 재사용하지 않고 새 normal ID·단조 revision으로 한 번 전송하며 원 signed body는 보존한다.
