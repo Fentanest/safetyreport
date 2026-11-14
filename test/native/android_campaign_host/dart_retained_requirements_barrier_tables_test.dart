@@ -13,6 +13,7 @@
 // - never_entered is not a host snapshot string: the end state (Ended +
 //   participant 0) is asserted instead. processGone has no host op and is
 //   not covered (no process-death simulation on demand).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -978,7 +979,7 @@ void main() {
   });
 
   group('fault transparency (ch8 narrow port)', () {
-    test('injected native fault surfaces as ControlError and is never masked', () async {
+    test('injected native fault surfaces and never resolves silently', () async {
       final a = controlV2NewNonce();
       final held = await raw('acquireStop', {
         'ownerId': 'o1',
@@ -991,21 +992,114 @@ void main() {
         'businessMethod': 'releaseStop',
         'point': 'before_receipt',
       });
-      // The fault surfaces as a ControlError instead of a silent success or
-      // a masked retry. The barrier is NOT auto-released by the failure.
-      // (v1's persistent trigger poisoned the process until restart; the
-      // host seed is one-shot, so that half stays unported — see bound-map.
-      // The refused intent wedges the settle lane, so host rows are the
-      // only assertions after it.)
-      await expectLater(
-        raw('releaseStop', {
+      // The one-shot AOSP inject_tx_failure hook throws StorageWait (not
+      // Fault): the fault surfaces instead of a silent success or a masked
+      // retry, and the barrier is NOT auto-released. See the corrupted-store
+      // test below for the persistent Fault half. The refused intent wedges
+      // the settle lane, so host rows are the only assertions after it.
+      Object? code;
+      try {
+        await raw('releaseStop', {
           'barrierId': id,
           'ownerId': 'o1',
           'generation': gen,
-        }, a),
-        throwsA(isA<ControlError>()),
-      );
+        }, a);
+      } on ControlError catch (e) {
+        code = e.code;
+      }
+      expect(code, 'StorageWait');
       expect((await rows())['barrier'], 1);
+    });
+
+    test('corrupted store stays Fault with no resurrection in the same process', () async {
+      final consumer = controlV2NewNonce();
+      final handle = await enterDriver(consumer);
+      expect(
+        (await raw('enterUnit', {'handle': handle}, consumer)).code,
+        'Running',
+      );
+      // Real damage, not a seeded flag: rewrite the participant row's state
+      // to a value outside the native enum while the host is idle between
+      // RPCs. The next native read latches the process fault flag
+      // (CampaignLedger stored()/tx/checkOwner), so every later call in the
+      // same process keeps failing with Fault — no resurrection.
+      final db = await databaseFactoryFfi.openDatabase(
+        '${host.directory.path}/android-control.db',
+      );
+      try {
+        final found = await db.rawQuery(
+          'SELECT body FROM participant WHERE id=?',
+          [handle],
+        );
+        expect(found, hasLength(1));
+        final body =
+            Map<String, Object?>.from(
+              jsonDecode(found.single['body'] as String) as Map,
+            );
+        expect(body['state'], 'Running');
+        body['state'] = 'BogusState';
+        expect(
+          await db.rawUpdate(
+            'UPDATE participant SET body=? WHERE id=?',
+            [jsonEncode(body), handle],
+          ),
+          1,
+        );
+      } finally {
+        await db.close();
+      }
+      Future<String> codeOf(Future<ControlReply> Function() run) async {
+        try {
+          final reply = await run();
+          return 'OK:${reply.code}';
+        } on ControlError catch (e) {
+          return '${e.code}:${e.message}';
+        }
+      }
+      // First touch after corruption: native Fault (message null proves
+      // it is not a lane Wait translation), and the latch engages.
+      expect(
+        await codeOf(() => raw('heartbeat', {'handle': handle}, consumer)),
+        'Fault:null',
+      );
+      // The latched process never resurrects: status and end keep failing
+      // with native Fault in the same process (lane-free calls, so this is
+      // the native latch — not the client lane wedge).
+      expect(await codeOf(() => client.status()), startsWith('Fault'));
+      expect(
+        await codeOf(() => raw('end', {'handle': handle}, consumer)),
+        startsWith('Fault'),
+      );
+      // A fresh client has clean lanes: its calls reach the faulted native
+      // directly and also fail with Fault — the latch is process-wide, not
+      // per-transport.
+      final fresh = CampaignControlClient(
+        (method, args) => host.invoke(method, args),
+        newRequestId: controlV2NewNonce,
+        broker: OwnershipBroker(),
+      );
+      Future<String> freshCode(Future<ControlReply> Function() run) async {
+        try {
+          final reply = await run();
+          return 'OK:${reply.code}';
+        } on ControlError catch (e) {
+          return '${e.code}:${e.message}';
+        }
+      }
+      expect(await freshCode(() => fresh.status()), 'Fault:null');
+      expect(
+        await freshCode(
+          () => fresh.execute(
+            fresh.request(
+              method: 'enterOrCoalesceDriver',
+              payload: {'dbUuid': _uuid},
+              consumerOwner: controlV2NewNonce(),
+              consume: (_, _) => ControlConsumption.observed,
+            ),
+          ),
+        ),
+        'Fault:null',
+      );
     });
   });
 }
