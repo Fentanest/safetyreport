@@ -1,4 +1,5 @@
 import '../gate/status_read_cache.dart';
+import '../auth/auth_commit_fence.dart' show AuthExecutionContext;
 import '../cloud_availability.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -108,6 +109,7 @@ class V3Http
     this.sendBudget,
     this.ownershipGate,
     this.statusReads,
+    this.responseTimeout = const Duration(seconds: 30),
   }) : _client = client;
 
   /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this
@@ -128,6 +130,9 @@ class V3Http
   /// 첫 시도·401 재시도마다 호출되며, false면 보내지 않고
   /// `budget_exhausted`(retryable)를 던진다. null이면 제한 없다.
   final V3SendGate? sendGate;
+
+  /// Caller wait per header/body phase; the registered actual lifetime has no timeout.
+  final Duration responseTimeout;
   OwnershipUploadGate? ownershipGate;
   OwnershipUploadGate? _ownership() =>
       ownershipGate ??= OwnershipUploadGate.forCurrentUnit();
@@ -364,11 +369,13 @@ class V3Http
     );
     String? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
+      final abort = Completer<void>();
       final packet = FrozenPacket(
         kind: kind,
         route: route,
         body: body,
         compressed: compressed,
+        abortTrigger: abort.future,
         preparationStamp: body['request_id'] is String
             ? (_stampByRequest[body['request_id']] ??
                   (_pinsEvicted ? 'unknown-pin' : null))
@@ -397,16 +404,77 @@ class V3Http
           );
         }
       }
-      final response = await (await egress.submit(packet, prepared)).response;
-      final responseBytes = <int>[];
-      await (() async {
-        await for (final chunk in response.stream) {
-          if (responseBytes.length + chunk.length > 1024 * 1024) {
-            throw const FormatException('response_too_large');
+      final headersReady = Completer<void>();
+      void abortRequest() {
+        if (!abort.isCompleted) abort.complete();
+      }
+
+      // Enroll BEFORE submit can enter its one raw sink. Header completion is
+      // not request completion: the same source Future owns the bounded body.
+      Future<({http.StreamedResponse response, List<int> bytes})>
+      rawStart() async {
+        try {
+          final response = await (await egress.submit(
+            packet,
+            prepared,
+          )).actualResponse;
+          headersReady.complete();
+          final bytes = <int>[];
+          await for (final chunk in response.stream) {
+            if (bytes.length + chunk.length > 1024 * 1024) {
+              throw const FormatException('response_too_large');
+            }
+            bytes.addAll(chunk);
           }
-          responseBytes.addAll(chunk);
+          return (response: response, bytes: bytes);
+        } catch (error, stack) {
+          if (!headersReady.isCompleted) {
+            headersReady.completeError(error, stack);
+          }
+          rethrow;
         }
-      })().timeout(const Duration(seconds: 30));
+      }
+
+      final headerWait = headersReady.future.timeout(
+        responseTimeout,
+        onTimeout: () {
+          abortRequest();
+          throw TimeoutException('response_headers_timeout', responseTimeout);
+        },
+      );
+      final execution = AuthExecutionContext.current;
+      final actual =
+          Future<({http.StreamedResponse response, List<int> bytes})>.sync(
+            () =>
+                execution == null ? rawStart() : execution.runActual(rawStart),
+          );
+      // Observe the ORIGINAL result even if headers/caller timed out before it
+      // could be awaited. This does not replace its value/error or settle it.
+      actual.then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stack) {
+          if (!headersReady.isCompleted) {
+            headersReady.completeError(error, stack);
+          }
+        },
+      );
+      late final ({http.StreamedResponse response, List<int> bytes}) completed;
+      try {
+        await headerWait;
+        completed = await actual.timeout(
+          responseTimeout,
+          onTimeout: () {
+            abortRequest();
+            throw TimeoutException('response_body_timeout', responseTimeout);
+          },
+        );
+      } catch (_) {
+        abortRequest();
+        prepared.reservation.cancel();
+        rethrow;
+      }
+      final response = completed.response;
+      final responseBytes = completed.bytes;
       if (response.statusCode == 401 && attempt == 0) {
         statusReads?.invalidate();
         rejected = access;

@@ -14,7 +14,7 @@ one-use 검사, 요청 bytes, 기존 AbortableRequest/abortTrigger는 바꾸지 
 
 | 직접/간접 사용처 | 기존 의미 |
 |---|---|
-| `v3/client.dart` `_post` | 모든 post/status-cache load/nonce/session, 401 재시도도 하나의 egress.submit. 현재는 response 30초 뒤 body stream 30초. 후속 runActual 결합에서 actualResponse+body 전체를 등록 |
+| `v3/client.dart` `_post` | 모든 post/status-cache load/nonce/session, 401 재시도도 하나의 egress.submit. actualResponse와 bounded body 전체를 runActual에 시작 전 등록. caller만 header/body 각 30초 timed view |
 | `ownership/egress_http.dart` `sendStreamedViaEgress` | cloud 없는 반환과 cloud.complete callback 두 분기 모두 response를 한 번 읽음. 호출자 30초 view 유지 |
 | `ownership/egress_http.dart` `sendViaEgress` | 위 stream을 Response.fromStream으로 읽고 외부 timeout을 적용. onActual은 기존 내부 header timed view를 포함하는 한계가 있음(아래) |
 | `CommunityIngestClient._viaEgress` | sendStreamedViaEgress 직접 사용; 기존 v1/v2 bytes/abort 및 body 처리 유지 |
@@ -44,3 +44,20 @@ runActual API 결합 단계에서 별도로 검증한다.
 non-V3 `sendViaEgress.onActual`은 내부 stream adapter가 timed response를 사용하므로
 헤더 timeout을 포함하는 기존 한계가 남는다. 이번 변경으로 전역 auth/non-V3 수명 보장까지
 PASS라고 하지 않는다. 이 경계는 CONTROL/총괄에게 전달했다.
+
+## V3Http 결합 시험
+
+V3Http는 `egress.submit → actualResponse → 최대 1MiB body stream`을 하나의 원
+Future로 등록한다. caller header/body timeout은 abortTrigger를 완료하고 예약을 취소한다.
+실제 sink가 취소를 무시하면 원 slot은 실제 EOF/오류까지 남는다. 늦은 오류 observer는
+slot을 정착시키며 caller 결과를 성공으로 바꾸지 않는다. current가 없는 합법 auth/시험
+요청은 그대로 실행하고 native unit/ticket을 만들지 않는다.
+
+`http_actual_lifetime_test.dart`는 timeout 뒤 body EOF join, 늦은 header error,
+current-null 경로, 계정 변경의 실제 HTTP join 뒤 late ACK 쓰기 거절·원 batch 보존을
+단언한다. native port는 fake이며 실제 SQLite/common authority를 사용한다. 정상 JSON
+runtime 전체가 unit 안에서만 실행되는 배선은 별도 작업으로 아직 미완료다.
+
+취소를 무시한 sink에 대한 강제 End 시간 상한/추가 watchdog은 없다. caller timeout은
+있어도 account-change drain은 실제 HTTP가 끝나지 않으면 기다린다. 이 한계를 timeout으로
+실제 종료처럼 꾸미지 않는다. non-V3 adapter의 위 한계도 그대로다.
