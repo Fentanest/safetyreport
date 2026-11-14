@@ -1,3 +1,9 @@
+## 2026-11-14 — 복구 DTO와 선택된 플랫폼 시험 집계
+
+- 동결 optlink-4의 복구 상태·원 program·읽기 전용 sequence/key 응답을 typed 모델로 디코딩한다. 관찰 DTO는 실행 권한이나 source 검증 proof를 발급하지 않으며, 부재를 sequence 0으로 바꾸지 않는다.
+- 시험 profile은 schema/golden의 D227·D228 선택값 일치를 필수로 확인한다. Android 60개, iOS 실행 47개와 미구현 보류 13개를 구분하고, case59는 선택된 예외 분기만 실행한다. 보류를 표현할 수 없는 옛 void runner는 조용히 통과하지 않는다.
+- DTO·profile·자산 시험 37건과 변경 5파일 분석 0건을 확인했다. 실제 source 승인·복구 실행·절단점 시험은 후속 구현 항목이다.
+
 ## 2026-11-14 — typed 제어·worker 관측의 상관 기록 복구
 
 - v2 전송에서 빠졌던 call/reply/error의 상관 기록을 복구하고 실제 채널 이름을 구분했다. worker ready/finish도 각 시도마다 같은 call ID로 짝을 남기며 원 codec 검증·completion ACK 조건을 유지한다.
