@@ -609,6 +609,10 @@ class SyncOperationAdmission {
   /// 현재 normal 수집 owner만 SQL 참가권을 발급한다. 계정 변경 가드·다른
   /// isolate·소멸한 owner·봉쇄된 owner에게는 발급하지 않는다.
   /// lease 읽기만으로 합류권을 추정하지 않는다.
+  ///
+  /// 참가권은 개인 수집 owner의 SQL 범위일 뿐 공유 허가가 아니다 —
+  /// 공유 쓰기 허가(소유 보류 포함)는 공유 쓰기 권한 장치
+  /// (CONTROL `NormalProductAuthority`)가 판정한다 (D220).
   static SyncSqlParticipation? issueSqlParticipation() {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     if (owner == null ||

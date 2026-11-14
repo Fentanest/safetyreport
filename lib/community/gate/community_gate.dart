@@ -808,7 +808,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     invalidate('consent_revoked');
     await _prepareLocalUse(consentDenied: true);
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
-    _notice = '철회하는 중이에요. 서버에서 확인되면 카카오 로그인부터 다시 시작해요.';
+    _notice = '철회하는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.';
     await _deactivate('consent_revoked');
     _notifyIfChanged();
   }

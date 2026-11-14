@@ -265,34 +265,11 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     if (mounted) await _loadServer();
   }
 
-  Future<void> _openLogin() async {
-    await _auth.load();
-    if (!mounted) return;
-    final gate = context.read<CommunityGate?>();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (loginContext) => CommunityOnboardingScreen(
-          auth: _auth,
-          gate: gate,
-          accountClient: gate?.accountClient,
-          returnable: true,
-          clientServer: widget.isClient
-              ? (baseUrl: widget.serverBaseUrl, apiKey: widget.serverApiKey)
-              : null,
-          onNext: () async {
-            if (gate != null && !(await gate.requireFresh()).canEnter) return;
-            if (loginContext.mounted) Navigator.of(loginContext).pop();
-          },
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (widget.isClient) {
-      await _loadServer();
-    } else {
-      await _retryLocal();
-    }
-  }
+  /// D219: 개인 재수집에는 로그인이 필요 없다(공유와 분리). 공유 쪽이 준비되지
+  /// 않았으면 지도 탭 안내만 보이고 로그인 화면을 열지 않는다.
+  /// 연동으로 들어가는 길은 지도 탭 버튼 하나뿐이다.
+  static const String mapTabSharingNotice =
+      '공유 연결이 필요해요. 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작하면 다시 확인할 수 있어요.';
 
   Future<void> _takeOverLocal() async {
     final gate = context.read<CommunityGate?>();
@@ -532,10 +509,12 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
             child: Text(rebuild.stopping ? '중단 확인 중...' : '일시정지'),
           ),
         if (!executing && rebuild.manifestFailure?.actionLabel != null)
-          FilledButton(
-            key: const Key('rebuildRecoveryAction'),
-            onPressed: _busy ? null : () => _run(_openLogin),
-            child: Text(rebuild.manifestFailure!.actionLabel!),
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              mapTabSharingNotice,
+              style: TextStyle(fontSize: 12.5),
+            ),
           ),
         if (!executing &&
             rebuild.manifestFailure?.action == RebuildRecoveryAction.connection)
@@ -596,17 +575,22 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       return const Center(child: CircularProgressIndicator());
     }
     if (_recoveryCode != null) {
+      if (_recoveryCode == 'user_token_required') {
+        // D219: 로그인 화면을 열지 않는다. 연동 진입은 지도 탭 버튼 하나뿐이다.
+        return const Text(
+          mapTabSharingNotice,
+          style: TextStyle(fontSize: 13, height: 1.5),
+        );
+      }
       return FilledButton(
         onPressed: _busy
             ? null
             : () => _run(switch (_recoveryCode) {
                 'server_login_required' => _openServerLogin,
-                'user_token_required' => _openLogin,
                 _ => _loadServer,
               }),
         child: Text(switch (_recoveryCode) {
           'server_login_required' => '연결된 기기의 카카오 로그인',
-          'user_token_required' => '카카오 로그인 화면으로 이동',
           _ => '다시 시도',
         }),
       );
