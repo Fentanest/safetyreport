@@ -1282,7 +1282,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         Text(
           '공유하지 않아도 앱을 계속 쓸 수 있어요.',
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 12,
             color: context.sr.textSecondary,
             height: 1.3,
           ),
