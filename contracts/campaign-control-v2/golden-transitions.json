@@ -5404,5 +5404,17 @@
         }
       }
     }
+  ],
+  "engineOrphanWireExamples": [
+    {
+      "method": "awaitBootstrapAvailability",
+      "args": {
+        "protocol": 2
+      }
+    },
+    {
+      "disposition": "BootstrapAvailable",
+      "grant": false
+    }
   ]
 }

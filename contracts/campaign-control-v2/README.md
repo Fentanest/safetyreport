@@ -375,6 +375,10 @@ reply waits for actual progress. Handler never awaits finish. L1 stays unresolve
 [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) is normative. Detach seals admission only; native
 BootstrapIoOwner (ReservedNoIo/ActiveIo/IoDrained) binds the capability to the actual
 storage lease admitted BEFORE first I/O (optional `controlBootstrap` on existing storage
-dbConnect/dbBorrow). Native DetachedBootstrapDrained CAS-removes it after real release;
-B continues in the same process/epochs. Bootstrap-only roots get source-lost disposition
-(L1 resolved there). Business24/channel12/case60 unchanged; no control wire added.
+dbConnect/dbBorrow, first admit proven on the same engine's BinaryMessenger identity).
+Native DetachedBootstrapDrained CAS-removes it after real release; B continues in the same
+process/epochs and waits through ONE wake-only lifecycle method awaitBootstrapAvailability
+(channel 12→13, business24/case60 unchanged; control wire0 was never the goal). Source-lost
+root disposition needs positive bootstrap coverage (rows0 is not sufficient); L1 closes
+under it, unassigned-ticket purpose binding (5.1) is an open decision. D221 sources bind
+by controlRecoverySource=sourceCheckId before first source I/O.

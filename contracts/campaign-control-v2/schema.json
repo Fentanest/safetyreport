@@ -5085,6 +5085,52 @@
         "disposition"
       ],
       "additionalProperties": false
+    },
+    "args_awaitBootstrapAvailability": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "additionalProperties": false,
+      "description": "optlink-4.8 ENGINE-ORPHAN 4.1: wake-only waiter on the current bootstrap row of THIS session's ledger; grants nothing."
+    },
+    "bootstrapAvailabilityRpc": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "awaitBootstrapAvailability"
+        },
+        "args": {
+          "$ref": "#/$defs/args_awaitBootstrapAvailability"
+        }
+      },
+      "required": [
+        "method",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "bootstrapAvailabilityReply": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "const": "BootstrapAvailable"
+        },
+        "grant": {
+          "const": false
+        }
+      },
+      "required": [
+        "disposition",
+        "grant"
+      ],
+      "additionalProperties": false,
+      "description": "Wake only: retry the original preparation operation once. No capability, no grant, no proof."
     }
   },
   "oneOf": [
@@ -5123,6 +5169,12 @@
     },
     {
       "$ref": "#/$defs/completionProgressAck"
+    },
+    {
+      "$ref": "#/$defs/bootstrapAvailabilityRpc"
+    },
+    {
+      "$ref": "#/$defs/bootstrapAvailabilityReply"
     }
   ],
   "x-businessMethods": {
@@ -6713,7 +6765,10 @@
   "x-compatibilityBaseline": {
     "baseCommit": "1a92ac902148015dcbf0c17aa4a05c52576b6b8b",
     "newDefinitionNames": [
+      "args_awaitBootstrapAvailability",
       "args_recoverControl",
+      "bootstrapAvailabilityReply",
+      "bootstrapAvailabilityRpc",
       "completionProgressAck",
       "completionProgressEvent",
       "existingPublicKeyJwk",
@@ -7722,7 +7777,7 @@
   },
   "x-engineOrphan": {
     "document": "ENGINE-ORPHAN.md",
-    "controlWireChange": false,
+    "controlWireChange": true,
     "bootstrapIoStates": [
       "ReservedNoIo",
       "ActiveIo",
@@ -7750,7 +7805,10 @@
         "database_bootstrap_sealed",
         "database_bootstrap_foreign",
         "database_bootstrap_unprovable"
-      ]
+      ],
+      "recoveryArgument": "controlRecoverySource",
+      "admissionProof": "same_engine_binarymessenger_identity",
+      "abort": "abortAdmit"
     },
     "admissibleRelease": [
       "live_dbRelease_after_raw_join",
@@ -7790,6 +7848,20 @@
       "ignore_root_refs",
       "epoch_rewrite"
     ],
-    "iosDeferred": false
+    "iosDeferred": false,
+    "controlWireNote": "result, not goal: one wake-only lifecycle method awaitBootstrapAvailability (channel 12->13); business24 unchanged; storage lease API changes",
+    "lifecycleMethodsAdded": [
+      "awaitBootstrapAvailability"
+    ],
+    "bootstrapOnlyEligibility": [
+      "nonBootstrapUse_false",
+      "every_ticket_bootstrap_bound_or_staged_bootstrap",
+      "owners_drained",
+      "no_resource_rows",
+      "heads_receipts_terminal_proven"
+    ],
+    "openDecisions": [
+      "ticket_purpose_binding_5_1"
+    ]
   }
 }

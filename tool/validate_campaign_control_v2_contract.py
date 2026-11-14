@@ -22,7 +22,7 @@ schema = json.loads((folder / 'schema.json').read_text())
 vectors = json.loads((folder / 'golden-transitions.json').read_text())
 jsonschema.Draft202012Validator.check_schema(schema)
 validator = jsonschema.Draft202012Validator(schema)
-for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []) + vectors.get('completionProgressWireExamples', []):
+for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []) + vectors.get('completionProgressWireExamples', []) + vectors.get('engineOrphanWireExamples', []):
     validator.validate(wire)
 for sample in vectors.get('lifecycleExamples', []):
     jsonschema.Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/' + sample['definition']}).validate(sample['value'])
@@ -68,7 +68,8 @@ assert baseline['baseCommit'] == '1a92ac902148015dcbf0c17aa4a05c52576b6b8b'
 assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recoveryRpc',
     'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
     'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet',
-    'completionProgressEvent','completionProgressAck'])
+    'completionProgressEvent','completionProgressAck',
+    'args_awaitBootstrapAvailability','bootstrapAvailabilityRpc','bootstrapAvailabilityReply'])
 old_defs = {k:copy.deepcopy(v) for k,v in schema['$defs'].items()
     if k not in baseline['newDefinitionNames']}
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
@@ -339,7 +340,16 @@ assert 'outcomeRequired' not in schema['$defs']['payload_reserveUnit']['properti
 assert not any(p.exists() for p in [folder / 'resource-observation-port.json', folder / 'resource_observation_port.h'])
 # optlink-4.8 ENGINE-ORPHAN: no control wire; storage-lease binding; L1 resolved in the doc.
 orphan = schema['x-engineOrphan']
-assert orphan['controlWireChange'] is False and orphan['iosDeferred'] is False
+assert orphan['controlWireChange'] is True and orphan['iosDeferred'] is False
+assert orphan['lifecycleMethodsAdded'] == ['awaitBootstrapAvailability']
+assert len(schema['$defs']['rpc']['oneOf']) == 11  # business transport unchanged; waiter is a separate lifecycle def
+assert validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': {'protocol': 2}})
+for bad in [{'protocol': 2, 'capability': '00000000-0000-4000-8000-000000000000'}, {'protocol': 1}, {}]:
+    assert not validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': bad}), bad
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': True})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'capability': 'x'})
+assert orphan['storageBridge']['admissionProof'] == 'same_engine_binarymessenger_identity'
+assert orphan['openDecisions'] == ['ticket_purpose_binding_5_1']
 assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']
 assert 'DetachedBootstrapDrained' in orphan['terminalTransitions']
 assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['storageBridge']['family'] == 'community.db'
@@ -349,13 +359,13 @@ assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
 assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
 assert len(set(orphan['requiredMutations'])) == 8
 doc = (folder / orphan['document']).read_text()
-for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId']:
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability']:
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()
 rpc_methods = {o['properties']['method']['const'] for o in schema['$defs']['rpc']['oneOf']}
 assert not rpc_methods & {'bootstrapIoStart', 'bootstrapIoEnd', 'engineGone', 'orphanClaim'}
 for name in ['bootstrapIoStart', 'engineGone']:
-    assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name
+    assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name  # no caller IO bool
 subprocess.run([sys.executable, str(root / 'tool/generate_control_v2_schema.py'), '--check'], check=True)
 print(f"PASS reduced schema/codec/assets: {len(vectors['scenarios'])} normative cases; runtime NOT_RUN")
