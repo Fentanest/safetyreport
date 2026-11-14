@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 
 import 'control_v2_codec.dart';
+import 'ownership.dart' show OwnedScopeCompletionProof;
 
 const campaignControlV2ChannelName =
     'com.fentanest.mysafetyreport/campaign_control_v2';
@@ -128,15 +129,110 @@ final class ControlRequestIntent {
 /// One instance belongs to the engine's OwnershipBroker. The two fixed queues
 /// share native attachment authority with nativeDispatcher; observations never
 /// lease the next sequence. Unknown requests hold only their own lane.
+final class OwnedScopeCloseAck {
+  OwnedScopeCloseAck._(
+    this._proof,
+    this._transport,
+    this.sessionId,
+    this.completionId,
+  );
+  final OwnedScopeCompletionProof _proof;
+  final ControlV2Transport _transport;
+  final String sessionId, completionId;
+  bool matches(OwnedScopeCompletionProof proof, ControlV2Transport transport) =>
+      identical(proof, _proof) &&
+      identical(transport, _transport) &&
+      proof.binding.sessionId == sessionId &&
+      proof.completionId == completionId;
+}
+
 final class ControlV2Transport {
-  ControlV2Transport(this._invoke, {required this.newNonce});
+  ControlV2Transport(this._invoke, {required this.newNonce, this.onStatus});
+  final void Function(Map<String, Object?>)? onStatus;
   final ControlV2Invoker _invoke;
   final String Function() newNonce;
   final _contract = ControlV2Contract.instance;
   final Map<String, Future<void>> _tails = {};
   final Map<String, ControlRequestIntent> _pending = {};
   Map<String, Object?>? _identity;
-  bool _admissionSealed = false;
+  bool _admissionSealed = false,
+      _completionSealed = false,
+      _controlAttempted = false;
+  final Set<Future<void>> _activeCalls = {};
+  int get activeCallCount => _activeCalls.length;
+  bool get controlAttempted => _controlAttempted;
+  void sealCompletion() {
+    _completionSealed = true;
+    _admissionSealed = true;
+  }
+
+  Future<void> waitForCalls() async {
+    while (_activeCalls.isNotEmpty) {
+      await Future.wait(_activeCalls.toList());
+    }
+  }
+
+  Future<OwnedScopeCloseAck>? _ownedFinishFlight;
+  OwnedScopeCompletionProof? _ownedFinishProof;
+  OwnedScopeCloseAck? _ownedFinishAck;
+  Future<OwnedScopeCloseAck> finishOwnedScope(OwnedScopeCompletionProof proof) {
+    final ack = _ownedFinishAck;
+    if (ack != null && ack.matches(proof, this)) {
+      return Future<OwnedScopeCloseAck>.sync(() {
+        proof.encodeForTransport(
+          this,
+        ); // even cached ACKs revalidate the source
+        return ack;
+      });
+    }
+    final pending = _ownedFinishFlight;
+    if (pending != null) {
+      if (!identical(proof, _ownedFinishProof)) {
+        return Future.error(const ControlV2Wait('foreign_completion'));
+      }
+      return pending;
+    }
+    final done = Completer<OwnedScopeCloseAck>();
+    final flight = done.future;
+    _ownedFinishProof = proof;
+    _ownedFinishFlight = flight;
+    Future<OwnedScopeCloseAck>.sync(() => _finishOwnedScope(proof)).then(
+      (ack) {
+        _ownedFinishFlight = null;
+        _ownedFinishAck = ack;
+        done.complete(ack);
+      },
+      onError: (Object error, StackTrace stack) {
+        _ownedFinishFlight = null;
+        done.completeError(error, stack);
+      },
+    );
+    return flight;
+  }
+
+  Future<OwnedScopeCloseAck> _finishOwnedScope(
+    OwnedScopeCompletionProof proof,
+  ) async {
+    final args = proof.encodeForTransport(this);
+    final reply = await _rpc(
+      'finishOwnedScope',
+      args,
+      'ownedScopeCompletionReply',
+    );
+    if (reply['sessionId'] != proof.binding.sessionId ||
+        reply['completionId'] != proof.completionId) {
+      throw const ControlV2ProtocolError('owned_close_ack_mismatch');
+    }
+    final ack = OwnedScopeCloseAck._(
+      proof,
+      this,
+      reply['sessionId'] as String,
+      reply['completionId'] as String,
+    );
+    proof.confirmNativeClosure(this, ack);
+    return ack;
+  }
+
   int get pendingCount => _pending.length;
   bool get admissionSealed => _admissionSealed;
   void sealAdmission() => _admissionSealed = true;
@@ -148,6 +244,7 @@ final class ControlV2Transport {
     required ControlV2Reducer consume,
     void Function(ControlRequestIntent)? onCancelled,
   }) {
+    if (_completionSealed) throw const ControlV2Wait('engine_scope_closed');
     final command = {'businessMethod': method, 'payload': payload};
     _contract.validate('businessCommand', command);
     _contract.validate('uuid', consumerOwner);
@@ -168,7 +265,21 @@ final class ControlV2Transport {
     );
   }
 
+  Future<void> retryOriginalStatus() async {
+    if (_controlAttempted && _identity == null && !_completionSealed) {
+      await _readStatus(); // same observation args/engine invoker, never a new worker
+    }
+  }
+
   Future<Map<String, Object?>> status() async {
+    if (_completionSealed || (_admissionSealed && _identity == null)) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    _controlAttempted = true;
+    return _readStatus();
+  }
+
+  Future<Map<String, Object?>> _readStatus() async {
     final state = await _rpc('status', {'protocol': 2}, 'observationReply');
     final identity = <String, Object?>{
       'protocol': 2,
@@ -179,6 +290,7 @@ final class ControlV2Transport {
       throw const ControlV2ProtocolError('attachment_changed');
     }
     _identity ??= Map.unmodifiable(identity);
+    onStatus?.call(state);
     return state;
   }
 
@@ -200,6 +312,9 @@ final class ControlV2Transport {
   }
 
   Future<ControlV2Result> execute(ControlRequestIntent intent) {
+    if (_completionSealed && !intent.retired) {
+      return Future.error(const ControlV2Wait('engine_scope_closed'));
+    }
     return _serial(intent, () => _execute(intent));
   }
 
@@ -463,6 +578,24 @@ final class ControlV2Transport {
   }
 
   Future<Map<String, Object?>> _rpc(
+    String method,
+    Map<String, Object?> args,
+    String? definition,
+  ) async {
+    if (_completionSealed && method != 'finishOwnedScope') {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final done = Completer<void>();
+    _activeCalls.add(done.future);
+    try {
+      return await _rpcRaw(method, args, definition);
+    } finally {
+      _activeCalls.remove(done.future);
+      done.complete();
+    }
+  }
+
+  Future<Map<String, Object?>> _rpcRaw(
     String method,
     Map<String, Object?> args,
     String? replyDefinition,

@@ -19,6 +19,8 @@ import 'package:sqflite_common/src/factory_mixin.dart'
     show SqfliteDatabaseFactoryMixin;
 import 'storage_platform.dart';
 
+part 'control_scope.dart';
+
 class DatabaseStorageBusy implements Exception {
   const DatabaseStorageBusy([this.detail]);
 
@@ -32,7 +34,11 @@ class DatabaseStorageBusy implements Exception {
 }
 
 class _Token {
-  _Token(this.family, this.id, this.kind, {this.borrowed});
+  _Token(this.family, this.id, this.kind, {this.borrowed})
+    : controlOwner = ControlStorageScope._current {
+    controlOwner?._token(this);
+  }
+  final ControlStorageScope? controlOwner;
   final String family, kind;
   final Object? id;
   final _Exchange? borrowed;
@@ -63,6 +69,7 @@ class _Token {
       }
     }
     live = false;
+    controlOwner?._released(this);
   }
 }
 
@@ -73,7 +80,11 @@ class _Exchange {
 }
 
 class _Handle {
-  _Handle(this.connection);
+  _Handle(this.connection) : controlOwner = ControlStorageScope._current;
+  final ControlStorageScope? controlOwner;
+  bool rawCloseAcknowledged = false, controlClosing = false;
+  final Set<Future<void>> activeControlCalls = {};
+  Object? rawCloseResult;
   final _Token connection;
   _Token? transaction;
   final Map<Object, _Token> cursors = {};
@@ -341,7 +352,13 @@ class DatabaseStorage {
     );
   }
 
-  static Future<T> withExchange<T>(
+  static Future<T> withExchange<T>(String path, Future<T> Function() body) {
+    final scope = ControlStorageScope._current;
+    Future<T> start() => _withExchange(path, body);
+    return scope == null ? start() : scope._observe(start);
+  }
+
+  static Future<T> _withExchange<T>(
     String path,
     Future<T> Function() body,
   ) async {
@@ -544,6 +561,28 @@ class DatabaseStorage {
     String? scopeHost,
     int? scopeReservation,
     void Function()? onReleased,
+  }) {
+    final scope = ControlStorageScope._current;
+    Future<T> start() => _readActivity(
+      path,
+      body,
+      workerHost: workerHost,
+      workerId: workerId,
+      scopeHost: scopeHost,
+      scopeReservation: scopeReservation,
+      onReleased: onReleased,
+    );
+    return scope == null ? start() : scope._observe(start);
+  }
+
+  static Future<T> _readActivity<T>(
+    String path,
+    Future<T> Function() body, {
+    String? workerHost,
+    int? workerId,
+    String? scopeHost,
+    int? scopeReservation,
+    void Function()? onReleased,
   }) async {
     final _Token connection;
     try {
@@ -683,6 +722,27 @@ class DatabaseStorage {
     DatabaseFactory backend,
     String path, {
     OpenDatabaseOptions? options,
+  }) {
+    final scope = ControlStorageScope._current;
+    Future<Database> open() async {
+      final db = await _open(backend, path, options: options);
+      final port = _decorated[backend] ?? backend;
+      final handle = db is SqfliteDatabase ? (_handles[port]?[db.id]) : null;
+      if (scope == null) {
+        _knownControlDatabases[db] = true;
+      } else {
+        scope._database(db, handle, port);
+      }
+      return db;
+    }
+
+    return scope == null ? open() : scope._observe(open);
+  }
+
+  static Future<Database> _open(
+    DatabaseFactory backend,
+    String path, {
+    OpenDatabaseOptions? options,
   }) async {
     _listen();
     final resolved = await resolve(path);
@@ -690,10 +750,11 @@ class DatabaseStorage {
       'standalone_reports.db',
       'standalone_reports_demo.db',
     }.contains(p.basename(resolved.family));
-    if (resolved.family.isEmpty ||
-        (!DatabaseStorage._native &&
-            !named &&
-            !_scopes.containsKey(resolved.family))) {
+    if (ControlStorageScope._current == null &&
+        (resolved.family.isEmpty ||
+            (!DatabaseStorage._native &&
+                !named &&
+                !_scopes.containsKey(resolved.family)))) {
       return backend.openDatabase(path, options: options);
     }
     if (backend is SqfliteDatabaseFactoryLogger &&
@@ -734,11 +795,41 @@ class DatabaseStorage {
     String method,
     Object? arguments,
   ) {
+    final scope = ControlStorageScope._current;
+    final id = arguments is Map ? arguments['id'] : null;
+    final handle = _handles[backend]?[id];
+    final ordinary = handle?.controlOwner != null && method != 'closeDatabase';
+    if (ordinary && handle!.controlClosing) {
+      return Future.error(const DatabaseStorageBusy());
+    }
+    final done = ordinary ? Completer<void>() : null;
+    if (done != null) {
+      handle!.activeControlCalls.add(done.future);
+    }
+    Future<dynamic> invoke() => _invokeUntracked(backend, method, arguments);
+    final actual = scope == null
+        ? invoke()
+        : scope._observe(invoke, cleanup: method == 'closeDatabase');
+    return actual.whenComplete(() {
+      if (done != null) {
+        handle!.activeControlCalls.remove(done.future);
+        done.complete();
+      }
+    });
+  }
+
+  static Future<dynamic> _invokeUntracked(
+    DatabaseFactory backend,
+    String method,
+    Object? arguments,
+  ) {
     // Transport completion/FD-close ACK must progress independently of a
     // caller's paused zone (e.g. a Flutter frame/fake clock). Business callbacks
     // remain in sqflite's caller zone; preserve only the explicit IO lease scope.
     final scopes = _scopes;
     final reservation = Zone.current[_reservationKey];
+    final controlScope = ControlStorageScope._current;
+    final controlAdmission = Zone.current[_controlStorageAdmissionKey];
     // IO always awaits before settling; synchronous delivery avoids queueing a
     // second completion event onto the caller's paused frame/fake-clock zone.
     final reply = Completer<dynamic>.sync();
@@ -747,7 +838,12 @@ class DatabaseStorage {
         () => Platform.isIOS && !debugNativeBridge
             ? _invokeDarwin(backend, method, arguments)
             : _invokeIo(backend, method, arguments),
-        zoneValues: {_scopeKey: scopes, _reservationKey: reservation},
+        zoneValues: {
+          _scopeKey: scopes,
+          _reservationKey: reservation,
+          _controlStorageKey: controlScope,
+          _controlStorageAdmissionKey: controlAdmission,
+        },
       ).then(
         reply.complete,
         onError: (Object error, StackTrace stack) {
@@ -952,7 +1048,11 @@ class DatabaseStorage {
     // process, and every later open would stay Busy.
     if (method != 'closeDatabase') await h.connection.check();
     if (method == 'closeDatabase') {
-      final result = await port.invokeMethod<dynamic>(method, arguments);
+      if (!h.rawCloseAcknowledged) {
+        h.rawCloseResult = await port.invokeMethod<dynamic>(method, arguments);
+        h.rawCloseAcknowledged = true;
+      }
+      final result = h.rawCloseResult;
       final afterClose =
           Zone.current[_darwinClosed] as Future<void> Function()?;
       if (afterClose != null) await afterClose();
