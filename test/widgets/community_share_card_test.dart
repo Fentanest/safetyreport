@@ -6,10 +6,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -29,6 +31,9 @@ class _FakeGate extends CommunityGate {
 
   @override
   bool get canEnter => enter;
+
+  @override
+  void startPolling() {}
 
   @override
   GateState get state => GateState(state: forcedState, canEnter: enter);
@@ -63,17 +68,32 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('com.fentanest.mysafetyreport/permissions'),
+          (call) async => 'test-device',
+        );
     gate = _FakeGate();
     addTearDown(gate.dispose);
     server = FakeAccountServer();
   });
 
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('com.fentanest.mysafetyreport/permissions'),
+          null,
+        );
+  });
+
   Future<void> pumpCard(WidgetTester tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: CommunityAccountCard(
+              service: auth,
               gate: gate,
               accountClient: server.accountClient(),
             ),

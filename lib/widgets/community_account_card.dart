@@ -1,9 +1,6 @@
-import '../screens/community_onboarding_screen.dart';
-
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../community/gate/community_account_client.dart';
@@ -11,12 +8,9 @@ import '../community/gate/community_account_client.dart';
 // import '../community/upload_hooks.dart';
 import '../community/gate/community_gate.dart';
 import '../community/gate/community_device_label.dart';
-import '../community/kakao_logout.dart';
-import '../providers/report_provider.dart';
 import '../services/community_auth_service.dart';
 import 'community_card_parts.dart';
 import 'writer_reconnect_notice.dart';
-import 'community_candidate_confirmation.dart';
 import 'sr_snack_bar.dart';
 
 /// 앱 전체에서 한 번만 쓰는 전역 키 — 로그인 복귀 링크는 어느 화면에서나 올 수 있어서
@@ -63,54 +57,14 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
     }
   }
 
-  // 2026-09-27: 카카오 로그인은 필수(사용자 결정) — 신고 자료를 남긴 채 로그인만 푸는 "연결 해제"는 지금은 쓰지 않는다.
-  // 대신 카카오 로그아웃([_logout])이 이 기기의 신고 자료를 지운다. 필요해지면 되살린다(주석 처리).
-  // Future<void> _confirmDisconnect(String name) async {
-  //   final ok = await showDialog<bool>(
-  //     context: context,
-  //     builder: (ctx) => AlertDialog(
-  //       title: const Text('커뮤니티 계정 연결 해제'),
-  //       content: Text(
-  //         '$name 계정 연결을 이 기기에서 해제합니다. '
-  //         '다른 기기의 로그인과 안전신문고 계정·신고 데이터는 그대로입니다.',
-  //       ),
-  //       actions: [
-  //         TextButton(
-  //           onPressed: () => Navigator.pop(ctx, false),
-  //           child: const Text('취소'),
-  //         ),
-  //         FilledButton(
-  //           onPressed: () => Navigator.pop(ctx, true),
-  //           child: const Text('연결 해제'),
-  //         ),
-  //       ],
-  //     ),
-  //   );
-  //   if (ok == true) await _run(() => _svc.disconnect());
-  // }
-
-  /// 카카오 로그아웃 — 이 기기의 신고 자료를 지운다는 안내 뒤 실행([KakaoLogout]).
-  Future<void> _logout() => _run(() async {
-    CommunityGate? gate = widget.gate;
-    ReportProvider? reports;
-    try {
-      gate ??= Provider.of<CommunityGate>(context, listen: false);
-    } catch (_) {}
-    try {
-      reports = Provider.of<ReportProvider>(context, listen: false);
-    } catch (_) {}
-    await KakaoLogout.confirmAndRun(
-      context,
-      gate: gate,
-      auth: _svc,
-      afterWipe: reports?.refreshAll,
-    );
-  });
-
+  // D219: 설정에서는 연동(카카오 로그인·동의)을 시작하지 않는다. 연동 진입은
+  // 지도 탭의 공유 버튼 하나뿐이다. 이 카드는 연동 중이면 공유 중 표시를,
+  // 아니면 지도 탭 안내만 보인다. 예전 연결 해제·로그아웃 버튼은 없앴다.
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final muted = cs.onSurfaceVariant;
+    final sharingActive = widget.gate?.canEnter == true;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -125,15 +79,29 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                   children: [
                     const CommunityCardHeader(
                       icon: Icons.forum_outlined,
-                      title: '카카오 계정',
+                      title: '커뮤니티 공유',
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      '카카오 계정으로 커뮤니티 지도에 연결해요. 안전신문고 계정과는 별개예요.',
-                      style: TextStyle(color: muted, fontSize: 12),
-                    ),
-                    const SizedBox(height: 12),
-                    ..._body(context, st),
+                    if (sharingActive) ...[
+                      const CommunityStatusLine(
+                        label: '공유 중',
+                        tone: CommunityTone.positive,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '지도 탭의 커뮤니티 지도에 내 신고가 함께 보여요.',
+                        style: TextStyle(color: muted, fontSize: 12.5),
+                      ),
+                    ] else ...[
+                      Text(
+                        '지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요. 공유하지 않아도 앱을 계속 쓸 수 있어요.',
+                        style: TextStyle(
+                          color: muted,
+                          fontSize: 12.5,
+                          height: 1.5,
+                        ),
+                      ),
+                    ],
                   ],
                 );
               },
@@ -152,196 +120,6 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
         ],
       ],
     );
-  }
-
-  List<Widget> _body(BuildContext context, CommunityAuthState st) {
-    final cs = Theme.of(context).colorScheme;
-    final muted = cs.onSurfaceVariant;
-    const uploadNote = '계정만 연결해서는 신고가 공유되지 않아요.';
-    switch (st.phase) {
-      case CommunityAccountPhase.unconfigured:
-        return [
-          const CommunityStatusLine(label: '설정되지 않음'),
-          const SizedBox(height: 8),
-          Text(
-            '이 앱에는 커뮤니티 서버 설정이 없어 연결할 수 없어요.',
-            style: TextStyle(color: muted, fontSize: 12.5),
-          ),
-        ];
-      case CommunityAccountPhase.disconnected:
-        return [
-          const CommunityStatusLine(label: '연결 안 됨'),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              icon: const Icon(Icons.login, size: 18),
-              label: const Text('카카오 계정으로 연결'),
-              onPressed: _busy ? null : () => _run(_svc.startLogin),
-            ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              key: const Key('communityKakaoSwitchAccount'),
-              onPressed: _busy
-                  ? null
-                  : () => _run(() => _svc.startLogin(switchAccount: true)),
-              child: const Text('다른 카카오 계정으로 로그인'),
-            ),
-          ),
-          const SizedBox(height: 10),
-          const CommunityNoticeBox(text: uploadNote),
-        ];
-      case CommunityAccountPhase.awaitingBrowser:
-        return [
-          const CommunityStatusLine(
-            label: '브라우저 로그인 대기',
-            tone: CommunityTone.attention,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '브라우저에서 카카오 로그인을 마치면 앱으로 돌아와요. '
-            '돌아오지 않으면 로그인을 다시 시작해 주세요.',
-            style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
-          ),
-          const SizedBox(height: 12),
-          CommunityButtonBar(
-            children: [
-              OutlinedButton(
-                onPressed: _busy ? null : () => _run(_svc.cancelPendingLogin),
-                child: const Text('취소'),
-              ),
-              FilledButton.icon(
-                icon: const Icon(Icons.open_in_browser, size: 18),
-                label: const Text('다시 시작'),
-                onPressed: _busy ? null : () => _run(_svc.startLogin),
-              ),
-            ],
-          ),
-        ];
-      case CommunityAccountPhase.exchanging:
-        return [
-          Row(
-            children: [
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  '계정을 확인하는 중...',
-                  style: TextStyle(color: muted, fontSize: 13),
-                ),
-              ),
-            ],
-          ),
-        ];
-      case CommunityAccountPhase.confirmRequired:
-        return [
-          CommunityCandidateConfirmation(
-            service: _svc,
-            enabled: !_busy,
-            run: _run,
-          ),
-        ];
-      case CommunityAccountPhase.connected:
-        final a = st.account;
-        return [
-          const CommunityStatusLine(label: '연결됨', tone: CommunityTone.positive),
-          const SizedBox(height: 10),
-          CommunityInfoRow(label: '계정', value: a?.displayName ?? '-'),
-          CommunityInfoRow(
-            label: '연결 시각',
-            value: formatCommunityTime(a?.connectedAt),
-          ),
-          const SizedBox(height: 8),
-          Text(uploadNote, style: TextStyle(color: muted, fontSize: 12)),
-          const SizedBox(height: 12),
-          // "연결 해제" 버튼은 주석 처리(2026-09-27 카카오 로그인 필수) — [_logout] 참고.
-          // SizedBox(
-          //   width: double.infinity,
-          //   child: OutlinedButton.icon(
-          //     icon: const Icon(Icons.link_off, size: 18),
-          //     label: const Text('연결 해제'),
-          //     onPressed: _busy
-          //         ? null
-          //         : () => _confirmDisconnect(a?.displayName ?? '이'),
-          //   ),
-          // ),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              key: const Key('communityKakaoLogout'),
-              icon: const Icon(Icons.logout, size: 18),
-              label: const Text('카카오 로그아웃'),
-              onPressed: _busy ? null : _logout,
-            ),
-          ),
-        ];
-      case CommunityAccountPhase.preparing:
-        final a = st.account;
-        return [
-          const CommunityStatusLine(
-            label: '연결 준비 중',
-            tone: CommunityTone.attention,
-          ),
-          const SizedBox(height: 10),
-          if (a != null) CommunityInfoRow(label: '계정', value: a.displayName),
-          Text(
-            st.notice ?? '계정 연결을 준비하고 있어요. 잠시 뒤 다시 시도해 주세요.',
-            style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
-          ),
-        ];
-      case CommunityAccountPhase.reauthRequired:
-        final a = st.account;
-        return [
-          const CommunityStatusLine(
-            label: '다시 로그인 필요',
-            tone: CommunityTone.danger,
-          ),
-          const SizedBox(height: 10),
-          if (a != null) CommunityInfoRow(label: '계정', value: a.displayName),
-          Text(
-            '로그인이 만료되었거나 풀렸어요. 카카오 계정으로 다시 로그인해 주세요.',
-            style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
-          ),
-          const SizedBox(height: 12),
-          CommunityButtonBar(
-            children: [
-              // "연결 해제"는 주석 처리(2026-09-27 카카오 로그인 필수) — 카카오 로그아웃으로 바꿨다.
-              // OutlinedButton(
-              //   onPressed: _busy
-              //       ? null
-              //       : () => _confirmDisconnect(a?.displayName ?? '이'),
-              //   child: const Text('연결 해제'),
-              // ),
-              OutlinedButton(
-                key: const Key('communityKakaoLogoutReauth'),
-                onPressed: _busy ? null : _logout,
-                child: const Text('카카오 로그아웃'),
-              ),
-              FilledButton.icon(
-                icon: const Icon(Icons.login, size: 18),
-                label: const Text('다시 로그인'),
-                onPressed: _busy ? null : () => _run(_svc.startLogin),
-              ),
-            ],
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              key: const Key('communityKakaoSwitchAccountReauth'),
-              onPressed: _busy
-                  ? null
-                  : () => _run(() => _svc.startLogin(switchAccount: true)),
-              child: const Text('다른 카카오 계정으로 로그인'),
-            ),
-          ),
-        ];
-    }
   }
 }
 
@@ -462,6 +240,10 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   String? _message;
   String? _deviceName;
 
+  /// 철회 실패 뒤 다시 시도할 수 있게 남긴다. 성공·진행이면 게이트가 바뀌어
+  /// 섹션이 달라진다.
+  bool _revokeFailed = false;
+
   CommunityGate get _gate => widget.gate;
 
   @override
@@ -505,15 +287,18 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   Future<void> _revoke() async {
     final grantId = _gate.lastStatus?.consentGrantId;
     if (grantId == null || grantId.isEmpty) {
-      setState(() => _message = '철회할 동의 정보를 찾지 못했어요.');
+      setState(() {
+        _message = '철회할 동의 정보를 찾지 못했어요.';
+        _revokeFailed = true;
+      });
       return;
     }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('신고내용 공유 동의 철회'),
+        title: const Text('공유를 끊을까요?'),
         content: const Text(
-          '철회하면 지도 서비스에 보낸 신고 원문이 삭제되고, 앱은 카카오 로그인부터 다시 시작해요. 이 휴대폰에 저장된 신고는 그대로 남고, 같은 카카오 계정으로 다시 동의하면 이어서 쓸 수 있어요.',
+          '철회하면 지도 서비스에 보낸 신고 내용이 지워져요. 휴대폰에 저장된 신고는 그대로 남고, 앱도 계속 쓸 수 있어요. 다시 공유하려면 지도 탭에서 다시 시작하면 돼요.',
         ),
         actions: [
           TextButton(
@@ -522,16 +307,48 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('철회'),
+            child: const Text('끊기'),
           ),
         ],
       ),
     );
     if (ok != true) return;
-    await widget.run(() async {
-      await _gate.recordLocalRevocation(client: widget.client);
-      await _gate.retryRevocation(client: widget.client);
+    setState(() {
+      _revokeFailed = false;
+      _message = null;
     });
+    // 실패는 조용히 넘기지 않는다. 실패로 보이고 다시 시도할 수 있게 둔다.
+    try {
+      await widget.run(() async {
+        await _gate.recordLocalRevocation(client: widget.client);
+        await _gate.retryRevocation(client: widget.client);
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _message = '공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.';
+          _revokeFailed = true;
+        });
+      }
+    }
+  }
+
+  /// 철회 재시도(진행 중·실패 뒤). 성공하면 게이트가 바뀌어 섹션이 사라진다.
+  Future<void> _retryRevoke() async {
+    setState(() {
+      _revokeFailed = false;
+      _message = null;
+    });
+    try {
+      await widget.run(() => _gate.retryRevocation(client: widget.client));
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _message = '공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.';
+          _revokeFailed = true;
+        });
+      }
+    }
   }
 
   // 공유한 자료 전체 삭제(contributions-delete)는 아직 구현하지 않는 기능이다(2026-09-27 결정). 되살릴 때 이 주석을 해제한다.
@@ -607,43 +424,15 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   //   });
   // }
 
-  Future<void> _openConsentScreen() async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => CommunityOnboardingScreen(
-          auth: widget.auth,
-          gate: _gate,
-          accountClient: widget.client,
-          returnable: true,
-        ),
-      ),
-    );
-    // 로그인·동의를 마치고 돌아오면 지금 상태를 다시 읽는다.
-    if (mounted) unawaited(_gate.refreshNow(silent: true));
-  }
-
-  List<Widget> _consentButtons() {
-    final onTap = widget.busy ? null : _openConsentScreen;
-    switch (consentEntryKind(_gate.state.state, _gate.clientServerCheckPending)) {
-      case ConsentEntryKind.needsConsent:
-        return [FilledButton(onPressed: onTap, child: const Text('공유 동의 확인'))];
-      case ConsentEntryKind.waiting:
-        return [
-          OutlinedButton(
-            onPressed: widget.busy
-                ? null
-                : () => unawaited(_gate.refreshNow()),
-            child: const Text('다시 확인'),
-          ),
-          OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기')),
-        ];
-      case ConsentEntryKind.view:
-        return [OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기'))];
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
+    // D219: 공유 중인 폰에만 공유 섹션을 보인다. 철회 진행·실패 중에도 보인다
+    // (진행 안내·다시 시도). 그 밖에는 숨긴다(위 안내 카드가 맡는다).
+    final revoking = _gate.state.state == 'revoke_pending';
+    final active = _gate.canEnter;
+    if (!active && !revoking && !_revokeFailed) {
+      return const SizedBox.shrink();
+    }
     final status = _gate.lastStatus;
     final consentState = status == null || status.requiredPolicyVersion.isEmpty
         ? '확인 필요'
@@ -708,14 +497,27 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
               const SizedBox(height: 8),
               Text(_message!, style: const TextStyle(fontSize: 12.5)),
             ],
+            if (revoking) ...[
+              const SizedBox(height: 8),
+              const Text(
+                '공유를 끊는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+            ],
             const SizedBox(height: 12),
             CommunityButtonBar(
               children: [
-                ..._consentButtons(),
-                OutlinedButton(
-                  onPressed: widget.busy ? null : _revoke,
-                  child: const Text('동의 철회'),
-                ),
+                // 실패 뒤에는 철회 대신 다시 시도를 보인다(중복 진입 방지).
+                if (active && !_revokeFailed)
+                  OutlinedButton(
+                    onPressed: widget.busy ? null : _revoke,
+                    child: const Text('동의 철회'),
+                  ),
+                if (_revokeFailed)
+                  OutlinedButton(
+                    onPressed: widget.busy ? null : _retryRevoke,
+                    child: const Text('다시 시도'),
+                  ),
                 // 계정·서버 자료 삭제 요청은 앱 안에서 처리하지 않고 웹 안내 페이지로 연결한다(Play 계정 삭제 요건의 앱 안 경로).
                 OutlinedButton(
                   onPressed: widget.busy ? null : _openDeleteRequest,
@@ -786,20 +588,4 @@ class CommunityConfirmDialog extends StatelessWidget {
       ),
     );
   }
-}
-
-/// 설정 > 신고내용 공유 카드의 동의 버튼 종류.
-/// - [needsConsent]: 동의를 새로 하거나 다시 해야 해서 '공유 동의 확인'을 눈에 띄게 보인다(로그인이 필요한 경우 포함).
-/// - [waiting]: 서버가 잠시 응답하지 않아(연결 장애 포함) 상태를 모르는 때. 동의를 요구하지 않고 '다시 확인'을 먼저 보인다.
-/// - [view]: 이미 동의했고 정상일 때. 동의 내용·상태를 언제든 볼 수 있게 '동의 내용 보기'만 보인다.
-enum ConsentEntryKind { needsConsent, waiting, view }
-
-ConsentEntryKind consentEntryKind(String gateState, bool serverCheckPending) {
-  if (serverCheckPending ||
-      gateState == 'verification_required' ||
-      gateState == 'cloud_unavailable') {
-    return ConsentEntryKind.waiting;
-  }
-  if (gateState == 'ok') return ConsentEntryKind.view;
-  return ConsentEntryKind.needsConsent;
 }
