@@ -65,17 +65,22 @@ final class Int14Host {
 final class Int14WireLog {
   final List<String> methods = [];
   final Map<String, int> grantedExecutionsByRequestId = {};
+  final Map<String, int> executeAttemptsByRequestId = {};
 
   ControlV2Invoker wrap(ControlV2Invoker inner) =>
       (method, args) async {
         methods.add(method);
+        final handle = (args['handle'] as Map?);
+        final requestId = handle?['requestId'] as String?;
+        if (method == 'executeRequest' && requestId != null) {
+          executeAttemptsByRequestId[requestId] =
+              (executeAttemptsByRequestId[requestId] ?? 0) + 1;
+        }
         final reply = await inner(method, args);
-        if (method == 'executeRequest' && reply != null) {
-          final handle = (args['handle'] as Map?);
-          final requestId = handle?['requestId'] as String?;
-          if (requestId != null &&
-              reply['grant'] == true &&
-              reply['replayed'] != true) {
+        if (method == 'executeRequest' &&
+            requestId != null &&
+            reply != null) {
+          if (reply['grant'] == true && reply['replayed'] != true) {
             grantedExecutionsByRequestId[requestId] =
                 (grantedExecutionsByRequestId[requestId] ?? 0) + 1;
           }
