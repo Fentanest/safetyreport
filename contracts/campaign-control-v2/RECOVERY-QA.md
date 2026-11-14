@@ -198,3 +198,94 @@ case29 both executors;34/60 cross-root effects;iOS nondeferred repair;and frozen
 signature verification with no generation/signing/network side effect. Asset PASS is
 NOT runtime PASS. Missing mandatory supplement => affected case/group incomplete,
 not silently full60 PASS. Android/iOS root-case counts and13 deferred IDs stay unchanged.
+
+## optlink-4.2 Q1 — fixed coverage and aggregation (normative)
+
+[INTAKE-COVERAGE.md](INTAKE-COVERAGE.md) contains the fixed14-key location table and
+exhaustive67-subsource predicates/references/exclusions; intake-source-coverage.json
+is its machine source, bound by schema.x-sourceEvidenceRules.coverage catalog SHA.
+No source can be omitted because only current SQL tables/account/scope were checked.
+All67 mandatory readers must actually complete. Missing/partial/unsupported reader,
+unknown namespace,read failure or malformed input REJECTS; no absent default. Failure
+status takes precedence, otherwise any actual use/obligation trace means present;
+absent requires every mandatory child successfully neutral/absent. Key/counter or
+attempt history excludes D228 but does NOT prove native was ever bound. Empty schema,
+initial local_dataset/schema/prefs/default revision and valid unsigned cursor-only
+state are not historical binding proof. A revocation tombstone IS history even when
+the normal current-use API returns none. Unknown is never absence.
+
+Coverage revision1 supplements wire readSet version1: SAME14 fields, no new wire field.
+Native reads original native namespace facts (including all sequence-* and alias/
+issuance traces even if F0),not OWNER files; nativeIntake4 retains its namespace-only
+meaning. activationTrace is the conservative native history/attempt aggregate for
+all native control/recovery/attestation/shared-work remnants. OWNER's own readings
+and native snapshot merge conservatively. Source audits persist coverage revision,
+catalog hash,actual reader IDs/statuses linked to the same immutable intake digest
+before proof. Native detailed audit stays local; no SR_U2 vector/raw secret output.
+A previous incomplete4.1 audit is not upgraded by default: re-audit only a provable
+original input under the SAME intake; if unavailable remain Fault, never new intake.
+Truth of actual OWNER reads remains original-source trust, not a new cryptographic
+native proof. All consumers/native inventory must consume this same correction SHA.
+
+Secure inspection uses raw key reads/enumeration in the configured app storage
+namespace across ALL account/project scopes. ConsentHistory prefix,session/login/
+callback/connection,attestation pending/upload cache and rejection/wait keys are all
+required. Each v3 key is a SINGLE {scope,value} slot,NOT a map of scopes; a different
+scope still counts. Normal load deletes scope-mismatch rows and recoverReadErrors
+may discard failures,so they are forbidden during inspection. Raw two-slot reads
+use private RecoveryFrozenSecureReadSet OUTSIDE SQL tx. Read failure=unreadable,
+malformed=invalid→malformed/reject,pending request=NONEMPTY remoteUnknown. Neither
+unsupported nor remoteUnknown is empty. Other secure namespaces must also be read;
+that two-key hook is not the complete consent/session history audit.
+
+Legacy outbox disposition/handoff/handoff_items/deferred_scan/history/resolution/
+scan all matter. Empty schema or proven unsigned cursor-only is neutral; event_bound/
+handoff/ACK/original proof remains trace. No initialize/migration/index backfill or
+normal cleanup occurs just to inspect. Raw all-scope v3 state includes qbatch,
+superseded/quarantined original signed bodies,retired campaign signatures and orphan
+ACK/receipt/tracking/completion refs. Unsupported retained format blocks, not F0.
+F0 requires this COMPLETE SQL/reference+raw secure+counter integrity audit, not an
+empty source_queue. Actual complete F0 needs no hypothetical original-key proof while
+all other control-only authorities validate. A coherent NONEMPTY remoteUnknown may
+proceed only through full retained-signature/key/source validation,never the F0 path.
+
+**CONTROL Dart PRIVATE CONSUMER performs actual JWK signature verification.** UPLOAD
+pure hook supplies serverKeyId(server UUID),sequenceScopeHash=v3Hash(session_id),
+original signingBytes/P1363 signature/digest/refs. UPLOAD does not verify cryptography
+and cannot assume native does it. The old synthetic-vector label sessionScopeHash
+has this same hash domain; the production hook name is sequenceScopeHash. No UUID↔
+fingerprint map is inferred. The two roles cannot delegate verification to each other.
+
+Existing public JWK is current recovery/session only: unselected read0,ensureKey0,
+actual certificate EC/P256 parameter+valid point check,SR_U2/external diagnostics0.
+LOCAL recovered never means upload allowed; server rejection does not authorize
+rewriting/re-signing the old frozen body or swapping its key_id. Q2/platform/executor/
+key/domain/13 deferred rules accepted in4.1 remain unchanged.
+
+Q1-source-coverage supplement requires per-subsource single positive(or rejecting
+unsupported artifact),single raw read failure,and reader-removal mutation; pure
+unsigned cursors also have neutral-positive-control fixtures. Asset reference
+reducer tests completeness/aggregation,NOT production I/O. Runtime producers must
+seed the actual cataloged table/meta/secure/native artifact and invoke the actual
+reader;status/expect seed injection into native is forbidden. Removing a reader or
+using a destructive/filtered loader must fail that real fixture. Missing production
+coverage tests keep the group INCOMPLETE,not full60 PASS.
+
+### Fixed14 aggregate → actual required locations
+
+| Read key | Actual required original locations (all old scopes included) |
+|---|---|
+| `canonicalUuid` | community.meta:db_incarnation |
+| `personalAccountChangePhase` | personal.sync_meta:official_account_change_phase_v1; personal.sync_meta:official_account_restart_required |
+| `personalAccountChangePending` | personal.sync_meta:official_account_change_pending; community.meta:official_account_change_shared_scope_v1 |
+| `sharedJournal` | community.sql:source_journal; community.sql:outbox; community.sql:report_latest; community.sql:report_latest_staging; community.sql:detail_status; community.sql:upload_runs; community.sql:schedule_runs; community.sql:rebuild_jobs; community.sql:rebuild_items; community.sql:upload_control; community.sql:raw_backfill_items; community.sql:raw_backfill_supplements; community.sql:raw_body_blobs; community.v3_client_state:batch:*,qbatch:*,superseded:*,renewal:*,head:* including quarantined/retired signed campaign bodies;ALL scopes; community.v3_source_queue:all rows/scopes; community.v3_source_cursor:all scopes; community.sql:legacy_outbox_disposition;all old scopes; community.sql:legacy_outbox_handoff;all old scopes; community.sql:legacy_outbox_handoff_items;all old scopes; community.sql:legacy_outbox_deferred_scan;all old scopes; community.sql:legacy_outbox_scan;all old scopes; meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_* |
+| `sharedReceipt` | community.sql:legacy_outbox_history;all versions/scopes; community.sql:legacy_outbox_resolution;all versions/scopes; v3_client_state:ack:*,qack:*,late_ack:*,receipt:*,receipt_due:*,tracking:*,completion_ref:*;orphan references also included; community.meta:raw_receipt:*,deletion_pending:* |
+| `sharedContext` | community.sql:context(all ids); secure:community_connection_v1 |
+| `sharedAuthAuthority` | community.sql:auth_authority; community.sql:auth_transition_preparation |
+| `sharedAccessEvidence` | secure:community_consent_history_v1:* (all accounts); secure:community_session_v1; secure:community_pending_login_v1; secure:community_consumed_callback_v1; secure:community_v3_attestation_pending;raw SINGLE {scope,value} slot per key;all namespaces; secure:community_v3_upload_session;raw SINGLE {scope,value} slot per key;all namespaces; secure:community_v3_session_wait_*;raw SINGLE {scope,value} slot per key;all namespaces; secure:community_v3_session_rejected_*;raw SINGLE {scope,value} slot per key;all namespaces; prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined; meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1; meta:progress_report.last,progress_report.maintenance,progress_report.result,client_notice |
+| `exchangeHistory` | personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts; community.meta:dataset_history,next_revision;personal sync_meta:pc_import_current:*,legacy_reset,change receipts/witnesses |
+| `recoveryHistory` | community.sql:leases; supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state; v3_client_state:ALL keys not assigned batch/head/ACK/receipt/tracking groups;all scopes; whole community SQL catalog/meta + secure community_* remaining keys (OWNER namespaces only) |
+| `creatorReceipt` | OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage; native control first-creation/publication/recovery lineage markers in native namespace |
+| `activationTrace` | native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories; OWNER SQL/external activation receipts and immutable native-generation link; native original activation/approved candidate/source approval lineage; AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases); noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*; files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id; community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations; work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only; original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing; remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants |
+| `currentGenerationTrace` | OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage; native original creator/recovery/candidate version/epoch intake markers |
+| `nativeValidControlRow` | original control main+committed WAL supported row1(snapshot for iOS) |

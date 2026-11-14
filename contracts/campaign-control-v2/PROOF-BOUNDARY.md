@@ -1,3 +1,9 @@
+> **Current Q1 correction: optlink-4.2** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
+> and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
+> required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
+> Unsupported/read failure is never absent. CONTROL Dart consumer ACTUALLY verifies
+> JWK signatures; UPLOAD supplies pure inputs. Accepted4.1 key/Q2/platform rules stay.
+
 > **Current correction: optlink-4.1.** [RECOVERY-QA.md](RECOVERY-QA.md) is normative
 > for required sourceEvidence/intakeReadSet, phase×alias publication, platform24/28,
 > case29's split and all-affected-root checks, and exact frozen-key verification.
