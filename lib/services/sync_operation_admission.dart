@@ -144,6 +144,12 @@ final class SyncSqlParticipation {
         !owner.collectionZone) {
       throw StateError('sync_participation_ended');
     }
+    // 같은 값을 복제해 둔 다른 DB의 tx는 받지 않는다 — 원 DB 자체여야 한다.
+    // (AccountTransitionAdmission.current의 DB identity 검사와 같은 규칙)
+    final store = owner.store;
+    if (store == null || !identical(tx.database, store.db)) {
+      throw StateError('sync_participation_scope_changed');
+    }
     if (SyncOperationAdmission.cancelled) {
       throw StateError('sync_cancelled');
     }
