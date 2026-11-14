@@ -9,10 +9,15 @@ import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 const v2Ledger = '00000000-0000-4000-8000-000000000001';
 const v2Process = '00000000-0000-4000-8000-000000000002';
 const v2Root = '00000000-0000-4000-8000-000000000003';
+const v2Participant = '00000000-0000-4000-8000-000000000008';
+const v2Engine = '00000000-0000-4000-8000-000000000004';
+const v2Session = '00000000-0000-4000-8000-000000000006';
 const v2Consumer = '00000000-0000-4000-8000-000000000005';
 const v2Db = '00000000-0000-4000-8000-000000000007';
 
 final class ControlV2TestNative {
+  // Pre-existing native resource carrier for metadata-only heartbeat tests.
+  // Business admission/ownership correctness belongs to the actual Kotlin host.
   final contract = ControlV2Contract.instance;
   final calls = <String>[];
   final issued = <String, Map<String, Object?>>{};
@@ -26,13 +31,13 @@ final class ControlV2TestNative {
   String? dropReply;
   String? rollbackMethod;
   bool competeAtStage = false;
-  bool repairPinned = false;
+  bool ackRollback = false;
   bool malformedResult = false;
   bool wrongHandle = false;
   bool wrongTicket = false;
   bool wrongUnassignedProof = false;
   String? resolveDisposition;
-  int evaluations = 0;
+  int heartbeats = 0;
   String? boundDbUuid = v2Db;
   int bodies = 0;
   int _nonce = 10;
@@ -44,7 +49,7 @@ final class ControlV2TestNative {
     'acceptedThrough': accepted[name],
     'nextSeq': accepted[name]! + 1,
     'headState': receipts.containsKey(name)
-        ? (repairPinned ? 'pinned' : 'accepted')
+        ? 'accepted'
         : heads.containsKey(name)
         ? 'prepared'
         : 'empty',
@@ -74,16 +79,17 @@ final class ControlV2TestNative {
         'health': 'Ready',
         'ledgerEpoch': v2Ledger,
         'processEpoch': v2Process,
-        'engineId': v2Root,
+        'engineId': v2Engine,
         'rootId': v2Root,
         'generation': 1,
         'boundDbUuid': boundDbUuid,
         'resetState': 'Ready',
-        'needsEvaluation': evaluations > 0,
-        'evaluationReqSeq': evaluations,
-        'evaluationScheduledThrough': 0,
-        'evaluationDoneSeq': 0,
-        'evaluationDueMs': null,
+        'completionSession': {
+          'sessionId': v2Session,
+          'engineId': v2Engine,
+          'kind': 'engine',
+          'runId': null,
+        },
         'capacityWait': false,
         'producerCapability': 'test-only-capability',
         'nextIntentOrdinal': {...ordinals},
@@ -203,7 +209,7 @@ final class ControlV2TestNative {
       final business = command['businessMethod'] as String;
       final result = <String, Object?>{
         'code': switch (business) {
-          'requestEvaluation' => 'Ready',
+          'heartbeat' => 'Running',
           'bootstrapActualEnd' => 'Ended',
           'enterUnit' => 'Running',
           _ => throw StateError('unsupported_test_business'),
@@ -211,7 +217,7 @@ final class ControlV2TestNative {
         'grant': business == 'enterUnit',
         'replayed': false,
       };
-      if (business == 'requestEvaluation') evaluations++;
+      if (business == 'heartbeat') heartbeats++;
       if (business == 'enterUnit') bodies++;
       final reply = {'businessMethod': business, 'result': result};
       accepted[l] = handle['seq'] as int;
@@ -228,7 +234,9 @@ final class ControlV2TestNative {
       return {'disposition': 'Consumed', 'grant': false};
     }
     if (method == 'ackRequest') {
-      if (repairPinned) return {'disposition': 'AckDeferred', 'grant': false};
+      if (ackRollback) {
+        return {'code': 'StorageWait', 'accepted': false, 'retryable': true};
+      }
       if (!heads.containsKey(l)) {
         return {'disposition': 'AlreadyAcked', 'grant': false};
       }

@@ -13,8 +13,16 @@ import 'dart:convert';
 import '../../diagnostics/runtime_diagnostics.dart';
 
 import 'control_types.dart';
+import '../../auth/auth_commit_fence.dart' show AuthDbObservation;
+import 'control_v2_codec.dart';
+import '../../../services/file_storage.dart'
+    show ControlStorageScope, ControlStorageCloseAck;
+
 import 'control_v2_transport.dart';
 import 'control_evaluation.dart';
+
+part 'owned_completion.dart';
+part 'db_observation.dart';
 
 enum OpKind { unit, driver, write, protected, bootstrap, barrier }
 
@@ -163,6 +171,7 @@ class OperationRecord {
 
   /// 종료를 확인하지 못했을 때 같은 소유자가 다시 시도하는 정리(exact method 확인 포함).
   Future<bool> Function()? cleanup;
+  Future<void> Function()? beforeClose;
 
   /// Bootstrap only: the fixed native end request (set before the first await of the end).
   BootstrapEnd? bootstrapEnd;
@@ -192,6 +201,7 @@ class RequestRecord {
 
 class WorkerSession {
   WorkerSession._(this.key, this.mode, this.claimedHandle);
+  NativeCompletionBinding? nativeBinding;
   final String key;
   final WorkerMode mode;
   final String? claimedHandle;
@@ -228,6 +238,13 @@ class OwnedTerminal extends DispatchResult {
 }
 
 /// 소유한 의무가 아직 남았다(원 owner가 계속 추적). finish 전송 0.
+/// Actual dispatch completed; the sole encoder still obtains fresh original
+/// source/native completion evidence. This outcome carries no End authority.
+final class OwnedDispatchOutcome extends DispatchResult {
+  const OwnedDispatchOutcome(this.outcome);
+  final String outcome;
+}
+
 class OwnedPending extends DispatchResult {
   const OwnedPending(this.reason);
   final String reason;
@@ -253,6 +270,16 @@ class OwnershipBroker {
   static OwnershipBroker engine = OwnershipBroker();
   static void resetEngineForTest() => engine = OwnershipBroker();
 
+  final ControlStorageScope _relatedStorage = ControlStorageScope.create();
+  late final OriginalRelatedCloseSource relatedCloseSource =
+      OriginalRelatedCloseSource._(this, _relatedStorage);
+  final Set<Future<void>> _rootInvocations = {}, _finalizers = {};
+  bool _engineSealed = false;
+  int _ownerRevision = 0;
+  NativeCompletionBinding? _nativeBinding;
+  NativeCompletionBinding? get nativeCompletionBinding => _nativeBinding;
+  Future<OwnedCompletionResult>? _completionFlight;
+  OwnedCompletionResult? _ownedCompletion;
   ControlV2Transport? _transport;
   ControlEvaluationRequester? _evaluationRequester;
 
@@ -266,16 +293,217 @@ class OwnershipBroker {
   ControlV2Transport controlTransport({
     ControlV2Invoker? invoke,
     String Function()? newNonce,
-  }) => _transport ??= ControlV2Transport(
-    invoke ?? controlV2MethodChannelInvoker(),
-    newNonce: newNonce ?? controlV2NewNonce,
-  );
+  }) {
+    if (_engineSealed && _transport == null) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    return _transport ??= ControlV2Transport(
+      invoke ?? controlV2MethodChannelInvoker(),
+      newNonce: newNonce ?? controlV2NewNonce,
+      onStatus: _observeControlStatus,
+    );
+  }
+
+  void observeWorkerReady(Map<String, Object?> ready) {
+    ControlV2Contract.instance.validate('workerReadyReply', ready);
+    final descriptor = Map<String, Object?>.from(
+      ready['completionSession'] as Map,
+    );
+    if (descriptor['runId'] != ready['run_id']) {
+      throw const ControlV2ProtocolError('worker_run_mismatch');
+    }
+    _acceptNativeBinding(
+      NativeCompletionBinding._(
+        Map.unmodifiable(descriptor),
+        ready['controlBinding'] == null
+            ? null
+            : Map.unmodifiable(
+                Map<String, Object?>.from(ready['controlBinding'] as Map),
+              ),
+      ),
+    );
+  }
+
+  Future<T> runOwnedSource<T>(Future<T> Function() rawStart) {
+    if (_engineSealed) {
+      return Future.error(const ControlV2Wait('engine_scope_closed'));
+    }
+    final done = Completer<void>();
+    _rootInvocations.add(done.future);
+    _ownerRevision++;
+    return _relatedStorage.run(rawStart).whenComplete(() {
+      _rootInvocations.remove(done.future);
+      _ownerRevision++;
+      done.complete();
+    });
+  }
+
+  Future<T> runRelatedActual<T>(Future<T> Function() rawStart) =>
+      _relatedStorage.run(rawStart);
+
+  Future<OwnedCompletionResult> prepareOwnedCompletion(
+    NativeCompletionBinding? binding, {
+    WorkerSession? worker,
+    OriginalRelatedCloseSource? closeSource,
+  }) {
+    final cached = _ownedCompletion;
+    if (cached != null) {
+      if (cached.proof == null || cached.proof!._current) {
+        return Future.value(cached);
+      }
+      return Future.value(
+        OwnedCompletionResult._(
+          OwnedCompletionState.pending,
+          reason: 'completion_source_changed',
+        ),
+      );
+    }
+    if (_completionFlight != null) return _completionFlight!;
+    if (binding != null &&
+        (_nativeBinding == null || !binding._sameSession(_nativeBinding!))) {
+      return Future.value(
+        OwnedCompletionResult._(
+          OwnedCompletionState.pending,
+          reason: 'foreign_completion_binding',
+        ),
+      );
+    }
+    if (worker != null && worker.unownedClaimRefs > 0) {
+      return Future.value(
+        OwnedCompletionResult._(
+          OwnedCompletionState.pending,
+          reason: 'unowned_worker_reference',
+        ),
+      );
+    }
+    final source = closeSource ?? relatedCloseSource;
+    if (!identical(source, relatedCloseSource) ||
+        (worker != null && !ownsWorkerSession(worker))) {
+      return Future.value(
+        OwnedCompletionResult._(
+          OwnedCompletionState.pending,
+          reason: 'foreign_completion_source',
+        ),
+      );
+    }
+    if (!_engineSealed) {
+      _engineSealed = true;
+      _ownerRevision++;
+    }
+    _relatedStorage.seal();
+    _transport?.sealAdmission();
+    final done = Completer<OwnedCompletionResult>();
+    final flight = done.future;
+    _completionFlight = flight;
+    Future<OwnedCompletionResult>.sync(
+      () => _collectOwnedCompletion(source),
+    ).then(
+      (result) {
+        _completionFlight = null;
+        done.complete(result);
+      },
+      onError: (Object error, StackTrace stack) {
+        _completionFlight = null;
+        done.completeError(error, stack);
+      },
+    );
+    return flight;
+  }
+
+  Future<OwnedCompletionResult> _collectOwnedCompletion(
+    OriginalRelatedCloseSource source,
+  ) async {
+    OwnedCompletionResult pending(String reason, [Object? cause]) =>
+        OwnedCompletionResult._(
+          OwnedCompletionState.pending,
+          reason: reason,
+          cause: cause,
+        );
+    try {
+      await _transport?.retryOriginalStatus();
+      await _transport?.retryPendingRequests();
+      while (_rootInvocations.isNotEmpty) {
+        await Future.wait(_rootInvocations.toList());
+      }
+      for (final op in [..._byResource.values, ..._bootstraps]) {
+        if (op.actual != null) {
+          await op.actual!.then<void>((_) {}, onError: (_) {});
+        }
+      }
+      for (final op in [
+        ..._byResource.values,
+        ..._bootstraps,
+      ].reversed.toList()) {
+        if (op.closed) continue;
+        if (op.startLatch == StartLatch.neverStarted) trySuppress(op);
+        final cleanup = op.cleanup;
+        if (cleanup == null || !await cleanup()) {
+          return pending('owned_cleanup_pending');
+        }
+      }
+      await retryPendingCleanups();
+      await _transport?.waitForCalls();
+      if (_requests.values.any((request) => request.unresolved)) {
+        return pending('original_request_pending');
+      }
+      final finalizer = Completer<void>();
+      _finalizers.add(finalizer.future);
+      _ownerRevision++;
+      late RelatedCloseResult closed;
+      try {
+        closed = await source._close(OwnedCompletionCandidate._(this));
+      } finally {
+        _finalizers.remove(finalizer.future);
+        _ownerRevision++;
+        finalizer.complete();
+      }
+      if (closed is! _RelatedClosed) {
+        return pending(
+          'related_close_pending',
+          (closed as _RelatedPending).cause,
+        );
+      }
+      if (!_completionClear) return pending('owned_references_pending');
+      final current = _nativeBinding;
+      if (current == null) {
+        if (_transport?.controlAttempted == true) {
+          return pending('completion_binding_unknown');
+        }
+        _transport?.sealCompletion();
+        return _ownedCompletion = OwnedCompletionResult._(
+          OwnedCompletionState.noControlScope,
+        );
+      }
+      final unused = !current.hasControlScope;
+      if (unused && _transport?.controlAttempted == true) {
+        return pending('completion_binding_unknown');
+      }
+      final proof = OwnedScopeCompletionProof._(
+        this,
+        current,
+        controlV2NewNonce(),
+        _ownerRevision,
+        closed.ack,
+        unused,
+      );
+      _transport?.sealCompletion();
+      return _ownedCompletion = OwnedCompletionResult._(
+        unused
+            ? OwnedCompletionState.noControlScope
+            : OwnedCompletionState.ready,
+        proof: proof,
+      );
+    } catch (error) {
+      return pending('owned_completion_pending', error);
+    }
+  }
 
   int _seq = 0;
   final Map<String, OperationRecord> _byResource = {};
   final List<OperationRecord> _pending = [];
   WorkerSession? _worker;
   bool get admissionsSealed =>
+      _engineSealed ||
       _worker != null && _worker!.finishPhase != WorkerFinishPhase.active;
   WorkerSession? get pendingWorkerFinish =>
       _worker?.finishPhase == WorkerFinishPhase.finishPending ? _worker : null;
@@ -437,12 +665,14 @@ class OwnershipBroker {
       throw StateError('work_after_terminal');
     }
     op.pendingWork++;
+    _ownerRevision++;
     op.workVersion++;
     op.phase = OpPhase.actualRunning;
     try {
-      return await Future<T>.sync(action);
+      return await _relatedStorage.run(action);
     } finally {
       op.pendingWork--;
+      _ownerRevision++;
       if (op.pendingWork == 0) op.phase = OpPhase.workQuiescent;
     }
   }
@@ -478,7 +708,10 @@ class OwnershipBroker {
         op.childOps.every((c) => c.closed || c.phase == OpPhase.observer);
   }
 
-  String _opId() => 'op-${++_seq}';
+  String _opId() {
+    _ownerRevision++;
+    return 'op-${++_seq}';
+  }
 
   OperationRecord? active(String? resourceId) =>
       resourceId == null ? null : _byResource[resourceId];
@@ -696,6 +929,7 @@ class OwnershipBroker {
 
   void markClosed(OperationRecord op) {
     if (op.closed) return;
+    _ownerRevision++;
     op.phase = OpPhase.closedOwned;
     if (op.resourceId != null && identical(_byResource[op.resourceId], op)) {
       _byResource.remove(op.resourceId);
@@ -756,6 +990,7 @@ class OwnershipBroker {
     final cur = _worker;
     if (cur != null && !cur.finishSent) return null;
     final s = WorkerSession._('ws-${++_seq}', mode, claimedHandle);
+    s.nativeBinding = _nativeBinding;
     _worker = s;
     return s;
   }
@@ -763,6 +998,8 @@ class OwnershipBroker {
   void releaseWorkerSession(WorkerSession s) {
     if (identical(_worker, s)) _worker = null;
   }
+
+  bool ownsWorkerBinding(WorkerSession s) => identical(_worker, s);
 
   bool ownsWorkerSession(WorkerSession s) =>
       identical(_worker, s) && !s.finishSent;

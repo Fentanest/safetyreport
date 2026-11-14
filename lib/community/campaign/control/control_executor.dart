@@ -252,7 +252,7 @@ class ControlExecutor {
     Object? failure;
     StackTrace? stack;
     try {
-      value = await Future<T>.sync(
+      value = await broker.runRelatedActual<T>(
         () => body(
           UnitFence(handle: handle, dbUuid: dbUuid, scope: scope),
           op.children,
@@ -272,17 +272,19 @@ class ControlExecutor {
         stack ??= trace;
       }
     }
-    actual.complete();
-    await registered;
-    broker.quiescent(op);
     if (failure == null && finalizeDriver != null) {
       try {
-        value = await finalizeDriver(value as T);
+        value = await broker.runRelatedActual(() => finalizeDriver(value as T));
       } catch (error, trace) {
         failure = error;
         stack = trace;
       }
     }
+    // The original finalizer is part of this actual lifetime too. No proof or
+    // End can overtake a factory whose raw Future has not settled.
+    actual.complete();
+    await registered;
+    broker.quiescent(op);
     final outcome = failure == null
         ? 'yield'
         : (classifyFailure?.call(failure) == 'stopped' ? 'stopped' : 'failed');
@@ -309,6 +311,12 @@ class ControlExecutor {
       if (original != null && !original.retired) {
         await control.execute(original);
       }
+    }
+    try {
+      await op.beforeClose?.call();
+    } catch (error) {
+      broker.markCleanupPending(op, error);
+      throw UnitCleanupPending(op.resourceId!, error);
     }
     final driver = op.kind == OpKind.driver;
     final proof = op.startLatch == StartLatch.suppressed

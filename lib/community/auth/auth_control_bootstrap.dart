@@ -32,6 +32,13 @@ class AuthControlBootstrap {
   Future<ControlBootstrapResult> run({
     WorkerSession? session,
     bool endCapabilityOnFailure = false,
+  }) => broker.runOwnedSource(
+    () =>
+        _run(session: session, endCapabilityOnFailure: endCapabilityOnFailure),
+  );
+  Future<ControlBootstrapResult> _run({
+    WorkerSession? session,
+    bool endCapabilityOnFailure = false,
   }) async {
     final open = bootstrapDb;
     if (open == null) {
@@ -163,7 +170,7 @@ class AuthControlBootstrap {
       session?.bootstrapIoStarted = true;
       late String uuid;
       try {
-        uuid = await Future<String>.sync(open);
+        uuid = await broker.runRelatedActual(open);
       } finally {
         await settleIo();
         session?.bootstrapIoEnded = true;
