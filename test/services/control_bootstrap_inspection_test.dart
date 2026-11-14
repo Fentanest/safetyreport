@@ -8,11 +8,63 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
+// ignore: depend_on_referenced_packages
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// auth와 같은 옵션이 아니면 값을 숨기는 플랫폼 fake. 기본 옵션으로는
+/// 다른 저장소를 읽어 없음으로 나온다.
+class _OptionsGatedPlatform extends FlutterSecureStoragePlatform
+    with MockPlatformInterfaceMixin {
+  bool? sawResetOnError;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String value,
+    required Map<String, String> options,
+  }) async {}
+
+  @override
+  Future<void> delete({
+    required String key,
+    required Map<String, String> options,
+  }) async {}
+
+  @override
+  Future<void> deleteAll({required Map<String, String> options}) async {}
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    required Map<String, String> options,
+  }) async => false;
+
+  @override
+  Future<String?> read({
+    required String key,
+    required Map<String, String> options,
+  }) async {
+    if (key == CommunityAuthService.sessionKey) {
+      sawResetOnError = options['resetOnError'] == 'true';
+      if (options['resetOnError'] == 'false') return 'session-present';
+      return null;
+    }
+    return null;
+  }
+
+  @override
+  Future<Map<String, String>> readAll({
+    required Map<String, String> options,
+  }) async => {};
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -265,6 +317,65 @@ void main() {
     );
     expect(found.personalPending.state, BootstrapItemState.unreadable);
     expect(found.personalPhase.state, BootstrapItemState.unreadable);
+  });
+
+  test('sync_meta SQL 오류는 없음이 아니라 unreadable이다', () async {
+    // sync_meta 표 자체가 없으면 조회가 실패한다. catch가 null을 만들어
+    // absent로 떨어지면 기존 설치를 신규로 착각하는 길이 된다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final personal = await LocalDbService.db;
+    await personal.execute('DROP TABLE IF EXISTS sync_meta');
+    await personal.execute(
+      'CREATE TABLE sync_meta_unrelated (key TEXT PRIMARY KEY, value TEXT)',
+    );
+    await LocalDbService.closeDb();
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.personalOwner.state, BootstrapItemState.unreadable);
+    expect(found.personalPending.state, BootstrapItemState.unreadable);
+    expect(found.personalPhase.state, BootstrapItemState.unreadable);
+  });
+
+  test('비어 있는 db_incarnation은 unreadable이다', () async {
+    // TEXT 열의 정수 0은 affinity로 '0' 문자열이 되어 present가 맞다.
+    // 진짜 손상은 빈 값이다.
+    final path =
+        '${dir.path}/bad-incarnation-${DateTime.now().microsecondsSinceEpoch}.db';
+    final db = await openDatabase(path, singleInstance: false);
+    await db.execute(
+      'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
+    await db.insert('meta', {'key': 'db_incarnation', 'value': ''});
+    await db.close();
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(
+      found.dbIncarnation.state,
+      BootstrapItemState.unreadable,
+      reason: '손상과 부재가 섞이면 안 된다',
+    );
+  });
+
+  test('실제 auth 저장 경로의 세션 키를 present로 읽는다', () async {
+    // auth와 다른 namespace·옵션으로 읽으면 있는 값을 없음으로 읽는다.
+    // 플랫폼 fake가 받은 options 맵으로 실측한다.
+    final platform = _OptionsGatedPlatform();
+    final previous = FlutterSecureStoragePlatform.instance;
+    FlutterSecureStoragePlatform.instance = platform;
+    try {
+      final path = await seedCommunity(auth: false, contextActive: false);
+      final found = await inspectControlBootstrapSources(communityPath: path);
+      expect(
+        found.sessionKey.state,
+        BootstrapItemState.present,
+        reason: 'auth와 같은 옵션으로 읽어야 한다',
+      );
+      expect(
+        platform.sawResetOnError,
+        isFalse,
+        reason: 'appSecureStorageOptions로 읽어야 한다',
+      );
+    } finally {
+      FlutterSecureStoragePlatform.instance = previous;
+    }
   });
 
   test('잘못된 타입의 설정 개정은 unreadable이다', () async {
