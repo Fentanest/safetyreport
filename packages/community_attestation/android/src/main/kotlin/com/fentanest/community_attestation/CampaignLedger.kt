@@ -194,7 +194,7 @@ internal class CampaignLedger private constructor(
         while(changed) {
             changed=false
             val terminal=participants.values.filter {p ->
-                p.text("state")=="Ended" && p.text("id") !in refs &&
+                p.text("state")=="Ended" && p.opt("originalEndConfirmed")==true && p.text("id") !in refs &&
                     participants.values.none {it.optString("parentHandle")==p.text("id")} &&
                     remainingPermits.none {it.optString("holderHandle")==p.text("id")}
             }
@@ -319,13 +319,16 @@ internal class CampaignLedger private constructor(
     }
     private fun reserve(engine:String,dbUuid:String,unit:String,parent:String?,covered:Boolean):JSONObject {
         val id=uuid();val p=obj("id" to id,"engineId" to engine,"processEpoch" to processEpoch,"dbUuid" to dbUuid,
-            "unit" to unit,"parentHandle" to parent,"covered" to covered,"state" to "Reserved")
+            "unit" to unit,"parentHandle" to parent,"covered" to covered,"state" to "Reserved","originalEndConfirmed" to false)
         bindOriginal(p);put("participant",id,p);return p
     }
     private fun closePermit(p:JSONObject) { put("permit",p.text("id"),p.put("state","Closed"));p.optString("holderHandle").takeIf {it.isNotEmpty()}?.let {fenceAfterClose(it)} }
     private fun canEnd(p:JSONObject)=openPermits(p.text("id")).isEmpty() && children(p.text("id")).isEmpty()
     private fun endRow(p:JSONObject,reason:String) {
-        put("participant",p.text("id"),p.put("state","Ended").put("endReason",reason));clearSlots(p.text("id"))
+        // Only the original authenticated ordinary end path calls this helper.
+        // Native suppression/revocation records Ended independently and cannot
+        // acknowledge the original consumer's preparation/children cleanup.
+        put("participant",p.text("id"),p.put("state","Ended").put("endReason",reason).put("originalEndConfirmed",true));clearSlots(p.text("id"))
 
     }
     private fun execute(m:String,a:JSONObject,e:String,c:JSONObject):JSONObject {
@@ -395,7 +398,7 @@ internal class CampaignLedger private constructor(
                 result(if(cancel && p.text("state")=="Running")"Revoking" else p.text("state"),false,"cancelRequested" to cancel)
             }
             "revoke" -> {val p=participant(a,e);revokeRow(p);result(get("participant",p.text("id"))!!.text("state"))}
-            "end" -> {val p=participant(a,e);if(p.text("state")=="Ended")result("Ended") else if(!canEnd(p)) result("Busy") else {endRow(p,if(p.text("state")=="Reserved")"never_entered" else "actual_end");result("Ended")}}
+            "end" -> {val p=participant(a,e);if(!canEnd(p)) result("Busy") else {endRow(p,when(p.text("state")){"Reserved"->"never_entered";"Ended"->p.optString("endReason","actual_end");else->"actual_end"});result("Ended")}}
             "beginWrite" -> {
                 val p=participant(a,e);bound(a,c)
                 if(stopped() || p.text("state")!="Running" || !p.flag("covered") || p.text("dbUuid")!=a.text("dbUuid"))return result("Stopped")
@@ -484,9 +487,8 @@ internal class CampaignLedger private constructor(
             "finishDriverWithoutPlan" -> {
                 val p=participant(a,e);if(p.text("unit")!="driver")invalid()
                 val outcome=a.text("outcome");if(outcome !in setOf("stopped","failed","yield"))invalid()
-                if(p.text("state")=="Ended")result("Ended")
-                else if(!a.flag("resourcesEnded") || !canEnd(p))result("Busy")
-                else {endRow(p,if(p.text("state")=="Reserved")"never_entered" else outcome);result("Ended")}
+                if(!a.flag("resourcesEnded") || !canEnd(p))result("Busy")
+                else {endRow(p,when(p.text("state")){"Reserved"->"never_entered";"Ended"->p.optString("endReason",outcome);else->outcome});result("Ended")}
             }
             else -> throw ControlError("Unsupported")
         }
