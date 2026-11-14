@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/community_wiring.dart';
@@ -19,11 +21,26 @@ class _NoGate implements CommunityGate {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  tearDown(AuthControlSharing.unbind);
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    SharingScope.resetForTest();
+    SharingStarter.resetForTest();
+  });
+  tearDown(() {
+    AuthControlSharing.unbind();
+    SharingScope.resetForTest();
+    SharingStarter.resetForTest();
+  });
   test(
     'FLOW instance is preserved; unselected wire/catchup/wake/job performs no I/O',
     () async {
-      final instance = Object();
+      var checks = 0;
+      final instance = SharingStatusService(
+        serverCheck: () async {
+          checks++;
+          return SharingServerDecision.allowed;
+        },
+      );
       var recovered = 0;
       CommunityWiring.wire(
         communityGate: _NoGate(),
@@ -42,6 +59,10 @@ void main() {
       CommunityUploadHooks.wakeUpload!('foreground');
       await Future<void>.delayed(Duration.zero);
       expect(recovered, 0);
+      expect(checks, 0);
+      await CommunityUploadHooks.prepareCollectionUploadPump!();
+      await Future<void>.delayed(Duration.zero);
+      expect(checks, 0);
       expect(await AuthControlSharing.mayPrepare(), isFalse);
       expect(await AuthControlSharing.mayRunBusiness(), isFalse);
     },

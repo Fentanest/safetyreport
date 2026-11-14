@@ -1,3 +1,9 @@
+## 2026-11-14 — 공유 작업 단일 조립과 동의 재수집 진입 정리
+
+- 공통 wiring이 FLOW의 같은 공유 서비스 인스턴스를 전송 생성자와 수집 중 참가 uploader에 전달한다. 전체 동기화 작업은 기존 단일 factory에 지연 조립하고, 작업 기록은 짧은 개인 SQL 입장 또는 원 수집자의 SQL 참가권으로 검증한다. manifest 준비는 detached pump에만 둔다.
+- 옛 동의 catchup의 cached 원문 복사·새 grant 재사용 경로를 제거했다. 동의·재개는 정확한 scope와 reason을 단일 전체 동기화 서비스로 전달하며, 옛 raw·outbox·receipt는 바꾸지 않는다.
+- 계정 변경 reader 조립은 엄격한 세션 읽기·FLOW 선택/이력·원 broker의 진행 상태와 OWNER의 필수 로컬 snapshot을 합친다. 일반 HTTP와 identity transition을 구분하며 읽기 실패를 부재로 바꾸지 않는다.
+
 ## 2026-11-14 — 원 worker 완료 소스의 연결 계약
 
 - 현재 Dart/Kotlin 경로에 없던 native 메모리 session binding과 원 private collector의 실제 join/related close 완료 통지를 고정했다. 기존 v2의 lifecycle 알림 finishOwnedScope 1개와 기존 worker ready/finish typed payload를 명시하며 bool/void-close만으로 root를 지우지 않는다. 구현은 각 담당자의 후속 작업이다.

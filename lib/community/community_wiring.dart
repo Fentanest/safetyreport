@@ -1,3 +1,14 @@
+import 'diagnostics/runtime_diagnostics.dart';
+import 'upload/share_upload_defaults.dart';
+import 'upload/persistent_share_upload_service.dart';
+import 'v3/persistence.dart' show V3WriteExecutor;
+import 'auth/shared_scope_wiring.dart';
+import 'auth/shared_scope_assessment.dart';
+import 'auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'auth/sharing_job_writes.dart';
+import 'campaign/control/ownership.dart';
+import 'sharing/sharing_assembly.dart';
+import 'consent_catchup.dart';
 import 'auth/auth_control_sharing.dart';
 import 'manifest_result.dart';
 import 'soft_reset.dart';
@@ -10,7 +21,6 @@ import 'dart:async';
 
 import '../services/community_auth_config.dart';
 import '../services/community_auth_service.dart';
-import '../services/sync_engine.dart';
 import 'capture/fine_estimate_resend.dart';
 import 'capture/server_completed.dart' as completed;
 import 'community_store.dart';
@@ -60,9 +70,8 @@ class CommunityWiring {
 
   static CommunityGate? gate;
 
-  /// The exact FLOW-assembled service; kept opaque until its owned API is
-  /// integrated. No default service or independent selection flags are created.
-  static Object? sharingStatus;
+  /// The exact FLOW-assembled service. No independent selection holder.
+  static SharingStatusService? get sharingStatus => SharingScope.service;
   static Future<void> Function()? _recoverPendingSharing;
 
   /// 포그라운드에서 쓸 게이트 확인. 게이트가 없으면(백그라운드 isolate) 캐시 판정.
@@ -78,16 +87,118 @@ class CommunityWiring {
     Future<bool> Function()? mayQueryServer,
     Future<bool> Function()? isSharingActive,
     Future<void> Function()? recoverPendingSharing,
+    ShareUploadService? shareUploadService,
+    Future<ShareUploadScope?> Function()? readShareScope,
+    V3WriteExecutor? jobWrite,
+    V3WriteExecutor? collectorWrite,
   }) {
-    sharingStatus = assembledSharingStatus;
-    _recoverPendingSharing = recoverPendingSharing;
-    if (assembledSharingStatus != null &&
-        mayQueryServer != null &&
-        isSharingActive != null) {
+    if (assembledSharingStatus != null) {
+      if (assembledSharingStatus is! SharingStatusService) {
+        throw ArgumentError('assembled_sharing_service_required');
+      }
+      SharingScope.install(assembledSharingStatus);
+    }
+    final service = SharingScope.service;
+    final controller = CommunityUploadController.instance;
+    controller.stop();
+    final localWrites = SharingJobWrites(store);
+    ShareUploadService? uploadJobs = shareUploadService;
+    ShareUploadService jobs() {
+      if (service == null) {
+        throw const AuthFenceWait('sharing_status_unavailable');
+      }
+      if (!identical(SharingScope.service, service)) {
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      return uploadJobs ??= buildDefaultShareUploadService(
+        store: store,
+        sharing: service,
+        projectNamespace: projectNamespace(
+          CommunityAuthConfig.fromEnvironment.supabaseUrl,
+        ),
+        jobWrite: jobWrite ?? localWrites.job,
+        collectorWrite: collectorWrite ?? localWrites.collector,
+        scheduleExistingWake: (scope, due) async {
+          controller.requestWakeAt(due);
+        },
+        reportFailure: (error, stack) {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.error,
+            code: 'sharing_job_failed',
+            error: error,
+          );
+        },
+      );
+    }
+
+    Future<void> recoverJobs() async {
+      if (service == null || !await service.isSharingActive()) return;
+      final uploads = jobs();
+      if (readShareScope != null) {
+        final scope = await readShareScope();
+        if (scope == null) {
+          throw const AuthFenceWait('sharing_scope_unavailable');
+        }
+        await ConsentCatchup(
+          sharing: service,
+          uploads: uploads,
+        ).startOrResume(scope, reason: ShareUploadStartReason.recoverPending);
+      } else if (uploads is PersistentShareUploadService) {
+        await uploads.recoverDueCurrent();
+      } else if (recoverPendingSharing != null) {
+        await recoverPendingSharing();
+      } else {
+        throw const AuthFenceWait('sharing_job_recovery_unavailable');
+      }
+    }
+
+    void installPump() {
+      if (service == null) {
+        throw const AuthFenceWait('sharing_status_unavailable');
+      }
+      controller.start(
+        () => buildDefaultUploader(gate: gateCheck(), sharing: service),
+        sharing: service,
+        buildParticipating: (cap) => buildDefaultUploader(
+          gate: gateCheck(),
+          sharing: service,
+          participation: cap,
+        ),
+        prepareSharing: () => refreshManifest(store),
+        recoverSharingJobs: recoverJobs,
+        nextSharingJobDue: () async {
+          final uploads = jobs();
+          return uploads is PersistentShareUploadService
+              ? uploads.nextDueCurrent()
+              : null;
+        },
+      );
+    }
+
+    CommunityUploadHooks.prepareCollectionUploadPump = () async {
+      installPump();
+    };
+    CommunityUploadHooks.wakeParticipatingUpload =
+        controller.wakeWithParticipation;
+    _recoverPendingSharing = recoverJobs;
+    if (service != null) {
       AuthControlSharing.bind(
-        service: assembledSharingStatus,
-        mayQueryServer: mayQueryServer,
-        isSharingActive: isSharingActive,
+        service: service,
+        mayQueryServer: service.mayQueryServer,
+        isSharingActive: service.isSharingActive,
+      );
+      SharingStarter.install(
+        starter: (scope, {required reason}) async {
+          if (!await service.isSharingActive()) {
+            throw const AuthFenceWait('sharing_not_allowed');
+          }
+          return ConsentCatchup(
+            sharing: service,
+            uploads: jobs(),
+          ).startOrResume(scope, reason: reason);
+        },
+        progressReader: (scope) => jobs().readProgress(scope),
       );
     } else {
       AuthControlSharing.unbind();
@@ -118,8 +229,6 @@ class CommunityWiring {
     };
     CommunityUploadHooks.refreshServerCompleted = () async =>
         (await refreshManifest(store)).isOk;
-    SyncEngine.ensureManifestFresh = () async =>
-        (await refreshManifest(store)).isOk;
     // Standalone writer(데모 제외)로 게이트를 통과했을 때만 불린다(ReportProvider.onGatePassed).
     CommunityUploadHooks.registerBackgroundJobs = () async {
       if (!await _mayRunSharingBusiness()) return;
@@ -129,9 +238,7 @@ class CommunityWiring {
       // 진행 보고(4-1) ① 앱 시작·게이트 통과 뒤 1회 + 사용자 조치 알림 판단(8절).
       unawaited(BackfillProgress.report(store, start: true));
       // 업로더의 배치별 진행 문구는 동기화 로그에 싣지 않는다 — 동기화가 10건 단위로 'N/M건 전송'을 따로 적는다.
-      CommunityUploadController.instance.start(
-        () => buildDefaultUploader(gate: gateCheck()),
-      );
+      installPump();
     };
     CommunityUploadHooks.cancelBackgroundJobs = () async {
       CommunityUploadController.instance.stop();
@@ -162,14 +269,20 @@ class CommunityWiring {
     UpdateRequirement.current.addListener(_lockListener!);
     CommunityUploadHooks.uploadBeforeSync = () async {
       await _requireSharingBusiness();
-      final uploader = await buildDefaultUploader(gate: gateCheck());
+      final uploader = await buildDefaultUploader(
+        gate: gateCheck(),
+        sharing: _sharingService(),
+      );
       final run = await uploader.requestCommunityUpload('recovery');
       final status = await uploader.uploadStatus();
       return (run: run, remaining: status.pending + status.authRequired);
     };
     CommunityUploadHooks.catchUp = (reason) async {
       if (!await _mayRunSharingBusiness()) return;
-      final uploader = await buildDefaultUploader(gate: gateCheck());
+      final uploader = await buildDefaultUploader(
+        gate: gateCheck(),
+        sharing: _sharingService(),
+      );
       await schedule.catchUp(
         reason,
         store: store,
@@ -191,6 +304,24 @@ class CommunityWiring {
     CommunityUploadHooks.confirmDeletion = () =>
         completed.confirmDeletion(store: store);
   }
+
+  /// D213 assembly: OWNER supplies the strict independent personal snapshot.
+  /// Missing assembly fails this account change only; there is no legacy route.
+  static SharedScopeReader sharedScopeReaderFor(
+    CommunityStore store, {
+    required Future<SharedLocalEvidence> Function() readLocal,
+    CommunityAuthService? auth,
+    OwnershipBroker? broker,
+  }) => assembleSharedScopeReader(
+    store: store,
+    readLocal: readLocal,
+    auth: auth,
+    broker: broker,
+  );
+
+  static SharingStatusService _sharingService() =>
+      SharingScope.service ??
+      (throw const AuthFenceWait('sharing_status_unavailable'));
 
   static VoidCallback? _pauseListener;
   static VoidCallback? _lockListener;
