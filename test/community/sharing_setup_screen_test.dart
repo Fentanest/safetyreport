@@ -63,6 +63,16 @@ class _FakeGate extends CommunityGate {
   void startPolling() {}
 }
 
+/// 연결된 세션의 서버 사용자 UUID와 세션 지문을 서로 다른 값으로 준다(저장소 I/O 없음).
+/// 화면은 이 서비스의 기본 경로(`sessionUserId`)로 owner를 읽어야 한다.
+class _SessionAuth extends StubAuthService {
+  @override
+  Future<String?> sessionUserId() async =>
+      state.value.phase == CommunityAccountPhase.disconnected
+      ? null
+      : 'user-uuid-1';
+}
+
 class _FakeProvider extends ReportProvider {
   @override
   String get standaloneUsername => 'user1';
@@ -88,7 +98,7 @@ void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
 
-  late StubAuthService auth;
+  late _SessionAuth auth;
   late FakeAccountServer server;
   late Directory dir;
   late CommunityStore store;
@@ -103,7 +113,7 @@ void main() {
     SharingScope.resetForTest();
     SharingStarter.resetForTest();
     SharingScope.install(SharingStatusService());
-    auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
+    auth = _SessionAuth()..setPhase(CommunityAccountPhase.disconnected);
     server = FakeAccountServer(status: () => statusJson());
     dir = await Directory.systemTemp.createTemp('sharing-setup-');
     store = await CommunityStore.open(
@@ -166,7 +176,6 @@ void main() {
           dbOwner: dbOwner ?? () async => '12345',
           officialUsername: officialUsername ?? 'user1',
           localDatasetId: () async => 'local-test',
-          sessionOwnerId: () async => 'user-uuid-1',
         ),
       ),
     );
