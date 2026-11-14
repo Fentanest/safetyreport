@@ -18,6 +18,7 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -26,6 +27,7 @@ import 'package:safetyreport/services/bundled_sqlite.dart';
 import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/services/retired_community_work.dart';
+import 'package:safetyreport/services/worker_finish.dart' show readWorkerReady;
 import 'package:workmanager/workmanager.dart' show ExistingWorkPolicy;
 
 class _Offline extends HttpOverrides {
@@ -114,81 +116,219 @@ CampaignControlClient _client(_CountingInvoker counting, {OwnershipBroker? broke
   );
 }
 
+const _workChannelName = 'com.fentanest.mysafetyreport/community_work';
+const _workerTask = 'community-status-check-v3';
+const _workerRequestName = 'm1f-join-worker-request.json';
+const _workerReportName = 'm1f-join-worker-report.json';
+const _workerCaseNames = [
+  'worker ready carries the contract session',
+  'worker bootstrap and write run on the worker root',
+  'native refuses non-owned finish packets and keeps the worker engine',
+  'the sole encoder sends nothing for observers or a foreign session',
+  'owned closure precedes the first finish packet',
+];
+
+/// Observation-only wrapper around the real `community_work` channel used by
+/// the product encoder. Every call goes to the actual native handler; replies
+/// are neither forged, reshaped nor dropped. Before each `finish` attempt it
+/// awaits [beforeFinish] so values are persisted while the worker engine is
+/// certainly alive: native destroys this engine in the same main-thread task
+/// that delivers the first successful finish reply
+/// (`CommunityBackgroundWorker.kt:180-187`, new Kotlin).
 class _WorkerChannel extends MethodChannel {
-  _WorkerChannel() : super('com.fentanest.mysafetyreport/community_work');
+  _WorkerChannel({required this.beforeFinish, required this.afterFinishError})
+    : super(_workChannelName);
+  final Future<void> Function(int attempt, Map<String, Object?> packet)
+  beforeFinish;
+  final Future<void> Function(int attempt, Object error) afterFinishError;
   int finishCalls = 0;
   final finishPackets = <Map<String, Object?>>[];
-  var loseFinishOnce = false;
   @override
   Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
-    if (method == 'finish') {
-      finishCalls++;
-      finishPackets.add(Map<String, Object?>.from(arguments as Map));
-      final reply = await super.invokeMethod<T>(method, arguments);
-      if (loseFinishOnce) {
-        loseFinishOnce = false;
-        throw PlatformException(code: 'test_delivery_lost');
-      }
-      return reply;
+    if (method != 'finish') return super.invokeMethod<T>(method, arguments);
+    final packet = Map<String, Object?>.from(arguments as Map);
+    final attempt = ++finishCalls;
+    finishPackets.add(packet);
+    await beforeFinish(attempt, packet);
+    try {
+      return await super.invokeMethod<T>(method, arguments);
+    } catch (error) {
+      // Native error replies keep the engine and handler alive
+      // (`CommunityBackgroundWorker.kt:189-191`), so this record is durable.
+      await afterFinishError(attempt, error);
+      rethrow;
     }
-    return super.invokeMethod<T>(method, arguments);
   }
 }
 
+Future<String> _nativeFinishError(
+  MethodChannel raw,
+  Map<String, Object?> args,
+) async {
+  try {
+    await raw.invokeMethod<Object?>('finish', args);
+  } on PlatformException catch (e) {
+    return e.code;
+  }
+  throw StateError('native accepted a non-owned finish packet');
+}
+
 /// The real worker entrypoint. Only a native worker engine hosts the
-/// `community_work` handler, so this runs only when WorkManager starts such an
-/// engine for a non-retired task. It drives the full owned-completion protocol
-/// directly (ready → observe → bind → real work → finish) and records every
-/// value to the shared trace/report files, which is the only channel back to
-/// the foreground test process.
+/// `community_work` handler (new Kotlin `CommunityBackgroundWorker.kt:157`,
+/// started by `OwnedWorkerEngine.kt:20`), so this runs only when WorkManager
+/// runs a non-retired task. It follows the product order of
+/// `runFixedCommunityBackground` (ready → observe → bind → owned source →
+/// sole encoder `sendWorkerFinish`).
 ///
-/// Requires the new Kotlin (`hotfix/2.7.x-ledger-kotlin@7ab34e01`): its ready
-/// answers the contract `workerReadyReply` (`completionSession` +
-/// `controlBinding`). With the old native short reply (`{task, run_id}` only)
-/// `observeWorkerReady` throws `required at $.completionSession` and no case
-/// below passes — by design, not weakened.
+/// Lifetime boundary (new Kotlin, `hotfix/2.7.x-ledger-kotlin@2614a7c8`):
+/// the first successful finish reply is followed, in the same native main
+/// task, by handler removal and `engine.destroy()`. Nothing this isolate does
+/// after that reply is guaranteed to run or persist, so every assertion and
+/// the final report are written before the first finish packet leaves. The
+/// successful finish itself is observed by the foreground through native
+/// `workStatus` (`last_outcome == "executed"`, written by native `report()`
+/// only on that path). Not observable here, by structure: the late resend
+/// after success, a lost success reply and its same-packet resend (an
+/// in-process success reply is only lost with the engine and this isolate).
+/// Those are held by host tests — see docs/testing/m1f-real-channel-join.md.
+///
+/// Requires the new Kotlin: its ready answers the contract `workerReadyReply`
+/// (`completionSession` + `controlBinding`). With the old native short reply
+/// (`{task, run_id}`) `readWorkerReady` fails validation and the foreground
+/// case fails — by design, not weakened.
 @pragma('vm:entry-point')
 Future<void> communityBackgroundMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = _Offline();
   final d = await _dir();
-  final reportFile = File('${d.path}/m1f-join-worker-report.json');
-  final report = <String, Object?>{'phase': 'worker', 'cases': <Object?>[]};
+  final requestFile = File('${d.path}/$_workerRequestName');
+  final probeRun = await requestFile.exists()
+      ? (jsonDecode(await requestFile.readAsString()) as Map)['probeRun']
+            as String?
+      : null;
+  String? runId;
+  Future<void> wtrace(Map<String, Object?> data) => _trace({
+    'probeRun': probeRun,
+    'runId': runId,
+    'atMs': DateTime.now().millisecondsSinceEpoch,
+    ...data,
+  });
+  final reportFile = File('${d.path}/$_workerReportName');
+  final report = <String, Object?>{
+    'phase': 'worker',
+    'probeRun': probeRun,
+    'cases': <Object?>[],
+  };
   Future<void> save() =>
       reportFile.writeAsString(jsonEncode(report), flush: true);
-  Future<void> test(String name, Future<void> Function() body) async {
-    try {
-      await body();
-      (report['cases'] as List).add({'name': name, 'passed': true});
-    } catch (e, st) {
-      (report['cases'] as List).add({
-        'name': name,
-        'passed': false,
-        'error': e.toString(),
-        'stack': st.toString(),
-      });
-    }
+  Future<void> record(String name, Object? error, [StackTrace? st]) async {
+    (report['cases'] as List).add({
+      'name': name,
+      'passed': error == null,
+      if (error != null) 'error': error.toString(),
+      if (st != null) 'stack': st.toString(),
+    });
     await save();
   }
 
-  final workerChannel = _WorkerChannel();
+  Future<void> test(String name, Future<void> Function() body) async {
+    try {
+      await body();
+      await record(name, null);
+    } catch (e, st) {
+      await record(name, e, st);
+    }
+  }
+
+  const raw = MethodChannel(_workChannelName);
   final broker = OwnershipBroker.engine;
-  var dbUuid = '';
+  Map<String, Object?>? descriptor;
+  WorkerSession? session;
+  final workerStores = <CommunityStore>[];
+  Future<CommunityStore> workerStore() async {
+    final store = await _store();
+    workerStores.add(store);
+    return store;
+  }
+
+  late final _WorkerChannel encoderChannel;
+  encoderChannel = _WorkerChannel(
+    beforeFinish: (attempt, packet) async {
+      final first = encoderChannel.finishPackets.first;
+      if (attempt == 1) {
+        Object? error;
+        StackTrace? st;
+        try {
+          final completion = packet['completion'] as Map;
+          _check(
+            workerStores.isNotEmpty &&
+                workerStores.every((s) => !s.db.isOpen),
+            'every worker store closed before finish',
+          );
+          _check(broker.admissionsSealed, 'admissions sealed before finish');
+          _check(
+            session!.finishPhase == WorkerFinishPhase.finishInFlight,
+            'finish in flight (${session.finishPhase})',
+          );
+          _check(packet['outcome'] == 'executed', 'actual outcome');
+          _check(!packet.containsKey('resourcesEnded'), 'no bool completion');
+          _check(completion['control'] == 'closed', 'closed owned scope');
+          _check(
+            completion['sessionId'] == descriptor!['sessionId'] &&
+                completion['engineId'] == descriptor['engineId'] &&
+                completion['runId'] == runId,
+            'packet names this native worker session',
+          );
+        } catch (e, s) {
+          error = e;
+          st = s;
+        }
+        report['runId'] = runId;
+        report['firstFinish'] = {
+          'completionId': (packet['completion'] as Map?)?['completionId'],
+          'control': (packet['completion'] as Map?)?['control'],
+        };
+        await record(_workerCaseNames[4], error, st);
+      }
+      await wtrace({
+        'event': 'worker-finish-attempt',
+        'attempt': attempt,
+        'completionId': (packet['completion'] as Map?)?['completionId'],
+        'samePacket': controlV2Canonical(packet) == controlV2Canonical(first),
+      });
+    },
+    afterFinishError: (attempt, error) => wtrace({
+      'event': 'worker-finish-error',
+      'attempt': attempt,
+      'code': error is PlatformException ? error.code : error.toString(),
+    }),
+  );
   try {
-    final rawReady =
-        await workerChannel.invokeMapMethod<String, Object?>('ready', null);
-    await _trace({'event': 'worker-started', 'ready': rawReady});
-    await test('worker ready carries the contract session', () async {
-      _check(rawReady != null, 'native ready answered');
-      broker.observeWorkerReady(rawReady!);
+    _check(probeRun != null, 'foreground probe request present');
+    final ready = await readWorkerReady(raw);
+    runId = ready['run_id'] as String;
+    descriptor = Map<String, Object?>.from(ready['completionSession'] as Map);
+    report['runId'] = runId;
+    await wtrace({'event': 'worker-started', 'task': ready['task']});
+    await test(_workerCaseNames[0], () async {
+      _check(ready['task'] == _workerTask, 'scheduled task ${ready['task']}');
+      _check(descriptor!['kind'] == 'worker', 'worker session kind');
+      _check(descriptor['runId'] == runId, 'descriptor names this run');
+      _check(ready['controlBinding'] == null, 'no control binding yet');
+      broker.observeWorkerReady(ready);
       final binding = broker.nativeCompletionBinding;
       _check(binding != null, 'native binding observed');
       _check(!binding!.hasControlScope, 'no scope before work');
     });
-    final session = broker.bindWorkerSession(WorkerMode.legacy)!;
-    try {
-      await test('worker bootstrap and write run on the worker root', () async {
-        var opens = 0;
+    session = broker.bindWorkerSession(WorkerMode.legacy);
+    _check(session != null, 'this engine owns the worker session');
+    await test(_workerCaseNames[1], () async {
+      var opens = 0;
+      var bodies = 0;
+      // Same owned-source boundary as the product dispatcher
+      // (`runFixedCommunityBackground` → `broker.runOwnedSource`), so every
+      // store opened here is a related resource closed by the owned closure.
+      await broker.runOwnedSource(() async {
         final boot = await AuthControlBootstrap(
           client: CampaignControlClient(
             controlV2MethodChannelInvoker(),
@@ -199,22 +339,21 @@ Future<void> communityBackgroundMain() async {
           newId: controlV2NewNonce,
           bootstrapDb: () async {
             opens++;
-            final store = await _store();
+            final store = await workerStore();
             return AuthControlWiring.ensureDbIncarnation(store);
           },
         ).run();
         if (boot.status != ControlBootstrapStatus.ran) {
           throw StateError('worker bootstrap $boot');
         }
-        _check(opens == 1, 'worker opens one store');
+        _check(opens == 1, 'worker opens one store for bootstrap');
         final st = await CampaignControlClient(
           controlV2MethodChannelInvoker(),
           newRequestId: controlV2NewNonce,
           broker: broker,
         ).status();
-        dbUuid = st.data['boundDbUuid'] as String;
-        var bodies = 0;
-        final store = await _store();
+        final dbUuid = st.data['boundDbUuid'] as String;
+        final store = await workerStore();
         await store.db.execute(AuthCommitFence.schema);
         await store.db.rawInsert(
           'INSERT OR REPLACE INTO auth_authority(id,format_version,db_incarnation,auth_generation,phase,owner_id,login_instance) VALUES(1,1,?,1,?,?,?)',
@@ -263,102 +402,130 @@ Future<void> communityBackgroundMain() async {
             },
           );
         });
-        _check(bodies == 1, 'worker body ran once');
-        _check(
-          broker.nativeCompletionBinding?.hasControlScope == true,
-          'scope bound after work',
-        );
       });
-      await test('worker owned finish sends the closed scope', () async {
-        workerChannel.loseFinishOnce = true;
-        final result = await sendWorkerFinish(
-          workerChannel,
-          session,
-          const OwnedDispatchOutcome('executed'),
+      _check(bodies == 1, 'worker body ran once');
+      _check(
+        broker.nativeCompletionBinding?.hasControlScope == true,
+        'scope bound after work',
+      );
+      // Native ready is memory-only and repeatable (NativeCompletionSession
+      // `ready`): same session, now with the control binding.
+      final again = await readWorkerReady(raw);
+      _check(
+        controlV2Canonical(again['completionSession']) ==
+            controlV2Canonical(descriptor),
+        'ready re-observation names the same session',
+      );
+      _check(again['controlBinding'] != null, 'ready carries the binding');
+    });
+    await test(_workerCaseNames[2], () async {
+      // Each packet is rejected before native stores any finish payload
+      // (NativeCompletionSession.workerFinish: CompletionRequired at the bool
+      // check, CompletionMismatch at the session/run or used-root check,
+      // CompletionRequired for `closed` before an owned closure). Error replies
+      // neither report nor destroy (`CommunityBackgroundWorker.kt:189-191`).
+      Map<String, Object?> completion(String control, {String? sessionId}) => {
+        'outcome': 'executed',
+        'completion': {
+          'sessionId': sessionId ?? descriptor!['sessionId'],
+          'engineId': descriptor!['engineId'],
+          'runId': runId,
+          'completionId': controlV2NewNonce(),
+          'ownerRevision': 0,
+          'control': control,
+        },
+      };
+      final legacy = await _nativeFinishError(raw, {
+        'outcome': 'executed',
+        'resourcesEnded': true,
+      });
+      _check(legacy == 'CompletionRequired', 'legacy bool finish ($legacy)');
+      final unusedAfterUse = await _nativeFinishError(
+        raw,
+        completion('unused'),
+      );
+      _check(
+        unusedAfterUse == 'CompletionMismatch',
+        'unused claim after control use ($unusedAfterUse)',
+      );
+      final otherSession = await _nativeFinishError(
+        raw,
+        completion('closed', sessionId: controlV2NewNonce()),
+      );
+      _check(
+        otherSession == 'CompletionMismatch',
+        'other session packet ($otherSession)',
+      );
+      final early = await _nativeFinishError(raw, completion('closed'));
+      _check(
+        early == 'CompletionRequired',
+        'closed claim before owned closure ($early)',
+      );
+      final alive = await readWorkerReady(raw);
+      _check(
+        controlV2Canonical(alive['completionSession']) ==
+            controlV2Canonical(descriptor),
+        'handler and engine survive the rejections',
+      );
+      _check(encoderChannel.finishCalls == 0, 'encoder sent nothing');
+    });
+    await test(_workerCaseNames[3], () async {
+      for (final result in const <DispatchResult>[
+        Observed('probe'),
+        NotAdmitted('probe'),
+      ]) {
+        final state = await sendWorkerFinish(
+          encoderChannel,
+          session!,
+          result,
           broker: broker,
         );
-        _check(result == OwnedWorkerFinishState.sent, 'owned finish sent');
-        _check(session.finishSent, 'finish recorded on the session');
         _check(
-          workerChannel.finishCalls == 2,
-          'lost reply retried once (${workerChannel.finishCalls})',
+          state == OwnedWorkerFinishState.observer,
+          '${result.runtimeType} is an observer ($state)',
         );
-        _check(
-          workerChannel.finishPackets.length == 2 &&
-              jsonEncode(workerChannel.finishPackets[0]) ==
-                  jsonEncode(workerChannel.finishPackets[1]),
-          'same completion packet retried',
-        );
-        final again = await sendWorkerFinish(
-          workerChannel,
-          session,
-          const OwnedDispatchOutcome('executed'),
-          broker: broker,
-        );
-        _check(
-          again == OwnedWorkerFinishState.sent &&
-              workerChannel.finishCalls == 2,
-          'late resend makes no new call',
-        );
+      }
+      final foreign = OwnershipBroker().bindWorkerSession(WorkerMode.legacy)!;
+      final stranger = await sendWorkerFinish(
+        encoderChannel,
+        foreign,
+        const OwnedDispatchOutcome('executed'),
+        broker: broker,
+      );
+      _check(
+        stranger == OwnedWorkerFinishState.observer,
+        'foreign session is a stranger ($stranger)',
+      );
+      _check(encoderChannel.finishCalls == 0, 'zero finish calls');
+      _check(
+        session!.finishPhase == WorkerFinishPhase.active,
+        'own session untouched',
+      );
+    });
+    // Case 5 is recorded by beforeFinish just before the first packet leaves.
+    final state = await sendWorkerFinish(
+      encoderChannel,
+      session!,
+      const OwnedDispatchOutcome('executed'),
+      broker: broker,
+    );
+    // Reached reliably only when native did not accept: no success reply
+    // means no engine teardown, so this record is durable. After an accepted
+    // finish nothing here is relied on (see the lifetime boundary above).
+    if (state != OwnedWorkerFinishState.sent) {
+      await wtrace({
+        'event': 'worker-finish-unconfirmed',
+        'state': state.name,
+        'finishCalls': encoderChannel.finishCalls,
       });
-      await test('replaced session finishes nothing', () async {
-        final next = broker.bindWorkerSession(WorkerMode.legacy)!;
-        try {
-          final stale = await sendWorkerFinish(
-            workerChannel,
-            session,
-            const OwnedDispatchOutcome('executed'),
-            broker: broker,
-          );
-          _check(
-            stale == OwnedWorkerFinishState.observer &&
-                workerChannel.finishCalls == 2,
-            'replaced session is a stranger',
-          );
-        } finally {
-          broker.releaseWorkerSession(next);
-        }
-      });
-      await test('legacy bool finish is rejected', () async {
-        Object? error;
-        try {
-          await workerChannel.invokeMethod('finish', {
-            'outcome': 'executed',
-            'resourcesEnded': true,
-          });
-        } catch (e) {
-          error = e;
-        }
-        _check(
-          error is PlatformException && error.code == 'CompletionRequired',
-          'legacy finish rejected ($error)',
-        );
-      });
-      await test('related store closed by the owned finish', () async {
-        _check(
-          _lastStore != null && !_lastStore!.db.isOpen,
-          'worker store closed',
-        );
-      });
-    } finally {
-      broker.releaseWorkerSession(session);
     }
   } catch (e, st) {
-    await _trace({
+    await wtrace({
       'event': 'worker-fatal',
       'error': e.toString(),
       'stack': st.toString(),
     });
   }
-  final cases = report['cases'] as List;
-  final passed = cases.where((c) => (c as Map)['passed'] == true).length;
-  await _trace({
-    'event': 'worker-done',
-    'passed': passed,
-    'failed': cases.length - passed,
-    'finishCalls': workerChannel.finishCalls,
-  });
-  await save();
 }
 
 void bindWorkerSharing() {
@@ -388,6 +555,25 @@ Future<void> _waitTrace(
     await Future<void>.delayed(const Duration(milliseconds: 200));
   }
   throw TimeoutException('expected probe trace did not arrive');
+}
+
+/// Polls until [probe] yields a value. [bound] is a diagnostic limit only:
+/// when it passes the case fails with [context]; it never yields a value.
+Future<T> _waitFor<T extends Object>(
+  Future<T?> Function() probe, {
+  required Duration bound,
+  required String what,
+  Future<Object?> Function()? context,
+}) async {
+  final until = DateTime.now().add(bound);
+  while (DateTime.now().isBefore(until)) {
+    final value = await probe();
+    if (value != null) return value;
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  throw TimeoutException(
+    'no $what within ${bound.inSeconds}s; seen: ${await context?.call()}',
+  );
 }
 
 /// Fault wrappers observe stageRequest to learn which intent nonce belongs to
@@ -1116,7 +1302,6 @@ Future<void> main() async {
           await protection.releaseBarrier(grant);
           _check((await drain()).code == 'Drained', 'released barrier drains');
           _check(broker.pendingCleanups.isEmpty, 'no pending cleanups');
-          state['authRows'] = rowsAfter;
         },
       );
       await test(
@@ -1296,61 +1481,155 @@ Future<void> main() async {
       await test(
         'real worker engine completes the owned scope',
         () async {
-          // Schedules an actual one-off native worker through the existing
-          // public scheduler API (no product code added). The worker engine
-          // runs communityBackgroundMain above, which drives the full
-          // owned-completion protocol and reports via the shared app
-          // trace/report files — the only path between the two engines.
-          // Requires the new Kotlin (hotfix/2.7.x-ledger-kotlin@7ab34e01):
-          // its ready answers the contract workerReadyReply. With the old
-          // native short reply this fails at worker-started validation.
+          // An actual one-off native worker through the existing public
+          // scheduler API (no product code added). The worker engine runs
+          // communityBackgroundMain above. The two engines share only the app
+          // files and native work status, so this run is named by `probeRun`
+          // and every worker record must carry it; records of an earlier
+          // install, run or WorkManager retry never match.
+          final probeRun = controlV2NewNonce();
+          await File(
+            '${d.path}/$_workerRequestName',
+          ).writeAsString(jsonEncode({'probeRun': probeRun}), flush: true);
+          final scheduledAtMs = DateTime.now().millisecondsSinceEpoch;
           await const NativeWorkScheduler().registerOneOffTask(
             'm1f-probe-worker',
-            'community-status-check-v3',
+            _workerTask,
             existingWorkPolicy: ExistingWorkPolicy.replace,
           );
           // registerOneOffTask throws schedule_not_confirmed unless native
           // reports registered:true, so reaching here is the receipt value.
-          // Bounded host-test waits for the OS to run the worker engine.
-          await _waitTrace(
-            (e) => e['event'] == 'worker-started',
-            seconds: 180,
-          );
-          await _waitTrace(
-            (e) => e['event'] == 'worker-done',
-            seconds: 180,
-          );
-          final done = (await _traces()).lastWhere(
-            (e) => e['event'] == 'worker-done',
+          Future<List<Map<String, dynamic>>> mine() async => [
+            for (final e in await _traces())
+              if (e['probeRun'] == probeRun) e,
+          ];
+          // Wait for this run's decisive worker record. The bound only turns
+          // "the OS never ran the worker" into a failure with context; it
+          // never produces a pass.
+          final decisive = await _waitFor(
+            () async {
+              for (final e in await mine()) {
+                if (e['event'] == 'worker-fatal' ||
+                    e['event'] == 'worker-finish-unconfirmed' ||
+                    (e['event'] == 'worker-finish-attempt' &&
+                        e['attempt'] == 1)) {
+                  return e;
+                }
+              }
+              return null;
+            },
+            bound: const Duration(minutes: 6),
+            what: 'worker record for $probeRun',
+            context: mine,
           );
           _check(
-            done['failed'] == 0 && (done['passed'] as int) >= 6,
-            'worker owned protocol passed (${done['passed']}/${(done['passed'] as int) + (done['failed'] as int)})',
+            decisive['event'] == 'worker-finish-attempt',
+            'worker reached its first finish: $decisive',
           );
+          final runId = decisive['runId'] as String?;
+          final firstFinishAtMs = decisive['atMs'] as int;
+          final started = (await mine())
+              .where((e) => e['event'] == 'worker-started')
+              .map((e) => e['runId'])
+              .toSet();
           _check(
-            done['finishCalls'] == 2,
-            'worker retried the lost finish once',
+            runId != null && started.length == 1 && started.single == runId,
+            'exactly one worker run for this probe ($started)',
           );
-          final reportFile = File('${d.path}/m1f-join-worker-report.json');
-          _check(await reportFile.exists(), 'worker report present');
-          final workerCases =
-              (jsonDecode(await reportFile.readAsString())
-                  as Map)['cases'] as List;
+          final workerReport =
+              jsonDecode(
+                    await File('${d.path}/$_workerReportName').readAsString(),
+                  )
+                  as Map;
           _check(
-            workerCases.length == 6 &&
-                workerCases.every((c) => (c as Map)['passed'] == true),
-            'all 6 worker cases passed',
+            workerReport['probeRun'] == probeRun &&
+                workerReport['runId'] == runId,
+            'worker report belongs to this run',
           );
+          final workerCases = workerReport['cases'] as List;
           report['workerCases'] = workerCases;
+          _check(
+            workerCases.length == _workerCaseNames.length &&
+                [
+                  for (final c in workerCases) (c as Map)['name'],
+                ].join('|') ==
+                    _workerCaseNames.join('|') &&
+                workerCases.every((c) => (c as Map)['passed'] == true),
+            'all ${_workerCaseNames.length} worker cases passed before finish',
+          );
+          // Success is observed on the native side: native `report()` writes
+          // `last:<task>` with the packet outcome only after the successful
+          // finish reply (`CommunityBackgroundWorker.kt:180-184`); the 8-minute
+          // bound writes `bootstrap_failed`, a stop writes `interrupted`.
+          // workStatus has no run_id, so it is tied to this run by time: it
+          // must be written after this run's first finish attempt.
+          final status = await _waitFor(
+            () async {
+              final st = await NativeWorkScheduler.channel
+                  .invokeMapMethod<String, Object?>('workStatus');
+              final at = st?['last_at_ms'];
+              if (st == null || at is! int || at < firstFinishAtMs) {
+                return null;
+              }
+              final outcome = st['last_outcome'];
+              if (outcome == 'started') return null;
+              return st;
+            },
+            bound: const Duration(minutes: 2),
+            what: 'native work status after the first finish of $runId',
+            context: mine,
+          );
+          report['workerStatus'] = status;
+          _check(
+            status['last_outcome'] == 'executed',
+            'native recorded the owned finish (${status['last_outcome']})',
+          );
+          _check(
+            (status['last_at_ms'] as int) >= scheduledAtMs,
+            'status written after scheduling',
+          );
+          // Product retry (native error reply → same isolate, same packet,
+          // worker_finish.dart:176-199) is recorded when it actually happens;
+          // it is not induced. Every attempt must carry the first packet.
+          final attempts = [
+            for (final e in await mine())
+              if (e['event'] == 'worker-finish-attempt') e,
+          ];
+          final errors = [
+            for (final e in await mine())
+              if (e['event'] == 'worker-finish-error') e['code'],
+          ];
+          report['workerFinishAttempts'] = attempts.length;
+          report['workerFinishErrors'] = errors;
+          _check(
+            attempts.every((e) => e['samePacket'] == true) &&
+                errors.length == attempts.length - 1,
+            'retries reuse the first packet ($attempts, $errors)',
+          );
+          _check(
+            !(await mine()).any(
+              (e) =>
+                  e['event'] == 'worker-finish-unconfirmed' ||
+                  e['event'] == 'worker-fatal',
+            ),
+            'no unconfirmed finish for this run',
+          );
         },
       );
       await test(
         'prepare persistent state for an actual process death',
         () async {
+          // Committed rows are counted here, at the restart boundary, from
+          // the business DB itself: later cases (DB identity restore) and the
+          // worker engine also commit rows to this table.
+          final committed = (await (await _store()).db.rawQuery(
+            'SELECT count(*) n FROM join_auth_rows',
+          )).single['n'] as int;
           state.addAll({
             'stage': 'restart-ready',
             'dbUuid': currentDb,
             'beforePid': pid,
+            'authRows': committed,
           });
           await stateFile.writeAsString(jsonEncode(state), flush: true);
           await _trace({'event': 'restart-ready', 'state': state});

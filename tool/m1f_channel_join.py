@@ -55,6 +55,8 @@ try:
     adb('shell','am','start','-W','-n',f'{PKG}/com.fentanest.mysafetyreport.MainActivity',stdout=(OUT/'launch-after.log').open('w'))
     after=wait_report('after',270);(OUT/'after.json').write_text(json.dumps(after,ensure_ascii=False,indent=2))
     (OUT/'trace.jsonl').write_text(private('files/m1f-join-trace.jsonl'))
+    # Worker engine records (written before its first finish; see the doc).
+    (OUT/'worker-report.json').write_text(private('files/m1f-join-worker-report.json'))
     native=after.get('nativeStatus') or {}
     after_cases={c.get('name'):c.get('passed') for c in after.get('cases',[])}
     continuity={'ledgerEpochPreserved':native.get('ledgerEpoch')==state.get('ledgerEpoch'),
@@ -73,5 +75,6 @@ try:
 except BaseException:
     (OUT/'last-report.json').write_text(json.dumps(report(),ensure_ascii=False,indent=2))
     (OUT/'trace.jsonl').write_text(private('files/m1f-join-trace.jsonl'))
+    (OUT/'worker-report.json').write_text(private('files/m1f-join-worker-report.json'))
     subprocess.run([str(ADB),'-s',a.serial,'logcat','-d'],stdout=(OUT/'logcat.txt').open('w'))
     raise
