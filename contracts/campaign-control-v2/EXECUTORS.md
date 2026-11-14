@@ -176,9 +176,8 @@ and old core definitions/examples/first45 objects remain; four actions unchanged
 Q1-source-coverage is the ninth mandatory supplement for existing47/59. For EACH
 catalog subsource,seed its actual original table/meta/raw-secure/native artifact
 alone,then separately fail its raw read,and remove its reader. Approval must remain0
-for positive/unsupported/malformed/error/missing-reader fixtures. Unsigned cursor-only
-sources also have explicit neutral controls(legacy scan/v3 cursor):they are not binding
-proof. Asset reference aggregation is not actual raw-reader PASS. No status/expect
+for positive/unsupported/malformed/error/missing-reader fixtures. Actual retained unsigned scan/capture cursors are positive attempt/history. Only
+empty schema/absent cursor controls are neutral; no pre-use row sentinel is proven. Asset reference aggregation is not actual raw-reader PASS. No status/expect
 projection may be injected into native to fake these runtime producers.
 
 Expected positive anchors include auth_transition_preparation-only,secure ConsentHistory-
@@ -191,3 +190,9 @@ is not F0; coherent remoteUnknown is NONEMPTY. UPLOAD returns serverKeyId and
 sequenceScopeHash/signingBytes/P1363;CONTROL private consumer alone performs JWK verify.
 Recovery/session-only JWK is never diagnostic;unselected/ensureKey reads0. No recovered=
 upload permission, no server-rejection frozen re-sign/new key_id. D22713 stays deferred.
+
+## optlink-4.3: exclusion6 only
+
+Actual producer-created retained scan/capture cursors/classifications deny D228 even
+without signatures or ACK. Empty supported schema/absent row remains neutral. Use
+the two original producer-shaped cursor fixtures,not a valid-row=fresh inference.

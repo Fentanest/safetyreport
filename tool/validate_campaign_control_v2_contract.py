@@ -37,7 +37,7 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.2'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.3'
     assert s['x-reviewStatus'] == 'FROZEN_Q1_SOURCE_COVERAGE'
     assert v['recoveryDecision']['pendingIds'] == []
 
@@ -145,9 +145,11 @@ for fixture in fixtures:
     # Mutation: remove this mandatory raw reader. No absent default may save it.
     missing=dict(baseline_reads);missing.pop(sid)
     assert not legacy_eligible(aggregate(coverage,missing,read_keys)),sid
-    if 'neutralSingleton' in fixture:
-        reads={**baseline_reads,sid:fixture['neutralSingleton']['sourceStatus']}
-        assert legacy_eligible(aggregate(coverage,reads,read_keys))
+    for control in ['retainedCursorSingleton','emptySchemaNoCursor']:
+        if control in fixture:
+            vector=fixture[control]
+            reads={**baseline_reads,sid:vector['sourceStatus']}
+            assert legacy_eligible(aggregate(coverage,reads,read_keys)) == vector['expectedLegacyApproval']
     damaged=copy.deepcopy(coverage)
     damaged['sources']=[s for s in damaged['sources'] if s['id']!=sid]
     try: check_catalog(damaged,read_keys)

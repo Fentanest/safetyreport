@@ -210,8 +210,8 @@ unknown namespace,read failure or malformed input REJECTS; no absent default. Fa
 status takes precedence, otherwise any actual use/obligation trace means present;
 absent requires every mandatory child successfully neutral/absent. Key/counter or
 attempt history excludes D228 but does NOT prove native was ever bound. Empty schema,
-initial local_dataset/schema/prefs/default revision and valid unsigned cursor-only
-state are not historical binding proof. A revocation tombstone IS history even when
+initial local_dataset/schema/prefs/default revision are not use history. A retained unsigned cursor/classification from actual shared
+scan/capture IS positive attempt/history even without signature/event_bound/ACK. A revocation tombstone IS history even when
 the normal current-use API returns none. Unknown is never absence.
 
 Coverage revision1 supplements wire readSet version1: SAME14 fields, no new wire field.
@@ -239,8 +239,9 @@ unsupported nor remoteUnknown is empty. Other secure namespaces must also be rea
 that two-key hook is not the complete consent/session history audit.
 
 Legacy outbox disposition/handoff/handoff_items/deferred_scan/history/resolution/
-scan all matter. Empty schema or proven unsigned cursor-only is neutral; event_bound/
-handoff/ACK/original proof remains trace. No initialize/migration/index backfill or
+scan all matter. Supported empty schema and absent cursor are neutral. Actual retained scan/capture
+cursor/classification is positive attempt/history, including unsigned rows without
+event_bound/ACK; handoff/ACK/original proof also remains trace. No initialize/migration/index backfill or
 normal cleanup occurs just to inspect. Raw all-scope v3 state includes qbatch,
 superseded/quarantined original signed bodies,retired campaign signatures and orphan
 ACK/receipt/tracking/completion refs. Unsupported retained format blocks, not F0.
@@ -263,8 +264,8 @@ rewriting/re-signing the old frozen body or swapping its key_id. Q2/platform/exe
 key/domain/13 deferred rules accepted in4.1 remain unchanged.
 
 Q1-source-coverage supplement requires per-subsource single positive(or rejecting
-unsupported artifact),single raw read failure,and reader-removal mutation; pure
-unsigned cursors also have neutral-positive-control fixtures. Asset reference
+unsupported artifact),single raw read failure,and reader-removal mutation; actual retained
+unsigned scan/capture cursors reject; empty-schema/absent-row controls are neutral. Asset reference
 reducer tests completeness/aggregation,NOT production I/O. Runtime producers must
 seed the actual cataloged table/meta/secure/native artifact and invoke the actual
 reader;status/expect seed injection into native is forbidden. Removing a reader or
@@ -289,3 +290,13 @@ coverage tests keep the group INCOMPLETE,not full60 PASS.
 | `activationTrace` | native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories; OWNER SQL/external activation receipts and immutable native-generation link; native original activation/approved candidate/source approval lineage; AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases); noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*; files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id; community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations; work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only; original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing; remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants |
 | `currentGenerationTrace` | OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage; native original creator/recovery/candidate version/epoch intake markers |
 | `nativeValidControlRow` | original control main+committed WAL supported row1(snapshot for iOS) |
+
+## optlink-4.3 — exclusion6 narrowed (only change)
+
+Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.
+
+The two former valid_unsigned_cursor_only→absent/allow fixtures are replaced by
+actual_captureNext_cursor_only and actual_legacy_scan_cursor_only→present/reject.
+Their seed shapes follow original producer cursor commits,not a shape-only virgin
+claim. supported_empty_schema_cursor_absent→absent/allow remains explicit. No
+pre-use initialization-only sentinel has been proven by current code.

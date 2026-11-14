@@ -45,7 +45,7 @@ void main() {
   test(
     'fixed source catalog covers14/version1 and orphan auth/secure anchors',
     () {
-      expect(schema['contractRevision'], 'optlink-4.2');
+      expect(schema['contractRevision'], 'optlink-4.3');
       expect(keys, hasLength(14));
       expect(
         schema[r'$defs']['intakeReadSet']['properties']['version']['const'],
@@ -98,17 +98,22 @@ void main() {
         isFalse,
         reason: 'reader omission mutation must not default to absent',
       );
-      if (fixture['neutralSingleton'] != null) {
-        final vector = fixture['neutralSingleton'] as Map;
-        expect(
-          _eligible(
-            _aggregate(catalog, {
-              ...baseline,
-              id: vector['sourceStatus'] as String,
-            }, keys),
-          ),
-          isTrue,
-        );
+      for (final control in [
+        'retainedCursorSingleton',
+        'emptySchemaNoCursor',
+      ]) {
+        if (fixture[control] != null) {
+          final vector = fixture[control] as Map;
+          expect(
+            _eligible(
+              _aggregate(catalog, {
+                ...baseline,
+                id: vector['sourceStatus'] as String,
+              }, keys),
+            ),
+            vector['expectedLegacyApproval'],
+          );
+        }
       }
     });
   }

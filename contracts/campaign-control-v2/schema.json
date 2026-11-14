@@ -5242,7 +5242,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.2",
+  "contractRevision": "optlink-4.3",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -6494,7 +6494,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "b1ee6f7abda7130773007902b6cc329826dce1f4e95323816041bea0097ae70e",
+      "catalogSha256": "608dde6d6b2437d5476ce832f2c727cf0ce385c4ef42b32f1b57a43d47527aa9",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -6812,7 +6812,7 @@
       "frozenEmptyRules": {
         "allRead": "all-scope batch/qbatch/superseded/renewal/head including retired signed bodies;ACK/qack/late_ack/receipt/receipt_due/tracking/completion_ref including orphans;legacy handoff/event_bound/proof/history;queue/cursor plus raw secure pending/cache slots must be read coherently",
         "secure": "each key is SINGLE raw {scope,value} slot,not map of scopes; other-scope slot is retained evidence;read2 raw slots outside SQL tx via private RecoveryFrozenSecureReadSet;pending request => nonempty remoteUnknown",
-        "reject": "unreadable/invalid/unsupported/remoteUnknown is NOT F0; counter damage cannot be hidden by empty queue;known unsigned cursor alone is neutral but not complete F0 proof",
+        "reject": "unreadable/invalid/unsupported/remoteUnknown is NOT F0; counter damage cannot be hidden by empty queue;retained actual-scan unsigned cursor is attempt/history;neither unsigned nor absence of bound ref proves no use;empty schema/absent cursor alone is not complete F0 proof",
         "verifier": "UPLOAD private hook exposes serverKeyId(UUID),sequenceScopeHash=v3Hash(session_id),original signingBytes/P1363/digest/refs;CONTROL Dart PRIVATE CONSUMER actually verifies JWK. UPLOAD hook does not perform crypto and native never compares server UUID to key fingerprint.",
         "zero": "actual complete supported F0 permits no hypothetical past-key proof while other control-only authorities validate;D228 still reads key/counter inventory and excludes its traces",
         "postRecovery": "recovered is local control recovery only,not upload permission;current server reject never authorizes frozen re-sign/new key_id replacement",
@@ -6850,7 +6850,8 @@
             "native.current_generation"
           ]
         }
-      }
+      },
+      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
     }
   },
   "x-publicationContract": {

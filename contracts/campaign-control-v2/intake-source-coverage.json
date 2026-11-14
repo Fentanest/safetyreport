@@ -279,10 +279,11 @@
       "readKey": "sharedJournal",
       "locator": "community.v3_source_cursor:all scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "linked event-bound/original-proof reference, if any; referenced sources inspected separately",
-      "neutral": "valid unsigned cursor-only progress is not prior binding/use proof; still must read/validate",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
-        "U:lib/community/v3/source_queue.dart:263"
+        "U:lib/community/v3/source_queue.dart:263",
+        "U:lib/community/v3/source_queue.dart:297"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -293,8 +294,8 @@
       "readKey": "sharedJournal",
       "locator": "community.sql:legacy_outbox_disposition;all old scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "event_bound/handoff/ACK/grant or original proof/reference; nonempty handoff ownership; unclassified/decode-error rejects",
-      "neutral": "empty schema or fully validated unsigned cursor/classification-only with no bound reference is not past binding; unresolved/oversize cannot be called absent",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:221",
         "U:lib/community/v3/legacy_outbox.dart:1372",
@@ -309,8 +310,8 @@
       "readKey": "sharedJournal",
       "locator": "community.sql:legacy_outbox_handoff;all old scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "event_bound/handoff/ACK/grant or original proof/reference; nonempty handoff ownership; unclassified/decode-error rejects",
-      "neutral": "empty schema or fully validated unsigned cursor/classification-only with no bound reference is not past binding; unresolved/oversize cannot be called absent",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:224",
         "U:lib/community/v3/legacy_outbox.dart:1372",
@@ -325,8 +326,8 @@
       "readKey": "sharedJournal",
       "locator": "community.sql:legacy_outbox_handoff_items;all old scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "event_bound/handoff/ACK/grant or original proof/reference; nonempty handoff ownership; unclassified/decode-error rejects",
-      "neutral": "empty schema or fully validated unsigned cursor/classification-only with no bound reference is not past binding; unresolved/oversize cannot be called absent",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:1596",
         "U:lib/community/v3/legacy_outbox.dart:1372",
@@ -341,8 +342,8 @@
       "readKey": "sharedJournal",
       "locator": "community.sql:legacy_outbox_deferred_scan;all old scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "event_bound/handoff/ACK/grant or original proof/reference; nonempty handoff ownership; unclassified/decode-error rejects",
-      "neutral": "empty schema or fully validated unsigned cursor/classification-only with no bound reference is not past binding; unresolved/oversize cannot be called absent",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:228",
         "U:lib/community/v3/legacy_outbox.dart:1372",
@@ -357,12 +358,14 @@
       "readKey": "sharedJournal",
       "locator": "community.sql:legacy_outbox_scan;all old scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "event_bound/handoff/ACK/grant or original proof/reference; nonempty handoff ownership; unclassified/decode-error rejects",
-      "neutral": "empty schema or fully validated unsigned cursor/classification-only with no bound reference is not past binding; unresolved/oversize cannot be called absent",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:227",
         "U:lib/community/v3/legacy_outbox.dart:1372",
-        "U:lib/community/v3/legacy_outbox.dart:1617"
+        "U:lib/community/v3/legacy_outbox.dart:1617",
+        "U:lib/community/v3/legacy_outbox.dart:1429",
+        "U:lib/community/v3/legacy_outbox.dart:1450"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -373,8 +376,8 @@
       "readKey": "sharedReceipt",
       "locator": "community.sql:legacy_outbox_history;all versions/scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "retained original bound proof/ACK/resolution; unknown/unclassified record rejects",
-      "neutral": "empty table or positively verified unsigned classification history only",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:225"
       ],
@@ -387,8 +390,8 @@
       "readKey": "sharedReceipt",
       "locator": "community.sql:legacy_outbox_resolution;all versions/scopes",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "retained original bound proof/ACK/resolution; unknown/unclassified record rejects",
-      "neutral": "empty table or positively verified unsigned classification history only",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
       "references": [
         "U:lib/community/v3/legacy_outbox.dart:226"
       ],
@@ -1042,11 +1045,12 @@
       ]
     },
     {
-      "locator": "plain unsigned legacy scan cursor/classification and unsigned v3 cursor only",
-      "reason": "no event_bound/handoff/ACK/proof => not prior binding; validate full references and do not claim F0 on cursor alone",
+      "locator": "supported empty cursor/classification schema and absent row ONLY",
+      "reason": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
       "references": [
-        "U:lib/community/v3/legacy_outbox.dart:1372",
-        "U:lib/community/v3/source_queue.dart:290"
+        "U:lib/community/v3/source_queue.dart:263",
+        "U:lib/community/v3/source_queue.dart:297",
+        "U:lib/community/v3/legacy_outbox.dart:1429"
       ]
     },
     {
@@ -1064,10 +1068,7 @@
     "D": "c8f770597063c29ffd1b2805cf7a856b7169fa67",
     "K": "c374f63becd01addd3aaffea5cfdd77a7a06e054"
   },
-  "neutralOnlySources": [
-    "sql.v3_cursor",
-    "sql.legacy_outbox_scan"
-  ],
+  "neutralOnlySources": [],
   "aggregation": {
     "required": "every required subsource must be observed; absent only when every mandatory subsource successfully establishes neutral/absent",
     "precedence": [
@@ -1087,7 +1088,7 @@
   "frozenEmptyRules": {
     "allRead": "all-scope batch/qbatch/superseded/renewal/head including retired signed bodies;ACK/qack/late_ack/receipt/receipt_due/tracking/completion_ref including orphans;legacy handoff/event_bound/proof/history;queue/cursor plus raw secure pending/cache slots must be read coherently",
     "secure": "each key is SINGLE raw {scope,value} slot,not map of scopes; other-scope slot is retained evidence;read2 raw slots outside SQL tx via private RecoveryFrozenSecureReadSet;pending request => nonempty remoteUnknown",
-    "reject": "unreadable/invalid/unsupported/remoteUnknown is NOT F0; counter damage cannot be hidden by empty queue;known unsigned cursor alone is neutral but not complete F0 proof",
+    "reject": "unreadable/invalid/unsupported/remoteUnknown is NOT F0; counter damage cannot be hidden by empty queue;retained actual-scan unsigned cursor is attempt/history;neither unsigned nor absence of bound ref proves no use;empty schema/absent cursor alone is not complete F0 proof",
     "verifier": "UPLOAD private hook exposes serverKeyId(UUID),sequenceScopeHash=v3Hash(session_id),original signingBytes/P1363/digest/refs;CONTROL Dart PRIVATE CONSUMER actually verifies JWK. UPLOAD hook does not perform crypto and native never compares server UUID to key fingerprint.",
     "zero": "actual complete supported F0 permits no hypothetical past-key proof while other control-only authorities validate;D228 still reads key/counter inventory and excludes its traces",
     "postRecovery": "recovered is local control recovery only,not upload permission;current server reject never authorizes frozen re-sign/new key_id replacement",
@@ -1104,7 +1105,7 @@
     "U:lib/community/v3/upload.dart": "208ae62111355af7f207ea8f1a21a981e8c4fa6337a3b84b86c00e661f11a52c",
     "U:lib/community/v3/recovery_frozen_snapshot.dart": "f0a96bb12744d52864808487801e6384f2a756655acb83b94f47f6993a48f07f",
     "U:lib/community/v3/source_queue.dart": "5b5b3b3b0794979f4103d50cfbd24cf86255b2c60f1dc7cb7c7fd03ed7256043",
-    "U:lib/community/v3/legacy_outbox.dart": "f24e7cc3ddb3d049350706c245a1a241526355401ed3a1a5aed4064c51cc7922",
+    "U:lib/community/v3/legacy_outbox.dart": "9587dc440c4268778dc00833f1447dc3f4732769bf6e2cbfd140123960a23937",
     "U:lib/community/v3/metadata.dart": "ed90376c4f0512b27898182481f5f41cf05b59d242c5d6425d54feb1a5d4b3cb",
     "U:lib/community/raw_backfill_runtime.dart": "84a59248735815dc87e53f796f532401da0a7ceeb17e087df7b1d15c4308e6c7",
     "U:lib/community/capture/server_completed.dart": "b6940e5a9003c021abecd730dcc6d404e2258478306132eb2a4c1b64ace03fe6",
@@ -1174,5 +1175,7 @@
         "native.current_generation"
       ]
     }
-  }
+  },
+  "initializationOnlyCursorSentinels": [],
+  "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
 }

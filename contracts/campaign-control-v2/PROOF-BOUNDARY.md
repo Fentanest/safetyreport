@@ -1,4 +1,4 @@
-> **Current Q1 correction: optlink-4.2** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
+> **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
 > and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
 > required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
 > Unsupported/read failure is never absent. CONTROL Dart consumer ACTUALLY verifies

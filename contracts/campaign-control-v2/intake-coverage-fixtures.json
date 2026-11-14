@@ -385,10 +385,10 @@
     {
       "sourceId": "sql.v3_cursor",
       "artifactLocator": "community.v3_source_cursor:all scopes",
-      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "producer": "execute actual captureNext/scan under original shared producer,retain emitted cursor unchanged and remove other fixture traces;runtime shape-only row seed is not producer evidence",
       "singleton": {
-        "variant": "malformed_cursor_or_unknown_format",
-        "sourceStatus": "malformed",
+        "variant": "actual_captureNext_cursor_only",
+        "sourceStatus": "present",
         "expectedLegacyApproval": false
       },
       "readFailure": {
@@ -400,12 +400,29 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "neutralSingleton": {
-        "variant": "valid_unsigned_cursor_only",
+      "runtimeSeedAction": "seed_only_sql_v3_cursor",
+      "retainedCursorSingleton": {
+        "variant": "actual_captureNext_cursor_only",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "emptySchemaNoCursor": {
+        "variant": "supported_empty_schema_cursor_absent",
         "sourceStatus": "absent",
         "expectedLegacyApproval": true
       },
-      "runtimeSeedAction": "seed_only_sql_v3_cursor"
+      "seedRaw": {
+        "kind": "sqlite",
+        "table": "v3_source_cursor",
+        "row": {
+          "scope": "synthetic-old-scope",
+          "after_id": "fixture-source-1",
+          "upper_id": "fixture-source-1",
+          "complete": 1
+        },
+        "originalProducer": "V3SourceQueue.captureNext: actual source.page and enqueueIn then cursor commit; retain actual emitted cursor,remove other fixture traces",
+        "producerRef": "U:lib/community/v3/source_queue.dart:297"
+      }
     },
     {
       "sourceId": "sql.legacy_outbox_disposition",
@@ -490,10 +507,10 @@
     {
       "sourceId": "sql.legacy_outbox_scan",
       "artifactLocator": "community.sql:legacy_outbox_scan;all old scopes",
-      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "producer": "execute actual captureNext/scan under original shared producer,retain emitted cursor unchanged and remove other fixture traces;runtime shape-only row seed is not producer evidence",
       "singleton": {
-        "variant": "malformed_cursor_or_unknown_format",
-        "sourceStatus": "malformed",
+        "variant": "actual_legacy_scan_cursor_only",
+        "sourceStatus": "present",
         "expectedLegacyApproval": false
       },
       "readFailure": {
@@ -505,12 +522,31 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "neutralSingleton": {
-        "variant": "valid_unsigned_cursor_only",
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_scan",
+      "retainedCursorSingleton": {
+        "variant": "actual_legacy_scan_cursor_only",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "emptySchemaNoCursor": {
+        "variant": "supported_empty_schema_cursor_absent",
         "sourceStatus": "absent",
         "expectedLegacyApproval": true
       },
-      "runtimeSeedAction": "seed_only_sql_legacy_outbox_scan"
+      "seedRaw": {
+        "kind": "sqlite",
+        "table": "legacy_outbox_scan",
+        "row": {
+          "scope": "synthetic-old-scope",
+          "cursor": 0,
+          "upper_id": 0,
+          "version": 1,
+          "complete": 0,
+          "sweep": "00000000-0000-4000-8000-000000000301"
+        },
+        "originalProducer": "LegacyOutbox.scan under actual shared writer: retain cursor emitted by original first atomic scan commit (before later page completion);remove other fixture traces",
+        "producerRef": "U:lib/community/v3/legacy_outbox.dart:1450"
+      }
     },
     {
       "sourceId": "sql.legacy_outbox_history",
