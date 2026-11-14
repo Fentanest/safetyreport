@@ -1,3 +1,9 @@
+## 2026-11-14 — 독립 알림 진입점의 인증 보호 등록
+
+- 원인: notificationBackgroundMain이 실행하는 독립 isolate에는 foreground main의 M1f/consumer 등록이 없었다. invalid_grant·foreign issuer 때문에 저장 세션을 보호된 전환으로 정리해야 할 때 provider 없음으로 중단됐다.
+- notification_background.dart 진입 초반에 callback만 등록했다. 등록 자체는 DB/HTTP/작업 허가를 실행하지 않는다. 실제 세션 전환에서 기존 보호 설치·권한을 확인하며, fresh token/정상 rotation에는 불필요한 전환을 만들지 않는다. main 라우팅·문자 source/parser·inbox 코드는 고치지 않았다.
+- 시험: foreground main 없이 실제 entry를 실행한 fixture에서 두 실패 경로의 수정 전 재현과 등록 후 실제 protected retirement, 정상 token/rotation의 불필요한 native 호출0을 검증했다. 알림·인증·UI 등 관련 회귀 186건 통과. B 회수 후 쌓인 알림 재처리의 native 수직 통합은 별도 검증 항목이다.
+
 ## 2026-11-14 — 연결 준비 화면의 실제 상태 복구
 
 - 원인: 인증 보호 설치가 나중에 성공해도 서비스가 그 완료를 다시 읽지 않아 설정 카드가 준비 중에 남았다. 카드에는 재확인 버튼도 없었다.
