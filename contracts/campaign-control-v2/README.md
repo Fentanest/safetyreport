@@ -335,3 +335,15 @@ sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use retur
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
 verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
 and old core definitions/examples/first45 objects remain; four actions unchanged.
+
+## optlink-4.4 original unassigned cancellation
+
+[UNASSIGNED-CANCEL.md](UNASSIGNED-CANCEL.md) extends ONLY cancelUnaccepted args:
+old {handle} unchanged,new {ticket,unassignedPhase:cancel|ack}. Native-known unassigned
+only:atomic ordinal retirement/current clear plus bounded unACKed cancellation pin;
+same endpoint ack after original consumer registers cancellation clears pin,then
+real collector join/finish may close. No sequence/business result/grant/new endpoint.
+Native stopAdmission(deadline/onStopped) may precede alive Dart cleanup;ordinary work
+stage stays closed. Assigned/result-won uses original handle cleanup/consume/ACK.
+Reply loss retries exact ticket/phase;unknown is not local success. Business24/channel12,
+original60/key/coverage unchanged. Swift lifetime cleanup is actual,not D227-deferred.
