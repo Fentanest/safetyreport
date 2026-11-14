@@ -125,4 +125,46 @@ class NotificationBackoffReviewTest {
   assertEquals(2,ProcessingInboxStore.get(context).pendingCount(prefs,PrefsInbox.QUEUE))
  }
 
+ @Test fun samsungIsolatedSenderExtractsOneReportPersistsAndSchedulesImmediately(){
+  org.robolectric.shadows.ShadowTelephony.ShadowSms.setDefaultSmsPackage("fixture.sms")
+  prefs.edit().putString(NotificationSources.KEY,"1:sms").commit()
+  ProcessingInboxStore.get(context).writableDatabase.delete("events",null,null)
+  val display="\u2068안전신문고\u2069"
+  val body="[Web발신] 처리결과 안내\n안전신문고 신고(SPP-2026-0000001)의 처리결과가 등록되었습니다…"
+  val person=android.app.Person.Builder().setName(display).build() // No tel: evidence.
+  val n=Notification.Builder(context,"synthetic").setSmallIcon(R.drawable.ic_stat_logo)
+   .setCategory(Notification.CATEGORY_MESSAGE).setAutoCancel(true)
+   .setStyle(Notification.MessagingStyle(android.app.Person.Builder().setName("나").build())
+    .addMessage(body,1L,person)).build()
+  n.extras.putString(Notification.EXTRA_TITLE,display)
+  n.extras.putString(Notification.EXTRA_TEXT,body)
+  n.extras.putParcelableArrayList(Notification.EXTRA_PEOPLE_LIST,arrayListOf(person))
+  n.extras.putBoolean("android.isGroupConversation",false)
+  for(key in listOf(Notification.EXTRA_BIG_TEXT,Notification.EXTRA_TITLE_BIG,Notification.EXTRA_CONVERSATION_TITLE,Notification.EXTRA_SUB_TEXT,Notification.EXTRA_SUMMARY_TEXT)) n.extras.remove(key)
+  assertNull(person.uri)
+  assertNull(n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
+  assertEquals(Notification.CATEGORY_MESSAGE,n.category)
+  assertEquals(0,n.flags and Notification.FLAG_GROUP_SUMMARY)
+  assertEquals(1,n.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!!.size)
+  val service=Robolectric.buildService(NotificationService::class.java).create().get()
+  service.onNotificationPosted(StatusBarNotification("fixture.sms","fixture.sms",1,"synthetic",12345,0,0,n,android.os.Process.myUserHandle(),System.currentTimeMillis()))
+  settle()
+  val inbox=ProcessingInboxStore.get(context)
+  assertEquals("measured Samsung sender must enter the durable queue",1,inbox.pendingCount(prefs,PrefsInbox.QUEUE))
+  inbox.readableDatabase.rawQuery("SELECT value FROM events WHERE terminal=0",null).use{
+   assertTrue(it.moveToFirst());assertEquals("SPP-2026-0000001",it.getString(0));assertFalse(it.moveToNext())
+  }
+  val id=live()
+  assertNotEquals(oldId,id)
+  assertEquals(0L,wm.workDatabase.workSpecDao().getWorkSpec(id)!!.initialDelay)
+  assertEquals(1L,prefs.getLong("flutter.smsRecognitionCount.accepted_normalized_sender",0))
+  assertEquals(0L,prefs.getLong("flutter.smsRecognitionCount.sender_partial_name",0))
+  assertTrue(prefs.getLong(SmsRecognitionDiagnostics.LAST_AT,0)>0)
+  val records=org.robolectric.shadows.ShadowLog.getLogsForTag("SR_U2").map{it.msg}.filter{it.contains("\"event\":\"sms_recognition\"")}.map{JSONObject(it)}
+  val record=records.last{it.optString("reason")=="accepted_normalized_sender"}
+  assertTrue(record.getBoolean("sender_formatting_removed"))
+  assertFalse(record.toString().contains("안전신문고"))
+  assertFalse(record.toString().contains("SPP-2026-0000001"))
+ }
+
 }

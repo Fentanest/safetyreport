@@ -149,6 +149,35 @@ class SmsNotificationTest {
         assertTrue(SmsNotification.read(n).redactionMarker)
         assertTrue(reports(n).isEmpty())
     }
+    @Test fun invisibleSenderFormattingIsRemovedBeforeExactNameAndNumberComparison() {
+        for (control in listOf('\u061c','\u200b','\u200e','\u200f','\u202a','\u202b','\u202c','\u202d','\u202e','\u2060','\u2066','\u2067','\u2068','\u2069','\ufeff')) {
+            for (label in listOf("${control}안전신문고", "안전신문고${control}", "안전${control}신문고", "${control}안전신문고${control}", "1600${control}-7395")) {
+                val result = SmsNotification.read(notification(label))
+                assertEquals(setOf(report), result.reports)
+                assertTrue(result.senderFormattingRemoved)
+            }
+        }
+        assertEquals(SmsNotification.Sender.EXACT_NAME, SmsNotification.sender(listOf("\u2068안전신문고\u2069")))
+    }
+    @Test fun formattedNamesRemainExactAndOtherCfArePreserved() {
+        for (label in listOf("\u2068홍길동\u2069", "\u2068안전신문고 고객센터\u2069", "안전\u200c신문고", "안전\u200d신문고", "안전\u00ad신문고", "안전\u180e신문고", "안전\u2061신문고")) {
+            assertFalse(label, SmsNotification.read(notification(label, PoisonText())).accepted)
+        }
+        assertEquals(SmsNotification.Sender.PARTIAL_NAME, SmsNotification.sender(listOf("\u2068안전신문고 고객센터\u2069")))
+        assertEquals(SmsNotification.Sender.OTHER, SmsNotification.sender(listOf("1\u20681600-7395")))
+        assertEquals(SmsNotification.Sender.OTHER, SmsNotification.sender(listOf("1600-7395\u20690")))
+    }
+    @Test fun formattedPersonNameAndPhoneUriUseTheSameRules() {
+        val n = notification("업체")
+        n.extras.putParcelableArrayList(Notification.EXTRA_PEOPLE_LIST,
+            arrayListOf(Person.Builder().setName("\u2068안전신문고\u2069").build()))
+        assertEquals(setOf(report), reports(n))
+        assertTrue(SmsNotification.read(n).senderFormattingRemoved)
+        n.extras.putParcelableArrayList(Notification.EXTRA_PEOPLE_LIST,
+            arrayListOf(Person.Builder().setName("업체").setUri("\u200etel:1600\u2068-7395\u2069").build()))
+        assertEquals(setOf(report), reports(n))
+        assertTrue(SmsNotification.read(n).senderFormattingRemoved)
+    }
     class PoisonText : CharSequence {
         override val length: Int get() = error("private text read")
         override fun get(index: Int): Char = error("private text read")

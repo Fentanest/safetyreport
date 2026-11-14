@@ -63,4 +63,11 @@ class NotificationSourcesTest {
             catch (_: IllegalArgumentException) { }
         }
     }
+    @Test fun sameSenderContractRemovesOnlyInvisibleFormatting() {
+        val policy = NotificationSources(true, "sms")
+        assertEquals(setOf(number), policy.reports(sms, sms, listOf("\u2068안전신문고\u2069", parts[1])))
+        assertTrue(policy.reports(sms, sms, listOf("\u2068안전신문고 고객센터\u2069", parts[1])).isEmpty())
+        assertTrue(policy.reports(sms, sms, listOf("\u2068홍길동\u2069", parts[1])).isEmpty())
+    }
+
 }

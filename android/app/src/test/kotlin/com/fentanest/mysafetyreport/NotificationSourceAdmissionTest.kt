@@ -151,4 +151,15 @@ class NotificationSourceAdmissionTest {
         assertFalse(prefs.contains(SmsRecognitionDiagnostics.LAST_AT))
     }
 
+    @Test fun formattedPartialNameAndPersonalNameAreStillRejectedBeforeBodyRead() {
+        prefs.edit().putString(NotificationSources.KEY, "1:sms").commit()
+        postNotification(smsNotification("\u2068안전신문고 고객센터\u2069", SmsNotificationTest.PoisonText()))
+        postNotification(smsNotification("\u2068홍길동\u2069", SmsNotificationTest.PoisonText()))
+        assertEquals(1L, prefs.getLong("flutter.smsRecognitionCount.sender_partial_name", 0))
+        assertEquals(1L, prefs.getLong("flutter.smsRecognitionCount.sender_other", 0))
+        assertEquals(0L, prefs.getLong("flutter.smsRecognitionCount.accepted_normalized_sender", 0))
+        assertFalse(context.getDatabasePath("processing_inbox.db").exists())
+        ShadowLog.getLogsForTag("SR_U2").forEach { assertFalse(it.msg.contains("fields")); assertFalse(it.msg.contains("홍길동")) }
+    }
+
 }

@@ -53,7 +53,7 @@ class NotificationService : NotificationListenerService() {
             failure = "storage_failed"
             val inbox = ProcessingInboxStore.get(this)
             for (number in reports) inbox.putNotification(prefs, prefix, number, packageName = sbn.packageName)
-            if (isSms) SmsRecognitionDiagnostics.record(prefs, "accepted_number", sms)
+            if (isSms) SmsRecognitionDiagnostics.record(prefs, if (sms?.senderFormattingRemoved == true) "accepted_normalized_sender" else "accepted_number", sms)
             // 앞선 실패의 재시도 대기에 묶이지 않게 새 알림은 바로 다시 예약한다.
             failure = "schedule_failed"
             NotificationWork.scheduleFresh(this)

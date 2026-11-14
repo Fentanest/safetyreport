@@ -16,18 +16,40 @@ object SmsNotification {
         val nonemptyFields: Int = 0,
         val redactionMarker: Boolean = false,
         val groupSummary: Boolean = false,
+        val senderFormattingRemoved: Boolean = false,
     ) {
         val accepted get() = sender == Sender.NUMBER || sender == Sender.EXACT_NAME
     }
     // Digit boundaries exclude longer numbers. Spaces/hyphens and optional +82
     // change presentation only; a body mention is never passed to this matcher.
     private val number = Regex("(?<![0-9])(?:\\+82[ \\s-]*)?1600[ \\s-]*7395(?![0-9])")
-    fun sender(labels: List<String?>): Sender = when {
-        labels.filterNotNull().any { number.containsMatchIn(it) } -> Sender.NUMBER
-        labels.filterNotNull().any { it.startsWith("tel:", ignoreCase = true) } -> Sender.OTHER
-        labels.any { it?.trim() == "안전신문고" } -> Sender.EXACT_NAME
-        labels.filterNotNull().any { it.contains("안전신문고") } -> Sender.PARTIAL_NAME
-        else -> Sender.OTHER
+    /** Strip only presentation controls observed in sender labels or defined as
+     * non-rendering separators. Do NOT remove every Cf: ZWJ/ZWNJ, soft hyphen,
+     * Mongolian shaping controls, mathematical operators and emoji tag characters
+     * can change visible text. No NFKC, transliteration or partial-name matching.
+     */
+    private fun stripSenderFormatting(label: String): String = label.filterNot {
+        when (it.code) {
+            0x061C, // Arabic Letter Mark
+            0x200B, // zero-width space
+            0x200E, 0x200F, // left/right-to-left marks
+            in 0x202A..0x202E, // bidi embeddings/overrides and pop
+            0x2060, // word joiner
+            in 0x2066..0x2069, // bidi isolates and pop (Samsung U+2068/U+2069)
+            0xFEFF -> true // BOM / zero-width no-break space
+            else -> false
+        }
+    }
+
+    fun sender(labels: List<String?>): Sender {
+        val normalized = labels.filterNotNull().map { stripSenderFormatting(it).trim() }
+        return when {
+            normalized.any { number.containsMatchIn(it) } -> Sender.NUMBER
+            normalized.any { it.startsWith("tel:", ignoreCase = true) } -> Sender.OTHER
+            normalized.any { it == "안전신문고" } -> Sender.EXACT_NAME
+            normalized.any { it.contains("안전신문고") } -> Sender.PARTIAL_NAME
+            else -> Sender.OTHER
+        }
     }
     // API 26 introduced this Bundle key; string lookup is also safe on API 24/25.
     private const val HISTORIC_MESSAGES = "android.messages.historic"
@@ -40,7 +62,7 @@ object SmsNotification {
     @Suppress("DEPRECATION")
     private fun personLabels(person: Parcelable?): List<String?> =
         if (Build.VERSION.SDK_INT >= 28 && person is Person) listOf(
-            person.uri?.takeIf { it.startsWith("tel:", ignoreCase = true) },
+            person.uri?.takeIf { stripSenderFormatting(it).startsWith("tel:", ignoreCase = true) },
             person.name?.toString(),
         ) else emptyList()
     @Suppress("DEPRECATION")
@@ -53,7 +75,7 @@ object SmsNotification {
             extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString())
         val people = if (Build.VERSION.SDK_INT >= 28) extras.getParcelableArrayList<Parcelable>(Notification.EXTRA_PEOPLE_LIST).orEmpty() else emptyList()
         val legacyPeople = extras.getStringArray(Notification.EXTRA_PEOPLE).orEmpty()
-            .filter { it.startsWith("tel:", ignoreCase = true) }
+            .filter { stripSenderFormatting(it).startsWith("tel:", ignoreCase = true) }
         fun labels(message: Bundle) = personLabels(message.getParcelable("sender_person")) + message.getCharSequence("sender")?.toString()
         val peopleLabels = people.map(::personLabels)
         val senderLabels = titleLabels + peopleLabels.flatten() + legacyPeople
@@ -108,7 +130,10 @@ object SmsNotification {
         // A visible current report number remains usable; never substitute an old
         // report number for the current message whose content was removed.
         val readable = parts + if (currentRedacted) emptyList() else historicParts
+        val formattingRemoved = allLabels.filterNotNull().any {
+            stripSenderFormatting(it) != it && sender(listOf(it)) in setOf(Sender.NUMBER, Sender.EXACT_NAME)
+        }
         return Result(sender, NotificationReports.extract(readable), present, nonempty,
-            redactionMarker, notification.flags and Notification.FLAG_GROUP_SUMMARY != 0)
+            redactionMarker, notification.flags and Notification.FLAG_GROUP_SUMMARY != 0, formattingRemoved)
     }
 }

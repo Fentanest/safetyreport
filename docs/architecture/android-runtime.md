@@ -5,12 +5,13 @@
 - iOS는 공식 앱·카카오톡 스위치를 꺼진 비활성 상태로 두고 문자만 조작한다. iOS 전용 bool `iosSmsRecognitionEnabledV1`은 기본 true이며 Android 문자열 설정과 독립이다. 지정 안내 문구를 문자 스위치 바로 아래에 항상 표시한다. 이 변경은 화면·설정 값까지만이며 단축어 자동화 연결은 S3의 별도 구현이다.
 - 기존 테마 등 설치 환경 설정처럼 DB 밖의 기기 설정이다. DB 백업·복원은 신고 DB를 교체하므로 이 설정을 포함하거나 덮어쓰지 않는다. DB 스키마·교환 형식 변경 없음. Android 자동 백업도 기존 `allowBackup=false`를 유지한다.
 - 공식 앱/카카오톡은 기존 신고번호 추출 조건을 유지한다. 문자는 `Telephony.Sms.getDefaultSmsPackage`로 **매번** 확인한 현재 기본 문자 앱만 읽는다. [Android 공식 문서](https://developer.android.com/reference/android/provider/Telephony.Sms#getDefaultSmsPackage(android.content.Context))에 따라 `SMS_DELIVER` queries만 추가하며 READ_SMS/RECEIVE_SMS 등 새 권한은 없다. 시스템이 null을 반환하면 어떤 문자 앱도 수락하지 않는다.
+- 발신자 표시를 비교하기 전 지정한 Unicode Cf 서식 문자만 제거한다: U+061C, U+200B, U+200E/U+200F, U+202A~U+202E, U+2060, U+2066~U+2069, U+FEFF. 삼성의 U+2068/U+2069 방향 격리 표시를 제거한 뒤 **정확히** ‘안전신문고’인 경우를 기존 이름 계약으로 받아들인다. 번호·Person 이름·tel URI·구형 sender에도 같은 규칙이다. Cf 전체 삭제나 NFKC 변환은 하지 않는다. ZWJ/ZWNJ·soft hyphen·Mongolian shaping·수학 기호·emoji tag처럼 표시 의미가 달라질 수 있는 다른 Cf는 보존한다. 본문에서 이 서식 제거로 발신자를 찾지 않는다.
 - 문자 판정은 `SmsNotification`이 맡는다. 본문보다 먼저 발신자 메타데이터(TITLE/TITLE_BIG/CONVERSATION_TITLE, Message의 `sender_person`·구형 `sender`, PEOPLE_LIST의 Person, 구형 PEOPLE의 `tel:`)를 읽는다. Person URI는 `tel:`만 번호 근거로 쓴다. 본문 안의 번호·이름으로 발신자를 추정하지 않는다. 표시 이름/전화번호는 문자 앱이 제공하는 정보이며 발신 진위 자체를 보증하지 않는다.
 
 | 발신자 메타데이터 | 판정 |
 |---|---|
 | 독립된 `1600-7395` (`+82`, 공백·하이픈 변형 포함), 또는 그 번호의 `tel:` URI | 표시 업체명과 관계없이 수락, 번호 근거 우선 |
-| 번호 근거 없이 정확히 `안전신문고` | 기존 이름 계약 유지 |
+| 번호 근거 없이 지정 서식 제거 후 정확히 `안전신문고` | 기존 이름 계약 유지 |
 | 다른 `tel:` 번호가 명시됨 | 이름만으로 수락하지 않음 |
 | `안전신문고`를 포함한 다른 업체명·연락처명 | 수락하지 않고 `sender_partial_name` 건수만 기록 |
 | 개인 이름·알 수 없는 발신자, 명시적 그룹 대화, 서로 다른 발신자의 메시지가 섞임 | 수락하지 않고 `sender_other` 건수만 기록 |
@@ -18,8 +19,8 @@
 - 발신자를 확인한 뒤 TITLE/TITLE_BIG/CONVERSATION_TITLE/TEXT/BIG_TEXT/SUB_TEXT/SUMMARY_TEXT/TEXT_LINES/MESSAGES/HISTORIC_MESSAGES에서 기존 `NotificationReports.extract` 형식의 신고번호를 찾는다. 본문에 ‘안전신문고’ 단어가 없어도 메타데이터로 발신자를 확인하고 번호를 얻으면 수락한다. 현재 발신자를 확인하지 못하고 과거 Message에서만 확인할 수 있으면 그 확인된 과거 메시지만 읽고 현재 본문은 읽지 않는다. Message별 발신자도 검사하므로 개인 대화 본문에 신고번호가 있다고 수락하지 않는다.
 - 꺼진 종류는 extras 읽기 전에 버린다. 발신자를 확인하지 못한 문자 본문은 읽지 않고 모양도 기록하지 않는다. private inbox에는 추출된 신고번호만 들어간다. 번호가 없는 알림은 진단 후 종료하며, 다른 신고의 조회·최근 목록 조회·표식 예약은 만들지 않는다. 같은 번호의 개별/묶음 요약·반복 알림은 기존 2분 receipt와 미처리 항목 병합을 사용한다.
 - AOSP `redacted_notification_message`의 정확한 한국어/영어 문구를 **발신자 확인 뒤** 만난 경우 `redaction_marker`로 진단한다. 현재 본문에 표식이 있으면 과거 메시지의 번호를 대신 처리하지 않는다. 현재 칸에서 번호가 실제로 보이면 그 번호는 사용할 수 있다. 추측한 OEM 문구나 숨은 Ranking API/reflection을 사용하지 않는다. 발신자까지 가려진 경우는 본문을 검사하지 않으므로 가림 여부도 판단하지 않는다. Android 15의 [OTP 가림 계약](https://developer.android.com/about/versions/15/behavior-changes-all#otp-redaction)과 [AOSP 전달 코드](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/notification/NotificationManagerService.java)는 동작 가능성을 설명하며 이 기기의 특정 문자 가림을 입증하지 않는다.
-- 진단은 기존 `SR_U2` logcat 태그의 `event=sms_recognition` JSON과 기기 설정의 이유별 누적 건수(`smsRecognitionCount.<reason>`)다. 제목·본문·발신번호·신고번호·해시·패키지명은 넣지 않는다. 이유는 `accepted_number`(큐 저장/중복 receipt 확인), `no_report_number`, `redaction_marker`, `sender_other`, `sender_partial_name`, `disabled`, `demo`, `parse_failed`, `storage_failed`, `schedule_failed`다. `accepted_number`는 계정 확인·신고 조회 완료를 뜻하지 않는다. 이후 `notification_worker`/Dart `backgroundCheck` 진단으로 예약·계정 거절·재시도·완료를 구분한다.
-- 확인된 발신자에 한해 `sender` 판정(`number`/`exact_name`), `present_fields`/`nonempty_fields` 비트, `redaction_marker`, `group_summary`를 기록한다. 비트 0~9는 TITLE, TITLE_BIG, CONVERSATION_TITLE, TEXT, BIG_TEXT, SUB_TEXT, SUMMARY_TEXT, TEXT_LINES, MESSAGES, HISTORIC_MESSAGES 순이다. 현재 발신자를 확인하지 못해 본문을 읽지 않은 칸은 nonempty에 표시하지 않는다. 개인 대화·종류 꺼짐은 이유별 건수만 남긴다. count는 설치 이후 누적값이며 시간당 증가량이 아니다.
+- 진단은 기존 `SR_U2` logcat 태그의 `event=sms_recognition` JSON과 기기 설정의 이유별 누적 건수(`smsRecognitionCount.<reason>`)다. 제목·본문·발신번호·신고번호·해시·패키지명은 넣지 않는다. 이유는 `accepted_number`(큐 저장/중복 receipt 확인), `accepted_normalized_sender`(서식 제거로 발신자 일치 후 큐 저장/receipt 확인), `no_report_number`, `redaction_marker`, `sender_other`, `sender_partial_name`, `disabled`, `demo`, `parse_failed`, `storage_failed`, `schedule_failed`다. 두 accepted 코드는 계정 확인·신고 조회 완료를 뜻하지 않는다. 이후 `notification_worker`/Dart `backgroundCheck` 진단으로 예약·계정 거절·재시도·완료를 구분한다.
+- 확인된 발신자에 한해 `sender` 판정(`number`/`exact_name`), `present_fields`/`nonempty_fields` 비트, `sender_formatting_removed`, `redaction_marker`, `group_summary`를 기록한다. 비트 0~9는 TITLE, TITLE_BIG, CONVERSATION_TITLE, TEXT, BIG_TEXT, SUB_TEXT, SUMMARY_TEXT, TEXT_LINES, MESSAGES, HISTORIC_MESSAGES 순이다. 현재 발신자를 확인하지 못해 본문을 읽지 않은 칸은 nonempty에 표시하지 않는다. 개인 대화·종류 꺼짐은 이유별 건수만 남긴다. count는 설치 이후 누적값이며 시간당 증가량이 아니다.
 - 설정에서 Android 문자 인식을 켠 경우 `smsRecognitionLastAt`(신고번호 추출·큐 저장/receipt 확인 시각)을 한 줄로 보인다. 기록이 없다는 표시와 조회 완료 시각은 구별한다. iOS 설정 계약은 그대로다.
 - 큐는 계정 범위에 묶인 `ProcessingInboxStore` SQLite의 미완료 의무이며 날짜 만료가 없다. 2분은 **중복 수신 영수증**의 수명, 10분은 **처리 claim**의 수명이다. 둘 다 대기 항목을 지우지 않는다. 계정/신원/준비 상태 거절·실패·중지 때 Worker는 `Result.retry()`로 끝나고 엔진 종료 뒤 claim만 반환한다. 성공한 항목만 ACK한다. 예약은 기존 30초 지수 대기와 15분 복구 작업을 유지한다. 계정 확인의 7일 유예는 실행 허용 조건이며 큐 보관 기간이 아니다.
 
