@@ -202,6 +202,44 @@ void main() {
     expect(await store.meta('p3'), 'v');
   });
 
+  test('failed SQL: caller gets the error, no unhandled leak, seal joins', () async {
+    final errors = <Object>[];
+    late SyncSqlParticipation held;
+    await runZonedGuarded(() async {
+      final result = await collect(() async {
+        held = SyncOperationAdmission.issueSqlParticipation()!;
+        // (1) caller가 같은 오류를 받는다.
+        await expectLater(
+          held.runSql(() async => throw StateError('upload-sql-boom')),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'upload-sql-boom',
+            ),
+          ),
+        );
+        return 'continued';
+      });
+      expect(result, 'continued');
+    }, (Object e, StackTrace _) => errors.add(e));
+    // (2) unhandled error가 zone에 나오지 않는다.
+    expect(errors, isEmpty);
+    // (3) seal의 join이 끝났다(위 collect가 반환됐다).
+    // (4) 끝난 뒤 새 참가는 거절된다.
+    await expectLater(
+      held.runSql(() async => 'unreached'),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'sync_participation_ended',
+        ),
+      ),
+    );
+    expect(errors, isEmpty);
+  });
+
   test('personal collection can also issue participation', () async {
     final result = await SyncOperationAdmission.runPersonal(
       () async {

@@ -117,7 +117,9 @@ final class SyncSqlParticipation {
       sqlOnly,
       zoneValues: {SyncOperationAdmission._ownerKey: owner},
     );
-    final tracked = execution.then<void>((_) {});
+    final tracked = execution.then<void>((_) {}, onError: (_) {});
+    // 추적 slot만 settle한다(끝남 표시). 원 execution의 오류는 그대로 두어
+    // caller의 await가 받는다. seal의 join은 실패한 SQL도 끝난 것으로 센다.
     owner.pendingSql.add(tracked);
     try {
       return await execution;
