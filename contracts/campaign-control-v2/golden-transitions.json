@@ -4130,7 +4130,7 @@
     "receiptCount": 0,
     "newAllocationCount": 0
   },
-  "contractRevision": "optlink-4.1",
+  "contractRevision": "optlink-4.3",
   "lifecycleExamples": [
     {
       "definition": "workerReadyReply",
@@ -4736,6 +4736,57 @@
             "postCount": 0,
             "unverifiableFrozenApprovalCount": 0,
             "changedFrozenCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "Q1-source-coverage",
+      "caseIds": [
+        47,
+        59
+      ],
+      "executor": "dart_native",
+      "android": "runtime",
+      "ios": "DEFERRED_IOS",
+      "steps": [
+        {
+          "action": "qa_every_subsource_singleton_error_and_reader_omission",
+          "args": {
+            "catalogFile": "contracts/campaign-control-v2/intake-source-coverage.json",
+            "fixturesFile": "contracts/campaign-control-v2/intake-coverage-fixtures.json"
+          },
+          "expect": {
+            "positiveOrInvalidSingletonLegacyApprovalCount": 0,
+            "unreadableLegacyApprovalCount": 0,
+            "omittedMandatoryReaderApprovalCount": 0,
+            "scopeMismatchRawSlotDeletedCount": 0,
+            "recoverReadErrorsDiscardCount": 0,
+            "normalLoaderMigrationCount": 0
+          }
+        },
+        {
+          "action": "qa_complete_F0_and_CONTROL_consumer_verification",
+          "args": {
+            "include": [
+              "qbatch",
+              "superseded",
+              "retired_campaign_signed",
+              "orphan_ack_receipt_tracking",
+              "legacy_handoff",
+              "secure_remoteUnknown"
+            ]
+          },
+          "expect": {
+            "uncertainClassifiedF0Count": 0,
+            "counterDamageHiddenByF0Count": 0,
+            "hypotheticalOldKeyRequiredForActualF0Count": 0,
+            "JwkVerifyDelegatedAwayByControlConsumerCount": 0,
+            "publicJwkDiagnosticCount": 0,
+            "unselectedKeyReadCount": 0,
+            "nativeEnsureKeyDuringReadCount": 0,
+            "recoveredDisplayedAsUploadPermissionCount": 0,
+            "serverRejectFrozenResignedCount": 0
           }
         }
       ]

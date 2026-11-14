@@ -1,3 +1,9 @@
+> **Current Q1 correction: optlink-4.2** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
+> and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
+> required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
+> Unsupported/read failure is never absent. CONTROL Dart consumer ACTUALLY verifies
+> JWK signatures; UPLOAD supplies pure inputs. Accepted4.1 key/Q2/platform rules stay.
+
 > **Current correction: optlink-4.1.** [RECOVERY-QA.md](RECOVERY-QA.md) is normative
 > for required sourceEvidence/intakeReadSet, phase×alias publication, platform24/28,
 > case29's split and all-affected-root checks, and exact frozen-key verification.
@@ -164,3 +170,29 @@ sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use retur
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
 verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
 and old core definitions/examples/first45 objects remain; four actions unchanged.
+
+## optlink-4.2 source coverage supplement
+
+Q1-source-coverage is the ninth mandatory supplement for existing47/59. For EACH
+catalog subsource,seed its actual original table/meta/raw-secure/native artifact
+alone,then separately fail its raw read,and remove its reader. Approval must remain0
+for positive/unsupported/malformed/error/missing-reader fixtures. Actual retained unsigned scan/capture cursors are positive attempt/history. Only
+empty schema/absent cursor controls are neutral; no pre-use row sentinel is proven. Asset reference aggregation is not actual raw-reader PASS. No status/expect
+projection may be injected into native to fake these runtime producers.
+
+Expected positive anchors include auth_transition_preparation-only,secure ConsentHistory-
+only,old-scope slot/orphan ACK/receipt/tracking,qbatch/superseded/retired signed body,
+legacy event_bound/handoff/original proof,and any native key/counter/issuance history.
+Coverage audit records actual reader IDs/statuses locally. Missing native/OWNER domain
+reader or unsupported remaining artifact is incomplete,not all14 absent. Complete F0
+must include all refs+raw secure uncertainty+counter integrity. empty source_queue0
+is not F0; coherent remoteUnknown is NONEMPTY. UPLOAD returns serverKeyId and
+sequenceScopeHash/signingBytes/P1363;CONTROL private consumer alone performs JWK verify.
+Recovery/session-only JWK is never diagnostic;unselected/ensureKey reads0. No recovered=
+upload permission, no server-rejection frozen re-sign/new key_id. D22713 stays deferred.
+
+## optlink-4.3: exclusion6 only
+
+Actual producer-created retained scan/capture cursors/classifications deny D228 even
+without signatures or ACK. Empty supported schema/absent row remains neutral. Use
+the two original producer-shaped cursor fixtures,not a valid-row=fresh inference.

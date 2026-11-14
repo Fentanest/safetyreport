@@ -10,6 +10,7 @@ import jsonschema
 import argparse
 import copy
 import re
+import sqlite3
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-frozen', action='store_true')
@@ -36,8 +37,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.1'
-    assert s['x-reviewStatus'] == 'FROZEN_ASTRA_QA_CORRECTION'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.3'
+    assert s['x-reviewStatus'] == 'FROZEN_Q1_SOURCE_COVERAGE'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -103,7 +104,7 @@ for case in vectors['scenarios']:
         else: validate_steps(case, policy.get('steps', base_steps))
 
 supplements = vectors['executionSupplements']
-assert len({s['id'] for s in supplements}) == len(supplements) == 8
+assert len({s['id'] for s in supplements}) == len(supplements) == 9
 for supplement in supplements:
     assert supplement['executor'] in ['native_only','dart_native']
     assert all(1 <= n <= 60 for n in supplement['caseIds'])
@@ -117,6 +118,64 @@ for supplement in supplements:
         assert step['expect'] and 'expect' not in step['args']
 assert next(x for x in supplements if x['id']=='barrier-all-roots')['ios'] == 'runtime_required_not_D227_deferred'
 assert {x['executor'] for x in supplements if x['id'].startswith('case29-')} == {'native_only','dart_native'}
+
+# Coverage is fixed, not a caller-selected list of current SQL tables/scopes.
+from control_intake_coverage import check_catalog, aggregate, legacy_eligible
+coverage = json.loads((folder/'intake-source-coverage.json').read_text())
+coverage_rules = schema['x-sourceEvidenceRules']['coverage']
+assert hashlib.sha256((folder/'intake-source-coverage.json').read_bytes()).hexdigest() == coverage_rules['catalogSha256']
+read_keys = schema['x-sourceEvidenceRules']['readKeys']
+source_ids = check_catalog(coverage, read_keys)
+assert coverage_rules['byReadKey'] == {key: [
+    {'id':s['id'],'locator':s['locator']} for s in coverage['sources']
+    if s['readKey']==key] for key in read_keys}
+fixtures = json.loads((folder/'intake-coverage-fixtures.json').read_text())['cases']
+assert [f['sourceId'] for f in fixtures] == source_ids
+baseline_reads = {i:'absent' for i in source_ids}
+assert legacy_eligible(aggregate(coverage,baseline_reads,read_keys))
+for fixture in fixtures:
+    sid=fixture['sourceId']
+    for name in ['singleton','readFailure']:
+        reads={**baseline_reads,sid:fixture[name]['sourceStatus']}
+        assert legacy_eligible(aggregate(coverage,reads,read_keys)) == fixture[name]['expectedLegacyApproval'], (sid,name)
+        # Reference mutation: skip this read AND falsely report absent. The
+        # singleton/error fixture must distinguish that lie from the required
+        # rejecting outcome (actual reader mutations are the runtime owner's job).
+        assert legacy_eligible(aggregate(coverage,baseline_reads,read_keys)) != fixture[name]['expectedLegacyApproval']
+    # Mutation: remove this mandatory raw reader. No absent default may save it.
+    missing=dict(baseline_reads);missing.pop(sid)
+    assert not legacy_eligible(aggregate(coverage,missing,read_keys)),sid
+    for control in ['retainedCursorSingleton','emptySchemaNoCursor']:
+        if control in fixture:
+            vector=fixture[control]
+            reads={**baseline_reads,sid:vector['sourceStatus']}
+            assert legacy_eligible(aggregate(coverage,reads,read_keys)) == vector['expectedLegacyApproval']
+    damaged=copy.deepcopy(coverage)
+    damaged['sources']=[s for s in damaged['sources'] if s['id']!=sid]
+    try: check_catalog(damaged,read_keys)
+    except AssertionError: pass
+    else: raise AssertionError(f'coverage mutation removed {sid}')
+for state in ['unsupported','invalid','unknown',None]:
+    assert not legacy_eligible(aggregate(coverage,{**baseline_reads,source_ids[0]:state},read_keys))
+assert schema['$defs']['intakeReadSet']['properties']['version']['const']==1
+assert len(read_keys)==14  # mapping correction, no required-wire/version2 change
+# Concrete minimum counterexamples using isolated SQL/raw secure fixtures. These
+# are contract reference readers, NOT claims about runtime OWNER/UPLOAD adapters.
+by_fixture = {f['sourceId']:f for f in fixtures}
+seed = by_fixture['sql.auth_preparation']['seedRaw']
+with sqlite3.connect(':memory:') as database:
+    database.execute('CREATE TABLE auth_transition_preparation(id INTEGER,producer_version INTEGER,db_incarnation TEXT,auth_generation INTEGER,operation_id TEXT,descriptor TEXT)')
+    database.execute('INSERT INTO auth_transition_preparation VALUES(?,?,?,?,?,?)',tuple(seed['row'].values()))
+    actual = 'present' if database.execute('SELECT COUNT(*) FROM auth_transition_preparation').fetchone()[0] else 'absent'
+    assert not legacy_eligible(aggregate(coverage,{**baseline_reads,'sql.auth_preparation':actual},read_keys))
+seed = by_fixture['secure.consent_history']['seedRaw']
+raw_secure = {seed['key']:json.dumps(seed['value'])}
+assert any(k.startswith('community_consent_history_v1:') for k in raw_secure)
+assert not legacy_eligible(aggregate(coverage,{**baseline_reads,'secure.consent_history':'present'},read_keys))
+seed = by_fixture['secure.attestation_pending']['seedRaw']
+slot = json.loads(json.dumps(seed['value']))
+assert set(slot)=={'scope','value'} and slot['scope']!='current-scope'
+assert slot['value']['request_id'] and raw_secure  # no scope-match/discard inspection
 
 # New source notices cannot silently accept the old missing-evidence format.
 notices = [x for x in vectors['recoveryWireExamples'] if x.get('method')=='recoverControl'
