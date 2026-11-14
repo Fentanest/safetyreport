@@ -5,7 +5,13 @@ import Foundation
 final class CampaignControlV2Session {
   let sessionId = ccUUID(), engineId = ccUUID()
   let serial = NSRecursiveLock()
-  private let bookkeeping = NSLock()
+  // Counter guard only: never acquired while holding it across ledger work,
+  // and the ledger's terminal recheck (tryInternalRelease, called under the
+  // ledger mutex from collect paths including closeActualRoot's final fence)
+  // re-enters it on the same thread. Recursive so that read-only reentry is
+  // safe; cross-thread exclusion is unchanged, and no path waits on another
+  // thread while holding it (withFinalBarrier bodies do bounded work only).
+  private let bookkeeping = NSRecursiveLock()
   private var queued = 0, active = 0
   private var leases = Set<String>()
   private var stopped = false
