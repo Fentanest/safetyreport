@@ -191,7 +191,8 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      await tester.pump();
+      // 실제 I/O와 함께 가짜 시간도 보낸다(화면 작업의 타이머가 깨어나게).
+      await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.pump(const Duration(milliseconds: 100));
   }
@@ -268,20 +269,24 @@ void main() {
   }
 
   Future<void> tapRestore(WidgetTester tester) async {
+    // 앞의 실제 I/O(runAsync) 뒤 화면을 한 번 그린 다음 버튼을 찾는다.
+    await tester.pump();
     await tester.ensureVisible(find.text('DB 복원 (업로드)'));
     await tester.tap(find.text('DB 복원 (업로드)'));
     for (var i = 0; i < 20; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      await tester.pump();
+      // 실제 I/O와 함께 가짜 시간도 보낸다(화면 작업의 타이머가 깨어나게).
+      await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.tap(find.widgetWithText(FilledButton, '복원 시작'));
     for (var i = 0; i < 60; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      await tester.pump();
+      // 실제 I/O와 함께 가짜 시간도 보낸다(화면 작업의 타이머가 깨어나게).
+      await tester.pump(const Duration(milliseconds: 100));
     }
   }
 
