@@ -217,12 +217,14 @@ class RebuildBackupResult {
       case DbFailureKind.other:
         break;
     }
-    if (error == 'backup_missing_or_invalid' || cause is FormatException)
+    if (error == 'backup_missing_or_invalid' || cause is FormatException) {
       return RebuildBackupFailureKind.validation;
+    }
     if (error == 'no_personal_db' ||
         (cause is StateError &&
-            (cause as StateError).message == 'rebuild_personal_db_changed'))
+            (cause as StateError).message == 'rebuild_personal_db_changed')) {
       return RebuildBackupFailureKind.sourceUnavailable;
+    }
     if (cause is FileSystemException) return RebuildBackupFailureKind.readWrite;
     return RebuildBackupFailureKind.unknown;
   }
