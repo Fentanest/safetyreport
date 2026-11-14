@@ -508,6 +508,7 @@ final class CampaignLedger {
 
 #if CCV2_TESTING
   func testCapacityWait() -> Bool { capacityWait() }
+  func testPutRow(_ table: String, _ id: String, _ row: Row) throws { try put(table,id,row) }
   func testState() throws -> Row { try autoreleasepool { try ccCopy(state) } }
   func testSeed(_ seed: Row) throws { try autoreleasepool { try Self.validateSaved(seed); state = try ccCopy(seed); try persist(state) } }
   func testAttachment(_ id: String) throws -> CampaignControlV2Attachment { let a = CampaignControlV2Attachment(testId:id); try installAttachment(a); return a }
