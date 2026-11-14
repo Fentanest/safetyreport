@@ -101,13 +101,18 @@ void main() {
     bool denial = false,
     bool contextActive = true,
     bool changeRecord = false,
+    String? receipt,
   }) async {
-    final path = '${dir.path}/community-${DateTime.now().microsecondsSinceEpoch}.db';
+    final path =
+        '${dir.path}/community-${DateTime.now().microsecondsSinceEpoch}.db';
     final db = await openDatabase(path, singleInstance: false);
     await db.execute(
       'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
     );
     await db.insert('meta', {'key': 'local_dataset_id', 'value': 'local-1'});
+    if (receipt != null) {
+      await db.insert('meta', {'key': 'creation_receipt', 'value': receipt});
+    }
     if (incarnation) {
       await db.insert('meta', {'key': 'db_incarnation', 'value': 'uuid-1'});
     }
@@ -115,10 +120,10 @@ void main() {
       await db.insert('meta', {'key': 'revoke_pending', 'value': 'op-9'});
     }
     if (denial) {
-      await db.insert(
-        'meta',
-        {'key': 'access_denial_revision_v1', 'value': '3'},
-      );
+      await db.insert('meta', {
+        'key': 'access_denial_revision_v1',
+        'value': '3',
+      });
     }
     if (changeRecord) {
       await db.insert('meta', {
@@ -180,9 +185,7 @@ void main() {
     final db = await openDatabase(path, readOnly: true, singleInstance: false);
     try {
       final rows = await db.query('meta');
-      return {
-        for (final r in rows) r['key'] as String: r['value'] as String?,
-      };
+      return {for (final r in rows) r['key'] as String: r['value'] as String?};
     } finally {
       await db.close();
     }
@@ -191,9 +194,7 @@ void main() {
   test('없는 커뮤니티 파일은 만들지 않고 unreadable로만 보고한다', () async {
     final missing = '${dir.path}/no-such-community.db';
     expect(File(missing).existsSync(), isFalse);
-    final found = await inspectControlBootstrapSources(
-      communityPath: missing,
-    );
+    final found = await inspectControlBootstrapSources(communityPath: missing);
     expect(found.communityFileExists, isFalse);
     expect(
       found.dbIncarnation.state,
@@ -202,6 +203,11 @@ void main() {
     );
     expect(found.authority.state, BootstrapItemState.unreadable);
     expect(found.context.state, BootstrapItemState.unreadable);
+    expect(
+      found.creationReceipt.state,
+      BootstrapItemState.unreadable,
+      reason: '파일이 없으면 receipt도 읽지 못함이다',
+    );
     expect(File(missing).existsSync(), isFalse, reason: '쓰기 0: 만들지 않는다');
     expect(found.sourceStamp, isNotEmpty);
   });
@@ -237,14 +243,8 @@ void main() {
     expect(found.dbIncarnation.state, BootstrapItemState.present);
     expect(found.dbIncarnation.value, 'uuid-1');
     expect(found.authority.state, BootstrapItemState.present);
-    expect(
-      (found.authority.value as Map)['phase'],
-      'stable',
-    );
-    expect(
-      (found.authority.value as Map)['generation'],
-      7,
-    );
+    expect((found.authority.value as Map)['phase'], 'stable');
+    expect((found.authority.value as Map)['generation'], 7);
     expect(found.preparationCount.value, 1);
     expect(found.revokePending.value, 'op-9');
     expect(found.denialRevision.value, '3');
@@ -257,10 +257,7 @@ void main() {
     expect(found.personalDb.state, BootstrapItemState.present);
     expect(found.personalOwner.state, BootstrapItemState.present);
     expect(found.personalPending.state, BootstrapItemState.present);
-    expect(
-      (found.personalPhase.value as Map)['stage'],
-      'prepared',
-    );
+    expect((found.personalPhase.value as Map)['stage'], 'prepared');
     // virgin 설정: 키 자체가 없으면 absent이지 0이 아니다.
     expect(
       found.configurationRevision.state,
@@ -388,5 +385,48 @@ void main() {
       BootstrapItemState.unreadable,
       reason: '0으로 치환하지 않는다',
     );
+  });
+
+  test('receipt가 있으면 creator·operation을 값으로 읽는다', () async {
+    final path = await seedCommunity(
+      auth: false,
+      contextActive: false,
+      receipt: jsonEncode({
+        'v': 1,
+        'creator': 'test-main',
+        'operation': 'pre-choice-bootstrap',
+        'created_at': '2026-11-14T00:00:00.000Z',
+      }),
+    );
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.present);
+    expect((found.creationReceipt.value as Map)['creator'], 'test-main');
+    expect(
+      (found.creationReceipt.value as Map)['operation'],
+      'pre-choice-bootstrap',
+    );
+  });
+
+  test('receipt가 없으면 absent이지 unreadable이 아니다', () async {
+    // 이번 creator 버전 이전 파일: 읽기는 성공했고 행만 없다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.absent);
+  });
+
+  test('파손된 receipt는 unreadable이지 absent가 아니다', () async {
+    for (final bad in ['not-json', '{"v":1}', '']) {
+      final path = await seedCommunity(
+        auth: false,
+        contextActive: false,
+        receipt: bad,
+      );
+      final found = await inspectControlBootstrapSources(communityPath: path);
+      expect(
+        found.creationReceipt.state,
+        BootstrapItemState.unreadable,
+        reason: '파손($bad)을 없음으로 바꾸면 legacy로 착각한다',
+      );
+    }
   });
 }

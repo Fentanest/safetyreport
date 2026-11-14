@@ -26,6 +26,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_prefs_keys.dart';
 import 'app_storage_scope.dart';
+import '../community/community_store.dart';
 import 'community_auth_service.dart';
 import 'file_storage.dart';
 import 'local_db_service.dart';
@@ -61,6 +62,7 @@ final class OwnerBootstrapInspection {
     required this.localDatasetId,
     required this.context,
     required this.sharedChangeRecord,
+    required this.creationReceipt,
     required this.personalDb,
     required this.personalOwner,
     required this.personalPending,
@@ -102,6 +104,12 @@ final class OwnerBootstrapInspection {
   /// 공유 변경 기록(`official_account_change_shared_scope_v1`). 값은
   /// change_id·target_digest·remote_disposition만 담는다. 파손은 unreadable.
   final BootstrapItem sharedChangeRecord;
+
+  /// 최초 생성 기록(`meta.creation_receipt`). 값은 creator·operation·
+  /// created_at만 담는다. 행 없음이 absent, 조회 오류·형식 위반은 unreadable
+  /// 이다. 없음은 "이번 creator 버전 이전 파일"의 후보 신호이지, 읽지 못한
+  /// 것과 같은 값이 아니다.
+  final BootstrapItem creationReceipt;
 
   /// 개인 DB. 값은 path·identity만 담는다(내용·주인 번호는 담지 않는다).
   /// 파일 없음은 absent, identity 실패는 unreadable이다.
@@ -146,6 +154,7 @@ final class OwnerBootstrapInspection {
     'local_dataset': localDatasetId.values,
     'context': context.values,
     'shared_change_record': sharedChangeRecord.values,
+    'creation_receipt': creationReceipt.values,
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
@@ -185,6 +194,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var localDatasetId = _unreadable;
   var context = _unreadable;
   var sharedChangeRecord = _unreadable;
+  var creationReceipt = _unreadable;
 
   if (fileExists) {
     Database? db;
@@ -236,9 +246,11 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
             authority = BootstrapItem(BootstrapItemState.present, {
               'phase': row['phase'],
               'generation': row['auth_generation'],
-              'has_owner': row['owner_id'] is String &&
+              'has_owner':
+                  row['owner_id'] is String &&
                   (row['owner_id'] as String).isNotEmpty,
-              'has_login': row['login_instance'] is String &&
+              'has_login':
+                  row['login_instance'] is String &&
                   (row['login_instance'] as String).isNotEmpty,
               'has_pending': row['pending_op_id'] != null,
             });
@@ -296,14 +308,11 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           } else {
             try {
               final record = jsonDecode(raw) as Map;
-              sharedChangeRecord = BootstrapItem(
-                BootstrapItemState.present,
-                {
-                  'change_id': record['change_id'],
-                  'target_digest': record['target_digest'],
-                  'remote_disposition': record['remote_disposition'],
-                },
-              );
+              sharedChangeRecord = BootstrapItem(BootstrapItemState.present, {
+                'change_id': record['change_id'],
+                'target_digest': record['target_digest'],
+                'remote_disposition': record['remote_disposition'],
+              });
             } catch (_) {
               sharedChangeRecord = _unreadable;
             }
@@ -311,6 +320,30 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         }
       } catch (_) {
         sharedChangeRecord = _unreadable;
+      }
+
+      try {
+        final rows = await db.query(
+          'meta',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['creation_receipt'],
+        );
+        if (rows.isEmpty) {
+          creationReceipt = _absent;
+        } else {
+          final raw = rows.single['value'];
+          if (raw is! String) {
+            creationReceipt = _unreadable;
+          } else {
+            final receipt = CommunityCreationReceipt.parse(raw);
+            creationReceipt = receipt == null
+                ? _unreadable
+                : BootstrapItem(BootstrapItemState.present, receipt.toValues());
+          }
+        }
+      } catch (_) {
+        creationReceipt = _unreadable;
       }
     } catch (_) {
       // 파일을 열지 못하면 전부 unreadable이다(없음 아님).
@@ -382,13 +415,15 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           personalOwner = ownerItem.state == BootstrapItemState.present
               ? const BootstrapItem(BootstrapItemState.present)
               : ownerItem;
-          personalPending =
-              await syncMetaItem(LocalDbService.officialChangePendingKey);
+          personalPending = await syncMetaItem(
+            LocalDbService.officialChangePendingKey,
+          );
           if (personalPending.state == BootstrapItemState.present) {
             personalPending = const BootstrapItem(BootstrapItemState.present);
           }
-          final phaseItem =
-              await syncMetaItem(LocalDbService.officialChangePhaseKey);
+          final phaseItem = await syncMetaItem(
+            LocalDbService.officialChangePhaseKey,
+          );
           if (phaseItem.state != BootstrapItemState.present) {
             personalPhase = phaseItem;
           } else {
@@ -440,8 +475,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       } else if (stored < 0) {
         configurationRevision = _unreadable;
       } else {
-        configurationRevision =
-            BootstrapItem(BootstrapItemState.present, stored);
+        configurationRevision = BootstrapItem(
+          BootstrapItemState.present,
+          stored,
+        );
       }
     } catch (_) {
       configurationRevision = _unreadable;
@@ -449,12 +486,12 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     try {
       prefsV10Migrated =
           prefs.containsKey(AppPrefsKeys.secureStorageV10Migrated)
-              ? const BootstrapItem(BootstrapItemState.present)
-              : _absent;
+          ? const BootstrapItem(BootstrapItemState.present)
+          : _absent;
       prefsV11Initialized =
           prefs.containsKey(AppPrefsKeys.secureStorageV11Initialized)
-              ? const BootstrapItem(BootstrapItemState.present)
-              : _absent;
+          ? const BootstrapItem(BootstrapItemState.present)
+          : _absent;
     } catch (_) {
       prefsV10Migrated = _unreadable;
       prefsV11Initialized = _unreadable;
@@ -490,6 +527,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     'local_dataset': localDatasetId.values,
     'context': context.values,
     'shared_change_record': sharedChangeRecord.values,
+    'creation_receipt': creationReceipt.values,
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
@@ -513,6 +551,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     localDatasetId: localDatasetId,
     context: context,
     sharedChangeRecord: sharedChangeRecord,
+    creationReceipt: creationReceipt,
     personalDb: personalDb,
     personalOwner: personalOwner,
     personalPending: personalPending,
