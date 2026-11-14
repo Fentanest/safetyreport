@@ -2,6 +2,7 @@ import 'dart:async';
 // Common auth bootstrap. A DB is opened only by the original fresh grant;
 // failed/uncertain requests and their end obligations retain one typed intent.
 import '../community_store.dart';
+import 'bootstrap_io_scope.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../campaign/control/control_channel.dart';
 import '../campaign/control/control_v2_transport.dart';
@@ -177,7 +178,11 @@ class AuthControlBootstrap {
       session?.bootstrapIoStarted = true;
       late String uuid;
       try {
-        uuid = await broker.runRelatedActual(open);
+        // ENGINE-ORPHAN 3.2: the whole bootstrap I/O is ONE native-admitted activity fenced by
+        // this original capability; it is registered before the first open and ends at raw join.
+        uuid = await broker.runRelatedActual(
+          () => BootstrapIoScope.run<String>(capability!, open),
+        );
         RuntimeDiagnostics.emit(
           RuntimeDiagEvent.bootstrap,
           RuntimeDiagStage.observed,
