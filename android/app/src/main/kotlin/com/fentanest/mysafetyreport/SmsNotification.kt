@@ -20,9 +20,9 @@ object SmsNotification {
     ) {
         val accepted get() = sender == Sender.NUMBER || sender == Sender.EXACT_NAME
     }
-    // The whole label (or the whole tel: URI payload) must be this number.
-    // A personal name/longer phone containing these digits is not sender evidence.
-    private val number = Regex("(?:\\+82[ \\s-]*)?1600[ \\s-]*7395")
+    // Preserve v2.7.5's number-in-display contract, including names plus numbers.
+    // Adjacent digits still reject longer numbers; formatting/+82 variants remain.
+    private val number = Regex("(?<![0-9])(?:\\+82[ \\s-]*)?1600[ \\s-]*7395(?![0-9])")
     /** Strip only presentation controls observed in sender labels or defined as
      * non-rendering separators. Do NOT remove every Cf: ZWJ/ZWNJ, soft hyphen,
      * Mongolian shaping controls, mathematical operators and emoji tag characters
@@ -47,7 +47,7 @@ object SmsNotification {
         if (normalized.isEmpty()) return Sender.OTHER
         fun isNumber(label: String): Boolean {
             val phone = if (label.startsWith("tel:", ignoreCase = true)) label.substring(4) else label
-            return number.matches(phone)
+            return number.containsMatchIn(phone)
         }
         return when {
             normalized.any(::isNumber) -> Sender.NUMBER

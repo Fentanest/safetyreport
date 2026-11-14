@@ -23,10 +23,10 @@ class SmsNotificationTest {
     private fun reports(n: Notification) = SmsNotification.read(n).reports
 
     @Test fun phonePresentationVariantsKeepDigitBoundaries() {
-        for (title in listOf("1600-7395", "16007395", "1600 7395", "+82 1600-7395", "+82-1600 - 7395", "안전신문고")) {
+        for (title in listOf("1600-7395", "16007395", "1600 7395", "+82 1600-7395", "+82-1600 - 7395", "안전신문고", "안전신문고 (1600-7395)", "010-1600-7395 홍길동", "홍길동 +82-1600-7395")) {
             assertEquals(title, setOf(report), reports(notification(title)))
         }
-        for (title in listOf("11600-7395", "1600-73950", "8216007395", "친구", "안전신문고 친구", "[스팸의심] 안전신문고", "안전신문고 (1600-7395)", "010-1600-7395 홍길동", "홍길동 +82-1600-7395")) {
+        for (title in listOf("11600-7395", "1600-73950", "8216007395", "친구", "안전신문고 친구", "[스팸의심] 안전신문고")) {
             assertTrue(title, reports(notification(title)).isEmpty())
         }
     }
@@ -70,7 +70,7 @@ class SmsNotificationTest {
             n.extras.putCharSequence(key, "처리결과 $report")
             assertEquals(key, setOf(report), reports(n))
         }
-        assertFalse(SmsNotification.read(notification("1600-7395 $report", PoisonText())).accepted)
+        assertEquals(setOf(report), reports(notification("1600-7395 $report", null)))
         val n = notification(text = null)
         n.extras.putCharSequenceArray(Notification.EXTRA_TEXT_LINES, arrayOf("처리결과 $report", body))
         assertEquals(setOf(report), reports(n))
@@ -222,6 +222,17 @@ class SmsNotificationTest {
         }))
         assertEquals(setOf(report), reports(n))
         assertTrue(SmsNotification.read(n).accepted)
+    }
+    @Test fun namePlusNumberPreservesAdmissionForTitleAndMessageSender() {
+        for (display in listOf("고객센터 1600-7395", "안전신문고 (1600 7395)", "문의 +82-1600-7395")) {
+            assertEquals(display, setOf(report), reports(notification(display)))
+            val n = notification("다른 표시", PoisonText())
+            n.extras.putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf(Bundle().apply {
+                putParcelable("sender_person", Person.Builder().setName(display).build())
+                putCharSequence("text", body)
+            }))
+            assertEquals(display, setOf(report), reports(n))
+        }
     }
     class PoisonText : CharSequence {
         override val length: Int get() = error("private text read")
