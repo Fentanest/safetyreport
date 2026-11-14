@@ -1,3 +1,9 @@
+## 2026-11-14 — fresh 원문 준비 실패와 pending 복구 구별
+
+- 새 정부 응답의 원문 준비가 실패하면 이전 저장 원문을 자동으로 채우지 않는다. raw_required와 retry를 남겨 새 응답의 저장을 옛 원문으로 성공 처리하지 않게 했다.
+- 원문 snapshot 보존은 cached ingest_status의 v2-ready 여부와 분리했다. 공유 허가는 별도이며, snapshot을 만들었다고 journal/outbox를 생산하지 않는다.
+- 상태 문자열과 10분 경과만으로 pending을 saved로 바꾸던 미사용 복구 진입을 닫았다. 정상 복구는 원 raw/supplement hash·fetched_at·source를 대조하는 bridge를 사용한다. 기존 capture와 새 절단점 시험33건 통과.
+
 ## 2026-11-14 — 수집 owner와 업로드 HTTP 수명 분리
 
 - 실제 FLOW 참가권을 같은 isolate pump에 전달하고 HTTP는 수집 owner zone 밖에서 시작하도록 접점을 연결했다. 수집 중 마지막 배출은 원 admission 안에서 HTTP를 기다리지 않는다. 최종 배출은 밖에서 비동기로 시작한다.

@@ -648,7 +648,7 @@ void main() {
         [r.eventId],
       );
       expect(row.first['s'], equals('saved'));
-      // 10분 지난 pending 행: 개인 DB 원본과 status_raw 가 같으면 saved.
+      // D212: 시간과 같은 status만으로 원 개인 commit을 증명할 수 없다.
       final old = isoUtcForTest(
         DateTime.now().toUtc().subtract(const Duration(minutes: 11)),
       );
@@ -656,16 +656,14 @@ void main() {
         "UPDATE source_journal SET personal_save_state='pending', captured_at=? WHERE event_id=?",
         [old, r.eventId],
       );
-      final fixed = await reconcilePendingSaves(
-        (id) async => '수용',
-        store: store,
-      );
-      expect(fixed, equals(1));
+      var statusLookups=0;
+      await expectLater(reconcilePendingSaves((id) async {statusLookups++;return '수용';},store:store),throwsUnsupportedError);
+      expect(statusLookups,0);
       final row2 = await store.db.rawQuery(
         'SELECT personal_save_state AS s FROM source_journal WHERE event_id=?',
         [r.eventId],
       );
-      expect(row2.first['s'], equals('saved'));
+      expect(row2.first['s'], equals('pending'));
     });
 
     test('CaptureTracker 3회 연속 실패면 중단 신호', () {

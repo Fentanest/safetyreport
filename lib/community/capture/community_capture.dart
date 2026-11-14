@@ -200,7 +200,8 @@ Future<CaptureResult> capture(
   // parks this attempt; raw events must never silently downgrade to v1.
   final rawBefore = rawV2Ready(statusBefore);
   // Raw preparation failure leaves raw_required evidence; it is not a v1 fallback.
-  if (rawDetailSnapshot == null && rawBefore) {
+  if (rawDetailSnapshot == null && rawBefore &&
+      !{'realtime', 'rebuild', 'sync'}.contains(trigger)) {
     try {
       rawDetailSnapshot = await rawForAdapter(sourceReportId, adapterInput);
     } catch (_) {
@@ -611,39 +612,12 @@ Future<void> markPersonalSave(
   );
 }
 
-/// 시작 시 정리: 10분 넘게 pending 인 행을 개인 DB 원본과 대조해 saved/failed 로 맞춘다.
-/// [lookupStatusRaw] = 신고별 개인 DB 원본 상세 행의 status_raw(C_NOW 라벨).
+/// Retired status-only recovery. A status label/time cannot prove the personal
+/// raw commit. NormalCaptureBridge performs the exact original-grant recovery.
 Future<int> reconcilePendingSaves(
   Future<String?> Function(String sourceReportId) lookupStatusRaw, {
   CommunityStore? store,
   DateTime? now,
 }) async {
-  final s = store ?? await CommunityStore.open();
-  final cutoff = isoUtc(
-    (now ?? DateTime.now()).subtract(const Duration(minutes: 10)),
-  );
-  final rows = await s.db.rawQuery(
-    "SELECT event_id, source_report_id, payload_json FROM source_journal "
-    "WHERE personal_save_state='pending' AND captured_at < ?",
-    [cutoff],
-  );
-  var fixed = 0;
-  for (final row in rows) {
-    final site = await lookupStatusRaw(row['source_report_id'] as String);
-    String? payloadRaw;
-    try {
-      final payload =
-          jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
-      payloadRaw = payload['status_raw']?.toString();
-    } catch (_) {
-      payloadRaw = null;
-    }
-    final ok = site != null && site == payloadRaw;
-    await s.db.rawUpdate(
-      'UPDATE source_journal SET personal_save_state=? WHERE event_id=?',
-      [ok ? 'saved' : 'failed', row['event_id']],
-    );
-    fixed++;
-  }
-  return fixed;
+  throw UnsupportedError('pending_save_requires_exact_raw_provenance');
 }
