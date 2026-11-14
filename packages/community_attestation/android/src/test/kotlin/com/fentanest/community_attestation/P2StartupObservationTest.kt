@@ -90,6 +90,12 @@ class P2StartupObservationTest {
                         db.execSQL("CREATE TABLE control(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
                         if(kind=="partial_control_valid_v1")db.execSQL("INSERT INTO control VALUES('1',?)",arrayOf(obj("schemaVersion" to 1,"ledgerEpoch" to uuid(),"nextSeq" to 1L,"barrierGeneration" to 0L,"evaluationReqSeq" to 0L,"evaluationDoneSeq" to 0L,"controlRetryCount" to 0L,"resetState" to "Ready").toString()))
                     }
+                    // Android opens create android_metadata automatically. Remove it
+                    // so "zero tables" and "one partial table" are literal catalog facts.
+                    db.execSQL("DROP TABLE IF EXISTS android_metadata")
+                    val catalog=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",null).use {c ->JSONArray().apply {while(c.moveToNext())put(c.getString(0))}}
+                    check(catalog.length()==if(kind=="sqlite_header_zero_tables")0 else 1)
+                    File(evidence,"$kind-initial-catalog.json").writeText(obj("allSqliteTableCount" to catalog.length(),"tables" to catalog).toString(2))
                 }
                 kind to dir
             }
