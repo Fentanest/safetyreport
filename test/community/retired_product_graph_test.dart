@@ -106,8 +106,10 @@ const Map<String, Set<String>> knownImportBoundary = <String, Set<String>>{
 };
 
 /// 알려진 경계: 제품 worker/task/평가 등록 이름이 그대로 남은 곳. lib/ 상대 경로 →
-/// 들어 있는 등록 문자열 집합. 정확히 일치해야 한다. (tombstone 목록인
-/// retired_community_work.dart의 옛 task 이름은 의도된 것이다.)
+/// 들어 있는 등록 문자열별 발생 횟수. 정확히 일치해야 한다 — 허용 파일 안에서
+/// 지워진 기능의 호출이 새로 추가되는 것도 잡는다.
+/// (tombstone 목록인 retired_community_work.dart의 옛 task 이름은 의도된 것이다.)
+/// `.reference` 파일은 test/ 아래에 있어 이 시험의 검사 대상(lib/만)이 아니다.
 const List<String> retiredDispatchMarkers = <String>[
   'community-campaign-wake',
   'campaign-control-recovery-v2',
@@ -117,24 +119,32 @@ const List<String> retiredDispatchMarkers = <String>[
   'requestEvaluation',
 ];
 
-const Map<String, Set<String>> knownDispatchBoundary = <String, Set<String>>{
-  'community/diagnostics/runtime_diagnostics.dart': {'requestEvaluation'},
-  'community/campaign/slice/slice_wiring.dart': {'requestEvaluation'},
-  'community/campaign/control/control_channel.dart': {'requestEvaluation'},
-  'community/campaign/control/control_evaluation.dart': {'requestEvaluation'},
-  'community/campaign/control/control_ledger.dart': {'ccw:', 'requestEvaluation'},
-  'community/campaign/control/control_v2_schema.g.dart': {'requestEvaluation'},
-  'community/v3/app_runtime.dart': {'requestEvaluation'},
-  'services/background_login_check.dart': {
-    'community-campaign-wake',
-    'dispatchCampaignWake',
-  },
-  'services/retired_community_work.dart': {
-    'campaign-control-drain-v2',
-    'campaign-control-recovery-v2',
-    'community-campaign-wake',
-  },
-};
+const Map<String, Map<String, int>> knownDispatchBoundary =
+    <String, Map<String, int>>{
+      'community/diagnostics/runtime_diagnostics.dart': {'requestEvaluation': 1},
+      'community/campaign/slice/slice_wiring.dart': {'requestEvaluation': 1},
+      'community/campaign/control/control_channel.dart': {'requestEvaluation': 1},
+      'community/campaign/control/control_evaluation.dart': {
+        'requestEvaluation': 1,
+      },
+      'community/campaign/control/control_ledger.dart': {
+        'ccw:': 1,
+        'requestEvaluation': 2,
+      },
+      'community/campaign/control/control_v2_schema.g.dart': {
+        'requestEvaluation': 1,
+      },
+      'community/v3/app_runtime.dart': {'requestEvaluation': 1},
+      'services/background_login_check.dart': {
+        'community-campaign-wake': 1,
+        'dispatchCampaignWake': 1,
+      },
+      'services/retired_community_work.dart': {
+        'campaign-control-drain-v2': 1,
+        'campaign-control-recovery-v2': 1,
+        'community-campaign-wake': 1,
+      },
+    };
 
 String _resolve(String base, String uri) {
   if (uri.startsWith('package:safetyreport/')) {
@@ -153,7 +163,9 @@ String _resolve(String base, String uri) {
   return parts.join('/');
 }
 
-final RegExp _directive = RegExp(r"""(?:import|export)\s+'([^']+)'""");
+final RegExp _directive = RegExp(
+  r"""(?:import|export)\s+["']([^"']+)["']""",
+);
 final Set<String> _retired = retiredProductFiles.toSet();
 
 void main() {
@@ -173,15 +185,25 @@ void main() {
     return out;
   }
 
-  Map<String, Set<String>> scanDispatch(Directory lib) {
-    final Map<String, Set<String>> out = <String, Set<String>>{};
+  int countOccurrences(String src, String marker) {
+    var count = 0, index = 0;
+    while (true) {
+      index = src.indexOf(marker, index);
+      if (index < 0) return count;
+      count++;
+      index += marker.length;
+    }
+  }
+
+  Map<String, Map<String, int>> scanDispatch(Directory lib) {
+    final Map<String, Map<String, int>> out = <String, Map<String, int>>{};
     for (final e in lib.listSync(recursive: true)) {
       if (e is! File || !e.path.endsWith('.dart')) continue;
       final rel = e.path.substring(lib.path.length + 1);
       final src = e.readAsStringSync();
-      final hits = <String>{
+      final hits = <String, int>{
         for (final marker in retiredDispatchMarkers)
-          if (src.contains(marker)) marker,
+          if (src.contains(marker)) marker: countOccurrences(src, marker),
       };
       if (hits.isNotEmpty) out[rel] = hits;
     }
