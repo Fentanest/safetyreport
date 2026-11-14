@@ -114,7 +114,13 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     override fun startWork(): ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { completion ->
         val task = inputData.getString("task") ?: "unknown"
         if(task=="community-campaign-wake") {
-            CampaignControl.io.execute { completion.set(if(CampaignControl.legacyWake(applicationContext))Result.success() else Result.retry()) }
+            CampaignControl.io.execute {
+                try {completion.set(if(CampaignControl.legacyWake(applicationContext))Result.success() else Result.retry())}
+                catch(e:Exception) {
+                    record(applicationContext,task,id.toString(),"control_"+((e as? ControlError)?.code ?: "Fault"))
+                    completion.set(Result.retry())
+                }
+            }
             return@getFuture "legacy-campaign-rejected"
         }
         fun launchEngine() {

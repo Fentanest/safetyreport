@@ -52,6 +52,7 @@ internal class CampaignLedger(
     private var fault=false
     private val receiptPressure:Boolean get()=count("operation_receipt")>=20000
     private var executingV2=false
+    private val deliveryEffects=mutableMapOf<String,Int>()
     private var maintenanceTicks=0
     private val cleanupMethods=setOf("end","revoke","actualTxnEnd","abandonWrite","closeProtected","releaseStop","releasePlanner","finishDriverWithoutPlan","dbResetComplete","bootstrapDbVerified","bootstrapActualEnd")
     private val actualEndsDuringFault=mutableSetOf<String>()
@@ -128,6 +129,8 @@ internal class CampaignLedger(
         if(!controlV2Matches(controlV2Schemas.getJSONObject("result_$method"),r))throw ControlError("Fault")
         return r
     }
+    @Synchronized internal fun retainDeliveryEffect(id:String) {deliveryEffects[id]=(deliveryEffects[id] ?: 0)+1}
+    @Synchronized internal fun releaseDeliveryEffect(id:String) {val n=(deliveryEffects[id] ?: throw ControlError("Fault"))-1;if(n==0)deliveryEffects.remove(id)else deliveryEffects[id]=n}
     internal fun ensureEvaluationDelivery(a:CampaignAttachment):JSONObject=v2Transaction {
         if(a !== v2.schedulerAttachment)throw ControlError("Foreign")
         v2.checkNativeAdmission(a)
@@ -216,7 +219,10 @@ internal class CampaignLedger(
     private fun collectTerminalHistory(c:JSONObject=control()) {
         val current=c.optString("currentIntent")
         for(d in all("delivery")) {
-            if(d.text("state") in setOf("Finished","Retired") && d.number("seq")<c.number("nextSeq")) {
+            val pinned=deliveryEffects.containsKey(d.text("id")) || all("operation_receipt").any {receipt ->
+                receipt.optBoolean("pinned") && receipt.optJSONObject("result")?.optJSONArray("tickets")?.let {tickets -> (0 until tickets.length()).any {tickets.getString(it)==d.text("id")}}==true
+            }
+            if(!pinned && d.text("state") in setOf("Finished","Retired") && d.number("seq")<c.number("nextSeq")) {
                 db.delete("delivery","id=?",arrayOf(d.text("id")))
             }
         }
@@ -726,6 +732,7 @@ internal class CampaignLedger(
         validateCampaignTicket(t)
         return v2Transaction {
             v2.checkNativeAdmission(attachment)
+            if(!v2RecoveryRegistered)throw ControlError("SchedulerUnavailable")
             v2Collect()
             claimInTransaction(t,attachment.engineId)
         }

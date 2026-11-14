@@ -3,9 +3,24 @@ package com.fentanest.community_attestation
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+
+/** RFC4648 URL alphabet, no padding; available on every supported Android API and the JVM host. */
+internal fun base64Url(bytes:ByteArray):String=buildString {
+    val alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    var offset=0
+    while(offset<bytes.size) {
+        val left=bytes.size-offset
+        val bits=((bytes[offset].toInt() and 255) shl 16) or
+            (if(left>1)(bytes[offset+1].toInt() and 255) shl 8 else 0) or
+            (if(left>2)bytes[offset+2].toInt() and 255 else 0)
+        append(alphabet[bits ushr 18]);append(alphabet[(bits ushr 12) and 63])
+        if(left>1)append(alphabet[(bits ushr 6) and 63])
+        if(left>2)append(alphabet[bits and 63])
+        offset+=3
+    }
+}
 
 /** Native-created, object-bound authority. A caller's engine/root strings never create authority. */
 internal class CampaignAttachment internal constructor(val engineId:String, val rootId:String, val generation:Long) {
@@ -13,11 +28,13 @@ internal class CampaignAttachment internal constructor(val engineId:String, val 
         internal set
     var closed=false
         internal set
+    internal var nativeEffectsInFlight=0
+    internal val repairJobs=mutableSetOf<String>()
     internal val nativeLocks=mapOf("work" to Any(),"settle" to Any())
     internal val nativePending=mutableMapOf<String,JSONObject>()
     internal val capabilities=mapOf("dartRoot" to secret(), "nativeDispatcher" to secret())
     companion object {
-        private fun secret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also {SecureRandom().nextBytes(it)})
+        private fun secret()=base64Url(ByteArray(32).also {SecureRandom().nextBytes(it)})
     }
 }
 
@@ -36,6 +53,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun control()=read("control","1") ?: throw ControlError("Fault")
     private fun next(n:Long):Long {if(n==Long.MAX_VALUE)throw ControlError("SequenceExhausted");return n+1}
     fun attach(engineId:String):CampaignAttachment=ledger.v2Transaction {
+        attachments.values.firstOrNull {it.engineId==engineId}?.let {return@v2Transaction it}
         if(ledger.v2Count("request_stream")>=10000)throw ControlError("CapacityWait") // two lane slots per root in each 20k table
         val c=control();val gen=next(c.optLong("attachmentGeneration"));c.put("attachmentGeneration",gen);write("control","1",c)
         val a=CampaignAttachment(engineId,uuid(),gen)
@@ -66,7 +84,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun sign(c:JSONObject):String {
         val bytes=canonical(c).toByteArray(Charsets.UTF_8)
         val mac=Mac.getInstance("HmacSHA256").apply {init(SecretKeySpec(key,"HmacSHA256"))}.doFinal(bytes)
-        return "ct2."+Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)+"."+mac.joinToString("") {"%02x".format(it)}
+        return "ct2."+base64Url(bytes)+"."+mac.joinToString("") {"%02x".format(it)}
     }
     private fun authenticate(a:CampaignAttachment,t:JSONObject,caller:String):JSONObject {
         val p=producer(a,t,caller)
@@ -152,6 +170,18 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             a.nativePending.remove(lane)
             copy(p.getJSONObject("value"))
         }
+    }
+    internal fun takeRepair(a:CampaignAttachment,h:JSONObject):List<String>?=ledger.v2Transaction {
+        checkAttachment(a)
+        val id=slot(a.rootId,h.text("lane"));val r=read("operation_receipt",id) ?: throw ControlError("Foreign")
+        if(canonical(r.getJSONObject("handle"))!=canonical(h) || r.text("method")!="repairPendingDeliveries")throw ControlError("Foreign")
+        if(!r.flag("pinned") || !a.repairJobs.add(id))return@v2Transaction null
+        a.nativeEffectsInFlight++
+        val tickets=r.getJSONObject("result").getJSONArray("tickets")
+        (0 until tickets.length()).map {tickets.getString(it)}
+    }
+    internal fun releaseRepair(a:CampaignAttachment,h:JSONObject)=ledger.v2Transaction {
+        if(a.repairJobs.remove(slot(a.rootId,h.text("lane"))))a.nativeEffectsInFlight--
     }
     internal fun completeRepair(a:CampaignAttachment,h:JSONObject,value:JSONObject):JSONObject=ledger.v2Transaction {
         checkAttachment(a)

@@ -33,15 +33,16 @@ native = ROOT / 'packages/community_attestation/android/src/main/kotlin/com/fent
 here = Path(__file__).parent
 sources = [here / n for n in ['ContentValues.kt', 'Cursor.kt', 'SQLiteDatabase.kt', 'V2Main.kt', 'V2LongRun.kt']]
 sources.extend(native / n for n in ['CampaignLedger.kt', 'CampaignInput.kt', 'CampaignControlV2.kt', 'CampaignControlV2Input.kt'])
+sources.append(ROOT / 'packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignV2GoldenDriver.kt')
 jar = OUT / 'control-v2-host.jar'
 subprocess.run([java, '-XX:ActiveProcessorCount=2', '-Xmx512m', '-cp', cp, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
     '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', cp, '-d', str(jar), *map(str, sources)], check=True)
 launcher = OUT / 'campaign-v2-host'
-launcher.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-cp', str(jar) + os.pathsep + cp,
+launcher.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-Dcampaign.control.vectors=' + str(ROOT / 'contracts/campaign-control-v2/golden-transitions.json'), '-cp', str(jar) + os.pathsep + cp,
     'com.fentanest.community_attestation.CampaignV2Host']) + ' "$@"\n')
 launcher.chmod(0o755)
 long_run = OUT / 'campaign-v2-long-run'
-long_run.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-cp', str(jar) + os.pathsep + cp,
+long_run.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-Dcampaign.control.vectors=' + str(ROOT / 'contracts/campaign-control-v2/golden-transitions.json'), '-cp', str(jar) + os.pathsep + cp,
     'com.fentanest.community_attestation.CampaignV2LongRun']) + ' "$@"\n')
 long_run.chmod(0o755)
 print(launcher)

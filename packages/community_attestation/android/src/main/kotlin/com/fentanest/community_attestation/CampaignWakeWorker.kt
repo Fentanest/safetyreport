@@ -28,16 +28,13 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
         engine?.destroy();engine=null;CampaignControl.runningWorkers.remove(engineId)
     }
     private lateinit var ledger:CampaignLedger
-    private fun args(vararg fields:Pair<String,Any?>):JSONObject {
-        val s=ledger.observe(engineId)
-        return obj("protocol" to 1,"requestId" to uuid(),"ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch"),*fields)
-    }
+    private lateinit var attachment:CampaignAttachment
     private fun bindLifetime() {
         val handle=entry?.optString("handle")?.takeIf {it.isNotEmpty()} ?: return
         if(lifetime!=null)return
         lifetime=CampaignBodyLifetime(
-            {ledger.call("revoke",args("handle" to handle),engineId)},
-            {ledger.call("end",args("handle" to handle),engineId)},
+            {ledger.v2.nativeRequest(attachment,"revoke",obj("handle" to handle))},
+            {ledger.v2.nativeRequest(attachment,"end",obj("handle" to handle))},
             {main.post {destroyEngine()}},
         )
     }
@@ -55,9 +52,10 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
                 val state=ledger.observe(engineId)
                 val ticketState=ledger.ticketStatus(ticket())
                 if(ticketState!="Eligible") {finish(Result.success(Data.Builder().putString("campaign_control_code",ticketState).build()),false);return@execute}
+                attachment=ledger.v2.attach(engineId)
                 bootstrap=state.text("health")=="Recovering"
                 if(!bootstrap) {
-                    entry=ledger.claim(ticket(),engineId)
+                    entry=ledger.claimV2(ticket(),attachment)
                     if(entry!!.text("code")!="Reserved") {finish(Result.success(Data.Builder().putString("campaign_control_code",entry!!.text("code")).build()),false);return@execute}
                     bindLifetime()
                 }
@@ -121,9 +119,9 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
                             val h=entry?.optString("handle")
                             var neverEntered=false
                             if(!h.isNullOrEmpty())runCatching {
-                                val r=ledger.call("heartbeat",args("handle" to h),engineId)
+                                val r=ledger.v2.nativeRequest(attachment,"heartbeat",obj("handle" to h))
                                 if(r.text("code")=="Reserved") {
-                                    val ended=ledger.call("finishDriverWithoutPlan",args("handle" to h,"outcome" to "failed","resourcesEnded" to true),engineId)
+                                    val ended=ledger.v2.nativeRequest(attachment,"finishDriverWithoutPlan",obj("handle" to h,"outcome" to "failed","resourcesEnded" to true))
                                     neverEntered=ended.text("code")=="Ended"
                                     if(neverEntered)CampaignControl.repair(applicationContext,ledger,engineId)
                                 } else revoke()

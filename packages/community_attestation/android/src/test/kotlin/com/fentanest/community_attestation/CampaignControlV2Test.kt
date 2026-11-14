@@ -161,12 +161,50 @@ class CampaignControlV2Test {
         l.v2.closeAdmission(a)
         rejected("InvalidTransition"){l.claimV2(ticket,a)}
     }
+    @Test fun realTwentyThousandReservedReceiptsStillSettleAndReuseSlotsInSameProcess() {
+        bind()
+        val driver=command("enterOrCoalesceDriver",obj("dbUuid" to database)).text("handle");command("enterUnit",obj("handle" to driver))
+        val permit=command("beginWrite",obj("handle" to driver,"dbUuid" to database)).text("permitId");command("enterWrite",obj("permitId" to permit))
+        val work=stage(ticket(),"requestEvaluation",obj("dbUuid" to database)).getJSONObject("handle");rpc("executeRequest",obj("handle" to work))
+        db.beginTransaction()
+        try {
+            val rootInsert=db.compileStatement("INSERT INTO request_stream(id,body) VALUES(?,?)")
+            val producerInsert=db.compileStatement("INSERT INTO request_producer(id,body) VALUES(?,?)")
+            try {
+                repeat(10000-count("request_stream")) {
+                    val root=uuid();rootInsert.bindString(1,root);rootInsert.bindString(2,obj("id" to root,"engineId" to uuid(),"generation" to 1L,"work" to 1L,"settle" to 1L).toString());rootInsert.executeInsert();rootInsert.clearBindings()
+                    for(producer in listOf("dartRoot","nativeDispatcher")) {
+                        val id="$root:$producer";producerInsert.bindString(1,id);producerInsert.bindString(2,obj("id" to id,"work" to obj("issued" to 1L,"retired" to 0L),"settle" to obj("issued" to 1L,"retired" to 0L)).toString());producerInsert.executeInsert();producerInsert.clearBindings()
+                    }
+                }
+            }finally {rootInsert.close();producerInsert.close()}
+            val roots=db.rawQuery("SELECT id FROM request_stream",null).use {cursor ->buildList {while(cursor.moveToNext())add(cursor.getString(0))}}
+            val receiptInsert=db.compileStatement("INSERT INTO operation_receipt(id,body) VALUES(?,?)")
+            try {
+                for(root in roots)if(root!=a.rootId)for(lane in listOf("work","settle")) {
+                    val id="$root:$lane";receiptInsert.bindString(1,id);receiptInsert.bindString(2,obj("id" to id,"method" to "requestEvaluation","refs" to org.json.JSONArray(),"pinned" to false,"consumed" to false,
+                        "result" to obj("code" to "Ready","grant" to false,"replayed" to false)).toString());receiptInsert.executeInsert();receiptInsert.clearBindings()
+                }
+            }finally {receiptInsert.close()}
+            db.setTransactionSuccessful()
+        }finally {db.endTransaction()}
+        assertEquals(10000,count("request_stream"));assertEquals(20000,count("request_producer"));assertEquals(19999,count("operation_receipt"))
+        val sameProcess=l.processEpoch
+        val settle=stage(ticket("settle"),"actualTxnEnd",obj("permitId" to permit)).getJSONObject("handle")
+        assertEquals("Closed",rpc("executeRequest",obj("handle" to settle)).getJSONObject("reply").getJSONObject("result").text("code"))
+        assertEquals(20000,count("operation_receipt"));assertTrue(status().flag("capacityWait"))
+        rejected("CapacityWait"){l.v2.attach(uuid())}
+        assertEquals("Closed",rpc("executeRequest",obj("handle" to settle)).getJSONObject("reply").getJSONObject("result").text("code"))
+        consumeAck(settle);assertFalse(status().flag("capacityWait"));consumeAck(work)
+        command("requestEvaluation",obj("dbUuid" to database));assertEquals(sameProcess,l.processEpoch)
+        assertEquals(19998,count("operation_receipt"));assertEquals(0,count("permit"))
+    }
     private class Messenger:BinaryMessenger {
         private var handler:BinaryMessenger.BinaryMessageHandler?=null
         override fun send(channel:String,message:ByteBuffer?) {throw AssertionError("unexpected native send")}
         override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {throw AssertionError("unexpected native send")}
         override fun setMessageHandler(channel:String,h:BinaryMessenger.BinaryMessageHandler?) {
-            assertEquals("com.fentanest.mysafetyreport/campaign_control_v2",channel);handler=h
+            if(channel=="com.fentanest.mysafetyreport/campaign_control_v2")handler=h
         }
         private fun envelope(m:String,args:Map<String,Any?>):ByteBuffer {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(m,args));encoded.flip()

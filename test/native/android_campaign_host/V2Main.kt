@@ -16,6 +16,8 @@ object CampaignV2Host {
         var db=SQLiteDatabase(path)
         var ledger=CampaignLedger(db,uuid(),{now},{now})
         var attached:CampaignAttachment?=null
+        var golden:CampaignV2GoldenDriver?=null
+        fun vectors()=JSONObject(File(System.getProperty("campaign.control.vectors") ?: error("missing contract path")).readText())
         try {
             generateSequence(::readLine).forEach {line ->
                 val response=try {
@@ -23,6 +25,13 @@ object CampaignV2Host {
                     require(!command.has("expect"))
                     fun attachment()=attached ?: ledger.v2.attach(uuid()).also {attached=it}
                     when(command.optString("op")) {
+                        "golden_reset" -> {
+                            golden?.close()
+                            golden=CampaignV2GoldenDriver(vectors()).also {it.reset(command.getJSONObject("seed"))}
+                            obj("ok" to true)
+                        }
+                        "golden_action" -> (golden ?: error("golden_reset required")).act(command.getString("action"),command.optJSONObject("args") ?: JSONObject())
+                        "golden_snapshot" -> (golden ?: error("golden_reset required")).snapshot()
                         "clock" -> {now=Math.addExact(now,command.getLong("by"));obj("ok" to true)}
                         "restart" -> {
                             db.close();db=SQLiteDatabase(path);ledger=CampaignLedger(db,uuid(),{now},{now});attached=null
@@ -56,6 +65,6 @@ object CampaignV2Host {
                 }
                 println(response.toString());System.out.flush()
             }
-        }finally {db.close()}
+        }finally {golden?.close();db.close()}
     }
 }

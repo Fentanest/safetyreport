@@ -76,44 +76,63 @@ internal object CampaignControl {
                 quarantine.quarantineForOwner(proof)
                 openLedger()
             }
-            instance=ledger;return ledger
+            instance=ledger
+            CampaignEvaluationScheduler.install(app,ledger)
+            return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
     }
     @Synchronized fun detached(engine:String) { instance?.detached(engine) }
-    fun repair(context:Context,l:CampaignLedger,engine:String):List<String> {
-        val s=l.observe(engine)
-        val request=uuid()
-        val pending=l.call("repairPendingDeliveries",obj("protocol" to 1,"requestId" to request,"limit" to 20,
-        "ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch")),engine)
-        val ids=pending.getJSONArray("tickets")
-        val adapter=CampaignDeliveryAdapter(l,AndroidCampaignWork(context.applicationContext))
-        val effects=(0 until ids.length()).map {adapter.repair(ids.getString(it))}
-        pending.put("effects",org.json.JSONArray(effects)).put("code",campaignDeliveryResult(effects))
-        l.completeRepair(request,pending)
-        return effects
+    internal fun repairV2(context:Context,l:CampaignLedger,a:CampaignAttachment,h:JSONObject):JSONObject {
+        val ids=l.v2.takeRepair(a,h) ?: throw ControlError("StorageWait")
+        try {
+            val adapter=CampaignDeliveryAdapter(l,AndroidCampaignWork(context.applicationContext))
+            val effects=ids.map {id ->
+                l.retainDeliveryEffect(id)
+                try {
+                    val effect=adapter.repair(id)
+                    if(effect in setOf("Busy","Suspended")) {
+                        val terminal=l.v2Transaction {l.v2Read("delivery",id)?.optString("state") in setOf("Retired","Finished")}
+                        if(terminal)"RejectedObsolete" else throw ControlError("StorageWait")
+                    }else effect
+                }finally {l.releaseDeliveryEffect(id)}
+            }
+            val value=obj("code" to when {effects.isEmpty()->"Ready";effects.all {it=="Applied"}->"Applied";else->"ScheduleWait"},
+                "grant" to false,"replayed" to false,"tickets" to org.json.JSONArray(ids),"effects" to org.json.JSONArray(effects))
+            return l.v2.completeRepair(a,h,value)
+        }finally {l.v2.releaseRepair(a,h)}
     }
-    fun legacyWake(context:Context):Boolean = try {
-        val l=get(context);val s=l.observe("legacy")
-        if(s.text("health")!="Ready") false else {
-            l.call("requestEvaluation",obj("protocol" to 1,"requestId" to uuid(),"eventId" to uuid(),
-                "ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch"),"dbUuid" to s.text("boundDbUuid")),"legacy")
-            val effects=repair(context,l,"legacy")
-            !effects.contains("ScheduleWait")
-        }
-    } catch(e:Exception) {false}
+    fun repair(context:Context,l:CampaignLedger,engine:String):List<String> {
+        val owner=if(engine=="legacy")l.v2.legacyAttachment else l.v2.attach(engine)
+        val result=l.v2.nativeRequest(owner,"repairPendingDeliveries",obj("limit" to 20),finalize={handle,_ ->repairV2(context,l,owner,handle)})
+        val effects=result.optJSONArray("effects") ?: org.json.JSONArray()
+        return (0 until effects.length()).map {effects.getString(it)}
+    }
+    fun legacyWake(context:Context):Boolean {
+        val l=get(context);val a=l.v2.legacyAttachment
+        val status=l.v2.call(a,"status",obj("protocol" to 2),"nativeDispatcher")
+        if(status.text("health")!="Ready")return false
+        l.v2.nativeRequest(a,"requestEvaluation",obj("dbUuid" to status.text("boundDbUuid")))
+        CampaignEvaluationScheduler.kick(context,l)
+        return CampaignEvaluationScheduler.drain(context,l)
+    }
 
 }
 
 internal class CampaignControlChannel(private val app:Context, messenger:BinaryMessenger) {
     val engineId=CampaignControl.engineIdentity.get() ?: uuid()
+    private val legacyChannel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v1")
     private val channel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v2")
     private val main=Handler(Looper.getMainLooper())
-    private var detached=false
+    @Volatile private var detached=false
     private var attachment:CampaignAttachment?=null
     private val serial=Executors.newSingleThreadExecutor()
     internal var ledgerForTest:(()->CampaignLedger)?=null
     private fun ledger()=ledgerForTest?.invoke() ?: CampaignControl.get(app)
-    init { channel.setMethodCallHandler { call,result ->
+    init {
+        legacyChannel.setMethodCallHandler { _,result ->
+            try {rejectLegacyControlV1()}catch(e:ControlError) {result.error(e.code,e.code,codec(controlV2ErrorEnvelope(e.code)))}
+        }
+        channel.setMethodCallHandler { call,result ->
         val input=try {
             val args=call.arguments as? Map<*,*> ?: invalid()
             if(args.keys.any {it !is String})invalid()
@@ -128,6 +147,14 @@ internal class CampaignControlChannel(private val app:Context, messenger:BinaryM
                 val ledger=ledger()
                 val owner=attachment ?: ledger.v2.attach(engineId).also {attachment=it}
                 val value=ledger.v2.call(owner,call.method,input)
+                if(call.method=="executeRequest" && value.optJSONObject("reply")?.optString("businessMethod")=="repairPendingDeliveries") {
+                    val handle=input.getJSONObject("handle")
+                    CampaignControl.io.execute {
+                        try {CampaignControl.repairV2(app,ledger,owner,handle)}catch(e:ControlError) {
+                            if(e.code!="StorageWait")throw e // uncertainty remains pinned and visible; never synthesize final success
+                        }
+                    }
+                }
                 main.post {result.success(codec(value))}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"
@@ -138,6 +165,7 @@ internal class CampaignControlChannel(private val app:Context, messenger:BinaryM
     fun detach() {
         detached=true
         channel.setMethodCallHandler(null)
+        legacyChannel.setMethodCallHandler(null)
         serial.execute {
             attachment?.let {a -> runCatching {ledger().v2.closeAdmission(a)}}
             runCatching {CampaignControl.detached(engineId)}

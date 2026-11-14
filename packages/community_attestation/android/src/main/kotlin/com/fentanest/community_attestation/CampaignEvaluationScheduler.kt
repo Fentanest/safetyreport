@@ -44,7 +44,7 @@ internal object CampaignEvaluationScheduler {
             try {
                 while(true) {
                     synchronized(lock) {dirty=false}
-                    drain(context,ledger)
+                    if(!drain(context,ledger))scheduleDue(context)
                     synchronized(lock) {if(!dirty){running=false;return@execute}}
                 }
             }catch(e:Exception) {
@@ -54,6 +54,10 @@ internal object CampaignEvaluationScheduler {
                 executor.schedule({kick(context,ledger)},30,TimeUnit.SECONDS)
             }
         }
+    }
+    private fun scheduleDue(context:Context) {
+        val wake=OneTimeWorkRequest.Builder(CampaignControlRecoveryWorker::class.java).setInitialDelay(30,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(DRAIN,ExistingWorkPolicy.KEEP,wake).result.get()
     }
     fun drain(context:Context,ledger:CampaignLedger):Boolean {
         if(!ledger.v2RecoveryRegistered && !register(context,ledger))return false
@@ -68,7 +72,10 @@ internal object CampaignEvaluationScheduler {
         }
         val ticket=value.optJSONObject("ticket") ?: return true
         val adapter=CampaignDeliveryAdapter(ledger,AndroidCampaignWork(context.applicationContext))
-        if(adapter.repair(ticket.number("seq").toString())!="Applied")return false
+        val id=ticket.number("seq").toString()
+        ledger.retainDeliveryEffect(id)
+        val effect=try {adapter.repair(id)}finally {ledger.releaseDeliveryEffect(id)}
+        if(effect!="Applied")return false
         ledger.evaluationScheduled(ticket,value.number("demandSeq"))
         return true
     }

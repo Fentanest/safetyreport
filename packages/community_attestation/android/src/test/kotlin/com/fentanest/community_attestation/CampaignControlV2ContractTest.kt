@@ -30,7 +30,7 @@ class CampaignControlV2ContractTest {
                 val mac=Mac.getInstance("HmacSHA256").apply {init(SecretKeySpec(key,"HmacSHA256"))}
                     .doFinal(bytes).joinToString("") {"%02x".format(it)}
                 assertEquals(c.getString("hmacSha256"),mac)
-                val token="ct2."+Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)+"."+mac
+                val token="ct2."+base64Url(bytes)+"."+mac
                 assertEquals(c.getString("ticket"),token);tickets.add(token)
             }
             if(c.has("sha256"))assertEquals(c.getString("sha256"),MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {"%02x".format(it)})

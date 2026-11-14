@@ -67,3 +67,5 @@ internal fun controlV2Matches(schema:JSONObject,value:Any?):Boolean {
 internal fun controlV2ErrorEnvelope(code:String)=obj("code" to code,
     "accepted" to if(code in setOf("Fault","UnknownDisposition"))null else false,
     "retryable" to (code in setOf("CapacityWait","StorageWait","Unavailable","SchedulerUnavailable")))
+
+internal fun rejectLegacyControlV1():Nothing=throw ControlError("Unsupported")
