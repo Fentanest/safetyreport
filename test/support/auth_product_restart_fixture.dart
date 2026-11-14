@@ -125,6 +125,7 @@ final class AuthProductRestartFixture {
       staged[n] = {
         'business': b,
         'capability': payload['capability'],
+        'processEpoch': ticket['processEpoch'],
       };
       if (b == 'bootstrapDbVerified') verifiedCalls++;
       calls.add({
@@ -308,9 +309,10 @@ final class RestartHostProcess {
     return RestartHostProcess._(process, directory);
   }
 
-  /// Abrupt OS process death (no clean close, no directory removal).
+  /// Abrupt OS process death (SIGKILL: no cleanup runs, no graceful close,
+  /// no directory removal). This is sudden death, not a shutdown request.
   Future<void> kill() async {
-    process.kill();
+    process.kill(ProcessSignal.sigkill);
     await process.exitCode;
     await _lines.cancel();
     await _errors;

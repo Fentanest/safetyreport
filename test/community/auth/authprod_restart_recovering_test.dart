@@ -222,15 +222,52 @@ void main() {
         control.callsFor('executeRequest', 'bootstrapActualEnd'),
         hasLength(1),
       );
+      // The native side still holds the capability: a fresh begin is Busy.
+      // The scratch client uses its own broker so the pending lanes are
+      // untouched; the probe sends no end and grants nothing.
+      final probe = CampaignControlClient(
+        control.invoke,
+        newRequestId: controlV2NewNonce,
+        broker: OwnershipBroker(),
+      );
+      String? held;
+      final heldIntent = probe.request(
+        method: 'beginBootstrap',
+        payload: const {},
+        consumerOwner: controlV2NewNonce(),
+        consume: (request, reply) {
+          if (reply.code == 'Granted') {
+            held = reply.data['capability'] as String?;
+          }
+          return ControlConsumption.observed;
+        },
+      );
+      expect((await probe.executeRequest(heldIntent)).code, 'Busy');
+      expect(held, isNull);
+      // The pending end carries the live process epoch (it will be retried
+      // as is while the process lives).
+      final liveEpoch =
+          (await statusClient().status()).data['processEpoch'] as String;
+      final oldNonce = control.noncesFor('bootstrapActualEnd').single;
+      expect(
+        control.staged[oldNonce]!['processEpoch'],
+        liveEpoch,
+        reason: 'the unconfirmed end belongs to the current process',
+      );
 
       control.failBeforeNative = 0;
       await connectedAfterRetry();
       expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
       // Every send was the SAME original ticket: one nonce, one capability,
-      // one native sequence. The identity is never rewritten.
+      // one native sequence, one process epoch. The identity is never rewritten.
       expect(control.noncesFor('bootstrapActualEnd'), hasLength(1));
       expect(endCapabilities(), hasLength(1));
       expect(endSeqs(), hasLength(1));
+      expect(
+        control.staged[oldNonce]!['processEpoch'],
+        liveEpoch,
+        reason: 'the retried end kept its original identity',
+      );
       expect(await storage.readAll(), before);
       expect(requests, 0);
     },
@@ -292,8 +329,13 @@ void main() {
       );
       expect(
         control.callsFor('executeRequest', 'bootstrapActualEnd').length,
-        inInclusiveRange(3, 5),
-        reason: 'retried at the entrances, bounded, never a loop',
+        // Exactly 1 (first-load cleanup, single send: auth_control_bootstrap
+        // cleanup calls client.execute once) + 3 (one entrance retry each:
+        // retryPendingCleanups runs the transport retry first, which throws
+        // and aborts the entrance before the broker loop:
+        // ownership.dart retryPendingCleanups). No loops, no duplicates.
+        4,
+        reason: '1 first-load send + 1 per entrance, bounded, never a loop',
       );
       expect(control.noncesFor('bootstrapActualEnd'), hasLength(1));
       expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
@@ -356,6 +398,45 @@ void main() {
   );
 
   test(
+    'restart_concurrent_cleanups_share_one_flight',
+    () async {
+      // One pending bootstrap end, made by actual calls.
+      await appRestart();
+      control.failBusiness = 'bootstrapActualEnd';
+      control.failBeforeNative = 1;
+      registerM1fAuthProduct(openStore: () async => null);
+      await auth.load();
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
+      control.calls.clear();
+      control.failBeforeNative = 0;
+
+      // Two overlapping cleanup runs on the same record share the single
+      // in-flight attempt: both callers observe the identical future, and
+      // only one end is ever sent.
+      final op = OwnershipBroker.engine.pendingCleanups
+          .where((o) => o.kind == OpKind.bootstrap)
+          .single;
+      final first = OwnershipBroker.engine.runBootstrapCleanup(op);
+      final second = OwnershipBroker.engine.runBootstrapCleanup(op);
+      expect(
+        identical(first, second),
+        isTrue,
+        reason: 'one in-flight end shared by both callers',
+      );
+      await Future.wait([first, second]);
+      expect(
+        control.callsFor('executeRequest', 'bootstrapActualEnd'),
+        hasLength(1),
+      );
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+
+      registerM1fAuthProduct(openStore: () async => f.store);
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+    },
+  );
+
+  test(
     'restart_late_end_clears_nothing_and_stale_is_rejected',
     () async {
       // Scratch begins need a Recovering native with no held capability.
@@ -399,7 +480,35 @@ void main() {
       final consumerA = controlV2NewNonce();
       final capA = await begin(consumerA);
       expect(capA, isNotNull);
-      expect(await end(consumerA, capA!), 'Ended');
+      final capAStr = capA as String;
+      // The very same request object re-sent: retired replay, no new native
+      // traffic, same confirmation. (A post-retirement native re-send of the
+      // same ticket is impossible by construction: each intent owns a fresh
+      // nonce — control_v2_transport.dart intent() — and a retired intent
+      // replays locally — control_v2_transport.dart _execute retired branch.
+      // Native identity is capability+consumer+epochs —
+      // CampaignLedger.kt bootstrapActualEnd. The same-consumer, same-
+      // capability re-send below covers the native side of this demand.)
+      final endIntentA = statusClient().request(
+        method: 'bootstrapActualEnd',
+        payload: {'capability': capAStr},
+        consumerOwner: consumerA,
+        consume: (request, reply) => ControlConsumption.cleanupConfirmed,
+      );
+      expect(
+        (await statusClient().executeRequest(endIntentA)).code,
+        'Ended',
+      );
+      final endRpcs = control.calls.length;
+      expect(
+        (await statusClient().executeRequest(endIntentA)).code,
+        'Ended',
+      );
+      expect(
+        control.calls.length,
+        endRpcs,
+        reason: 'the same request replayed without new native traffic',
+      );
       final consumerB = controlV2NewNonce();
       final capB = await begin(consumerB);
       expect(
