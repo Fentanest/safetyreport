@@ -7,20 +7,19 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
-import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
-import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
+import '../../support/auth_product_host_fixture.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import '../campaign/control/control_harness.dart';
-import '../campaign/control/fake_native.dart';
 import 'auth_fence_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late FenceFixture f;
-  late CH control;
+  late AuthProductHostFixture control;
   late CommunityAuthService auth;
   var requests = 0;
   final credential = jsonEncode({
@@ -43,13 +42,16 @@ void main() {
     OwnershipBroker.resetEngineForTest();
     f = FenceFixture();
     await f.open();
-    await f.store.setMeta('db_incarnation', 'dbA');
+    await f.store.setMeta('db_incarnation', AuthProductHostFixture.dbUuid);
     await f.store.db.update('auth_authority', {
-      'db_incarnation': 'dbA',
+      'db_incarnation': AuthProductHostFixture.dbUuid,
     }, where: 'id=1');
-    f.fence = AuthCommitFence(store: f.store, dbUuid: 'dbA');
-    control = await CH.create();
-    CampaignSliceWiring.invoker = FakeNative(control).invoke;
+    f.fence = AuthCommitFence(
+      store: f.store,
+      dbUuid: AuthProductHostFixture.dbUuid,
+    );
+    control = await AuthProductHostFixture.create();
+    AuthControlWiring.invoker = control.invoke;
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({
       CommunityAuthService.sessionKey: credential,
@@ -72,7 +74,7 @@ void main() {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;
-    CampaignSliceWiring.invoker = null;
+    AuthControlWiring.invoker = null;
     await control.dispose();
     await f.close();
   });
@@ -91,7 +93,7 @@ void main() {
         },
       );
       await CommunityStore.closeForTest(path);
-      // The product adapter acquires a unit through the reference transport, then
+      // The product adapter acquires a unit through the actual typed Kotlin transport, then
       // attempts readDbIncarnation on the closed SQLite store, not a fake Wait.
       await expectLater(
         AuthProductLifecycle.start(readSession: auth.externalAuthSession),
@@ -109,7 +111,10 @@ void main() {
         path: path,
         factory: databaseFactoryFfi,
       );
-      f.fence = AuthCommitFence(store: f.store, dbUuid: 'dbA');
+      f.fence = AuthCommitFence(
+        store: f.store,
+        dbUuid: AuthProductHostFixture.dbUuid,
+      );
       expect(await f.store.db.query('auth_authority'), authority);
       await auth.load();
       expect(opens, 3);
