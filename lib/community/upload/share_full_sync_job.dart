@@ -178,7 +178,15 @@ class ShareFullSyncJobs {
     }
   }
 
-  Future<void> heartbeat(ShareCollectionAttempt attempt) => write((tx) async {
+  Future<void> heartbeat(ShareCollectionAttempt attempt) =>
+      write((tx) => heartbeatIn(tx, attempt));
+
+  /// Local progress only, in the collector's original admitted transaction.
+  /// It grants no queue/HTTP permission and never enters a new writer.
+  Future<void> heartbeatIn(
+    Transaction tx,
+    ShareCollectionAttempt attempt,
+  ) async {
     await requireInTx(tx, attempt);
     final changed = await tx.rawUpdate(
       'UPDATE leases SET until=? WHERE name=? AND owner=? AND until>?',
@@ -190,7 +198,7 @@ class ShareFullSyncJobs {
       ],
     );
     if (changed != 1) throw const ShareJobStale();
-  });
+  }
 
   /// Called only AFTER actual personal save and exact journal verification.
   /// Can join the collector's supplied common tx; it never starts another tx.
@@ -200,6 +208,7 @@ class ShareFullSyncJobs {
     String sourceId,
   ) async {
     final job = await requireInTx(tx, attempt);
+    await heartbeatIn(tx, attempt);
     final rows = await tx.rawQuery(
       'SELECT j.event_id,j.source_revision,j.eligible,j.personal_save_state,$normalObservationColumns FROM source_journal j WHERE $normalJournalScope AND j.source_report_id=? ORDER BY j.source_revision DESC LIMIT 1',
       [...normalJournalArgs(attempt.scope), sourceId],

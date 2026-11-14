@@ -79,3 +79,8 @@ D206: 선별 상세 조회는 미채택이다. 동의 job은 기존 전체 동�
 N을 꾸미거나 이미 확인한 K를 지워 숫자를 맞추지 않는다. 이 값은 FLOW가 저장소 확인 상태를
 표시하기 위한 것으로 사용자에게 새 카운터를 추가할 요구는 아니다. D206이므로 정부 상세를
 수신 근거로 건너뛰는 신고는 없으며 N은 실제 개인 저장+checkpoint가 확인된 신고만 센다.
+
+D212: collector 내부의 continuation은 local 원 scope·자기 token만 검사한다. fresh 공유 서버
+확인을 그 자리에서 기다리지 않는다. 시작/종료의 fresh 판정은 개인 admission 밖이고,
+수집 중 lease 갱신/checkpoint는 원 collector의 짧은 local transaction에 참여한다.
+`heartbeatIn(tx, attempt)`는 local job 진행 갱신일 뿐 큐나 HTTP 권한을 주지 않는다.

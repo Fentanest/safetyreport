@@ -207,4 +207,29 @@ void main() {
       expect(due.last, isNotNull);
     },
   );
+  test(
+    'collector continuation never waits for a fresh sharing server check',
+    () async {
+      collect = (a, continueLocally) async {
+        final before = checks;
+        expect(await continueLocally(), isTrue);
+        expect(
+          checks,
+          before,
+          reason: 'D212: fresh server belongs only outside the personal run',
+        );
+        return const ShareCollectionOutcome(
+          complete: false,
+          waitReason: ShareUploadWaitReason.otherSyncRunning,
+        );
+      };
+      await service.startOrResume(
+        f.scope,
+        reason: ShareUploadStartReason.consentGranted,
+      );
+      await service.idle();
+      expect(collections, 1);
+      expect(failures, isEmpty);
+    },
+  );
 }

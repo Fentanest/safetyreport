@@ -44,6 +44,8 @@ class PersistentShareUploadService implements ShareUploadService {
   });
   final ShareFullSyncJobs jobs;
   final SharingStatusService sharing;
+
+  /// Local-only typed origin/scope; never token refresh or HTTP.
   final Future<ShareUploadScope?> Function() currentScope;
   final ShareFullCollector collect;
   final ShareProgressReader progress;
@@ -121,20 +123,17 @@ class PersistentShareUploadService implements ShareUploadService {
       await scheduleExistingWake(scope, await jobs.nextDue(scope));
       return;
     }
-    Future<bool> shouldContinue() async {
-      if (_paused.contains(attempt.key) || !await _allowed(scope)) return false;
-      try {
-        await jobs.heartbeat(attempt);
-        return true;
-      } on ShareJobStale {
-        return false;
-      }
-    }
-
+    // This is invoked inside the private collector. D212 forbids awaiting a
+    // fresh server check there. currentScope is the local origin/denial read;
+    // the collector renews the job lease in its existing short local SQL step.
+    Future<bool> shouldContinue() async =>
+        !_paused.contains(attempt.key) &&
+        await currentScope() == scope &&
+        await jobs.isCurrent(attempt);
     try {
       final outcome = await collect(attempt, shouldContinue);
       // The collector's result cannot upgrade a paused/replaced attempt.
-      if (!await shouldContinue()) return;
+      if (!await shouldContinue() || !await _allowed(scope)) return;
       await jobs.finish(
         attempt,
         collectionComplete: outcome.complete,
