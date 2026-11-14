@@ -54,14 +54,17 @@ internal class CampaignLedger(
     internal fun v2CapacityWait()=listOf("operation_receipt","participant","permit","barrier").any {count(it)>=20000}
     private val receiptPressure:Boolean get()=count("operation_receipt")>=20000
     companion object {
+        /** Null in production. Observation-only crash cuts, never a recovery policy. */
+        internal var creationStepForTest:((String)->Unit)?=null
         val tables=listOf("request_stream","request_producer","request_head","pending_outcome","control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
         val methods=setOf("beginBootstrap","bootstrapDbVerified","bootstrapActualEnd","enterOrCoalesceDriver","reserveUnit","enterUnit","heartbeat","revoke","end","beginWrite","enterWrite","abandonWrite","actualTxnEnd","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","closeProtected","dbResetBegin","dbResetComplete","dbResetObserved","finishDriverWithoutPlan","status","processIncarnation","laneSnapshot")
         private val units=setOf("U-M2","U-N","U-R","U-C.recv","U-C.local","U-G")
     }
     init {
         db.execSQL("PRAGMA synchronous=FULL")
+        creationStepForTest?.invoke("synchronous")
         tx {
-            tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)") }
+            tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)");creationStepForTest?.invoke("table_$it") }
             var c=get("control","1")
             if(c==null) {
                 c=obj("schemaVersion" to 1,"ledgerEpoch" to uuid(),"nextSeq" to 1L,"barrierGeneration" to 0L,
@@ -79,8 +82,11 @@ internal class CampaignLedger(
             for(table in listOf("participant","permit","barrier","operation_receipt","evaluation_event","request_stream","request_producer","request_head")) db.delete(table,null,null)
             for(key in listOf("evaluationReqSeq","evaluationDoneSeq","evaluationScheduledThrough","evaluationDueMs","controlRetryCount"))c.remove(key)
             c.put("campaignFeatureRetired",true)
+            creationStepForTest?.invoke("control_before_write")
             put("control","1",c)
+            creationStepForTest?.invoke("control_after_write")
         }
+        creationStepForTest?.invoke("creation_committed")
     }
     internal val v2 by lazy {CampaignControlV2(this)}
     internal fun v2Read(table:String,id:String)=get(table,id)
