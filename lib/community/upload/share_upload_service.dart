@@ -64,6 +64,11 @@ enum ShareUploadStartReason {
   /// missing original job, without deleting consent or requesting it again.
   existingConsentRecoveryConfirmed,
 
+  /// D200: valid existing consent, this update's raw-JSON migration once.
+  /// Uses the same durable namespace/owner/dataset/local/grant job key; app
+  /// resume or a later build does not create another job for the same scope.
+  existingConsentAfterUpdate,
+
   /// Explicit user continuation, including a job paused by the user.
   resume,
 
@@ -153,7 +158,8 @@ abstract interface class ShareUploadService {
   /// Persist the job/continuation before accepting execution, then return its
   /// snapshot without waiting for the full collection (which can take hours).
   ///
-  /// Only consentGranted/existingConsentRecoveryConfirmed create a missing job.
+  /// Only consentGranted/existingConsentRecoveryConfirmed/existingConsentAfterUpdate
+  /// create a missing job.
   /// resume/recoverPending return null when no job exists; a completed job is
   /// returned unchanged. recoverPending leaves a user-paused job paused.
   /// Single SyncOperationAdmission and scope fences remain implementation duties.
