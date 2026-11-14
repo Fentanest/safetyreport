@@ -491,11 +491,24 @@ final class CampaignLedger {
   // unknown rows never auto-confirm. The DB fence and bound/target are
   // preserved by construction (untouched here). Release is Released plus the
   // actual confirmation together; later no-reference GC removes the row.
+  // The session check covers every root affected by the stop (recorded at
+  // creation), not just the creating root: a queued native callback on any
+  // of them still pins the stop.
   private func tryInternalRelease() {
     for b in all("barrier") where barrierOrigin(b) == "native_db_reset" && !b.b("actualReleaseConfirmed") {
       guard all("participant").allSatisfy({ ["Ended","Fenced"].contains($0.s("state")) }) else { continue }
       guard !all("permit").contains(where: { $0.s("state") != "Closed" }) else { continue }
-      if let a = attachments[b.s("rootId")], !a.session.barrierReleaseReady() { continue }
+      var ready = true
+      let affected: [String]
+      if let roots = b["affectedRoots"] as? [Any] {
+        affected = roots.compactMap { $0 as? String }
+      } else {
+        affected = [b.s("rootId")] // legacy rows predate the field: creating root only
+      }
+      for id in affected {
+        if let a = attachments[id], !a.session.barrierReleaseReady() { ready = false; break }
+      }
+      guard ready else { continue }
       b["state"] = "Released"; b["actualReleaseConfirmed"] = true
     }
   }
@@ -666,7 +679,11 @@ final class CampaignLedger {
       if p.s("state") == "Reserved" { try revoke(p); collectResources(); tryInternalRelease(); return result("Ended") }
       if try !stopped() {
         try bump("barrierGeneration"); let id = ccUUID()
-        try put("barrier",id,["id":id,"rootId":e,"processEpoch":processEpoch,"ownerId":"db_reset_observed","generation":c.n("barrierGeneration"),"state":"Held","deadlineElapsedMs":try deadline(after:30000),"consumerOwner":executingConsumer,"producer":executingProducer,"actualReleaseConfirmed":false,"origin":"native_db_reset"])
+        // Record every root affected by the revoke below: the recheck must
+        // wait for all of their sessions, not just the creating root.
+        var affectedRoots = Set(all("participant").map { $0.s("rootId") })
+        affectedRoots.insert(e)
+        try put("barrier",id,["id":id,"rootId":e,"processEpoch":processEpoch,"ownerId":"db_reset_observed","generation":c.n("barrierGeneration"),"state":"Held","deadlineElapsedMs":try deadline(after:30000),"consumerOwner":executingConsumer,"producer":executingProducer,"actualReleaseConfirmed":false,"origin":"native_db_reset","affectedRoots":Array(affectedRoots).sorted()])
       }
       for r in all("participant") { try revoke(r) }
       collectResources(); tryInternalRelease()

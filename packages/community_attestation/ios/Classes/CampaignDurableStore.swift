@@ -32,6 +32,15 @@ final class CampaignDurableStore {
     let lock = rangeLock(owner,0,2)
     guard lock == 0 else { _ = fileClose(owner); _ = fileClose(root); throw CampaignFailure.code("Unavailable") }
     // No deinit unlock: process-life owner cannot be reacquired in this process.
+    // Sweep stage files left by interrupted saves. Safe: this init holds the
+    // exclusive process owner lock, so no other live store can be mid-save in
+    // this folder; a campaign-stage file can only be a dead process's leftover.
+    // The ledger file itself is never touched here.
+    if let names = try? FileManager.default.contentsOfDirectory(atPath:url.path) {
+      for name in names where name.hasPrefix("campaign-stage-") && name.hasSuffix(".json") {
+        try? FileManager.default.removeItem(at:url.appendingPathComponent(name))
+      }
+    }
   }
   func valid() -> Bool {
     if failed { return false }
