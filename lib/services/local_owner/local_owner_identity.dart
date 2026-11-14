@@ -83,7 +83,8 @@ enum ImportPurpose { serverImport, backupRestore, revertPrevious }
 /// opaque 하다: `verifyForImport`로 받아서 가져오기·복원 진입에 그대로
 /// 넘긴다. 필드를 읽거나 직접 만들 수 없다(실제 내용은 구현 쪽이 들고
 /// 있다). 프로세스 안에서만 유효하고(재시작·백그라운드 경과·새 확인·
-/// 계정/DB 개정 변경에 무효), 진입 1회가 성공·실패와 무관하게 소모한다.
+/// 계정/DB 개정 변경에 무효), 검증을 통과한 진입 1회는 이후 단계의 성공·
+/// 실패와 무관하게 소모한다. 검증 실패·claim 전 읽기 실패는 소모하지 않는다.
 abstract class ImportOwnerTicket {
   const ImportOwnerTicket();
 }
