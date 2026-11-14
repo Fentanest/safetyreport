@@ -1146,10 +1146,10 @@
     },
     {
       "sourceId": "owner.creation",
-      "artifactLocator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage",
-      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "artifactLocator": "OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
+      "producer": "actual original raw meta.creation_receipt v1 plus original target.publish-journal inventory,shared across OWNER3;never fake activation row/prefs generation",
       "singleton": {
-        "variant": "positive_bound_or_obligation_artifact",
+        "variant": "supported_raw_creation_receipt_v1_or_original_publication_history",
         "sourceStatus": "present",
         "expectedLegacyApproval": false
       },
@@ -1162,7 +1162,39 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "runtimeSeedAction": "seed_only_owner_creation"
+      "runtimeSeedAction": "seed_original_creator_inventory_for_owner_creation",
+      "owner47Variants": [
+        {
+          "name": "unsupported_control_creation_v1_alias",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "unknown_receipt_version",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "orphan_publication_tmp",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "original_binding_mismatch",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "namespace_not_fixed_by_owner",
+          "sourceStatus": "unsupported",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "inventory_enumeration_fails",
+          "sourceStatus": "unreadable",
+          "expectedLegacyApproval": false
+        }
+      ]
     },
     {
       "sourceId": "native.creation",
@@ -1186,10 +1218,10 @@
     },
     {
       "sourceId": "owner.activation",
-      "artifactLocator": "OWNER SQL/external activation receipts and immutable native-generation link",
-      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "artifactLocator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
+      "producer": "actual original raw meta.creation_receipt v1 plus original target.publish-journal inventory,shared across OWNER3;never fake activation row/prefs generation",
       "singleton": {
-        "variant": "positive_bound_or_obligation_artifact",
+        "variant": "supported_raw_creation_receipt_v1_or_original_publication_history",
         "sourceStatus": "present",
         "expectedLegacyApproval": false
       },
@@ -1202,7 +1234,39 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "runtimeSeedAction": "seed_only_owner_activation"
+      "runtimeSeedAction": "seed_original_creator_inventory_for_owner_activation",
+      "owner47Variants": [
+        {
+          "name": "unsupported_control_creation_v1_alias",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "unknown_receipt_version",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "orphan_publication_tmp",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "original_binding_mismatch",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "namespace_not_fixed_by_owner",
+          "sourceStatus": "unsupported",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "inventory_enumeration_fails",
+          "sourceStatus": "unreadable",
+          "expectedLegacyApproval": false
+        }
+      ]
     },
     {
       "sourceId": "native.activation",
@@ -1332,10 +1396,10 @@
     },
     {
       "sourceId": "owner.current_generation",
-      "artifactLocator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage",
-      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "artifactLocator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
+      "producer": "actual original raw meta.creation_receipt v1 plus original target.publish-journal inventory,shared across OWNER3;never fake activation row/prefs generation",
       "singleton": {
-        "variant": "positive_bound_or_obligation_artifact",
+        "variant": "supported_raw_creation_receipt_v1_or_original_publication_history",
         "sourceStatus": "present",
         "expectedLegacyApproval": false
       },
@@ -1348,7 +1412,39 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "runtimeSeedAction": "seed_only_owner_current_generation"
+      "runtimeSeedAction": "seed_original_creator_inventory_for_owner_current_generation",
+      "owner47Variants": [
+        {
+          "name": "unsupported_control_creation_v1_alias",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "unknown_receipt_version",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "orphan_publication_tmp",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "original_binding_mismatch",
+          "sourceStatus": "malformed",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "namespace_not_fixed_by_owner",
+          "sourceStatus": "unsupported",
+          "expectedLegacyApproval": false
+        },
+        {
+          "name": "inventory_enumeration_fails",
+          "sourceStatus": "unreadable",
+          "expectedLegacyApproval": false
+        }
+      ]
     },
     {
       "sourceId": "native.current_generation",

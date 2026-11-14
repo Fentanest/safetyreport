@@ -54,8 +54,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.6'
-    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_P1_P2_L1_PENDING'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.7'
+    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_OWNER_LOCATORS_L1_PENDING'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -180,6 +180,21 @@ for fixture in fixtures:
     try: check_catalog(damaged,read_keys)
     except AssertionError: pass
     else: raise AssertionError(f'coverage mutation removed {sid}')
+# Locator correction: three OWNER rows share actual inventory, not fictional stores.
+owner_rows = {x['id']:x for x in coverage['sources'] if x['id'] in ['owner.creation','owner.activation','owner.current_generation']}
+assert len(owner_rows)==3
+assert coverage['ownerCreatorInventory47']['auditedCommit']=='59077fb8d7d2b972da83efab47a78503e19a53ee'
+assert coverage['ownerCreatorInventory47']['publication']['format']==1
+assert coverage['ownerCreatorInventory47']['unsupportedUntilOwnerFixes']
+for sid in ['owner.activation','owner.current_generation']:
+    assert owner_rows[sid]['conservativeDuplicateOf']=='owner.creation'
+for f in fixtures:
+    if f['sourceId'] not in owner_rows: continue
+    assert f['artifactLocator']==owner_rows[f['sourceId']]['locator']
+    assert len(f['owner47Variants'])==6
+    for v in f['owner47Variants']:
+        reads={**baseline_reads,f['sourceId']:v['sourceStatus']}
+        assert not legacy_eligible(aggregate(coverage,reads,read_keys)),v['name']
 for state in ['unsupported','invalid','unknown',None]:
     assert not legacy_eligible(aggregate(coverage,{**baseline_reads,source_ids[0]:state},read_keys))
 assert schema['$defs']['intakeReadSet']['properties']['version']['const']==1

@@ -5507,7 +5507,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.6",
+  "contractRevision": "optlink-4.7",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5943,7 +5943,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_P1_P2_L1_PENDING",
+  "x-reviewStatus": "REVIEW_REQUIRED_OWNER_LOCATORS_L1_PENDING",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6767,7 +6767,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "0f1eb83c86ed2f9660e0204d34abcfe3c4565046eeb062044427ad804a253e5e",
+      "catalogSha256": "21af16a3df2b2b540639b6208ce37da8daaeccb84f0d77b9fe1b6e4f61235e81",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7004,7 +7004,7 @@
         "creatorReceipt": [
           {
             "id": "owner.creation",
-            "locator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage"
+            "locator": "OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent"
           },
           {
             "id": "native.creation",
@@ -7018,7 +7018,7 @@
           },
           {
             "id": "owner.activation",
-            "locator": "OWNER SQL/external activation receipts and immutable native-generation link"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent"
           },
           {
             "id": "native.activation",
@@ -7056,7 +7056,7 @@
         "currentGenerationTrace": [
           {
             "id": "owner.current_generation",
-            "locator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent"
           },
           {
             "id": "native.current_generation",
@@ -7128,7 +7128,8 @@
           ]
         }
       },
-      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
+      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
+      "ownerCreatorInventory47": "intake-source-coverage.json.ownerCreatorInventory47: same original inventory for OWNER3,not independent activation/native-generation sources;unknown namespace rejects"
     }
   },
   "x-publicationContract": {
