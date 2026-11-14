@@ -80,6 +80,90 @@ final _workerFlights = Expando<Future<OwnedWorkerFinishState>>();
 final _workerPackets = Expando<Map<String, Object?>>();
 final _workerProofs = Expando<OwnedScopeCompletionProof>();
 
+final _workerResumes = Expando<_WorkerResumption>();
+final _workerExtraClosed = Expando<bool>();
+
+/// Original session only. Queue a reaction to a real progress event, never a
+/// timer/backoff or a new task. A microtask coalesces progress notifications;
+/// the original collector still joins actual work and rechecks every owner.
+final class _WorkerResumption {
+  _WorkerResumption(
+    this.channel,
+    this.session,
+    this.broker,
+    this.outcome,
+    this.extraClose,
+  ) {
+    _subscription = broker.completionProgress.listen((_) {
+      _revision++;
+      _queue();
+    });
+  }
+  final MethodChannel channel;
+  final WorkerSession session;
+  final OwnershipBroker broker;
+  final String outcome;
+  final Future<void> Function()? extraClose;
+  StreamSubscription<int>? _subscription;
+  bool _stopped = false, _scheduled = false;
+  int _revision = 0, _attemptRevision = 0;
+  void beginningAttempt() => _attemptRevision = _revision;
+  void completedAttempt(OwnedWorkerFinishState result) {
+    if (result != OwnedWorkerFinishState.pending) {
+      stop();
+      return;
+    }
+    _queue();
+  }
+
+  void stop() {
+    _stopped = true;
+    _subscription?.cancel();
+    _subscription = null;
+  }
+
+  void _queue() {
+    if (_stopped ||
+        _scheduled ||
+        session.finishSent ||
+        session.finishPhase != WorkerFinishPhase.finishPending ||
+        _revision <= _attemptRevision) {
+      return;
+    }
+    _scheduled = true;
+    scheduleMicrotask(() async {
+      _scheduled = false;
+      if (_stopped ||
+          session.finishSent ||
+          !broker.ownsWorkerBinding(session) ||
+          session.finishPhase != WorkerFinishPhase.finishPending ||
+          _workerFlights[session] != null ||
+          _revision <= _attemptRevision) {
+        return;
+      }
+      try {
+        await sendWorkerFinish(
+          channel,
+          session,
+          OwnedDispatchOutcome(outcome),
+          broker: broker,
+          closeDatabase: extraClose,
+        );
+      } catch (error, stack) {
+        // Background programming failures stay visible and never become a
+        // successful finish. Native/close failures already retain pending.
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.owner,
+          RuntimeDiagStage.error,
+          code: 'worker_finish_unconfirmed',
+          error: error,
+        );
+        Zone.current.handleUncaughtError(error, stack);
+      }
+    });
+  }
+}
+
 /// Sole community_work.finish encoder. Task outcome alone never authorizes it.
 /// Positive completion follows the original source and matching native ACK.
 Future<OwnedWorkerFinishState> sendWorkerFinish(
@@ -108,20 +192,39 @@ Future<OwnedWorkerFinishState> sendWorkerFinish(
     return Future.error(const ControlV2Wait('finish_outcome_changed'));
   }
   session.finishOutcome = outcome;
+  var resume = _workerResumes[session];
+  if (resume == null) {
+    resume = _WorkerResumption(channel, session, owner, outcome, closeDatabase);
+    _workerResumes[session] = resume;
+  } else if (!identical(resume.broker, owner) ||
+      resume.channel.name != channel.name ||
+      (closeDatabase != null && !identical(resume.extraClose, closeDatabase))) {
+    return Future.error(const ControlV2Wait('worker_source_changed'));
+  }
+  final original = resume;
   final current = _workerFlights[session];
   if (current != null) return current;
   final done = Completer<OwnedWorkerFinishState>();
   final flight = done.future;
   _workerFlights[session] = flight;
+  original.beginningAttempt();
   Future<OwnedWorkerFinishState>.sync(
-    () => _finishOwnedWorker(channel, session, outcome, owner, closeDatabase),
+    () => _finishOwnedWorker(
+      channel,
+      session,
+      outcome,
+      owner,
+      original.extraClose,
+    ),
   ).then(
     (value) {
       _workerFlights[session] = null;
+      original.completedAttempt(value);
       done.complete(value);
     },
     onError: (Object error, StackTrace stack) {
       _workerFlights[session] = null;
+      original.completedAttempt(OwnedWorkerFinishState.pending);
       done.completeError(error, stack);
     },
   );
@@ -143,10 +246,11 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
       // It must name this original worker; a failed ready is never unused proof.
       final ready = await readWorkerReady(channel);
       broker.observeWorkerReady(ready);
-      if (extraClose != null) {
+      if (extraClose != null && _workerExtraClosed[session] != true) {
         // Compatibility extra finalizer: actual Future is joined, but its Void
         // success cannot mint the manager receipt or native completion proof.
-        await broker.runOwnedSource(extraClose);
+        await broker.runOwnedCompletionFinalizer(extraClose);
+        _workerExtraClosed[session] = true;
       }
       final disposed = await closeOwnedControlBeforeEngineDisposal(
         broker: broker,

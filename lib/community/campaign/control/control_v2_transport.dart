@@ -156,7 +156,13 @@ final class OwnedScopeCloseAck {
 }
 
 final class ControlV2Transport {
-  ControlV2Transport(this._invoke, {required this.newNonce, this.onStatus});
+  ControlV2Transport(
+    this._invoke, {
+    required this.newNonce,
+    this.onStatus,
+    this.onRetired,
+  });
+  final void Function()? onRetired;
   final void Function(Map<String, Object?>)? onStatus;
   final ControlV2Invoker _invoke;
   final String Function() newNonce;
@@ -489,8 +495,10 @@ final class ControlV2Transport {
   }
 
   void _retire(ControlRequestIntent intent) {
+    if (intent._retired) return;
     intent._retired = true;
     if (identical(_pending[intent.lane], intent)) _pending.remove(intent.lane);
+    onRetired?.call();
   }
 
   /// A product source explicitly provides its semantic cancellation consumer.
