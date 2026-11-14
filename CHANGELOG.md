@@ -1,3 +1,8 @@
+## 2026-11-15 — upload lease-in-tx 잔존 요구의 normal writer 시험
+
+- 삭제된 campaign 차량의 lease acquire/renew/다른 owner release 무효/자기 owner release 요구를 실제 NormalV3Writer·원 AuthWriteContext·같은 SQL tx로 이식했다.
+- nested store helper가 원 tx를 쓰고 Native begin/end1·열린 permit0, 종료 후 lease0을 값으로 확인했다. 기존 joint rollback/원 context 보존 포함8건 통과·분석0.
+
 ## 2026-11-15 — 정상 관측·handoff·guard·C 참조의 읽기 연결
 
 - 실제 normal 저장→JSON ACK 후 capture-link/handoff, protocol wait, quarantine/repair, source retry, binding recovery·late 결과의 원 참조를 검사한다. 정상 원 helper/typed identity를 재사용하며 쓰기·HTTP·새 ACK/서명·현재 alias 채택은 하지 않는다.

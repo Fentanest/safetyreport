@@ -122,6 +122,55 @@ void main() {
         },
       );
   test(
+    'upload lease acquire renew and owner-scoped release join the original normal writer tx',
+    () async {
+      await NormalV3Writer.run(
+        store: f.store,
+        sharing: sharing,
+        owner: 'A',
+        readSession: f.readSession,
+        body: (writer) async {
+          await writer.atomic((tx) async {
+            final context = AuthWriteContext.current;
+            expect(context, isNotNull);
+            await f.store.transaction((same) async {
+              expect(identical(same, tx), true);
+              expect(identical(AuthWriteContext.current, context), true);
+              expect(
+                await f.store.acquireLease(
+                  'upload',
+                  'owner',
+                  const Duration(minutes: 1),
+                  executor: tx,
+                ),
+                true,
+              );
+              expect(
+                await f.store.renewLease(
+                  'upload',
+                  'owner',
+                  const Duration(minutes: 2),
+                  tx,
+                ),
+                true,
+              );
+              await f.store.releaseLease('upload', 'different', tx);
+              expect((await f.store.leaseRow('upload', tx))!['owner'], 'owner');
+              await f.store.releaseLease('upload', 'owner', tx);
+              expect(await f.store.leaseRow('upload', tx), isNull);
+            }, executor: tx);
+          });
+        },
+      );
+      expect(await f.store.leaseRow('upload'), isNull);
+      expect(units.calls, 1);
+      expect(f.native.begin, 1);
+      expect(f.native.end, 1);
+      expect(f.native.open, 0);
+    },
+  );
+
+  test(
     'normal state/queue/link/marker share one original context and survive close/reopen',
     () async {
       await publish();
