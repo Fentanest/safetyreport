@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';

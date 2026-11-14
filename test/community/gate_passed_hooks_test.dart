@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';

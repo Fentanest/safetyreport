@@ -32,6 +32,8 @@ Widget _wrap({
 }
 
 CommunityGate _makeGate(StubAuthService auth, FakeAccountServer server, {String appMode = 'standalone'}) {
+  // 시험의 연결은 새 로그인으로 둔다(D216 묵은 세션 정리에서 제외).
+  auth.connectedAt = DateTime.now().toUtc().toIso8601String();
   final gate = CommunityGate(
     checkDataOwner: ownerOk,
     config: testAuthConfig(),

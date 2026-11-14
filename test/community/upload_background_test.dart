@@ -580,6 +580,8 @@ void main() {
         AppPrefsKeys.appMode: AppMode.standalone.name,
         AppPrefsKeys.secureStorageV10Migrated:
             true, // 포그라운드 앱이 보안 저장소 이관을 끝낸 설치본
+        // 공유 선택 폰으로 둔다(분배 문 통과 — gate·전송은 주입).
+        AppPrefsKeys.sharingSelected: true,
         'community_gate_cache_v1': jsonEncode({
           'state': 'ok',
           'verified_at': DateTime.now().millisecondsSinceEpoch,

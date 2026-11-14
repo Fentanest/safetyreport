@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,6 +20,8 @@ void main() {
       AppPrefsKeys.appMode: 'standalone',
       AppPrefsKeys.secureStorageV11Initialized: true,
     });
+    // 세션 저장소를 읽을 수 있게 둔다(없으면 "세션 없음"이지 읽기 실패가 아니다).
+    FlutterSecureStorage.setMockInitialValues({});
   });
   tearDown(() {
     messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null);

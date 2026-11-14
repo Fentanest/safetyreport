@@ -48,7 +48,7 @@ void main() {
     net.install(token: 'old-session-token');
     addTearDown(ReportEnv.reset);
     SetupScreen.standaloneLoginOverride = (u, p) async {
-      logins.add('$u');
+      logins.add(u);
     };
     SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(
       memberId: 'k1',
