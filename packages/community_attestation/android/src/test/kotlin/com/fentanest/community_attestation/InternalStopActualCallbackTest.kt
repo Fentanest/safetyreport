@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class InternalStopActualCallbackTest {
-    private class World:AutoCloseable {
+    internal class World:AutoCloseable {
         var now=1000L;val db=SQLiteDatabase.create(null);val ledger=CampaignLedger(db,uuid(),{now},{now});val database=uuid()
         val ma=Messenger();val mb=Messenger();val app=RuntimeEnvironment.getApplication()
         val ca=CampaignControlChannel(app,ma).also {it.ledgerForTest={ledger}}
@@ -72,7 +72,7 @@ class InternalStopActualCallbackTest {
         w.initialize(false);val held=w.mb.start("status",obj("protocol" to 2));w.idleSerial(w.cb)
         assertTrue(held.isEmpty());assertEquals(1,w.b.callbacksInFlight);assertTrue(w.ledger.v2.hasUncertainNativeControl())
     }
-    private class Messenger:BinaryMessenger {
+    internal class Messenger:BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
         override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
         override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){throw AssertionError("outbound")}
