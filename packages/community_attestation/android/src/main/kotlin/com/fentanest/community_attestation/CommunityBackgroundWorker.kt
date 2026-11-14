@@ -31,7 +31,6 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         const val CONTROL = "com.fentanest.mysafetyreport/community_work"
         const val DIAGNOSTICS_TASK = "community-diagnostics-v1"
         private val diagnosticsIntervalMs = TimeUnit.MINUTES.toMillis(15)
-        private val diagnosticsIo = Executors.newSingleThreadExecutor()
         private const val legacyDiagnosticsRetry = "community-diagnostics-retry-v1"
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
@@ -49,7 +48,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             }
         }
 
-        /** Runs on the diagnostics executor, never the main/WorkManager executor. */
+        /** Called on the original worker serial only after Dart confirms active sharing. */
         internal fun admitDiagnostics(context: Context, now: Long = System.currentTimeMillis()): Boolean {
             val prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
             val (last,remaining)=synchronized(CommunityBackgroundWorker::class.java) {
@@ -124,7 +123,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             completion.set(Result.success())
             return@getFuture "retired-campaign"
         }
-        val session=NativeCompletionSession.worker(id.toString());completionSession=session
+        val session=NativeCompletionSession.worker(id.toString(),task);completionSession=session
         fun report(outcome:String) {
             if(!workResultSent.compareAndSet(false,true))return
             record(applicationContext,task,id.toString(),outcome)
@@ -149,7 +148,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                     engine=created
                     CampaignControl.runningWorkers[session.engineId]=this
                     MethodChannel(created.messenger,CONTROL).setMethodCallHandler {call,reply ->
-                        if(call.method !in setOf("ready","finish")) {reply.notImplemented();return@setMethodCallHandler}
+                        if(call.method !in setOf("ready","finish","admitDiagnostics")) {reply.notImplemented();return@setMethodCallHandler}
                         session.submit {
                             try {
                                 val value=when(call.method) {
@@ -157,6 +156,14 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                                         val input=call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL
                                         if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input))invalid()
                                         session.ready(task)
+                                    }
+                                    "admitDiagnostics"->{
+                                        session.requireDiagnosticBudgetReceiver()
+                                        val input=call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL
+                                        if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input))invalid()
+                                        // The original Dart dispatcher calls only after isSharingActive.
+                                        // Native does not receive, duplicate or cache a sharing verdict.
+                                        obj("admitted" to admitDiagnostics(applicationContext))
                                     }
                                     else->{
                                         val args=call.arguments as? Map<*,*> ?: throw ControlError("CompletionRequired")
@@ -192,12 +199,8 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                 }
             }
         }
-        if(task==DIAGNOSTICS_TASK) diagnosticsIo.execute {
-            try {
-                if(admitDiagnostics(applicationContext)) launchEngine()
-                else completion.set(Result.success())
-            } catch(_:Exception) { completion.set(Result.retry()) }
-        } else launchEngine()
+        // Even diagnostics reaches Dart policy first. No pre-policy replacement work is produced here.
+        launchEngine()
         "community-fixed-entrypoint"
     }
     override fun onStopped() {

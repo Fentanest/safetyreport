@@ -5,7 +5,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Original engine/worker memory binding. Its serial is shared by both native channels. */
-internal class NativeCompletionSession private constructor(val engineId:String,val kind:String,val runId:String?):CampaignOriginalCompletionSource {
+internal class NativeCompletionSession private constructor(val engineId:String,val kind:String,val runId:String?,private val nativeTask:String?=null):CampaignOriginalCompletionSource {
     val sessionId=uuid()
     val serial=Executors.newSingleThreadExecutor()
     private val enqueueLock=Any()
@@ -29,7 +29,7 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
     private var finishReply:JSONObject?=null
     companion object {
         fun engine(engineId:String=uuid())=NativeCompletionSession(engineId,"engine",null)
-        fun worker(runId:String)=NativeCompletionSession(uuid(),"worker",runId)
+        fun worker(runId:String,task:String?=null)=NativeCompletionSession(uuid(),"worker",runId,task)
     }
     fun describe()=obj("sessionId" to sessionId,"engineId" to engineId,"kind" to kind,"runId" to runId)
     fun submit(action:()->Unit) {
@@ -52,6 +52,10 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
     @Synchronized fun ready(task:String):JSONObject {
         if(kind!="worker" || runId==null)throw ControlError("CompletionMismatch")
         return obj("task" to task,"run_id" to runId,"completionSession" to describe(),"controlBinding" to binding?.let {JSONObject(it.toString())})
+    }
+    @Synchronized fun requireDiagnosticBudgetReceiver() {
+        if(kind=="worker" && nativeTask!="community-diagnostics-v1")throw ControlError("Unsupported")
+        if(closing || detached || scopeClosed)throw ControlError("CompletionPending")
     }
     @Synchronized fun assertOrdinary(method:String,args:JSONObject) {
         if(detached || scopeClosed)throw ControlError("Foreign")

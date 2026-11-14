@@ -29,19 +29,24 @@ class OwnedCommunityWorkerTest {
     private lateinit var ledger:CampaignLedger
     private lateinit var created:Engine
     private var opens=0
+    private var actualGets=0
+    private var previousGet:(()->Unit)?=null
     @Before fun setup() {
+        previousGet=CampaignControl.beforeGetForTest;CampaignControl.beforeGetForTest={actualGets++;previousGet?.invoke()}
+        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit().clear().commit()
         db=SQLiteDatabase.create(null);ledger=CampaignLedger(db,uuid(),{1000L},{1000000L})
         CommunityBackgroundWorker.engineFactoryForTest={context ->Engine(context).also {created=it}}
     }
     @After fun cleanup() {
         CommunityBackgroundWorker.engineFactoryForTest=null
+        CampaignControl.beforeGetForTest=previousGet
         if(::created.isInitialized) {
             created.control.detach();created.session.serial.shutdownNow();CampaignControl.runningWorkers.remove(created.session.engineId)
         }
         db.close()
     }
-    private fun start():Pair<CommunityBackgroundWorker,com.google.common.util.concurrent.ListenableFuture<ListenableWorker.Result>> {
-        val worker=TestListenableWorkerBuilder.from(app,CommunityBackgroundWorker::class.java).setInputData(Data.Builder().putString("task","community-upload-wake-v3").build()).build()
+    private fun start(task:String="community-upload-wake-v3"):Pair<CommunityBackgroundWorker,com.google.common.util.concurrent.ListenableFuture<ListenableWorker.Result>> {
+        val worker=TestListenableWorkerBuilder.from(app,CommunityBackgroundWorker::class.java).setInputData(Data.Builder().putString("task",task).build()).build()
         val result=worker.startWork();shadowOf(Looper.getMainLooper()).idle()
         assertTrue(::created.isInitialized);assertTrue(created.started)
         return worker to result
@@ -54,10 +59,10 @@ class OwnedCommunityWorkerTest {
         val (worker,result)=start();val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
         val descriptor=ready["completionSession"] as Map<*,*>
         assertEquals(worker.id.toString(),descriptor["runId"]);assertEquals("worker",descriptor["kind"]);assertNull(ready["controlBinding"])
-        assertSame(created.session,created.control.completionSession);assertEquals(0,opens);assertEquals(0,ledger.v2Count("request_stream"))
+        assertSame(created.session,created.control.completionSession);assertEquals(0,opens);assertEquals(0,actualGets);assertEquals(0,ledger.v2Count("request_stream"))
         val reply=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready))
         assertEquals("unused",reply["control"]);assertTrue(result.get(10,TimeUnit.SECONDS) is ListenableWorker.Result.Success)
-        assertEquals(1,created.destroyed);assertTrue(created.messenger.lastReplyPrecededDestroy);assertEquals(0,opens)
+        assertEquals(1,created.destroyed);assertTrue(created.messenger.lastReplyPrecededDestroy);assertEquals(0,opens);assertEquals(0,actualGets)
     }
     @Test fun legacyFinishAndStoppedWorkerNeverDestroyUntilOriginalUnusedCompletionArrives() {
         val (worker,result)=start();val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
@@ -82,6 +87,74 @@ class OwnedCommunityWorkerTest {
         assertEquals(getCount,opens)
         created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready,id,revision,"closed"))
         assertTrue(result.get(10,TimeUnit.SECONDS) is ListenableWorker.Result.Success);assertEquals(1,created.destroyed)
+    }
+    private fun initializeWorkManager() {
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app,Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).setTaskExecutor(androidx.work.testing.SynchronousExecutor()).build())
+    }
+    private fun workCount()=WorkManager.getInstance(app).getWorkInfos(WorkQuery.Builder.fromStates(WorkInfo.State.values().toList()).build()).get().size
+    @Test fun diagnosticWakeDoesNotAdmitOrScheduleBeforeDartPolicyAndInactiveFinishLeavesNoControl() {
+        initializeWorkManager()
+        val prefs=app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE)
+        val last=System.currentTimeMillis();prefs.edit().putLong("diagnostics_last_engine",last).commit()
+        val before=workCount();val (_,result)=start(CommunityBackgroundWorker.DIAGNOSTICS_TASK)
+        val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
+        assertEquals(before,workCount());assertEquals(last,prefs.getLong("diagnostics_last_engine",0));assertEquals(0,opens);assertEquals(0,actualGets)
+        // An inactive Dart dispatcher does not invoke the budget route.
+        created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready))
+        assertTrue(result.get(10,TimeUnit.SECONDS) is ListenableWorker.Result.Success)
+        assertEquals(before,workCount());assertEquals(0,opens);assertEquals(0,actualGets);assertEquals(0,ledger.v2Count("request_stream"))
+    }
+    @Test fun postPolicyDiagnosticBudgetPreservesExistingCadenceKeepAndLegacyChainRetirement() {
+        initializeWorkManager()
+        val manager=WorkManager.getInstance(app)
+        val legacy=OneTimeWorkRequest.Builder(LegacyCallbackWorker::class.java).setInitialDelay(1,TimeUnit.HOURS).build()
+        manager.enqueueUniqueWork("community-diagnostics-retry-v1",ExistingWorkPolicy.KEEP,legacy).result.get()
+        val (_,result)=start(CommunityBackgroundWorker.DIAGNOSTICS_TASK)
+        val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
+        assertEquals(true,created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"admitDiagnostics",null)["admitted"])
+        val last=app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).getLong("diagnostics_last_engine",0)
+        assertTrue(last>0)
+        assertEquals(false,created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"admitDiagnostics",emptyMap())["admitted"])
+        assertEquals(false,created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"admitDiagnostics",null)["admitted"])
+        assertEquals(last,app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).getLong("diagnostics_last_engine",0))
+        val next=manager.getWorkInfosForUniqueWork("community-diagnostics-next-v2:$last").get()
+        assertEquals(1,next.size);assertFalse(next.single().state.isFinished)
+        assertEquals(WorkInfo.State.CANCELLED,manager.getWorkInfoById(legacy.id).get()!!.state)
+        assertEquals(899999L,CommunityBackgroundWorker.diagnosticsRemaining(1000L,1001L))
+        assertEquals(0L,CommunityBackgroundWorker.diagnosticsRemaining(1000L,901000L))
+        created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready));result.get(10,TimeUnit.SECONDS)
+        assertEquals(0,opens);assertEquals(0,actualGets)
+    }
+    private fun invokePluginBudget(args:Map<String,Any?>?):Pair<String?,Any?> {
+        val plugin=CommunityAttestationPlugin()
+        for((field,value) in listOf("app" to app,"campaignChannel" to created.control)) {
+            val declared=CommunityAttestationPlugin::class.java.getDeclaredField(field);declared.isAccessible=true;declared.set(plugin,value)
+        }
+        val response=java.util.concurrent.LinkedBlockingQueue<Pair<String?,Any?>>()
+        plugin.onMethodCall(MethodCall("admitDiagnostics",args),object:MethodChannel.Result {
+            override fun success(result:Any?){response.add(null to result)}
+            override fun error(code:String,message:String?,details:Any?){response.add(code to details)}
+            override fun notImplemented(){response.add("Unsupported" to null)}
+        })
+        val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
+        while(System.nanoTime()<deadline) {shadowOf(Looper.getMainLooper()).idle();response.poll(5,TimeUnit.MILLISECONDS)?.let {return it}}
+        throw AssertionError("plugin budget reply timeout")
+    }
+    @Test fun standardPluginBudgetUsesOriginalSerialAndRejectsPolicyFlagsAndOtherWorkerTasks() {
+        initializeWorkManager()
+        val (_,result)=start(CommunityBackgroundWorker.DIAGNOSTICS_TASK)
+        val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
+        assertEquals("Invalid",invokePluginBudget(mapOf("isSharingActive" to true)).first)
+        val admitted=invokePluginBudget(null);assertNull(admitted.first);assertEquals(true,(admitted.second as Map<*,*>)["admitted"])
+        assertEquals(0,opens);assertEquals(0,actualGets)
+        created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready));result.get(10,TimeUnit.SECONDS)
+    }
+    @Test fun standardPluginBudgetCannotBeUsedFromANonDiagnosticWorker() {
+        initializeWorkManager()
+        val (_,result)=start()
+        val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
+        val before=workCount();assertEquals("Unsupported",invokePluginBudget(null).first);assertEquals(before,workCount());assertEquals(0,opens);assertEquals(0,actualGets)
+        created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready));result.get(10,TimeUnit.SECONDS)
     }
     private inner class Engine(context:Context):OwnedWorkerEngine {
         override val messenger=Messenger()

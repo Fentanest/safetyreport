@@ -102,7 +102,7 @@ private class CampaignHostStorage(private val path:String,private val now:()->Lo
         if(session.scopeClosed || (session.kind=="engine" && !session.rootWasEverAttached)) {
             sessions.remove(session.sessionId);tasks.remove(session.sessionId);session.serial.shutdown()
         }
-        session=if(kind=="worker")NativeCompletionSession.worker(uuid()) else NativeCompletionSession.engine()
+        session=if(kind=="worker")NativeCompletionSession.worker(uuid(),task) else NativeCompletionSession.engine()
         sessions[session.sessionId]=session
         if(task!=null)tasks[session.sessionId]=task
     }
