@@ -1,3 +1,8 @@
+## 2026-11-15 — 실제 live-closing 통합과 실행 승자의 cleanup 실패 재현
+
+- 고정 Kotlin 7ab34e01 host와 실제 Dart 제품 경로로 원 ticket·issue 응답 유실·취소/ACK 유실·stage 승자·변경 replay 거절 여섯 경로의 root·pending·body/SQL0을 확인했다. 원 소비자 callback 반환 뒤 ACK가 실행됨을 관찰했다.
+- execute가 Reserved를 먼저 commit한 경합에서는 native stop 뒤 participant1이 원 결과 ACK 직후0으로 회수돼 원 cleanup이 Foreign을 받고 root1·Dart cleanup1로 남는다. 해당 시험은 성공 기대를 유지해 실패 상태로 보존했으며, native 수리 SHA 뒤 다시 실행한다. Foreign을 성공으로 바꾸거나 원 결과를 버리지 않았다.
+
 ## 2026-11-15 — 원 ticket의 live-closing 취소·ACK 연결
 
 - 배정 전 원 ticket은 stage를 다시 시도하지 않고 기존 취소 채널의 cancel/ack 두 phase로 정리한다. 원 소비자가 취소 결과를 등록한 뒤에만 ACK하며, 응답 유실·rollback·다른 ticket 응답은 원 pending을 보존한다.
