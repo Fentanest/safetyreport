@@ -1,3 +1,8 @@
+## 2026-11-15 — 원 lane 거절과 bootstrap 경합의 실패 회귀
+
+- 실제 Kotlin host의 확정 거절 뒤 원 소비자 취소·ACK와 다음 lane 요청 진행을 요구하는 회귀를 추가했다. 두 engine의 실제 bootstrap 경합에서 뒤늦은 인증 준비가 같은 프로세스 안에서 connected로 회복해야 함을 단언한다.
+- 수정 전 두 요구가 실패하는 것을 확인했다. 이 커밋은 fail-first 시험이며 제품 수리는 후속이다. 재시작 시험의 기존 호출 횟수·single-flight 기대값은 바꾸지 않았다.
+
 ## 2026-11-14 — 복구 DTO와 선택된 플랫폼 시험 집계
 
 - 동결 optlink-4의 복구 상태·원 program·읽기 전용 sequence/key 응답을 typed 모델로 디코딩한다. 관찰 DTO는 실행 권한이나 source 검증 proof를 발급하지 않으며, 부재를 sequence 0으로 바꾸지 않는다.
