@@ -339,7 +339,10 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
     String unit,
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
-  ) => broker.runOwnedSource(() => _withNamedUnit(unit, dbUuid, body));
+  ) => RuntimeDiagnostics.scope(
+    () => broker.runOwnedSource(() => _withNamedUnit(unit, dbUuid, body)),
+    caller: 'auth_business',
+  );
   Future<T> _withNamedUnit<T>(
     String unit,
     String dbUuid,

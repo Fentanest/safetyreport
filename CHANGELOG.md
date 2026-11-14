@@ -1,3 +1,9 @@
+## 2026-11-15 — 인증 설치 관측과 원 bootstrap 수명 시험
+
+- typed 이행에서 빠진 인증 업무 caller scope를 복원했다. 실제 v2 reserveUnit 호출에서 auth_business·install·양수 run 및 run별 unit 1개를 확인하며 기존 진단 필드를 유지한다.
+- private gateway의 start/suppress 경합과 실제 SQL 효과를 동결 case20 값으로 대조했다. 원 bootstrap intent의 ACK 전후와 실제 I/O 동안 owned 완료 대기를 public API·실제 Kotlin host로 확인했다.
+- 관련 33건 통과, AP21 lazy delegate의 DB 교체 거절과 준비 delegate 실행을 포함했다. caller scope 제거와 start latch guard 제거 변이 두 건을 검출했고 복원했다. 자동 복구 case40과 전체 계약 실행 완료를 뜻하지 않는다.
+
 ## 2026-11-15 — 확정 거절 뒤 공통 lane과 인증 준비의 회복
 
 - 원 소비자의 의미 취소를 등록해 재시도 불가로 확정된 assigned 거절을 원 ticket·nonce·handle의 취소/consume/ACK로 끝낸다. 응답 유실과 재시도 가능한 저장소 rollback은 원 intent를 유지하며, 취소를 자원 종료나 새 body grant로 바꾸지 않는다.

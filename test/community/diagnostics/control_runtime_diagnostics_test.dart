@@ -164,6 +164,59 @@ void main() {
     },
   );
   test(
+    'D124 auth install reserve uses original caller trigger and one unit per run',
+    () async {
+      await bootstrap();
+      final reserves = <Map<String, Object?>>[];
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthControlWiring.invoker = native.invoke;
+      native.beforeCall = (method, args) {
+        if (method == 'stageRequest' &&
+            (args['command'] as Map)['businessMethod'] == 'reserveUnit') {
+          reserves.add(
+            Map.of(
+              records.lastWhere(
+                (r) => r['method'] == method && r['stage'] == 'call',
+              ),
+            ),
+          );
+        }
+      };
+      registerM1fAuthProduct(openStore: () async => store);
+      try {
+        await AuthProductLifecycle.ensureInstalled();
+        expect(AuthCommitFenceBindings.sessionTransitions, isNotNull);
+        expect(
+          reserves,
+          hasLength(2),
+        ); // source verification then actual install
+        final runs = <int, int>{};
+        for (final reserve in reserves) {
+          expect(reserve['caller'], 'auth_business');
+          expect(
+            reserve['run'],
+            isA<int>().having((n) => n, 'positive', greaterThan(0)),
+          );
+          final run = reserve['run'] as int;
+          runs[run] = (runs[run] ?? 0) + 1;
+        }
+        expect(runs.values, everyElement(1));
+        expect(reserves.where((r) => r['trigger'] == 'install'), hasLength(1));
+        expect(reserves.where((r) => r['trigger'] == 'other'), hasLength(1));
+        correlated(wire());
+        masked();
+      } finally {
+        native.beforeCall = null;
+        AuthControlWiring.invoker = null;
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+      }
+    },
+  );
+
+  test(
     'legacy optional recovery DTO keeps its masked counts without changing the wire schema',
     () {
       RuntimeDiagnostics.nativeSnapshot({
