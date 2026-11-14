@@ -2,6 +2,8 @@ import 'worker_finish.dart';
 import 'dart:convert';
 import 'package:workmanager/workmanager.dart';
 import '../community/gate/access_evidence.dart';
+import '../community/gate/gate_state.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/notify/user_action_notifier.dart';
 import '../community/upload/community_schedule.dart'
@@ -20,6 +22,8 @@ import 'app_prefs_keys.dart';
 import 'background_login_check.dart';
 import 'bundled_sqlite.dart';
 import 'client_compatibility.dart';
+import 'community_auth_service.dart';
+import 'local_db_service.dart';
 import 'prefs_inbox.dart';
 import 'secure_storage_migration.dart';
 import 'server_contract.dart';
@@ -77,98 +81,170 @@ Future<void> runNotificationBackground() async {
     }
     final store = await CommunityStore.open();
     if (standalone) {
-      String? bindingFailure;
-      Future<AccessBinding?> readBinding() async {
-        bindingFailure = null;
-        return AccessBinding.current(
-          store,
-          prefs,
-          onBlocked: (reason) => bindingFailure = reason,
-        );
-      }
-
-      final beforeBinding = await readBinding();
-      final decision = await verifyNotificationAccess(
+      // 공유 상태 조립(백그라운드 단일 입구). 206 확인은 선택·과거 동의가 있을 때만 한다.
+      await installSharingScope(
         store: store,
-        prefs: prefs,
-        readBinding: readBinding,
-        bindingFailure: () => bindingFailure,
-        publishIdentity: publishIdentity,
-        refresh: (observe) => refreshGateHeadless(
-          store,
-          prefs: prefs,
-          expectedOwner: beforeBinding?.owner,
-          validateScope: checkNativeScope,
-          persistIdentity: publishIdentity,
-          persistVerifiedCache: publishCache,
-          observe: observe,
-        ),
+        requireFreshSharing: () =>
+            _headlessSharingState(store, prefs, checkNativeScope),
+        dbOwner: LocalDbService.dbOwner,
+        sessionFingerprint: () =>
+            CommunityAuthService.instance.sessionFingerprint(),
       );
-      outcome = decision.reason;
-      if (!decision.allowed) return;
-      final binding = await readBinding();
-      if (binding == null) return;
-      Future<void> checkDrainScope() async {
-        await checkNativeScope();
-        final current = await readBinding();
-        if (current?.identity != binding.identity ||
-            current == null ||
-            !contextFields.every(
-              (key) => current.context[key] == binding.context[key],
-            ) ||
-            await AccessEvidence(store, prefs).valid(binding, DateTime.now()) ==
-                null) {
-          throw StateError('notification_access_changed');
+      // 개인 알림은 개인 접근으로 본다(공식 계정·로컬 주인·DB 범위, 206 요청 0).
+      // 서버 동의·세션·철회는 공유만 막고 같은 공식 계정 확인은 계속한다.
+      final personal = await checkPersonalAccess(
+        officialAccountId: () async {
+          final name = prefs.getString(AppPrefsKeys.standaloneUsername);
+          return name == null || name.isEmpty ? null : name;
+        },
+      );
+      if (!personal.allowed) {
+        if (personal.status == PersonalAccessStatus.locked) {
+          await UserActionNotifier.setAccessAction(
+            UserActionNotifier.reasonUpdateRequired,
+          );
+          outcome = 'update_required';
+        } else {
+          outcome = 'needs_foreground';
         }
-      }
-
-      await checkDrainScope();
-      if (decision.journalOnly) {
-        await prepareNotificationJournal(store, prefs, binding);
-      }
-      SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
-      if (await SyncEngine.rebuildBlocks!()) {
-        outcome = 'needs_foreground';
-        await UserActionNotifier.setAccessAction(
-          UserActionNotifier.reasonCommunityBlocked,
-        );
         return;
       }
-      SyncEngine.localAccessAllowed = () async {
+      if (!await SharingScope.mayQueryServer()) {
+        // 공유를 선택하지 않은 폰: 개인 알림(공식 포털)만 확인한다. 206 요청 0.
+        Future<void> checkPersonalScope() async {
+          await checkNativeScope();
+          await LocalDbService.requireAccountChangeComplete();
+        }
+
+        SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
+        if (await SyncEngine.rebuildBlocks!()) {
+          outcome = 'needs_foreground';
+          await UserActionNotifier.setAccessAction(
+            UserActionNotifier.reasonCommunityBlocked,
+          );
+          return;
+        }
+        SyncEngine.localAccessAllowed = () async {
+          await checkPersonalScope();
+          return true;
+        };
+        pendingBefore = await _channel.invokeMethod<int>(
+          'notificationWorkPendingCount',
+        );
+        final actionScope = await UserActionNotifier.processingScope();
+        await StandaloneAuthService.reloadStatus();
+        await StandaloneAutoSyncService.drainIfPending(
+          backgroundWorker: true,
+          validateScope: checkPersonalScope,
+        );
+        await checkPersonalScope();
+        await StandaloneAuthService.reloadStatus();
+        await checkPersonalScope();
+        final official = StandaloneAuthService.status.value;
+        if (official != null && !official.at.isBefore(startedAt)) {
+          await UserActionNotifier.setOfficialLoginRequired(
+            official.needsManualLogin,
+            expectedScope: actionScope,
+          );
+          if (official.needsManualLogin) outcome = 'official_login_required';
+        }
+      } else {
+        String? bindingFailure;
+        Future<AccessBinding?> readBinding() async {
+          bindingFailure = null;
+          return AccessBinding.current(
+            store,
+            prefs,
+            onBlocked: (reason) => bindingFailure = reason,
+          );
+        }
+
+        final beforeBinding = await readBinding();
+        final decision = await verifyNotificationAccess(
+          store: store,
+          prefs: prefs,
+          readBinding: readBinding,
+          bindingFailure: () => bindingFailure,
+          publishIdentity: publishIdentity,
+          refresh: (observe) => refreshGateHeadless(
+            store,
+            prefs: prefs,
+            expectedOwner: beforeBinding?.owner,
+            validateScope: checkNativeScope,
+            persistIdentity: publishIdentity,
+            persistVerifiedCache: publishCache,
+            observe: observe,
+          ),
+        );
+        outcome = decision.reason;
+        if (!decision.allowed) return;
+        final binding = await readBinding();
+        if (binding == null) return;
+        Future<void> checkDrainScope() async {
+          await checkNativeScope();
+          final current = await readBinding();
+          if (current?.identity != binding.identity ||
+              current == null ||
+              !contextFields.every(
+                (key) => current.context[key] == binding.context[key],
+              ) ||
+              await AccessEvidence(
+                    store,
+                    prefs,
+                  ).valid(binding, DateTime.now()) ==
+                  null) {
+            throw StateError('notification_access_changed');
+          }
+        }
+
         await checkDrainScope();
-        return true;
-      };
-      pendingBefore = await _channel.invokeMethod<int>(
-        'notificationWorkPendingCount',
-      );
-      final actionScope = await UserActionNotifier.processingScope();
-      await StandaloneAuthService.reloadStatus();
-      await StandaloneAutoSyncService.drainIfPending(
-        backgroundWorker: true,
-        validateScope: checkDrainScope,
-      );
-      await checkDrainScope();
-      await StandaloneAuthService.reloadStatus();
-      await checkDrainScope();
-      final official = StandaloneAuthService.status.value;
-      if (official != null && !official.at.isBefore(startedAt)) {
-        await UserActionNotifier.setOfficialLoginRequired(
-          official.needsManualLogin,
-          expectedScope: actionScope,
+        if (decision.journalOnly) {
+          await prepareNotificationJournal(store, prefs, binding);
+        }
+        SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
+        if (await SyncEngine.rebuildBlocks!()) {
+          outcome = 'needs_foreground';
+          await UserActionNotifier.setAccessAction(
+            UserActionNotifier.reasonCommunityBlocked,
+          );
+          return;
+        }
+        SyncEngine.localAccessAllowed = () async {
+          await checkDrainScope();
+          return true;
+        };
+        pendingBefore = await _channel.invokeMethod<int>(
+          'notificationWorkPendingCount',
         );
-        if (official.needsManualLogin) outcome = 'official_login_required';
-      }
-      // Collection is not an upload permit. The separate worker rechecks the
-      // independent 24h/scope/ownership/server requirements when it runs.
-      try {
-        await const NativeWorkScheduler().registerOneOffTask(
-          'community-upload-wake-v3',
-          communityPeriodicTaskName,
-          constraints: Constraints(networkType: NetworkType.connected),
-          existingWorkPolicy: ExistingWorkPolicy.keep,
+        final actionScope = await UserActionNotifier.processingScope();
+        await StandaloneAuthService.reloadStatus();
+        await StandaloneAutoSyncService.drainIfPending(
+          backgroundWorker: true,
+          validateScope: checkDrainScope,
         );
-      } catch (_) {
-        /* Pending reports and journals remain durable. */
+        await checkDrainScope();
+        await StandaloneAuthService.reloadStatus();
+        await checkDrainScope();
+        final official = StandaloneAuthService.status.value;
+        if (official != null && !official.at.isBefore(startedAt)) {
+          await UserActionNotifier.setOfficialLoginRequired(
+            official.needsManualLogin,
+            expectedScope: actionScope,
+          );
+          if (official.needsManualLogin) outcome = 'official_login_required';
+        }
+        // Collection is not an upload permit. The separate worker rechecks the
+        // independent 24h/scope/ownership/server requirements when it runs.
+        try {
+          await const NativeWorkScheduler().registerOneOffTask(
+            'community-upload-wake-v3',
+            communityPeriodicTaskName,
+            constraints: Constraints(networkType: NetworkType.connected),
+            existingWorkPolicy: ExistingWorkPolicy.keep,
+          );
+        } catch (_) {
+          /* Pending reports and journals remain durable. */
+        }
       }
     } else {
       // Legacy compatibility does not gain a seven-day upload/collection permit.
@@ -488,4 +564,33 @@ Future<void> drainClientNotifications(
     await _clearLegacyEnqueueSent(prefs, key);
     await prefs.remove('$_legacyUncertainPrefix$key');
   }
+}
+
+/// 백그라운드 공유 확인을 gate 판정 모양으로 바꾼다. `installSharingScope`의
+/// `requireFreshSharing`으로 쓴다 — 서버를 물어도 될 때만 부른다.
+Future<GateState> _headlessSharingState(
+  CommunityStore store,
+  SharedPreferences prefs,
+  Future<void> Function() validateScope,
+) async {
+  final headless = await refreshGateHeadless(
+    store,
+    prefs: prefs,
+    validateScope: validateScope,
+  );
+  return switch (headless) {
+    HeadlessGate.ok => const GateState(state: 'ok', canEnter: true),
+    HeadlessGate.blocked => const GateState(
+      state: 'consent_required',
+      canEnter: false,
+    ),
+    HeadlessGate.needsForeground => const GateState(
+      state: 'verification_required',
+      canEnter: false,
+    ),
+    HeadlessGate.transient => const GateState(
+      state: 'cloud_unavailable',
+      canEnter: false,
+    ),
+  };
 }

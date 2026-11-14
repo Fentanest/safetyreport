@@ -1,0 +1,144 @@
+// §9.2-1: 연동을 선택하지 않은 폰은 206 요청 0 — 처음 실행·동기화·알림 확인·
+// 재시작·오래된 예약. 실제 DB·실제 저장소를 쓴다(일반 async 시험).
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'fake_account.dart';
+
+Future<void> _resetPersonalDb() async {
+  await LocalDbService.closeDb();
+  final path = await LocalDbService.getDbPath();
+  await deleteDatabase(path);
+  for (final ext in ['-wal', '-shm', '-journal']) {
+    final f = File('$path$ext');
+    if (f.existsSync()) await f.delete();
+  }
+}
+
+Future<void> _configureOfficial({String username = 'user1'}) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+  await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+  await prefs.setString('official_session_epoch', 'e1');
+  const storage = FlutterSecureStorage();
+  await storage.write(
+    key: 'official_session_v1',
+    value: const OfficialSession(
+      token: 't',
+      username: 'user1',
+      epoch: 'e1',
+      cookies: {'JSESSIONID': 'j'},
+    ).encode(),
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+
+  late StubAuthService auth;
+  late FakeAccountServer server;
+  late Directory dir;
+  late CommunityStore store;
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    await _resetPersonalDb();
+    auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
+    server = FakeAccountServer(status: () => statusJson());
+    dir = await Directory.systemTemp.createTemp('unselected-206-');
+    store = await CommunityStore.open(
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+  });
+
+  tearDown(() async {
+    try {
+      await CommunityStore.closeForTest('${dir.path}/community.db');
+    } catch (_) {}
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+    await _resetPersonalDb();
+  });
+
+  CommunityGate gate() {
+    final g = CommunityGate(
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => 'user1',
+    );
+    addTearDown(g.dispose);
+    return g;
+  }
+
+  test('unselected phone: personal allowed, zero 206 requests', () async {
+    await _configureOfficial();
+    expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
+    final g = gate();
+    final state = await g.refreshNow();
+    expect(state.state, 'sharing_unselected');
+    expect(state.canEnter, isFalse);
+    expect(server.statusCalls, 0, reason: '미선택 폰의 206 요청 0');
+    expect(g.personalAllowed, isTrue);
+    expect(g.canBrowse, isTrue);
+    expect(await g.requireLocalAccess(), isTrue);
+    // 공유 서버의 명시적 거부가 있어도 개인 수집 입장은 통과한다.
+    await store.setMeta('access_explicit_denial_v1', 'consent_required');
+    expect(
+      await SyncOperationAdmission.runPersonal(
+        () async => 'personal-ok',
+        'busy',
+        openStore: () async => store,
+      ),
+      'personal-ok',
+    );
+    expect(
+      SyncOperationAdmission.run(
+        () async => 'x',
+        'busy',
+        openStore: () async => store,
+      ),
+      throwsA(isA<SyncAdmissionDenied>()),
+    );
+  });
+
+  test('selected phone queries the server once', () async {
+    await _configureOfficial();
+    expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
+    auth.setPhase(CommunityAccountPhase.connected);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+    final g = gate();
+    final state = await g.refreshNow();
+    expect(state.state, isNot('sharing_unselected'));
+    expect(server.statusCalls, greaterThan(0));
+  });
+
+  test('fresh install with nothing configured queries nothing', () async {
+    final g = gate();
+    final state = await g.refreshNow();
+    expect(state.state, 'sharing_unselected');
+    expect(server.statusCalls, 0);
+    expect(g.personalAllowed, isFalse);
+    expect(g.canBrowse, isFalse);
+  });
+}

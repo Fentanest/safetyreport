@@ -92,7 +92,26 @@ SharingStatusService assembleSharingStatus({
   );
 }
 
-/// 조립된 공유 상태(앱 전역). main이 시작 때 한 번 넣는다.
+/// 조립 입구(단일). 앱 시작·알림 진입·백그라운드 예약 작업·재시작의 모든 진입이
+/// 이 함수로 `SharingScope`를 넣는다. 설치 직후 제어 장치의 공유 bind가 붙을
+/// 자리다(통합 때 CONTROL 갈래가 붙인다 — 존재하지 않는 기호를 참조하지 않는다).
+Future<void> installSharingScope({
+  required CommunityStore? store,
+  required Future<GateState> Function() requireFreshSharing,
+  Future<String?> Function()? dbOwner,
+  Future<String?> Function()? sessionFingerprint,
+}) async {
+  SharingScope.install(
+    assembleSharingStatus(
+      requireFreshSharing: requireFreshSharing,
+      store: store,
+      dbOwner: dbOwner,
+      sessionFingerprint: sessionFingerprint,
+    ),
+  );
+}
+
+/// 조립된 공유 상태(앱 전역). 설치 전 읽으면 실패로 닫는다(null을 성공으로 보지 않음).
 class SharingScope {
   SharingScope._();
 

@@ -256,13 +256,11 @@ Future<void> _mainWithoutWorkLog() async {
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
     CommunityWiring.wire(communityGate: gate, store: communityStore);
-    // 공유 상태 조립(FLOW): gate의 새 판정을 서버 확인으로 잇는다.
+    // 공유 상태 조립(FLOW 단일 입구): gate의 새 판정을 서버 확인으로 잇는다.
     // 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
-    SharingScope.install(
-      assembleSharingStatus(
-        requireFreshSharing: () => gate.requireFresh(),
-        store: communityStore,
-      ),
+    await installSharingScope(
+      store: communityStore,
+      requireFreshSharing: () => gate.requireFresh(),
     );
     // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(communityStore, start: true));
