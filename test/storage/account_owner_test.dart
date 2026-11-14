@@ -278,7 +278,7 @@ void main() {
       await DirectKakaoOwner.instance.forgetForTest();
       final path = await _serverDb(dir, '910001');
       await expectLater(
-        LocalDbService.importFromServerDb(path),
+        LocalDbService.importFromServerDb(path, ticket: null),
         throwsA(
           isA<ForeignDatabaseException>().having(
             (e) => e.toString(),

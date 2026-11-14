@@ -5327,9 +5327,10 @@ class LocalDbService {
 
   /// 가장 최근 가져오기·복원 직전 사본으로 되돌린다(감사 SOL-05). 되돌리기도 복원이라
   /// 일회용 티켓이 필요하다. 사본이 없으면 false.
-  /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
+  /// [ticket]은 반드시 넘긴다(생략 불가). 없거나 무효하면 거절한다.
+  /// 취소했으면 호출하지 말고 조용히 끝낸다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<bool> revertToPreviousImport({
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     final latest = await latestImportBackup();
     if (latest == null) return false;
@@ -5754,7 +5755,7 @@ class LocalDbService {
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<int> importFromServerDb(
     String serverDbPath, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     requireProductionSource();
     _refuseDuringBackgroundWork('서버 DB 가져오기를');
@@ -6211,7 +6212,7 @@ class LocalDbService {
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<void> replaceFromBackup(
     String backupDbPath, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
     ImportPurpose purpose = ImportPurpose.backupRestore,
   }) async {
     _refuseDuringBackgroundWork('백업 복원을');

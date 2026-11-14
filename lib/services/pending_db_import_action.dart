@@ -20,7 +20,7 @@ sealed class PendingDbImportAction {
   ///
   /// [ticket]은 직전 직접 확인의 일회용 티켓이다. FLOW가 verifyForImport로
   /// 받아서 넘긴다. 없거나 무효하면 진입이 거절된다.
-  Future<String?> apply({ImportOwnerTicket? ticket});
+  Future<String?> apply({required ImportOwnerTicket? ticket});
 
   /// 테스트에서 실제 DB 교체 대신 쓰는 적용 함수. null 이면 [apply].
   @visibleForTesting
@@ -28,7 +28,7 @@ sealed class PendingDbImportAction {
 
   static Future<String?> _runApply(
     PendingDbImportAction action, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) =>
       PreparedDbImports.applying(
         action.path,
@@ -88,7 +88,7 @@ sealed class PendingDbImportAction {
       Object error,
     )
     onFailure,
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     final action = await read();
     if (action == null) return const PendingDbImportOutcome._none();
@@ -204,7 +204,7 @@ class ConvertServerDbAction extends PendingDbImportAction {
   String encode() => 'convert:$path';
 
   @override
-  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+  Future<String?> apply({required ImportOwnerTicket? ticket}) =>
       PreparedDbImports.applying(path, () async {
         final imported = await LocalDbService.importFromServerDb(
           path,
@@ -224,7 +224,7 @@ class CopyMobileBackupAction extends PendingDbImportAction {
   String encode() => 'copy:$path';
 
   @override
-  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+  Future<String?> apply({required ImportOwnerTicket? ticket}) =>
       PreparedDbImports.applying(path, () async {
         await LocalDbService.replaceFromBackup(path, ticket: ticket);
         return '백업 복원 완료: ${path.split('/').last}';
@@ -241,7 +241,7 @@ class DetectAndApplyDbFileAction extends PendingDbImportAction {
   String encode() => 'file:$path';
 
   @override
-  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+  Future<String?> apply({required ImportOwnerTicket? ticket}) =>
       PreparedDbImports.applying(path, () async {
         final kind = await LocalDbService.detectDbKind(path);
         if (kind == 'server') {

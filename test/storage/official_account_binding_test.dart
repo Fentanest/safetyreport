@@ -596,6 +596,7 @@ void main() {
       LocalDbService.currentKakaoId = realKakao;
       expect(await CommunityAuthService.instance.currentKakaoId(), isNull);
       final refused = await PendingDbImportAction.applyPending(
+        ticket: null,
         onFailure: (_, error) async {
           expect(error, isA<ForeignDatabaseException>());
           return null;

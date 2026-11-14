@@ -248,7 +248,8 @@ void main() {
       await expectLater(
         // busy 거절이 티켓 검사보다 먼저라 원시 호출로 충분하다
         // (이 파일은 바인딩 없이 돌아가므로 prefs를 건드리지 않는다).
-        LocalDbService.replaceFromBackup('${tmp.path}/x.db'),
+        // required이므로 명시적 null을 넘긴다 — busy가 먼저 거절한다.
+        LocalDbService.replaceFromBackup('${tmp.path}/x.db', ticket: null),
         throwsA(isA<DbBusyException>()),
       );
       expect(r.syncBlockReason(), contains('불러오는 중'));

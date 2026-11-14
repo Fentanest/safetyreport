@@ -738,7 +738,7 @@ void main() {
         if (f.uri.pathSegments.last.contains('.before_import.')) f.deleteSync();
       }
       expect(
-        await LocalDbService.revertToPreviousImport(),
+        await LocalDbService.revertToPreviousImport(ticket: null),
         isFalse,
         reason: '사본이 없으면 아무것도 하지 않는다',
       );

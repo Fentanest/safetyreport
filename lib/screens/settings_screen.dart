@@ -835,7 +835,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmed != true || !mounted) return;
     setState(() => _isRestoringDb = true);
     try {
-      final done = await LocalDbService.revertToPreviousImport();
+      // TODO(Opus, 통합): verifyForImport로 티켓을 민팅해 넘긴다. 지금은
+      // 명시적 null로 예전과 같이 거절된다(생략 불가 — required).
+      final done = await LocalDbService.revertToPreviousImport(ticket: null);
       if (!mounted) return;
       await context.read<ReportProvider>().refreshAll();
       if (!mounted) return;
@@ -926,10 +928,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (isStandalone) {
         final kind = await LocalDbService.detectDbKind(selectedPath);
+        // TODO(Opus, 통합): 진입 직전에 verifyForImport로 티켓을 민팅해 넘긴다.
+        // 지금은 명시적 null로 예전과 같이 거절된다(생략 불가 — required).
         if (kind == 'server') {
-          await LocalDbService.importFromServerDb(selectedPath);
+          await LocalDbService.importFromServerDb(selectedPath, ticket: null);
         } else if (kind == 'mobile') {
-          await LocalDbService.replaceFromBackup(selectedPath);
+          await LocalDbService.replaceFromBackup(selectedPath, ticket: null);
         } else {
           throw Exception('쓸 수 없는 파일이에요. 이 앱에서 만든 백업(.db) 파일을 골라 주세요.');
         }
