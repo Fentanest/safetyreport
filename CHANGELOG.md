@@ -1,3 +1,9 @@
+## 2026-11-15 — 정상 JSON 전송의 서버 대기 적용
+
+- 원 V3 HTTP 직전에 공통 Cloud admission을 적용해 대기 중 실제 전송·예산 소비를 막고 원 batch를 보존한다. 429/503 관측·만료 probe·회복은 정상 writer의 짧은 SQL로 합류하며 주입 누락은 명시적 오류로 드러난다.
+- 실제 response/body Future의 runActual 수명은 유지한다. Cloud의 별도 timeout으로 실제 종료를 대신하지 않으며, 늦은 ACK의 원 scope 검사도 유지한다.
+- Cloud/업로더/공통 writer/receipt privacy/실제 HTTP 수명 묶음117건 표준 concurrency2 통과·변경6파일 분석0. runtime writer 감싸기 제거와 normal admission 제거 변이 둘 다 실패했다. 기기·서버 사용 없음.
+
 ## 2026-11-15 — 폐지된 campaign v3 시험의 남는 요구 실행
 
 - active candidate/audit/replay/renewal 차량 시험 원문3개를 .reference로 보존하고 폐지/남는 요구 대응표를 추가했다. campaign entry는 SQL/session/sequence/sign/HTTP0, 정상 원문은 독립 ID/revision으로1회·재개추가0을 실제SQLite/production wire·정상업로더로 확인한다.

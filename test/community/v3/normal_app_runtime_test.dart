@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
@@ -182,6 +183,9 @@ void main() {
     );
   });
   tearDown(() async {
+    final oldCloud = CloudAvailability.shared;
+    CloudAvailability.shared = null;
+    oldCloud?.dispose();
     expect(units.port.open, 0);
     expect(lock, isNull);
     AuthCommitFenceBindings.businessUnits = null;
@@ -249,6 +253,30 @@ void main() {
     expect(actual, 0);
     expect(sequence, 0);
   });
+  test(
+    'normal runtime supplies original Cloud writer for expired probe SQL and actual JSON response',
+    () async {
+      final cloud = CloudAvailability(
+        f.store,
+        'https://example.supabase.co',
+        now: () => f.now,
+      );
+      CloudAvailability.shared = cloud;
+      await cloud.failed(statusCode: 503, retryAfterSeconds: 60);
+      f.now = f.now.add(const Duration(hours: 1));
+      await f.seed(1);
+      await f.observe(1, 'cloud-scope-json');
+      final result = await upload(runtime());
+      expect(result['published'], 1);
+      expect(f.server.sent.length, 1);
+      expect(await cloud.coolingDown(), false);
+      expect(await f.store.leaseRow('${cloud.key}:probe'), isNull);
+      expect(units.started, 1);
+      expect(units.ended, 1);
+      expect(units.port.begin, units.port.end);
+      expect(units.port.open, 0);
+    },
+  );
   test(
     'normal runtime journal to actual HTTP and terminal receipt uses original common unit',
     () async {

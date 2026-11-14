@@ -6,9 +6,23 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
 
+import 'package:sqflite/sqflite.dart' show Transaction;
+
 import 'community_store.dart';
 import 'lease_liveness.dart';
 import 'diagnostics/runtime_diagnostics.dart';
+
+typedef CloudWriteExecutor =
+    Future<T> Function<T>(Future<T> Function(Transaction tx) body);
+
+/// Normal V3 must join its fixed authority; other callers retain their writer.
+enum CloudWriteRequirement { legacy, normalV3 }
+
+class CloudWriteScopeMissing implements Exception {
+  const CloudWriteScopeMissing();
+  @override
+  String toString() => 'normal_cloud_write_scope_required';
+}
 
 /// 연속 실패 점증의 기준값(초) — 첫 실패 300초, 2배씩, 상한 1800초(30분).
 /// PC `community_upload_policy.py`·공용 원칙(cloud-retry-brief)과 같은 식: 300·2^(n-1).
@@ -43,6 +57,27 @@ class CloudAvailability extends ChangeNotifier {
        random = random ?? Random(),
        liveness = liveness ?? LeaseLiveness.system;
 
+  // Operation-local, inherited by its actual HTTP completion. Never a global
+  // fallback writer: normalV3 admission rejects missing assembly before raw I/O.
+  static final _writeZone = Object();
+  static CloudWriteExecutor? get operationWriteExecutor =>
+      Zone.current[_writeZone] as CloudWriteExecutor?;
+  static Future<T> withWriteExecutor<T>(
+    CloudWriteExecutor writer,
+    Future<T> Function() body,
+  ) => runZoned(body, zoneValues: {_writeZone: writer});
+  static void _require(CloudWriteRequirement requirement) {
+    if (requirement == CloudWriteRequirement.normalV3 &&
+        operationWriteExecutor == null) {
+      throw const CloudWriteScopeMissing();
+    }
+  }
+
+  Future<T> _write<T>(Future<T> Function(Transaction tx) body) {
+    final writer = operationWriteExecutor;
+    return writer == null ? store.transaction(body) : writer<T>(body);
+  }
+
   /// 확인 잠금 소유자 이름을 만들고, 남은 잠금의 소유자가 죽었는지 판정한다([LeaseLiveness]).
   final LeaseLiveness liveness;
   static CloudAvailability? shared;
@@ -69,7 +104,7 @@ class CloudAvailability extends ChangeNotifier {
     rateLimited = policy == '429';
     if (!const {'429', '503'}.contains(policy) &&
         (raw != null || await store.meta(_failuresKey) != null)) {
-      await store.transaction((tx) async {
+      await _write((tx) async {
         if (await store.meta(key, tx) == raw &&
             await store.meta(_policyKey, tx) == policy) {
           await tx.delete(
@@ -106,7 +141,7 @@ class CloudAvailability extends ChangeNotifier {
   Future<void> failed({double? retryAfterSeconds, int? statusCode}) async {
     if (statusCode != 429 && statusCode != 503) return;
     await deadline();
-    await store.transaction((tx) async {
+    await _write((tx) async {
       final failures =
           (int.tryParse(await store.meta(_failuresKey, tx) ?? '0') ?? 0) + 1;
       final escalated = _withJitter(escalatedCooldownBaseSeconds(failures));
@@ -137,7 +172,7 @@ class CloudAvailability extends ChangeNotifier {
   /// A concurrent newer server instruction remains authoritative.
   Future<void> recovered(DateTime? observed) async {
     if (observed == null) return;
-    await store.transaction((tx) async {
+    await _write((tx) async {
       if (await store.meta(key, tx) != isoUtc(observed)) return;
       await tx.delete(
         'meta',
@@ -167,9 +202,20 @@ class CloudAvailability extends ChangeNotifier {
   /// D95 §3.2: the asynchronous PRE-send part (cooldown + probe lease). The
   /// egress calls this in `prepareAttempt`; nothing here runs after the final
   /// raw submission.
-  Future<CloudPass> admit(http.BaseRequest request) async {
+  Future<CloudPass> admit(
+    http.BaseRequest request, {
+    CloudWriteRequirement requirement = CloudWriteRequirement.legacy,
+  }) async {
+    _require(requirement);
     if (request.url.origin != Uri.parse(url).origin) {
-      return CloudPass._(null, null, false, '', external: true);
+      return CloudPass._(
+        null,
+        null,
+        false,
+        '',
+        external: true,
+        requirement: requirement,
+      );
     }
     final at = await deadline();
     final probe =
@@ -180,10 +226,13 @@ class CloudAvailability extends ChangeNotifier {
     if (probe) await _clearDeadProbeOwner();
     if ((at != null && now().isBefore(at)) ||
         (probe &&
-            !await store.acquireLease(
-              '$key:probe',
-              owner,
-              const Duration(seconds: 45),
+            !await _write(
+              (tx) => store.acquireLease(
+                '$key:probe',
+                owner,
+                const Duration(seconds: 45),
+                executor: tx,
+              ),
             ))) {
       return CloudPass._(
         http.StreamedResponse(
@@ -199,9 +248,10 @@ class CloudAvailability extends ChangeNotifier {
         at,
         probe,
         owner,
+        requirement: requirement,
       );
     }
-    return CloudPass._(null, at, probe, owner);
+    return CloudPass._(null, at, probe, owner, requirement: requirement);
   }
 
   Future<void> _clearDeadProbeOwner() async {
@@ -216,7 +266,7 @@ class CloudAvailability extends ChangeNotifier {
         return;
       }
       if (liveness.judge(owner) == LeaseOwnerLiveness.dead) {
-        await store.releaseLease(name, owner);
+        await _write((tx) => store.releaseLease(name, owner, tx));
       }
     } catch (_) {
       // 판정·정리에 실패하면 지금처럼 만료까지 기다린다(잠금을 약하게 만들지 않는다).
@@ -227,8 +277,77 @@ class CloudAvailability extends ChangeNotifier {
   /// identity...): hands the probe lease back. Nothing was sent, so this is
   /// NOT a network failure and no cooldown/failure count is recorded.
   Future<void> abandon(CloudPass pass) async {
+    _require(pass.requirement);
     if (pass.external || pass.refusal != null || !pass.probe) return;
-    await store.releaseLease('$key:probe', pass.owner);
+    await _write((tx) => store.releaseLease('$key:probe', pass.owner, tx));
+  }
+
+  /// Observe an ALREADY completed original response. No request start,
+  /// timeout or body stream wrapper: V3 keeps its actual Future in runActual.
+  Future<void> observeCompleted(
+    CloudPass pass,
+    http.BaseRequest request,
+    http.StreamedResponse response,
+    List<int> body,
+  ) async {
+    _require(pass.requirement);
+    if (pass.external) return;
+    try {
+      await _observeCompleted(pass, response, body);
+    } finally {
+      await abandon(pass);
+    }
+  }
+
+  Future<void> _observeCompleted(
+    CloudPass pass,
+    http.StreamedResponse response,
+    List<int> body,
+  ) async {
+    final at = pass.at, probe = pass.probe;
+    if (response.statusCode == 429 || response.statusCode == 503) {
+      var serverNow = now();
+      try {
+        serverNow = HttpDate.parse(response.headers['date'] ?? '');
+      } catch (_) {}
+      double? hint = retryAfter(response.headers['retry-after'], serverNow);
+      try {
+        final decoded = jsonDecode(utf8.decode(body));
+        final error = decoded is Map ? decoded['error'] : null;
+        if (error is Map) {
+          for (final field in ['retryAfterSeconds', 'retry_after_seconds']) {
+            final seconds = error[field];
+            if (seconds is num && seconds.isFinite && seconds >= 0) {
+              hint = max(hint ?? 0, seconds.toDouble());
+            }
+          }
+        }
+      } catch (_) {}
+      await failed(retryAfterSeconds: hint, statusCode: response.statusCode);
+    } else if (probe && at != null && response.statusCode < 400) {
+      // Do not clear a longer deadline recorded by another request.
+      await _write((tx) async {
+        final current = await store.meta(key, tx);
+        if (current == isoUtc(at)) {
+          await tx.delete('meta', where: 'key=?', whereArgs: [key]);
+          // 성공하면 연속 실패 횟수도 0으로(같은 마감을 지울 때만 — 그 사이 다른 실패가
+          // 새 마감을 썼으면 그 실패 횟수를 지우지 않는다).
+          await tx.delete('meta', where: 'key=?', whereArgs: [_failuresKey]);
+          await tx.delete('meta', where: 'key=?', whereArgs: [_policyKey]);
+          nextAttemptAt = null;
+          rateLimited = false;
+        }
+      });
+    }
+    if (response.statusCode >= 400 &&
+        response.statusCode != 429 &&
+        response.statusCode != 503) {
+      RuntimeDiagnostics.backgroundCheck(
+        'http_error',
+        actualHttp: true,
+        httpStatus: response.statusCode,
+      );
+    }
   }
 
   /// The POST-send part: observes the response of an already submitted
@@ -238,59 +357,15 @@ class CloudAvailability extends ChangeNotifier {
     http.BaseRequest request,
     Future<http.StreamedResponse> Function() sending,
   ) async {
+    _require(pass.requirement);
     if (pass.external) return sending();
-    final at = pass.at;
-    final probe = pass.probe;
-    final owner = pass.owner;
     try {
       final response = await sending().timeout(const Duration(seconds: 32));
       // Read within the timeout too: headers arriving does not mean the body is healthy.
       final body = await response.stream.toBytes().timeout(
         const Duration(seconds: 32),
       );
-      if (response.statusCode == 429 || response.statusCode == 503) {
-        var serverNow = now();
-        try {
-          serverNow = HttpDate.parse(response.headers['date'] ?? '');
-        } catch (_) {}
-        double? hint = retryAfter(response.headers['retry-after'], serverNow);
-        try {
-          final decoded = jsonDecode(utf8.decode(body));
-          final error = decoded is Map ? decoded['error'] : null;
-          if (error is Map) {
-            for (final field in ['retryAfterSeconds', 'retry_after_seconds']) {
-              final seconds = error[field];
-              if (seconds is num && seconds.isFinite && seconds >= 0) {
-                hint = max(hint ?? 0, seconds.toDouble());
-              }
-            }
-          }
-        } catch (_) {}
-        await failed(retryAfterSeconds: hint, statusCode: response.statusCode);
-      } else if (probe && at != null && response.statusCode < 400) {
-        // Do not clear a longer deadline recorded by another request.
-        await store.transaction((tx) async {
-          final current = await store.meta(key, tx);
-          if (current == isoUtc(at)) {
-            await tx.delete('meta', where: 'key=?', whereArgs: [key]);
-            // 성공하면 연속 실패 횟수도 0으로(같은 마감을 지울 때만 — 그 사이 다른 실패가
-            // 새 마감을 썼으면 그 실패 횟수를 지우지 않는다).
-            await tx.delete('meta', where: 'key=?', whereArgs: [_failuresKey]);
-            await tx.delete('meta', where: 'key=?', whereArgs: [_policyKey]);
-            nextAttemptAt = null;
-            rateLimited = false;
-          }
-        });
-      }
-      if (response.statusCode >= 400 &&
-          response.statusCode != 429 &&
-          response.statusCode != 503) {
-        RuntimeDiagnostics.backgroundCheck(
-          'http_error',
-          actualHttp: true,
-          httpStatus: response.statusCode,
-        );
-      }
+      await _observeCompleted(pass, response, body);
       return http.StreamedResponse(
         Stream.value(body),
         response.statusCode,
@@ -307,7 +382,7 @@ class CloudAvailability extends ChangeNotifier {
       );
       rethrow;
     } finally {
-      if (probe) await store.releaseLease('$key:probe', owner);
+      await abandon(pass);
     }
   }
 }
@@ -336,10 +411,12 @@ class CloudPass {
     this.probe,
     this.owner, {
     this.external = false,
+    this.requirement = CloudWriteRequirement.legacy,
   });
   final http.StreamedResponse? refusal;
   final DateTime? at;
   final bool probe, external;
+  final CloudWriteRequirement requirement;
   final String owner;
 }
 
