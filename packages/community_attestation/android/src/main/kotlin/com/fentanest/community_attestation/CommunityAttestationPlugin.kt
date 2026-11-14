@@ -60,6 +60,20 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if(call.method=="admitDiagnostics") {
+            val session=campaignChannel?.completionSession
+            if(session==null){result.error("Unavailable","Unavailable",codec(controlV2ErrorEnvelope("Unavailable",true)));return}
+            val input=try {call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL}catch(_:Exception){result.error("Invalid","Invalid",codec(controlV2ErrorEnvelope("Invalid",true)));return}
+            if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input)){result.error("Invalid","Invalid",codec(controlV2ErrorEnvelope("Invalid",true)));return}
+            session.submit {
+                try {
+                    session.requireDiagnosticBudgetReceiver()
+                    val admitted=CommunityBackgroundWorker.admitDiagnostics(app)
+                    main.post {result.success(mapOf("admitted" to admitted))}
+                }catch(e:Exception){val code=(e as? ControlError)?.code ?: "Fault";main.post {result.error(code,code,codec(controlV2ErrorEnvelope(code,true)))}}
+            }
+            return
+        }
         if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }

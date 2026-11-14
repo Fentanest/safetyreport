@@ -36,13 +36,25 @@ internal class CampaignOwnerLock(private val file:File, private val identity:(Fi
 internal object CampaignControl {
     val io=Executors.newCachedThreadPool()
     val engineIdentity=ThreadLocal<String>()
+    val completionContext=ThreadLocal<NativeCompletionSession>()
+    private val sessionBindings=java.util.WeakHashMap<BinaryMessenger,NativeCompletionSession>()
+    internal fun sessionFor(messenger:BinaryMessenger):NativeCompletionSession=synchronized(sessionBindings) {
+        val injected=completionContext.get()
+        sessionBindings[messenger]?.let {if(injected!=null && injected !== it)throw ControlError("CompletionMismatch");return@synchronized it}
+        (injected ?: NativeCompletionSession.engine(engineIdentity.get() ?: uuid())).also {sessionBindings[messenger]=it}
+    }
+    internal fun releaseSession(messenger:BinaryMessenger,session:NativeCompletionSession)=synchronized(sessionBindings) {
+        if(sessionBindings[messenger] === session && (session.scopeClosed || !session.rootWasEverAttached) && session.pendingCalls<=1)sessionBindings.remove(messenger)
+    }
     private var instance:CampaignLedger?=null
     private var owner:CampaignOwnerLock?=null
     private var failed:String?=null
+    internal var beforeGetForTest:(()->Unit)?=null
     internal var afterOpenForTest:((SQLiteDatabase)->Unit)?=null
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     val runningWorkers=ConcurrentHashMap<String,Any>()
     @Synchronized fun get(context:Context):CampaignLedger {
+        beforeGetForTest?.invoke()
         // No directory, SQLite, WM or owner-lock access before this check.
         if(android.os.Build.VERSION.SDK_INT<28 || Application.getProcessName()!=context.applicationContext.packageName) throw ControlError("UnsupportedProcess")
         failed?.let {throw ControlError(it)}
@@ -76,73 +88,73 @@ internal object CampaignControl {
                 quarantine.quarantineForOwner(proof)
                 openLedger()
             }
-            instance=ledger;return ledger
+            instance=ledger
+            return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
     }
     @Synchronized fun detached(engine:String) { instance?.detached(engine) }
-    fun repair(context:Context,l:CampaignLedger,engine:String):List<String> {
-        val s=l.observe(engine)
-        val request=uuid()
-        val pending=l.call("repairPendingDeliveries",obj("protocol" to 1,"requestId" to request,"limit" to 20,
-        "ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch")),engine)
-        val ids=pending.getJSONArray("tickets")
-        val adapter=CampaignDeliveryAdapter(l,AndroidCampaignWork(context.applicationContext))
-        val effects=(0 until ids.length()).map {adapter.repair(ids.getString(it))}
-        pending.put("effects",org.json.JSONArray(effects)).put("code",campaignDeliveryResult(effects))
-        l.completeRepair(request,pending)
-        return effects
-    }
-    fun legacyWake(context:Context):Boolean = try {
-        val l=get(context);val s=l.observe("legacy")
-        if(s.text("health")!="Ready") false else {
-            l.call("requestEvaluation",obj("protocol" to 1,"requestId" to uuid(),"eventId" to uuid(),
-                "ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch"),"dbUuid" to s.text("boundDbUuid")),"legacy")
-            val effects=repair(context,l,"legacy")
-            !effects.contains("ScheduleWait")
-        }
-    } catch(e:Exception) {false}
 
 }
 
-internal class CampaignControlChannel(private val app:Context, messenger:BinaryMessenger) {
-    val engineId=CampaignControl.engineIdentity.get() ?: uuid()
+internal class CampaignControlChannel(private val app:Context, private val messenger:BinaryMessenger) {
+    val completionSession=CampaignControl.sessionFor(messenger)
+    val engineId=completionSession.engineId
+    private val legacyChannel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v1")
     private val channel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v2")
     private val main=Handler(Looper.getMainLooper())
-    private var detached=false
+    @Volatile private var detached=false
     private var attachment:CampaignAttachment?=null
-    private val serial=Executors.newSingleThreadExecutor()
     internal var ledgerForTest:(()->CampaignLedger)?=null
     private fun ledger()=ledgerForTest?.invoke() ?: CampaignControl.get(app)
-    init { channel.setMethodCallHandler { call,result ->
+    init {
+        legacyChannel.setMethodCallHandler { _,result ->
+            try {rejectLegacyControlV1()}catch(e:ControlError) {result.error(e.code,e.code,codec(controlV2ErrorEnvelope(e.code)))}
+        }
+        channel.setMethodCallHandler { call,result ->
         val input=try {
             val args=call.arguments as? Map<*,*> ?: invalid()
             if(args.keys.any {it !is String})invalid()
             JSONObject(args).also {validateControlV2Input(call.method,it)}
         }catch(e:Exception) {
             val code=(e as? ControlError)?.code ?: "Invalid"
-            result.error(code,code,codec(controlV2ErrorEnvelope(code)));return@setMethodCallHandler
+            result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method=="finishOwnedScope")));return@setMethodCallHandler
         }
-        serial.execute {
+        completionSession.submit {
+            var callbackOwner:CampaignAttachment?=null
+            var callbackLedger:CampaignLedger?=null
             try {
                 if(detached)throw ControlError("Foreign")
-                val ledger=ledger()
-                val owner=attachment ?: ledger.v2.attach(engineId).also {attachment=it}
+                if(call.method=="finishOwnedScope") {
+                    val value=completionSession.finishOwnedScope(input)
+                    main.post {result.success(codec(value))}
+                    return@submit
+                }
+                completionSession.assertOrdinary(call.method,input)
+                if(completionSession.root==null && call.method !in setOf("status","processIncarnation"))throw ControlError("CompletionUnavailable")
+                val ledger=completionSession.boundLedger ?: ledger()
+                val owner=attachment ?: run {
+                    completionSession.markAttachAttempt()
+                    ledger.v2.attach(engineId,completionSession).also {attachment=it}
+                }
+                ledger.v2.beginCallback(owner);callbackOwner=owner;callbackLedger=ledger
                 val value=ledger.v2.call(owner,call.method,input)
-                main.post {result.success(codec(value))}
+                main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(owner)}}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"
-                main.post {result.error(code,code,codec(controlV2ErrorEnvelope(code)))}
+                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method=="finishOwnedScope")))}finally {callbackOwner?.let {callbackLedger!!.v2.endCallback(it)}}}
             }
         }
     } }
     fun detach() {
+        if(detached)return
         detached=true
         channel.setMethodCallHandler(null)
-        serial.execute {
-            attachment?.let {a -> runCatching {ledger().v2.closeAdmission(a)}}
-            runCatching {CampaignControl.detached(engineId)}
+        legacyChannel.setMethodCallHandler(null)
+        completionSession.submit {
+            completionSession.sealDetached()
+            CampaignControl.releaseSession(messenger,completionSession)
+            completionSession.releaseSerialIfTerminal()
         }
-        serial.shutdown()
     }
 }
 
