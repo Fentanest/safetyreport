@@ -113,6 +113,7 @@ internal class CampaignLedger private constructor(
                     c.put("ledgerEpoch",seed.candidateEpoch).put("resetState",facts.resetState)
                     if(facts.bound==null)c.remove("boundDbUuid") else c.put("boundDbUuid",facts.bound)
                     if(facts.resetTarget==null)c.remove("resetTargetUuid") else c.put("resetTargetUuid",facts.resetTarget)
+                    c.put("recoveryGatePhase","awaiting_source")
                     c.put("recoveryCandidate",obj("format" to 1,"recoveryId" to seed.recoveryId,"candidateEpoch" to seed.candidateEpoch,"origin" to seed.origin.wire,"oldLedgerEpoch" to facts.ledgerEpoch))
                 }
             }

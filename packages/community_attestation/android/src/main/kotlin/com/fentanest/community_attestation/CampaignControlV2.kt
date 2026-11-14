@@ -51,6 +51,12 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     internal var beforeAckCommitForTest:(()->Unit)?=null
     private val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
     private val attachments=mutableMapOf<String,CampaignAttachment>()
+    private var recoveryGate:ControlRecoveryGate?=null
+    internal fun installRecoveryProgram(gate:ControlRecoveryGate)=ledger.v2Transaction {
+        if(control().optString("recoveryGatePhase").isEmpty())throw ControlError("InvalidTransition")
+        recoveryGate=gate
+    }
+    private fun recoveryClosed()=control().optString("recoveryGatePhase").let {it.isNotEmpty() && it!="approved"}
     private fun reply(disposition:String,vararg fields:Pair<String,Any?>)=obj("disposition" to disposition,"grant" to false,*fields)
     private fun slot(root:String,lane:String)="$root:$lane"
     private fun read(table:String,id:String)=ledger.v2Read(table,id)
@@ -60,6 +66,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun next(n:Long):Long {if(n==Long.MAX_VALUE)throw ControlError("SequenceExhausted");return n+1}
     fun attach(engineId:String,session:NativeCompletionSession?=null):CampaignAttachment {
         val result=ledger.v2Transaction {
+        if(recoveryClosed())(recoveryGate ?: throw ControlError("StorageWait")).checkAttachment(session)
         attachments.values.firstOrNull {it.engineId==engineId}?.let {if(session!=null && it.completionSession !== session)throw ControlError("CompletionMismatch");return@v2Transaction it}
         if(ledger.v2Count("request_stream")>=10000)throw ControlError("CapacityWait") // two lane slots per root in each 20k table
         val c=control();val gen=next(c.optLong("attachmentGeneration"));c.put("attachmentGeneration",gen);write("control","1",c)
@@ -194,6 +201,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         }
     }
     private fun issue(a:CampaignAttachment,t:JSONObject,caller:String):JSONObject {
+        if(recoveryClosed())(recoveryGate ?: throw ControlError("StorageWait")).checkTicket(a,t.text("consumerOwner"),caller)
         val p=producer(a,t,caller);val lane=t.text("lane");val state=p.getJSONObject(lane);val ordinal=t.number("intentOrdinal")
         val current=state.optJSONObject("current")
         if(ordinal<=state.number("retired"))throw ControlError("Retired")
@@ -233,6 +241,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         val command=args.getJSONObject("command");if(controlV2Lane(command.text("businessMethod"))!=lane)invalid()
         val seq=args.number("expectedNext");val h=copy(t).put("seq",seq).put("requestId","r2:${a.rootId}:${if(lane=="work")"w" else "s"}:$seq")
             .put("digest",digest(canonical(obj("ticketCore" to core(t),"seq" to seq,"command" to command))))
+        if(recoveryClosed())(recoveryGate ?: throw ControlError("StorageWait")).before(control(),a,h,command.text("businessMethod"),command.getJSONObject("payload"))
         write("request_head",id,obj("id" to id,"handle" to h,"command" to command))
         state.put("assignedSeq",seq);write("request_producer","${a.rootId}:$caller",p)
         return reply("PreparedMine","handle" to h,"accepted" to false)
@@ -258,8 +267,13 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 if(r!=null)return accepted(r,true)
                 if(a.admissionClosed && lane=="work" && m!="cancelUnaccepted")throw ControlError("InvalidTransition")
                 val command=row.getJSONObject("command")
+                val active=if(recoveryClosed())recoveryGate ?: throw ControlError("StorageWait") else null
+                if(m!="cancelUnaccepted")active?.before(control(),a,h,command.text("businessMethod"),command.getJSONObject("payload"))
                 val value=if(m=="cancelUnaccepted")obj("code" to "Cancelled","grant" to false,"replayed" to false)
                     else ledger.v2Execute(command.text("businessMethod"),command.getJSONObject("payload"),a.engineId,h)
+                if(m!="cancelUnaccepted" && active!=null) {
+                    val current=control();active.after(current,h,command.text("businessMethod"),command.getJSONObject("payload"),value);write("control","1",current)
+                }
                 if(canonical(value).toByteArray(Charsets.UTF_8).size>8192)throw ControlError("CapacityWait")
                 if(command.text("businessMethod")=="releaseStop" && failNextReleaseStopForTest) {failNextReleaseStopForTest=false;throw ControlError("StorageWait")}
                 beforeReceiptForTest?.invoke()
