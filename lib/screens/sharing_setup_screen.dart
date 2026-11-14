@@ -65,6 +65,7 @@ class SharingSetupScreen extends StatefulWidget {
     this.dbOwner,
     this.localDatasetId,
     this.officialUsername,
+    this.recordConsent,
   });
 
   final CommunityGate? gate;
@@ -84,6 +85,10 @@ class SharingSetupScreen extends StatefulWidget {
 
   /// 시험 주입용 로컬 데이터셋 ID. null이면 저장소에서 읽는다.
   final Future<String> Function()? localDatasetId;
+
+  /// 시험 주입용 관측 기록. null이면 실제 저장소에 쓴다(위젯 시험의 FakeAsync
+  /// 영역에서는 실제 SQLite I/O가 멈출 수 있어 시험에서 주입한다).
+  final Future<void> Function(ShareUploadScope scope)? recordConsent;
 
   /// 시험 주입용 공식 계정. null이면 [ReportProvider]의 설정값을 쓴다.
   final String? officialUsername;
@@ -343,13 +348,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       // 최종 동의가 서버에서 확인된 순간: 원 grant·owner·DB scope를 영속으로
       // 남긴다(전송 작업 유무와 무관한 동의 사실).
       try {
-        final recordStore = widget.store ?? await CommunityStore.open();
-        final status = gate.lastStatus;
-        await recordLocalCaptureOrigin(
-          store: recordStore,
-          scope: scope,
-          contributorFingerprint: status?.fingerprint,
-        );
+        final recorder =
+            widget.recordConsent ??
+            (s) async => recordLocalCaptureOrigin(
+              store: widget.store ?? await CommunityStore.open(),
+              scope: s,
+              contributorFingerprint: gate.lastStatus?.fingerprint,
+            );
+        await recorder(scope);
       } catch (_) {
         // 기록에 실패하면 시작하지 않는다. 다음 기회에 다시 시도한다.
         if (mounted && flow == _flowId) {

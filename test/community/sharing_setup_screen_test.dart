@@ -139,6 +139,7 @@ void main() {
           accountClient: useAccountClient ? server.accountClient() : null,
           store: store,
           proofBuilder: (_) async => 'test-proof',
+          recordConsent: (_) async {},
           starter: useStarter
               ? (scope, {required reason}) async {
                   starts.add((scope, reason));
