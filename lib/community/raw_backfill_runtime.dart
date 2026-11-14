@@ -307,6 +307,18 @@ class RawBackfillRuntime {
       await BackfillProgress.report(store, background: background);
       return null;
     }
+    // 공유 판정이 주입됐으면 비활성에서는 실행하지 않는다(verify=게이트 확인도 묻지 않음).
+    // 판정 실패도 실패로 닫는다. 미주입이면 기존 동작 그대로.
+    final gate = _sharing;
+    if (gate != null) {
+      bool allowed;
+      try {
+        allowed = await gate.isSharingActive();
+      } catch (_) {
+        allowed = false;
+      }
+      if (!allowed) return null;
+    }
     if (_running || !await verify() || _running) return null;
     _running = true;
     final generation = _generation, owner = 'raw-backfill:${newUuidV4()}';
@@ -447,6 +459,40 @@ class RawBackfillRuntimeBackend
   Future<void> check() async {
     if (activeScope == null || !await current(activeScope!)) {
       throw BackfillCancelled();
+    }
+  }
+
+  /// 보충은 "그 원문을 관측했던 원 grant와 지금 grant가 같을 때만" 재개한다.
+  /// 미주입이면 기존 동작(검사 없음). 판정·읽기 실패, 근거 없음(none/unavailable),
+  /// grant·dataset·owner 지문 불일치는 모두 BackfillBlocked(보충하지 않는 쪽으로 닫는다).
+  /// ownerId(서버 계정 지문 자리)는 폰 context 지문과 이름공간이 달라 대조하지 않는다.
+  Future<void> _requireSameGrant() async {
+    final gate = sharing;
+    if (gate == null) return;
+    LocalCaptureOrigin origin;
+    try {
+      origin = await gate.readLocalCaptureOrigin();
+    } catch (_) {
+      throw BackfillBlocked('origin_unavailable');
+    }
+    if (!origin.isKnownGrant) throw BackfillBlocked('origin_unavailable');
+    final scope = activeScope;
+    if (scope == null ||
+        origin.consentGrantId != scope['consent_grant_id']) {
+      throw BackfillBlocked('grant_changed');
+    }
+    final localId = origin.localDatasetId;
+    if (localId != null && localId != scope['local_dataset_id']) {
+      throw BackfillBlocked('grant_changed');
+    }
+    final dataset = origin.datasetKey;
+    if (dataset != null && dataset != scope['dataset_key']) {
+      throw BackfillBlocked('grant_changed');
+    }
+    final fingerprint = origin.contributorFingerprint;
+    if (fingerprint != null &&
+        fingerprint != scope['contributor_fingerprint']) {
+      throw BackfillBlocked('grant_changed');
     }
   }
 
@@ -716,6 +762,7 @@ class RawBackfillRuntimeBackend
   @override
   Future<Map<String, dynamic>> prepare(String id) async {
     await check();
+    await _requireSameGrant();
     final deleted = await store.db.rawQuery(
       "SELECT 1 FROM source_journal WHERE source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? AND blocked_reason IN ('deleted_by_user','deleted','blocked:deleted') LIMIT 1",
       [
@@ -905,6 +952,7 @@ class RawBackfillRuntimeBackend
   @override
   Future<String?> enqueue(String id, String run) async {
     await check();
+    await _requireSameGrant();
     final row = await LocalDbService.readReparseBase(id);
     if (row == null) throw StateError('missing_report');
     final loaded = await loadStoredRawSnapshot(id);
@@ -976,6 +1024,23 @@ class RawBackfillRuntimeBackend
         }
         return previous;
       }
+    }
+    // 근거 없는 stored raw는 새 grant로 강제 enqueue하지 않는다: 같은 grant의
+    // 기존 관측·요청이 있을 때만(채택·보충·receipt 복구) 진행하고, 없으면 막는다.
+    // 새 grant의 자료는 D206 전체 동기화의 새 관측으로만 만든다. 미주입이면 기존 동작.
+    if (sharing != null) {
+      final scope = activeScope!;
+      final evidenced = await store.db.rawQuery(
+        'SELECT 1 FROM source_journal WHERE source_report_id=? AND consent_grant_id=? AND local_dataset_id=? AND contributor_fingerprint=? AND dataset_key=? LIMIT 1',
+        [
+          id,
+          scope['consent_grant_id'],
+          scope['local_dataset_id'],
+          scope['contributor_fingerprint'],
+          scope['dataset_key'],
+        ],
+      );
+      if (evidenced.isEmpty) throw BackfillBlocked('no_prior_observation');
     }
     final result = await local(
       () async => capture(
