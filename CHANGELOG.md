@@ -1,3 +1,9 @@
+## 2026-11-15 — 복구 source의 전체 key·고립 queue 흔적 열거
+
+- 계약 optlink-4.2 c5ec3cb1을 대조해 모든 scope의 v3 state key를 읽는다. 원 validator에 연결되지 않거나 미지원인 잔존/미래 prefix를 empty·neutral로 숨기지 않고 원 bytes를 보존해 거절한다.
+- delivered/superseded queue만 남은 경우도 원 참조가 없으면 미확인이다. 개인 cursor·revision 제외 시험은 실제 표/meta를 사용하고, 미참조 pending queue append만 계속 별도로 허용한다.
+- 고립 prefix10종·고립 queue2종의 기존 false-empty 반례를 고정했다. 원 거절 열거를 빼는 변이는 실패하며, 관련 읽기/순수검증53건 통과·분석0. legacy 지원 확대와 전체14 source 통합은 계속한다.
+
 ## 2026-11-15 — legacy 원 owner·grant·관측 identity 검증 추출
 
 - 과거 owner·grant·DB·journal revision·content를 값으로 대조하는 원 proof 검사와 origin hash를 순수 함수로 추출했다. 현재 로그인으로 원 주인을 추정하지 않으며 정상 consumer도 같은 함수를 사용한다.

@@ -1,4 +1,4 @@
-// optlink-4.1 2e137089 (and optlink-4 3386e34d), R4/R6. Transport evidence only, never a recovery grant.
+// optlink-4.2 c5ec3cb1, 4.1 2e137089 and 4 3386e34d, R4/R6. Transport evidence only, never a recovery grant.
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -467,6 +467,67 @@ class _FrozenInspector {
         issue('unsupported_retained_proof');
         after = page.last['rid'] as int;
       }
+    }
+  }
+
+  Future<void> retainedQueueInventory() async {
+    if (!tables.contains('v3_source_queue')) return;
+    final info = await db.rawQuery('PRAGMA table_info(v3_source_queue)');
+    if (![
+      'position',
+      'scope',
+      'item_id',
+      'source_id',
+      'identity',
+      'source_state',
+      'delivery',
+    ].every((key) => info.any((row) => row['name'] == key))) {
+      issue('unsupported_queue_schema');
+      return;
+    }
+    final positionInfo = info.singleWhere((row) => row['name'] == 'position');
+    if (positionInfo['pk'] != 1 || positionInfo['type'] != 'INTEGER') {
+      issue('unsupported_queue_schema');
+      return;
+    }
+    if ((await db.rawQuery(
+      'SELECT 1 FROM v3_source_queue WHERE position<=0 LIMIT 1',
+    )).isNotEmpty) {
+      issue('queue_position_invalid');
+    }
+    var after = 0;
+    while (true) {
+      final page = await db.rawQuery(
+        "SELECT position,scope,item_id,delivery FROM v3_source_queue WHERE position>? AND delivery IS NOT 'pending' ORDER BY position LIMIT 20",
+        [after],
+      );
+      if (page.isEmpty) break;
+      for (final row in page) {
+        final args = [row['scope'], row['item_id']];
+        const columns = [
+          'scope',
+          'item_id',
+          'source_id',
+          'identity',
+          'source_state',
+        ];
+        final referenceId = _id(
+          'v3_source_queue',
+          'scope=? AND item_id=?',
+          args,
+          columns,
+        );
+        if (!['delivered', 'superseded'].contains(row['delivery'])) {
+          await rows('v3_source_queue', 'scope=? AND item_id=?', args);
+          issue('unsupported_queue_state', referenceId);
+        } else if (!refs.containsKey(referenceId)) {
+          // A durable/historical result without its original alias/proof is
+          // not an unsigned P append and cannot establish an empty inventory.
+          await rows('v3_source_queue', 'scope=? AND item_id=?', args);
+          issue('unsupported_orphan_queue', referenceId);
+        }
+      }
+      after = page.last['position'] as int;
     }
   }
 
@@ -970,6 +1031,11 @@ class _FrozenInspector {
         }.every((n) => columns.any((c) => c['name'] == n))) {
           issue('unsupported_state_schema');
         } else {
+          if ((await db.rawQuery(
+            "SELECT 1 FROM v3_client_state WHERE scope IS NULL OR key IS NULL OR scope='' OR key='' OR typeof(scope)<>'text' OR typeof(key)<>'text' LIMIT 1",
+          )).isNotEmpty) {
+            issue('state_address_invalid');
+          }
           rowCount =
               (await db.rawQuery(
                     'SELECT COUNT(*) n FROM v3_client_state',
@@ -978,12 +1044,16 @@ class _FrozenInspector {
           var afterScope = '', afterKey = '';
           while (true) {
             final page = await db.rawQuery(
-              "SELECT scope,key FROM v3_client_state WHERE (scope>? OR (scope=? AND key>?)) AND (key GLOB 'batch:*' OR key GLOB 'qbatch:*' OR key GLOB 'superseded:*' OR key GLOB 'renewal:*' OR key GLOB 'receipt_due:*' OR key GLOB 'tracking:*' OR key GLOB 'ack:*' OR key GLOB 'qack:*' OR key GLOB 'receipt:*' OR key GLOB 'completion_ref:*' OR key GLOB 'quarantined:*' OR key GLOB 'observation:*' OR key GLOB 'intent_item:*' OR key GLOB 'settlement:*' OR key GLOB 'head:*') ORDER BY scope,key LIMIT 20",
+              "SELECT scope,key FROM v3_client_state WHERE (scope>? OR (scope=? AND key>?)) ORDER BY scope,key LIMIT 20",
               [afterScope, afterScope, afterKey],
             );
             if (page.isEmpty) break;
             for (final row in page) {
               final scope = row['scope'] as String, key = row['key'] as String;
+              if (scope.isEmpty || key.isEmpty) {
+                await _FrozenReadState(db, scope, this).read(key);
+                continue;
+              }
               try {
                 if (key.startsWith('batch:') ||
                     key.startsWith('qbatch:') ||
@@ -1011,7 +1081,7 @@ class _FrozenInspector {
                   await originalReferenceRoot(scope, key);
                 } else if (key.startsWith('head:')) {
                   await preparedRoot(scope, key);
-                } else {
+                } else if (key.startsWith('completion_ref:')) {
                   await completionRoot(scope, key);
                 }
               } on FormatException {
@@ -1023,8 +1093,35 @@ class _FrozenInspector {
             afterScope = page.last['scope'] as String;
             afterKey = page.last['key'] as String;
           }
+          afterScope = '';
+          afterKey = '';
+          while (true) {
+            final page = await db.rawQuery(
+              'SELECT scope,key FROM v3_client_state WHERE scope>? OR (scope=? AND key>?) ORDER BY scope,key LIMIT 20',
+              [afterScope, afterScope, afterKey],
+            );
+            if (page.isEmpty) break;
+            for (final row in page) {
+              final scope = row['scope'] as String, key = row['key'] as String;
+              final referenceId = _id('v3_client_state', 'scope=? AND key=?', [
+                scope,
+                key,
+              ], null);
+              if (refs.containsKey(referenceId)) continue;
+              final value = await _FrozenReadState(db, scope, this).read(key);
+              issue(
+                value == null || value['_v3_decode_error'] != null
+                    ? 'remaining_state_invalid'
+                    : 'unsupported_remaining_state',
+                referenceId,
+              );
+            }
+            afterScope = page.last['scope'] as String;
+            afterKey = page.last['key'] as String;
+          }
         }
       }
+      await retainedQueueInventory();
     } on FormatException {
       issue('source_format_invalid');
     } catch (_) {

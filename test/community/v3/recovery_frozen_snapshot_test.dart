@@ -88,8 +88,16 @@ void main() {
   test(
     'actual empty inventory, not an approval; SQL bytes/cursor/count and secure bytes do not change',
     () async {
-      await state.write('source_cursor', {'after': 'personal'});
-      await state.write('next_revision', {'value': 91});
+      await db.execute(
+        'CREATE TABLE v3_source_cursor(scope TEXT PRIMARY KEY,after_id TEXT,upper_id TEXT,complete INTEGER)',
+      );
+      await db.insert('v3_source_cursor', {
+        'scope': 'personal',
+        'after_id': 'personal',
+        'upper_id': 'upper',
+        'complete': 0,
+      });
+      await db.insert('meta', {'key': 'next_revision', 'value': '91'});
       final before = await bytes(), rows = await db.query('v3_client_state');
       final s = await inspect();
       expect(s.disposition, RecoveryFrozenDisposition.empty);
@@ -142,11 +150,17 @@ void main() {
     () async {
       final id = await seedBody();
       final s = await inspect();
-      await state.write('source_cursor', {'after': 'new'});
-      await state.write('next_revision', {'value': 999});
+      await db.insert('meta', {'key': 'next_revision', 'value': '999'});
       await db.execute(
-        'CREATE TABLE v3_source_queue(scope TEXT,item_id TEXT,source_id TEXT,identity TEXT,source_state TEXT)',
+        'CREATE TABLE v3_source_cursor(scope TEXT PRIMARY KEY,after_id TEXT,upper_id TEXT,complete INTEGER)',
       );
+      await db.insert('v3_source_cursor', {
+        'scope': 'personal',
+        'after_id': 'new',
+        'upper_id': 'upper',
+        'complete': 0,
+      });
+      await V3SourceQueue(db, 'new', current: (_) async => true).initialize();
       await db.insert('v3_source_queue', {
         'scope': 'new',
         'item_id': 'P',
@@ -460,11 +474,18 @@ void main() {
       final stream = StreamIterator(readRecoveryFrozenSigningPayloads(db, s));
       expect(await stream.moveNext(), true);
       // Simulates native verification paused at the yielded original payload.
-      await state
-          .write('source_cursor', {'after': 'while-native-paused'})
+      await db
+          .insert('meta', {
+            'key': 'personal_source_cursor',
+            'value': 'while-native-paused',
+          })
           .timeout(const Duration(seconds: 2));
       expect(
-        (await state.read('source_cursor'))!['after'],
+        (await db.query(
+          'meta',
+          where: 'key=?',
+          whereArgs: ['personal_source_cursor'],
+        )).single['value'],
         'while-native-paused',
       );
       expect(
@@ -594,6 +615,80 @@ void main() {
       );
     },
   );
+  for (final address in [('', ''), ('old-scope', '')]) {
+    test(
+      'malformed empty state address $address is invalid even below scan lower bound',
+      () async {
+        await db.insert('v3_client_state', {
+          'scope': address.$1,
+          'key': address.$2,
+          'value': '{}',
+        });
+        expect(
+          (await inspect()).disposition,
+          RecoveryFrozenDisposition.invalid,
+        );
+      },
+    );
+  }
+  for (final delivery in ['delivered', 'superseded']) {
+    test(
+      'unreferenced historical queue $delivery is not empty; only unsigned pending append is P',
+      () async {
+        final queue = V3SourceQueue(
+          db,
+          'old-scope',
+          current: (_) async => true,
+        );
+        await queue.initialize();
+        await db.insert('v3_source_queue', {
+          'scope': queue.scope,
+          'item_id': 'old-item',
+          'source_id': 'source',
+          'identity': v3SourceIdentity(
+            sourceId: 'source',
+            state: 'ready',
+            rawSha256: 'a' * 64,
+            supplementSha256: 'b' * 64,
+          ),
+          'source_state': 'ready',
+          'delivery': delivery,
+        });
+        final before = await bytes();
+        final s = await inspect();
+        expect(s.disposition, RecoveryFrozenDisposition.unsupported);
+        expect(s.referenceIds, isNotEmpty);
+        expect(await bytes(), before);
+      },
+    );
+  }
+  for (final key in [
+    'qguard:original',
+    'qintent:original:event',
+    'handoff:original:queue:item',
+    'binding_recovery:original',
+    'repair:original',
+    'blocked:original',
+    'protocol_wait:original',
+    'capture_link:original',
+    'late_ack:original:digest',
+    'future-unassigned:original',
+  ]) {
+    test(
+      'all-scope residual $key never silently becomes empty or neutral',
+      () async {
+        await SqlV3State(
+          db,
+          'old-scope',
+        ).write(key, {'original': 'retained-only'});
+        final before = await bytes();
+        final s = await inspect();
+        expect(s.disposition, RecoveryFrozenDisposition.unsupported);
+        expect(s.referenceIds, isNotEmpty);
+        expect(await bytes(), before);
+      },
+    );
+  }
   test(
     'retained legacy proof on its own is preserved and unsupported, never empty; unsigned scan alone is not proof',
     () async {
