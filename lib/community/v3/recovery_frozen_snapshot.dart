@@ -134,10 +134,11 @@ final class RecoveryFrozenSnapshot {
   final RecoveryFrozenDisposition disposition;
   final String authorityDigest, frozenDigest;
   final bool stateTablePresent;
-  final int frozenRequestCount,
-      remoteUnknownCount,
-      preservedInactiveCount,
-      observedStateRowCount;
+
+  /// Retained signing-body ROW count (copies may share one request). Zero is
+  /// NOT empty/F0: completed tracking, heads, secure or legacy proof may remain.
+  final int frozenRequestCount;
+  final int remoteUnknownCount, preservedInactiveCount, observedStateRowCount;
   final Map<String, _Reference> _references;
   final List<_BodyAddress> _bodies;
   final Map<String, RecoveryFrozenSequenceBound> scopeSequenceBounds;
@@ -525,18 +526,22 @@ class _FrozenInspector {
 
   Future<void> sourceReferences(
     _FrozenReadState view,
-    Map<String, Object?> event,
-  ) async {
+    Map<String, Object?> event, {
+    String headNamespace = '',
+  }) async {
     final id = event['event_id'], source = event['source_report_id'];
     if (id is! String || source is! String) {
       issue('event_shape');
       return;
     }
-    final head = await view.read('head:$source');
+    final observation = await view.read('observation:$id');
+    final namespace = observation?['head_namespace'] is String
+        ? observation!['head_namespace'] as String
+        : headNamespace;
+    final head = await view.read('head:$namespace$source');
     await view.read('rev:$source');
     await view.read('blocked:$id');
     await view.read('repair:$id');
-    final observation = await view.read('observation:$id');
     if (head?['event'] is Map) {
       final e = (head!['event'] as Map).cast<String, Object?>();
       if (e['source_report_id'] != source) issue('head_source_mismatch');
@@ -629,19 +634,12 @@ class _FrozenInspector {
         s = await view.read('superseded:$id');
     if (q != null || s != null) {
       inactive++;
-      issue('unsupported_inactive_frozen', rootId);
-      return;
     }
     final body = nested
         ? (record?['body'] as Map?)?.cast<String, Object?>()
         : record;
     if (body == null) {
       issue('frozen_body_missing', rootId);
-      return;
-    }
-    if (body['purpose'] == 'campaign') {
-      inactive++;
-      issue('unsupported_retired_frozen', rootId);
       return;
     }
     if (body['_v3_decode_error'] != null) {
@@ -653,6 +651,19 @@ class _FrozenInspector {
       );
       return;
     }
+    if (key.startsWith('superseded:') && body['events'] is! List) {
+      final other =
+          await view.read('batch:$id') ??
+          await view.read('qbatch:$id') ??
+          await view.read('renewal:$id');
+      if (other == null) {
+        issue('unsupported_orphan_reference', rootId);
+      }
+      return;
+    }
+    if (body['purpose'] == 'campaign') {
+      inactive++;
+    }
     if (body['storage_version'] != null && body['storage_version'] != 3 ||
         body['protocol'] is int && body['protocol'] != 3) {
       issue('unsupported_frozen_storage', rootId);
@@ -663,9 +674,8 @@ class _FrozenInspector {
       issue('frozen_scope_shape', rootId);
       return;
     }
-    final ack = await view.read('ack:$id');
-    final decision = await inspectV3ResumeReadOnly(
-      state: view,
+    final ack = await view.read('ack:$id') ?? await view.read('qack:$id');
+    final decision = inspectV3FrozenBodyReadOnly(
       id: id,
       body: body,
       ack: ack,
@@ -685,7 +695,13 @@ class _FrozenInspector {
     }
     validateV3RawEvents(body);
     final event = v3SingleFrozenEvent(body)!;
-    await sourceReferences(view, event);
+    await sourceReferences(
+      view,
+      event,
+      headNamespace: event['head_namespace'] is String
+          ? event['head_namespace'] as String
+          : '',
+    );
     final receipt = await view.read('receipt:$id'),
         recovery = await view.read('binding_recovery:$id');
     if (receipt != null) {
@@ -744,7 +760,6 @@ class _FrozenInspector {
     }
     if (tracking['purpose'] == 'campaign') {
       inactive++;
-      return;
     }
     final event = (tracking['event'] as Map?)?.cast<String, Object?>(),
         requestId = tracking['request_id'],
@@ -764,7 +779,13 @@ class _FrozenInspector {
       'request_id': requestId,
       'events': [event],
     }, digest);
-    await sourceReferences(view, event);
+    await sourceReferences(
+      view,
+      event,
+      headNamespace: tracking['head_namespace'] is String
+          ? tracking['head_namespace'] as String
+          : '',
+    );
     final receipt = await view.read('receipt:$id'),
         due = await view.read('receipt_due:$id');
     if (receipt != null) {
@@ -882,8 +903,8 @@ class _FrozenInspector {
       issue('orphan_reference_invalid');
       return;
     }
-    final id = key.startsWith('observation:')
-        ? key.substring(12)
+    final id = key.startsWith('observation:') || key.startsWith('quarantined:')
+        ? key.substring(key.indexOf(':') + 1)
         : value['event_id'];
     if (id is! String || id.isEmpty) {
       issue('orphan_reference_invalid');
@@ -892,6 +913,7 @@ class _FrozenInspector {
     final body =
         await view.read('batch:$id') ??
         await view.read('qbatch:$id') ??
+        await view.read('superseded:$id') ??
         await view.read('renewal:$id');
     final tracking = await view.read('tracking:$id');
     if (body != null || tracking != null) {
@@ -921,12 +943,16 @@ class _FrozenInspector {
     }
     if ((event['metadata'] as Map?)?['collection_purpose'] == 'campaign') {
       inactive++;
-      return;
     }
     validateV3RawEvents({
       'events': [event],
     });
-    await sourceReferences(view, event);
+    final source = event['source_report_id'] as String;
+    await sourceReferences(
+      view,
+      event,
+      headNamespace: key.substring(5, key.length - source.length),
+    );
   }
 
   Future<RecoveryFrozenSnapshot> inspect() async {
@@ -952,7 +978,7 @@ class _FrozenInspector {
           var afterScope = '', afterKey = '';
           while (true) {
             final page = await db.rawQuery(
-              "SELECT scope,key FROM v3_client_state WHERE (scope>? OR (scope=? AND key>?)) AND (key GLOB 'batch:*' OR key GLOB 'qbatch:*' OR key GLOB 'renewal:*' OR key GLOB 'receipt_due:*' OR key GLOB 'tracking:*' OR key GLOB 'ack:*' OR key GLOB 'receipt:*' OR key GLOB 'completion_ref:*' OR key GLOB 'observation:*' OR key GLOB 'intent_item:*' OR key GLOB 'settlement:*' OR (key GLOB 'head:*' AND NOT EXISTS(SELECT 1 FROM v3_client_state origin WHERE origin.scope=v3_client_state.scope AND origin.key IN ('batch:'||CASE WHEN json_valid(v3_client_state.value) THEN json_extract(v3_client_state.value,'\$.event.event_id') END,'renewal:'||CASE WHEN json_valid(v3_client_state.value) THEN json_extract(v3_client_state.value,'\$.event.event_id') END,'tracking:'||CASE WHEN json_valid(v3_client_state.value) THEN json_extract(v3_client_state.value,'\$.event.event_id') END,'ack:'||CASE WHEN json_valid(v3_client_state.value) THEN json_extract(v3_client_state.value,'\$.event.event_id') END)))) ORDER BY scope,key LIMIT 20",
+              "SELECT scope,key FROM v3_client_state WHERE (scope>? OR (scope=? AND key>?)) AND (key GLOB 'batch:*' OR key GLOB 'qbatch:*' OR key GLOB 'superseded:*' OR key GLOB 'renewal:*' OR key GLOB 'receipt_due:*' OR key GLOB 'tracking:*' OR key GLOB 'ack:*' OR key GLOB 'qack:*' OR key GLOB 'receipt:*' OR key GLOB 'completion_ref:*' OR key GLOB 'quarantined:*' OR key GLOB 'observation:*' OR key GLOB 'intent_item:*' OR key GLOB 'settlement:*' OR key GLOB 'head:*') ORDER BY scope,key LIMIT 20",
               [afterScope, afterScope, afterKey],
             );
             if (page.isEmpty) break;
@@ -961,29 +987,25 @@ class _FrozenInspector {
               try {
                 if (key.startsWith('batch:') ||
                     key.startsWith('qbatch:') ||
+                    key.startsWith('superseded:') ||
                     key.startsWith('renewal:')) {
                   await bodyRoot(scope, key, key.startsWith('renewal:'));
                 } else if (key.startsWith('receipt_due:') ||
                     key.startsWith('tracking:') ||
                     key.startsWith('ack:') ||
+                    key.startsWith('qack:') ||
                     key.startsWith('receipt:')) {
                   await _FrozenReadState(db, scope, this).read(key);
                   final id = key.substring(key.indexOf(':') + 1);
-                  if (await _FrozenReadState(
-                            db,
-                            scope,
-                            this,
-                          ).read('batch:$id') ==
-                          null &&
-                      await _FrozenReadState(
-                            db,
-                            scope,
-                            this,
-                          ).read('renewal:$id') ==
-                          null) {
+                  final view = _FrozenReadState(db, scope, this);
+                  if (await view.read('batch:$id') == null &&
+                      await view.read('renewal:$id') == null &&
+                      await view.read('qbatch:$id') == null &&
+                      await view.read('superseded:$id') == null) {
                     await trackingRoot(scope, id);
                   }
-                } else if (key.startsWith('observation:') ||
+                } else if (key.startsWith('quarantined:') ||
+                    key.startsWith('observation:') ||
                     key.startsWith('intent_item:') ||
                     key.startsWith('settlement:')) {
                   await originalReferenceRoot(scope, key);

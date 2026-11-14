@@ -408,6 +408,9 @@ void main() {
     'observation:broken',
     'intent_item:broken',
     'settlement:broken',
+    'quarantined:broken',
+    'superseded:broken',
+    'qack:broken',
   ]) {
     test(
       'standalone $key cannot be mistaken for empty, normal loader cleanup is never run',
@@ -474,26 +477,123 @@ void main() {
   );
   for (final marker in ['quarantined', 'superseded', 'campaign']) {
     test(
-      'retained $marker signing body is nonempty preserved unsupported, never fabricated F0',
+      'retained $marker original signing body is supported without resending or rewriting',
       () async {
         final id = await seedBody();
+        var original = (await state.read('batch:$id'))!;
         if (marker == 'campaign') {
-          await state.write('batch:$id', {
-            ...(await state.read('batch:$id'))!,
+          original = {
+            ...original,
             'purpose': 'campaign',
             'campaign_generation': 1,
             'manifest_version': 'old',
-          });
+          };
+          await state.write('batch:$id', original);
+        } else if (marker == 'superseded') {
+          await state.write('superseded:$id', original);
+          await state.remove('batch:$id');
         } else {
-          await state.write('$marker:$id', {'reason': 'historical'});
+          await state.write('qbatch:$id', original);
+          await state.write('quarantined:$id', {
+            'reason': 'historical',
+            'payload_ref': 'qbatch:$id',
+          });
+          await state.remove('batch:$id');
         }
-        final before = await bytes(), s = await inspect();
-        expect(s.disposition, RecoveryFrozenDisposition.unsupported);
+        final before = await bytes(),
+            rows = await db.query('v3_client_state'),
+            s = await inspect();
+        expect(s.disposition, RecoveryFrozenDisposition.remoteUnknown);
         expect(s.referenceIds, isNotEmpty);
+        final payloads = await readRecoveryFrozenSigningPayloads(
+          db,
+          s,
+        ).toList();
+        expect(payloads, isNotEmpty);
+        for (final payload in payloads) {
+          expect(
+            payload.signingBytes,
+            signingBytes('POST', '/community-ingest-v3', original),
+          );
+          expect(payload.signature, original['signature']);
+          expect(payload.sequence, 12);
+        }
+        expect(await db.query('v3_client_state'), rows);
         expect(await bytes(), before);
       },
     );
   }
+  test(
+    'completed campaign retains exact tracking/ACK/receipt/head without resurrecting an original signature or consuming it as normal success',
+    () async {
+      final id = await seedBody();
+      final original = {
+        ...(await state.read('batch:$id'))!,
+        'purpose': 'campaign',
+        'campaign_generation': 3,
+        'manifest_version': 'history',
+      };
+      final event = (original['events'] as List).single as Map;
+      final api = f.Api()..receiptState = 'published';
+      final ack = await api.post(
+        '/community-ingest-v3',
+        original,
+        compressed: true,
+      );
+      final receipt =
+          ((await api.post('/receipts', {
+                        'event_ids': [id],
+                      }))['results']
+                      as List)
+                  .single
+              as Map<String, Object?>;
+      await state.write('ack:$id', ack);
+      await state.write('receipt:$id', receipt);
+      const ns = 'campaign:3:a2:';
+      await state.write('head:$ns${event['source_report_id']}', {
+        'revision': 1,
+        'event': event,
+        'head_namespace': ns,
+      });
+      await state.write('tracking:$id', {
+        'event_id': id,
+        'event': {
+          for (final key in [
+            'event_id',
+            'source_report_id',
+            'source_revision',
+            'supplement_sha256',
+          ])
+            key: event[key],
+          'raw': {'sha256': (event['raw'] as Map)['sha256']},
+        },
+        'purpose': 'campaign',
+        'head_namespace': ns,
+        'request_id': original['request_id'],
+        'request_digest': v3HashForRequest(original),
+        'ack': ack,
+        'account_id': original['account_id'],
+        'dataset_key': original['dataset_key'],
+      });
+      await state.remove('batch:$id');
+      final before = await bytes(), s = await inspect();
+      expect(s.disposition, RecoveryFrozenDisposition.coherent);
+      expect(s.frozenRequestCount, 0);
+      expect(s.referenceIds, isNotEmpty);
+      expect(await readRecoveryFrozenSigningPayloads(db, s).toList(), isEmpty);
+      expect(await bytes(), before);
+      expect(await state.read('batch:$id'), isNull);
+      await state.write('receipt:$id', {
+        ...receipt,
+        'content': {...(receipt['content'] as Map), 'raw_sha256': '0' * 64},
+      });
+      expect((await inspect()).disposition, RecoveryFrozenDisposition.invalid);
+      expect(
+        await recheckRecoveryFrozenSnapshot(db, s),
+        RecoveryFrozenRecheck.frozenChanged,
+      );
+    },
+  );
   test(
     'retained legacy proof on its own is preserved and unsupported, never empty; unsigned scan alone is not proof',
     () async {

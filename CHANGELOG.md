@@ -1,3 +1,9 @@
+## 2026-11-15 — 역사 원 서명·완료 근거의 읽기 전용 지원
+
+- 온전한 campaign·격리 qbatch·superseded 원 서명 본문을 정상 경로와 같은 순수 validator로 검사한다. 완료된 역사 tracking/ACK/receipt/head도 원 correlation을 검사하며 정상 전송/M으로 재채택하지 않는다.
+- batch가 제거되고 superseded 본문만 남은 실제 형태를 놓쳐 empty가 되던 hook 결함을 반례로 고정해 수리했다. 모든 head·qack·quarantine 원 참조를 읽고, 서명 본문 행 수0을 전체 증거 없음으로 해석하지 않는다.
+- 원 bytes·서명·sequence·SQL 보존과 기존 upload를 포함72건 통과, 분석0. superseded root를 빼는 변이는 empty 오판으로 실패했다. legacy H/proof·v1 역사 ACK 지원 추출은 계속 진행한다.
+
 ## 2026-11-14 — inactive 상태와 독립된 원 서명 본문 검증 추출
 
 - 기존 resume의 marker 우선 순서를 유지하면서 body·binding·ACK 판정을 순수 함수로 분리했다. 정상 경로와 역사 원문 읽기 검사가 같은 규칙을 사용하며 전송·저장 변화는 없다.
