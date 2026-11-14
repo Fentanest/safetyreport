@@ -114,18 +114,77 @@ step and `admit` are serialized on the gate lock, so a start either commits befo
 
 ### 3.3 Admissible release of a bound lease
 
-1. Live original consumer `dbRelease` after the raw open/SQL/migration/UUID futures of the
-   bootstrap actually completed (raw future join through ControlStorageScope; a timeout
-   wrapper does not count). For a shared singleton connection only the bootstrap's
-   borrowed `scope:` lease ends; the connection is not force-closed.
-2. `dbReclaimFinish` that releases it from helper evidence (existing rule: handle in
-   `closedIds`, reservation cancelled/failed/closed per receipt or exit evidence).
+**A bootstrap record may be released by orphan reclaim only on evidence covering ALL actual
+work enrolled in that body. A cancelled/reused open reservation proves only that open's
+disposition and is insufficient for body drain. The helper must bind the scope to its
+admitted SQL/children/finalizers and acknowledge their quiescence, or actual helper
+exit/close must establish that scope's full termination. Live dbRelease still requires the
+original raw body join. A cached/reused connection remains borrowed; unrelated work is not
+force-closed.**
+
+1. Live original consumer `dbRelease` after the raw body joined (every open/SQL/migration/
+   UUID future of that body completed; a timeout wrapper does not count). Recorded as
+   evidence `raw_join`.
+2. `dbReclaimFinish` releasing it ONLY when the helper reported that scope `quiescent`
+   through the authenticated settle of 3.4, or the helper's actual exit/close evidence lists
+   that scope as terminated. Recorded as evidence `orphan_scope_quiescent` /
+   `helper_exit_scope_terminated` — kept distinct from `raw_join`. Open-reservation states
+   (`reserved`/`cancelled`/`reused`/`opened`/`failed`) are never body evidence.
 3. Nothing else: engine detach, `detachAfterQueue`, plugin detach, helper `ping` failure,
-   kill request, timeout or B's beginBootstrap is never a release.
+   kill request, timeout, a caller-supplied rid or B's beginBootstrap is never a release.
+4. Creator/file work: helper quiescence never states that an app_file_storage publish/file
+   queue ended. A body that touched creator/publication also needs that queue actually
+   drained (owner left its `detachAfterQueue` barrier) AND the journal op in a durable state;
+   SQL rollback cancels only uncommitted schema/UUID work. Durable creation receipt, link/
+   `target_durable`/published are never undone; the same original op confirms/resumes them.
+   A normal publication is never deleted as "failed".
 
 Helper exit evidence for a host named by a bound lease must not be forgotten
 (`referencedHosts` already counts every lease; the bound lease is an ordinary lease).
 The engine-start reclaim and B's preparation entry run the community family reclaim too.
+
+### 3.4 Helper body activity scope (sqflite_common_ffi helper patch)
+
+- **Scope = the record's rid.** The helper keeps `_SrScope{rid, engine binding, state
+  open|sealed|quiescent|busy|unknown, inFlight, transactions, cursors, children}`.
+- **Binding to actual resources, not to a zone.** Every helper request issued by the body
+  carries `srScope: rid`; the helper binds to that scope every DB handle opened, transaction
+  begun, cursor opened and raw child worker registered under it (parent scope recorded on
+  the resource). A later request that continues such a resource (SQL in its transaction,
+  cursor step/close, COMMIT/ROLLBACK, child start) must present the same scope; otherwise it
+  is refused. Omitting `srScope` or presenting a new rid cannot continue an enrolled
+  resource. A Future callback in another zone or another isolate is never assumed to carry
+  the scope; outside isolates receive only the authenticated original child binding.
+- **Transaction ownership.** The scope owns a transaction as {DB handle id, handle
+  incarnation, actual helper transaction id/state, scope}. The helper's existing
+  transaction management state is used (not a `BEGIN` text search), including batch,
+  SQLite automatic rollback after a failure, and savepoints. Other scopes and untagged calls
+  cannot join that transaction.
+- **Seal / ROLLBACK permission.** Rollback does not require proving engine death. Once the
+  original scope is permanently revoked/sealed and the helper refuses every later SQL,
+  COMMIT and new child of that scope — even if only the plugin detached and the Dart body is
+  alive — the helper may roll back an uncommitted transaction the scope EXCLUSIVELY owns.
+  Switching to a new scope to keep writing is also refused. A caller-supplied rid or a
+  detach notice alone never rolls back another live scope: settle requires the native-issued
+  reclaim claim plus the original host/rid/engine binding of the record.
+- **`srSettleScope` order.** (a) Under the global handler lock only: atomically seal the
+  scope and return; no waiting for inFlight 0 or a DB lock while holding it. (b) Queued
+  requests of the scope are refused at their execution-time admission. (c) Outside the
+  global lock, wait for already-running requests whose completion lowers inFlight. (d) For
+  each owned transaction, under that DB's handler lock, recheck that it is STILL that
+  original transaction; if it already committed or is another transaction, preserve the
+  result (no mistaken rollback); otherwise ROLLBACK and confirm actual autocommit before
+  removing ownership. (e) Cancel registered-not-started children; join started children to
+  their actual close/exit; close cursors. (f) `quiescent` only when inFlight 0, no owned
+  transaction, cursor or child remains. A failed rollback/close or an unknown child is
+  `busy`/`unknown`, never `quiescent`. Rollback is cancellation of uncommitted work, not
+  business success.
+- **Exit evidence.** The helper's self-close (P10) adds `scopes:{rid: terminated|busy}`; a
+  scope is terminated only if all its handles closed and no child remains.
+- **Personal family.** `controlRecoverySource` on the personal family is bound to the
+  existing coordinator activity connection (its range blocks drain/exchange), never a
+  lock-free record.
+- Not implemented → that coverage is INCOMPLETE and release-blocking.
 
 ## 4. Native rundown and B's continuation
 
@@ -380,7 +439,11 @@ onTaskStopped ok/failing, AppExit pop after completion. Mutations, each must fai
 detach deletes cap immediately; skip storage registration; drained before actual close;
 remove original cap CAS; restore pending false return; remove legacy stop handler;
 ignore root refs; epoch rewrite. A scalar `engineGone`/`io=0` host injection is not
-evidence. Astra correction-48 additions: (B1) another engine presenting A's valid
+evidence. Helper scope (Astra direction Q1): cached/reused DB with a transaction/SQL
+latch → plugin-only detach (Dart alive) → seal → late COMMIT refused → original tx rolled
+back and autocommit confirmed → quiescent; another scope's transaction unchanged; a raw
+worker or cursor latch keeps quiescent 0; a file publish latch or a failed rollback keeps
+drain 0. Astra correction-48 additions: (B1) another engine presenting A's valid
 capability first is refused and A's gate is unchanged; failure after admit before lease
 record rolls back exactly; reply loss after record is reclaimed only by helper evidence.
 (B2) release-before-seal drains at seal; B reclaim 0 then A release/CAS wakes B once;

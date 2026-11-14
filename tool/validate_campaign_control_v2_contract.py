@@ -395,6 +395,8 @@ assert orphan['waiter']['identity'] == 'waiterId' and orphan['waiter']['lossReco
 assert orphan['waiter']['generationFence'] == 'single_monotone_per_session' and orphan['waiter']['retiredOnLowerGeneration'] == 'Retired'
 assert orphan['ticketPurpose']['rootSummary'] == ['nonBootstrapUse', 'retiredUnknownLatch']
 assert orphan['coverageWaiting'] == 'INCOMPLETE_release_blocking'
+assert {'open_reservation_cancelled', 'open_reservation_reused', 'caller_supplied_rid'} <= set(orphan['notRelease'])
+assert orphan['helperScope']['method'] == 'srSettleScope' and 'quiescent' in orphan['helperScope']['states']
 assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']
 assert 'DetachedBootstrapDrained' in orphan['terminalTransitions']
 assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['storageBridge']['family'] == 'community.db'
@@ -404,7 +406,7 @@ assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
 assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
 assert len(set(orphan['requiredMutations'])) == 8
 doc = (folder / orphan['document']).read_text()
-for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage', 'One waiterId identifies one wait generation', 'Retired fence', 'Transport retry trigger', 'INCOMPLETE and a release-blocking', 'read-only result fenced/discarded', 'retiredUnknownLatch']:
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage', 'One waiterId identifies one wait generation', 'Retired fence', 'Transport retry trigger', 'INCOMPLETE and a release-blocking', 'read-only result fenced/discarded', 'retiredUnknownLatch', 'only on evidence covering ALL actual', 'STILL that\n  original transaction', 'Rollback does not require proving engine death']:
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()

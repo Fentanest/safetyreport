@@ -7874,16 +7874,20 @@
     },
     "admissibleRelease": [
       "live_dbRelease_after_raw_join",
-      "dbReclaimFinish_helper_evidence"
+      "dbReclaimFinish_helper_scope_quiescent",
+      "dbReclaimFinish_helper_exit_scope_terminated"
     ],
     "notRelease": [
-      "engine_detach",
+      "caller_supplied_rid",
       "detachAfterQueue",
-      "plugin_detach",
+      "engine_detach",
       "helper_ping_failure",
       "kill_request",
-      "timeout",
-      "other_engine_beginBootstrap"
+      "open_reservation_cancelled",
+      "open_reservation_reused",
+      "other_engine_beginBootstrap",
+      "plugin_detach",
+      "timeout"
     ],
     "sourceLostDisposition": {
       "appliesTo": "bootstrap_only_root",
@@ -7966,6 +7970,29 @@
       }
     },
     "recoverySourceCoverageRows": 6,
-    "coverageWaiting": "INCOMPLETE_release_blocking"
+    "coverageWaiting": "INCOMPLETE_release_blocking",
+    "helperScope": {
+      "file": "third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart",
+      "method": "srSettleScope",
+      "states": [
+        "open",
+        "sealed",
+        "quiescent",
+        "busy",
+        "unknown"
+      ],
+      "binds": [
+        "db_handle",
+        "transaction",
+        "cursor",
+        "child_worker"
+      ],
+      "rollback": "exclusively_owned_uncommitted_after_permanent_seal_with_native_claim",
+      "evidenceKinds": [
+        "raw_join",
+        "orphan_scope_quiescent",
+        "helper_exit_scope_terminated"
+      ]
+    }
   }
 }
