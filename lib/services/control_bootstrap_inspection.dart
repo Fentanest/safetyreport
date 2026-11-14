@@ -32,7 +32,11 @@ import 'file_storage.dart';
 import 'local_db_service.dart';
 
 /// 한 항목의 읽기 결과. 값(value)은 있을 때만 채운다.
-enum BootstrapItemState { present, absent, unreadable }
+///
+/// present / absent / unreadable에 더해 malformed가 있다: 읽기는 성공했으나
+/// 내용이 형식에 맞지 않아 증거로 쓸 수 없을 때다. malformed도 거절 상태지
+/// 없음이 아니다(추정으로 없음으로 내리지 않는다).
+enum BootstrapItemState { present, absent, unreadable, malformed }
 
 final class BootstrapItem {
   const BootstrapItem(this.state, [this.value]);
@@ -49,6 +53,7 @@ final class BootstrapItem {
 
 const _absent = BootstrapItem(BootstrapItemState.absent);
 const _unreadable = BootstrapItem(BootstrapItemState.unreadable);
+const _malformed = BootstrapItem(BootstrapItemState.malformed);
 
 /// 읽기 전용 관찰 묶음. 판정이 아니라 관찰값이다.
 final class OwnerBootstrapInspection {
@@ -66,6 +71,7 @@ final class OwnerBootstrapInspection {
     required this.personalDb,
     required this.personalOwner,
     required this.personalPending,
+    required this.personalRestart,
     required this.personalPhase,
     required this.configurationRevision,
     required this.prefsV10Migrated,
@@ -122,6 +128,11 @@ final class OwnerBootstrapInspection {
   /// 계정 변경 pending 키의 존재 여부만.
   final BootstrapItem personalPending;
 
+  /// 계정 변경 뒤 재시작 필요 표시(`official_account_restart_required`).
+  /// `true`만 positive, `false`·없음은 absent, 그 밖의 값은 malformed다
+  /// (계약 4.3 personal.restart).
+  final BootstrapItem personalRestart;
+
   /// 개인 phase. 값은 stage·remote_disposition·operation/target 유무만 담는다
   /// (백업 경로는 담지 않는다). 파손은 unreadable.
   final BootstrapItem personalPhase;
@@ -158,6 +169,7 @@ final class OwnerBootstrapInspection {
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
+    'personal_restart': personalRestart.values,
     'personal_phase': personalPhase.values,
     'configuration_revision': configurationRevision.values,
     'prefs_v10': prefsV10Migrated.values,
@@ -265,10 +277,14 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       try {
         if (await tableExists('auth_transition_preparation')) {
           final rows = await db.query('auth_transition_preparation');
-          preparationCount = BootstrapItem(
-            BootstrapItemState.present,
-            rows.length,
-          );
+          // 계약 4.3 sql.auth_preparation: 행이 있어야 positive, 빈 표는
+          // neutral(absent)이다. 0을 present로 뭉개지 않는다.
+          preparationCount = rows.isEmpty
+              ? _absent
+              : BootstrapItem(
+                  BootstrapItemState.present,
+                  rows.length,
+                );
         } else {
           preparationCount = _absent;
         }
@@ -303,8 +319,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           sharedChangeRecord = _absent;
         } else {
           final raw = rows.single['value'];
-          if (raw is! String) {
-            sharedChangeRecord = _unreadable;
+          // 계약 4.3 meta.shared_change: neutral은 "absent only". 빈 값·
+          // 비문자열·형식 위반은 malformed다(없음으로 내리지 않는다).
+          if (raw is! String || raw.isEmpty) {
+            sharedChangeRecord = _malformed;
           } else {
             try {
               final record = jsonDecode(raw) as Map;
@@ -314,7 +332,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
                 'remote_disposition': record['remote_disposition'],
               });
             } catch (_) {
-              sharedChangeRecord = _unreadable;
+              sharedChangeRecord = _malformed;
             }
           }
         }
@@ -322,28 +340,47 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         sharedChangeRecord = _unreadable;
       }
 
-      try {
-        final rows = await db.query(
-          'meta',
-          columns: ['value'],
-          where: 'key = ?',
-          whereArgs: ['creation_receipt'],
-        );
-        if (rows.isEmpty) {
-          creationReceipt = _absent;
-        } else {
+      // 계약 4.3 owner.creation: creation_receipt와 control_creation_v1 중
+      // 어느 쪽이든 유효한 현행 receipt면 positive다. 둘 다 없으면 absent,
+      // 무효한 기록이 하나라도 있으면 malformed, 읽기 실패는 unreadable이다.
+      // control_creation_v1을 쓰는 코드는 없으므로(QUESTION Q-owner-creation-key)
+      // 같은 v1 모양으로만 읽는다.
+      Future<BootstrapItem> receiptItem(String key) async {
+        try {
+          final rows = await db!.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: [key],
+          );
+          if (rows.isEmpty) return _absent;
           final raw = rows.single['value'];
-          if (raw is! String) {
-            creationReceipt = _unreadable;
-          } else {
-            final receipt = CommunityCreationReceipt.parse(raw);
-            creationReceipt = receipt == null
-                ? _unreadable
-                : BootstrapItem(BootstrapItemState.present, receipt.toValues());
-          }
+          if (raw is! String || raw.isEmpty) return _malformed;
+          final receipt = CommunityCreationReceipt.parse(raw);
+          if (receipt == null) return _malformed;
+          return BootstrapItem(
+            BootstrapItemState.present,
+            {...receipt.toValues(), 'key': key},
+          );
+        } catch (_) {
+          return _unreadable;
         }
-      } catch (_) {
+      }
+
+      final primaryReceipt = await receiptItem('creation_receipt');
+      final secondaryReceipt = await receiptItem('control_creation_v1');
+      if (primaryReceipt.state == BootstrapItemState.present) {
+        creationReceipt = primaryReceipt;
+      } else if (secondaryReceipt.state == BootstrapItemState.present) {
+        creationReceipt = secondaryReceipt;
+      } else if (primaryReceipt.state == BootstrapItemState.malformed ||
+          secondaryReceipt.state == BootstrapItemState.malformed) {
+        creationReceipt = _malformed;
+      } else if (primaryReceipt.state == BootstrapItemState.unreadable ||
+          secondaryReceipt.state == BootstrapItemState.unreadable) {
         creationReceipt = _unreadable;
+      } else {
+        creationReceipt = _absent;
       }
     } catch (_) {
       // 파일을 열지 못하면 전부 unreadable이다(없음 아님).
@@ -358,6 +395,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var personalDb = _unreadable;
   var personalOwner = _unreadable;
   var personalPending = _unreadable;
+  var personalRestart = _unreadable;
   var personalPhase = _unreadable;
   try {
     final personalPath = await LocalDbService.getDbPath();
@@ -418,31 +456,59 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           personalPending = await syncMetaItem(
             LocalDbService.officialChangePendingKey,
           );
+          // 계약 4.3 personal.pending: positive는 nonempty, neutral은 absent
+          // only. 빈 문자열은 malformed다.
           if (personalPending.state == BootstrapItemState.present) {
-            personalPending = const BootstrapItem(BootstrapItemState.present);
+            personalPending = (personalPending.value as String).isEmpty
+                ? _malformed
+                : const BootstrapItem(BootstrapItemState.present);
+          }
+          final restartItem = await syncMetaItem(
+            LocalDbService.officialRestartKey,
+          );
+          // 계약 4.3 personal.restart: 'true'만 positive, 'false'·없음은
+          // neutral(absent), 그 밖의 값은 malformed다.
+          if (restartItem.state != BootstrapItemState.present) {
+            personalRestart = restartItem;
+          } else {
+            final flag = restartItem.value as String;
+            personalRestart = flag == 'true'
+                ? const BootstrapItem(BootstrapItemState.present)
+                : (flag == 'false' ? _absent : _malformed);
           }
           final phaseItem = await syncMetaItem(
             LocalDbService.officialChangePhaseKey,
           );
           if (phaseItem.state != BootstrapItemState.present) {
             personalPhase = phaseItem;
+          } else if ((phaseItem.value as String).isEmpty) {
+            // 계약 4.3 personal.phase: valid nonempty — 빈 값은 malformed다.
+            personalPhase = _malformed;
           } else {
             try {
-              final phase = jsonDecode(phaseItem.value as String) as Map;
-              personalPhase = BootstrapItem(BootstrapItemState.present, {
-                'stage': phase['stage'],
-                'remote_disposition': phase['remote_disposition'],
-                'has_operation': phase['operation_id'] is String,
-                'has_target': phase['target'] is String,
-                'has_fence_change': phase['fence_change_id'] is String,
-              });
+              final phase = jsonDecode(phaseItem.value as String);
+              // valid nonempty phase/op/target: stage가 비어 있지 않은 객체.
+              if (phase is! Map ||
+                  phase['stage'] is! String ||
+                  (phase['stage'] as String).isEmpty) {
+                personalPhase = _malformed;
+              } else {
+                personalPhase = BootstrapItem(BootstrapItemState.present, {
+                  'stage': phase['stage'],
+                  'remote_disposition': phase['remote_disposition'],
+                  'has_operation': phase['operation_id'] is String,
+                  'has_target': phase['target'] is String,
+                  'has_fence_change': phase['fence_change_id'] is String,
+                });
+              }
             } catch (_) {
-              personalPhase = _unreadable;
+              personalPhase = _malformed;
             }
           }
         } catch (_) {
           personalOwner = _unreadable;
           personalPending = _unreadable;
+          personalRestart = _unreadable;
           personalPhase = _unreadable;
         } finally {
           final pending = pdb;
@@ -456,6 +522,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     personalDb = _unreadable;
     personalOwner = _unreadable;
     personalPending = _unreadable;
+    personalRestart = _unreadable;
     personalPhase = _unreadable;
   }
 
@@ -531,6 +598,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
+    'personal_restart': personalRestart.values,
     'personal_phase': personalPhase.values,
     'configuration_revision': configurationRevision.values,
     'prefs_v10': prefsV10Migrated.values,
@@ -555,6 +623,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     personalDb: personalDb,
     personalOwner: personalOwner,
     personalPending: personalPending,
+    personalRestart: personalRestart,
     personalPhase: personalPhase,
     configurationRevision: configurationRevision,
     prefsV10Migrated: prefsV10Migrated,

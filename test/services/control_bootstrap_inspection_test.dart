@@ -102,6 +102,8 @@ void main() {
     bool contextActive = true,
     bool changeRecord = false,
     String? receipt,
+    String? controlReceipt,
+    bool emptyPreparation = false,
   }) async {
     final path =
         '${dir.path}/community-${DateTime.now().microsecondsSinceEpoch}.db';
@@ -112,6 +114,12 @@ void main() {
     await db.insert('meta', {'key': 'local_dataset_id', 'value': 'local-1'});
     if (receipt != null) {
       await db.insert('meta', {'key': 'creation_receipt', 'value': receipt});
+    }
+    if (controlReceipt != null) {
+      await db.insert(
+        'meta',
+        {'key': 'control_creation_v1', 'value': controlReceipt},
+      );
     }
     if (incarnation) {
       await db.insert('meta', {'key': 'db_incarnation', 'value': 'uuid-1'});
@@ -170,6 +178,12 @@ void main() {
         'descriptor': 'd',
         'db_incarnation': 'uuid-1',
       });
+    }
+    if (emptyPreparation) {
+      await db.execute('''CREATE TABLE auth_transition_preparation(
+        id INTEGER PRIMARY KEY,producer_version INTEGER NOT NULL,
+        auth_generation INTEGER NOT NULL,operation_id TEXT NOT NULL,
+        descriptor TEXT NOT NULL,db_incarnation TEXT NOT NULL)''');
     }
     await db.execute(
       'CREATE TABLE context (id INTEGER PRIMARY KEY, state TEXT NOT NULL)',
@@ -278,7 +292,7 @@ void main() {
     expect(found.authority.state, BootstrapItemState.unreadable);
   });
 
-  test('파손된 개인 phase는 unreadable이다', () async {
+  test('파손된 개인 phase는 malformed다', () async {
     final path = await seedCommunity(auth: false, contextActive: false);
     final personal = await LocalDbService.db;
     await personal.insert('sync_meta', {
@@ -296,8 +310,93 @@ void main() {
     expect(found.personalOwner.state, BootstrapItemState.present);
     expect(
       found.personalPhase.state,
-      BootstrapItemState.unreadable,
-      reason: '파손을 없음으로 바꾸지 않는다',
+      BootstrapItemState.malformed,
+      reason: '형식 위반은 거절 상태이지 없음이 아니다',
+    );
+  });
+
+  test('빈 개인 phase·pending은 malformed다', () async {
+    // 계약 4.3: positive는 nonempty, neutral은 absent only.
+    // stage 없는 유효 JSON도 valid가 아니다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final personal = await LocalDbService.db;
+    await personal.insert('sync_meta', {
+      'key': LocalDbService.officialChangePhaseKey,
+      'value': '',
+    });
+    await personal.insert('sync_meta', {
+      'key': LocalDbService.officialChangePendingKey,
+      'value': '',
+    });
+    await LocalDbService.closeDb();
+    var found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.personalPhase.state, BootstrapItemState.malformed);
+    expect(found.personalPending.state, BootstrapItemState.malformed);
+
+    final personal2 = await LocalDbService.db;
+    await personal2.insert(
+      'sync_meta',
+      {
+        'key': LocalDbService.officialChangePhaseKey,
+        'value': '{"v":1}',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await LocalDbService.closeDb();
+    found = await inspectControlBootstrapSources(communityPath: path);
+    expect(
+      found.personalPhase.state,
+      BootstrapItemState.malformed,
+      reason: 'stage 없는 phase는 valid가 아니다',
+    );
+  });
+
+  test('없는 개인 phase·pending은 absent다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final personal = await LocalDbService.db;
+    await personal.insert('sync_meta', {
+      'key': LocalDbService.kakaoMemberMetaKey,
+      'value': '910001',
+    });
+    await LocalDbService.closeDb();
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.personalPhase.state, BootstrapItemState.absent);
+    expect(found.personalPending.state, BootstrapItemState.absent);
+    expect(found.personalRestart.state, BootstrapItemState.absent);
+  });
+
+  test('개인 restart는 true만 positive다', () async {
+    Future<BootstrapItemState> readRestart(String? value) async {
+      final path = await seedCommunity(auth: false, contextActive: false);
+      final personal = await LocalDbService.db;
+      if (value != null) {
+        await personal.insert(
+          'sync_meta',
+          {'key': LocalDbService.officialRestartKey, 'value': value},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await LocalDbService.closeDb();
+      final found = await inspectControlBootstrapSources(communityPath: path);
+      return found.personalRestart.state;
+    }
+
+    expect(await readRestart('true'), BootstrapItemState.present);
+    expect(await readRestart('false'), BootstrapItemState.absent);
+    expect(await readRestart('yes'), BootstrapItemState.malformed);
+  });
+
+  test('빈 preparation 표는 absent다', () async {
+    final path = await seedCommunity(
+      auth: false,
+      contextActive: false,
+      emptyPreparation: true,
+    );
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(
+      found.preparationCount.state,
+      BootstrapItemState.absent,
+      reason: '계약 4.3: 빈 표는 neutral',
     );
   });
 
@@ -414,7 +513,7 @@ void main() {
     expect(found.creationReceipt.state, BootstrapItemState.absent);
   });
 
-  test('파손된 receipt는 unreadable이지 absent가 아니다', () async {
+  test('파손된 receipt는 malformed지 absent가 아니다', () async {
     for (final bad in ['not-json', '{"v":1}', '']) {
       final path = await seedCommunity(
         auth: false,
@@ -424,9 +523,38 @@ void main() {
       final found = await inspectControlBootstrapSources(communityPath: path);
       expect(
         found.creationReceipt.state,
-        BootstrapItemState.unreadable,
-        reason: '파손($bad)을 없음으로 바꾸면 legacy로 착각한다',
+        BootstrapItemState.malformed,
+        reason: '형식 위반($bad)은 거절 상태이지 없음이 아니다',
       );
     }
+  });
+
+  test('두 번째 키(control_creation_v1)도 같은 모양으로 읽는다', () async {
+    final good = jsonEncode({
+      'v': 1,
+      'creator': 'legacy-writer',
+      'operation': 'first-open',
+      'created_at': '2026-11-14T00:00:00.000Z',
+    });
+    final path = await seedCommunity(
+      auth: false,
+      contextActive: false,
+      controlReceipt: good,
+    );
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.present);
+    expect(
+      (found.creationReceipt.value as Map)['key'],
+      'control_creation_v1',
+    );
+    final badPath = await seedCommunity(
+      auth: false,
+      contextActive: false,
+      controlReceipt: 'broken',
+    );
+    final badFound = await inspectControlBootstrapSources(
+      communityPath: badPath,
+    );
+    expect(badFound.creationReceipt.state, BootstrapItemState.malformed);
   });
 }
