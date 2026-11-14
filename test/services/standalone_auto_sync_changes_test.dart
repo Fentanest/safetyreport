@@ -24,6 +24,8 @@ import 'package:safetyreport/services/pending_changes_store.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -104,7 +106,7 @@ void main() {
     SyncEngine.projectNamespaceForTest = 'diagnosis';
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     nativeCalls.clear();
     events.clear();
     subscription = SyncEngine.events.listen(events.add);

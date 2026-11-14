@@ -12,6 +12,8 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import '../../support/kakao_owner.dart';
@@ -66,7 +68,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = 'ownership-sync';
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     final db = await LocalDbService.db;
     await stampOwner(db);
     await db.insert('reports', {

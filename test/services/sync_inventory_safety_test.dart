@@ -19,6 +19,8 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
@@ -41,7 +43,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = fixture.kNs;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     StandaloneApiService.detailForTest = (_) async =>
         throw const SocketException('synthetic offline');
     final db = await LocalDbService.db;
