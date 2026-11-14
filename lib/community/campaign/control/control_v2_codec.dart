@@ -68,7 +68,8 @@ Object? controlV2Freeze(Object? value) {
 /// schema, bundled in Dart because background engines cannot rely on assets
 /// registered by a foreground entry point.
 final class ControlV2Contract {
-  ControlV2Contract._() : schema = jsonDecode(controlV2SchemaJson) as Map;
+  ControlV2Contract._()
+    : schema = controlV2Freeze(jsonDecode(controlV2SchemaJson)) as Map;
   static final instance = ControlV2Contract._();
   final Map schema;
   Map get businessMethods => schema['x-businessMethods'] as Map;

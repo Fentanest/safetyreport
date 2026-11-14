@@ -12,6 +12,8 @@ import '../../diagnostics/runtime_diagnostics.dart';
 
 import 'control_ledger.dart' show CampaignControlPort;
 import 'control_types.dart';
+import 'control_ports.dart' show CampaignRequestPort;
+import 'control_v2_transport.dart';
 import 'ownership.dart';
 
 const campaignControlChannelName =
@@ -92,13 +94,39 @@ class ControlReply {
   Res toRes() => Res(code, Map<String, Object?>.from(data));
 }
 
-class CampaignControlClient implements CampaignControlPort {
+class CampaignControlClient
+    implements CampaignControlPort, CampaignRequestPort {
   CampaignControlClient(
     this._invoke, {
     required this.newRequestId,
     OwnershipBroker? broker,
-  }) : broker = broker ?? OwnershipBroker.engine;
+    ControlV2Invoker? v2Invoke,
+  }) : broker = broker ?? OwnershipBroker.engine,
+       _v2Invoke = v2Invoke;
   final OwnershipBroker broker;
+  final ControlV2Invoker? _v2Invoke;
+
+  ControlV2Transport get transport =>
+      broker.controlTransport(invoke: _v2Invoke);
+
+  @override
+  ControlRequestIntent request({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+  }) => transport.intent(
+    method: method,
+    payload: payload,
+    consumerOwner: consumerOwner,
+    consume: consume,
+    onCancelled: onCancelled,
+  );
+
+  @override
+  Future<ControlV2Result> executeRequest(ControlRequestIntent request) =>
+      transport.execute(request);
 
   static const executionCodes = {
     'beginBootstrap': 'Granted',

@@ -1,0 +1,513 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/services.dart';
+
+import 'control_v2_codec.dart';
+
+const campaignControlV2ChannelName =
+    'com.fentanest.mysafetyreport/campaign_control_v2';
+
+final _nonceRandom = Random.secure();
+
+/// Intent nonce only. Native is the sole issuer of the request's lane sequence.
+String controlV2NewNonce() {
+  final bytes = List<int>.generate(16, (_) => _nonceRandom.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+
+typedef ControlV2Invoker =
+    Future<Map<Object?, Object?>?> Function(
+      String method,
+      Map<String, Object?> args,
+    );
+
+ControlV2Invoker controlV2MethodChannelInvoker([MethodChannel? channel]) {
+  final native = channel ?? const MethodChannel(campaignControlV2ChannelName);
+  return (method, args) {
+    if (RootIsolateToken.instance == null) {
+      throw const ControlV2Wait('root_broker_unavailable');
+    }
+    return native.invokeMapMethod<Object?, Object?>(method, args);
+  };
+}
+
+final class ControlV2Wait implements Exception {
+  const ControlV2Wait(this.reason);
+  final String reason;
+  @override
+  String toString() => 'ControlV2Wait($reason)';
+}
+
+final class ControlV2NativeError implements Exception {
+  const ControlV2NativeError(this.code, this.accepted, this.retryable);
+  final String code;
+  final bool? accepted;
+  final bool retryable;
+  @override
+  String toString() => 'ControlV2NativeError($code, accepted=$accepted)';
+}
+
+enum ControlConsumption {
+  reservationOwned('reservation_owned'),
+  freshEnterOwned('fresh_enter_owned'),
+  replaySuppressed('replay_suppressed'),
+  joinOriginal('join_original'),
+  observed('observed'),
+  cleanupConfirmed('cleanup_confirmed'),
+  metadataRegistered('metadata_registered'),
+  bootstrapOwned('bootstrap_owned');
+
+  const ControlConsumption(this.wire);
+  final String wire;
+}
+
+final class ControlV2Result {
+  ControlV2Result._(this.method, this.data);
+  final String method;
+  final Map<String, Object?> data;
+  String get code => data['code'] as String;
+  bool get grant => data['grant'] as bool;
+  bool get replayed => data['replayed'] as bool;
+  ControlV2Result _replay() => ControlV2Result._(
+    method,
+    Map.unmodifiable({...data, 'grant': false, 'replayed': true}),
+  );
+}
+
+/// Must synchronously adopt resource ownership and register actual Future/cleanup
+/// obligations. The type deliberately cannot return a Future or await an RPC.
+typedef ControlV2Reducer =
+    ControlConsumption Function(
+      ControlRequestIntent intent,
+      ControlV2Result result,
+    );
+
+/// One logical intent for its whole lifetime. No UUID -> sequence lookup table:
+/// after retirement this exact object stays retired even when registries shrink.
+final class ControlRequestIntent {
+  ControlRequestIntent._(
+    this._transport,
+    this.nonce,
+    this.consumerOwner,
+    this.command,
+    this.lane,
+    this._reduce,
+    this._cancel,
+  );
+  final ControlV2Transport _transport;
+  final String nonce;
+  final String consumerOwner;
+  final Map<String, Object?> command;
+  final String lane;
+  final ControlV2Reducer _reduce;
+  final void Function(ControlRequestIntent)? _cancel;
+  Map<String, Object?>? _issueArgs;
+  Map<String, Object?>? _ticket;
+  Map<String, Object?>? _handle;
+  int? _expectedNext;
+  bool _stageAttempted = false;
+  bool _retired = false;
+  bool _consumedNative = false;
+  ControlConsumption? _consumption;
+  ControlV2Result? _result;
+
+  String get method => command['businessMethod'] as String;
+  bool get retired => _retired;
+  int? get sequence => _handle?['seq'] as int?;
+  String? get requestId => _handle?['requestId'] as String?;
+  // Avoid capability/ticket disclosure via toString or diagnostics.
+  @override
+  String toString() =>
+      'ControlRequestIntent($method, $lane, retired=$_retired)';
+}
+
+/// One instance belongs to the engine's OwnershipBroker. The two fixed queues
+/// share native attachment authority with nativeDispatcher; observations never
+/// lease the next sequence. Unknown requests hold only their own lane.
+final class ControlV2Transport {
+  ControlV2Transport(this._invoke, {required this.newNonce});
+  final ControlV2Invoker _invoke;
+  final String Function() newNonce;
+  final _contract = ControlV2Contract.instance;
+  final Map<String, Future<void>> _tails = {};
+  final Map<String, ControlRequestIntent> _pending = {};
+  Map<String, Object?>? _identity;
+  bool _admissionSealed = false;
+  int get pendingCount => _pending.length;
+  bool get admissionSealed => _admissionSealed;
+  void sealAdmission() => _admissionSealed = true;
+
+  ControlRequestIntent intent({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+  }) {
+    final command = {'businessMethod': method, 'payload': payload};
+    _contract.validate('businessCommand', command);
+    _contract.validate('uuid', consumerOwner);
+    final nonce = newNonce();
+    _contract.validate('uuid', nonce);
+    final lane = (_contract.businessMethods[method] as Map)['lane'] as String;
+    if (_admissionSealed && lane == 'work') {
+      throw const ControlV2Wait('admission_sealed');
+    }
+    return ControlRequestIntent._(
+      this,
+      nonce,
+      consumerOwner,
+      controlV2Freeze(command) as Map<String, Object?>,
+      lane,
+      consume,
+      onCancelled,
+    );
+  }
+
+  Future<Map<String, Object?>> status() async {
+    final state = await _rpc('status', {'protocol': 2}, 'observationReply');
+    final identity = <String, Object?>{
+      'protocol': 2,
+      for (final key in ['ledgerEpoch', 'processEpoch', 'rootId'])
+        key: state[key],
+    };
+    if (_identity != null && !_equal(_identity, identity)) {
+      throw const ControlV2ProtocolError('attachment_changed');
+    }
+    _identity ??= Map.unmodifiable(identity);
+    return state;
+  }
+
+  Future<Map<String, Object?>> laneSnapshot(String lane) async {
+    if (_identity == null) await status();
+    final reply = await _rpc('laneSnapshot', {
+      ..._identity!,
+      'lane': lane,
+    }, 'laneSnapshotReply');
+    for (final key in _identity!.keys) {
+      if (reply[key] != _identity![key]) {
+        throw const ControlV2ProtocolError('snapshot_attachment');
+      }
+    }
+    if (reply['lane'] != lane) {
+      throw const ControlV2ProtocolError('snapshot_lane');
+    }
+    return reply['state'] as Map<String, Object?>;
+  }
+
+  Future<ControlV2Result> execute(ControlRequestIntent intent) {
+    return _serial(intent, () => _execute(intent));
+  }
+
+  /// Cancels only the transport. The original consumer must synchronously keep
+  /// any semantic outcome/cleanup duty; cancellation never erases that duty.
+  Future<ControlV2Result?> cancelUnaccepted(ControlRequestIntent intent) {
+    if (intent._cancel == null) {
+      throw const ControlV2ProtocolError('cancellation_consumer_required');
+    }
+    return _serial(intent, () async {
+      if (intent._retired) return intent._result?._replay();
+      if (intent._consumption != null) {
+        await _consumeAndAck(intent);
+        return intent._result?._replay();
+      }
+      final current = _pending[intent.lane];
+      if (current != null && !identical(current, intent)) {
+        throw const ControlV2Wait('unresolved_lane_head');
+      }
+      _pending[intent.lane] = intent;
+      await _issue(intent);
+      final resolved = await _prepare(intent);
+      final reply =
+          resolved ??
+          await _rpc('cancelUnaccepted', {
+            'handle': intent._handle!,
+          }, 'transportReply');
+      if (reply['disposition'] == 'Cancelled') {
+        _adoptHandle(intent, reply);
+        intent._cancel(intent);
+        intent._consumption = ControlConsumption.observed;
+      } else {
+        // Execute won the race. Preserve the actual committed result instead
+        // of claiming cancellation/NotRun. Native replay cannot grant a body.
+        final result = _businessResult(intent, reply);
+        if (result.grant || !result.replayed) {
+          throw const ControlV2ProtocolError('cancel_replay_grant');
+        }
+        intent._consumption = intent._reduce(intent, result);
+        intent._result = result;
+      }
+      await _consumeAndAck(intent);
+      return intent._result;
+    });
+  }
+
+  Future<T> _serial<T>(ControlRequestIntent intent, Future<T> Function() run) {
+    _owns(intent);
+    final predecessor = _tails[intent.lane] ?? Future<void>.value();
+    final finished = Completer<void>();
+    _tails[intent.lane] = finished.future;
+    return () async {
+      await predecessor;
+      try {
+        return await run();
+      } finally {
+        finished.complete();
+        if (identical(_tails[intent.lane], finished.future)) {
+          _tails.remove(intent.lane);
+        }
+      }
+    }();
+  }
+
+  Future<ControlV2Result> _execute(ControlRequestIntent intent) async {
+    if (intent._retired) {
+      final result = intent._result;
+      if (result == null) throw const ControlV2Wait('retired_without_result');
+      return result._replay();
+    }
+    if (_admissionSealed &&
+        intent.lane == 'work' &&
+        intent._issueArgs == null) {
+      throw const ControlV2Wait('admission_sealed');
+    }
+    final current = _pending[intent.lane];
+    if (current != null && !identical(current, intent)) {
+      throw const ControlV2Wait('unresolved_lane_head');
+    }
+    _pending[intent.lane] = intent;
+    final alreadyReduced = intent._consumption != null;
+    if (!alreadyReduced) {
+      await _issue(intent);
+      final resolved = await _prepare(intent);
+      final wire =
+          resolved ??
+          await _rpc('executeRequest', {'handle': intent._handle!}, null);
+      final result = _businessResult(intent, wire);
+      // A throwing reducer leaves the intent unresolved. Resumption obtains a
+      // native replay (grant=false), never delivers the original grant again.
+      final consumption = intent._reduce(intent, result);
+      intent._result = result;
+      intent._consumption = consumption;
+    }
+    await _consumeAndAck(intent);
+    return alreadyReduced ? intent._result!._replay() : intent._result!;
+  }
+
+  Future<void> _issue(ControlRequestIntent intent) async {
+    if (intent._ticket != null) return;
+    if (intent._issueArgs == null) {
+      final state = await status();
+      intent._issueArgs = Map.unmodifiable({
+        ..._identity!,
+        'producer': 'dartRoot',
+        'producerCapability': state['producerCapability'],
+        'intentOrdinal': (state['nextIntentOrdinal'] as Map)[intent.lane],
+        'intentNonce': intent.nonce,
+        'consumerOwner': intent.consumerOwner,
+        'lane': intent.lane,
+      });
+    }
+    final issued = await _rpc(
+      'issueIntentTicket',
+      intent._issueArgs!,
+      'transportReply',
+    );
+    if (issued['disposition'] != 'IssuedMine' || issued['ticket'] is! Map) {
+      throw const ControlV2Wait('ticket_not_issued');
+    }
+    final ticket = issued['ticket'] as Map<String, Object?>;
+    for (final e in intent._issueArgs!.entries) {
+      if (ticket[e.key] != e.value) {
+        throw const ControlV2ProtocolError('issuer_binding');
+      }
+    }
+    intent._ticket = ticket;
+  }
+
+  /// Returns an already committed result from resolve/stage, otherwise leaves
+  /// exactly one native-issued handle ready to execute. No local ++seq exists.
+  Future<Map<String, Object?>?> _prepare(ControlRequestIntent intent) async {
+    if (intent._stageAttempted) {
+      final reply = await _rpc('resolveRequest', {
+        'ticket': intent._ticket!,
+        'expectedNext': intent._expectedNext!,
+      }, 'transportReply');
+      final state = reply['disposition'];
+      if (state == 'NotPreparedThisIntent') {
+        _unassigned(intent, reply);
+        intent._stageAttempted = false;
+      } else if (state == 'PreparedMine' ||
+          state == 'AcceptedMine' ||
+          state == 'Cancelled') {
+        _adoptHandle(intent, reply);
+        return state == 'PreparedMine' ? null : reply;
+      } else {
+        throw ControlV2Wait(state as String);
+      }
+    }
+    final snapshot = await laneSnapshot(intent.lane);
+    if (snapshot['sequenceExhausted'] == true) {
+      throw const ControlV2Wait('SequenceExhausted');
+    }
+    if (snapshot['headState'] != 'empty') {
+      throw const ControlV2Wait('native_lane_head_busy');
+    }
+    intent._expectedNext = snapshot['nextSeq'] as int;
+    intent._stageAttempted = true; // before the first asynchronous send
+    final reply = await _rpc('stageRequest', {
+      'ticket': intent._ticket!,
+      'expectedNext': intent._expectedNext!,
+      'command': intent.command,
+    }, 'transportReply');
+    if (reply['disposition'] == 'NotPreparedThisIntent') {
+      _unassigned(intent, reply);
+      intent._stageAttempted = false;
+      // Re-evaluation keeps the same intent/ticket. The caller may re-enter;
+      // no automatic polling/backoff replaces the native disposition.
+      throw const ControlV2Wait('NotPreparedThisIntent');
+    }
+    if (reply['disposition'] != 'PreparedMine' &&
+        reply['disposition'] != 'AcceptedMine') {
+      throw ControlV2Wait(reply['disposition'] as String);
+    }
+    _adoptHandle(intent, reply);
+    return reply['disposition'] == 'AcceptedMine' ? reply : null;
+  }
+
+  void _unassigned(ControlRequestIntent intent, Map reply) {
+    if (intent._handle != null ||
+        reply['intentState'] != 'unassigned' ||
+        !_equal(reply['ticket'], intent._ticket)) {
+      throw const ControlV2ProtocolError('unassigned_proof');
+    }
+  }
+
+  void _adoptHandle(ControlRequestIntent intent, Map reply) {
+    final handle = reply['handle'];
+    _contract.validate('requestHandle', handle);
+    final h = handle as Map<String, Object?>;
+    for (final e in intent._ticket!.entries) {
+      if (h[e.key] != e.value) {
+        throw const ControlV2ProtocolError('handle_owner');
+      }
+    }
+    if (h['seq'] != intent._expectedNext ||
+        h['digest'] !=
+            _contract.digest(
+              intent._ticket!,
+              h['seq'] as int,
+              intent.command,
+            )) {
+      throw const ControlV2ProtocolError('handle_command');
+    }
+    if (intent._handle != null && !_equal(intent._handle, h)) {
+      throw const ControlV2ProtocolError('handle_reassigned');
+    }
+    intent._handle ??= h;
+  }
+
+  ControlV2Result _businessResult(
+    ControlRequestIntent intent,
+    Map<String, Object?> wire,
+  ) {
+    final Map reply;
+    if (wire.containsKey('disposition')) {
+      _contract.validate('transportReply', wire);
+      if (wire['disposition'] != 'AcceptedMine') {
+        throw ControlV2Wait(wire['disposition'] as String);
+      }
+      _adoptHandle(intent, wire);
+      if (wire['reply'] is! Map) {
+        throw const ControlV2ProtocolError('accepted_result_missing');
+      }
+      reply = wire['reply'] as Map;
+    } else {
+      reply = wire;
+    }
+    _contract.validate('businessReply', reply);
+    if (reply['businessMethod'] != intent.method) {
+      throw const ControlV2ProtocolError('result_method');
+    }
+    return ControlV2Result._(
+      intent.method,
+      reply['result'] as Map<String, Object?>,
+    );
+  }
+
+  Future<void> _consumeAndAck(ControlRequestIntent intent) async {
+    if (!intent._consumedNative) {
+      final consumed = await _rpc('consumeRequest', {
+        'handle': intent._handle!,
+        'consumption': intent._consumption!.wire,
+      }, 'transportReply');
+      if (consumed['disposition'] != 'Consumed') {
+        throw ControlV2Wait(consumed['disposition'] as String);
+      }
+      intent._consumedNative = true;
+    }
+    final ack = await _rpc('ackRequest', {
+      'handle': intent._handle!,
+    }, 'transportReply');
+    if (!const {'Acked', 'AlreadyAcked'}.contains(ack['disposition'])) {
+      throw ControlV2Wait(ack['disposition'] as String);
+    }
+    intent._retired = true;
+    _pending.remove(intent.lane);
+    // The live broker holds no historical nonce/request map after ACK. The
+    // caller's immutable object alone retains its original retired identity.
+  }
+
+  Future<Map<String, Object?>> _rpc(
+    String method,
+    Map<String, Object?> args,
+    String? replyDefinition,
+  ) async {
+    _contract.validate('args_$method', args);
+    Map<Object?, Object?>? raw;
+    try {
+      raw = await _invoke(method, args);
+    } on PlatformException catch (error) {
+      // Native error details must carry explicit accepted=false/null. A platform
+      // message string cannot establish rollback or authorize new issuance.
+      final details = error.details;
+      if (details is Map) {
+        _contract.validate('error', details);
+        if (details['code'] != error.code) {
+          throw const ControlV2ProtocolError('error_code');
+        }
+        throw ControlV2NativeError(
+          error.code,
+          details['accepted'] as bool?,
+          details['retryable'] as bool,
+        );
+      }
+      rethrow;
+    }
+    if (raw == null) throw const ControlV2ProtocolError('missing_reply');
+    final result = controlV2Freeze(raw) as Map<String, Object?>;
+    if (result.containsKey('accepted') && result.containsKey('retryable')) {
+      _contract.validate('error', result);
+      throw ControlV2NativeError(
+        result['code'] as String,
+        result['accepted'] as bool?,
+        result['retryable'] as bool,
+      );
+    }
+    if (replyDefinition != null) _contract.validate(replyDefinition, result);
+    return result;
+  }
+
+  void _owns(ControlRequestIntent intent) {
+    if (!identical(intent._transport, this)) {
+      throw const ControlV2ProtocolError('foreign_local_consumer');
+    }
+  }
+
+  bool _equal(Object? a, Object? b) =>
+      controlV2Canonical(a) == controlV2Canonical(b);
+}

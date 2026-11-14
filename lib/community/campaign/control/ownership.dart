@@ -13,6 +13,7 @@ import 'dart:convert';
 import '../../diagnostics/runtime_diagnostics.dart';
 
 import 'control_types.dart';
+import 'control_v2_transport.dart';
 
 enum OpKind { unit, driver, write, protected, bootstrap }
 
@@ -245,6 +246,18 @@ class OwnershipBroker {
   static OwnershipBroker engine = OwnershipBroker();
   static void resetEngineForTest() => engine = OwnershipBroker();
 
+  ControlV2Transport? _transport;
+
+  /// Every client in this engine uses the same two lane queues and unresolved
+  /// intent registry. NativeDispatcher shares the native arbiter, not this map.
+  ControlV2Transport controlTransport({
+    ControlV2Invoker? invoke,
+    String Function()? newNonce,
+  }) => _transport ??= ControlV2Transport(
+    invoke ?? controlV2MethodChannelInvoker(),
+    newNonce: newNonce ?? controlV2NewNonce,
+  );
+
   int _seq = 0;
   final Map<String, OperationRecord> _byResource = {};
   final List<OperationRecord> _pending = [];
@@ -359,7 +372,9 @@ class OwnershipBroker {
     if (op.kind != OpKind.bootstrap || !_bootstraps.contains(op)) {
       throw StateError('not_a_bootstrap_scope');
     }
-    if (op.bootstrapEnd != null) throw StateError('bootstrap_end_already_bound');
+    if (op.bootstrapEnd != null) {
+      throw StateError('bootstrap_end_already_bound');
+    }
     op.bootstrapEnd = end;
     op.cleanup = send;
   }
