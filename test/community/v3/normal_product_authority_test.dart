@@ -14,12 +14,18 @@ class _Units implements AuthBusinessUnitProvider {
   _Units(this.fixture);
   final FenceFixture fixture;
   int entered = 0, ended = 0;
+  bool collectorOwner = false;
   @override
   Future<T> withUnit<T>(
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
   ) async {
-    expect(SyncOperationAdmission.hasOwner, isFalse);
+    if (collectorOwner) {
+      expect(SyncOperationAdmission.hasOwner, isTrue);
+      expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+    } else {
+      expect(SyncOperationAdmission.hasOwner, isFalse);
+    }
     entered++;
     try {
       return await AuthExecutionContext.run(fixture.native, body);
@@ -272,4 +278,216 @@ void main() {
     );
     expect(f.native.begin, 0);
   });
+  Future<T> participate<T>(
+    SyncSqlParticipation capability,
+    Future<T> Function(NormalProductAuthority) body,
+  ) => NormalProductAuthority.run(
+    store: f.store,
+    owner: 'A',
+    readSession: f.readSession,
+    isSharingActive: () async => sharing,
+    participation: capability,
+    body: body,
+  );
+  Future<T?> collect<T>(Future<T> Function() body) =>
+      SyncOperationAdmission.runPersonal<T?>(
+        body,
+        null,
+        openStore: () async => f.store,
+      );
+
+  test(
+    'collector SQL participation allows JSON upload while collection continues',
+    () async {
+      units.collectorOwner = true;
+      await collect(() async {
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        final originalLease = (await f.store.leaseRow(
+          'personal_sync',
+        ))!['owner'];
+        final httpStarted = Completer<void>(), rawResponse = Completer<void>();
+        final upload = participate(cap, (writer) async {
+          expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+          await writer.atomic((tx) async {
+            expect(await writer.currentInTx(tx), isTrue);
+            expect(
+              (await f.store.leaseRow('personal_sync', tx))!['owner'],
+              originalLease,
+            );
+            await f.put(tx, 'upload-first');
+          });
+          httpStarted.complete();
+          await rawResponse.future;
+          await writer.atomic((tx) => f.put(tx, 'upload-second'));
+        });
+        await httpStarted.future;
+        try {
+          expect(f.native.open, 0);
+          expect(units.ended, 0);
+          expect(SyncOperationAdmission.ownsCurrentSync, isTrue);
+          // Same original collector can save its NEXT result before HTTP settles.
+          await SyncOperationAdmission.checkOwnership();
+          await f.store.transaction((tx) => f.put(tx, 'collector-next'));
+          expect(
+            (await f.store.leaseRow('personal_sync'))!['owner'],
+            originalLease,
+          );
+          expect(await f.keys, containsAll(['upload-first', 'collector-next']));
+        } finally {
+          rawResponse.complete();
+        }
+        await upload;
+        expect(cap.isLive, isTrue);
+        expect(
+          (await f.store.leaseRow('personal_sync'))!['owner'],
+          originalLease,
+        );
+      });
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+      expect(
+        await f.keys,
+        containsAll(['upload-first', 'upload-second', 'collector-next']),
+      );
+      expect(units.entered, 1);
+      expect(units.ended, 1);
+      expect(f.native.begin, 2);
+      expect(f.native.end, 2);
+    },
+  );
+
+  test(
+    'collector seal does not join HTTP; stale late SQL has no fresh admission fallback',
+    () async {
+      units.collectorOwner = true;
+      final started = Completer<void>(), raw = Completer<void>();
+      late Future<void> upload;
+      late Future<void> failed;
+      await collect(() async {
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        upload = participate(cap, (writer) async {
+          started.complete();
+          await raw.future;
+          await writer.atomic((tx) => f.put(tx, 'late'));
+        });
+        failed = expectLater(upload, throwsStateError);
+        await started.future;
+      }); // Finishes without raw completing; no HTTP join in personal owner.
+      try {
+        expect(units.ended, 0);
+        expect(await f.store.leaseRow('personal_sync'), isNull);
+        expect(SyncOperationAdmission.hasOwner, isFalse);
+      } finally {
+        raw.complete();
+      }
+      await failed;
+      expect(await f.keys, isEmpty);
+      expect(f.native.begin, 0);
+      expect(units.ended, 1);
+    },
+  );
+
+  test(
+    'participant SQL preserves original uploader AuthExecutionContext zone',
+    () async {
+      await AuthExecutionContext.run(f.native, (original) async {
+        await collect(() async {
+          final cap = SyncOperationAdmission.issueSqlParticipation()!;
+          await participate(cap, (writer) async {
+            expect(identical(AuthExecutionContext.current, original), isTrue);
+            expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+            await writer.atomic((tx) async {
+              expect(identical(AuthExecutionContext.current, original), isTrue);
+              expect(SyncOperationAdmission.ownsCurrentSync, isTrue);
+              await f.put(tx, 'original-unit');
+            });
+          });
+        });
+      });
+      expect(units.entered, 0);
+      expect(await f.keys, ['original-unit']);
+    },
+  );
+
+  for (final changed in ['work', 'access', 'binding']) {
+    test('participant keeps original $changed evidence across HTTP', () async {
+      units.collectorOwner = true;
+      await collect(() async {
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        await participate(cap, (writer) async {
+          switch (changed) {
+            case 'work':
+              await f.store.setMeta('work_generation', '2');
+            case 'access':
+              await f.store.setMeta('access_denial_revision_v1', '2');
+            case 'binding':
+              await f.store.db.update('context', {
+                'writer_epoch': 2,
+              }, where: 'id=1');
+          }
+          await expectLater(
+            writer.atomic((tx) => f.put(tx, 'late')),
+            throwsA(isA<AuthFenceWait>()),
+          );
+        });
+      });
+      expect(await f.keys, isEmpty);
+      expect(f.native.begin, 0);
+    });
+  }
+
+  test(
+    'participant after-check rollback preserves collector and original transaction',
+    () async {
+      units.collectorOwner = true;
+      await collect(() async {
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        await participate(cap, (writer) async {
+          await expectLater(
+            writer.atomic((tx) async {
+              await f.put(tx, 'queue');
+              await f.store.setMeta('access_denial_revision_v1', '2', tx);
+            }),
+            throwsStateError,
+          );
+          expect(await f.store.meta('access_denial_revision_v1'), isNull);
+          expect(cap.isLive, isTrue);
+          await writer.atomic((tx) => f.put(tx, 'after-rollback'));
+        });
+      });
+      expect(await f.keys, ['after-rollback']);
+    },
+  );
+  test(
+    'collector closing during session capture starts no uploader body',
+    () async {
+      units.collectorOwner = true;
+      final reading = Completer<void>(), release = Completer<void>();
+      late Future<void> failed;
+      var bodies = 0;
+      await collect(() async {
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        final upload = NormalProductAuthority.run<void>(
+          store: f.store,
+          owner: 'A',
+          participation: cap,
+          isSharingActive: () async => sharing,
+          readSession: () async {
+            reading.complete();
+            await release.future;
+            return f.readSession();
+          },
+          body: (writer) async {
+            bodies++;
+          },
+        );
+        failed = expectLater(upload, throwsStateError);
+        await reading.future;
+      });
+      release.complete();
+      await failed;
+      expect(bodies, 0);
+      expect(f.native.begin, 0);
+      expect(units.ended, 1);
+    },
+  );
 }
