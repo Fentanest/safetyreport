@@ -5,6 +5,7 @@ import 'work_log.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
 import 'bundled_sqlite.dart';
 import 'worker_finish.dart';
+import 'retired_community_work.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
@@ -32,7 +33,6 @@ import '../community/campaign/control/ownership.dart';
 import '../community/campaign/slice/auth_product_adapters.dart'
     show registerM1fAuthProduct, registerAuthProductConsumers;
 import '../community/campaign/slice/slice_wiring.dart';
-import '../community/campaign/slice/slice_runner.dart' show SliceStatus;
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -45,18 +45,21 @@ import 'standalone_auth_service.dart';
 /// WorkManager 백그라운드 isolate 진입점(main.dart 가 initialize 에 넘긴다).
 @pragma('vm:entry-point')
 void backgroundTaskDispatcher() {
-  // Compatibility dispatcher for already persisted old Worker names.
-  Workmanager().executeTask((task, inputData) async {
-    DartPluginRegistrant.ensureInitialized();
-    registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-    registerAuthProductConsumers();
-    try {
-      final result = await dispatchFixedBackgroundTask(task);
-      return result != 'unknown_task' && result != 'bootstrap_failed';
-    } finally {
-      await finishWorkerAfterDbClose(() async {});
-    }
-  });
+  Workmanager().executeTask((task, inputData) => runLegacyBackgroundTask(task));
+}
+
+/// Persisted product tasks are retired before auth registration, logs or DB I/O.
+Future<bool> runLegacyBackgroundTask(String task) async {
+  if (isRetiredCommunityWork(task)) return true;
+  DartPluginRegistrant.ensureInitialized();
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+  registerAuthProductConsumers();
+  try {
+    final result = await dispatchFixedBackgroundTask(task);
+    return result != 'unknown_task' && result != 'bootstrap_failed';
+  } finally {
+    await finishWorkerAfterDbClose(() async {});
+  }
 }
 
 const communityCampaignWakeTaskName = 'community-campaign-wake';
@@ -158,9 +161,6 @@ Future<void> _sendWorkerFinish(
 Future<void> runFixedCommunityBackground() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
-  // Worker entry에서도 공통 인증 세대 서비스의 제품 binding을 등록한다(기본 off면 no-op).
-  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
   final broker = OwnershipBroker.engine;
   final pending = broker.pendingWorkerFinish;
@@ -174,16 +174,8 @@ Future<void> runFixedCommunityBackground() async {
   }
   Map<String, Object?>? input;
   final diagnosticCall = RuntimeDiagnostics.nextCall();
-  RuntimeDiagnostics.emit(
-    RuntimeDiagEvent.channel,
-    RuntimeDiagStage.call,
-    channel: RuntimeDiagChannel.communityWork,
-    method: 'ready',
-    call: diagnosticCall,
-  );
   try {
     input = await channel.invokeMapMethod<String, Object?>('ready');
-    RuntimeDiagnostics.workerReady(diagnosticCall, input);
   } catch (e) {
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.channel,
@@ -199,36 +191,22 @@ Future<void> runFixedCommunityBackground() async {
   // ready 실패: engine 정체성·mode를 알 수 없다. 종료 증거가 없으므로 finish를 보내지 않는다.
   if (input == null) return;
   final task = input['task']?.toString() ?? 'unknown';
-  final control = input['campaignControl'];
-  final handle = control is Map ? control['handle']?.toString() : null;
-  final isBootstrap =
-      task == communityCampaignWakeTaskName &&
-      input['campaignBootstrap'] == true;
-  final isClaimed =
-      task == communityCampaignWakeTaskName &&
-      !isBootstrap &&
-      handle != null &&
-      handle.isNotEmpty;
-  final session = broker.bindWorkerSession(
-    isBootstrap
-        ? WorkerMode.bootstrap
-        : (isClaimed ? WorkerMode.claimed : WorkerMode.legacy),
-    claimedHandle: isClaimed ? handle : null,
-  );
+  // The updated native worker retires these before creating an engine. Keep
+  // this Dart compatibility entry equally inert if an old payload is injected.
+  if (isRetiredCommunityWork(task)) return;
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+  registerAuthProductConsumers();
+  RuntimeDiagnostics.workerReady(diagnosticCall, input);
+  final session = broker.bindWorkerSession(WorkerMode.legacy);
   // 같은 engine의 두 번째 호출은 관찰자다: 별도 finish를 보내지 않는다.
   if (session == null) return;
   DispatchResult result;
   try {
-    if (task == communityCampaignWakeTaskName) {
-      result = await dispatchCampaignWake(input, session: session);
-    } else {
-      // legacy 고정 작업: 기존 legacy 완료 경로(별도 typed branch). campaign handle/permit과 무관.
-      final outcome = await dispatchFixedBackgroundTask(task);
-      final proof = broker.completionProof(session);
-      result = proof == null
-          ? const OwnedPending('legacy_no_proof')
-          : OwnedTerminal(outcome, proof);
-    }
+    final outcome = await dispatchFixedBackgroundTask(task);
+    final proof = broker.completionProof(session);
+    result = proof == null
+        ? const OwnedPending('legacy_no_proof')
+        : OwnedTerminal(outcome, proof);
   } catch (_) {
     final proof = broker.completionProof(session);
     result = proof == null
@@ -238,93 +216,18 @@ Future<void> runFixedCommunityBackground() async {
   await sendWorkerFinish(channel, session, result);
 }
 
-/// campaign wake / bootstrap 진입 (sol-m1c r1: `ready` 응답의 campaignBootstrap·campaignControl).
-/// - `campaignBootstrap:true`: body 권한 없는 전용 bootstrap engine. DB를 열어 검증하고 끝낸다.
-/// - `campaignControl.handle`: native가 engine 생성 전에 claim한 Reserved driver → slice를 그 handle로 실행.
-/// - 그 밖(옛 token·legacy 예약): engine body 없이 재평가만 요청한다.
-///
-/// 결과는 문자열이 아니라 [DispatchResult]다. 완료 proof는 소유 종료가 확인된 경우에만 붙는다.
+/// Compatibility tombstone for persisted campaign payloads. Never opens a
+/// store, binds a control owner, emits a work log or requests another wake.
 Future<DispatchResult> dispatchCampaignWake(
   Map<String, Object?> input, {
   Future<CommunityStore?> Function()? openStore,
   WorkerSession? session,
-}) async {
-  if (!CampaignSliceWiring.available) return const NotAdmitted('disabled');
-  final broker = OwnershipBroker.engine;
-  final control = input['campaignControl'];
-  final handle = control is Map ? control['handle']?.toString() : null;
-  final isBootstrap = input['campaignBootstrap'] == true;
-  final mode = isBootstrap
-      ? WorkerMode.bootstrap
-      : ((handle == null || handle.isEmpty)
-            ? WorkerMode.legacy
-            : WorkerMode.claimed);
-  // 직접 호출(시험·진입점 밖)이면 이 호출이 session의 유일한 dispatcher다.
-  final own = session == null;
-  final s = session ?? broker.bindWorkerSession(mode, claimedHandle: handle);
-  if (s == null) return const Observed('worker_session_active');
-  try {
-    // 업무 DB는 native 입력을 분류하고 권한(bootstrap capability 또는 driver 입장)을 얻은 **뒤**에만
-    // 열린다 (R2-P2-A). 여기서는 열지 않는다.
-    Future<CommunityStore?> opener() async {
-      await BundledSqlite.initialize();
-      return (openStore ?? openCommunityStoreForBackground)();
-    }
-
-    if (isBootstrap) {
-      final r = await CampaignSliceWiring.runBootstrapOnly(opener, session: s);
-      if (r == null) return const NotAdmitted('disabled');
-      final proof = r.completion;
-      if (proof == null) {
-        return r.reason == 'bootstrap_observed'
-            ? const Observed('bootstrap_observed')
-            : OwnedPending(r.reason);
-      }
-      if (r.reason == 'bootstrap_failed') {
-        return OwnedTerminal('bootstrap_failed', proof);
-      }
-      return OwnedTerminal(
-        r.status == SliceStatus.ran ? 'executed' : 'deferred',
-        proof,
-      );
-    }
-    if (handle == null || handle.isEmpty) {
-      // 옛 token/legacy 예약: 재평가 요청 RPC 하나뿐이고 소유한 자원이 없다.
-      await CampaignSliceWiring.requestEvaluationOnly();
-      final proof = broker.completionProof(s);
-      return proof == null
-          ? const OwnedPending('legacy_no_proof')
-          : OwnedTerminal('deferred', proof);
-    }
-    final r = await CampaignSliceWiring.runSliceLazy(
-      opener,
-      'wake',
-      claimedHandle: handle,
-      session: s,
-    );
-    if (r == null) return const NotAdmitted('disabled');
-    final proof = r.completion;
-    if (proof != null) {
-      return OwnedTerminal(
-        r.status == SliceStatus.ran ? 'executed' : 'deferred',
-        proof,
-      );
-    }
-    if (r.reason == 'cleanup_pending' || r.reason == 'slice_failed') {
-      return OwnedPending(r.reason);
-    }
-    return Observed(r.reason);
-  } finally {
-    if (own &&
-        s.finishPhase == WorkerFinishPhase.active &&
-        s.ownedOps.isEmpty) {
-      broker.releaseWorkerSession(s);
-    }
-  }
-}
+}) async => const NotAdmitted('feature_retired');
 
 Future<String> dispatchFixedBackgroundTask(String task) =>
-    task == diagnosticsTaskName
+    isRetiredCommunityWork(task)
+    ? Future.value('feature_retired')
+    : task == diagnosticsTaskName
     ? WorkLog.duringDelivery(() => _dispatchFixedBackgroundTask(task))
     : WorkLog.track(
         WorkCategory.schedule,

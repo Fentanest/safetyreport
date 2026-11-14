@@ -1,6 +1,7 @@
 // Astra M1f Dart 670b6b74 재대조 R2-P2-A~E: 고정 반례 B1~B6·C1·E1·A1~A3의 기대 동작.
 
 import 'dart:async';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import '../../catchup/test_auth_fence.dart' show TestAuthTicket;
 
 import 'package:flutter/services.dart' show PlatformException;
@@ -113,41 +114,39 @@ void main() {
   }
 
   group('R2-P2-A DB 접근은 권한 아래에서만', () {
-    test(
-      'B1 Recovering + campaignBootstrap + 유효 auth: bootstrap만, driver·업무 body 0',
-      () async {
-        await h.dispose();
-        h = await CH.createUnbound();
-        native = FakeNative(h);
-        CampaignSliceWiring.invoker = native.invoke;
-        await mh.store.db.rawDelete(
-          "DELETE FROM meta WHERE key='db_incarnation'",
-        );
-        validAuth();
-        final cnt = _Count();
-        CampaignSliceWiring.units.add(_CountingUnit('U-M2', cnt));
-        var opens = 0;
-        final r = await dispatchCampaignWake(
-          {'campaignBootstrap': true},
-          openStore: () async {
-            opens++;
-            return mh.store;
-          },
-        );
-        expect(r, isA<OwnedTerminal>());
-        expect((r as OwnedTerminal).outcome, 'executed');
-        expect(opens, 1);
-        expect(cnt.runs, 0);
-        expect(
-          await h.count('participant'),
-          0,
-          reason: 'bootstrap은 driver를 입장시키지 않는다',
-        );
-        expect((await h.l.snapshotControl())['bound_db_uuid'], isNotNull);
-      },
-    );
+    test('B1 공통 Recovering bootstrap: 유효 권한 아래 DB만 확인, 제품 body0', () async {
+      await h.dispose();
+      h = await CH.createUnbound();
+      native = FakeNative(h);
+      CampaignSliceWiring.invoker = native.invoke;
+      await mh.store.db.rawDelete(
+        "DELETE FROM meta WHERE key='db_incarnation'",
+      );
+      validAuth();
+      final cnt = _Count();
+      CampaignSliceWiring.units.add(_CountingUnit('U-M2', cnt));
+      var opens = 0;
+      final r = await AuthControlBootstrap(
+        client: CampaignControlClient(native.invoke, newRequestId: h.req),
+        bootstrapDb: () async {
+          opens++;
+          return AuthControlWiring.ensureDbIncarnation(mh.store);
+        },
+        newId: h.req,
+      ).run();
+      expect(r.status, ControlBootstrapStatus.ran);
+      expect(r.reason, 'BootstrapReady');
+      expect(opens, 1);
+      expect(cnt.runs, 0);
+      expect(
+        await h.count('participant'),
+        0,
+        reason: 'bootstrap은 driver를 입장시키지 않는다',
+      );
+      expect((await h.l.snapshotControl())['bound_db_uuid'], isNotNull);
+    });
 
-    test('B2 handle 없는 legacy wake: 업무 DB open 0, native 재평가만', () async {
+    test('B2 폐지된 legacy wake: 업무 DB open0·native 재평가0', () async {
       var opens = 0;
       final before = (await h.l.snapshotControl())['evaluation_req_seq'] as int;
       final r = await dispatchCampaignWake(
@@ -157,12 +156,12 @@ void main() {
           return mh.store;
         },
       );
-      expect(r, isA<OwnedTerminal>());
-      expect((r as OwnedTerminal).outcome, 'deferred');
+      expect(r, isA<NotAdmitted>());
+      expect((r as NotAdmitted).reason, 'feature_retired');
       expect(opens, 0);
       expect(
         (await h.l.snapshotControl())['evaluation_req_seq'] as int,
-        greaterThan(before),
+        before,
       );
     });
 
@@ -1146,43 +1145,38 @@ void r3ContractTests(
       expect(await hh().count('participant'), 0);
     });
 
-    test(
-      'bootstrap 전용 wake: Ready로 끝나면 executed, 같은 요청 재생(grant 없음)은 deferred',
-      () async {
-        final h2 = await CH.createUnbound();
-        final n2 = FakeNative(h2);
-        CampaignSliceWiring.invoker = n2.invoke;
-        var opens = 0;
-        Future<CommunityStore?> open() async {
-          opens++;
-          return mm().store;
-        }
+    test('공통 bootstrap: 실제 확인 뒤 Ready, grant 없는 관찰은 업무 DB open0', () async {
+      final h2 = await CH.createUnbound();
+      final n2 = FakeNative(h2);
+      CampaignSliceWiring.invoker = n2.invoke;
+      var opens = 0;
+      Future<CommunityStore?> open() async {
+        opens++;
+        return mm().store;
+      }
 
-        await mm().store.db.rawDelete(
-          "DELETE FROM meta WHERE key='db_incarnation'",
-        );
-        final b = OwnershipBroker.engine;
-        final firstSession = b.bindWorkerSession(WorkerMode.bootstrap)!;
-        final first = await dispatchCampaignWake(
-          {'campaignBootstrap': true},
-          openStore: open,
-          session: firstSession,
-        );
-        expect((first as OwnedTerminal).outcome, 'executed');
-        expect(b.consumeFinish(firstSession, first.proof), isTrue);
-        expect(opens, 1);
-        // 이제 Ready: 같은 bootstrap wake가 다시 와도 DB를 열지 않고, 자기 빈 scope의 deferred 완료
-        final secondSession = b.bindWorkerSession(WorkerMode.bootstrap)!;
-        final second = await dispatchCampaignWake(
-          {'campaignBootstrap': true},
-          openStore: open,
-          session: secondSession,
-        );
-        expect((second as OwnedTerminal).outcome, 'deferred');
-        expect(opens, 1);
-        await h2.dispose();
-      },
-    );
+      await mm().store.db.rawDelete(
+        "DELETE FROM meta WHERE key='db_incarnation'",
+      );
+      final b = OwnershipBroker.engine;
+      final firstSession = b.bindWorkerSession(WorkerMode.bootstrap)!;
+      AuthControlBootstrap bootstrap() => AuthControlBootstrap(
+        client: CampaignControlClient(n2.invoke, newRequestId: h2.req),
+        bootstrapDb: () async =>
+            AuthControlWiring.ensureDbIncarnation((await open())!),
+        newId: h2.req,
+      );
+      final first = await bootstrap().run(session: firstSession);
+      expect(first.status, ControlBootstrapStatus.ran);
+      expect(b.consumeFinish(firstSession, first.completion!), isTrue);
+      expect(opens, 1);
+      final secondSession = b.bindWorkerSession(WorkerMode.bootstrap)!;
+      final second = await bootstrap().run(session: secondSession);
+      expect(second.status, ControlBootstrapStatus.waiting);
+      expect(second.reason, 'bootstrap_no_grant');
+      expect(opens, 1);
+      await h2.dispose();
+    });
   });
 }
 

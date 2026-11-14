@@ -184,7 +184,8 @@ void main() {
         'state': 'allowed',
         'reason': null,
         'inquiry_id': null,
-        'revision': '0', // fixture: equals the mock own-snapshot control (D95: a snapshot below the known control is not Ready)
+        'revision':
+            '0', // fixture: equals the mock own-snapshot control (D95: a snapshot below the known control is not Ready)
         'blocked_at': null,
       }),
     );
@@ -358,26 +359,26 @@ void main() {
     );
   }
   test(
-    'registered claimed wake reaches all six via actual dispatcher and retains completion proof',
+    'persisted claimed product wake is inert after feature retirement',
     () async {
-      await h.client.status();
-      final reserved = await h.client.enterOrCoalesceDriver('dbA');
-      final result = await dispatchCampaignWake({
-        'campaignControl': {'handle': reserved.data['handle']},
-      }, openStore: () async => h.store);
-      expect(result, isA<OwnedTerminal>());
       final participants = await h.native.l.rows('participant');
-      expect(
-        participants.map((p) => p['unit']),
-        containsAll(CampaignSliceRunner.order.skip(1)),
+      var opens = 0;
+      final result = await dispatchCampaignWake(
+        {
+          'campaignControl': {'handle': 'old-claimed-handle'},
+        },
+        openStore: () async {
+          opens++;
+          return h.store;
+        },
       );
-      expect(source.calls, 1);
-      // D108-1: one slice issues the first session; the commit slice (second
-      // session) is asserted by the trigger tests above.
-      expect(io.sessions, 1);
-      expect(participants.every((p) => p['state'] == 'ended'), isTrue);
+      expect(result, isA<NotAdmitted>());
+      expect((result as NotAdmitted).reason, 'feature_retired');
+      expect(await h.native.l.rows('participant'), participants);
+      expect(source.calls, 0);
+      expect(io.sessions, 0);
+      expect(opens, 0);
     },
-    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   for (final contracts in [
