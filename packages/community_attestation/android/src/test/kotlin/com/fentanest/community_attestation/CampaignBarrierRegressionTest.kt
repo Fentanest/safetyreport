@@ -100,5 +100,25 @@ class CampaignBarrierRegressionTest {
             f.call("end","handle" to h)
         }
     }
+    @Test fun retiredInternalStopStillWaitsForProtectedInUseAndCanCollectAfterItsActualClose() = Fixture().use {f ->
+        val h=f.call("enterOrCoalesceDriver","dbUuid" to f.database).text("handle");f.call("enterUnit","handle" to h)
+        val effect=f.ledger.v2.beginNativeEffect(f.a)
+        f.call("dbResetObserved","handle" to h,"observedDbUuid" to null);f.call("end","handle" to h)
+        val internal=f.db.rawQuery("SELECT body FROM barrier",null).use {it.moveToFirst();JSONObject(it.getString(0))}
+        f.now+=40000L
+        val other=f.ledger.v2.attach(uuid())
+        fun call(m:String,vararg fields:Pair<String,Any?>)=f.ledger.v2.nativeRequest(other,m,obj(*fields))
+        val b=call("acquireStop","ownerId" to "original-recovery","ttlMs" to 30000L)
+        val fields=arrayOf<Pair<String,Any?>>("barrierId" to b.text("barrierId"),"ownerId" to "original-recovery","generation" to b.number("generation"))
+        val permit=call("beginProtected",*fields,"dbUuid" to f.database,"kind" to "db_reset").text("permitId")
+        assertTrue(call("enterProtected","permitId" to permit).flag("grant"))
+        f.ledger.v2.endNativeEffect(effect)
+        val held=f.row("barrier",internal.text("id"))!!;assertEquals("Released",held.text("state"));assertFalse(held.flag("actualReleaseConfirmed"))
+        assertEquals("InUse",f.row("permit",permit)!!.text("state"))
+        call("closeProtected","permitId" to permit)
+        assertNull(f.row("barrier",internal.text("id")))
+        call("releaseStop",*fields);assertEquals(0L,f.ledger.v2Count("barrier"))
+        assertEquals("InProgress",f.row("control","1")!!.text("resetState"));assertEquals(f.database,f.row("control","1")!!.text("boundDbUuid"))
+    }
 
 }
