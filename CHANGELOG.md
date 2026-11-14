@@ -1,3 +1,8 @@
+## 2026-11-15 — 원 capture-link 관측 projection 공유
+
+- normal bridge가 기록하던 journal/revision/source/hash/binding/시각/trigger field를 순수 함수로 분리했다. 정상 쓰기와 역사 읽기가 같은 field projection을 사용하며 scope·queue 권한을 만들어내지 않는다.
+- 실제 정상 writer의 원 link field·queue ID 보존1건 통과·분석0. 정상 projection 호출 제거 변이는 실제 journal ID 보존을 실패시켰다.
+
 ## 2026-11-15 — 역사 ACK·v1 미확정 요청·resolution/deferred 읽기 지원
 
 - journal ACK는 원 field/compact projection validator로 읽되 전체 v3 ACK·JSON 수신·서명을 만들지 않는다. v1 미확정 outbox는 원 journal과 함께 remoteUnknown으로 보존한다.

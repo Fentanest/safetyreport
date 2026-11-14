@@ -82,7 +82,7 @@ class NormalCaptureBridge {
       await tx.execute(
         'CREATE INDEX IF NOT EXISTS normal_journal_recent ON source_journal(project_namespace,local_dataset_id,dataset_key,contributor_fingerprint,consent_grant_id,personal_save_state,source_revision DESC)',
       );
-      await mergeNormalRebuildStaging(tx,scope);
+      await mergeNormalRebuildStaging(tx, scope);
     });
   }
 
@@ -321,14 +321,7 @@ class NormalCaptureBridge {
             ),
           );
           final Map<String, Object?> link = {
-            'journal_event_id': observation.eventId,
-            'journal_revision': observation.revision,
-            'source_id': observation.sourceId,
-            'raw_sha256': observation.rawSha,
-            'supplement_sha256': observation.supplementSha,
-            'original_binding': observation.binding,
-            'captured_at': observation.capturedAt,
-            'capture_trigger': observation.trigger,
+            ...normalCaptureLinkObservationFields(observation),
             'scope': normalObligationScope(scope),
           };
           if (complete != null) {

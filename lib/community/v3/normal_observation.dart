@@ -64,6 +64,21 @@ class NormalObservation {
       );
 }
 
+/// Original immutable observation fields written by the normal capture link.
+/// Shared with readonly history inspection; this contains no send permission.
+Map<String, Object?> normalCaptureLinkObservationFields(
+  NormalObservation observation,
+) => {
+  'journal_event_id': observation.eventId,
+  'journal_revision': observation.revision,
+  'source_id': observation.sourceId,
+  'raw_sha256': observation.rawSha,
+  'supplement_sha256': observation.supplementSha,
+  'original_binding': observation.binding,
+  'captured_at': observation.capturedAt,
+  'capture_trigger': observation.trigger,
+};
+
 const normalObservationColumns =
     '''j.event_id,j.source_report_id,j.source_revision,
   j.captured_at,j.capture_trigger,j.connection_id,j.consent_grant_id,j.writer_epoch,
