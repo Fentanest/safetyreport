@@ -1,3 +1,8 @@
+## 2026-11-14 — 원 HTTP 응답 Future 노출
+
+- OwnershipEgress Submission에 timeout 전 actualResponse를 노출하고 기존 response 30초 view를 lazy getter로 유지했다. publication/ownership/permit/budget/abort 동작과 raw sink 한 곳은 그대로다. 사용하지 않는 timed Future의 오류가 생기지 않고 caller timeout 뒤에도 원 Future가 실제 종료까지 살아 있음을 fake clock으로 확인했다.
+- 신규2건과 기존 egress 구조/adapter/경합 시험 합계24건 통과. 이 단계는 헤더 Future 노출이며 V3Http의 body 포함 runActual 연결은 후속이다.
+
 ## 2026-11-14 — 공통 normal writer API 통합
 
 - CONTROL의 공개 NormalProductAuthority를 독립 반입하고 UPLOAD의 NormalV3Writer에서 자체 evidence/fence 구현을 없앴다. 서비스 판정 tear-off와 네 메서드 위임만 남겨 원 보호를 한 곳에서 유지한다.
