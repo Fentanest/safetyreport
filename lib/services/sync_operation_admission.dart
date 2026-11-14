@@ -32,6 +32,44 @@ class _SyncOwner {
   bool Function()? stopRequested;
   Future<void> Function()? validateScope;
   void Function()? onProgress;
+
+  /// 개인 수집 입장(runPersonal)으로 들어왔는가. 진행 중 검사에서 공유 전용
+  /// 사유(revision·context)를 취소 조건으로 쓰지 않는다.
+  bool personalOnly = false;
+}
+
+/// 개인 수집도 중단시키는 거부 사유(DB·local·안전신문고 계정·주인·버전 잠금).
+/// 공유 전용 사유(서버 세션·동의·연결·공유 정지·연결·기기 확인)는 개인을 멈추지
+/// 않는다. revision은 `AccessEvidence.reject`에서만 오르고 사유는
+/// `access_explicit_denial_v1`에 따로 남으므로, 섞인 값을 통째로 무시하지 않고
+/// 사유로 가른다. 공유 전용이 아닌 사유(모르는 값·비어 있음 포함)는 멈추는 쪽으로 둔다.
+bool personalDenialStops(String? reason) {
+  if (reason == null || reason.isEmpty) return true;
+  final r = reason.replaceFirst(
+    RegExp(r'^(gate:|invalidated:|status:|writer:)'),
+    '',
+  );
+  // 아래만 공유 전용이다. 이 밖에 개인 보호 사유(db_owner_mismatch,
+  // official_account_*, logout, ownership_*, update_required 등)와 모르는
+  // 사유는 개인 수집을 중단시킨다.
+  return !const {
+    'kakao_required',
+    'kakao_reauth_required',
+    'auth_required',
+    'login_required',
+    'kakao_missing',
+    'reauth_required',
+    'consent_required',
+    'consent_revoked',
+    'consent_outdated',
+    'revoke_pending',
+    'suspended',
+    'contributor_suspended',
+    'writer_superseded',
+    'connection_superseded',
+    'connection_suspended',
+    'needs_foreground',
+  }.contains(r);
 }
 
 /// Manual sync and inbox drain share an owner. A drain may call its fallback
@@ -146,24 +184,50 @@ class SyncOperationAdmission {
       );
       // 게이트의 일시 비활성화(poll 의 503·쿨다운)는 동기화를 끊지 않는다 — 그 처리는 capture 의 offline 경로에 맡긴다.
       // 식별 필드가 다를 때와 work_generation 변경만 실패로 본다.
-      if (ctx.isNotEmpty &&
-          ![
-            'contributor_fingerprint',
-            'connection_id',
-            'writer_epoch',
-            'consent_grant_id',
-            'dataset_key',
-          ].every((k) => ctx.first[k] == owner.context![k])) {
-        owner.lost = true;
-        throw StateError('sync_context_changed');
+      if (ctx.isNotEmpty) {
+        if (owner.personalOnly) {
+          // 개인 수집은 공식 계정 바인딩(dataset_key)만 본다. 공유 연결의
+          // grant·connection·epoch·카카오 지문 churn은 개인을 멈추지 않는다
+          // ("카카오에서 철회해도 개인 계속").
+          if (ctx.first['dataset_key'] != owner.context!['dataset_key']) {
+            owner.lost = true;
+            throw StateError('sync_context_changed');
+          }
+        } else if (![
+          'contributor_fingerprint',
+          'connection_id',
+          'writer_epoch',
+          'consent_grant_id',
+          'dataset_key',
+        ].every((k) => ctx.first[k] == owner.context![k])) {
+          owner.lost = true;
+          throw StateError('sync_context_changed');
+        }
       }
     }
-    if (owner.accessRevision != null &&
-        (await owner.store!.meta('access_denial_revision_v1', executor) ??
-                '0') !=
-            owner.accessRevision) {
-      owner.lost = true;
-      throw StateError('sync_access_denied');
+    if (owner.accessRevision != null) {
+      final currentRevision =
+          await owner.store!.meta('access_denial_revision_v1', executor) ??
+          '0';
+      if (currentRevision != owner.accessRevision) {
+        var endsRun = true;
+        if (owner.personalOnly) {
+          // revision은 공유 전용 사유로도 오른다. 사유를 가려 공유 사유면
+          // 그 지점을 다시 기준으로 삼고 계속한다. 개인 사유면 중단한다.
+          final reason = await owner.store!.meta(
+            'access_explicit_denial_v1',
+            executor,
+          );
+          if (!personalDenialStops(reason)) {
+            owner.accessRevision = currentRevision;
+            endsRun = false;
+          }
+        }
+        if (endsRun) {
+          owner.lost = true;
+          throw StateError('sync_access_denied');
+        }
+      }
     }
     final gen = await owner.store!.meta('work_generation', executor);
     if ((gen ?? '0') != owner.generation) {
@@ -351,7 +415,8 @@ class SyncOperationAdmission {
     }
     final owner = _SyncOwner()
       ..validateScope = validateScope
-      ..onProgress = onProgress;
+      ..onProgress = onProgress
+      ..personalOnly = personalOnly;
     owner.stopRequested = () =>
         owner.ownershipStopRequested || stopRequested?.call() == true;
     _owner = owner;
