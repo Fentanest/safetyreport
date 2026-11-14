@@ -114,29 +114,259 @@ CampaignControlClient _client(_CountingInvoker counting, {OwnershipBroker? broke
   );
 }
 
+class _WorkerChannel extends MethodChannel {
+  _WorkerChannel() : super('com.fentanest.mysafetyreport/community_work');
+  int finishCalls = 0;
+  final finishPackets = <Map<String, Object?>>[];
+  var loseFinishOnce = false;
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    if (method == 'finish') {
+      finishCalls++;
+      finishPackets.add(Map<String, Object?>.from(arguments as Map));
+      final reply = await super.invokeMethod<T>(method, arguments);
+      if (loseFinishOnce) {
+        loseFinishOnce = false;
+        throw PlatformException(code: 'test_delivery_lost');
+      }
+      return reply;
+    }
+    return super.invokeMethod<T>(method, arguments);
+  }
+}
+
 /// The real worker entrypoint. Only a native worker engine hosts the
-/// `community_work` handler (`CommunityBackgroundWorker.kt:140`), so this runs
-/// only when WorkManager starts such an engine for a non-retired task.
-/// Production dispatch owns ready/bind/dispatch/finish; this probe traces the
-/// raw ready payload (no contract validation — the current native reply is
-/// `{task, run_id}` only) and the dispatch outcome.
+/// `community_work` handler, so this runs only when WorkManager starts such an
+/// engine for a non-retired task. It drives the full owned-completion protocol
+/// directly (ready → observe → bind → real work → finish) and records every
+/// value to the shared trace/report files, which is the only channel back to
+/// the foreground test process.
+///
+/// Requires the new Kotlin (`hotfix/2.7.x-ledger-kotlin@7ab34e01`): its ready
+/// answers the contract `workerReadyReply` (`completionSession` +
+/// `controlBinding`). With the old native short reply (`{task, run_id}` only)
+/// `observeWorkerReady` throws `required at $.completionSession` and no case
+/// below passes — by design, not weakened.
 @pragma('vm:entry-point')
 Future<void> communityBackgroundMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = _Offline();
-  const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
-  try {
-    final raw = await channel.invokeMapMethod<String, Object?>('ready');
-    await _trace({'event': 'worker-started', 'ready': raw});
-  } catch (e) {
-    await _trace({'event': 'worker-ready-failed', 'error': e.toString()});
+  final d = await _dir();
+  final reportFile = File('${d.path}/m1f-join-worker-report.json');
+  final report = <String, Object?>{'phase': 'worker', 'cases': <Object?>[]};
+  Future<void> save() =>
+      reportFile.writeAsString(jsonEncode(report), flush: true);
+  Future<void> test(String name, Future<void> Function() body) async {
+    try {
+      await body();
+      (report['cases'] as List).add({'name': name, 'passed': true});
+    } catch (e, st) {
+      (report['cases'] as List).add({
+        'name': name,
+        'passed': false,
+        'error': e.toString(),
+        'stack': st.toString(),
+      });
+    }
+    await save();
   }
+
+  final workerChannel = _WorkerChannel();
+  final broker = OwnershipBroker.engine;
+  var dbUuid = '';
   try {
-    await runFixedCommunityBackground();
-    await _trace({'event': 'worker-dispatch-returned'});
-  } catch (e) {
-    await _trace({'event': 'worker-error', 'error': e.toString()});
+    final rawReady =
+        await workerChannel.invokeMapMethod<String, Object?>('ready', null);
+    await _trace({'event': 'worker-started', 'ready': rawReady});
+    await test('worker ready carries the contract session', () async {
+      _check(rawReady != null, 'native ready answered');
+      broker.observeWorkerReady(rawReady!);
+      final binding = broker.nativeCompletionBinding;
+      _check(binding != null, 'native binding observed');
+      _check(!binding!.hasControlScope, 'no scope before work');
+    });
+    final session = broker.bindWorkerSession(WorkerMode.legacy)!;
+    try {
+      await test('worker bootstrap and write run on the worker root', () async {
+        var opens = 0;
+        final boot = await AuthControlBootstrap(
+          client: CampaignControlClient(
+            controlV2MethodChannelInvoker(),
+            newRequestId: controlV2NewNonce,
+            broker: broker,
+          ),
+          broker: broker,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async {
+            opens++;
+            final store = await _store();
+            return AuthControlWiring.ensureDbIncarnation(store);
+          },
+        ).run();
+        if (boot.status != ControlBootstrapStatus.ran) {
+          throw StateError('worker bootstrap $boot');
+        }
+        _check(opens == 1, 'worker opens one store');
+        final st = await CampaignControlClient(
+          controlV2MethodChannelInvoker(),
+          newRequestId: controlV2NewNonce,
+          broker: broker,
+        ).status();
+        dbUuid = st.data['boundDbUuid'] as String;
+        var bodies = 0;
+        final store = await _store();
+        await store.db.execute(AuthCommitFence.schema);
+        await store.db.rawInsert(
+          'INSERT OR REPLACE INTO auth_authority(id,format_version,db_incarnation,auth_generation,phase,owner_id,login_instance) VALUES(1,1,?,1,?,?,?)',
+          [dbUuid, 'stable', 'worker-owner', 'worker-login'],
+        );
+        await store.db.execute(
+          'CREATE TABLE IF NOT EXISTS join_auth_rows(k TEXT PRIMARY KEY)',
+        );
+        await store.setMeta('local_dataset_id', 'worker-local');
+        await store.setContext({
+          'contributor_fingerprint': 'worker-fp',
+          'dataset_key': 'w' * 64,
+          'connection_id': 'worker-connection',
+          'writer_epoch': 7,
+          'consent_grant_id': 'worker-g1',
+          'policy_version': 'p1',
+          'consent_text_sha256': 's1',
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        });
+        bindWorkerSharing();
+        await M1fAuthBusinessUnits(
+          client: CampaignControlClient(
+            controlV2MethodChannelInvoker(),
+            newRequestId: controlV2NewNonce,
+            broker: broker,
+          ),
+          newId: controlV2NewNonce,
+        ).withUnit<void>(dbUuid, (execution) async {
+          final fence = AuthCommitFence(store: store, dbUuid: dbUuid);
+          final ticket = await fence.captureTicket(
+            readSession: () async => const ExternalAuthSession(
+              ownerId: 'worker-owner',
+              loginInstance: 'worker-login',
+              usable: true,
+            ),
+            execution: execution,
+          );
+          await fence.withAuthWrite(
+            ticket: ticket,
+            action: (tx, _) async {
+              bodies++;
+              await tx.insert('join_auth_rows', {
+                'k': 'worker-${controlV2NewNonce()}',
+              });
+            },
+          );
+        });
+        _check(bodies == 1, 'worker body ran once');
+        _check(
+          broker.nativeCompletionBinding?.hasControlScope == true,
+          'scope bound after work',
+        );
+      });
+      await test('worker owned finish sends the closed scope', () async {
+        workerChannel.loseFinishOnce = true;
+        final result = await sendWorkerFinish(
+          workerChannel,
+          session,
+          const OwnedDispatchOutcome('executed'),
+          broker: broker,
+        );
+        _check(result == OwnedWorkerFinishState.sent, 'owned finish sent');
+        _check(session.finishSent, 'finish recorded on the session');
+        _check(
+          workerChannel.finishCalls == 2,
+          'lost reply retried once (${workerChannel.finishCalls})',
+        );
+        _check(
+          workerChannel.finishPackets.length == 2 &&
+              jsonEncode(workerChannel.finishPackets[0]) ==
+                  jsonEncode(workerChannel.finishPackets[1]),
+          'same completion packet retried',
+        );
+        final again = await sendWorkerFinish(
+          workerChannel,
+          session,
+          const OwnedDispatchOutcome('executed'),
+          broker: broker,
+        );
+        _check(
+          again == OwnedWorkerFinishState.sent &&
+              workerChannel.finishCalls == 2,
+          'late resend makes no new call',
+        );
+      });
+      await test('replaced session finishes nothing', () async {
+        final next = broker.bindWorkerSession(WorkerMode.legacy)!;
+        try {
+          final stale = await sendWorkerFinish(
+            workerChannel,
+            session,
+            const OwnedDispatchOutcome('executed'),
+            broker: broker,
+          );
+          _check(
+            stale == OwnedWorkerFinishState.observer &&
+                workerChannel.finishCalls == 2,
+            'replaced session is a stranger',
+          );
+        } finally {
+          broker.releaseWorkerSession(next);
+        }
+      });
+      await test('legacy bool finish is rejected', () async {
+        Object? error;
+        try {
+          await workerChannel.invokeMethod('finish', {
+            'outcome': 'executed',
+            'resourcesEnded': true,
+          });
+        } catch (e) {
+          error = e;
+        }
+        _check(
+          error is PlatformException && error.code == 'CompletionRequired',
+          'legacy finish rejected ($error)',
+        );
+      });
+      await test('related store closed by the owned finish', () async {
+        _check(
+          _lastStore != null && !_lastStore!.db.isOpen,
+          'worker store closed',
+        );
+      });
+    } finally {
+      broker.releaseWorkerSession(session);
+    }
+  } catch (e, st) {
+    await _trace({
+      'event': 'worker-fatal',
+      'error': e.toString(),
+      'stack': st.toString(),
+    });
   }
+  final cases = report['cases'] as List;
+  final passed = cases.where((c) => (c as Map)['passed'] == true).length;
+  await _trace({
+    'event': 'worker-done',
+    'passed': passed,
+    'failed': cases.length - passed,
+    'finishCalls': workerChannel.finishCalls,
+  });
+  await save();
+}
+
+void bindWorkerSharing() {
+  AuthControlSharing.bind(
+    service: Object(),
+    mayQueryServer: () async => true,
+    isSharingActive: () async => true,
+  );
 }
 
 Future<List<Map<String, dynamic>>> _traces() async {
@@ -1064,12 +1294,16 @@ Future<void> main() async {
         },
       );
       await test(
-        'real worker engine runs the probe entrypoint',
+        'real worker engine completes the owned scope',
         () async {
           // Schedules an actual one-off native worker through the existing
           // public scheduler API (no product code added). The worker engine
-          // runs communityBackgroundMain above and reports via the shared
-          // app trace file — the only path between the two engines.
+          // runs communityBackgroundMain above, which drives the full
+          // owned-completion protocol and reports via the shared app
+          // trace/report files — the only path between the two engines.
+          // Requires the new Kotlin (hotfix/2.7.x-ledger-kotlin@7ab34e01):
+          // its ready answers the contract workerReadyReply. With the old
+          // native short reply this fails at worker-started validation.
           await const NativeWorkScheduler().registerOneOffTask(
             'm1f-probe-worker',
             'community-status-check-v3',
@@ -1077,38 +1311,37 @@ Future<void> main() async {
           );
           // registerOneOffTask throws schedule_not_confirmed unless native
           // reports registered:true, so reaching here is the receipt value.
-          // Bounded host-test wait for the OS to run the worker.
+          // Bounded host-test waits for the OS to run the worker engine.
           await _waitTrace(
             (e) => e['event'] == 'worker-started',
-            seconds: 240,
-          );
-          final started = (await _traces()).firstWhere(
-            (e) => e['event'] == 'worker-started',
-          );
-          final ready = started['ready'] as Map?;
-          _check(
-            ready != null &&
-                ready['task'] == 'community-status-check-v3' &&
-                ready['run_id'] is String &&
-                (ready['run_id'] as String).isNotEmpty,
-            'real worker ready observed ($ready)',
-          );
-          // Measured current native fact: ready carries no completionSession
-          // or controlBinding, so workerReadyReply validation cannot pass yet
-          // (see QUESTION in status). The owned-finish sent path stays shut
-          // until native returns the contract shape.
-          _check(
-            !ready!.containsKey('completionSession') &&
-                !ready.containsKey('controlBinding'),
-            'ready has no session/binding (contract gap recorded)',
+            seconds: 180,
           );
           await _waitTrace(
-            (e) =>
-                e['event'] == 'worker-dispatch-returned' ||
-                e['event'] == 'worker-error' ||
-                e['event'] == 'worker-ready-failed',
-            seconds: 60,
+            (e) => e['event'] == 'worker-done',
+            seconds: 180,
           );
+          final done = (await _traces()).lastWhere(
+            (e) => e['event'] == 'worker-done',
+          );
+          _check(
+            done['failed'] == 0 && (done['passed'] as int) >= 6,
+            'worker owned protocol passed (${done['passed']}/${(done['passed'] as int) + (done['failed'] as int)})',
+          );
+          _check(
+            done['finishCalls'] == 2,
+            'worker retried the lost finish once',
+          );
+          final reportFile = File('${d.path}/m1f-join-worker-report.json');
+          _check(await reportFile.exists(), 'worker report present');
+          final workerCases =
+              (jsonDecode(await reportFile.readAsString())
+                  as Map)['cases'] as List;
+          _check(
+            workerCases.length == 6 &&
+                workerCases.every((c) => (c as Map)['passed'] == true),
+            'all 6 worker cases passed',
+          );
+          report['workerCases'] = workerCases;
         },
       );
       await test(

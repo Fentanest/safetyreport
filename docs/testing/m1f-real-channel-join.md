@@ -65,10 +65,14 @@ host는 emulator serial만 허용한다. 별도 application ID
     낸 뒤, 복원하면 다음 쓰기가 진행됨을 단언한다.
 12. 재시작 뒤 거절 확인할 driver handle을 확보해 둔다(정상 종료됨).
 13. 실제 one-off worker(`community-status-check-v3`)를 예약하고, worker engine이
-    `communityBackgroundMain`을 실행해 raw ready를 trace에 남김을 단언한다.
-    현재 native ready는 `{task, run_id}`만 돌려주므로 contract 검증을 통과하지
-    못한다 — owned-finish `sent` 경로는 그 간극이 닫히기 전까지 도달 불가다
-    (아래 QUESTION).
+    `communityBackgroundMain`을 실행해 전체 owned-completion 절차(ready →
+    관찰 → bind → 실제 bootstrap·쓰기 → `finish` → `sent`, 유실 1회 같은
+    packet 재전송, 늦은 재전송 0호출, 교체 session observer, 낡은 bool finish
+    거절, 관련 store close)를 수행하고 6/6 통과를 trace·report에 남김을
+    단언한다. 새 Kotlin(`hotfix/2.7.x-ledger-kotlin@7ab34e01`) 병합 뒤
+    실기기에서 성립한다. 그 전(옛 native)에는 ready가 `{task, run_id}`만
+    돌려줘 `workerReadyReply` 검증(`required at $.completionSession`)에서
+    떨어진다.
 14. 재시작 경계 상태(state.json)를 남기고, 이 패키지의 검증된 PID만 SIGKILL한다.
     Android force-stop은 OS job을 막으므로 쓰지 않는다.
 
@@ -107,9 +111,10 @@ python3 tool/m1f_channel_join.py --serial emulator-XXXX --output /tmp/m1f-join-r
 기대 출력: `{"passed": 17, "failed": 0, ...}`, `summary.json`의 cases 17개 전부
 `passed: true`, `continuity` 4개 전부 true. `before.json` 14개, `after.json` 3개.
 `trace.jsonl`에 `restart-ready`·`malformed-rejected`·`invalid-rejected`·
-`worker-started`·`worker-dispatch-returned`가 있다.
+`worker-started`·`worker-done`이 있고, `m1f-join-worker-report.json`에 worker
+케이스 6개가 있다.
 실패 시 `last-report.json`·`trace.jsonl`·`logcat.txt`를 보고한다.
-before 대기는 worker 실행을 포함해 최대 600초이다.
+before 대기는 worker 실행을 포함해 최대 900초이다.
 
 ## 에뮬레이터에서 확인해야 닫히는 항목
 
