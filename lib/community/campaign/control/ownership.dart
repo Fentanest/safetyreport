@@ -20,7 +20,6 @@ import '../../../services/file_storage.dart'
     show ControlStorageScope, ControlStorageCloseAck;
 
 import 'control_v2_transport.dart';
-import 'control_evaluation.dart';
 
 part 'owned_completion.dart';
 part 'db_observation.dart';
@@ -282,12 +281,6 @@ class OwnershipBroker {
   Future<OwnedCompletionResult>? _completionFlight;
   OwnedCompletionResult? _ownedCompletion;
   ControlV2Transport? _transport;
-  ControlEvaluationRequester? _evaluationRequester;
-
-  ControlEvaluationRequester evaluationRequester({ControlV2Invoker? invoke}) =>
-      _evaluationRequester ??= ControlEvaluationRequester(
-        controlTransport(invoke: invoke),
-      );
 
   /// Every client in this engine uses the same two lane queues and unresolved
   /// intent registry. NativeDispatcher shares the native arbiter, not this map.

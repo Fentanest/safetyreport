@@ -1,3 +1,8 @@
+## 2026-11-14 — 남는 공통 제어 코드의 제품 잔재 제거
+
+- 실제 호출이 없는 평가 requester와 broker 접근자, 계획·outcome due 값 및 WorkManager 제품 포트를 제거했다. 실제 auth/write/보호·두 lane 전송·원 완료 collector는 보존한다.
+- 평가 requester의 옛 전용 시험은 reference로 보존하고 폐지 근거를 이식표에 기록했다. 실제 Kotlin host의 retained 25건과 transport 28건이 통과했다.
+
 ## 2026-11-14 — 진단 판정의 자기 재진입 차단과 복구 안전 확인
 
 - 공유 판정이 인증 상태를 알릴 때 WorkLog가 자기 예약 판정을 다시 기다릴 수 있던 경합을 고쳤다. 원 판정에서 생긴 알림만 재진입을 막고 독립적인 후속 알림은 처리한다.
