@@ -65,8 +65,11 @@ internal object CampaignControl {
             owner=lock
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
             val quarantine=NativeStorage.quarantineFiles(app,file.path)
-            val proof=lock.storageProof()
-            quarantine.resumeForOwner(proof) // before any SQLite open/create
+            // No automatic reconstruction/quarantine moves while the recovery decision is pending.
+            // A missing main next to a recovery artifact is not a fresh installation.
+            if(quarantine.inspectBeforeOpen().status!="clean")throw ControlError("Fault")
+            if(!file.exists() && listOf("-wal","-shm","-journal").any {File(file.path+it).exists()})throw ControlError("Fault")
+            if(file.exists())inspectExistingControlReadOnly(file,lock)
             var opened:SQLiteDatabase?=null
             fun openLedger():CampaignLedger {
                 check(lock.valid())
@@ -81,16 +84,34 @@ internal object CampaignControl {
                     lock.valid() && file.exists() && runCatching {Os.stat(file.path).let {"${it.st_dev}:${it.st_ino}"}==inode}.getOrDefault(false)
                 }
             }
-            val ledger=try {openLedger()}catch(corrupt:android.database.sqlite.SQLiteDatabaseCorruptException) {
-                opened?.let {db -> closeForTest?.invoke(db) ?: db.close()}
-                opened=null // a failed close must never reach quarantine/fresh open
-                check(lock.valid())
-                quarantine.quarantineForOwner(proof)
-                openLedger()
+            val ledger=try {openLedger()}catch(failure:Exception) {
+                // Preserve the original family. No move/reset/fresh second open on any failure.
+                try {opened?.let {db ->closeForTest?.invoke(db) ?: db.close()}}catch(_:Exception){throw ControlError("Fault")}
+                throw (failure as? ControlError ?: ControlError("Fault"))
             }
             instance=ledger
             return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
+    }
+    private fun inspectExistingControlReadOnly(file:File,lock:CampaignOwnerLock) {
+        if(!lock.valid())throw ControlError("Fault")
+        var probe:SQLiteDatabase?=null
+        try {
+            probe=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { })
+            probe.rawQuery("PRAGMA quick_check",null).use {if(!it.moveToFirst() || it.getString(0)!="ok")throw ControlError("Fault")}
+            val count=probe.rawQuery("SELECT count(*) FROM control",null).use {it.moveToFirst();it.getLong(0)}
+            if(count!=1L)throw ControlError("Fault")
+            val c=probe.rawQuery("SELECT body FROM control WHERE id='1'",null).use {if(!it.moveToFirst())throw ControlError("Fault");JSONObject(it.getString(0))}
+            if(c.number("schemaVersion") !in 1L..2L || c.text("resetState") !in setOf("Ready","InProgress"))throw ControlError("Fault")
+            fun validUuid(value:String) {if(runCatching {java.util.UUID.fromString(value).toString()==value}.getOrDefault(false).not())throw ControlError("Fault")}
+            validUuid(c.text("ledgerEpoch"))
+            if(c.has("boundDbUuid") && !c.isNull("boundDbUuid"))validUuid(c.text("boundDbUuid"))
+            if(c.has("resetTargetUuid"))validUuid(c.text("resetTargetUuid"))
+            if(!lock.valid())throw ControlError("Fault")
+        }catch(_:Exception) {throw ControlError("Fault")}
+        finally {
+            probe?.let {db ->try {closeForTest?.invoke(db) ?: db.close()}catch(_:Exception){throw ControlError("Fault")}}
+        }
     }
     @Synchronized fun detached(engine:String) { instance?.detached(engine) }
 
