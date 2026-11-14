@@ -1,3 +1,8 @@
+## 2026-11-15 — unassigned 취소의 live-closing 프로토콜 실패 회귀
+
+- 기존 요청이 발급됐지만 배정되지 않은 채 native admission이 닫히는 경우의 원 ticket cancel/ack와 응답 유실·stage 승자·다른 ticket 응답 거절을 프로토콜 대역 시험으로 고정했다. 현 구현에서 5건이 실패한다.
+- 실제 Kotlin stopAdmission/SQLite 통합은 새 host 구현 후 실행하며, 이 시험을 native 실행 증거로 세지 않는다. engine 소실 뒤 native 처분은 아직 미확정 범위다.
+
 ## 2026-11-15 — 복구 4.3 관찰 DTO와 시험 profile 정렬
 
 - 동결 계약 4.3의 native 원 intake 네 상태와 읽기 전용 공개 JWK를 typed 관찰로 노출한다. 미확인 intake를 absent로 채우거나 키 지문을 서버 UUID로 취급하지 않는다. 옛 필드 누락 응답은 엄격히 거절한다.
