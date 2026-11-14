@@ -1,0 +1,101 @@
+// 원문 보존 (review_fixes_test.dart 'unsent rows survive a reset and the v1
+// catch-up resends them' 그룹 2개 시험 전문, 2026-11-14 갈래 정리 시점).
+//
+// (가) 'reset keeps the journal; ...' 후반부(재동의+reshareMissing → 새 pending v1):
+//     요구(재동의 후 미전송분 전송, COMMON D4)는 남는다. 그러나 수단(옛 ConsentCatchup
+//     엔진의 relabel+reshare)은 d3ce2091에서 삭제됐고 새 설계는 옛 grant 행을
+//     relabel하지 않는다("new-grant entry never copies..."). UPLOAD full-sync
+//     exactly-once 커버리지 대기. 전반부(리셋 보존 단언)는 review_fixes_test.dart에
+//     'reset keeps the journal while the row waits as consent_revoked'로 유지.
+// (나) 'with v2 ready the v1 catch-up job is handed over...': 폐지. 옛 catch-up job
+//     단계·raw_backfill handoff는 d3ce2091과 함께 퇴역했다. "v2 준비되면 v1 잡이
+//     막지 않는다" 요구는 같은 파일의 v2→v1 fallback 5개 시험이 값으로 지킨다.
+//
+// 아래는 삭제 시점의 원문 그대로(컴파일되지 않는다 — 옛 ConsentCatchup API 사용).
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/consent_catchup.dart';
+import 'package:safetyreport/community/soft_reset.dart';
+import 'fake_account.dart' show StubAuthService;
+import 'uploader_test.dart' as u;
+
+void main() {
+  test(
+    'reset keeps the journal; re-consent catch-up issues a new pending v1 event',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final v1 = (await capture(
+        u.adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
+        sourceReportId: 'KEEP1',
+        trigger: 'realtime',
+        store: store,
+      )).eventId!;
+      await store.db.update(
+        'source_journal',
+        {'personal_save_state': 'saved'},
+        where: 'event_id=?',
+        whereArgs: [v1],
+      );
+      await CommunityReset.complete(store, auth: StubAuthService());
+      final blocked = await store.db.query(
+        'outbox',
+        where: 'event_id=?',
+        whereArgs: [v1],
+      );
+      expect(blocked.single['state'], 'blocked');
+      expect(blocked.single['last_error_code'], 'consent_revoked');
+      final journal = await store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [v1],
+      );
+      expect(
+        journal.single['blocked_reason'],
+        isNull,
+        reason: '신고 자료·journal 은 남는다',
+      );
+
+      // Same account consents again with a new grant.
+      await store.setContext({
+        ...ctx
+          ..remove('id')
+          ..remove('state')
+          ..remove('verified_at')
+          ..remove('inactive_reason'),
+        'consent_grant_id': '33333333-3333-4333-8333-333333333333',
+      });
+      final fresh = (await store.activeContext())!;
+      final made = await ConsentCatchup(store).reshareMissing(fresh);
+      expect(made, 1);
+      final pending = await store.db.rawQuery(
+        "SELECT o.state, j.raw_event_json FROM outbox o JOIN source_journal j ON j.event_id=o.event_id WHERE j.source_report_id='KEEP1' AND o.state='pending'",
+      );
+      expect(pending.length, 1);
+      expect(
+        pending.single['raw_event_json'],
+        isNull,
+        reason: 'v2 전환 전이므로 v1 행',
+      );
+    },
+  );
+
+  test(
+    'with v2 ready the v1 catch-up job is handed over (completed), not left scheduled',
+    () async {
+      await store.setMeta('ingest_status', jsonEncode(v2Status(ctx)));
+      await ConsentCatchup(store).schedule(ctx);
+      final ran = await ConsentCatchup(store).run(
+        verify: () async => true,
+        manifest: () async => true,
+        collectAll: () async => true,
+      );
+      expect(ran, isFalse);
+      final job =
+          jsonDecode((await store.meta(ConsentCatchup.jobKey(ctx)))!) as Map;
+      expect(job['phase'], 'completed');
+      expect(job['handoff'], 'raw_backfill');
+    },
+  );
+}
