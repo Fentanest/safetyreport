@@ -282,6 +282,10 @@ internal class CampaignLedger(
             // Ready ledger is untouched. Idempotent, so a re-sent request (receipt replay or capacity path) is safe.
             val capability=a.text("capability");UUID.fromString(capability)
             val b=c.optJSONObject("bootstrap")
+            if(b?.optString("id")==capability) {
+                if(b.text("engineId")!=e)throw ControlError("Foreign")
+                originalRequest?.let {if(b.optString("consumerOwner")!=it.text("consumerOwner") || b.optString("producer")!=it.text("producer"))throw ControlError("IntentOwnerMismatch")}
+            }
             if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c)}
             return result("Ended")
         }

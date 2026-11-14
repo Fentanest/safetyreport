@@ -136,5 +136,48 @@ class CampaignRetainedControlTest {
             assertEquals(0,count("participant"));assertEquals(0,count("permit"));assertFalse(l.v2.call(a,"status",obj("protocol" to 2)).flag("capacityWait"))
         }finally {normal.close();file.delete();normalFile.delete()}
     }
+    @Test fun sameRootOtherConsumerCannotEndAnOwnedResourceAndCannotGainAuthorityByCancel() {
+        val parent=driver();val status=l.v2.call(a,"status",obj("protocol" to 2),"nativeDispatcher")
+        val ticket=l.v2.call(a,"issueIntentTicket",obj("protocol" to 2,"ledgerEpoch" to status.text("ledgerEpoch"),"processEpoch" to l.processEpoch,"rootId" to a.rootId,
+            "producer" to "nativeDispatcher","producerCapability" to a.capabilities.getValue("nativeDispatcher"),"intentOrdinal" to status.getJSONObject("nextIntentOrdinal").number("settle"),"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to "settle"),"nativeDispatcher").getJSONObject("ticket")
+        val handle=l.v2.call(a,"stageRequest",obj("ticket" to ticket,"expectedNext" to status.getJSONObject("lanes").getJSONObject("settle").number("nextSeq"),"command" to obj("businessMethod" to "end","payload" to obj("handle" to parent))),"nativeDispatcher").getJSONObject("handle")
+        error("IntentOwnerMismatch"){l.v2.call(a,"executeRequest",obj("handle" to handle),"nativeDispatcher")}
+        assertEquals("Running",row("participant",parent)!!.text("state"));assertEquals(0,count("operation_receipt"))
+        assertEquals("Cancelled",l.v2.call(a,"cancelUnaccepted",obj("handle" to handle),"nativeDispatcher").text("disposition"))
+        l.v2.call(a,"consumeRequest",obj("handle" to handle,"consumption" to "observed"),"nativeDispatcher");l.v2.call(a,"ackRequest",obj("handle" to handle),"nativeDispatcher")
+        assertEquals("Running",row("participant",parent)!!.text("state"));call("end","handle" to parent);assertEquals(0,count("participant"))
+    }
+    @Test fun receiptCursorAndAckFaultsKeepOriginalCleanupUntilTheSameRequestCommits() {
+        val b=call("acquireStop","ownerId" to "same-owner","ttlMs" to 30000L)
+        val fields=arrayOf<Pair<String,Any?>>("barrierId" to b.text("barrierId"),"ownerId" to "same-owner","generation" to b.number("generation"))
+        for(point in 0..2) {
+            val fault={throw ControlError("StorageWait")}
+            when(point){0->l.v2.beforeReceiptForTest=fault;1->l.v2.beforeCursorForTest=fault;2->l.v2.beforeCommitForTest=fault}
+            error("StorageWait"){call("releaseStop",*fields)}
+            l.v2.beforeReceiptForTest=null;l.v2.beforeCursorForTest=null;l.v2.beforeCommitForTest=null
+            assertEquals("Held",row("barrier",b.text("barrierId"))!!.text("state"));assertEquals(0,count("operation_receipt"));assertEquals(1,count("request_head"))
+        }
+        l.v2.beforeAckCommitForTest={throw ControlError("StorageWait")}
+        error("StorageWait"){call("releaseStop",*fields)}
+        assertEquals("Released",row("barrier",b.text("barrierId"))!!.text("state"));assertEquals(1,count("operation_receipt"))
+        val original=a.nativePending.getValue("settle").getJSONObject("handle").toString()
+        l.v2.beforeAckCommitForTest=null
+        assertEquals("Released",call("releaseStop",*fields).text("code"));assertEquals(0,count("barrier"));assertEquals(0,count("operation_receipt"))
+        assertEquals("AlreadyAcked",l.v2.call(a,"ackRequest",obj("handle" to JSONObject(original)),"nativeDispatcher").text("disposition"))
+    }
+    @Test fun failedBootstrapEndRequiresOriginalConsumerAndDoesNotVerifyOrEndLaterBootstrap() {
+        db.close();db=SQLiteDatabase.create(null);l=CampaignLedger(db,uuid(),{now},{now});a=l.v2.attach(uuid())
+        val first=call("beginBootstrap");val status=l.v2.call(a,"status",obj("protocol" to 2),"nativeDispatcher")
+        val ticket=l.v2.call(a,"issueIntentTicket",obj("protocol" to 2,"ledgerEpoch" to status.text("ledgerEpoch"),"processEpoch" to l.processEpoch,"rootId" to a.rootId,
+            "producer" to "nativeDispatcher","producerCapability" to a.capabilities.getValue("nativeDispatcher"),"intentOrdinal" to 1L,"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to "settle"),"nativeDispatcher").getJSONObject("ticket")
+        val handle=l.v2.call(a,"stageRequest",obj("ticket" to ticket,"expectedNext" to 1L,"command" to obj("businessMethod" to "bootstrapActualEnd","payload" to obj("capability" to first.text("capability")))),"nativeDispatcher").getJSONObject("handle")
+        error("IntentOwnerMismatch"){l.v2.call(a,"executeRequest",obj("handle" to handle),"nativeDispatcher")}
+        assertEquals(first.text("capability"),l.v2Read("control","1")!!.getJSONObject("bootstrap").text("id"))
+        l.v2.call(a,"cancelUnaccepted",obj("handle" to handle),"nativeDispatcher");l.v2.call(a,"consumeRequest",obj("handle" to handle,"consumption" to "observed"),"nativeDispatcher");l.v2.call(a,"ackRequest",obj("handle" to handle),"nativeDispatcher")
+        call("bootstrapActualEnd","capability" to first.text("capability"));assertEquals("Recovering",l.v2.call(a,"status",obj("protocol" to 2)).text("health"))
+        val next=call("beginBootstrap");assertNotEquals(first.text("capability"),next.text("capability"))
+        call("bootstrapActualEnd","capability" to first.text("capability"))
+        assertEquals(next.text("capability"),l.v2Read("control","1")!!.getJSONObject("bootstrap").text("id"))
+    }
 
 }

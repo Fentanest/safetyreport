@@ -32,7 +32,7 @@ cp = os.pathsep.join(str(OUT / name) for name in manifest if name.endswith('.jar
 native = ROOT / 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation'
 here = Path(__file__).parent
 sources = [here / n for n in ['ContentValues.kt', 'Cursor.kt', 'SQLiteDatabase.kt', 'V2Main.kt', 'V2LongRun.kt']]
-sources.extend(native / n for n in ['CampaignLedger.kt', 'CampaignInput.kt', 'CampaignControlV2.kt', 'CampaignControlV2Input.kt'])
+sources.extend(native / n for n in ['CampaignLedger.kt', 'CampaignInput.kt', 'CampaignControlV2.kt', 'CampaignControlV2Input.kt', 'NativeCompletionSession.kt'])
 sources.append(ROOT / 'packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignV2GoldenDriver.kt')
 jar = OUT / 'control-v2-host.jar'
 subprocess.run([java, '-XX:ActiveProcessorCount=2', '-Xmx512m', '-cp', cp, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',

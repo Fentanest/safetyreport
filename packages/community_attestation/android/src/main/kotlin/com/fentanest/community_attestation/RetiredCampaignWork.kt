@@ -7,7 +7,7 @@ import androidx.work.WorkManager
 internal object RetiredCampaignWork {
     const val TASK="community-campaign-wake"
     private val uniqueNames=setOf("campaign-control-recovery-v2","campaign-control-drain-v2")
-    fun isRetiredTask(task:String)=task==TASK || task in uniqueNames
+    fun isRetiredTask(task:String)=isRetiredControlTask(task)
     fun isRetiredRegistration(unique:String,task:String)=isRetiredTask(task) || unique in uniqueNames || unique.startsWith("ccw:")
     fun cancelExisting(context:Context) {
         val manager=WorkManager.getInstance(context.applicationContext)

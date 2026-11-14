@@ -45,8 +45,11 @@ with tempfile.TemporaryDirectory(prefix='campaign-v2-host-') as directory:
                     owners.pop(payload[key], None)
         return result
     try:
+        initial = send(dict(op='snapshot'))
+        assert initial['initialized'] is False and initial['controlFilePresent'] is False and initial['rows'] is None and initial['lanes'] is None, initial
         bad = send(dict(method='status', args=dict(protocol=1)))
         assert bad == dict(code='Invalid', accepted=False, retryable=False), bad
+        assert send(dict(op='snapshot'))['initialized'] is False
         bootstrap = command('beginBootstrap', {}, 'work')
         import uuid
         database = str(uuid.uuid4())

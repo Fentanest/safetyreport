@@ -20,9 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Fixed entrypoint shared by status, upload, login-check and old task-name dispatch. */
 class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : ListenableWorker(context, params) {
     private val main = Handler(Looper.getMainLooper())
-    private val finished = AtomicBoolean(false)
-    private var engine: FlutterEngine? = null
+    private val workResultSent=AtomicBoolean(false)
+    private val engineDestroyed=AtomicBoolean(false)
+    private var engine:OwnedWorkerEngine?=null
+    private var completionSession:NativeCompletionSession?=null
+    private var entryMayHaveStarted=false
     companion object {
+        internal var recordObserverForTest:(()->Unit)?=null
+        internal var engineFactoryForTest:((Context)->OwnedWorkerEngine)?=null
         const val CONTROL = "com.fentanest.mysafetyreport/community_work"
         const val DIAGNOSTICS_TASK = "community-diagnostics-v1"
         private val diagnosticsIntervalMs = TimeUnit.MINUTES.toMillis(15)
@@ -68,6 +73,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             return false
         }
         fun record(context: Context, task: String, run: String, outcome: String) {
+            recordObserverForTest?.invoke()
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("last:$task", JSONObject()
                 .put("task",task).put("run_id",run).put("outcome",outcome).put("at_ms",System.currentTimeMillis()).toString()).commit()
         }
@@ -118,40 +124,72 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             completion.set(Result.success())
             return@getFuture "retired-campaign"
         }
+        val session=NativeCompletionSession.worker(id.toString());completionSession=session
+        fun report(outcome:String) {
+            if(!workResultSent.compareAndSet(false,true))return
+            record(applicationContext,task,id.toString(),outcome)
+            completion.set(when(outcome) {
+                "bootstrap_failed","bootstrap_required"->Result.retry()
+                "unknown_task"->Result.failure()
+                else->Result.success(Data.Builder().putString("outcome",outcome).build())
+            })
+        }
+        fun destroyConfirmed() {
+            if(!engineDestroyed.compareAndSet(false,true))return
+            engine?.let {MethodChannel(it.messenger,CONTROL).setMethodCallHandler(null);it.destroy()};engine=null
+            CampaignControl.runningWorkers.remove(session.engineId)
+        }
         fun launchEngine() {
-            fun finish(outcome: String) {
-                if(!finished.compareAndSet(false,true))return
-                record(applicationContext,task,id.toString(),outcome)
-                main.post {
-                    engine?.destroy();engine=null
-                    completion.set(when(outcome) {
-                        "bootstrap_failed", "bootstrap_required" -> Result.retry()
-                        "unknown_task" -> Result.failure()
-                        else -> Result.success(Data.Builder().putString("outcome",outcome).build())
-                    })
-                }
-            }
             record(applicationContext,task,id.toString(),"started")
             main.post {
                 try {
-                    val loader=FlutterInjector.instance().flutterLoader()
-                    loader.startInitialization(applicationContext);loader.ensureInitializationComplete(applicationContext,null)
-                    if(isStopped){finish("interrupted");return@post}
-                    val flutter=FlutterEngine(applicationContext);engine=flutter
-                    MethodChannel(flutter.dartExecutor.binaryMessenger,CONTROL).setMethodCallHandler { call,reply ->
-                        when(call.method) {
-                            "ready" -> reply.success(mapOf("task" to task,"run_id" to id.toString()))
-                            "finish" -> {
-                                val outcome=call.argument<String>("outcome") ?: "bootstrap_failed"
-                                if(outcome !in setOf("executed","deferred","not_eligible","bootstrap_required","unknown_task","bootstrap_failed")) { reply.error("invalid_result","invalid_result",null) }
-                                else { reply.success(null);finish(outcome) }
+                    if(isStopped) {report("bootstrap_failed");session.releaseSerialIfTerminal();return@post}
+                    CampaignControl.completionContext.set(session)
+                    val created=try {(engineFactoryForTest ?: ::FlutterOwnedWorkerEngine)(applicationContext)}finally {CampaignControl.completionContext.remove()}
+                    engine=created
+                    CampaignControl.runningWorkers[session.engineId]=this
+                    MethodChannel(created.messenger,CONTROL).setMethodCallHandler {call,reply ->
+                        if(call.method !in setOf("ready","finish")) {reply.notImplemented();return@setMethodCallHandler}
+                        session.submit {
+                            try {
+                                val value=when(call.method) {
+                                    "ready"->{
+                                        val input=call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL
+                                        if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input))invalid()
+                                        session.ready(task)
+                                    }
+                                    else->{
+                                        val args=call.arguments as? Map<*,*> ?: throw ControlError("CompletionRequired")
+                                        session.workerFinish(org.json.JSONObject(args))
+                                    }
+                                }
+                                main.post {
+                                    reply.success(codec(value))
+                                    if(call.method=="finish") {
+                                        val args=call.arguments as Map<*,*>
+                                        report(args["outcome"] as String)
+                                        // The matching completion ACK is sent before engine teardown.
+                                        destroyConfirmed()
+                                    }
+                                }
+                            }catch(e:Exception) {
+                                val code=(e as? ControlError)?.code ?: "Fault"
+                                main.post {reply.error(code,code,codec(controlV2ErrorEnvelope(code,true)))}
                             }
-                            else -> reply.notImplemented()
                         }
                     }
-                    flutter.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(loader.findAppBundlePath(),"communityBackgroundMain"))
-                    main.postDelayed({finish("bootstrap_failed")}, 8*60*1000L)
-                } catch(_:Exception) { finish("bootstrap_failed") }
+                    entryMayHaveStarted=true;created.start()
+                    main.postDelayed({
+                        if(!session.scopeClosed) {
+                            session.submit {session.stopAdmission()}
+                            report("bootstrap_failed") // result does not end raw work or destroy the engine
+                        }
+                    },8*60*1000L)
+                }catch(_:Exception) {
+                    report("bootstrap_failed")
+                    if(!entryMayHaveStarted && !session.rootWasEverAttached) {destroyConfirmed();session.releaseSerialIfTerminal()}
+                    // Otherwise retain the original engine/session until real completion or ProcessGone.
+                }
             }
         }
         if(task==DIAGNOSTICS_TASK) diagnosticsIo.execute {
@@ -163,11 +201,17 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         "community-fixed-entrypoint"
     }
     override fun onStopped() {
-        finished.set(true)
-        record(applicationContext,inputData.getString("task") ?: "unknown",id.toString(),"interrupted")
-        main.post {engine?.destroy();engine=null}
+        val task=inputData.getString("task") ?: "unknown"
+        if(RetiredCampaignWork.isRetiredTask(task)) {super.onStopped();return}
+        workResultSent.set(true)
+        val session=completionSession
+        if(session?.scopeClosed==true) {super.onStopped();return}
+        record(applicationContext,task,id.toString(),"interrupted")
+        session?.let {if(!(it.detached && !it.rootWasEverAttached))it.submit {it.stopAdmission()}}
+        // Neither WM stop nor engine destruction is a completion source.
         super.onStopped()
     }
+
 }
 
 /** Receives only the system package-replaced broadcast, never arbitrary task input. */

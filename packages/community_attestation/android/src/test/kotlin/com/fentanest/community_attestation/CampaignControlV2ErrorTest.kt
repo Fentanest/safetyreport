@@ -25,8 +25,13 @@ class CampaignControlV2ErrorTest {
         for(code in listOf("Invalid","Unsupported","Stale","Foreign","IntentOwnerMismatch","IntentPayloadChanged","InvalidTransition","Gap","Retired","SequenceExhausted")) {
             val error=controlV2ErrorEnvelope(code);assertFalse(error.flag("accepted"));assertFalse(error.flag("retryable"))
         }
-        for(code in listOf("CapacityWait","StorageWait","Unavailable","SchedulerUnavailable")) {
+        for(code in listOf("CapacityWait","StorageWait","Unavailable")) {
             val error=controlV2ErrorEnvelope(code);assertFalse(error.flag("accepted"));assertTrue(error.flag("retryable"))
+        }
+    }
+    @Test fun lifecycleErrorsNeverClaimARequestRollbackAndPendingRetainsTheSameCompletion() {
+        for(code in listOf("CompletionPending","CompletionMismatch","CompletionRequired","CompletionUnavailable")) {
+            val error=controlV2ErrorEnvelope(code,true);assertTrue(error.isNull("accepted"));assertEquals(code=="CompletionPending",error.flag("retryable"))
         }
     }
     @Test fun channelConstructionAndUnusedDetachNeverOpenSharedControl() {

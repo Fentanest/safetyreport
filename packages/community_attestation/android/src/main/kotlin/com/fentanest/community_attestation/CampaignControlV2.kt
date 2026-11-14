@@ -30,7 +30,7 @@ internal interface CampaignOriginalCompletionSource {
 }
 
 /** Native-created, object-bound authority. A caller's engine/root strings never create authority. */
-internal class CampaignAttachment internal constructor(val engineId:String, val rootId:String, val generation:Long) {
+internal class CampaignAttachment internal constructor(val engineId:String, val rootId:String, val generation:Long,val completionSession:NativeCompletionSession) {
     var admissionClosed=false
         internal set
     var closed=false
@@ -48,6 +48,10 @@ internal class CampaignAttachment internal constructor(val engineId:String, val 
 /** Two heads per root, four issuer slots. All state access runs on the ledger's SQLite boundary. */
 internal class CampaignControlV2(private val ledger:CampaignLedger) {
     internal var beforeReceiptForTest:(()->Unit)?=null
+    internal var failNextReleaseStopForTest=false
+    internal var beforeCursorForTest:(()->Unit)?=null
+    internal var beforeCommitForTest:(()->Unit)?=null
+    internal var beforeAckCommitForTest:(()->Unit)?=null
     private val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
     private val attachments=mutableMapOf<String,CampaignAttachment>()
     private fun reply(disposition:String,vararg fields:Pair<String,Any?>)=obj("disposition" to disposition,"grant" to false,*fields)
@@ -57,17 +61,21 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun copy(v:JSONObject)=JSONObject(v.toString())
     private fun control()=read("control","1") ?: throw ControlError("Fault")
     private fun next(n:Long):Long {if(n==Long.MAX_VALUE)throw ControlError("SequenceExhausted");return n+1}
-    fun attach(engineId:String):CampaignAttachment=ledger.v2Transaction {
-        attachments.values.firstOrNull {it.engineId==engineId}?.let {return@v2Transaction it}
+    fun attach(engineId:String,session:NativeCompletionSession?=null):CampaignAttachment {
+        val result=ledger.v2Transaction {
+        attachments.values.firstOrNull {it.engineId==engineId}?.let {if(session!=null && it.completionSession !== session)throw ControlError("CompletionMismatch");return@v2Transaction it}
         if(ledger.v2Count("request_stream")>=10000)throw ControlError("CapacityWait") // two lane slots per root in each 20k table
         val c=control();val gen=next(c.optLong("attachmentGeneration"));c.put("attachmentGeneration",gen);write("control","1",c)
-        val a=CampaignAttachment(engineId,uuid(),gen)
+        val a=CampaignAttachment(engineId,uuid(),gen,session ?: NativeCompletionSession.engine(engineId))
         write("request_stream",a.rootId,obj("id" to a.rootId,"engineId" to engineId,"generation" to gen,
             "work" to 0L,"settle" to 0L))
         for(p in listOf("dartRoot","nativeDispatcher"))write("request_producer","${a.rootId}:$p",obj("id" to "${a.rootId}:$p",
             "work" to obj("issued" to 0L,"retired" to 0L),"settle" to obj("issued" to 0L,"retired" to 0L)))
         attachments[a.rootId]=a
         a
+        }
+        result.completionSession.bind(ledger,result)
+        return result
     }
     private fun checkAttachment(a:CampaignAttachment) {
         if(a.closed || attachments[a.rootId] !== a)throw ControlError("Foreign")
@@ -136,12 +144,14 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             "processEpoch" to ledger.processEpoch,"engineId" to a.engineId,"rootId" to a.rootId,"generation" to a.generation,
             "boundDbUuid" to c.opt("boundDbUuid"),"resetState" to c.text("resetState"),
             "capacityWait" to ledger.v2CapacityWait(),
-            "producerCapability" to a.capabilities.getValue(caller),
+            "producerCapability" to a.capabilities.getValue(caller),"completionSession" to a.completionSession.describe(),
             "nextIntentOrdinal" to obj("work" to next(p.getJSONObject("work").number("issued")),"settle" to next(p.getJSONObject("settle").number("issued"))),
             "lanes" to obj("work" to laneState(a,"work"),"settle" to laneState(a,"settle")))
     }
     fun call(a:CampaignAttachment,method:String,args:JSONObject,caller:String="dartRoot"):JSONObject {
         validateControlV2Input(method,args)
+        if(method=="finishOwnedScope")return a.completionSession.finishOwnedScope(args)
+        a.completionSession.assertOrdinary(method,args)
         return ledger.v2Transaction {
             checkAttachment(a)
             when(method) {
@@ -266,11 +276,14 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 val value=if(m=="cancelUnaccepted")obj("code" to "Cancelled","grant" to false,"replayed" to false)
                     else ledger.v2Execute(command.text("businessMethod"),command.getJSONObject("payload"),a.engineId,h)
                 if(canonical(value).toByteArray(Charsets.UTF_8).size>8192)throw ControlError("CapacityWait")
+                if(command.text("businessMethod")=="releaseStop" && failNextReleaseStopForTest) {failNextReleaseStopForTest=false;throw ControlError("StorageWait")}
                 beforeReceiptForTest?.invoke()
                 val receipt=obj("id" to id,"handle" to h,"method" to command.text("businessMethod"),"result" to value,"refs" to org.json.JSONArray(command.getJSONObject("payload").keys().asSequence().map {command.getJSONObject("payload").opt(it)}.filterIsInstance<String>().filter {runCatching {java.util.UUID.fromString(it).toString()==it}.getOrDefault(false)}.toList()),"consumed" to false,"pinned" to false,"cancelled" to (m=="cancelUnaccepted"))
                 write("operation_receipt",id,receipt)
+                beforeCursorForTest?.invoke()
                 val s=stream(a);s.put(lane,seq);write("request_stream",a.rootId,s)
                 ledger.v2Delete("request_head",id)
+                beforeCommitForTest?.invoke()
                 return accepted(receipt,false)
             }
             "consumeRequest" -> {
@@ -286,6 +299,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 ledger.v2Delete("operation_receipt",id)
                 state.put("retired",ordinal).remove("current");state.remove("assignedSeq");write("request_producer","${a.rootId}:$caller",p)
                 ledger.v2Collect()
+                beforeAckCommitForTest?.invoke()
                 return reply("Acked","accepted" to true)
             }
         }
