@@ -1,0 +1,485 @@
+// OPTLINK-BACKFILL-SCOPE: 옛 원문을 새 동의 grant로 올리는 보충 경로 차단.
+//
+// 주입된 SharingStatusService가 있을 때만 강제 규칙이 동작한다(미주입=기존 동작,
+// 기존 시험·미배선 호출부 보존). 판정·읽기 실패는 실패로 닫는다(보충하지 않음).
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/raw_backfill.dart';
+import 'package:safetyreport/community/raw_backfill_runtime.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/raw_detail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'optlink_sharing_fake.dart';
+import 'uploader_test.dart' as u;
+
+const _kGrant = '22222222-2222-4222-8222-222222222222';
+const _kOtherGrant = '33333333-3333-4333-8333-333333333333';
+const _kFp = 'fp1';
+
+Map<String, dynamic> _envelopeFor(String id) => {
+  'resultCode': '0000',
+  'result': {
+    'C_NO': id,
+    'C_NOW': 10,
+    'C_A_CONTENTS':
+        '본 신고는 안전신문고 앱의 자동차·교통위반 메뉴로 접수된 신고입니다\n'
+        '* 차량번호 : 12가3456\n* 발생일자 : 2026-09-01\n* 발생시각 : 08:00\n신고합니다',
+    'RN_ADRES': '서울특별시 강서구 마곡동 1',
+    'STTEMNT_NO': 'SPP-2512-$id',
+    'C_A_TITLE': '(자동차·교통위반) 신호위반',
+    'C_DATE': '2025-12-30 23:40:00',
+    'answers': [
+      {
+        'C_MANAGER_TYPE_NM': '수용',
+        'C_MANAGE_CONTENTS': '과태료 40,000원을 부과하였습니다.',
+        'C_MANAGE_ORG_NAME': '서울특별시 강서경찰서 교통과',
+        'C_MANAGE_MAN': '김담당',
+        'C_DATE': '2026-01-02',
+      },
+    ],
+  },
+};
+
+Report _reportFor(String id) => Report(
+  id: id,
+  reportNumber: 'SPP-2512-$id',
+  name: '(자동차·교통위반) 신호위반',
+  date: '2025-12-30',
+  responseDate: '2026-01-02',
+  agency: '서울특별시 강서경찰서 교통과',
+  manager: '김담당',
+  status: '수용',
+  result: '수용',
+  fineInfo: '과태료 40,000원',
+  penaltyPoints: '',
+  carNumber: '12가3456',
+  law: '',
+  location: '서울특별시 강서구 마곡동 1',
+  occurrenceDate: '2026-09-01',
+  occurrenceTime: '08:00',
+  reportContent: '신고합니다',
+  processContent: '과태료 40,000원을 부과하였습니다.',
+  attachedPhotos: '',
+);
+
+Future<void> _seedRaw(String id) async {
+  await LocalDbService.upsertReport(
+    _reportFor(id),
+    'traffic',
+    '자동차·교통위반-신호위반',
+  );
+  final prepared = prepareRawDetail(_envelopeFor(id));
+  await (await LocalDbService.db).insert('report_detail_raw', {
+    'ID': id,
+    'raw_zlib': compressRawDetail(prepared.canonical),
+    'raw_sha256': prepared.sha256,
+    'raw_size': prepared.canonical.length,
+    'fetched_at': '2026-10-17T12:00:00.000Z',
+    'source': 'crawl',
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+}
+
+Future<void> _markIngestReady(CommunityStore store) async {
+  final ctx = (await store.activeContext())!;
+  await store.setMeta(
+    'ingest_status',
+    jsonEncode({
+      'consent': {
+        'state': 'active',
+        'grant_id': ctx['consent_grant_id'],
+        'policy_version': ctx['policy_version'],
+      },
+      'ingest': {
+        'contracts': [1, 2],
+        'raw_policy_version': ctx['policy_version'],
+      },
+    }),
+  );
+}
+
+Future<LocalCaptureOrigin> _originWithLocal(
+  CommunityStore store, {
+  String grant = _kGrant,
+  String contributor = _kFp,
+}) async => originFor(
+  grant: grant,
+  owner: 'owner-1',
+  contributor: contributor,
+  dataset: 'ds1',
+  local: await store.localDatasetId(),
+);
+
+/// fine 재전송용: 추정 없는 옛 journal + report_latest (grant·owner 지정 가능).
+Future<void> _seedOldJournal(
+  CommunityStore store,
+  String id, {
+  required int revision,
+  required String fineInfo,
+  required String entryValue,
+  String grant = _kGrant,
+  String fingerprint = _kFp,
+}) async {
+  await LocalDbService.upsertReport(
+    Report(
+      id: id,
+      reportNumber: 'SPP-2609-$id',
+      name: '장애인구역 불법주차',
+      date: '2026-09-01',
+      responseDate: '2026-09-10',
+      agency: '서울특별시 중구청',
+      manager: '홍길동',
+      status: '수용',
+      result: '수용',
+      fineInfo: fineInfo,
+      penaltyPoints: '',
+      carNumber: '12가3456',
+      law: '',
+      location: '서울특별시 중구 세종대로 110',
+      occurrenceDate: '2026-09-01',
+      occurrenceTime: '10:00',
+      reportContent: '',
+      processContent: '',
+    ),
+    'parking',
+    entryValue,
+  );
+  final db = await LocalDbService.db;
+  final row = (await db.query(
+    'reports',
+    where: 'ID=?',
+    whereArgs: [id],
+  )).single;
+  String value(String key) => row[key]?.toString() ?? '';
+  final payload = buildPayload(
+    buildAdapterInput(
+      status: value('처리상태'),
+      reportNumber: value('신고번호'),
+      fineInfo: value('범칙금_과태료'),
+      date: value('신고일'),
+      responseDate: value('답변일'),
+      agency: value('처리기관'),
+      agencyCode: row['처리기관코드'] as String?,
+      manager: value('담당자'),
+      carNumber: value('차량번호'),
+      location: value('위반장소'),
+      penaltyPoints: value('벌점'),
+      entryValue: value('entry_value'),
+      ssnpcCd: row['ssnpc_cd'] as String?,
+      ssnpcType: row['ssnpc_type'] as String?,
+      violationLaw: value('위반법규'),
+      progressStatus: value('상태'),
+      reportName: value('신고명'),
+      occurrenceTime: value('발생시각'),
+      photoFirstCapture: row['사진_첫촬영'] as String?,
+      photoLastCapture: row['사진_끝촬영'] as String?,
+    ),
+  );
+  payload.remove('fine_estimate');
+  final text = canonicalJson(payload);
+  final sha = sha256.convert(utf8.encode(text)).toString();
+  final eventId = 'old-$id-$revision';
+  await store.db.insert('source_journal', {
+    'event_id': eventId,
+    'project_namespace': 'ns1',
+    'local_dataset_id': await store.localDatasetId(),
+    'dataset_key': 'ds1',
+    'source_report_id': id,
+    'report_number': 'SPP-2609-$id',
+    'source_revision': revision,
+    'event_type': 'completed_observation',
+    'captured_at': '2026-10-01T00:00:00.000Z',
+    'capture_trigger': 'realtime',
+    'schema_version': 1,
+    'parser_version': 'mobile-parser-5',
+    'payload_json': text,
+    'payload_sha256': sha,
+    'eligible': 1,
+    'contributor_fingerprint': fingerprint,
+    'connection_id': '11111111-1111-4111-8111-111111111111',
+    'writer_epoch': 1,
+    'consent_grant_id': grant,
+    'personal_save_state': 'saved',
+  });
+  await store.db.insert('report_latest', {
+    'local_dataset_id': await store.localDatasetId(),
+    'source_report_id': id,
+    'event_id': eventId,
+    'payload_sha256': sha,
+    'eligible': 1,
+    'source_generation': 0,
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  await store.setMeta('next_revision', '${revision + 1}');
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dbDir;
+  late CommunityStore store;
+
+  setUpAll(() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    dbDir = Directory.systemTemp.createTempSync('sr_optlink_scope_');
+    await databaseFactory.setDatabasesPath(dbDir.path);
+  });
+  tearDownAll(() async {
+    await LocalDbService.closeDb();
+    if (dbDir.existsSync()) dbDir.deleteSync(recursive: true);
+  });
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await LocalDbService.closeDb();
+    await deleteDatabase(await LocalDbService.getDbPath());
+    store = await u.openStore();
+    await _markIngestReady(store);
+    RawBackfillRuntimeBackend.satisfactionForTest = null;
+    RawBackfillRuntimeBackend.totalCountForTest = null;
+  });
+  tearDown(() async {
+    RawBackfillRuntimeBackend.satisfactionForTest = null;
+    RawBackfillRuntimeBackend.totalCountForTest = null;
+    RawBackfillRuntime.stop();
+    await u.closeStore(store);
+    await LocalDbService.closeDb();
+    await deleteDatabase(await LocalDbService.getDbPath());
+  });
+
+  RawBackfillRuntimeBackend backend([FakeBackfillSharing? sharing]) =>
+      RawBackfillRuntimeBackend(
+        store,
+        () => true,
+        projectNamespaceOverride: u.kNs,
+        slice: const Duration(minutes: 5),
+        sharing: sharing,
+      );
+
+  group('raw_backfill grant gate', () {
+    test('옛 grant 원문은 현재 grant로 보충하지 않는다(prepare 차단)', () async {
+      await _seedRaw('R1');
+      final b = backend(
+        FakeBackfillSharing(
+          active: true,
+          mayQuery: true,
+          origin: await _originWithLocal(store, grant: _kOtherGrant),
+        ),
+      );
+      expect(await b.scope(), isNotNull);
+      await expectLater(
+        b.prepare('R1'),
+        throwsA(
+          isA<BackfillBlocked>().having((e) => e.reason, 'reason', 'grant_changed'),
+        ),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('같은 grant라도 관측 근거 없는 저장 원문은 강제 enqueue하지 않는다', () async {
+      await _seedRaw('R1');
+      final b = backend(
+        FakeBackfillSharing(
+          active: true,
+          mayQuery: true,
+          origin: await _originWithLocal(store),
+        ),
+      );
+      expect(await b.scope(), isNotNull);
+      expect((await b.prepare('R1'))['eligible'], true);
+      await expectLater(
+        b.enqueue('R1', 'run-1'),
+        throwsA(
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'no_prior_observation',
+          ),
+        ),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+    });
+
+    test('같은 grant의 기존 보충은 그대로 된다(채택)', () async {
+      await _seedRaw('R1');
+      final plain = backend();
+      await plain.scope();
+      expect((await plain.prepare('R1'))['eligible'], true);
+      final first = await plain.enqueue('R1', 'run-1');
+      expect(first, isNotNull);
+      // B단계의 일반 상세 저장이 달아 두는 표시 그대로 돌려놓는다.
+      await store.db.update(
+        'source_journal',
+        {'capture_trigger': 'raw_backfill'},
+        where: 'event_id=?',
+        whereArgs: [first],
+      );
+      final gated = backend(
+        FakeBackfillSharing(
+          active: true,
+          mayQuery: true,
+          origin: await _originWithLocal(store),
+        ),
+      );
+      await gated.scope();
+      expect(await gated.enqueue('R1', 'run-2'), first);
+    });
+
+    test('연동하지 않은 폰에서는 run이 게이트 확인도 하지 않는다', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      var verified = 0;
+      final marker = await RawBackfillRuntime.run(
+        store: store,
+        verify: () async {
+          verified++;
+          return true;
+        },
+        sharing: FakeBackfillSharing(),
+      );
+      expect(marker, isNull);
+      expect(verified, 0, reason: '공유 판정 비활성에서는 206 게이트를 묻지 않는다');
+      // 대조: 공유 활성 + 게이트 거짓이면 게이트는 exactly 1회만 묻는다.
+      verified = 0;
+      final blocked = await RawBackfillRuntime.run(
+        store: store,
+        verify: () async {
+          verified++;
+          return false;
+        },
+        sharing: FakeBackfillSharing(
+          active: true,
+          mayQuery: true,
+          origin: await _originWithLocal(store),
+        ),
+      );
+      expect(blocked, isNull);
+      expect(verified, 1);
+    });
+  });
+
+  group('fine_estimate_resend grant/owner filter', () {
+    test('다른 grant의 journal을 현재 grant로 재발급하지 않는다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+        grant: _kOtherGrant,
+      );
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      expect(
+        await resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: sharing,
+        ),
+        0,
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('다른 owner의 journal을 재전송하지 않는다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+        fingerprint: 'fp-other',
+      );
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      expect(
+        await resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: sharing,
+        ),
+        0,
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('같은 grant·같은 owner는 그대로 재전송한다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+      );
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      expect(
+        await resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: sharing,
+        ),
+        1,
+      );
+    });
+
+    test('연동하지 않은 폰에서는 bulk 재전송을 실행하지 않는다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+      );
+      expect(
+        await resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: FakeBackfillSharing(),
+        ),
+        0,
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('연동하지 않은 폰에서는 단건 추정 갱신을 실행하지 않는다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+      );
+      expect(
+        await refreshFineEstimateFor(
+          'R1',
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: FakeBackfillSharing(),
+        ),
+        isNull,
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+  });
+}

@@ -35,6 +35,7 @@ import 'capture/report_adapter.dart';
 import 'community_store.dart';
 import 'raw_backfill.dart';
 import 'raw_backfill_unstick.dart';
+import 'sharing/sharing_status.dart';
 import 'update_requirement.dart';
 import 'upload_hooks.dart';
 import 'upload_pause.dart';
@@ -70,6 +71,9 @@ class RawBackfillRuntime {
   static Future<bool> Function()? _verify;
   static CommunityStore? _store;
 
+  /// 주입된 공유 판정(OPTLINK-BACKFILL-SCOPE). 없으면 기존 동작 그대로.
+  static SharingStatusService? _sharing;
+
   /// Bumped whenever the marker changes; the progress card reloads on it instead of polling.
   static final changed = ValueNotifier<int>(0);
 
@@ -81,10 +85,12 @@ class RawBackfillRuntime {
 
   static Future<void> start(
     CommunityStore store,
-    Future<bool> Function() verify,
-  ) async {
+    Future<bool> Function() verify, {
+    SharingStatusService? sharing,
+  }) async {
     _store = store;
     _verify = verify;
+    if (sharing != null) _sharing = sharing;
     await _unstick(store);
     if (!await _v2Ready(store)) {
       _cancelTimer();
@@ -95,6 +101,7 @@ class RawBackfillRuntime {
 
   static void stop() {
     _generation++;
+    _sharing = null;
     _cancelTimer();
   }
 
@@ -230,8 +237,9 @@ class RawBackfillRuntime {
     );
   }
 
-  static Future<void> retry() async {
+  static Future<void> retry({SharingStatusService? sharing}) async {
     final s = _store ?? await CommunityStore.open();
+    if (sharing != null) _sharing = sharing;
     await s.setMeta('raw_backfill_retry', 'true');
     await run(store: s, verify: _verify ?? () async => false);
   }
@@ -254,7 +262,9 @@ class RawBackfillRuntime {
     required CommunityStore store,
     required Future<bool> Function() verify,
     bool background = false,
+    SharingStatusService? sharing,
   }) async {
+    if (sharing != null) _sharing = sharing;
     if (_running) return null;
     await _unstick(store);
     // Cheap local checks first: no network, no lease, no fresh gate when there is nothing to do.
@@ -410,6 +420,7 @@ class RawBackfillRuntimeBackend
     this.allowed, {
     required Duration slice,
     this.background = false,
+    this.sharing,
     String? projectNamespaceOverride,
   }) : namespace =
            projectNamespaceOverride ??
@@ -418,6 +429,9 @@ class RawBackfillRuntimeBackend
   final String namespace;
   final CommunityStore store;
   final bool Function() allowed;
+
+  /// 주입된 공유 판정(OPTLINK-BACKFILL-SCOPE). 없으면 기존 동작 그대로.
+  final SharingStatusService? sharing;
 
   /// 슬라이스가 끝나면 항목 사이에서 양보한다([yieldRequested]). 항목·목록 요청 도중에는 끊지 않는다 —
   /// 중간에 끊으면 같은 목록·같은 항목을 처음부터 반복하며 공식 API 를 계속 부른다.

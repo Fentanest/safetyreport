@@ -15,6 +15,7 @@ import '../../services/law_values.dart';
 import '../../services/local_db_service.dart';
 import '../../services/sync_operation_admission.dart';
 import '../community_store.dart';
+import '../sharing/sharing_status.dart';
 import '../upload_hooks.dart';
 import 'community_capture.dart';
 
@@ -58,6 +59,7 @@ Future<CaptureResult?> refreshFineEstimateFor(
   String id, {
   CommunityStore? store,
   String? projectNamespaceOverride,
+  SharingStatusService? sharing,
 }) async {
   final rows = await LocalDbService.communityResendRows([id]);
   if (rows.isEmpty) return null;
@@ -81,7 +83,7 @@ Future<CaptureResult?> refreshFineEstimateFor(
 /// 이미 이 (rule_version, parser_version) 로 끝났으면 바로 반환(0). 아니면 ID 오름차순으로
 /// 기존에 한 번이라도 적격 캡처된 신고(`report_latest`)를 훑어 capture() 를 다시 돌린다.
 /// 반환값 = 새 이벤트를 만든(=payload 가 바뀐) 신고 수.
-Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNamespaceOverride}) async {
+Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNamespaceOverride, SharingStatusService? sharing}) async {
   final s = store ?? await CommunityStore.open();
   final target = _targetVersion();
   if (await s.meta(_metaDoneKey) == target) return 0;

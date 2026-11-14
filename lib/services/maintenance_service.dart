@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../community/capture/fine_estimate_resend.dart';
+import '../community/sharing/sharing_status.dart';
 import 'db_optimize_state.dart';
 import 'local_db_service.dart';
 import 'photo_capture_time.dart';
@@ -111,6 +112,7 @@ class MaintenanceService {
     Duration syncWait = _syncWait,
     bool Function()? syncing,
     bool wait = false,
+    SharingStatusService? sharing,
   }) async {
     if (_accountStopped) return;
     if (_running != null) {
@@ -144,6 +146,7 @@ class MaintenanceService {
             interval,
             syncWait,
             syncing ?? () => _syncing,
+            sharing: sharing,
           ),
         ).catchError((Object _) {
           photoJob.value = null; // DB 를 닫는 중이면 다음 새로고침 때 다시
@@ -159,8 +162,9 @@ class MaintenanceService {
     Future<String?> Function(String url)? fetch,
     Duration interval,
     Duration syncWait,
-    bool Function() syncing,
-  ) async {
+    bool Function() syncing, {
+    SharingStatusService? sharing,
+  }) async {
     final generation = _accountGeneration;
     var filled = 0;
     var failed = 0;
@@ -200,7 +204,7 @@ class MaintenanceService {
           done: done,
           current: row.reportNumber.isEmpty ? row.id : row.reportNumber,
         );
-        if (await _fillOne(row.id, row.photos, fetch)) {
+        if (await _fillOne(row.id, row.photos, fetch, sharing: sharing)) {
           filled++;
         } else {
           failed++;
@@ -242,8 +246,9 @@ class MaintenanceService {
   static Future<bool> _fillOne(
     String id,
     String photos,
-    Future<String?> Function(String url)? fetch,
-  ) async {
+    Future<String?> Function(String url)? fetch, {
+    SharingStatusService? sharing,
+  }) async {
     final generation = _accountGeneration;
     if (_accountStopped) return false;
     final PhotoCapture capture;
@@ -263,7 +268,7 @@ class MaintenanceService {
     } catch (_) {
       return false;
     }
-    if (await _refreshSharedEstimate(id)) return true;
+    if (await _refreshSharedEstimate(id, sharing: sharing)) return true;
     try {
       await LocalDbService.clearPhotoCapture(
         id,
@@ -275,13 +280,16 @@ class MaintenanceService {
   }
 
   /// 공유 추정을 갱신했거나 재시도 의도를 남겼으면 true, 둘 다 실패하면 false.
-  static Future<bool> _refreshSharedEstimate(String id) async {
+  static Future<bool> _refreshSharedEstimate(
+    String id, {
+    SharingStatusService? sharing,
+  }) async {
     try {
       final refresh = refreshSharedEstimateForTest;
       if (refresh != null) {
         await refresh(id);
       } else {
-        await refreshFineEstimateFor(id);
+        await refreshFineEstimateFor(id, sharing: sharing);
       }
       return true;
     } catch (_) {
@@ -320,11 +328,12 @@ class MaintenanceService {
   static Future<int> backfillMissing({
     int limit = 30,
     Future<String?> Function(String url)? fetch,
+    SharingStatusService? sharing,
   }) async {
     var filled = 0;
     for (final row in await LocalDbService.pendingPhotoRows(limit: limit)) {
       if (LocalDbService.closeRequested) break;
-      if (await _fillOne(row.id, row.photos, fetch)) filled++;
+      if (await _fillOne(row.id, row.photos, fetch, sharing: sharing)) filled++;
     }
     return filled;
   }
