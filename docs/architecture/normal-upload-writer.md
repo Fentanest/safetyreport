@@ -6,15 +6,24 @@ FLOW가 조립한 SharingStatusService를 받으며 새 기본 허가 서비스�
 
 ## 원 작업의 보호를 유지하는 위치
 
-| 원 보호 | 구현 |
+UPLOAD의 `NormalV3Writer`는 서비스 tear-off와 atomic/currentInTx/state/stateIn을
+CONTROL `NormalProductAuthority`에 위임한다. 원 evidence·fence 구현을 두 곳에 두지 않는다.
+CONTROL 첫 공개 API `544c3ee5`는 UPLOAD에서 `371c7eca`로 독립 반입했다.
+
+| 원 보호 | 단일 소유 구현 |
 |---|---|
-| 선택 및 현재 공유 허용 | `NormalV3Writer.run`의 최초 판정, 각 `atomic` 진입 전 재판정. 미선택이면 서버 callback/native unit/SQL 효과0 |
-| HTTP 전 취소·접근 거절 revision | `normal_writer.dart:41`에서 personal_sync 구간에 원 work_generation/access_denial_revision을 고정. 이후 새 admission의 현재값으로 교체하지 않음 |
-| 원 DB/owner/login/auth generation/local/dataset/grant/connection/epoch | `:59`의 원 AuthCommitFence.captureTicket, core AuthScopeSnapshot, `:154`의 원 작업 재검사. 실제 withAuthWrite의 before/after 권한 검사 유지 |
-| SQL 게시의 lease 및 현재 account fence | `:98`에서 SQL 구간마다 새 SyncOperationAdmission owner, `:102`에서 새 AccountOpFence. 이전 live zone의 fence를 HTTP 뒤 재사용하지 않음 |
-| 같은 tx와 원 context | `:113` withAuthWrite의 원 Transaction/AuthWriteContext에 queue/link/ACK helper 참여. `stateIn`은 같은 원 core ticket으로 inWrite를 만듦 |
-| 늦은 응답 차단 | 원 두 revision/DB/auth/scope를 tx before/after 및 queue currentInTx에서 비교. 취소 revision만 바뀌어도 late write0 |
-| 계정 변경 잠금 순서 | `:140`은 다른 owner/유효 lease를 비동기 대기하지 않고 busy로 끝냄. 기존 personal_sync→stop/drain/protected 순서를 기다림으로 뒤집지 않음 |
+| 선택 및 실제 공유 허용 | `product_authority.dart:33` NormalProductAuthority의 isSharingActive callback. 어댑터가 FLOW 서비스의 tear-off를 전달 |
+| HTTP 전 원 취소/접근 revision·DB/auth stamp/scope | `product_authority.dart:201` _NormalOperation.capture. 원 admission의 checkOwnership 뒤 같은 read tx에서 고정하며 이후 새 현재값을 채택하지 않음 |
+| 원 ticket/context | run에서 기존 core captureTicket; `:104` atomic에서 원 withAuthWrite. 빈/복제 ticket이나 별도 writer 없음 |
+| SQL 게시의 lease 및 account fence | atomic마다 새 live AccountOpFence + 원 operation.requireCurrent를 같은 tx before/after에서 검사 |
+| 늦은 응답 차단 | `product_authority.dart:252` requireCurrent가 원 DB/auth stamp/local/binding/work/access revision을 재검사 |
+| 잠금 순서 | 다른 owner/유효 personal_sync lease, 상위 개인 sync zone, 중첩/동시 atomic은 busy 종료. 원 native unit을 쥐고 개인 lease를 기다리지 않음 |
+| 같은 executor | CONTROL stateIn이 원 Transaction/AuthWriteContext로만 SqlV3State.inWrite. queue/link/marker가 동일 tx에 참여 |
+
+반입 대조에서 CONTROL이 pre-unit auth stamp/scope의 원자적 고정과 상위 개인 lease/중첩
+거절에서 이전 UPLOAD 어댑터보다 강함을 확인했다. rollback 계약은 양쪽의 정확한 원인
+StateError(sync_generation_changed) 또는 AuthFenceWait(work_generation_changed)와
+전부 rollback을 검사하며 guard 순서에 따른 예외 타입에 종속되지 않는다.
 
 원 unit/ticket 수명은 실제 HTTP Future까지 이어진다. 그러나 shared writer가 새로 획득한
 personal_sync와 SQL permit는 atomic이 끝나면 해제된다. 그 HTTP가 기다리는 사이 별도

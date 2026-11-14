@@ -1,3 +1,8 @@
+## 2026-11-14 — 공통 normal writer API 통합
+
+- CONTROL의 공개 NormalProductAuthority를 독립 반입하고 UPLOAD의 NormalV3Writer에서 자체 evidence/fence 구현을 없앴다. 서비스 판정 tear-off와 네 메서드 위임만 남겨 원 보호를 한 곳에서 유지한다.
+- scratch에서 독립 분석/자체13건·양쪽 계약22건을 확인한 뒤 반입했다. 작업 브랜치의 v3 queue/upload/auth 묶음 125건 통과, 분석 지적0. 실제 기기·서버 사용 없음.
+
 ## 2026-11-14 — 일반 공유 writer와 큐 선택의 보호
 
 - HTTP 대기 중 개인 수집을 막지 않는 정상 공유 writer 어댑터를 추가했다. 원 auth ticket·scope와 HTTP 전 취소/접근 거절 revision을 유지하며 매 SQL 게시의 새 account fence와 함께 검사한다. 계정 변경의 drain 보호와 busy 종료를 유지한다. 아직 정상 runtime의 새 journal 경로에 연결하기 전 단계다.

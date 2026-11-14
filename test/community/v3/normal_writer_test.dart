@@ -324,10 +324,17 @@ void main() {
             await fixture.store.setMeta('work_generation', '1', tx);
           }),
           throwsA(
-            isA<StateError>().having(
-              (e) => e.message,
-              'reason',
-              'sync_generation_changed',
+            anyOf(
+              isA<StateError>().having(
+                (e) => e.message,
+                'reason',
+                'sync_generation_changed',
+              ),
+              isA<AuthFenceWait>().having(
+                (e) => e.code,
+                'reason',
+                'work_generation_changed',
+              ),
             ),
           ),
         );
