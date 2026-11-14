@@ -166,7 +166,10 @@ void main() {
       expect(find.text('공유 동의 확인'), findsNothing);
       expect(find.text('동의 내용 보기'), findsNothing);
       expect(find.text('다시 확인'), findsNothing);
-      expect(find.text('지도 탭의 "지도에 자료 공유하기"'), state == 'ok' ? findsNothing : findsOneWidget);
+      expect(
+        find.textContaining('지도 탭의 "지도에 자료 공유하기"'),
+        state == 'ok' ? findsNothing : findsOneWidget,
+      );
       await tester.pumpWidget(const SizedBox());
     });
   }

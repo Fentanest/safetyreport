@@ -217,6 +217,23 @@ Future<bool> mayQuerySharingBackground({
   return service.mayQueryServer();
 }
 
+/// Headless 진입에서 설치 전에 쓰는 로컬 사전 확인용 서비스.
+/// `mayQueryServer()`(로컬만)만 쓴다 — [refreshGateHeadless]·[recoveryDue]의
+/// 사전 확인 자리에 넘긴다. 서버 판정(serverCheck)은 없다: `check()`는
+/// unknown으로 닫히므로 전송·업로드에는 쓰지 않는다. 실제 전송용 service는
+/// [installSharingScopeForBackground]가 설치한다.
+SharingStatusService backgroundPrecheckSharing({required CommunityStore store}) {
+  return SharingStatusService(
+    store: store,
+    priorConsentEvidence: () => sharingConsentEvidence(
+      store: store,
+      dbOwner: LocalDbService.dbOwner,
+      sessionFingerprint: () =>
+          CommunityAuthService.instance.sessionFingerprint(),
+    ),
+  );
+}
+
 /// worker isolate 진입에서 공유 service를 얻는 단일 접점. 순서를 지킨다:
 /// 1. `mayQuery`(로컬만) — 미연동이면 여기서 끝난다(206 요청 0, 미설치).
 /// 2. 될 때만 headless gate로 서버 판정을 받는다.

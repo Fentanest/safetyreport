@@ -1,5 +1,5 @@
 import '../community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
+    show registerM1fAuthProduct;
 import 'worker_finish.dart';
 import 'dart:convert';
 import 'package:workmanager/workmanager.dart';
@@ -43,7 +43,6 @@ Future<void> runNotificationBackground() async {
   // This is an independent root isolate: foreground main never installs its
   // providers here. Wiring opens no DB and grants no work by itself.
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   RuntimeDiagnostics.backgroundCheck('started');
   await AppVersion.load();
   var success = false;
@@ -186,6 +185,9 @@ Future<void> runNotificationBackground() async {
           refresh: (observe) => refreshGateHeadless(
             store,
             prefs: prefs,
+            sharing:
+                SharingScope.service ??
+                backgroundPrecheckSharing(store: store),
             expectedOwner: beforeBinding?.owner,
             validateScope: checkNativeScope,
             persistIdentity: publishIdentity,
@@ -277,6 +279,8 @@ Future<void> runNotificationBackground() async {
       final gate = await refreshGateHeadless(
         store,
         prefs: prefs,
+        sharing:
+            SharingScope.service ?? backgroundPrecheckSharing(store: store),
         clientMode: true,
         expectedOwner: owner,
         validateScope: checkNativeScope,
@@ -594,9 +598,12 @@ Future<GateState> _headlessSharingState(
   SharedPreferences prefs,
   Future<void> Function() validateScope,
 ) async {
+  // installer 2단계(서버 판정)에서 부른다 — 설치 전이므로 설치된 서비스가
+  // 없을 수 있다. 사전 확인은 로컬 전용 임시 서비스로 한다(서버 판정은 본문이 한다).
   final headless = await refreshGateHeadless(
     store,
     prefs: prefs,
+    sharing: SharingScope.service ?? backgroundPrecheckSharing(store: store),
     validateScope: validateScope,
   );
   return switch (headless) {

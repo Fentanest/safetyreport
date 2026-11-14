@@ -17,7 +17,6 @@ import 'package:flutter/services.dart';
 import '../community/raw_backfill_runtime.dart';
 import '../community/soft_reset.dart';
 import '../community/cloud_availability.dart';
-import '../community/sharing/sharing_assembly.dart';
 import 'sync_engine.dart';
 
 import 'dart:ui' show DartPluginRegistrant;
@@ -26,7 +25,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../community/community_store.dart';
-import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
+import '../community/gate/gate_state.dart'
+    show GateState, datasetKeyForOfficialId;
 import '../community/rebuild/community_rebuild.dart';
 import '../community/upload/community_schedule.dart';
 import '../community/upload/community_uploader.dart' show UploadRunResult;
@@ -285,7 +285,13 @@ Future<String> runCommunityStatusTask({
     }
     final gate =
         await (verifyGate?.call(store, prefs) ??
-            refreshGateHeadless(store, prefs: prefs));
+            refreshGateHeadless(
+              store,
+              prefs: prefs,
+              sharing:
+                  SharingScope.service ??
+                  backgroundPrecheckSharing(store: store),
+            ));
     await store.setMeta(
       'last_status_work_at',
       DateTime.now().toUtc().toIso8601String(),
@@ -353,7 +359,13 @@ Future<bool> runCommunityUploadTask(
     // Inactive context must still get a bounded opportunity to recover.
     final gate =
         await (verifyGate?.call(store, prefs) ??
-            refreshGateHeadless(store, prefs: prefs));
+            refreshGateHeadless(
+              store,
+              prefs: prefs,
+              sharing:
+                  SharingScope.service ??
+                  backgroundPrecheckSharing(store: store),
+            ));
     final backgroundCache = CacheGateCheck(
       store: store,
       background: true,
@@ -393,10 +405,20 @@ Future<bool> runCommunityUploadTask(
     if (cachedUpload) {
       // This fallback is ordinary upload only. It cannot start backfill,
       // consent catch-up, campaign/challenge work or 851 reissue.
-      final runCached =
-          upload ?? ((String trigger) => uploadFromBackground(store, trigger));
+      Future<UploadRunResult> runCached(String trigger) async {
+        if (upload != null) return upload(trigger);
+        final sharing = await _ensureBackgroundSharing(store, prefs);
+        if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
+        return uploadFromBackground(store, trigger, sharing: sharing);
+      }
+
       await catchUp('os', store: store, runUpload: runCached, now: now);
-      if (await (recoveryCheck ?? recoveryDue)(store, now: now)) {
+      if (await (recoveryCheck ??
+              ((s, {now}) async {
+                final sharing = await _ensureBackgroundSharing(store, prefs);
+                if (sharing == null) return false;
+                return recoveryDue(s, now: now, sharing: sharing);
+              }))(store, now: now)) {
         await runCached('recovery');
       }
       await backgroundCache.flush();
@@ -405,8 +427,14 @@ Future<bool> runCommunityUploadTask(
     // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
     // 동의 후 전체 수집(SyncEngine.start)이 그보다 먼저 돌지 않게 같은 판정을 여기서 건다(포그라운드와 같은 규칙).
     SyncEngine.rebuildBlocks ??= () => headlessRebuildRequired(store, prefs);
-    final Future<UploadRunResult> Function(String) run =
-        upload ?? ((String trigger) => uploadFromBackground(store, trigger));
+    // 실제 전송용 공유 service를 설치한다. 없으면 이번 작업은 다음 기회에 한다.
+    // (주입된 upload는 시험용으로 그대로 쓴다.)
+    Future<UploadRunResult> run(String trigger) async {
+      if (upload != null) return upload(trigger);
+      final sharing = await _ensureBackgroundSharing(store, prefs);
+      if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
+      return uploadFromBackground(store, trigger, sharing: sharing);
+    }
     await catchUp('os', store: store, runUpload: run, now: now);
     // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
     // local state first (v2 ready? already done?) and never asks the server again just to find out.
@@ -422,13 +450,74 @@ Future<bool> runCommunityUploadTask(
     if ((task == communityPeriodicTaskName ||
             task == communityRecoveryTaskName ||
             task == uploadResumeTaskName) &&
-        await (recoveryCheck ?? recoveryDue)(store, now: now)) {
+        await (recoveryCheck ??
+                ((s, {now}) async {
+                  final sharing = await _ensureBackgroundSharing(store, prefs);
+                  if (sharing == null) return false;
+                  return recoveryDue(s, now: now, sharing: sharing);
+                }))(store, now: now)) {
       await run('recovery');
     }
     return true;
   } catch (_) {
     return false;
   }
+}
+
+/// 백그라운드 실제 전송용 공유 service를 설치한다. 이미 있으면 그대로 쓴다.
+/// 미연동·판정 실패·서버 장애면 null — 호출자는 이번 작업을 다음 기회로 미룬다.
+/// (설치 2단계의 서버 판정은 로컬 사전 확인 뒤 [refreshGateHeadless] 본문이 한다.)
+Future<SharingStatusService?> _ensureBackgroundSharing(
+  CommunityStore store,
+  SharedPreferences prefs,
+) async {
+  final installed = SharingScope.service;
+  if (installed != null) return installed;
+  HeadlessSharingOutcome outcome;
+  try {
+    outcome = await installSharingScopeForBackground(
+      store: store,
+      requireFreshSharing: () => _backgroundGateState(store, prefs),
+    );
+  } catch (_) {
+    return null;
+  }
+  switch (outcome) {
+    case HeadlessSharingOutcome.installedActive:
+    case HeadlessSharingOutcome.installedInactive:
+      return SharingScope.service;
+    case HeadlessSharingOutcome.notSelected:
+    case HeadlessSharingOutcome.failed:
+      return null;
+  }
+}
+
+/// 설치 2단계에서 쓰는 headless 판정 → gate 모양. 서버를 물어도 될 때만
+/// 부른다(1단계 mayQuery를 통과했거나 선택 표시가 있다).
+Future<GateState> _backgroundGateState(
+  CommunityStore store,
+  SharedPreferences prefs,
+) async {
+  final headless = await refreshGateHeadless(
+    store,
+    prefs: prefs,
+    sharing: SharingScope.service ?? backgroundPrecheckSharing(store: store),
+  );
+  return switch (headless) {
+    HeadlessGate.ok => const GateState(state: 'ok', canEnter: true),
+    HeadlessGate.blocked => const GateState(
+      state: 'consent_required',
+      canEnter: false,
+    ),
+    HeadlessGate.needsForeground => const GateState(
+      state: 'verification_required',
+      canEnter: false,
+    ),
+    HeadlessGate.transient => const GateState(
+      state: 'cloud_unavailable',
+      canEnter: false,
+    ),
+  };
 }
 
 /// 백그라운드 isolate 용 초기화(신고 내역 다시 불러오기) 필요 판정 — main.dart `standaloneRebuild(...).required()` 와 같은

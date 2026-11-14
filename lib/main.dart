@@ -1,5 +1,5 @@
 import 'community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
+    show registerM1fAuthProduct;
 import 'community/upload/upload_background.dart'
     show openCommunityStoreForBackground;
 
@@ -109,7 +109,6 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 인증 보호 설치는 campaign scheduling flag와 별개다. load/초기화보다 먼저 등록한다.
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   _bootstrapLogResult = WorkResult.completed;
   await WorkLog.track<void>(
     WorkCategory.bootstrap,
@@ -256,12 +255,18 @@ Future<void> _mainWithoutWorkLog() async {
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
-    CommunityWiring.wire(communityGate: gate, store: communityStore);
     // 공유 상태 조립(FLOW 단일 입구): gate의 새 판정을 서버 확인으로 잇는다.
     // 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
     await installSharingScope(
       store: communityStore,
       requireFreshSharing: () => gate.requireFresh(),
+    );
+    // 조립된 서비스를 wire에 넘긴다 — wire가 설치·bind·starter를 붙인다.
+    // (먼저 wire하면 service가 없어 bind·starter가 빠진다.)
+    CommunityWiring.wire(
+      communityGate: gate,
+      store: communityStore,
+      assembledSharingStatus: SharingScope.service,
     );
     // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(communityStore, start: true));

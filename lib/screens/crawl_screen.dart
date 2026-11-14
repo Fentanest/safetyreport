@@ -12,6 +12,7 @@ import '../services/server_connection_service.dart';
 import '../services/crawl_unresolved.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_engine.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../services/standalone_auto_sync_service.dart';
 import '../services/sync_operation_admission.dart';
 import '../widgets/auth_status_notice.dart';
@@ -294,7 +295,12 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
 
     // 끝날 때까지 기다리지 않는다(바로가기 처리 등이 동기화 내내 묶이지 않게).
     unawaited(
-      SyncEngine.start(fullSync: fullSync).then((result) async {
+      // 연동한 폰의 수동 수집은 공유 기록도 만든다(미연동이면 개인 수집만 —
+      // SharingScope.service가 없으면 null을 넘겨 개인만 돈다).
+      SyncEngine.start(
+        fullSync: fullSync,
+        sharing: SharingScope.service,
+      ).then((result) async {
         // 다른 작업(다시 불러오기·개별 동기화)이 작업 소유권을 갖고 있으면 이벤트 없이 busy 로 끝난다 —
         // 진행 표시를 풀고, 언제 다시 누르면 되는지 알린다(2026-10-25 사용자 결정).
         if (!mounted) return;

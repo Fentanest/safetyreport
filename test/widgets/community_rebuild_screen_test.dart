@@ -342,18 +342,25 @@ void main() {
         }
         expect(find.text(actionLabel), findsNothing);
         final login = code == 'user_token_required';
-        expect(
-          find.textContaining(login ? '카카오 계정으로 다시 로그인' : '잠시 뒤 다시 시도'),
-          findsOneWidget,
-        );
-        final button = find.text(login ? '카카오 로그인 화면으로 이동' : '다시 시도');
-        await tester.ensureVisible(button);
-        client.recovered = true;
-        await tester.tap(button);
-        await tester.pumpAndSettle();
         if (login) {
-          expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+          // D219: 로그인 화면을 열지 않는다 — 지도 탭 안내만 보인다.
+          expect(
+            find.text(CommunityRebuildScreen.mapTabSharingNotice),
+            findsOneWidget,
+          );
+          expect(find.text('카카오 로그인 화면으로 이동'), findsNothing);
+          expect(find.text('다시 시도'), findsNothing);
+          expect(find.byType(CommunityOnboardingScreen), findsNothing);
+          // resume원(일시정지 run 자동 이어하기)은 화면 진입 때 1회만 돌고,
+          // 안내 분기에서는 더 돌지 않는다.
+          expect(client.resumes, source == 'resume' ? 1 : 0);
         } else {
+          expect(find.textContaining('잠시 뒤 다시 시도'), findsOneWidget);
+          final button = find.text('다시 시도');
+          await tester.ensureVisible(button);
+          client.recovered = true;
+          await tester.tap(button);
+          await tester.pumpAndSettle();
           expect(client.fetches, 2);
           expect(done, 1);
         }
@@ -405,25 +412,16 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text(rebuild.failure!.message), findsOneWidget);
-        final action = find.byKey(const Key('rebuildRecoveryAction'));
-        expect(find.text(rebuild.failure!.actionLabel!), findsOneWidget);
-        await tester.ensureVisible(action);
-        await tester.tap(action);
-        await tester.pumpAndSettle();
-        final onboarding = tester.widget<CommunityOnboardingScreen>(
-          find.byType(CommunityOnboardingScreen),
-        );
+        // D219: 목록 실패는 지도 탭 안내만 보인다. 로그인 화면 진입 버튼은
+        // 없고, 옛 동의 화면을 여는 곳이 lib에 0임은 구조 시험이 고정한다.
         expect(
-          onboarding.clientServer,
-          isNull,
-          reason: 'Standalone recovery must not enter Client flow',
+          find.text(CommunityRebuildScreen.mapTabSharingNotice),
+          findsOneWidget,
         );
-        Navigator.of(
-          tester.element(find.byType(CommunityOnboardingScreen)),
-        ).pop();
-        await tester.pumpAndSettle();
-        expect(rebuild.starts, 1);
+        expect(find.byKey(const Key('rebuildRecoveryAction')), findsNothing);
+        expect(find.text(rebuild.failure!.actionLabel!), findsNothing);
+        expect(find.byType(CommunityOnboardingScreen), findsNothing);
+        expect(rebuild.starts, 0);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
       },

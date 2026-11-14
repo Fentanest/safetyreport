@@ -39,10 +39,11 @@ void main() {
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
-    context = (await store.activeContext())!;
+    // 새 DB에는 context 행이 없다 — 게이트가 읽는 형태로 직접 만든다.
     await store.setContext({
-      for (final field in contextFields) field: context[field],
       'contributor_fingerprint': 'fp-32hex',
+      'connection_id': 'conn-1',
+      'writer_epoch': 1,
       'dataset_key': dataset,
       'consent_grant_id': 'grant-1',
       'consent_text_sha256': fakePolicyHash,

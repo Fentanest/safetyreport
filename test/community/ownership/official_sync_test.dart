@@ -102,40 +102,63 @@ void main() {
   });
 
   test(
-    'D83 manual and automatic deny before body/API, preserve both DBs/queue/cursor; local viewing works',
+    'D220 hold blocks shared start but personal runs; local viewing works',
     () async {
+      // D220(D83 대체): 보류 중에도 개인 동기화는 돈다. 공유 run만 거절한다.
       await control('B', true);
-      final personal = await LocalDbService.db;
-      final before = await personal.rawQuery('SELECT * FROM reports');
-      final metadata = await personal.query('sync_meta');
-      final shared = await store.db.rawQuery('SELECT total_changes() n');
-      final result = await SyncEngine.start();
-      expect(result.admissionReason, SyncAdmissionReason.ownershipBlocked);
       expect(
-        result.errorMessage,
+        await SyncOperationAdmission.runPersonal(
+          () async => 'personal-ok',
+          'busy',
+          openStore: () async => store,
+        ),
+        'personal-ok',
+      );
+      await expectLater(
+        SyncOperationAdmission.run(
+          () async => 'x',
+          'busy',
+          openStore: () async => store,
+        ),
+        throwsA(
+          isA<SyncAdmissionDenied>().having(
+            (e) => e.reason,
+            'reason',
+            SyncAdmissionReason.ownershipBlocked,
+          ),
+        ),
+      );
+      expect(
+        SyncAdmissionDenied.ownershipMessage,
         '공유만 보류됐어요. 운영자에게 문의해 주세요. 신고 조회·동기화는 그대로 쓸 수 있어요.',
       );
-      final events = <SyncEvent>[];
-      final sub = SyncEngine.events.listen(events.add);
+      final personal = await LocalDbService.db;
+      final before = await personal.rawQuery('SELECT * FROM reports');
+      // D220: 개인 수집이 돌면 community.db 장부(lease·상태)에 쓰기가 생긴다.
+      // 공유 자료(cursor·queue) 보존은 아래에서 따로 단언한다.
+      // 엔진(start·drain)은 개인 수집을 그대로 돈다. 보류는 공유 진입만 막는다.
+      final result = await SyncEngine.start();
+      expect(
+        result.admissionReason,
+        isNull,
+        reason: 'D220: 보류는 공유만 막고 개인 동기화는 그대로 돈다',
+      );
       expect(
         await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
-        isFalse,
-      );
-      await Future<void>.delayed(Duration.zero);
-      await sub.cancel();
-      expect(
-        events.any((e) => e.message == SyncAdmissionDenied.ownershipMessage),
         isTrue,
+        reason: 'D220: 자동 수집도 개인은 돈다',
       );
-      expect(lists, 0);
-      expect(details, 0);
       expect(SyncEngine.isRunning, isFalse);
       expect(
         await personal.rawQuery('SELECT * FROM reports'),
         before,
       ); // same query used by local viewing
-      expect(await personal.query('sync_meta'), metadata);
-      expect(await store.db.rawQuery('SELECT total_changes() n'), shared);
+      // D220: 개인 수집이 돌면 last_sync는 앞으로 간다. 주인 표식은 그대로다.
+      expect(await LocalDbService.getMeta('kakao_member_id'), '910001');
+      expect(
+        await LocalDbService.getMeta('last_sync'),
+        isNot('2026-10-31T10:00:00'),
+      );
       expect(await store.meta('sync-cursor-fixture'), 'original-cursor');
       expect(
         StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
@@ -199,8 +222,10 @@ void main() {
   );
 
   test(
-    'D83 manual held count response stops before empty-list completion and resumes without resetting last_sync',
+    'D220 in-flight personal run is not stopped by a hold and completes',
     () async {
+      // D220(D83 대체): 진행 중이던 개인 수집은 소유 보류로 중단되지 않는다.
+      // 보류가 걸려도 목록 응답이 오면 끝까지 돈다(공유 run은 안전한 지점에서 멈춘다).
       await control('B', false);
       final entered = Completer<void>(), release = Completer<void>();
       StandaloneApiService.listForTest = (_, _) async {
@@ -217,18 +242,17 @@ void main() {
       await control('B', true);
       expect(ended, isFalse);
       release.complete();
-      final stopped = await future;
-      expect(stopped.cancelled, isTrue);
+      final done = await future;
+      expect(done.cancelled, isFalse, reason: 'D220: 개인 수집은 보류로 취소되지 않는다');
+      expect(done.failed, isFalse, reason: done.errorMessage);
       expect(lists, 1);
       expect(details, 0);
-      expect(await LocalDbService.getMeta('last_sync'), '2026-10-31T10:00:00');
+      final advanced = await LocalDbService.getMeta('last_sync');
+      expect(advanced, isNot('2026-10-31T10:00:00'), reason: '완료되면 시각이 앞으로 간다');
       await control('B', false);
       StandaloneApiService.listForTest = (_, _) async {
         lists++;
-        expect(
-          await LocalDbService.getMeta('last_sync'),
-          '2026-10-31T10:00:00',
-        );
+        expect(await LocalDbService.getMeta('last_sync'), advanced);
         return {'totalCnt': 0, 'result': []};
       };
       final resumed = await SyncEngine.start(backgroundWorker: true);
@@ -239,6 +263,27 @@ void main() {
         StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
         ['SPP-synthetic'],
       );
+    },
+  );
+
+  test(
+    'D220 in-flight personal owner is not stopped by a hold; shared run stops at a safe point',
+    () async {
+      // 진행 중이던 개인 owner가 소유 보류로 중단되지 않는다(공유 run은 중단).
+      await control('B', false);
+      Future<String> personalRun() => SyncOperationAdmission.runPersonal(
+        () async {
+          await SyncOperationAdmission.checkOwnership();
+          await control('B', true);
+          await SyncOperationAdmission.checkOwnership();
+          await control('B', false);
+          await SyncOperationAdmission.checkOwnership();
+          return 'personal-done';
+        },
+        'busy',
+        openStore: () async => store,
+      );
+      expect(await personalRun(), 'personal-done');
     },
   );
 

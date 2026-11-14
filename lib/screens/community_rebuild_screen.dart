@@ -13,7 +13,6 @@ import '../services/community_auth_service.dart';
 import '../services/community_server_link_service.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/community_server_account_card.dart';
-import 'community_onboarding_screen.dart';
 
 /// 초기화 크롤링 안내·확인·진행 화면 (`contracts/community-ingest/rebuild.md`).
 ///
@@ -38,6 +37,12 @@ class CommunityRebuildScreen extends StatefulWidget {
   final CommunityAuthService? auth;
   final CommunityServerRebuildClient? serverClient;
   final Future<void> Function()? onDone;
+
+  /// D219: 개인 재수집에는 로그인이 필요 없다(공유와 분리). 공유 쪽이 준비되지
+  /// 않았으면 지도 탭 안내만 보이고 로그인 화면을 열지 않는다.
+  /// 연동으로 들어가는 길은 지도 탭 버튼 하나뿐이다.
+  static const String mapTabSharingNotice =
+      '공유 연결이 필요해요. 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작하면 다시 확인할 수 있어요.';
 
   @override
   State<CommunityRebuildScreen> createState() => _CommunityRebuildScreenState();
@@ -264,12 +269,6 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     );
     if (mounted) await _loadServer();
   }
-
-  /// D219: 개인 재수집에는 로그인이 필요 없다(공유와 분리). 공유 쪽이 준비되지
-  /// 않았으면 지도 탭 안내만 보이고 로그인 화면을 열지 않는다.
-  /// 연동으로 들어가는 길은 지도 탭 버튼 하나뿐이다.
-  static const String mapTabSharingNotice =
-      '공유 연결이 필요해요. 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작하면 다시 확인할 수 있어요.';
 
   Future<void> _takeOverLocal() async {
     final gate = context.read<CommunityGate?>();
@@ -512,7 +511,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
           const Padding(
             padding: EdgeInsets.only(top: 4),
             child: Text(
-              mapTabSharingNotice,
+              CommunityRebuildScreen.mapTabSharingNotice,
               style: TextStyle(fontSize: 12.5),
             ),
           ),
@@ -578,7 +577,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       if (_recoveryCode == 'user_token_required') {
         // D219: 로그인 화면을 열지 않는다. 연동 진입은 지도 탭 버튼 하나뿐이다.
         return const Text(
-          mapTabSharingNotice,
+          CommunityRebuildScreen.mapTabSharingNotice,
           style: TextStyle(fontSize: 13, height: 1.5),
         );
       }
