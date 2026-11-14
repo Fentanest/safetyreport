@@ -259,6 +259,10 @@ class DatabaseStorage {
 
   /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
   static final Object _reservationKey = Object();
+
+  /// Zone values the transport must keep when it re-enters the root zone (e.g. the SQLite helper's
+  /// control body scope key, ENGINE-ORPHAN 3.4). Registered by the app; this package names none.
+  static final Set<Object> propagatedZoneKeys = {};
   static final Map<DatabaseFactory, DatabaseFactory> _factories = {};
   static final Map<DatabaseFactory, DatabaseFactory> _decorated = {};
   static final Map<DatabaseFactory, Map<Object, _Handle>> _handles = {};
@@ -324,6 +328,7 @@ class DatabaseStorage {
     required List<int> closedIds,
     List<int> closedWorkers = const [],
     List<int> closedReservations = const [],
+    List<int> closedScopes = const [],
   }) async =>
       await _call('dbReclaimFinish', {
             'claimId': claimId,
@@ -333,6 +338,7 @@ class DatabaseStorage {
             'closedIds': closedIds,
             'closedWorkers': closedWorkers,
             'closedReservations': closedReservations,
+            'closedScopes': closedScopes,
           })
           as int;
 
@@ -987,6 +993,9 @@ class DatabaseStorage {
     // remain in sqflite's caller zone; preserve only the explicit IO lease scope.
     final scopes = _scopes;
     final reservation = Zone.current[_reservationKey];
+    final propagated = {
+      for (final key in propagatedZoneKeys) key: Zone.current[key],
+    };
     final controlScope = ControlStorageScope._current;
     final controlAdmission = Zone.current[_controlStorageAdmissionKey];
     // IO always awaits before settling; synchronous delivery avoids queueing a
@@ -1000,6 +1009,7 @@ class DatabaseStorage {
         zoneValues: {
           _scopeKey: scopes,
           _reservationKey: reservation,
+          ...propagated,
           _controlStorageKey: controlScope,
           _controlStorageAdmissionKey: controlAdmission,
         },
