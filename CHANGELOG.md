@@ -1,3 +1,9 @@
+## 2026-11-14 — 업로드 복구 근거의 읽기 전용 검사 API
+
+- 정상 resume·receipt·queue settlement의 원 검증을 읽기 전용으로 공유하고, 기존 SQL과 secure 두 슬롯의 원 bytes를 변경하지 않는 frozen snapshot·재검사·원 서명 payload stream을 추가했다.
+- ACK 없는 원 요청은 remoteUnknown으로 보존한다. 개인 draft·cursor 증가와 원 frozen 변경을 구분하고, 지원하지 못하는 역사 근거·파손·읽기 실패를 빈 상태나 승인으로 바꾸지 않는다.
+- 원 signing bytes·P1363 signature·서버 key UUID·session hash·최대 sequence를 분리해 전달한다. 실제 기존 JWK 서명 검증과 native 복구 승인은 통합 CONTROL source가 맡는다.
+
 ## 2026-11-14 — 백그라운드 공유 확인의 중복 수집 예약 제거
 
 - headless 공유 허용 확인에서 옛 ConsentCatchup.schedule을 호출하지 않는다. 동의·업데이트 진입과 기존 D206 작업 회복이 단일 작업을 소유하며, 공유 확인이 별도 수집을 만들거나 서비스 확인으로 재귀하지 않는다.

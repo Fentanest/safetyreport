@@ -99,6 +99,13 @@ Map<String, Object?> _decodeState(Object? value, int bytes, int rowId) {
   };
 }
 
+/// Pure existing decoder only. No migration, marker, cursor, or I/O.
+Map<String, Object?> decodeV3StateValueReadOnly(
+  Object? value, {
+  required int bytes,
+  required int rowId,
+}) => Map.unmodifiable(_decodeState(value, bytes, rowId));
+
 /// A V3 state that lives in a SQL executor and can therefore join a queue
 /// write into the same transaction (M1e). A state without a SQL executor
 /// cannot store a challenge with its ACK atomically and must refuse to.

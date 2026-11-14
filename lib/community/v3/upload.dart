@@ -1,3 +1,4 @@
+import 'frozen_read_validation.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'dart:convert';
 import 'dart:typed_data';
@@ -606,9 +607,9 @@ class V3Upload {
     V3Failure? ownershipHold;
     // Local-only settlement/idle discovery must not fetch a snapshot/session.
     // Pending batches and due receipts still enter the same ownership gates.
-    final at=now();
-    final due=inputs.isEmpty?await v3NextDue(state,now:at):at;
-    final networkDue=due!=null && !due.isAfter(at);
+    final at = now();
+    final due = inputs.isEmpty ? await v3NextDue(state, now: at) : at;
+    final networkDue = due != null && !due.isAfter(at);
     if (networkDue && api is OwnershipAwareV3Api) {
       try {
         await (api as OwnershipAwareV3Api).checkOwnership({
@@ -1416,11 +1417,8 @@ class V3Upload {
     return result;
   }
 
-  Map<String, Object?>? _singleEvent(Map<String, Object?> body) {
-    final rows = body['events'];
-    if (rows is! List || rows.length != 1 || rows.single is! Map) return null;
-    return (rows.single as Map).cast<String, Object?>();
-  }
+  Map<String, Object?>? _singleEvent(Map<String, Object?> body) =>
+      v3SingleFrozenEvent(body);
 
   /// First-match classification, shared by all pending and send-time paths.
   Future<_ResumeDecision> _decide(
@@ -1431,114 +1429,16 @@ class V3Upload {
     Map<String, Object?>? binding,
     String? owner,
   ) async {
-    if (await state.read('quarantined:$id') != null) {
-      return const _ResumeDecision('skip');
-    }
-    if (await state.read('superseded:$id') != null) {
-      return const _ResumeDecision('skip_superseded');
-    }
-    if (body['_v3_decode_error'] is String) {
-      return _ResumeDecision('quarantine', body['_v3_decode_error'] as String);
-    }
-    if (body['storage_version'] != null && body['storage_version'] != 3) {
-      return const _ResumeDecision('quarantine', 'unsupported_version');
-    }
-    final e = _singleEvent(body);
-    if (e == null ||
-        e['event_id'] is! String ||
-        (e['event_id'] as String).isEmpty) {
-      return const _ResumeDecision('quarantine', 'decode_failure_shape');
-    }
-    if (e['event_id'] != id) {
-      return const _ResumeDecision('quarantine', 'key_mismatch');
-    }
-    if (body['dataset_key'] is! String ||
-        body['account_id'] is! String ||
-        (body['account_id'] as String).isEmpty) {
-      return const _ResumeDecision('quarantine', 'scope_shape');
-    }
-    if (body['dataset_key'] != dataset ||
-        (owner != null && body['account_id'] != owner)) {
-      return const _ResumeDecision('quarantine', 'scope_mismatch');
-    }
-    if (e['source_report_id'] is! String ||
-        e['raw'] is! Map ||
-        (e['raw'] as Map)['sha256'] is! String ||
-        e['supplement_sha256'] is! String ||
-        e['source_revision'] is! int) {
-      return const _ResumeDecision('quarantine', 'decode_failure_shape');
-    }
-    for (final key in ['connection_id', 'consent_grant_id']) {
-      if (body[key] != null &&
-          (body[key] is! String || (body[key] as String).isEmpty)) {
-        return const _ResumeDecision('quarantine', 'scope_shape');
-      }
-    }
-    if (body['writer_epoch'] != null &&
-        (body['writer_epoch'] is! int || (body['writer_epoch'] as int) < 1)) {
-      return const _ResumeDecision('quarantine', 'scope_shape');
-    }
-    if ([
-      'connection_id',
-      'consent_grant_id',
-      'writer_epoch',
-    ].any((k) => body[k] == null)) {
-      return const _ResumeDecision('wait', 'binding_unresolved');
-    }
-    if (body['protocol'] != 3 ||
-        body['protocol'] is! int ||
-        body['contract'] != 'community-ingest-v3' ||
-        [
-          'session_id',
-          'key_id',
-          'policy_version',
-          'signature',
-        ].any((k) => body[k] is! String || (body[k] as String).isEmpty) ||
-        body['consent_epoch'] is! int ||
-        (body['consent_epoch'] as int) < 1 ||
-        (e['source_revision'] as int) < 1 ||
-        (e['source_report_id'] as String).isEmpty ||
-        !RegExp(
-          r'^[0-9a-f]{64}$',
-        ).hasMatch((e['raw'] as Map)['sha256'] as String) ||
-        !RegExp(r'^[0-9a-f]{64}$').hasMatch(e['supplement_sha256'] as String)) {
-      return const _ResumeDecision('quarantine', 'decode_failure_shape');
-    }
-    if (body['purpose'] is! String ||
-        !['upload', 'campaign'].contains(body['purpose']) ||
-        body['request_id'] is! String ||
-        (body['request_id'] as String).isEmpty ||
-        body['run_id'] is! String ||
-        (body['run_id'] as String).isEmpty ||
-        body['sequence'] is! int ||
-        (body['sequence'] as int) < 1 ||
-        (body['purpose'] == 'campaign' &&
-            (body['campaign_generation'] is! int ||
-                (body['campaign_generation'] as int) < 1 ||
-                body['manifest_version'] is! String ||
-                (body['manifest_version'] as String).isEmpty))) {
-      return const _ResumeDecision('quarantine', 'decode_failure_shape');
-    }
-    if (binding != null) {
-      if (binding.values.any((v) => v == null) ||
-          binding.keys.any((k) => body[k] == null)) {
-        return const _ResumeDecision('wait', 'binding_unresolved');
-      }
-      if (binding.keys.any((k) => body[k] != binding[k])) {
-        return const _ResumeDecision('supersede');
-      }
-    }
-    if (ack != null) {
-      try {
-        validateV3Ack(ack, body, v3HashForRequest(body));
-      } on FormatException catch (error) {
-        return error.message == 'ack_unknown'
-            ? const _ResumeDecision('wait', 'protocol')
-            : const _ResumeDecision('quarantine', 'ack_batch_mismatch');
-      }
-      return const _ResumeDecision('finalize');
-    }
-    return const _ResumeDecision('resend');
+    final decision = await inspectV3ResumeReadOnly(
+      state: state,
+      id: id,
+      body: body,
+      ack: ack,
+      expectedDataset: dataset,
+      binding: binding,
+      expectedOwner: owner,
+    );
+    return _ResumeDecision(decision.kind, decision.reason);
   }
 
   Future<bool> _transition(
@@ -1830,25 +1730,15 @@ class V3Upload {
           if (row is Map) row['event_id']: row,
       };
       for (final q in chunk) {
-        final row = byId[q.id];
-        if (row is! Map ||
-            row['event_id'] != q.id ||
-            row['attested'] is! bool) {
-          throw const FormatException('receipt_invalid');
-        }
-        if (row['state'] != 'unknown' && row['receipt_id'] != q.receiptId) {
-          throw const FormatException('receipt_conflict');
-        }
-        final content = row['content'];
+        final rawRow = byId[q.id];
+        validateV3ReceiptEvidence(
+          rawRow,
+          eventId: q.id,
+          event: q.event,
+          receiptId: q.receiptId,
+        );
+        final row = rawRow as Map;
         final status = row['state'];
-        if (status != 'unknown' &&
-            (content is! Map ||
-                content['source_report_key'] !=
-                    v3SourceKey(q.event['source_report_id'] as String) ||
-                content['raw_sha256'] != (q.event['raw'] as Map)['sha256'] ||
-                content['supplement_sha256'] != q.event['supplement_sha256'])) {
-          throw const FormatException('receipt_content_mismatch');
-        }
         await fence();
         if (await v3IsInactive(state, q.id)) {
           await state.write(
