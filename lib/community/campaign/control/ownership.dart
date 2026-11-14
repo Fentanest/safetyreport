@@ -1112,8 +1112,29 @@ class OwnershipBroker {
 
   /// 소유자가 남긴 정리 의무를 다시 시도한다(관찰자 호출은 하지 않는다). 확인된 것만 닫는다.
   Future<void> retryPendingCleanups() async {
-    await _transport?.retryPendingRequests();
+    final attempted = Set<ControlRequestIntent>.of(
+      _transport?.pendingIntents ?? const <ControlRequestIntent>[],
+    );
+    Object? transportFailure;
+    StackTrace? transportStack;
+    try {
+      await _transport?.retryPendingRequests();
+    } catch (error, stack) {
+      transportFailure = error;
+      transportStack = stack;
+    }
     for (final op in List.of(_pending)) {
+      // The transport sweep already tried this exact unresolved request. Do not
+      // send it twice in one entrance, while still servicing unrelated owners.
+      if (transportFailure != null &&
+          [op.allocationIntent, op.enterIntent, op.closeIntent].any(
+            (request) =>
+                request != null &&
+                !request.retired &&
+                attempted.contains(request),
+          )) {
+        continue;
+      }
       if (op.kind == OpKind.bootstrap) {
         await runBootstrapCleanup(op);
         continue;
@@ -1123,6 +1144,9 @@ class OwnershipBroker {
       try {
         if (await c()) markClosed(op);
       } catch (_) {}
+    }
+    if (transportFailure != null) {
+      Error.throwWithStackTrace(transportFailure, transportStack!);
     }
   }
 }

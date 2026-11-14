@@ -8,6 +8,7 @@ import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
+import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
@@ -101,18 +102,7 @@ void main() {
         }
         await host.host.command({'op': 'use_session', 'sessionId': a});
         final snapshot = await host.host.command({'op': 'snapshot'});
-        print(
-          'FACT ' +
-              jsonEncode({
-                'phases': phases,
-                'pendingIntents': OwnershipBroker.engine
-                    .controlTransport()
-                    .pendingCount,
-                'bootstrapCleanupPending':
-                    OwnershipBroker.engine.bootstrapCleanupPending,
-                'heads': (snapshot['rows'] as Map)['request_head'],
-              }),
-        );
+        expect((snapshot['rows'] as Map)['request_head'], 0);
         expect(phases, everyElement('connected'));
         expect(OwnershipBroker.engine.bootstrapCleanupPending, false);
         expect(OwnershipBroker.engine.controlTransport().pendingCount, 0);
@@ -125,6 +115,77 @@ void main() {
         AuthCommitFenceBindings.sessionTransitions = null;
         AuthCommitFenceBindings.businessUnits = null;
         AuthCommitFenceBindings.productBootstrap = null;
+        await host.dispose();
+        await f.close();
+      }
+    },
+  );
+  test(
+    'local DB mismatch remains the primary cause when cleanup also fails',
+    () async {
+      OwnershipBroker.resetEngineForTest();
+      AuthCommitFenceBindings.sessionTransitions = null;
+      final f = FenceFixture();
+      await f.open();
+      await f.store.setMeta('db_incarnation', AuthProductHostFixture.dbUuid);
+      await f.store.db.update('auth_authority', {
+        'db_incarnation': AuthProductHostFixture.dbUuid,
+      }, where: 'id=1');
+      final host = await AuthProductHostFixture.createUnbound();
+      AuthControlSharing.bind(
+        service: Object(),
+        mayQueryServer: () async => true,
+        isSharingActive: () async => true,
+      );
+      AuthControlWiring.invoker = host.invoke;
+      registerM1fAuthProduct(openStore: () async => f.store);
+      try {
+        await AuthCommitFenceBindings.productBootstrap!();
+        await f.store.setMeta('db_incarnation', 'other-local-uuid');
+        OwnershipBroker.resetEngineForTest();
+        registerM1fAuthProduct(openStore: () async => f.store);
+        Object? rejected;
+        try {
+          await AuthCommitFenceBindings.productBootstrap!();
+        } catch (error) {
+          rejected = error;
+        }
+        expect(
+          rejected,
+          isA<AuthControlInstallationWait>().having(
+            (e) => e.code,
+            'primary fence error',
+            'db_unverified',
+          ),
+        );
+        final chain = <Object>[];
+        void inspect(Object? error) {
+          if (error == null || chain.contains(error)) return;
+          chain.add(error);
+          if (error is UnitCleanupPending) {
+            inspect(error.primaryCause);
+            inspect(error.cause);
+          }
+          if (error is AuthControlInstallationWait) inspect(error.cause);
+          if (error is AuthDbObservedMismatch) {
+            inspect(error.notificationFailure);
+          }
+        }
+
+        inspect(rejected);
+        expect(chain.whereType<UnitCleanupPending>(), isNotEmpty);
+        expect(
+          chain.whereType<AuthDbObservedMismatch>().single.notificationFailure,
+          isNotNull,
+        );
+        expect(await f.store.meta('db_incarnation'), 'other-local-uuid');
+        expect(OwnershipBroker.engine.pendingCleanups, isNotEmpty);
+      } finally {
+        AuthControlWiring.invoker = null;
+        AuthControlSharing.unbind();
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
         await host.dispose();
         await f.close();
       }
