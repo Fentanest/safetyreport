@@ -1,3 +1,8 @@
+## 2026-11-15 — 복구 4.3 관찰 DTO와 시험 profile 정렬
+
+- 동결 계약 4.3의 native 원 intake 네 상태와 읽기 전용 공개 JWK를 typed 관찰로 노출한다. 미확인 intake를 absent로 채우거나 키 지문을 서버 UUID로 취급하지 않는다. 옛 필드 누락 응답은 엄격히 거절한다.
+- 시험 profile을 정확한 4.3 revision·review 상태에 맞췄다. D227·D228 선택과 실행/보류 집계는 유지하며 DTO/profile 관련 38건을 확인했다. 실제 승인 source·서명 검증·복구 실행 완료를 뜻하지 않는다.
+
 ## 2026-11-15 — 인증 설치 관측과 원 bootstrap 수명 시험
 
 - typed 이행에서 빠진 인증 업무 caller scope를 복원했다. 실제 v2 reserveUnit 호출에서 auth_business·install·양수 run 및 run별 unit 1개를 확인하며 기존 진단 필드를 유지한다.

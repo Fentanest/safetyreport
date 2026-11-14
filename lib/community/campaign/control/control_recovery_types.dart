@@ -68,6 +68,29 @@ Map<String, Object?> _decode(String definition, Object? raw) {
   return controlV2Freeze(raw) as Map<String, Object?>;
 }
 
+enum RecoveryIntakeReadStatus { present, absent, unreadable, malformed }
+
+/// Native namespace observation only. Null inspection is not an absent vector;
+/// these four readings do not replace the OWNER/UPLOAD source inventory.
+final class NativeRecoveryIntake {
+  NativeRecoveryIntake._(this._wire);
+  factory NativeRecoveryIntake.fromWire(Object? raw) =>
+      NativeRecoveryIntake._(_decode('nativeIntakeReadSet', raw));
+  final Map<String, Object?> _wire;
+  int get version => _wire['version'] as int;
+  Map<String, RecoveryIntakeReadStatus> get reads => Map.unmodifiable({
+    for (final entry in (_wire['reads'] as Map<String, Object?>).entries)
+      entry.key: _enum(
+        RecoveryIntakeReadStatus.values,
+        (v) => v.name,
+        entry.value,
+      ),
+  });
+  Map<String, Object?> toWire() => _wire;
+  @override
+  String toString() => 'NativeRecoveryIntake(version=$version)';
+}
+
 /// Native observation only. Recovered is not consent, an AuthTicket, source
 /// proof or permission to send. No constructor/decoder grants an execution.
 final class ControlRecoveryReply {
@@ -95,6 +118,9 @@ final class ControlRecoveryReply {
   String? get recoveryConsumerOwner =>
       _wire['recoveryConsumerOwner'] as String?;
   String? get sourceCheckId => _wire['sourceCheckId'] as String?;
+  NativeRecoveryIntake? get nativeIntake => _wire['nativeIntake'] == null
+      ? null
+      : NativeRecoveryIntake.fromWire(_wire['nativeIntake']);
   Map<String, Object?> toWire() => _wire;
 
   @override
@@ -141,9 +167,12 @@ sealed class ControlRecoverySequenceReply {
   String get scopeHash => _wire['scopeHash'] as String;
   RecoveryKeyState get keyState =>
       _enum(RecoveryKeyState.values, (v) => v.name, _wire['keyState']);
-  // Opaque native key reference. It is not the server frozen body.key_id UUID;
-  // the original signing-payload/key verification belongs to the source hook.
+  // SHA256(UTF8(canonicalV3(existingPublicKeyJwk))), NOT SPKI hash or the
+  // server's frozen body.key_id UUID. Actual ECDSA verification is CONTROL's
+  // private consumer responsibility; decoding this DTO grants no approval.
   String? get existingKeyId => _wire['existingKeyId'] as String?;
+  Map<String, Object?>? get existingPublicKeyJwk =>
+      _wire['existingPublicKeyJwk'] as Map<String, Object?>?;
   Map<String, Object?> toWire() => _wire;
   @override
   String toString() =>
