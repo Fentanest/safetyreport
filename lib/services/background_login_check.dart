@@ -32,9 +32,8 @@ import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
-import '../community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
-import '../community/campaign/slice/slice_wiring.dart';
+import '../community/auth/auth_control_adapters.dart'
+    show registerM1fAuthProduct;
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -55,7 +54,6 @@ Future<bool> runLegacyBackgroundTask(String task) async {
   if (isRetiredCommunityWork(task)) return true;
   DartPluginRegistrant.ensureInitialized();
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   final broker = OwnershipBroker.engine;
   String result = 'bootstrap_failed';
   Object? failure;
@@ -129,7 +127,6 @@ Future<void> runFixedCommunityBackground() async {
   // this Dart compatibility entry equally inert if an old payload is injected.
   if (isRetiredCommunityWork(task)) return;
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   RuntimeDiagnostics.workerReady(diagnosticCall, input);
   broker.observeWorkerReady(input);
   final session = broker.bindWorkerSession(WorkerMode.legacy);
@@ -293,32 +290,6 @@ Future<bool> runCommunityUploadTask(
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
     if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
-    // M1f: 업로드용 gate·잠금·pause의 조기 반환과 **분리**해 먼저 한 번 slice를 시도한다.
-    // 로컬 유닛(U-C.local·U-G: C0/C1/C5)은 이 입장만으로 실행되고, 네트워크 유닛(U-N·U-R·U-C.recv·
-    // U-M2)은 아래 지연 평가 gate를 통과해야만 실행된다 — 이미 있던 금지를 완화하지 않는다.
-    // 등록된 scope 활성 정책이 실제 상태를 판정한다.
-    if (CampaignSliceWiring.available) {
-      await CampaignSliceWiring.runSliceFromTrigger(
-        store,
-        'periodic',
-        verify: () async {
-          final g =
-              await (verifyGate?.call(store, prefs) ??
-                  refreshGateHeadless(store, prefs: prefs));
-          if (g != HeadlessGate.ok) return false;
-          if ((await UpdateRequirement.load(prefs)).locked) return false;
-          return await UploadPause.read(store) == null;
-        },
-        networkAllowed: () async {
-          final g =
-              await (verifyGate?.call(store, prefs) ??
-                  refreshGateHeadless(store, prefs: prefs));
-          if (g != HeadlessGate.ok) return false;
-          if ((await UpdateRequirement.load(prefs)).locked) return false;
-          return await UploadPause.read(store) == null;
-        },
-      );
-    }
     // Inactive context must still get a bounded opportunity to recover.
     final gate =
         await (verifyGate?.call(store, prefs) ??
