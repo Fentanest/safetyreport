@@ -1,3 +1,5 @@
+import '../sharing/sharing_status.dart';
+import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import '../v3/normal_backlog.dart';
 import '../gate/status_read_cache.dart';
 import '../capture/latest_uploads.dart';
@@ -604,6 +606,8 @@ class CommunityUploader {
   }
 
   CommunityUploader({
+    required this.sharing,
+    this.participation,
     required this.gate,
     required this.tokens,
     required this.appMode,
@@ -632,6 +636,8 @@ class CommunityUploader {
                : Future<void>.value()),
        _monotonicFn = monotonicMs ?? _stopwatchMs;
 
+  final SharingStatusService sharing;
+  final SyncSqlParticipation? participation;
   final CommunityGateCheck gate;
   final CommunityTokenSource tokens;
   final CommunityAppModeSource appMode;
@@ -682,6 +688,9 @@ class CommunityUploader {
   /// 업로드 1회 실행. 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다. 합류한 호출이 manual/midnight/recovery/reshare 면
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    if (!await sharing.isSharingActive()) {
+      return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
+    }
     final arrived = _runSeq; // 내가 도착하기 전까지 시작된 실행 수
     final waits = _enqueueTriggers.contains(trigger);
     if (waits) _waitingEnqueue[trigger] = (_waitingEnqueue[trigger] ?? 0) + 1;
@@ -826,6 +835,7 @@ class CommunityUploader {
   /// 다음에 깨어날 시각: 신고별 가장 앞 대기 행의 next_retry_at 과 전송 제어 next_attempt_at 중 가장 이른 것.
   /// 전송 제어가 cooling_down 이면 그 시각 전에는 깨지 않는다. 보낼 것이 없으면 null.
   Future<DateTime?> nextDueAt() async {
+    if (!await sharing.mayQueryServer()) return null;
     final store = await _openStore();
     final ctx = await store.activeContext();
     if (ctx == null) return null;
@@ -1069,6 +1079,7 @@ class CommunityUploader {
 
   /// 재동의·takeover 뒤 사용자가 명시적으로 요청한 reshare.
   Future<UploadRunResult> requestReshare() async {
+    if (!await sharing.isSharingActive()) return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
     final store = await _openStore();
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       return UploadRunResult(
@@ -1379,7 +1390,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           outcome = await runtimeHook(
               ctx, trigger, owner, runId, runSnapshot);
         } else {
-          runtime = await V3AppRuntime.open();
+          runtime = await V3AppRuntime.open(sharing:sharing,participation:participation);
           // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
           // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
           if (pinned != null &&

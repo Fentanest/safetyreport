@@ -407,7 +407,7 @@ void main() {
           );
         });
         addTearDown(client.close);
-        CommunityUploader uploader() => CommunityUploader(
+        CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
           gate: LiveGateCheck(gate),
           tokens: u.FakeTokens(),
           appMode: () async => AppMode.standalone,
@@ -500,7 +500,7 @@ void main() {
         return http.Response('{}', 500);
       });
       addTearDown(client.close);
-      final uploader = CommunityUploader(
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
         gate: LiveGateCheck(gate),
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,

@@ -200,7 +200,7 @@ void main() {
         );
       });
       addTearDown(client.close);
-      CommunityUploader uploader() => CommunityUploader(
+      CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: LiveGateCheck(gate),
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,

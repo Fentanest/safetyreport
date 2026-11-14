@@ -1,3 +1,9 @@
+## 2026-11-14 — 정상 JSON runtime의 원 공통 writer 연결
+
+- 정상 runtime이 NormalProductAuthority의 원 unit/ticket/context로 queue·bridge·legacy 원본 연결·ACK/receipt·소유권·세션 부기 SQL을 수행한다. native unit이나 공유 서비스가 없으면 HTTP 전에 거절한다. upload lease 확인/갱신도 같은 원 writer의 짧은 tx로 옮겼다.
+- SharingStatusService와 실제 collector 참가권은 생성자/팩토리 인자로 주입한다. 별도 공유 상태/service holder는 없다. 미선택 entry는 공유 gate·저장소·실행기·HTTP·예약을 시작하지 않고, headless와 UI의 미배선도 성공으로 처리하지 않는다.
+- 수집중 실제 JSON/ACK와 6종 late-write 경합을 포함한 runtime11건 통과. 넓은 uploader/upload/headless/패널/재연결 묶음220건, Core/legacy/receipt/복구 묶음50건 통과. native port는 host fake이며 기기 시험은 하지 않았다. 실제 local capture origin과 최종 앱 배선은 계속 진행 중이다.
+
 ## 2026-11-14 — fresh 원문 준비 실패와 pending 복구 구별
 
 - 새 정부 응답의 원문 준비가 실패하면 이전 저장 원문을 자동으로 채우지 않는다. raw_required와 retry를 남겨 새 응답의 저장을 옛 원문으로 성공 처리하지 않게 했다.

@@ -604,7 +604,12 @@ class V3Upload {
   }) async {
     await fence();
     V3Failure? ownershipHold;
-    if (api is OwnershipAwareV3Api) {
+    // Local-only settlement/idle discovery must not fetch a snapshot/session.
+    // Pending batches and due receipts still enter the same ownership gates.
+    final at=now();
+    final due=inputs.isEmpty?await v3NextDue(state,now:at):at;
+    final networkDue=due!=null && !due.isAfter(at);
+    if (networkDue && api is OwnershipAwareV3Api) {
       try {
         await (api as OwnershipAwareV3Api).checkOwnership({
           'connection_id': binding?['connection_id'],
@@ -624,7 +629,7 @@ class V3Upload {
     // The ONE entrance for the own snapshot of an allowed account on the lane:
     // none applied / stale => one ownership-status read (cold Worker/wake units
     // have no foreground status before them). Failure keeps the old state.
-    if (ownershipRules == null && api is OwnershipRulesV3Api) {
+    if (networkDue && ownershipRules == null && api is OwnershipRulesV3Api) {
       await (api as OwnershipRulesV3Api).refreshOwnershipRulesIfDue();
     }
     var rules = await _resolveRules();

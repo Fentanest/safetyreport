@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // HOTFIX-276 T1/T2/T10: real file databases and production stored-raw loader.
 // No government/server/device access. Only HTTP/signing is deterministic.
 import 'dart:convert';
@@ -301,7 +302,7 @@ void main() {
           },
         }),
       );
-      final uploader = CommunityUploader(
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
         gate: legacy.FakeGate(),
         tokens: legacy.FakeTokens(),
         appMode: () async => AppMode.standalone,

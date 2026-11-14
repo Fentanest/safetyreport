@@ -1,3 +1,4 @@
+import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import 'package:sqflite/sqflite.dart';
 import '../auth/auth_commit_fence.dart' show ExternalAuthSession;
 import '../community_store.dart';
@@ -17,7 +18,9 @@ class NormalV3Writer {
     required String owner,
     required Future<ExternalAuthSession?> Function() readSession,
     required Future<T> Function(NormalV3Writer) body,
+    SyncSqlParticipation? participation,
   }) => NormalProductAuthority.run(
+    participation: participation,
     store: store,
     owner: owner,
     readSession: readSession,
