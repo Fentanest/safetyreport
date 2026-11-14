@@ -365,7 +365,7 @@ internal class CampaignLedger private constructor(
                 // ENGINE-ORPHAN DetachedBootstrapDrained: only a sealed original scope whose every bootstrap-bound
                 // storage lease was actually released. Busy otherwise; time/retries/this request never release it.
                 if(!bootstrapGate.drainedOrphan(held.text("id"),held.text("engineId")))return result("Busy")
-                c.remove("bootstrap");afterCommit {bootstrapGate.forget(held.text("id"))}
+                c.remove("bootstrap");afterCommit {bootstrapGate.forget(held.text("id"));bootstrapWaiters.rowRemoved(held.text("id"))}
             }
             val b=bindOriginal(obj("id" to uuid(),"engineId" to e));c.put("bootstrap",b);save(c)
             afterCommit {bootstrapGate.granted(b.text("id"),e)}
@@ -384,7 +384,7 @@ internal class CampaignLedger private constructor(
                 if(b.text("engineId")!=e)throw ControlError("Foreign")
                 originalRequest?.let {if(b.optString("consumerOwner")!=it.text("consumerOwner") || b.optString("producer")!=it.text("producer"))throw ControlError("IntentOwnerMismatch")}
             }
-            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability)}}
+            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability);bootstrapWaiters.rowRemoved(capability)}}
             return result("Ended")
         }
         if(m=="bootstrapDbVerified") {
@@ -402,7 +402,7 @@ internal class CampaignLedger private constructor(
             if(c.text("resetState")!="Ready" && c.has("resetTargetUuid") && c.text("resetTargetUuid")!=dbUuid)throw ControlError("StorageWait")
             c.put("bootstrapVerified",obj("engineId" to e,"requestId" to a.text("requestId"),"capability" to a.text("capability"),"dbUuid" to dbUuid))
             c.put("boundDbUuid",dbUuid).put("resetState","Ready").put("health","Ready");c.remove("bootstrap");c.remove("resetTargetUuid");save(c)
-            afterCommit {bootstrapGate.forget(b.text("id"))}
+            afterCommit {bootstrapGate.forget(b.text("id"));bootstrapWaiters.rowRemoved(b.text("id"))}
             return snapshot(e)
         }
         ready(c, m in setOf("end","heartbeat","revoke","actualTxnEnd","abandonWrite","closeProtected","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","dbResetBegin","dbResetComplete","dbResetObserved","finishDriverWithoutPlan"))
@@ -533,6 +533,17 @@ internal class CampaignLedger private constructor(
         val b=c.optJSONObject("bootstrap")
         if(c.text("health")=="Recovering" && b?.optString("engineId")==engine) {c.remove("bootstrap");save(c)}
     } }
+    /** ENGINE-ORPHAN 4.1 waiters of THIS ledger: woken only from committed bootstrap-row removals. */
+    internal val bootstrapWaiters=BootstrapAvailabilityWaiters()
+    /** Check the CURRENT row and register in the same ledger critical section (no lost transition). */
+    @Synchronized internal fun registerBootstrapWaiter(session:NativeCompletionSession,waiterId:String,generation:Long,delivery:BootstrapAvailabilityWaiters.Delivery):JSONObject? {
+        checkOwner()
+        return tx {
+            val b=control().optJSONObject("bootstrap")
+            val releasedNow=b==null || b.optString("engineId")==session.engineId || bootstrapGate.drainedOrphan(b.text("id"),b.text("engineId"))
+            bootstrapWaiters.register(session,waiterId,generation,b?.optString("id"),releasedNow,delivery)
+        }
+    }
     /** ENGINE-ORPHAN gate of THIS ledger (process memory). Storage reaches it through ControlBootstrapIo. */
     internal val bootstrapGate=BootstrapIoGate {engine,capability ->detachedBootstrapDrained(engine,capability)}
     /** Native DetachedBootstrapDrained: exact original row CAS after actual rundown. Not bootstrapActualEnd: no
@@ -540,7 +551,7 @@ internal class CampaignLedger private constructor(
     @Synchronized internal fun detachedBootstrapDrained(engine:String,capability:String) {checkOwner();tx {
         val c=control();val b=c.optJSONObject("bootstrap")
         if(c.text("health")=="Recovering" && b!=null && b.optString("id")==capability && b.optString("engineId")==engine &&
-            bootstrapGate.drainedOrphan(capability,engine)) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability)}}
+            bootstrapGate.drainedOrphan(capability,engine)) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability);bootstrapWaiters.rowRemoved(capability)}}
     } }
     @Synchronized fun detached(engine:String) { checkOwner();tx { all("participant").filter {it.optString("engineId")==engine}.forEach {revokeRow(it)} } }
 }

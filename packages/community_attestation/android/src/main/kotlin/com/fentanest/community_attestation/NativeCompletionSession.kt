@@ -138,6 +138,8 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
         // ENGINE-ORPHAN: detach seals this engine's bootstrap I/O admission. It does NOT end the bootstrap; the
         // ledger removes it only after every bound storage lease is actually released (drain on this serial).
         boundLedger?.bootstrapGate?.seal(engineId) {task ->submit(task)}
+        // W2: this session's availability waiter (if any) is unregistered and told unavailable.
+        boundLedger?.bootstrapWaiters?.sessionEnded(this)
     }
     fun releaseSerialIfTerminal() {if(scopeClosed || !rootWasEverAttached)serial.shutdown()}
 }

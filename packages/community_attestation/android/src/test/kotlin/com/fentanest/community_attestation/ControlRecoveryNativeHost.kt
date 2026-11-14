@@ -120,6 +120,8 @@ class ControlRecoveryNativeHostFixture {
                             current.storage=plugin;current.storageBinding=binding;obj("attached" to true)
                         }
                         "storage_call"->current.messenger.invokeStorage(command.text("method"),command.getJSONObject("args"))
+                        "async_send"->obj("id" to current.messenger.sendAsync(command.text("method"),command.getJSONObject("args")))
+                        "async_result"->(command.optString("sessionId").takeIf {it.isNotEmpty()}?.let {sessions[it]} ?: current).messenger.asyncResult(command.number("id").toInt())
                         "storage_detach"->{
                             current.storage!!.onDetachedFromEngine(current.storageBinding!!);current.storage=null;obj("detached" to true)
                         }
@@ -175,6 +177,21 @@ class ControlRecoveryNativeHostFixture {
         fun invokeStorage(method:String,args:JSONObject):JSONObject {
             return try {invokeOn("com.fentanest.app_file_storage/files",method,args)}
             catch(e:FlutterException) {obj("storageError" to e.code)}
+        }
+        /** Deferred replies (awaitBootstrapAvailability): send now, collect later without blocking the host. */
+        val asyncReplies=java.util.concurrent.ConcurrentHashMap<Int,ByteBuffer>()
+        var nextAsync=0
+        fun sendAsync(method:String,args:JSONObject):Int {
+            val id=++nextAsync
+            val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip()
+            handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(encoded){reply ->reply!!.flip();asyncReplies[id]=reply}
+            return id
+        }
+        fun asyncResult(id:Int):JSONObject {
+            repeat(20) {shadowOf(Looper.getMainLooper()).idle();Thread.sleep(5)}
+            val reply=asyncReplies[id] ?: return obj("pending" to true)
+            return try {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(reply.duplicate());JSONObject(value as Map<*,*>)}
+            catch(e:FlutterException) {obj("code" to e.code)}
         }
         fun invokeOn(name:String,method:String,args:JSONObject):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()

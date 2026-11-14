@@ -155,6 +155,8 @@ internal class CampaignControlChannel(private val app:Context, private val messe
             try {rejectLegacyControlV1()}catch(e:ControlError) {result.error(e.code,e.code,codec(controlV2ErrorEnvelope(e.code)))}
         }
         channel.setMethodCallHandler { call,result ->
+        // ENGINE-ORPHAN 4.1: deferred, wake-only waiter; never waits inside the session serial.
+        if(call.method=="awaitBootstrapAvailability") {val args=(call.arguments as? Map<*,*>)?.let {m ->if(m.keys.all {it is String})JSONObject(m) else null} ?: JSONObject();awaitBootstrapAvailability(completionSession,::ledger,args,{main.post(it)}) {v,code ->if(v!=null)result.success(codec(v)) else result.error(code!!,code,codec(controlV2ErrorEnvelope(code,true)))};return@setMethodCallHandler}
         val input=try {
             val args=call.arguments as? Map<*,*> ?: invalid()
             if(args.keys.any {it !is String})invalid()
