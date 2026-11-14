@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:safetyreport/widgets/external_link.dart';
 
 void main() {

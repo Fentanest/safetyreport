@@ -7,16 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
-import 'package:safetyreport/community/rebuild/rebuild_contract.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/screens/community_rebuild_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-
-import '../community/fake_account.dart';
 
 class _MemoryRebuild extends CommunityRebuild {
   _MemoryRebuild(
