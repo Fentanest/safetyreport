@@ -42,9 +42,12 @@ Future<Object?> retryConfirmed(
 }
 
 class UnitCleanupPending implements Exception {
-  const UnitCleanupPending(this.handle, this.cause);
+  const UnitCleanupPending(this.handle, this.cause, {this.primaryCause});
   final String handle;
   final Object cause;
+
+  /// The original body/fence failure is retained alongside the cleanup duty.
+  final Object? primaryCause;
   @override
   String toString() => 'UnitCleanupPending';
 }
@@ -118,6 +121,7 @@ class ControlExecutor {
     WorkerSession? session,
     required Future<T> Function(UnitFence, List<Future<Object?>>) body,
   }) async {
+    await control.transport.retryPendingRequests();
     await control.status();
     final consumer = controlV2NewNonce();
     OperationRecord? owner;
@@ -133,6 +137,11 @@ class ControlExecutor {
               'covered': true,
             },
       consumerOwner: consumer,
+      onCancelled: (_) {
+        abandoned = true;
+        final op = owner;
+        if (op != null) broker.markCleanupPending(op, 'allocation_cancelled');
+      },
       consume: (request, reply) {
         if (reply.code != 'Reserved') return ControlConsumption.observed;
         owner ??= broker.adoptReservation(
@@ -203,6 +212,11 @@ class ControlExecutor {
       method: 'enterUnit',
       payload: {'handle': handle},
       consumerOwner: op.consumerOwner!,
+      onCancelled: (_) {
+        abandoned = true;
+        broker.trySuppress(op);
+        broker.markCleanupPending(op, 'enter_cancelled');
+      },
       consume: (request, reply) {
         if (reply.code == 'Running' &&
             reply.grant &&
@@ -234,7 +248,8 @@ class ControlExecutor {
         break;
       } catch (error) {
         failed = error;
-        op.uncertainEnter = true;
+        op.uncertainEnter = !intent.cancelled;
+        if (intent.retired) break;
       }
     }
     if (enter == null || !start || !broker.tryStart(op)) {
@@ -309,9 +324,16 @@ class ControlExecutor {
         ? 'yield'
         : (classifyFailure?.call(failure) == 'stopped' ? 'stopped' : 'failed');
     op.cleanup = () => closeParticipant(op, outcome);
-    if (!await closeParticipant(op, outcome)) {
-      broker.markCleanupPending(op, 'end_unconfirmed');
-      throw UnitCleanupPending(handle, 'end_unconfirmed');
+    try {
+      if (!await closeParticipant(op, outcome)) {
+        broker.markCleanupPending(op, 'end_unconfirmed');
+        throw UnitCleanupPending(handle, 'end_unconfirmed');
+      }
+    } catch (error) {
+      if (failure != null) {
+        throw UnitCleanupPending(handle, error, primaryCause: failure);
+      }
+      rethrow;
     }
     observe(RuntimeDiagStage.ended, code: outcome);
     if (failure != null) Error.throwWithStackTrace(failure, stack!);
@@ -358,6 +380,7 @@ class ControlExecutor {
         if (driver) ...{'resourcesEnded': true, 'outcome': outcome},
       },
       consumerOwner: op.consumerOwner!,
+      onCancelled: (_) => broker.markCleanupPending(op, 'end_cancelled'),
       consume: (_, reply) {
         if (reply.code == 'Ended') op.terminalConfirmed = true;
         return reply.code == 'Ended'

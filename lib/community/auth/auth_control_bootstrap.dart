@@ -92,6 +92,8 @@ class AuthControlBootstrap {
         method: 'bootstrapActualEnd',
         payload: {'capability': capability},
         consumerOwner: consumer,
+        onCancelled: (_) =>
+            broker.markCleanupPending(op, 'bootstrap_end_cancelled'),
         consume: (_, reply) {
           if (reply.code == 'Ended') op.terminalConfirmed = true;
           return reply.code == 'Ended'
@@ -132,6 +134,10 @@ class AuthControlBootstrap {
         method: 'beginBootstrap',
         payload: {},
         consumerOwner: consumer,
+        onCancelled: (_) {
+          abandoned = true;
+          broker.trySuppress(op);
+        },
         consume: (request, reply) {
           op.allocationIntent = request;
           if (reply.code != 'Granted') return ControlConsumption.observed;
@@ -186,6 +192,8 @@ class AuthControlBootstrap {
         method: 'bootstrapDbVerified',
         payload: {'capability': capability, 'dbUuid': uuid},
         consumerOwner: consumer,
+        onCancelled: (_) =>
+            broker.markCleanupPending(op, 'bootstrap_verify_cancelled'),
         consume: (_, reply) {
           if (reply.code == 'Ready') verified = true;
           return ControlConsumption.cleanupConfirmed;
@@ -227,6 +235,22 @@ class AuthControlBootstrap {
       session?.bootstrapIoEnded = true;
       // No response is not proof that native never allocated. Keep the original
       // request/consumer registered and let the next entrance resolve it.
+      if (capability == null && op.allocationIntent?.cancelled == true) {
+        broker.endBootstrapScope(op);
+        if (error is ControlError && error.code == 'InvalidTransition') {
+          final live = await client.status();
+          if (live.code == 'Ready' && live.data['boundDbUuid'] != null) {
+            return result(
+              ControlBootstrapStatus.waiting,
+              'bootstrap_ready_observed',
+            );
+          }
+        }
+        return result(
+          ControlBootstrapStatus.unavailable,
+          error is ControlError ? error.code : 'bootstrap_failed',
+        );
+      }
       if (capability == null &&
           op.allocationIntent != null &&
           !op.allocationIntent!.retired) {
