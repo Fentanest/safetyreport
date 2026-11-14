@@ -4,6 +4,7 @@
 // - 실제 저장 상태가 값으로 읽힌다(위조 기본값 0 없음, virgin은 absent).
 // - 손상된 파일·파손된 phase는 unreadable이지 absent가 아니다.
 // - 관찰 전후로 저장소가 바뀌지 않는다(쓰기 0).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -604,6 +605,40 @@ void main() {
     await writeJournal(path, {'format': 1, 'bogus': true});
     final broken = await inspectControlBootstrapSources(communityPath: path);
     expect(broken.creationReceipt.state, BootstrapItemState.malformed);
+  });
+
+  test('stage 읽기 실패는 없음이 아니라 unreadable이다', () async {
+    // P2-6: 고정 stage 경로의 FileStat이 실패하면 stage 항목은 unreadable이지
+    // absent가 아니다. 실제 파일시스템의 stat 실패는 notFound로 뭉개지므로
+    // IOOverrides로 읽기 실패를 주입한다(주입은 이 시험에만 한정, 제품 무변경).
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final found = await IOOverrides.runZoned(
+      () async => inspectControlBootstrapSources(communityPath: path),
+      statSync: (String p) {
+        if (p == '$path.publish-stage') {
+          throw const FileSystemException('injected stage read failure');
+        }
+        return Zone.root.run(() => FileStat.statSync(p));
+      },
+    );
+    expect(found.creationReceipt.state, BootstrapItemState.unreadable);
+    expect(found.activationTrace.state, BootstrapItemState.unreadable);
+    expect(found.currentGenerationTrace.state, BootstrapItemState.unreadable);
+  });
+
+  test('journal 일반 읽기 실패는 없음이 아니라 unreadable이다', () async {
+    // P2-6: journal 경로가 디렉터리라 읽기가 PathNotFound가 아닌 일반 예외로
+    // 실패하면 journal 항목은 unreadable이지 absent가 아니다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await Directory('$path.publish-journal').create();
+    try {
+      final found = await inspectControlBootstrapSources(communityPath: path);
+      expect(found.creationReceipt.state, BootstrapItemState.unreadable);
+      expect(found.activationTrace.state, BootstrapItemState.unreadable);
+      expect(found.currentGenerationTrace.state, BootstrapItemState.unreadable);
+    } finally {
+      await Directory('$path.publish-journal').delete();
+    }
   });
 
   test('끊긴 게시는 열기로 재개하지 않는다', () async {

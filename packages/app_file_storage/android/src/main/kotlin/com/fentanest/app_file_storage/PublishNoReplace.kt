@@ -186,7 +186,7 @@ internal object RealPublishFileOps : PublishFileOps {
  * A commit failure throws (typed refusal at the call site); a leftover tmp
  * is removed best-effort without masking the original error. */
 class FilePublishPhaseWriter(
-    private val journal: File,
+    internal val journal: File,
     private val io: PublishSyscalls = AndroidPublishSyscalls,
     private val files: PublishFileOps = RealPublishFileOps,
 ) : PublishPhaseWriter {
@@ -293,7 +293,11 @@ fun NativeStorage.publishNoReplace(
     val roots = StoragePaths.privateRoots(context.applicationContext) +
         listOf(context.applicationContext.getDatabasePath("placeholder").parentFile!!)
     val syscalls = NativeStorage.effectivePublishSyscalls()
-    return publishNoReplaceInternal(entry, writer, proof, roots, syscalls, fault)
+    val app = context.applicationContext
+    return publishNoReplaceInternal(
+        entry, writer, proof, roots, syscalls,
+        PublishNamespaces.personalRoot(app), PublishNamespaces.controlRoot(app), fault,
+    )
 }
 
 internal fun publishNoReplaceInternal(
@@ -302,6 +306,8 @@ internal fun publishNoReplaceInternal(
     proof: PublishOwnerProof,
     roots: List<File>,
     io: PublishSyscalls,
+    personalRoot: File,
+    controlRoot: File,
     fault: ((String) -> Unit)? = null,
 ): PublishOutcome {
     try {
@@ -320,6 +326,39 @@ internal fun publishNoReplaceInternal(
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     if (stage == target) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    // Fixed-namespace scope classification (P2-2/P2-4). Only these two roots
+    // exist; anything else is unknown scope and refused.
+    fun canonical(f: File) = f.absoluteFile.normalize()
+    val scope = when (canonical(target).parentFile) {
+        canonical(personalRoot) -> "personal"
+        canonical(controlRoot) -> "control"
+        else -> return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    // Exact fixed names (P2-4): journal/stage paths are derived, never caller-chosen.
+    val journalFile = (writer as? FilePublishPhaseWriter)?.journal
+    if (journalFile != null && journalFile.absoluteFile.normalize() != File(target.path + ".publish-journal").absoluteFile.normalize()) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    if (stage.absoluteFile.normalize().path != File(target.path + ".publish-stage").absoluteFile.normalize().path) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    if (scope == "personal") {
+        // Personal creator path only: a control proof or a programRef here
+        // is a category error, never a personal publication.
+        if (proof is ControlOwnerProof) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (entry.programRef != null) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    } else {
+        // Control target: requires a control proof with a matching immutable
+        // authorization. A null ref never opens a control publication.
+        val auth = (proof as? ControlOwnerProof)?.authorization
+            ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        val ref = entry.programRef ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (ref != auth.programRef || entry.op != auth.operationId ||
+            entry.epoch != auth.publicationEpoch || entry.expectedHash != auth.stageSha256
+        ) {
+            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+    }
     val boundToken = proof.exchangeToken ?: entry.exchangeToken
     boundToken?.let { token ->
         if (!DatabaseBridge.checkPublishExchange(proof.ownerId, token)) {
@@ -444,6 +483,14 @@ private fun linkThenUnlink(
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     checkOwner(proof)?.let { return it }
+    // Re-verify the exact pair immediately before link, under the same target
+    // OS lock: a swapped stage (different inode/content) must not be linked.
+    val preLink = io.stat(stage.path)
+    if (preLink == null || preLink.nlink != 1L || preLink.dev != planned.dev ||
+        preLink.ino != planned.ino || io.sha256(stage.path) != planned.hash
+    ) {
+        return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
+    }
     try {
         io.link(stage.path, target.path)
     } catch (e: android.system.ErrnoException) {
@@ -529,9 +576,12 @@ private fun afterTargetDurable(
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     // Unlink ONLY the original stage alias; the target alias is never touched.
+    // The pair must still be the planned one (dev/ino checked against the
+    // journal record, not just against each other).
     val stageId = io.stat(stage.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     val targetId = io.stat(target.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     if (stageId.dev != targetId.dev || stageId.ino != targetId.ino ||
+        stageId.dev != planned.dev || stageId.ino != planned.ino ||
         stageId.nlink != 2L || targetId.nlink != 2L ||
         io.sha256(stage.path) != planned.hash
     ) {

@@ -1,58 +1,139 @@
 package com.fentanest.app_file_storage
 
+import android.content.Context
+import java.io.File
+
+/**
+ * Fixed publication namespace roots (optlink-4.5/4.7, 4.3 inventory).
+ * Personal creations live directly under the app database directory;
+ * control publications live directly under noBackupFilesDir.
+ * Anything else is unknown scope and refused.
+ */
+internal object PublishNamespaces {
+    fun personalRoot(context: Context): File =
+        context.applicationContext.getDatabasePath("placeholder").parentFile!!
+
+    fun controlRoot(context: Context): File =
+        context.applicationContext.noBackupFilesDir
+}
+
+/**
+ * Native private publication authorization, projected ONLY from the actually
+ * held RecoveryPlan (never caller strings, never JSON). Field names match the
+ * consumer contract exactly.
+ */
+interface ControlPublishAuthorization {
+    val programRef: PublishProgramRef
+    val operationId: String
+    val publicationEpoch: Long
+    val stageSha256: String
+}
+
 /**
  * Proof that the caller actually holds the OS-level owner lock (optlink-4.1/4.5).
- *
- * The primitive never takes a caller-supplied owner string or boolean: only a
- * proof object built by the private factories below. `ownerId` is display
- * lineage, never authority. `exchangeToken`, when present, is validated
- * against the actual ownership registry by the caller of the primitive.
+ * The interface is sealed: only this module's private factories can produce
+ * implementations, so no outside module can forge a proof and no public
+ * no-op/bool/string path creates authority. `ownerId` is display lineage only.
  */
-interface PublishOwnerProof {
+sealed interface PublishOwnerProof {
     /** Display lineage only. Never authority, never re-validated. */
     val ownerId: String
-    /** Revalidates the LIVE hold right now (fd/inode/channel), throws on loss. */
+
+    /** Revalidates the live hold right now (fd/inode/channel), throws on loss. */
     fun checkHeld()
-    /** Optional held-exchange binding (registry-checked by the primitive). */
+
+    /** Optional held-exchange token, validated against the actual ownership
+     * registry by the primitive. Absent for first-creation (no family lease
+     * exists yet). */
     val exchangeToken: String?
 }
 
 /**
- * The only product construction site for owner proofs.
- *
- * - [held] wraps an actually-held OS lock object ([HeldStateLock]); the check
- *   closure MUST revalidate the live hold on every call, never a cached bool.
- *   Only code that already holds such an object can build one — there is no
- *   string/bool path.
- * - [channel] is module-private: only [DatabaseBridge] (same module) builds
- *   channel proofs from the plugin channel identity. Dart never supplies it.
+ * A control publication proof: binds the actually-held owner lock and the
+ * immutable plan-projected authorization. The primitive matches the entry
+ * against this binding on fresh AND re-entry paths.
+ */
+interface ControlOwnerProof : PublishOwnerProof {
+    val authorization: ControlPublishAuthorization
+}
+
+/**
+ * The only construction site for owner proofs. Every factory wraps an
+ * actually-held OS lock object or the live engine registry entry; the check
+ * MUST revalidate on every call, never a cached bool.
  */
 object PublishOwnerProofs {
-    fun held(
-        ownerId: String,
+    /**
+     * Control publication. The coordinator passes its ACTUAL held owner lock
+     * (verified here to be the campaign owner lock) plus the immutable
+     * authorization projected from its actually held RecoveryPlan.
+     * A different checkId, epoch, hash or missing binding refuses before any
+     * mutation. There is no JSON/string path to this proof.
+     */
+    fun forControl(
+        context: Context,
         held: HeldStateLock,
-        exchangeToken: String? = null,
-    ): PublishOwnerProof = HeldOwnerProof(ownerId, held, exchangeToken)
+        authorization: ControlPublishAuthorization,
+    ): ControlOwnerProof {
+        held.checkPath(
+            File(
+                context.applicationContext.noBackupFilesDir,
+                "campaign_owner.lock",
+            ),
+        )
+        return ControlProof("control", held, null, authorization)
+    }
 
-    internal fun channel(
-        ownerId: String,
-        exchangeToken: String? = null,
-        isAttached: () -> Boolean,
-    ): PublishOwnerProof = ChannelOwnerProof(ownerId, exchangeToken, isAttached)
+    /**
+     * Personal original-creator publication (community creation). The fixed
+     * personal namespace is enforced by the primitive (unknown scope refused),
+     * which additionally requires a null programRef and the fixed journal and
+     * stage names for this path.
+     *
+     * P1-pending (optlink-4.9 CREATION-SCOPE): the liveness check below is the
+     * engine registry only, NOT storage rundown/ownership proof. The 4.9
+     * creator-registration + receipt-lineage binding lands here; until then
+     * this factory is usable but the proof is explicitly partial (see the
+     * marker inside). Engine survival alone is never presented as ownership.
+     */
+    fun forOriginalCreator(owner: String): PublishOwnerProof =
+        PersonalProof(owner)
 
-    private class HeldOwnerProof(
+    private class ControlProof(
         override val ownerId: String,
         private val held: HeldStateLock,
         override val exchangeToken: String?,
-    ) : PublishOwnerProof {
+        override val authorization: ControlPublishAuthorization,
+    ) : ControlOwnerProof {
         override fun checkHeld() = held.check()
     }
 
-    private class ChannelOwnerProof(
+    private class PersonalProof(
         override val ownerId: String,
-        override val exchangeToken: String?,
-        private val isAttached: () -> Boolean,
     ) : PublishOwnerProof {
-        override fun checkHeld() = check(isAttached()) { "publish_owner_detached" }
+        override val exchangeToken: String? = null
+        override fun checkHeld() {
+            // P1-pending (optlink-4.9 CREATION-SCOPE): engine-registry
+            // liveness only, NOT storage rundown/ownership proof.
+            check(DatabaseBridge.isAttached(ownerId)) { "publish_owner_detached" }
+        }
+    }
+}
+
+/**
+ * Test-only owner proof: records every [checkHeld] call. Product paths never
+ * use it. It lives here (rather than in tests) because a sealed hierarchy
+ * cannot be extended from the test source set; the seal stays closed to every
+ * other module ([internal] is invisible outside this module).
+ */
+internal class RecordingOwnerProofForTest(
+    override val ownerId: String = "recording",
+    val events: MutableList<String>,
+    var live: Boolean = true,
+) : PublishOwnerProof {
+    override val exchangeToken: String? = null
+    override fun checkHeld() {
+        events.add("check")
+        check(live) { "owner lost" }
     }
 }

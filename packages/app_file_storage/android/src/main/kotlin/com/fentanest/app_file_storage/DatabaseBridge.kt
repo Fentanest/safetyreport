@@ -254,17 +254,11 @@ internal object DatabaseBridge {
                 val targetArg=File(args["target"] as String)
                 check(journalArg.parentFile==targetArg.parentFile){"publish_journal_scope"}
                 check(journalArg.path==targetArg.path+".publish-journal"){"publish_journal_scope"}
-                val proof=PublishOwnerProofs.channel(owner) { owner in attached }
                 val refArg=args["programRef"]
-                val programRef=when(refArg){
-                    null -> null
-                    is Map<*,*> -> PublishProgramRef(
-                        recoveryId=refArg["recoveryId"] as? String ?: "",
-                        sourceCheckId=refArg["sourceCheckId"] as? String ?: "",
-                        candidateEpoch=refArg["candidateEpoch"] as? String ?: "",
-                    ).also { check(it.isValid()){"publish_program_ref"} }
-                    else -> throw IllegalArgumentException("publish_program_ref")
-                }
+                // The channel path is personal-only: it never carries a program
+                // binding. A ref here is rejected, not inferred or dropped.
+                if (refArg != null) throw IllegalArgumentException("publish_program_ref")
+                val proof = PublishOwnerProofs.forOriginalCreator(owner)
                 val outcome=NativeStorage.publishNoReplace(
                     context,
                     PublishEntry(
@@ -275,7 +269,7 @@ internal object DatabaseBridge {
                         epoch=(args["epoch"] as Number).toLong(),
                         strategy=(args["strategy"] as String?) ?: "link_then_unlink",
                         exchangeToken=args["exchangeToken"] as String?,
-                        programRef=programRef,
+                        programRef=null,
                     ),
                     FilePublishPhaseWriter(
                         File(args["journal"] as String),
