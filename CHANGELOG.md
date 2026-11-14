@@ -1,3 +1,9 @@
+## 2026-11-14 — 연결 준비 화면의 실제 상태 복구
+
+- 원인: 인증 보호 설치가 나중에 성공해도 서비스가 그 완료를 다시 읽지 않아 설정 카드가 준비 중에 남았다. 카드에는 재확인 버튼도 없었다.
+- 실제 설치 완료 전이 이벤트를 scope별 single-flight 재확인에 연결했다. startup recovery·현재 세션 확인이 끝난 결과만 표시하며 계정/DB 범위 변경의 늦은 결과·로그인 후보/브라우저 흐름 덮어쓰기를 막는다. 재확인 버튼은 같은 경로를 쓰고 계속 실패하면 안내와 준비 상태를 유지한다.
+- 시험: 입장 CapacityWait 동안 세션 보존·준비 화면, 후속 설치 성공 뒤 자동 갱신, 버튼 실패/성공, scope 무효화·single-flight·로그인 진행 보존. 기존 인증·알림·UI·진단을 합친 관련 회귀 186건 통과. 사용자 단말/운영 서버 시험은 실행하지 않았다.
+
 ## 2026-11-14 — 제어 v2 proof 신뢰 경계 계약
 
 - native 발급 operation UUID/consumer 결합, 별도 product-body start/suppress CAS, scope seal·authoritative 관측 receipt를 계약에 고정했다. caller의 NotRun bool/closeRoot 상태 문자열만으로 종료를 승인하지 않는다.

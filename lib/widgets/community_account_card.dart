@@ -294,6 +294,19 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
             st.notice ?? '계정 연결을 준비하고 있어요. 잠시 뒤 다시 시도해 주세요.',
             style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
           ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const Key('communityPreparationRecheck'),
+            onPressed: _busy ? null : () => _run(_svc.recheckPreparation),
+            icon: _busy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+            label: Text(_busy ? '확인 중' : '다시 확인'),
+          ),
         ];
       case CommunityAccountPhase.reauthRequired:
         final a = st.account;
@@ -624,21 +637,24 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
 
   List<Widget> _consentButtons() {
     final onTap = widget.busy ? null : _openConsentScreen;
-    switch (consentEntryKind(_gate.state.state, _gate.clientServerCheckPending)) {
+    switch (consentEntryKind(
+      _gate.state.state,
+      _gate.clientServerCheckPending,
+    )) {
       case ConsentEntryKind.needsConsent:
         return [FilledButton(onPressed: onTap, child: const Text('공유 동의 확인'))];
       case ConsentEntryKind.waiting:
         return [
           OutlinedButton(
-            onPressed: widget.busy
-                ? null
-                : () => unawaited(_gate.refreshNow()),
+            onPressed: widget.busy ? null : () => unawaited(_gate.refreshNow()),
             child: const Text('다시 확인'),
           ),
           OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기')),
         ];
       case ConsentEntryKind.view:
-        return [OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기'))];
+        return [
+          OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기')),
+        ];
     }
   }
 
