@@ -10,6 +10,8 @@ library;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import 'dart:convert';
+
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../community_store.dart';
@@ -139,6 +141,7 @@ SharingStatusService assembleSharingStatus({
   Future<String?> Function()? sessionFingerprint,
 }) {
   return SharingStatusService(
+    store: store,
     serverCheck: () async {
       final state = await requireFreshSharing();
       if (state.canEnter) return SharingServerDecision.allowed;
@@ -233,4 +236,53 @@ class SharingScope {
   static void resetForTest() {
     _service = null;
   }
+}
+
+/// 최종 동의가 서버에서 확인된 순간에 원 grant·owner·DB scope를 영속으로 기록한다.
+///
+/// 버튼만 누른 상태·미확정 세션에서는 부르지 않는다. revision은 그대로 둔다.
+/// community.db meta 행 하나에 통째로 쓴다(정본은 여기 하나 — tx 안에서
+/// 읽을 수 있게 prefs·secure storage에 같은 값을 따로 두지 않는다).
+/// 스키마 없는 키-값 행이라 마이그레이션이 필요 없다.
+Future<void> recordLocalCaptureOrigin({
+  required CommunityStore store,
+  required ShareUploadScope scope,
+  String? contributorFingerprint,
+  String? connectionId,
+  int? writerEpoch,
+}) async {
+  final previous = await readLocalCaptureOriginFrom(store.db);
+  final previousRev = previous.kind == LocalCaptureOriginKind.knownGrant
+      ? previous.revocationRevision
+      : 0;
+  final db = await store.meta('db_incarnation');
+  final row = <String, Object?>{
+    'grant_id': scope.consentGrantId,
+    'owner_id': scope.ownerId,
+    'dataset_key': scope.datasetKey,
+    'local_dataset_id': scope.localDatasetId,
+    'db_incarnation': db,
+    'revocation_revision': previousRev,
+    'recorded_at': DateTime.now().toUtc().toIso8601String(),
+  };
+  if (contributorFingerprint != null) {
+    row['contributor_fingerprint'] = contributorFingerprint;
+  }
+  if (connectionId != null) row['connection_id'] = connectionId;
+  if (writerEpoch != null) row['writer_epoch'] = writerEpoch;
+  await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+}
+
+/// 철회·공유 중단을 알았을 때: grant를 지우고 revision만 올린다(툼스톤).
+/// 이후 읽기는 none이다. 관측 시작 시점에 고정했던 값과 달라지면 그 관측의
+/// 공유 journal 생성을 막는다.
+Future<void> bumpSharingRevocation({required CommunityStore store}) async {
+  final previous = await readLocalCaptureOriginFrom(store.db);
+  final previousRev = previous.kind == LocalCaptureOriginKind.knownGrant
+      ? previous.revocationRevision
+      : 0;
+  await store.setMeta(localCaptureOriginMetaKey, jsonEncode({
+    'revocation_revision': previousRev + 1,
+    'revoked_at': DateTime.now().toUtc().toIso8601String(),
+  }));
 }

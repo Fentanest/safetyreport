@@ -117,6 +117,15 @@ class SharingRecovery {
       localDatasetId: localDatasetId,
     );
     if (scope == null) return SharingRecoveryOutcome.failed;
+    try {
+      await recordLocalCaptureOrigin(
+        store: store,
+        scope: scope,
+        contributorFingerprint: gate.lastStatus?.fingerprint,
+      );
+    } catch (_) {
+      return SharingRecoveryOutcome.failed;
+    }
     final effectiveStarter = starter ?? SharingStarter.starter;
     if (effectiveStarter == null) return SharingRecoveryOutcome.pendingSetup;
     final progress = await effectiveStarter(
@@ -129,7 +138,8 @@ class SharingRecovery {
   }
 
   /// 시작 재시도(확인 뒤 죽었을 때 다음 시작·게이트 통과 때). 멱등하다.
-  static Future<void> retryIfConfirmed({    required CommunityGate gate,
+  static Future<void> retryIfConfirmed({
+    required CommunityGate gate,
     CommunityStore? store,
     required String officialUsername,
     ShareUploadStarter? starter,
@@ -220,6 +230,15 @@ class SharingRecovery {
         officialUsername: officialUsername,
       );
       if (scope == null) return;
+      try {
+        await recordLocalCaptureOrigin(
+          store: resolvedStore,
+          scope: scope,
+          contributorFingerprint: gate.lastStatus?.fingerprint,
+        );
+      } catch (_) {
+        return;
+      }
       final progress = await effectiveReader(scope);
       if (progress == null || !progress.collectionComplete) return;
       final started = await effectiveStarter(

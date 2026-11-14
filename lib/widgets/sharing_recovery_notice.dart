@@ -49,7 +49,12 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
   @override
   void initState() {
     super.initState();
-    _gate = context.read<CommunityGate>();
+    _gate = Provider.of<CommunityGate?>(context, listen: false);
+    if (_gate == null) {
+      // 게이트 없이 단독으로 띄운 화면(시험·미리보기)에서는 보이지 않는다.
+      _visible = Future.value(false);
+      return;
+    }
     _refresh();
     _gate!.addListener(_refresh);
   }

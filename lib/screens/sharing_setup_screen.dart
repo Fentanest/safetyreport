@@ -340,6 +340,23 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _error = '공유 시작 정보를 모으지 못했어요. 다시 시도해 주세요.');
         return;
       }
+      // 최종 동의가 서버에서 확인된 순간: 원 grant·owner·DB scope를 영속으로
+      // 남긴다(전송 작업 유무와 무관한 동의 사실).
+      try {
+        final recordStore = widget.store ?? await CommunityStore.open();
+        final status = gate.lastStatus;
+        await recordLocalCaptureOrigin(
+          store: recordStore,
+          scope: scope,
+          contributorFingerprint: status?.fingerprint,
+        );
+      } catch (_) {
+        // 기록에 실패하면 시작하지 않는다. 다음 기회에 다시 시도한다.
+        if (mounted && flow == _flowId) {
+          setState(() => _error = '공유 시작 정보를 모으지 못했어요. 다시 시도해 주세요.');
+        }
+        return;
+      }
       final starter = widget.starter ?? SharingStarter.starter;
       if (starter == null) {
         // 전송 작업이 아직 붙지 않았다. 가짜 "시작됨"을 보이지 않는다.

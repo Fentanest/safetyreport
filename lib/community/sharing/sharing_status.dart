@@ -1,7 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+
+import 'dart:convert';
 
 import '../../services/app_prefs_keys.dart';
+import '../community_store.dart';
 
 /// 서버(206)가 공유를 허용한 상태인가. 실제 판정은 UPLOAD·CONTROL 갈래가 넣는다.
 ///
@@ -10,6 +14,159 @@ import '../../services/app_prefs_keys.dart';
 /// - `unknown`: 서버에 묻지 않았거나(미선택), 확인할 수 없음(오류·세션 없음).
 enum SharingServerDecision { allowed, denied, unknown }
 
+/// community.db meta 행 키: 로컬 관측 근거 한 덩어리(JSON).
+/// 스키마 없는 키-값 행이라 마이그레이션이 필요 없다. 키 부재 = none.
+/// 정본은 여기 하나다(prefs·secure storage에 같은 값을 따로 두지 않는다).
+const String localCaptureOriginMetaKey = 'sharing_capture_origin_v1';
+
+/// 로컬에 기록된 최종 동의의 근거. HTTP 없이 읽는다.
+///
+/// 전송 허가가 아니라 관측 출처다. 수집기는 정부 fetch 전에 이것을 고정하고,
+/// 저장 직전에 원 개인 scope·로컬 철회 revision을 재검사한다.
+enum LocalCaptureOriginKind {
+  /// 최종 동의 없음(미선택, 버튼만 누르고 동의 전, 이미 확인한 철회).
+  none,
+
+  /// 서버가 실제 확정했던 최종 동의가 폰에 기록돼 있다.
+  knownGrant,
+
+  /// 로컬 증거를 읽지 못했다. none으로 치환하지 않는다.
+  unavailable,
+}
+
+final class LocalCaptureOrigin {
+  const LocalCaptureOrigin._({
+    required this.kind,
+    this.consentGrantId,
+    this.ownerId,
+    this.datasetKey,
+    this.localDatasetId,
+    this.dbIncarnation,
+    this.contributorFingerprint,
+    this.connectionId,
+    this.writerEpoch,
+    this.revocationRevision = 0,
+  });
+
+  const LocalCaptureOrigin.none()
+    : this._(kind: LocalCaptureOriginKind.none);
+
+  const LocalCaptureOrigin.unavailable()
+    : this._(kind: LocalCaptureOriginKind.unavailable);
+
+  final LocalCaptureOriginKind kind;
+
+  /// 서버가 확정했던 최종 동의의 원 grant.
+  final String? consentGrantId;
+
+  /// 공유 서버 계정 지문(폰 DB의 카카오 회원번호가 아님).
+  final String? ownerId;
+
+  /// 공식 계정의 데이터셋 키.
+  final String? datasetKey;
+
+  /// 로컬 community DB 식별자.
+  final String? localDatasetId;
+
+  /// 기록 시점의 community DB incarnation.
+  final String? dbIncarnation;
+
+  /// 서버가 확인한 계정 지문.
+  final String? contributorFingerprint;
+
+  /// 기록 시점의 연결(없을 수 있다). 재검사에서는 비교하지 않는다 —
+  /// 연결만 갱신돼도 원 grant의 관측을 새 binding으로 덮지 않는다.
+  final String? connectionId;
+
+  /// 기록 시점의 writer epoch(없을 수 있다). 재검사에서는 비교하지 않는다.
+  final int? writerEpoch;
+
+  /// 철회를 알 때마다 증가하는 로컬 revision. 관측 시작 시점에 고정한다.
+  final int revocationRevision;
+
+  bool get isKnownGrant => kind == LocalCaptureOriginKind.knownGrant;
+
+  Map<String, Object?> toJson() => {
+    'grant_id': consentGrantId,
+    'owner_id': ownerId,
+    'dataset_key': datasetKey,
+    'local_dataset_id': localDatasetId,
+    'db_incarnation': dbIncarnation,
+    'contributor_fingerprint': contributorFingerprint,
+    if (connectionId != null) 'connection_id': connectionId,
+    if (writerEpoch != null) 'writer_epoch': writerEpoch,
+    'revocation_revision': revocationRevision,
+  };
+
+  static LocalCaptureOrigin? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final m = raw.cast<String, Object?>();
+    final grant = m['grant_id'];
+    final owner = m['owner_id'];
+    final dataset = m['dataset_key'];
+    final local = m['local_dataset_id'];
+    final rev = m['revocation_revision'];
+    if (grant == null) return const LocalCaptureOrigin.none();
+    if (grant is! String ||
+        grant.isEmpty ||
+        owner is! String ||
+        owner.isEmpty ||
+        dataset is! String ||
+        dataset.isEmpty ||
+        local is! String ||
+        local.isEmpty ||
+        rev is! int) {
+      return null;
+    }
+    final db = m['db_incarnation'];
+    final contributor = m['contributor_fingerprint'];
+    final connection = m['connection_id'];
+    final epoch = m['writer_epoch'];
+    return LocalCaptureOrigin._(
+      kind: LocalCaptureOriginKind.knownGrant,
+      consentGrantId: grant,
+      ownerId: owner,
+      datasetKey: dataset,
+      localDatasetId: local,
+      dbIncarnation: db is String && db.isNotEmpty ? db : null,
+      contributorFingerprint: contributor is String && contributor.isNotEmpty
+          ? contributor
+          : null,
+      connectionId: connection is String && connection.isNotEmpty
+          ? connection
+          : null,
+      writerEpoch: epoch is int ? epoch : null,
+      revocationRevision: rev,
+    );
+  }
+}
+
+/// community DB meta 행에서 로컬 관측 근거를 읽는다. 네트워크 0.
+/// 행 없음·grant 없음 → none. JSON 파손·필드 손상·읽기 실패 → unavailable.
+Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
+  DatabaseExecutor db,
+) async {
+  final rows = await db.query(
+    'meta',
+    columns: ['value'],
+    where: 'key=?',
+    whereArgs: [localCaptureOriginMetaKey],
+  );
+  if (rows.isEmpty) return const LocalCaptureOrigin.none();
+  final value = rows.single['value'];
+  if (value is! String) return const LocalCaptureOrigin.unavailable();
+  try {
+    final parsed = LocalCaptureOrigin.tryParse(jsonDecode(value));
+    return parsed ?? const LocalCaptureOrigin.unavailable();
+  } catch (_) {
+    return const LocalCaptureOrigin.unavailable();
+  }
+}
+///
+/// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
+/// 206 요청·공유 worker 예약·native 제어 시작을 막는 유일한 문이다.
+/// 로컬 표시만으로 업로드를 허용하지 않는다. [isSharingActive]는 서버 허용이
+/// 함께 있어야 true다.
 /// 공유 상태 판정 결과.
 ///
 /// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
@@ -49,11 +206,19 @@ class SharingStatusService {
   SharingStatusService({
     SharingServerCheck? serverCheck,
     Future<bool> Function()? priorConsentEvidence,
+    CommunityStore? store,
+    Future<LocalCaptureOrigin> Function()? captureOriginReader,
   }) : _serverCheck = serverCheck,
-       _priorConsentEvidence = priorConsentEvidence;
+       _priorConsentEvidence = priorConsentEvidence,
+       _store = store,
+       _captureOriginReader = captureOriginReader;
 
   final SharingServerCheck? _serverCheck;
   final Future<bool> Function()? _priorConsentEvidence;
+
+  /// 로컬 관측 근거를 읽는 저장소. 조립(assembleSharingStatus)이 넣는다.
+  final CommunityStore? _store;
+  final Future<LocalCaptureOrigin> Function()? _captureOriginReader;
 
   /// 사용자가 지도 탭의 "자료 공유" 버튼으로 연동을 선택했는가.
   Future<bool> isSharingSelected() async {
@@ -126,6 +291,78 @@ class SharingStatusService {
   /// 공유가 실제로 동작해도 되는가(선택 + 서버 허용). UPLOAD·CONTROL 갈래가
   /// worker 예약·native 제어 시작 전에 부른다.
   Future<bool> isSharingActive() async => (await check()).isSharingActive;
+
+  /// 로컬에 기록된 최종 동의의 근거. HTTP·token 갱신·native bootstrap 0 —
+  /// 폰 안의 영속 기록만 읽는다. 전송 허가가 아니라 수집 관측의 출처다.
+  ///
+  /// [mayQueryServer]로는 이 판정을 대신하지 않는다(지도 버튼만 눌러도
+  /// mayQuery는 true가 된다). 전송 갈래가 정부 fetch 전에 이 값을 고정해
+  /// 저장 경로에 넘긴다.
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  }) async {
+    try {
+      final reader = _captureOriginReader;
+      final origin = reader != null
+          ? await reader()
+          : await _readFromStore();
+      if (!origin.isKnownGrant) return origin;
+      if ((currentOwnerId != null && currentOwnerId != origin.ownerId) ||
+          (currentLocalDatasetId != null &&
+              currentLocalDatasetId != origin.localDatasetId)) {
+        // 상충하는 식별자: 없음으로 덮지 않고 알 수 없음으로 둔다.
+        return const LocalCaptureOrigin.unavailable();
+      }
+      return origin;
+    } catch (_) {
+      return const LocalCaptureOrigin.unavailable();
+    }
+  }
+
+  Future<LocalCaptureOrigin> _readFromStore() async {
+    final store = _store;
+    if (store == null) return const LocalCaptureOrigin.unavailable();
+    return readLocalCaptureOriginFrom(store.db);
+  }
+
+  /// 저장 직전·공유 journal tx 안에서 원본과 대조한다. SQL만 쓰고(HTTP 0)
+  /// 새 owner의 현재값으로 원 evidence를 바꾸지 않는다.
+  ///
+  /// - 원 grant가 그대로고 철회 revision·DB·owner·dataset이 같으면 원본 그대로.
+  /// - grant가 바뀌었거나 철회로 revision이 바뀌었으면 `none`
+  ///   (scope 없는 관측을 새 grant로 재라벨하지 않는다).
+  /// - 로컬을 읽지 못하면 `unavailable`(none으로 치환하지 않는다).
+  /// - 연결·epoch만 갱신됐으면 원 grant를 유지한다(새 binding으로 덮지 않는다).
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  }) async {
+    try {
+      if (!original.isKnownGrant) return original;
+      final db = executor ?? _store?.db;
+      if (db == null) return const LocalCaptureOrigin.unavailable();
+      final current = await readLocalCaptureOriginFrom(db);
+      if (current.kind == LocalCaptureOriginKind.unavailable) {
+        return current;
+      }
+      if (current.kind != LocalCaptureOriginKind.knownGrant) {
+        return const LocalCaptureOrigin.none();
+      }
+      if (current.consentGrantId != original.consentGrantId ||
+          current.revocationRevision != original.revocationRevision ||
+          current.ownerId != original.ownerId ||
+          current.datasetKey != original.datasetKey ||
+          current.localDatasetId != original.localDatasetId ||
+          current.dbIncarnation != original.dbIncarnation ||
+          current.contributorFingerprint != original.contributorFingerprint) {
+        return const LocalCaptureOrigin.none();
+      }
+      return original;
+    } catch (_) {
+      return const LocalCaptureOrigin.unavailable();
+    }
+  }
 
   /// 시험에서만: 이 인스턴스의 판정에 쓰는 선택 기록을 지운다.
   @visibleForTesting

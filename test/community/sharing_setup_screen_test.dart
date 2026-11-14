@@ -125,6 +125,7 @@ void main() {
     bool useProgressReader = true,
     Future<String?> Function()? dbOwner,
     String? officialUsername,
+    bool useAccountClient = true,
   }) {
     return MultiProvider(
       providers: [
@@ -135,7 +136,7 @@ void main() {
         home: SharingSetupScreen(
           gate: gate,
           auth: auth,
-          accountClient: server.accountClient(),
+          accountClient: useAccountClient ? server.accountClient() : null,
           store: store,
           proofBuilder: (_) async => 'test-proof',
           starter: useStarter
@@ -249,9 +250,22 @@ void main() {
     await tester.pumpWidget(Container());
   });
 
-  testWidgets('without a starter the screen never fakes success', (
+  testWidgets('consent works through the gate account client fallback', (
     tester,
   ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    await tester.pumpWidget(
+      app(useAccountClient: false),
+    );
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(starts, hasLength(1));
+    expect(starts.single.$2, ShareUploadStartReason.consentGranted);
+    await tester.pumpWidget(Container());
+  });
     auth.setPhase(CommunityAccountPhase.connected);
     await tester.pumpWidget(
       app(useStarter: false, useProgressReader: false),

@@ -1135,13 +1135,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 공유가 끊겼다(철회·정지): 공유 예약·대기열만 중단한다. 개인 사용은 계속된다.
-  /// 확정 거부(동의 없음·철회·정지)로 바뀌는 순간에만 부른다. 일시 상태·첫 거부는 제외.
+  /// 확정 거부(동의 없음·철회·정지)로 바뀌는 순간에만 부른다. 로컬 관측 근거의
+  /// 철회 revision도 함께 올려 관측 시작 뒤의 철회를 가린다.
   void _cancelSharingOnDenial(String nextState) {
     if (_state.canEnter &&
         const {'consent_required', 'revoke_pending', 'suspended'}.contains(
           nextState,
         )) {
       unawaited(CommunityUploadHooks.cancelBackgroundJobsNow());
+      final store = _store;
+      if (store != null) {
+        unawaited(bumpSharingRevocation(store: store).catchError((_) {}));
+      }
     }
   }
 
