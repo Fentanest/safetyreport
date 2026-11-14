@@ -17,7 +17,8 @@
     "packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignNativeTestFacade.kt",
     "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryGate.kt",
     "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/BootstrapIoGate.kt",
-    "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/ControlBootstrapIo.kt"
+    "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/ControlBootstrapIo.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/BootstrapAvailabilityWaiters.kt"
   ],
   "metadata": [
     "test/native/android_campaign_host/build_v2.py",
