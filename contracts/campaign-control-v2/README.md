@@ -347,3 +347,13 @@ Native stopAdmission(deadline/onStopped) may precede alive Dart cleanup;ordinary
 stage stays closed. Assigned/result-won uses original handle cleanup/consume/ACK.
 Reply loss retries exact ticket/phase;unknown is not local success. Business24/channel12,
 original60/key/coverage unchanged. Swift lifetime cleanup is actual,not D227-deferred.
+
+## optlink-4.5 original terminal cleanup confirmation
+
+Participant AND permit auto Ended/Closed from stop/expiry is not original cleanup
+confirmation. Allocation ACK never permits early resource GC. Retain row until actual
+original authenticated end/finish→Ended or applicable abandon/actualTxnEnd/closeProtected
+→Closed confirmation in execute tx,then original receipt/cleanup refs clear via ACK.
+Native-only originalEndConfirmed/originalCloseConfirmed,false/unknown until that event.
+Foreign is not successful cleanup. ProcessGone/reset fence and L1 remain separate.
+See CORRECTION-45.md item4 and mandatory supplement;wire definitions/case60 unchanged.

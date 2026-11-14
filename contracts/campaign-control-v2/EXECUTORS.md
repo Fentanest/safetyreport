@@ -210,3 +210,45 @@ Do not open closing work stage to create a cancellation handle. Missing action/c
 race is NOT_IMPLEMENTED/NOT_RUN,not fake verdict or skipped PASS. Assigned ticket variant
 rejects and source resolves original handle/result cleanup. Same-ticket cancel/ack
 losses replay,changed identity rejects,late stage/execute grant0,lane sequence delta0.
+
+## optlink-4.5 limited supplements
+
+closing-issue-requery is actual Android/Dart/Swift existing lifetime:issue commits,
+reply lost,actual native stop_admission,exact original args requery IssuedMine,same
+ticket cancel/ack. Wrong/no-current queries allocate0;ordinary work stage remains denied.
+publication-program-binding checks original persisted sourceCheckId/candidateEpoch,
+independent entry epoch,nonnull control binding and real private proof/OS-lock/commit/
+fsync/alias checks. OWNER storage sole writer,Kotlin actual typed consumer. L1 remains
+UNRESOLVED pending engine-loss scope;do not claim source-lost pin recovery complete.
+Source coverage adds personal capture_retry raw reader68/neutral exclusion8;known
+personal-only frames neutral,unsupported/read failure rejects. See CORRECTION-45.md.
+
+Item4 supplement original-terminal-cleanup-confirmation is existing participant/permit
+lifetime actual on Android AND iOS,not D227. Auto Reserved→Ended and Granted→Closed
+must remain unconfirmed/pinned through allocation ACK. Original end/finish returns Ended;
+original applicable abandon/actualTxnEnd/closeProtected returns Closed,confirming only
+same authenticated owner+actual end checks. Then original consume/ACK/no refs allows GC.
+30/32/34/19/44 harnesses must not use early-GC Foreign as successful never-run cleanup.
+33 unknown/genuinely already-confirmed collected handle remains Foreign. Runtime native
+flags plus actual Dart join/replay evidence required;L1 source-loss still unresolved.
+
+Item5 completion-progress-wakeup:actual Android/Dart and supported iOS native memory
+callback (not D227). Host actual production serial hold/release task plus actual event
+sink/ACK/drop observation,nonblocking release facade,queue counters from production.
+Deferred finish→actual progress→same packet success,without progress/after success/
+foreign/duplicate finish retry0. Lost FINAL event/ACK must retain/wake same revision;
+finish failure cannot produce revision. Source proof/join and native validation still
+required. Callback decoder/build is actual;engine-loss L1 is NOT solved by notification.
+
+Progress producer/lock constraints:submit finally queued drop,releaseCallbackReference,
+original handle/unassigned ACK pin drop,ordinary end/permit close,and stopAdmission
+are actual candidates. Emit only after commit/ledger unlock,asynchronous outside session
+serial/locks;no ledger→session lock/invoke. Delivery/transport ACK bookkeeping does not
+enter counted owner-work queue or produce self-progress. Required workerFinish regression:
+store fixed value→queued>1 Pending→changed packet rejects/value unchanged→real progress→
+same packet succeeds. Keep original source/engine identity;L1 loss remains undecided.
+
+Actual2d62d88e boundary:control root already closed while workerFinish Pending and
+finishReply absent. Test wake delivered then same packet ACK;scopeClosed/root.closed
+suppression must fail. Keep memory sink/needed serial until original worker final
+ACK/teardown,not merely control closure or never-attached condition. No root reopening.

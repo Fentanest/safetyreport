@@ -339,3 +339,21 @@ intent. Normal collector already checks pending. Direct original ticket cancella
 current clears on cancel,pending cancellation pins until ack,actual joins still required.
 Collector cannot produce finish proof while either phase unknown. No engine/detach/
 timeout substitute. See UNASSIGNED-CANCEL.md for exact wire,cache and close invariants.
+
+## optlink-4.5 original participant/permit cleanup
+
+Auto terminal state from stop/expiry is not original acknowledgment. Keep participant
+and permit rows until original ordinary end/finish or applicable permit cleanup returns
+Ended/Closed with native confirmation in the execute tx;then ACK/ref checks permit GC.
+The collector still owns suppress/join/SQL close and pending intent replay. Allocation
+ACK/Foreign/TTL/detach cannot close that obligation. ProcessGone and unresolved L1 are
+separate;ticket cancellation cannot erase a related original resource cleanup.
+
+## optlink-4.5 native completion progress
+
+COMPLETION-PROGRESS.md fixes native→Dart wake shape/producer/retained-revision delivery.
+Private Dart listener before first attempt,same original packet and actual joins,
+one single-flight per new progress revision;no polling/self-failure loop. Memory
+callback is wake ONLY,not proof/grant. Last-event/ACK loss retains dirty revision for
+bounded-rate event delivery retry;no timer finish or source-lost disposition. Source
+success unsubscribes,late/foreign revisions replay0. L1 remains outside this notice.

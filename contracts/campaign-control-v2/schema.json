@@ -4904,6 +4904,92 @@
         "reads"
       ],
       "additionalProperties": false
+    },
+    "completionProgressEvent": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "completionProgress"
+        },
+        "protocol": {
+          "const": 2
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "engineId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "kind",
+        "protocol",
+        "sessionId",
+        "engineId",
+        "runId",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "completionProgressAck": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "completionProgressAck"
+        },
+        "protocol": {
+          "const": 2
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "engineId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/positive"
+        },
+        "disposition": {
+          "enum": [
+            "Received",
+            "Ignored",
+            "Closed"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "protocol",
+        "sessionId",
+        "engineId",
+        "runId",
+        "revision",
+        "disposition"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -4936,6 +5022,12 @@
     },
     {
       "$ref": "#/$defs/recoverySequenceReply"
+    },
+    {
+      "$ref": "#/$defs/completionProgressEvent"
+    },
+    {
+      "$ref": "#/$defs/completionProgressAck"
     }
   ],
   "x-businessMethods": {
@@ -5320,7 +5412,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.4",
+  "contractRevision": "optlink-4.5",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5756,7 +5848,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_UNASSIGNED_TICKET_CANCEL",
+  "x-reviewStatus": "FROZEN_L2_L3_PUBLICATION_CLEANUP_PROGRESS_L1_PENDING",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6527,6 +6619,8 @@
     "baseCommit": "1a92ac902148015dcbf0c17aa4a05c52576b6b8b",
     "newDefinitionNames": [
       "args_recoverControl",
+      "completionProgressAck",
+      "completionProgressEvent",
       "existingPublicKeyJwk",
       "intakeReadSet",
       "nativeIntakeReadSet",
@@ -6578,7 +6672,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "608dde6d6b2437d5476ce832f2c727cf0ce385c4ef42b32f1b57a43d47527aa9",
+      "catalogSha256": "0f1eb83c86ed2f9660e0204d34abcfe3c4565046eeb062044427ad804a253e5e",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -6694,6 +6788,10 @@
           {
             "id": "meta.capture_processing",
             "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*"
+          },
+          {
+            "id": "file.capture_retry",
+            "locator": "Documents/community_capture_retry.json (legacy list),community_capture_retry.json.events-v1/*.json (immutable add/ack),related incomplete publication remnants"
           }
         ],
         "sharedReceipt": [
@@ -7254,6 +7352,121 @@
           ]
         }
       }
+    },
+    "ticket45_issue_commit_reply_lost_then_native_stop": {
+      "args": {
+        "const": {
+          "hostAction": "stop_admission"
+        }
+      }
+    },
+    "ticket45_requery_wrong_args_then_cancel_ack": {
+      "args": {
+        "const": {
+          "negative": [
+            "no_current",
+            "consumer",
+            "nonce",
+            "ordinal",
+            "capability",
+            "root",
+            "session"
+          ]
+        }
+      }
+    },
+    "publish45_original_program_ref_and_owner_checkpoints": {
+      "args": {
+        "const": {
+          "negative": [
+            "missing_control_ref",
+            "wrong_recovery",
+            "rotating_check_used",
+            "wrong_candidate",
+            "no_op_proof",
+            "owner_lost_before_commit",
+            "owner_lost_after_fsync",
+            "alias_replaced",
+            "personal_isAttached_only"
+          ]
+        }
+      }
+    },
+    "terminal45_reserved_stop_then_original_end": {
+      "args": {
+        "const": {}
+      }
+    },
+    "terminal45_granted_permit_auto_close_original_cleanup": {
+      "args": {
+        "const": {
+          "variants": [
+            "business_Granted_stop_abandonWrite",
+            "protected_Granted_expire_closeProtected",
+            "InUse_actualTxnEnd_after_actual_close"
+          ]
+        }
+      }
+    },
+    "terminal45_wrong_owner_and_confirm_reply_loss": {
+      "args": {
+        "const": {
+          "negative": [
+            "session",
+            "producer",
+            "consumer",
+            "resource"
+          ],
+          "losses": [
+            "confirm_reply",
+            "ack_reply"
+          ]
+        }
+      }
+    },
+    "progress45_deferred_then_actual_serial_release": {
+      "args": {
+        "const": {
+          "hostActions": [
+            "hold_serial_task",
+            "release_serial_task",
+            "completion_progress_events"
+          ]
+        }
+      }
+    },
+    "progress45_no_progress_duplicate_foreign_and_success": {
+      "args": {
+        "const": {
+          "variants": [
+            "no_progress",
+            "same_revision",
+            "foreign_session",
+            "after_success"
+          ]
+        }
+      }
+    },
+    "progress45_delivery_loss_and_deadline": {
+      "args": {
+        "const": {
+          "losses": [
+            "event_once",
+            "event_ack_once"
+          ],
+          "stopCauses": [
+            "worker_deadline",
+            "onStopped"
+          ]
+        }
+      }
+    },
+    "progress45_worker_finish_value_stored_before_pending": {
+      "args": {
+        "const": {
+          "boundary": "workerFinish stores fixed finish payload then queued>1 CompletionPending"
+        }
+      }
     }
   },
   "x-unassignedTicketCancellation": {
@@ -7271,6 +7484,87 @@
     "digest": "canonical exact ticket+unassignedPhase per phase;phase transition is separate ack operation,same phase changed payload rejects;cancelled ticket/core cache pinned to original identity",
     "producerState": "retired ordinal advances,issued unchanged,lane acceptedThrough/nextSeq unchanged;other producers heads untouched. At most one unacked or acked cancellation cache per producer/lane,old acked cache collected on next issue/root close,limits unchanged",
     "nativeCause": "actual worker deadline8min/onStopped calls original stopAdmission same serial while Dart alive;not pending-ignoring collector finish",
-    "ios": "actual existing lifetime fix;not D227 recovery deferred"
+    "ios": "actual existing lifetime fix;not D227 recovery deferred",
+    "L1": "UNRESOLVED user decision: source-lost pendingCancel disposal waits ENGINE-ORPHAN scope decision;no new same-process recovery specified in4.5"
+  },
+  "x-closingIssueReplay": {
+    "method": "issueIntentTicket",
+    "wireChange": false,
+    "guard": "read-only authentication of actual attachment/root/epochs/producer capability;canonical(native current minus ONLY intentTicket)==canonical(original complete issue args)",
+    "effect": "internal original issue returns original IssuedMine/ticket;no allocation/ordinal/grant;current absent/different consumer,nonce,ordinal,capability/root/session never pass closing work exception",
+    "scope": "closing WORK issue only exact current requery;fresh work issue/stage stay denied;settle cleanup allowance unchanged;guard plus inner actual issuer auth both apply"
+  },
+  "x-publicationProgramBinding": {
+    "programRef": "private PublishEntry/Record.programRef {recoveryId,sourceCheckId,candidateEpoch},nullable ONLY for positively identified non-control original creator scope",
+    "issuer": "native private coordinator projects held original publication authorization from RecoveryPlan;caller strings never mint it",
+    "sourceCheckId": "the ORIGINAL native-issued sourceCheckId authorizing this publication, durably pinned in plan BEFORE entry;not rotating current checkId/challenge;unchanged on notice/restart/reentry",
+    "candidateEpoch": "same native planned candidateEpoch in ref and plan;entry op/stage/target/epoch mapped to this specific held plan",
+    "preSourceCandidate": "if existing sequence permits candidate-only publication before source validation,the native plan must explicitly authorize only that physical candidate under its issued sourceCheckId;not business/source-success permission;otherwise wait. Never require a generic fresh grant or invent caller authorization",
+    "epoch": "PublishEntry.epoch is independent publisher-journal Long issued once by original phase writer under actual ownership;native candidateEpoch is UUID;not equal/not hash-derived;persist both mapping in original plan/entry",
+    "null": "native/creator knows target scope and physical namespace;null never turns control candidate into personal;missing/wrong/stale/revoked ref on control refuses before mutation",
+    "journalFormat": "new private publication records format2 carry explicit programRef (null personal);old control record without binding preserved/refused,no implicit personal fallback;legacy personal only existing verified creator/op/receipt/target-lock path",
+    "ownerProof": "private app_file_storage factory wraps actual HeldStateLock/Exchange/registry+target lock,not caller interface/no-op/bool;ownerId display only",
+    "checkTimes": [
+      "entry",
+      "before link/unlink",
+      "before every durable phase writer commit",
+      "after fsync"
+    ],
+    "aliasCheck": "same actual target OS lock,check actual expected dev/ino/hash immediately before link/unlink during in-progress publication;published target-only uses identity+nlink1,not old content hash",
+    "personal": "original private creator + journal op/receipt + actual target OS lock + live channel registry;engine/isAttached alone insufficient;detach serialized with actual queued IO/rundown"
+  },
+  "x-originalCleanupConfirmation": {
+    "scope": "participant AND permit native terminal state is not original consumer cleanup confirmation",
+    "participant": "new/internal stored originalEndConfirmed=false;native Reserved->Ended(never_entered) keepsfalse;authenticated applicable ordinary end/finish checks actual source/native children then sets true in same execute/result tx,returns Ended even already-native-ended",
+    "permit": "new/internal stored originalCloseConfirmed=false;native Granted->Closed from stop/revoke/expiry keepsfalse;authenticated applicable abandonWrite/actualTxnEnd/closeProtected after actual source suppress/join/SQL-close sets true same execute/result tx,returns Closed even already-native-closed",
+    "gc": "terminal Ended/Closed + original confirmation AND no head/result/receipt/child/permit/cleanup refs;allocation ACK alone never authorizes GC;confirmation reply/ACK loss pins/replays original intent",
+    "notConfirmation": [
+      "allocation consume/ACK",
+      "native automatic terminal state",
+      "entry observing Closed",
+      "TTL",
+      "engine detach",
+      "Foreign reply"
+    ],
+    "owner": "original session/root/producer/consumer/resource binding only;no public bool proof,new ID or Foreign-as-success",
+    "oldMissingFlag": "unknown/unconfirmed,never defaulttrue;ProcessGone separate proven OS end may recover without original confirmation",
+    "reset": "DB fence/bound/target preserved;confirmation is not reset authorization",
+    "L1": "source-lost same-process disposition unresolved pending engine-loss scope;no orphan authority invented"
+  },
+  "x-completionProgress": {
+    "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
+    "direction": "native_to_dart",
+    "method": "completionProgress",
+    "clientRpcCount": 12,
+    "nativeCallbackCount": 1,
+    "authority": "wake original completion operation only;not state/grant/proof/substitute end",
+    "binding": "actual sessionId/engineId/runId and monotone memory revision,never caller identities",
+    "subscription": "Dart listener before first attempt;native first arming captures current revision as baseline(no historical wake),never resets baseline on retries;post-arm dirty latest replay after pending;no DB/root/RPC created",
+    "producers": [
+      "actual non-finish queued-task completion/decrement",
+      "actual native resource/ref decrease including successful real closure",
+      "original ACK mutation",
+      "actual stopAdmission progress",
+      "post-commit releaseCallbackReference/ref decrease",
+      "post-commit original ordinary end or permit close"
+    ],
+    "exclude": [
+      "failed finish",
+      "cached finish retransmission",
+      "mere enqueue without relevant progress",
+      "timer elapsed",
+      "duplicate ACK without mutation",
+      "completionProgress dispatch/transport-ACK/retry housekeeping",
+      "historical revision at first arming"
+    ],
+    "delivery": "one in-flight latest coalesced revision retained DIRTY until valid Received ACK;individual IPC best-effort,transient missing callback/ACK resends SAME revision at bounded delivery backoff250ms/1s/5s cap while live available;not native state polling or finish retry timer;no new revision from delivery retry",
+    "ack": "matching identity+offered revision only;duplicate already-seen event still ACKed;ignored foreign does not acknowledge original mailbox;Closed disarms only if actual native terminal condition also holds",
+    "dart": "max seen/pending revision,at most one progress-driven single-flight replay per new revision;ACK quickly without awaiting finish/native round trip;preserve original packet/operation,success unsubscribe/late event resend0",
+    "unknown": "Fault/expired local retries remains original pending until actual source/native progress;timer cannot declare completion;native live transient event loss cannot drop final dirty revision;permanent unavailable channel/engine loss L1 unresolved",
+    "deadline": "8min/onStopped calls original stopAdmission and emits actual progress,does not mint new packet/session,force finish or prove I/O ended",
+    "host": "real same-production-serial task hold/release and actual event sink/ACK observation;release facade must not block behind held serial/stdin,no fake Pending/queue count/revision/completion bool",
+    "ios": "same supported engine/worker lifetime actual,not D227 recovery13 deferred",
+    "lockOrder": "record hints only inside ledger tx;offer after successful commit/ledger monitor release,dispatch asynchronously OUTSIDE session serial/locks;no ledger->session lock/callback. Mailbox delivery/ACK are memory-only outside owner-work queue/counter so they cannot create queued>1 or progress loops.",
+    "termination": "control scopeClosed/root.closed NEVER stops worker wakeup/serial/sink. Worker pending with finishPayload stored and finishReply absent stays armed;terminal worker finish reply+actual source ACK/engine teardown governs. Foreground original completion ACK/disposal similarly. Keep memory sink/serial needed for same-packet replay after control root removed;no root/DB reopening."
   }
 }

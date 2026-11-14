@@ -224,3 +224,12 @@ Pending unassigned cancellation pins root until same-ticket ack;unknown phase re
 keeps original obligation. Fresh work stage remains denied after native stopAdmission.
 No public completion proof,local deletion,new IDs or forced close. Existing handle
 route unchanged;UNASSIGNED-CANCEL.md is normative. Existing iOS lifetime scope is actual.
+
+## optlink-4.5 participant/permit original cleanup boundary
+
+Terminal GC requires original consumer confirmation for BOTH Ended participants and
+Closed permits,plus all refs gone. Stop/expiry suppressing Reserved/Granted does not
+confirm end/close;allocation/stop ACK cannot collect them. Authenticated original cleanup
+must still return Ended/Closed and confirm in the same execute tx,not Foreign. Actual
+preparation/SQL/child join/kind checks stay. Native-only confirmation flags,no caller
+bool. Proven ProcessGone separate;source-lost L1 same-process disposition unresolved.
