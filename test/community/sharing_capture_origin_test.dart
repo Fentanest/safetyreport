@@ -55,11 +55,81 @@ void main() {
   Future<void> record({
     String grant = 'grant-1',
     String contributor = 'fp-1',
-  }) => recordLocalCaptureOrigin(
-    store: store,
-    scope: _scope(grant: grant),
-    contributorFingerprint: contributor,
-  );
+  }) =>
+      recordLocalCaptureOrigin(
+        store: store,
+        scope: _scope(grant: grant),
+        contributorFingerprint: contributor,
+      );
+
+  test('scope owner is the server user id, not the session fingerprint', () async {
+    // 계약: ShareUploadScope.ownerId는 서버 사용자 UUID다. 지문(hash)을
+    // 넣으면 job·origin·native owner가 전부 어긋난다.
+    final scope = await buildShareUploadScope(
+      store: store,
+      projectNamespace: 'ns-test',
+      sessionOwnerId: () async => 'user-uuid-1',
+      datasetKey: 'dataset-1',
+      consentGrantId: () => 'grant-1',
+      localDatasetId: 'local-1',
+    );
+    expect(scope, isNotNull);
+    expect(scope!.ownerId, 'user-uuid-1');
+    expect(scope.ownerId, isNot('fp-32hex'));
+  });
+
+  test('unreadable owner id makes no scope (never faked)', () async {
+    expect(
+      await buildShareUploadScope(
+        store: store,
+        projectNamespace: 'ns-test',
+        sessionOwnerId: () async => null,
+        datasetKey: 'dataset-1',
+        consentGrantId: () => 'grant-1',
+        localDatasetId: 'local-1',
+      ),
+      isNull,
+    );
+    expect(
+      await buildShareUploadScope(
+        store: store,
+        projectNamespace: 'ns-test',
+        sessionOwnerId: () async => '',
+        datasetKey: 'dataset-1',
+        consentGrantId: () => 'grant-1',
+        localDatasetId: 'local-1',
+      ),
+      isNull,
+    );
+  });
+
+  test('re-record after revocation keeps a higher revision', () async {
+    await record();
+    final first = await service.readLocalCaptureOrigin();
+    expect(first.revocationRevision, 0);
+    await bumpSharingRevocation(store: store);
+    expect(await service.readLocalCaptureOrigin(), const LocalCaptureOrigin.none());
+    await record();
+    final second = await service.readLocalCaptureOrigin();
+    expect(second.isKnownGrant, isTrue);
+    // 철회를 거쳤으므로 처음 고정한 (G, 0)과 같아지면 안 된다.
+    expect(second.revocationRevision, greaterThanOrEqualTo(1));
+    expect(
+      await service.recheckLocalCaptureOrigin(first),
+      const LocalCaptureOrigin.none(),
+    );
+  });
+
+  test('two bumps reach revision 2 and the tombstone stays none', () async {
+    await record();
+    await bumpSharingRevocation(store: store);
+    await bumpSharingRevocation(store: store);
+    expect(await service.readLocalCaptureOrigin(), const LocalCaptureOrigin.none());
+    await record();
+    final origin = await service.readLocalCaptureOrigin();
+    expect(origin.isKnownGrant, isTrue);
+    expect(origin.revocationRevision, 2);
+  });
 
   test('fresh store reads none', () async {
     expect(await service.readLocalCaptureOrigin(), const LocalCaptureOrigin.none());
