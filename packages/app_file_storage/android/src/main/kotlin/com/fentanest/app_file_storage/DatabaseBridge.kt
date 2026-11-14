@@ -20,19 +20,24 @@ internal object DatabaseBridge {
      * "activity:<helperHostId>:<workerId>" for a readActivity guard of a raw worker that helper manages (B2-2),
      * plain "activity" for any other readActivity guard (unprovable), null while an open is in flight.
      * A write is only as provable as its parent connection. */
-    private data class Held(val path: File,val value: Closeable,var owner:String,val at:Long,var tag:String?=null,val parent:String?=null)
+    private data class Held(val path: File,val value: Closeable,var owner:String,val at:Long,var tag:String?=null,val parent:String?=null,
+                            /** ENGINE-ORPHAN 3.2: the native bootstrap capability this record fences (community family only). */
+                            val bootstrap:String?=null)
     /** B2-3: a handle opened inside an exchange scope (no lease of its own), recorded under that exchange so a
      * dead scope's borrowed handles are known and must be proven closed before the exchange is handed over. */
     private class Borrowed : Closeable { override fun close() {} }
     private val held=mutableMapOf<String,Held>()
     private val attached=mutableSetOf<String>()
     private fun kind(value:Closeable)=when(value){is DatabaseCoordinator.Connection->"connection";is DatabaseCoordinator.Write->"write";is DatabaseCoordinator.Drain->"drain";is DatabaseCoordinator.Exchange->"exchange";else->"other"}
-    @Synchronized fun attach(owner:String) { attached.add(owner) }
+    /** Each live owner's engine BinaryMessenger object (identity), the first-admission proof of ENGINE-ORPHAN B1. */
+    private val bindings=mutableMapOf<String,Any>()
+    @Synchronized fun attach(owner:String,engineBinding:Any?=null) { attached.add(owner);engineBinding?.let { bindings[owner]=it } }
     /** The engine is being destroyed. Nothing is released (no close ACK); returns how many
      * leases it leaves behind, which later Busy diagnostics report as `*_detached`. A reclaim claim it
      * held stays (its operation id is handed over to the next claimant). */
     @Synchronized fun detach(owner:String):Int {
         attached.remove(owner)
+        bindings.remove(owner)
         detaching.remove(owner)
         return held.values.count { it.owner==owner }
     }
@@ -107,38 +112,44 @@ internal object DatabaseBridge {
         return byOwner.map { (owner,leases) ->
             val handles=leases.filter { tagged(it,"handle") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }
             val workers=leases.filter { tagged(it,"activity") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }
-            val reservations=leases.filter { tagged(it,"pending") || tagged(it,"scope") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
+            // ENGINE-ORPHAN 3.3/3.4: a bootstrap/recovery record is proven only by its helper body scope's
+            // quiescence or the helper's exit — never by its open reservation's disposition.
+            val reservations=leases.filter { it.bootstrap==null && (tagged(it,"pending") || tagged(it,"scope")) }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
+            val scopes=leases.filter { it.bootstrap!=null && tagged(it,"scope") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
             val exchange=leases.any { it.value is DatabaseCoordinator.Exchange }
             val drainOnly=!exchange && leases.any { it.value is DatabaseCoordinator.Drain }
             val unproven=leases.filter { handleOf(it)==null && !(it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange) }
-            mapOf("owner" to owner,"handles" to handles,"workers" to workers,"reservations" to reservations,
+            mapOf("owner" to owner,"handles" to handles,"workers" to workers,"reservations" to reservations,"scopes" to scopes,
                 "exchange" to exchange,"drainOnly" to drainOnly,"borrowed" to leases.count { it.value is Borrowed },
                 "remaining" to mapOf(
                     "activity" to unproven.count { it.tag=="activity" || (it.parent?.let { p -> held[p]?.tag }=="activity") },
                     "open_in_flight" to unproven.count { it.value is DatabaseCoordinator.Connection && it.tag==null },
                     "exchange" to unproven.count { it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange },
                     "other" to unproven.count { it.value is DatabaseCoordinator.Write && it.parent?.let { p -> held[p] }==null }),
-                "provable" to ((handles.isNotEmpty() || workers.isNotEmpty() || reservations.isNotEmpty()) && unproven.isEmpty() && !exchange))
+                "provable" to ((handles.isNotEmpty() || workers.isNotEmpty() || reservations.isNotEmpty() || scopes.isNotEmpty()) && unproven.isEmpty() && !exchange))
         }
     }
     /** With a current claim, release only what [hostId]'s receipt proves: for each handle id the helper reports
      * closed, that connection lease and the writes taken on it. Nothing else (activity, opens in flight,
      * drain/exchange, other hosts' handles) is touched. Live owners are refused. Returns tokens released. */
     @Synchronized fun finish(claimId:String,target:String,family:File,hostId:String,closedIds:Collection<Int>,closedWorkers:Collection<Int> = emptyList(),
-                             closedReservations:Collection<Int> = emptyList()):Int {
+                             closedReservations:Collection<Int> = emptyList(),closedScopes:Collection<Int> = emptyList()):Int {
         val (claimed,_)=currentClaim(claimId)
         check(claimed==family){"database_claim_family"}
         if(target in attached) throw IllegalStateException("database_owner_attached")
         var released=0
         val connections=held.filter { (_,h) -> h.owner==target && h.path==family && (h.value is DatabaseCoordinator.Connection || h.value is Borrowed) &&
             h.tag?.split(":")?.let { p -> p.size==3 && p[1]==hostId &&
+                (if(h.bootstrap!=null) (p[0]=="scope" && p[2].toIntOrNull() in closedScopes) else
                 ((p[0]=="handle" && p[2].toIntOrNull() in closedIds) || (p[0]=="activity" && p[2].toIntOrNull() in closedWorkers) ||
-                    ((p[0]=="pending" || p[0]=="scope") && p[2].toIntOrNull() in closedReservations)) }==true }
+                    ((p[0]=="pending" || p[0]=="scope") && p[2].toIntOrNull() in closedReservations))) }==true }
         for((connId,_) in connections) {
             for((wid,w) in held.filter { it.value.parent==connId && it.value.value is DatabaseCoordinator.Write }) {
                 w.value.close();held.remove(wid);released++
             }
-            held.remove(connId)!!.value.close();released++
+            val record=held.remove(connId)!!;record.value.close();released++
+            // Released on its own helper's close/exit evidence (ENGINE-ORPHAN 3.3.2).
+            record.bootstrap?.let { ControlBootstrapIo.gate?.released(it,connId) }
         }
         // A drain without an exchange never started file work (the body runs only after the exchange), and a
         // detached owner's file queue has drained (detach runs as the last task of its executor).
@@ -178,14 +189,37 @@ internal object DatabaseBridge {
         return out
     }
     private val names=listOf("standalone_reports.db","standalone_reports_demo.db")
-    private fun family(context:Context,path:String):File? {
+    /** ENGINE-ORPHAN 3.2: recognized ONLY for bootstrap-fenced records and their reclaim; never for personal
+     * exchange/drain/restore (those keep [names]). Ordinary community opens stay unmanaged as before. */
+    private val controlNames=listOf("community.db")
+    private fun family(context:Context,path:String,control:Boolean=false):File? {
         val requested=File(path).absoluteFile
         val root=context.getDatabasePath(names.first()).parentFile!!.canonicalFile
-        val looksManaged=names.any { requested.name==it || requested.name.startsWith("$it.") || requested.name in listOf("$it-wal","$it-shm","$it-journal") }
+        val known=if(control) names+controlNames else names
+        val looksManaged=known.any { requested.name==it || requested.name.startsWith("$it.") || requested.name in listOf("$it-wal","$it-shm","$it-journal") }
         if(requested.parentFile?.canonicalFile==root && looksManaged) StoragePaths.within(root,requested)
         val file=requested.canonicalFile
         if(file.parentFile!=root)return null
-        return names.firstOrNull { file.name==it || file.name.startsWith("$it.") || file.name in listOf("$it-wal","$it-shm","$it-journal") }?.let { File(root,it) }
+        return known.firstOrNull { file.name==it || file.name.startsWith("$it.") || file.name in listOf("$it-wal","$it-shm","$it-journal") }?.let { File(root,it) }
+    }
+    /** ENGINE-ORPHAN 3.2: a lock-free record lease fencing the original bootstrap I/O body (role activity with the
+     * helper's scope reservation). Admission happens BEFORE the record exists; a failure after admission rolls it
+     * back exactly. It never opens a file or takes a coordinator range. */
+    private fun bootstrapRecord(context:Context,args:Map<*,*>,owner:String):String {
+        val capability=args["controlBootstrap"] as? String ?: error("database_bootstrap_unprovable")
+        require(runCatching { UUID.fromString(capability).toString()==capability }.getOrDefault(false)) {"database_bootstrap_unprovable"}
+        val p=family(context,(args["path"] as String).let { File(it).absolutePath },control=true)
+        if(p==null || p.name !in controlNames || args["role"]!="activity" || args["scopeReservation"]==null || args["hostId"]==null)
+            throw IllegalStateException("database_bootstrap_unprovable")
+        val tag=activityTag(args)
+        val gate=ControlBootstrapIo.gate ?: throw IllegalStateException("database_bootstrap_foreign")
+        val binding=bindings[owner] ?: throw IllegalStateException("database_bootstrap_foreign")
+        if(owner !in attached) throw IllegalStateException("database_bootstrap_sealed")
+        val id=UUID.randomUUID().toString()
+        gate.admit(capability,owner,id,binding)
+        try { held[id]=Held(p,Borrowed(),owner,System.currentTimeMillis(),tag=tag,bootstrap=capability) }
+        catch(e:Throwable) { gate.abortAdmit(capability,id);throw e }
+        return id
     }
     /** A managed raw worker's guard names its helper and worker (set atomically with the lease, no gap). */
     private fun activityTag(args:Map<*,*>):String {
@@ -206,10 +240,10 @@ internal object DatabaseBridge {
         return when(method) {
             "dbIdentity" -> {val file=StoragePaths.withinAny(StoragePaths.privateRoots(context)+listOf(context.getDatabasePath(names.first()).parentFile!!),path());android.system.Os.stat(file.path).let { "${it.st_dev}:${it.st_ino}" }}
             "dbResolve" -> {
-                val file=path(); val family=family(context,file.path)
+                val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null)
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))
             }
-            "dbConnect" -> {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
+            "dbConnect" -> if(args.containsKey("controlBootstrap")) bootstrapRecord(context,args,owner) else {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
                 try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) else if(args["role"]=="pending") held[it]!!.tag=pendingTag(args) } } catch(e:Exception){connection.close();throw e}}
             "dbTag" -> {val t=token();val role=args["role"] as String? ?: "handle"
                 // An open's pending tag becomes its handle tag (same helper) once the reply names the handle.
@@ -222,20 +256,21 @@ internal object DatabaseBridge {
                     "txn","activity","cursor" -> {check(t.value is DatabaseCoordinator.Write){"database_tag"};role}
                     else -> error("database_tag")
                 };null}
-            "dbReclaimClaim" -> {val p=family(context,path().path)?:error("database_scope");claim(p,owner)}
+            "dbReclaimClaim" -> {val p=family(context,path().path,control=true)?:error("database_scope");claim(p,owner)}
             "dbReclaimDone" -> {claimDone(args["claimId"] as String,(args["released"] as Number?)?.toInt() ?: 0);null}
-            "dbReclaimResult" -> {val p=family(context,path().path)?:error("database_scope");claimResult(p)}
-            "dbReclaimFinish" -> {val p=family(context,path().path)?:error("database_scope")
+            "dbReclaimResult" -> {val p=family(context,path().path,control=true)?:error("database_scope");claimResult(p)}
+            "dbReclaimFinish" -> {val p=family(context,path().path,control=true)?:error("database_scope")
                 fun ints(k:String)=((args[k] as List<*>?) ?: emptyList<Any>()).map { (it as Number).toInt() }
-                finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"))}
+                finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"),ints("closedScopes"))}
             "dbExchangeAdopt" -> {val p=family(context,path().path)?:error("database_scope");adopt(args["claimId"] as String,args["owner"] as String,p,owner)}
-            "dbBorrow" -> {val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Exchange){"database_borrow"}
+            "dbBorrow" -> {if(args.containsKey("controlBootstrap")) throw IllegalStateException("database_bootstrap_unprovable")
+                val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Exchange){"database_borrow"}
                 // An open (pending:<host>:<rid>), a raw/activity guard (activity:<host>:<worker> or scope:<host>:<rid>),
                 // or — without a helper identity — an unprovable record that only its live owner can release.
                 val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
             "dbOwner" -> owner
-            "dbDetachedOwners" -> {val p=family(context,path().path)?:error("database_scope");detachedOwners(p)}
+            "dbDetachedOwners" -> {val p=family(context,path().path,control=true)?:error("database_scope");detachedOwners(p)}
             "dbReferencedHosts" -> referencedHosts()
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)
                 val decision=NativeStorage.quarantineFiles(context,t.path.path).recoverBeforeOpen(t.value)
@@ -243,8 +278,11 @@ internal object DatabaseBridge {
             "dbDrain" -> {val p=family(context,path().path)?:error("database_scope");add(p,NativeStorage.personalDatabaseCoordinator(context,p.name).beginDrain())}
             "dbExchange" -> {val t=token();add(t.path,(t.value as DatabaseCoordinator.Drain).tryExchange(),args["token"] as String)}
             "dbWrite" -> {val t=token();add(t.path,if(args["exclusive"]==true)(t.value as DatabaseCoordinator.Connection).exclusiveWrites() else (t.value as DatabaseCoordinator.Connection).beginWrite(),args["token"] as String)}
-            "dbCheck" -> {val t=token();when(val v=t.value){is DatabaseCoordinator.Connection->v.checkFor(t.path);is DatabaseCoordinator.Exchange->v.checkFor(t.path);else->error("database_check_kind")};null}
-            "dbRelease" -> {val id=args["token"] as String;val t=held[id];if(t!=null){t.value.close();held.remove(id)};null}
+            "dbCheck" -> {val t=token();when(val v=t.value){is DatabaseCoordinator.Connection->v.checkFor(t.path);is DatabaseCoordinator.Exchange->v.checkFor(t.path);
+                is Borrowed->check(t.bootstrap!=null && t.owner==owner){"database_check_kind"};else->error("database_check_kind")};null}
+            "dbRelease" -> {val id=args["token"] as String;val t=held[id];if(t!=null){t.value.close();held.remove(id)
+                // The live original consumer released it after its raw body joined (ENGINE-ORPHAN 3.3.1).
+                t.bootstrap?.let { ControlBootstrapIo.gate?.released(it,id) }};null}
             "dbValidateFile" -> {
                 val requested=path();val roots=StoragePaths.privateRoots(context)+listOf(context.getDatabasePath(names.first()).parentFile!!)
                 val file=if(args["read"]==true)requested.canonicalFile.also { require(it.isFile) }else StoragePaths.withinAny(roots,requested)

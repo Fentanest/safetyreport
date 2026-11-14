@@ -110,6 +110,20 @@ class ControlRecoveryNativeHostFixture {
                             try {target.session.submit {joined.complete(Unit)}}catch(_:java.util.concurrent.RejectedExecutionException){joined.complete(Unit)}
                             joined.get(20,TimeUnit.SECONDS);snapshot()
                         }
+                        // ENGINE-ORPHAN vertical: the real storage plugin of the current engine (same messenger).
+                        "storage_attach"->{
+                            // The storage plugin uses only the application context and the messenger; the other
+                            // embedding services are absent in this host (reflective construction, nulls allowed).
+                            val ctor=io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding::class.java.constructors.single {it.parameterCount==7}
+                            val binding=ctor.newInstance(context,null,current.messenger,null,null,null,null) as io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding
+                            val plugin=com.fentanest.app_file_storage.AppFileStoragePlugin();plugin.onAttachedToEngine(binding)
+                            current.storage=plugin;current.storageBinding=binding;obj("attached" to true)
+                        }
+                        "storage_call"->current.messenger.invokeStorage(command.text("method"),command.getJSONObject("args"))
+                        "storage_detach"->{
+                            current.storage!!.onDetachedFromEngine(current.storageBinding!!);current.storage=null;obj("detached" to true)
+                        }
+                        "db_path"->obj("path" to File(context.getDatabasePath("standalone_reports.db").parentFile,command.text("name")).path)
                         "clock"->{org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(command.number("by")));snapshot()}
                         "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)
                         "worker.ready","worker_ready"->{lifecycle=true;serial {current.session.ready(current.task ?: throw ControlError("CompletionMismatch"))}}
@@ -146,17 +160,27 @@ class ControlRecoveryNativeHostFixture {
             published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
         }
     }
-    private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?)
+    private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?) {
+        // ENGINE-ORPHAN: the same engine's real app_file_storage plugin on the SAME messenger object.
+        var storage:com.fentanest.app_file_storage.AppFileStoragePlugin?=null
+        var storageBinding:io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding?=null
+    }
     private class Messenger:BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
         override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
         override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){throw AssertionError("outbound")}
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
-        fun invoke(method:String,args:JSONObject):JSONObject {
+        fun invoke(method:String,args:JSONObject):JSONObject=invokeOn("com.fentanest.mysafetyreport/campaign_control_v2",method,args)
+        /** Storage replies are scalars/strings; wrap them so the JSON-lines host can print them. */
+        fun invokeStorage(method:String,args:JSONObject):JSONObject {
+            return try {invokeOn("com.fentanest.app_file_storage/files",method,args)}
+            catch(e:FlutterException) {obj("storageError" to e.code)}
+        }
+        fun invokeOn(name:String,method:String,args:JSONObject):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
-            handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
+            handlers.getValue(name).onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
-            while(System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(it);return JSONObject(value as Map<*,*>)}}
+            while(System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(it);return if(value is Map<*,*>)JSONObject(value) else JSONObject().put("value",JSONObject.wrap(value) ?: JSONObject.NULL)}}
             throw ControlError("StorageWait")
         }
     }
