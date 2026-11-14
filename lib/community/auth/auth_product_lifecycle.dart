@@ -9,11 +9,13 @@ class AuthProductResources {
     required this.dbUuid,
     required this.protection,
     required this.businessUnits,
-  });
+    AuthBusinessUnitProvider? preparationUnits,
+  }) : _preparationUnits = preparationUnits;
   final CommunityStore store;
   final String dbUuid;
   final AuthTransitionProtectionPort protection;
   final AuthBusinessUnitProvider businessUnits;
+  final AuthBusinessUnitProvider? _preparationUnits;
 }
 
 enum AuthStartupRecovery { none, unavailable, pending, completed }
@@ -79,8 +81,8 @@ class AuthProductLifecycle {
         dbUuid: resources.dbUuid,
       );
       await RuntimeDiagnostics.scope(
-        () =>
-            resources.businessUnits.withUnit<void>(resources.dbUuid, (_) async {
+        () => (resources._preparationUnits ?? resources.businessUnits)
+            .withUnit<void>(resources.dbUuid, (_) async {
               _require(
                 await fence.readDbUuid(resources.store.db) == resources.dbUuid,
                 'db_replaced',

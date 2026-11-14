@@ -1,3 +1,4 @@
+import '../../support/sharing_fixture.dart';
 // The phone's observed CapacityWait entrance, with real Dart bootstrap/ownership
 // and local SQLite. Native transport is injected; no device/server is touched.
 import 'dart:async';
@@ -37,6 +38,7 @@ void main() {
     'connected_at': '2026-10-01T00:00:00Z',
   });
   setUp(() async {
+    bindSelectedSharingFixture();
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;

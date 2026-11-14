@@ -1,3 +1,4 @@
+import '../support/sharing_fixture.dart';
 // F1 product path: the staging entry installs the same canonical protected
 // producer as the app before login; native is a reference transport only.
 import 'dart:convert';
@@ -46,6 +47,7 @@ void main() {
   }
 
   setUp(() async {
+    bindSelectedSharingFixture();
     OwnershipBroker.resetEngineForTest();
     clearBindings();
     f = FenceFixture();

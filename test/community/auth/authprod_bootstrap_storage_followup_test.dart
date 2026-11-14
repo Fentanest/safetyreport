@@ -1,3 +1,4 @@
+import '../../support/sharing_fixture.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,6 +36,7 @@ void main() {
   final storage = FlutterSecureStorage();
 
   setUp(() async {
+    bindSelectedSharingFixture();
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;

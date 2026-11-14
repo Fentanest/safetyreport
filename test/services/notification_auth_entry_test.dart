@@ -1,3 +1,4 @@
+import '../support/sharing_fixture.dart';
 // Fresh Flutter test isolate: foreground main is never invoked. This exercises
 // the actual notification entry's callback wiring and real protected retirement.
 import 'dart:convert';
@@ -28,6 +29,7 @@ void main() {
   late FakeNative native;
   var httpCalls = 0;
   setUp(() async {
+    bindSelectedSharingFixture();
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthCommitFenceBindings.sessionTransitions = null;

@@ -1,7 +1,5 @@
-import 'campaign/slice/slice_wiring.dart';
+import 'auth/auth_control_sharing.dart';
 import 'manifest_result.dart';
-import 'consent_catchup.dart';
-import 'raw_backfill_runtime.dart';
 import 'soft_reset.dart';
 import '../services/maintenance_service.dart';
 // T5(게이트·초기화) ↔ T6(capture·업로드) 연결 (통합, `contracts/community-ingest/interfaces.md`).
@@ -62,6 +60,11 @@ class CommunityWiring {
 
   static CommunityGate? gate;
 
+  /// The exact FLOW-assembled service; kept opaque until its owned API is
+  /// integrated. No default service or independent selection flags are created.
+  static Object? sharingStatus;
+  static Future<void> Function()? _recoverPendingSharing;
+
   /// 포그라운드에서 쓸 게이트 확인. 게이트가 없으면(백그라운드 isolate) 캐시 판정.
   static CommunityGateCheck gateCheck() {
     final g = gate;
@@ -71,11 +74,32 @@ class CommunityWiring {
   static void wire({
     required CommunityGate communityGate,
     required CommunityStore store,
+    Object? assembledSharingStatus,
+    Future<bool> Function()? mayQueryServer,
+    Future<bool> Function()? isSharingActive,
+    Future<void> Function()? recoverPendingSharing,
   }) {
+    sharingStatus = assembledSharingStatus;
+    _recoverPendingSharing = recoverPendingSharing;
+    if (assembledSharingStatus != null &&
+        mayQueryServer != null &&
+        isSharingActive != null) {
+      AuthControlSharing.bind(
+        service: assembledSharingStatus,
+        mayQueryServer: mayQueryServer,
+        isSharingActive: isSharingActive,
+      );
+    } else {
+      AuthControlSharing.unbind();
+    }
+    // Integration hook after UPLOAD's fields arrive:
+    // CommunityUploadHooks.sharingStatus = sharingStatus as SharingStatusService?;
     gate = communityGate;
-    _wiredStore = store;
     unawaited(
-      CommunityReset.pending(store).then((pending) {
+      Future<void>(() async {
+        if (sharingStatus == null) return;
+        if (!await AuthControlSharing.mayPrepare()) return;
+        final pending = await CommunityReset.pending(store);
         if (pending != null) {
           CommunityReset.resumePending(store);
           unawaited(CommunityReset.attempt(store));
@@ -98,29 +122,27 @@ class CommunityWiring {
         (await refreshManifest(store)).isOk;
     // Standalone writer(데모 제외)로 게이트를 통과했을 때만 불린다(ReportProvider.onGatePassed).
     CommunityUploadHooks.registerBackgroundJobs = () async {
+      if (!await _mayRunSharingBusiness()) return;
       MaintenanceService.resumeForAccount();
       await schedule.registerBackgroundJobs();
-      await RawBackfillRuntime.start(
-        store,
-        () async => (await communityGate.requireFresh()).canEnter,
-      );
+      await _recoverPendingSharing?.call();
       // 진행 보고(4-1) ① 앱 시작·게이트 통과 뒤 1회 + 사용자 조치 알림 판단(8절).
       unawaited(BackfillProgress.report(store, start: true));
-      // M1f: 앱 시작·게이트 통과 trigger (기본 off).
-      unawaited(CampaignSliceWiring.runSliceFromTrigger(store, 'foreground'));
       // 업로더의 배치별 진행 문구는 동기화 로그에 싣지 않는다 — 동기화가 10건 단위로 'N/M건 전송'을 따로 적는다.
       CommunityUploadController.instance.start(
         () => buildDefaultUploader(gate: gateCheck()),
       );
     };
     CommunityUploadHooks.cancelBackgroundJobs = () async {
-      RawBackfillRuntime.stop();
       CommunityUploadController.instance.stop();
       await schedule.cancelBackgroundJobs();
     };
-    CommunityUploadHooks.wakeUpload = CommunityUploadController.instance.wake;
+    CommunityUploadHooks.wakeUpload = (trigger) {
+      unawaited(_wakeAllowedUpload(trigger));
+    };
     // 재개 시각이 지났는데 중지로 남았을 때 업로더가 한 번 부르는 status 확인(D4) = 조용한 게이트 갱신.
     UploadPause.statusProbe = () async {
+      await AuthControlSharing.requirePreparation();
       await communityGate.refreshNow(silent: true);
     };
     // 점검이 끝났거나(업로드 일시 중지 해제) 필수 버전 잠금이 풀리면 업로더·1회 전송을 곧바로 깨운다.
@@ -139,46 +161,27 @@ class CommunityWiring {
     UploadPause.current.addListener(_pauseListener!);
     UpdateRequirement.current.addListener(_lockListener!);
     CommunityUploadHooks.uploadBeforeSync = () async {
+      await _requireSharingBusiness();
       final uploader = await buildDefaultUploader(gate: gateCheck());
       final run = await uploader.requestCommunityUpload('recovery');
       final status = await uploader.uploadStatus();
       return (run: run, remaining: status.pending + status.authRequired);
     };
     CommunityUploadHooks.catchUp = (reason) async {
+      if (!await _mayRunSharingBusiness()) return;
       final uploader = await buildDefaultUploader(gate: gateCheck());
       await schedule.catchUp(
         reason,
         store: store,
         runUpload: uploader.requestCommunityUpload,
       );
-      await ConsentCatchup(store).dispatch(
-        verify: () async => (await communityGate.requireFresh()).canEnter,
-        manifest: () async => (await refreshManifest(store)).isOk,
-        collectAll: () async {
-          final ctx = await store.activeContext();
-          if (ctx == null) return false;
-          final result = await SyncEngine.start(
-            fullSync: true,
-            preserveDataset: true,
-            catchupKey: ConsentCatchup.jobKey(ctx),
-          );
-          return !result.failed && !result.busy && !result.cancelled;
-        },
-      );
-      await RawBackfillRuntime.run(
-        store: store,
-        verify: () async => (await communityGate.requireFresh()).canEnter,
-      );
-      // M1f: native 채널과 유닛이 갖춰진 릴리스에서만 켜진다(기본 off, 기존 동작 불변).
-      await CampaignSliceWiring.runSliceFromTrigger(
-        store,
-        'foreground',
-        verify: () async => (await communityGate.requireFresh()).canEnter,
-      );
+      await _recoverPendingSharing?.call();
       CommunityUploadController.instance.wake('recovery');
     };
-    CommunityUploadHooks.resendFineEstimate = () =>
-        resendFineEstimateIfNeeded(store: store);
+    CommunityUploadHooks.resendFineEstimate = () async {
+      if (!await _mayRunSharingBusiness()) return;
+      await resendFineEstimateIfNeeded(store: store);
+    };
     CommunityUploadHooks.onContributionsDeleted = () =>
         completed.applyPendingDeletion(store: store); // 남은 표시 없음 = true
     CommunityUploadHooks.beginDeletion = () =>
@@ -191,20 +194,31 @@ class CommunityWiring {
 
   static VoidCallback? _pauseListener;
   static VoidCallback? _lockListener;
-  static CommunityStore? _wiredStore;
   static bool _wasPaused = false;
   static bool _wasLocked = false;
 
   static void _resume(String reason) {
     final g = gate;
     if (g == null || !g.isWriter) return;
-    CommunityUploadController.instance.wake('recovery');
-    RawBackfillRuntime.wake();
-    // M1f: 앱 복귀/재개 trigger (기본 off).
-    final s = _wiredStore;
-    if (s != null) {
-      unawaited(CampaignSliceWiring.runSliceFromTrigger(s, 'resume'));
+    unawaited(_wakeAllowedUpload('recovery'));
+  }
+
+  static Future<void> _requireSharingBusiness() async {
+    if (sharingStatus == null) {
+      throw StateError('sharing_status_unavailable');
     }
+    await AuthControlSharing.requireBusiness();
+  }
+
+  static Future<bool> _mayRunSharingBusiness() async {
+    if (sharingStatus == null) throw StateError('sharing_status_unavailable');
+    return AuthControlSharing.mayRunBusiness();
+  }
+
+  static Future<void> _wakeAllowedUpload(String trigger) async {
+    if (!await _mayRunSharingBusiness()) return;
+    await _recoverPendingSharing?.call();
+    CommunityUploadController.instance.wake(trigger);
   }
 
   /// manifest 전 페이지 → server_completed 교체. 받는 동안 upload lease 를 잡아 자기 업로드로 세대가 바뀌지 않게 한다.
@@ -214,6 +228,7 @@ class CommunityWiring {
     CommunityIngestClient? client,
     Future<String?> Function()? token,
   }) async {
+    await AuthControlSharing.requirePreparation();
     final ctx = await store.activeContext();
     final datasetKey = ctx?['dataset_key'] as String?;
     final connectionId = ctx?['connection_id'] as String?;

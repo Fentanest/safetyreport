@@ -1,3 +1,4 @@
+import '../../../support/sharing_fixture.dart';
 // AP01..AP23 product composition: actual ProductAuthFence + AuthCommitFence +
 // M1fAuthWritePort + file SQLite. Only Native transport/session inputs are fake.
 import 'dart:async';
@@ -52,6 +53,7 @@ void main() {
   late FakeNative native;
   late _Reader reader;
   setUp(() async {
+    bindSelectedSharingFixture();
     OwnershipBroker.resetEngineForTest();
     n = await CH.create();
     native = FakeNative(n);
