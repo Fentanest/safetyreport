@@ -108,7 +108,8 @@
       "type": "object",
       "properties": {},
       "required": [],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "optlink-3: original-source provenance/fence/retirement rules apply; no new caller proof or wire fields. See README and PROOF-BOUNDARY."
     },
     "result_beginBootstrap": {
       "type": "object",
@@ -185,7 +186,8 @@
         "capability",
         "dbUuid"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "optlink-3: original-source provenance/fence/retirement rules apply; no new caller proof or wire fields. See README and PROOF-BOUNDARY."
     },
     "result_bootstrapDbVerified": {
       "type": "object",
@@ -1572,7 +1574,8 @@
         "handle",
         "observedDbUuid"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "optlink-3: original-source provenance/fence/retirement rules apply; no new caller proof or wire fields. See README and PROOF-BOUNDARY."
     },
     "result_dbResetObserved": {
       "type": "object",
@@ -1620,7 +1623,8 @@
             }
           }
         }
-      ]
+      ],
+      "description": "optlink-3: original-source provenance/fence/retirement rules apply; no new caller proof or wire fields. See README and PROOF-BOUNDARY."
     },
     "payload_finishDriverWithoutPlan": {
       "type": "object",
@@ -3599,6 +3603,15 @@
         "control"
       ],
       "additionalProperties": false
+    },
+    "nativeBarrierOrigin": {
+      "description": "Native storage classification only, never a public payload. Missing stored origin is unknown.",
+      "type": "string",
+      "enum": [
+        "native_db_reset",
+        "ordinary_owner",
+        "unknown"
+      ]
     }
   },
   "oneOf": [
@@ -3946,7 +3959,9 @@
     "diagnostics": "local SR_U2 closed vocabulary only; never implicit 206 delivery; no fields added to strict RPC",
     "legacyV1Fallback": false,
     "ownedCompletion": "finishOwnedScope is one bounded original-engine lifecycle notification, no receipt/cursor/grant; no root attachment/get from this method; private source proof and native drain/ref checks both required",
-    "completionRetry": "same sessionId/completionId/ownerRevision/payload; native cache until engine teardown; mismatch rejects; lifecycle errors accepted=null"
+    "completionRetry": "same sessionId/completionId/ownerRevision/payload; native cache until engine teardown; mismatch rejects; lifecycle errors accepted=null",
+    "barrierCollection": "retire != original actual release confirmation != receipt ACK; internal origin+guards atomic; ProcessGone is distinct actual end",
+    "bootstrapProvenance": "every original bootstrap inspects independent installation/DB/auth/exchange/frozen-request evidence; bound absence never proves fresh; original restricted recovery is not normal business admission"
   },
   "x-platformPolicies": {
     "android": {
@@ -3976,11 +3991,10 @@
     "heartbeat",
     "renewStop",
     "dbResetBegin",
-    "dbResetComplete",
-    "dbResetObserved"
+    "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-2",
+  "contractRevision": "optlink-3",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -4005,5 +4019,415 @@
     "native_only": "Kotlin/Swift each, actual native/plugin harness",
     "dart_only": "CONTROL Dart actual product function/local SQLite",
     "dart_native": "CONTROL Dart integration runner with actual Kotlin host; Swift supported iMac variant"
+  },
+  "x-requiredOriginalScopeHelpers": [
+    "dbResetObserved"
+  ],
+  "x-barrierLifecycle": {
+    "origin": {
+      "$ref": "#/$defs/nativeBarrierOrigin"
+    },
+    "legacyMissingOrigin": "unknown",
+    "publicAcquireOrigin": "ordinary_owner",
+    "internalCreationOrigin": "native_db_reset",
+    "internalAtomicReleaseRequires": [
+      "reset_fence_preserved",
+      "all_affected_participants_Ended_or_Fenced",
+      "open_business_and_protected_permits_zero",
+      "related_uncertain_native_effects_zero"
+    ],
+    "nativePendingRecheck": "after actual pending removal/callback/effect decrement in existing session-before-ledger serial order; no other owner or timer required",
+    "collectRequires": [
+      "Released",
+      "actualReleaseConfirmed",
+      "no_original_command_result_receipt_permit_cleanup_references"
+    ],
+    "processGone": "new OS-process exclusive owner/epoch may reclaim old unconfirmed/unACKed rows; engine detach/TTL/worker success never substitute",
+    "dbObservation": {
+      "validStates": [
+        "Reserved",
+        "Running",
+        "Fenced",
+        "Revoking"
+      ],
+      "requires": "original owned live handle and original DB equals current bound",
+      "reservedDisposition": "record mismatch then revoke never_entered",
+      "endedDisposition": "no DB change",
+      "wrongCurrentBound": "Stale; no DB change",
+      "sameObservedUuid": "no DB fence change"
+    },
+    "automaticCorruptReconstruction": "USER_DECISION_PENDING_NOT_IMPLEMENTED",
+    "wireChange": false
+  },
+  "x-barrierFixtureActions": {
+    "barrier_A_bootstrap_enter_observe_end_ack": {
+      "args": {
+        "const": {
+          "elapsedVariantsMs": [
+            0,
+            40000
+          ],
+          "replacementOwnerVariants": [
+            false,
+            true
+          ]
+        }
+      },
+      "caseId": 30
+    },
+    "barrier_A_drain_last_native_pending_and_finish": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 30
+    },
+    "barrier_A_new_scope_try_all_normal_admissions": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 30
+    },
+    "barrier_B_A_acquire_expire_B_acquire_ack": {
+      "args": {
+        "const": {
+          "ttlMs": 1000,
+          "advanceMs": 2000
+        }
+      },
+      "caseId": 31
+    },
+    "barrier_B_wrong_binding_release": {
+      "args": {
+        "const": {
+          "bindingVariants": [
+            "consumer",
+            "producer",
+            "engine",
+            "owner",
+            "generation"
+          ]
+        }
+      },
+      "caseId": 31
+    },
+    "barrier_B_original_release_before_ack": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 31
+    },
+    "barrier_B_original_consume_ack_and_B_release": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 31
+    },
+    "barrier_C_stop_then_original_mismatch": {
+      "args": {
+        "const": {
+          "states": [
+            "Running",
+            "Fenced",
+            "Revoking",
+            "Reserved"
+          ],
+          "observations": [
+            "null",
+            "different_uuid"
+          ]
+        }
+      },
+      "caseId": 32
+    },
+    "barrier_C_finish_real_permits_release_B_try_new_work": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 32
+    },
+    "barrier_observation_same_uuid": {
+      "args": {
+        "const": {
+          "states": [
+            "Running",
+            "Fenced",
+            "Revoking",
+            "Reserved"
+          ]
+        }
+      },
+      "caseId": 33
+    },
+    "barrier_observation_after_legitimate_db_exchange": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 33
+    },
+    "barrier_observation_ended_and_missing_handle": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 33
+    },
+    "barrier_hold_open_permits_or_native_effect": {
+      "args": {
+        "const": {
+          "holds": [
+            "business_InUse",
+            "protected_InUse",
+            "native_uncertain_effect"
+          ]
+        }
+      },
+      "caseId": 34
+    },
+    "barrier_close_actual_permits_effect_and_recheck": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 34
+    },
+    "barrier_public_owner_name_spoof": {
+      "args": {
+        "const": {
+          "ownerId": "db_reset_observed"
+        }
+      },
+      "caseId": 35
+    },
+    "barrier_load_legacy_origin_absent_under_live_owner": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 35
+    },
+    "barrier_release_original_ordinary_and_unknown": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 35
+    },
+    "barrier_hold_original_raw_future_observe_and_fence": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 36
+    },
+    "barrier_attempt_completion_while_raw_future_pending": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 36
+    },
+    "barrier_finish_raw_and_hold_last_native_cleanup": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 36
+    },
+    "barrier_remove_last_native_pending_and_effect_then_finish": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 36
+    },
+    "barrier_run_original_release_fault_matrix": {
+      "args": {
+        "const": {
+          "faults": [
+            "reply_loss_after_commit",
+            "ack_reply_loss",
+            "rollback_before_receipt",
+            "B_acquire_vs_A_release"
+          ]
+        }
+      },
+      "caseId": 37
+    },
+    "barrier_resolve_original_faults_consume_ack_finish": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 37
+    },
+    "barrier_start_actual_process_A_unconfirmed_owners": {
+      "args": {
+        "const": {
+          "origins": [
+            "ordinary_owner",
+            "native_db_reset",
+            "unknown"
+          ]
+        }
+      },
+      "caseId": 38
+    },
+    "barrier_second_OS_process_tries_owner_while_A_alive": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 38
+    },
+    "barrier_engine_detach_ttl_worker_success_in_live_A": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 38
+    },
+    "barrier_exit_A_start_actual_process_B_recover": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 38
+    },
+    "db_observe_actual_uuid_during_original_sql": {
+      "args": {
+        "const": {
+          "observations": [
+            "null",
+            "different_uuid",
+            "same_uuid"
+          ],
+          "states": [
+            "Running",
+            "Fenced",
+            "Revoking"
+          ]
+        }
+      },
+      "caseId": 39
+    },
+    "db_rollback_then_notify_original_intent_with_reply_loss": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 39
+    },
+    "db_finish_original_notification_then_scope": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 39
+    },
+    "bootstrap_check_actual_existing_install_missing_uuid": {
+      "args": {
+        "const": {
+          "controlStates": [
+            "healthy_bound_missing",
+            "quarantined_bound_missing",
+            "candidate_parseable"
+          ],
+          "exchangeHistoryVariants": [
+            false,
+            true
+          ]
+        }
+      },
+      "caseId": 40
+    },
+    "bootstrap_check_positive_first_creation": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 40
+    },
+    "bootstrap_crash_reenter_original_creation_verification": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 40
+    },
+    "recovery_load_real_original_auth_pending_and_db_exchange": {
+      "args": {
+        "const": {
+          "variants": [
+            "auth_pending_ready_db",
+            "db_reset_InProgress_original_target"
+          ]
+        }
+      },
+      "caseId": 41
+    },
+    "recovery_enter_original_bootstrap_read_protected_only": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 41
+    },
+    "recovery_complete_original_pending_then_normal": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 41
+    },
+    "corrupt_control_with_independent_authority_variants": {
+      "args": {
+        "const": {
+          "authorities": [
+            "intact",
+            "auth_pending",
+            "reset_target_unknown",
+            "unsupported_schema",
+            "community_db_corrupt"
+          ]
+        }
+      },
+      "caseId": 42
+    },
+    "corrupt_retry_in_live_process_then_actual_reboot": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 42
+    },
+    "corrupt_control_unselected_real_personal_entrypoints": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 43
+    },
+    "corrupt_control_selected_with_healthy_personal_db": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 43
+    },
+    "barrier_run_actual_normal_and_reset_root_lifetimes": {
+      "args": {
+        "const": {
+          "normalCount": 1000,
+          "dbObservedCount": 1000
+        }
+      },
+      "caseId": 44
+    },
+    "barrier_read_final_actual_resources": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 44
+    },
+    "corrupt_inject_actual_durable_faults": {
+      "args": {
+        "const": {
+          "cuts": [
+            "close_failure",
+            "owner_loss",
+            "rename_failure",
+            "file_fsync_failure",
+            "directory_fsync_failure",
+            "manifest_commit_crash"
+          ]
+        }
+      },
+      "caseId": 45
+    },
+    "corrupt_restart_after_each_fault_verify_preserved_family": {
+      "args": {
+        "const": {}
+      },
+      "caseId": 45
+    }
   }
 }

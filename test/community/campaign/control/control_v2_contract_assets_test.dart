@@ -87,15 +87,15 @@ void main() {
       expect(names, hasLength(scenarios.length));
       expect(
         scenarios.where((c) => c['executor'] == 'native_only'),
-        hasLength(14),
+        hasLength(23),
       );
       expect(
         scenarios.where((c) => c['executor'] == 'dart_only'),
-        hasLength(1),
+        hasLength(2),
       );
       expect(
         scenarios.where((c) => c['executor'] == 'dart_native'),
-        hasLength(14),
+        hasLength(20),
       );
       expect(
         (schema[r'$defs']['args_finishOwnedScope']['properties'] as Map)
