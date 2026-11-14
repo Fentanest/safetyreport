@@ -26,6 +26,7 @@ class _FakeGate extends CommunityGate {
   int records = 0;
   int retries = 0;
   bool failRetry = false;
+  Object? retryError;
 
   @override
   bool get canEnter => enter;
@@ -47,7 +48,7 @@ class _FakeGate extends CommunityGate {
   @override
   Future<void> retryRevocation({CommunityAccountClient? client}) async {
     retries++;
-    if (failRetry) throw StateError('revoke failed');
+    if (failRetry) throw retryError ?? StateError('revoke failed');
     enter = false;
     forcedState = 'kakao_required';
     invalidate('revoked');
@@ -168,10 +169,29 @@ void main() {
       find.textContaining('공유 끊기에 실패했어요'),
       findsOneWidget,
     );
+    // P2-17: 연결 문제가 아닌 실패에 "인터넷을 확인"을 권하지 않는다.
+    expect(find.textContaining('인터넷'), findsNothing);
     expect(find.text('다시 시도'), findsOneWidget);
     await tester.tap(find.text('다시 시도'));
     await tester.pumpAndSettle();
     expect(gate.retries, 2, reason: '다시 시도할 수 있다');
+  });
+
+  testWidgets('revoke network failure asks to check the connection', (tester) async {
+    gate.enter = true;
+    gate.forcedState = 'ok';
+    gate.canned = CommunityAccountStatus.parse(statusJson());
+    gate.failRetry = true;
+    gate.retryError = const SocketException('offline fixture');
+    await pumpCard(tester);
+    await tester.tap(find.text('동의 철회'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('끊기'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.'),
+      findsOneWidget,
+    );
   });
 
   test('settings card has no login or consent entry points', () {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -323,14 +324,25 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
         await _gate.recordLocalRevocation(client: widget.client);
         await _gate.retryRevocation(client: widget.client);
       });
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         setState(() {
-          _message = '공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.';
+          _message = _revokeFailureText(error);
           _revokeFailed = true;
         });
       }
     }
+  }
+
+  /// 철회 실패 안내는 원인대로 쓴다: 연결·서버 문제만 인터넷 확인을 권한다.
+  static String _revokeFailureText(Object error) {
+    final network =
+        error is SocketException ||
+        error is TimeoutException ||
+        (error is CommunityAccountError && error.serviceUnavailable);
+    return network
+        ? '공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.'
+        : '공유 끊기에 실패했어요. 다시 시도해 주세요. (${error.runtimeType})';
   }
 
   /// 철회 재시도(진행 중·실패 뒤). 성공하면 게이트가 바뀌어 섹션이 사라진다.
@@ -341,10 +353,10 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
     });
     try {
       await widget.run(() => _gate.retryRevocation(client: widget.client));
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         setState(() {
-          _message = '공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.';
+          _message = _revokeFailureText(error);
           _revokeFailed = true;
         });
       }

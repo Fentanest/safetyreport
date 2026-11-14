@@ -416,8 +416,14 @@ Future<int> readStoredRevocationRevision(DatabaseExecutor db) async {
     if (rev is! int) throw const FormatException('no revocation_revision');
     return rev;
   } on FormatException {
-    throw StateError('공유 관측 기록을 읽지 못했어요.');
+    throw CaptureOriginRecordCorrupt();
   }
+}
+
+/// 저장된 관측 근거 행이 깨져 이전 철회 revision을 알 수 없다(DB 읽기 자체는 됐다).
+/// 0으로 추정하지 않는다 — 호출자가 이 경우를 따로 다룬다.
+class CaptureOriginRecordCorrupt extends StateError {
+  CaptureOriginRecordCorrupt() : super('공유 관측 기록을 읽지 못했어요.');
 }
 
 /// 수동 전체 동기화의 dataset 회전 때 저장된 origin의 local dataset id만 새 값으로
@@ -526,10 +532,25 @@ Future<void> recordLocalCaptureOrigin({
 /// 이후 읽기는 none이지만 revision은 보존된다. 관측 시작 시점에 고정했던 값과
 /// 달라지면 그 관측의 공유 journal 생성을 막는다.
 /// 읽기 실패는 예외로 드러낸다(0으로 추정하지 않음).
-Future<void> bumpSharingRevocation({required CommunityStore store}) async {
-  final previousRev = await readStoredRevocationRevision(store.db);
+///
+/// 저장 행이 깨져 이전 revision을 모르면(P2-17) 철회를 멈추지 않는다: 0으로 추정하지
+/// 않고, 지금까지 쓴 어떤 revision보다도 큰 값(현재 시각 ms — 지금까지의 값은 0부터
+/// 1씩 오른 작은 수이거나 앞선 이 경우의 더 이른 시각이다)으로 툼스톤을 남긴다.
+/// 고정된 관측은 revision이 달라지면 공유 발급이 막히므로, 철회가 확실히 반영된다.
+/// DB 읽기·쓰기 자체의 실패는 그대로 낸다.
+Future<void> bumpSharingRevocation({
+  required CommunityStore store,
+  DateTime Function()? now,
+}) async {
+  final at = (now ?? DateTime.now)().toUtc();
+  int next;
+  try {
+    next = await readStoredRevocationRevision(store.db) + 1;
+  } on CaptureOriginRecordCorrupt {
+    next = at.millisecondsSinceEpoch;
+  }
   await store.setMeta(localCaptureOriginMetaKey, jsonEncode({
-    'revocation_revision': previousRev + 1,
-    'revoked_at': DateTime.now().toUtc().toIso8601String(),
+    'revocation_revision': next,
+    'revoked_at': at.toIso8601String(),
   }));
 }
