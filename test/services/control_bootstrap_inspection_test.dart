@@ -557,4 +557,144 @@ void main() {
     );
     expect(badFound.creationReceipt.state, BootstrapItemState.malformed);
   });
+
+  Future<void> seedMeta(String path, Map<String, String> entries) async {
+    final db = await openDatabase(path, singleInstance: false);
+    try {
+      for (final e in entries.entries) {
+        await db.insert('meta', {'key': e.key, 'value': e.value});
+      }
+    } finally {
+      await db.close();
+    }
+  }
+
+  test('secure 동의 이력은 전 계정 raw로 읽는다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    FlutterSecureStorage.setMockInitialValues({
+      'community_consent_history_v1:aaa': jsonEncode({'g1': true}),
+      'community_consent_history_v1:bbb': jsonEncode({'g1': false}),
+    });
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.secureConsentHistory.state, BootstrapItemState.present);
+    expect(
+      (found.secureConsentHistory.value as Map)['slots'],
+      2,
+    );
+    // 무효 슬롯 하나면 전체가 malformed다.
+    FlutterSecureStorage.setMockInitialValues({
+      'community_consent_history_v1:aaa': jsonEncode({'g1': true}),
+      'community_consent_history_v1:bbb': 'broken',
+    });
+    final bad = await inspectControlBootstrapSources(communityPath: path);
+    expect(bad.secureConsentHistory.state, BootstrapItemState.malformed);
+    // 키가 하나도 없으면 absent다.
+    FlutterSecureStorage.setMockInitialValues({});
+    final none = await inspectControlBootstrapSources(communityPath: path);
+    expect(none.secureConsentHistory.state, BootstrapItemState.absent);
+  });
+
+  test('secure 단일 키는 없음만 absent다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    FlutterSecureStorage.setMockInitialValues({
+      'community_pending_login_v1': 'pending-1',
+      'community_connection_v1': '',
+    });
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.securePendingLogin.state, BootstrapItemState.present);
+    // 빈 값은 없음이 아니다.
+    expect(found.secureConnection.state, BootstrapItemState.malformed);
+    expect(found.secureConsumedCallback.state, BootstrapItemState.absent);
+  });
+
+  test('secure 세션 대기는 {scope,value} 모양만 positive다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    FlutterSecureStorage.setMockInitialValues({
+      'community_v3_session_wait_abc': jsonEncode({
+        'scope': 's',
+        'value': {'remoteUnknown': 'x'},
+      }),
+    });
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.secureSessionWait.state, BootstrapItemState.present);
+    expect(found.secureSessionRejected.state, BootstrapItemState.absent);
+    FlutterSecureStorage.setMockInitialValues({
+      'community_v3_session_rejected_abc': 'not-json',
+    });
+    final bad = await inspectControlBootstrapSources(communityPath: path);
+    expect(bad.secureSessionRejected.state, BootstrapItemState.malformed);
+  });
+
+  test('prefs 공유 접근 6키는 상태로 읽는다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'community_gate_cache_v1',
+      jsonEncode({'state': 'ok'}),
+    );
+    await prefs.setInt('community_server_consent_lock', 7);
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.prefsSharedAccess.state, BootstrapItemState.present);
+    final states = found.prefsSharedAccess.value as Map;
+    expect(states['community_gate_cache_v1'], 'present');
+    expect(states['community_server_consent_lock'], 'present');
+    expect(states['community_access_revision_v1'], 'absent');
+    // 무효 캐시는 없음이 아니다.
+    await prefs.setString('community_processing_identity_v1', '{broken');
+    final bad = await inspectControlBootstrapSources(communityPath: path);
+    expect(bad.prefsSharedAccess.state, BootstrapItemState.malformed);
+  });
+
+  test('meta 접근 6키는 상태로 읽는다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {
+      'revoke_pending': 'op-9',
+      'access_denial_revision_v1': '3',
+      'work_generation': '0',
+    });
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.metaAccess.state, BootstrapItemState.present);
+    final states = found.metaAccess.value as Map;
+    expect(states['revoke_pending'], 'present');
+    expect(states['access_denial_revision_v1'], 'present');
+    expect(states['work_generation'], 'absent');
+    expect(states['sharing_capture_origin_v1'], 'absent');
+    // 숫자가 아닌 세대는 malformed다.
+    await seedMeta(path, {'source_generation': 'many'});
+    final bad = await inspectControlBootstrapSources(communityPath: path);
+    expect(bad.metaAccess.state, BootstrapItemState.malformed);
+  });
+
+  test('검사는 secure·prefs·파일을 바꾸지 않는다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {'revoke_pending': 'op-9'});
+    FlutterSecureStorage.setMockInitialValues({
+      'community_consent_history_v1:aaa': jsonEncode({'g1': true}),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'community_gate_cache_v1',
+      jsonEncode({'state': 'ok'}),
+    );
+    const secure = FlutterSecureStorage();
+    final beforeSecure = await secure.readAll();
+    final beforePrefs = Map<String, Object?>.fromEntries(
+      (await SharedPreferences.getInstance())
+          .getKeys()
+          .map((k) => MapEntry(k, prefs.get(k))),
+    );
+    final beforeFiles = Directory(dir.path).listSync().map((e) => e.path).toSet();
+    await inspectControlBootstrapSources(communityPath: path);
+    expect(await secure.readAll(), beforeSecure);
+    final afterPrefs = Map<String, Object?>.fromEntries(
+      (await SharedPreferences.getInstance())
+          .getKeys()
+          .map((k) => MapEntry(k, prefs.get(k))),
+    );
+    expect(afterPrefs, beforePrefs);
+    expect(
+      Directory(dir.path).listSync().map((e) => e.path).toSet(),
+      beforeFiles,
+    );
+  });
 }
