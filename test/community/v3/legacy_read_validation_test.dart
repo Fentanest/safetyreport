@@ -141,4 +141,65 @@ void main() {
       }
     },
   );
+  test(
+    'original proof requires owner, grant, local DB, journal revision and exact content; origin key is unchanged by mutable policy',
+    () {
+      final content = {'raw_sha256': 'a' * 64, 'supplement_sha256': 'b' * 64};
+      final row = {
+        'dataset_key': 'dataset',
+        'local_dataset_id': 'local',
+        'contributor_fingerprint': 'fp',
+        'event_id': 'journal',
+        'source_revision': 7,
+        'source_report_id': 'source',
+        'connection_id': 'connection',
+        'consent_grant_id': 'grant',
+        'writer_epoch': 3,
+      };
+      final proof = {
+        'owner': 'owner',
+        ...row,
+        'journal_event_id': 'journal',
+        'journal_revision': 7,
+        ...content,
+        'witness_ref': 'observation:original',
+      };
+      bool check(Map candidate) => legacyOriginalProofMatches(
+        owner: 'owner',
+        row: row,
+        proof: candidate,
+        content: content,
+      );
+      expect(check(proof), true);
+      for (final key in [
+        'owner',
+        'dataset_key',
+        'local_dataset_id',
+        'contributor_fingerprint',
+        'journal_event_id',
+        'journal_revision',
+        'source_report_id',
+        'connection_id',
+        'consent_grant_id',
+        'writer_epoch',
+        'raw_sha256',
+        'supplement_sha256',
+        'witness_ref',
+      ]) {
+        expect(check({...proof, key: null}), false, reason: key);
+      }
+      expect(
+        legacyOriginalOriginKey({...proof, 'blocked_reason': 'new-policy'}),
+        legacyOriginalOriginKey(proof),
+      );
+      expect(
+        legacyOriginalOriginKey({...proof, 'journal_revision': 8}),
+        isNot(legacyOriginalOriginKey(proof)),
+      );
+      expect(
+        legacyOriginalOriginKey({...proof, 'consent_grant_id': 'other'}),
+        isNot(legacyOriginalOriginKey(proof)),
+      );
+    },
+  );
 }

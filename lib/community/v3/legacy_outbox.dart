@@ -54,6 +54,48 @@ Map<String, Object?>? readLegacyContentEvidence(Map row) {
   }
 }
 
+/// Original historical owner/grant/journal/content identity, never an inference
+/// from current login. These pure results alone grant no recovery or upload.
+String legacyOriginalOriginKey(Map proof) => v3Hash({
+  for (final k in [
+    'owner',
+    'dataset_key',
+    'local_dataset_id',
+    'contributor_fingerprint',
+    'connection_id',
+    'consent_grant_id',
+    'writer_epoch',
+    'journal_event_id',
+    'journal_revision',
+    'source_report_id',
+    'raw_sha256',
+    'supplement_sha256',
+  ])
+    k: proof[k],
+});
+
+bool legacyOriginalProofMatches({
+  required String owner,
+  required Map row,
+  required Map proof,
+  required Map content,
+}) =>
+    proof['owner'] == owner &&
+    proof['dataset_key'] == row['dataset_key'] &&
+    proof['local_dataset_id'] == row['local_dataset_id'] &&
+    proof['contributor_fingerprint'] == row['contributor_fingerprint'] &&
+    proof['journal_event_id'] == row['event_id'] &&
+    proof['journal_revision'] == row['source_revision'] &&
+    proof['source_report_id'] == row['source_report_id'] &&
+    proof['witness_ref'] is String &&
+    (proof['witness_ref'] as String).isNotEmpty &&
+    [
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+    ].every((k) => row[k] != null && proof[k] == row[k]) &&
+    content.keys.every((k) => proof[k] == content[k]);
+
 class _DigestSink implements Sink<Digest> {
   Digest? value;
   @override
@@ -469,40 +511,14 @@ class LegacyOutbox {
   };
   Map<String, Object?>? _content(Map row) => readLegacyContentEvidence(row);
 
-  String _originKey(Map proof) => v3Hash({
-    for (final k in [
-      'owner',
-      'dataset_key',
-      'local_dataset_id',
-      'contributor_fingerprint',
-      'connection_id',
-      'consent_grant_id',
-      'writer_epoch',
-      'journal_event_id',
-      'journal_revision',
-      'source_report_id',
-      'raw_sha256',
-      'supplement_sha256',
-    ])
-      k: proof[k],
-  });
-
+  String _originKey(Map proof) => legacyOriginalOriginKey(proof);
   bool _proofMatches(Map row, Map proof, Map content) =>
-      proof['owner'] == scope.owner &&
-      proof['dataset_key'] == row['dataset_key'] &&
-      proof['local_dataset_id'] == row['local_dataset_id'] &&
-      proof['contributor_fingerprint'] == row['contributor_fingerprint'] &&
-      proof['journal_event_id'] == row['event_id'] &&
-      proof['journal_revision'] == row['source_revision'] &&
-      proof['source_report_id'] == row['source_report_id'] &&
-      proof['witness_ref'] is String &&
-      (proof['witness_ref'] as String).isNotEmpty &&
-      [
-        'connection_id',
-        'consent_grant_id',
-        'writer_epoch',
-      ].every((k) => row[k] != null && proof[k] == row[k]) &&
-      content.keys.every((k) => proof[k] == content[k]);
+      legacyOriginalProofMatches(
+        owner: scope.owner,
+        row: row,
+        proof: proof,
+        content: content,
+      );
 
   /// Default historical-owner verifier: original journal crosswalk plus preserved
   /// v3 body/tracking account, not activation/current-session inference.

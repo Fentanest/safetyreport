@@ -288,6 +288,32 @@ void main() {
   );
 
   test(
+    'normal legacy refuses an externally supplied proof for a different original owner',
+    () async {
+      witness = true;
+      await reopen();
+      final row = await seed(1);
+      final original = await store.db.query('source_journal');
+      final bad = LegacyOutbox(
+        db: store.db,
+        scope: scope,
+        current: (_) async => current,
+        sqlState: (tx, scope) => SqlV3State(tx, scope),
+        verifyOrigin: (tx, journal) async => {
+          ...(await verify(tx, journal))!,
+          'owner': 'different-original-owner',
+        },
+        load: (id) async =>
+            RawSnapshotLoad(RawSnapshotState.ready, snapshots[id]),
+      );
+      expect(await bad.process(row), 'sealed');
+      expect((await bad.disposition(row))!['reason'], 'origin_conflict');
+      expect(await store.db.query('source_journal'), original);
+      expect(await count('legacy_outbox_handoff'), 0);
+    },
+  );
+
+  test(
     'legacy_adopts_existing_v3_intent_without_reissue: first H after E1 then reopen',
     () async {
       final row = await seed(1);
@@ -302,6 +328,23 @@ void main() {
       expect((await legacy.disposition(row))!['event_id'], 'E1');
       expect(await count('v3_source_queue'), 1);
       expect(await state.entries(''), original);
+    },
+  );
+
+  test(
+    'normal legacy keeps different original journal scopes in distinct handoff identities',
+    () async {
+      final first = await seed(1), second = await seed(2);
+      await target(1, 'E1');
+      await target(2, 'E2');
+      expect(await legacy.process(first), 'transferred');
+      expect(await legacy.process(second), 'transferred');
+      final a = (await legacy.disposition(first))!['origin'],
+          b = (await legacy.disposition(second))!['origin'];
+      expect(a, isNot(b));
+      expect(await count('legacy_outbox_handoff'), 2);
+      expect((await legacy.handoff(store.db, a as String))!['event_id'], 'E1');
+      expect((await legacy.handoff(store.db, b as String))!['event_id'], 'E2');
     },
   );
 

@@ -1,3 +1,8 @@
+## 2026-11-15 — legacy 원 owner·grant·관측 identity 검증 추출
+
+- 과거 owner·grant·DB·journal revision·content를 값으로 대조하는 원 proof 검사와 origin hash를 순수 함수로 추출했다. 현재 로그인으로 원 주인을 추정하지 않으며 정상 consumer도 같은 함수를 사용한다.
+- pure proof/identity·실제 다른 원주인 거절·기존 채택·두 원 관측 H 분리4건 통과, 분석0. normal proof 호출 제거와 origin hash 상수 대체 변이는 각각 대기/봉인 값과 H 분리 실패를 잡았다.
+
 ## 2026-11-15 — legacy 원 raw content 검증 추출
 
 - full/compact 원문의 raw·supplement hash와 legacy-only 관측 구분을 기존 검증 함수에서 그대로 추출했다. 정상 legacy consumer가 같은 순수 함수를 호출한다.
