@@ -819,4 +819,95 @@ class PublishNoReplaceTest {
         // Both aliases are still ours; nothing was unlinked or advanced.
         assertEquals(2L, fakeIo.stat(stage.path)!!.nlink)
     }
+
+    private fun ref(op: String = "rec-1") = PublishProgramRef(
+        recoveryId = "recovery-$op",
+        sourceCheckId = "check-$op",
+        candidateEpoch = "00000000-0000-4000-8000-000000000001",
+    )
+
+    private fun entryWithRef(stage: File, targetName: String, ref: PublishProgramRef): PublishEntry {
+        val target = File(dir, targetName)
+        return PublishEntry(
+            UUID.randomUUID().toString(), stage.path, target.path,
+            io.sha256(stage.path), 7, programRef = ref,
+        )
+    }
+
+    @Test fun journalRoundTrip_preservesProgramRef() {
+        val target = File(dir, "target.db")
+        val writer = writerFor(target)
+        val record = PublishRecord("op-1", File(dir, "s.db").path, target.path, 11, 22, "ab".repeat(32), 9, "link_then_unlink", PublishPhase.TARGET_DURABLE, ref())
+        writer.commit(record)
+        assertEquals(record, writer.read())
+        // v1 journals have no binding and read as null programRef.
+        val rawV1 = writer.serialize(record.copy(programRef = null)).replace("\"format\":2", "\"format\":1").replace(",\"programRef\":null", "")
+        val parsedV1 = writer.parse(rawV1)
+        assertEquals(null, parsedV1.programRef)
+        assertEquals(PublishPhase.TARGET_DURABLE, parsedV1.phase)
+    }
+
+    @Test fun changedProgramRef_rejects() {
+        val stage = stageWith("v1")
+        val target = File(dir, "target.db")
+        val entry = entryWithRef(stage, "target.db", ref())
+        val writer = writerFor(target)
+        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(entry, writer, proofFor(owner), listOf(dir), io, null))
+        // Same op, different program binding: not a replay, a conflict.
+        val changed = entry.copy(programRef = ref("other"))
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publishNoReplaceInternal(changed, writer, proofFor(owner), listOf(dir), io, null))
+        assertEquals("v1", target.readText())
+    }
+
+    @Test fun legacyJournalWithoutBinding_neverInferredAsPersonal() {
+        // A v1 journal carries no programRef. A control re-entry (programRef
+        // set) must refuse it; only the matching personal entry may resume.
+        val stage = stageWith("legacy")
+        val target = File(dir, "target.db")
+        val writer = writerFor(target)
+        val personal = PublishEntry(UUID.randomUUID().toString(), stage.path, target.path, io.sha256(stage.path), 3)
+        val record = PublishRecord(
+            personal.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino,
+            personal.expectedHash, 3, "link_then_unlink", PublishPhase.PLANNED, programRef = null,
+        )
+        // Hand-write a v1 journal (no programRef key at all).
+        val rawV1 = writer.serialize(record).replace("\"format\":2", "\"format\":1").replace(",\"programRef\":null", "")
+        File(target.path + ".publish-journal").writeText(rawV1)
+        assertEquals(null, writer.read()!!.programRef)
+        val control = personal.copy(programRef = ref())
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publishNoReplaceInternal(control, writer, proofFor(owner), listOf(dir), io, null))
+        // Matching personal entry resumes normally.
+        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(personal, writer, proofFor(owner), listOf(dir), io, null))
+        assertEquals("legacy", target.readText())
+    }
+
+    @Test fun issuedEpoch_isImmutableAcrossReentry() {
+        val stage = stageWith("e")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val writer = writerFor(target)
+        try {
+            publish(entry, writer, fault = { if (it == "commit_target_durable") throw CrashSim() })
+            fail("kill after target_durable")
+        } catch (_: CrashSim) {
+        }
+        // A retry with a new entry epoch is not the same publication.
+        val changed = entry.copy(epoch = entry.epoch + 1)
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(changed, writer))
+        assertEquals(PublishPhase.TARGET_DURABLE, writer.read()!!.phase)
+    }
+
+    @Test fun invalidProgramRefFormat_rejectsJournal() {
+        val target = File(dir, "target.db")
+        val writer = writerFor(target)
+        val good = PublishRecord("op-1", "s", target.path, 1, 2, "ab".repeat(32), 9, "link_then_unlink", PublishPhase.PLANNED, ref())
+        val raw = writer.serialize(good).replace("00000000-0000-4000-8000-000000000001", "")
+        // Empty candidateEpoch is not a valid binding: the whole journal is corrupt.
+        File(target.path + ".publish-journal").writeText(raw)
+        try {
+            writerFor(target).read()
+            fail("invalid programRef must not read")
+        } catch (_: PublishJournalCorrupt) {
+        }
+    }
 }

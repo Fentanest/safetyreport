@@ -37,11 +37,43 @@ data class PublishEntry(
     val epoch: Long,
     val strategy: String = "link_then_unlink",
     val exchangeToken: String? = null,
-)
+    /**
+     * Original publication authorization (optlink-4.5 Q-a): {recoveryId,
+     * original sourceCheckId, candidateEpoch}, issued by the native private
+     * coordinator projecting its actually held plan — never caller strings.
+     * Null ONLY for a positively known original non-control personal creator.
+     * The journal (format2) carries it explicitly; re-entry requires equality.
+     * A control publication without a matching programRef is refused.
+     */
+    val programRef: PublishProgramRef? = null,
+) {
+    init {
+        require(op.isNotEmpty() && stage.isNotEmpty() && target.isNotEmpty())
+        require(expectedHash.isNotEmpty() && strategy == "link_then_unlink")
+        require(programRef == null || programRef.isValid())
+    }
+}
+
+/**
+ * Original publication authorization (optlink-4.5 Q-a). `sourceCheckId` is
+ * the ORIGINAL source checkId pinned before entry/publication — it never
+ * follows the rotating current challenge. `candidateEpoch` must match the
+ * native original plan's UUID; `recoveryId` alone is not enough.
+ */
+data class PublishProgramRef(
+    val recoveryId: String,
+    val sourceCheckId: String,
+    val candidateEpoch: String,
+) {
+    fun isValid(): Boolean =
+        recoveryId.isNotEmpty() && sourceCheckId.isNotEmpty() && candidateEpoch.isNotEmpty()
+}
 
 enum class PublishPhase { PLANNED, TARGET_DURABLE, PUBLISHED }
 
-/** Durable journal record of one publication. All fields are identity. */
+/** Durable journal record of one publication. All fields are identity.
+ * Format 2 carries the explicit programRef (null = personal creator);
+ * format 1 journals predate it and always read as programRef null. */
 data class PublishRecord(
     val op: String,
     val stage: String,
@@ -52,6 +84,7 @@ data class PublishRecord(
     val epoch: Long,
     val strategy: String,
     val phase: PublishPhase,
+    val programRef: PublishProgramRef? = null,
 )
 
 /** Phase writer: persists phase commits. Owned by the caller's journal. */
@@ -186,23 +219,49 @@ class FilePublishPhaseWriter(
     }
     internal fun serialize(r: PublishRecord): String = buildString {
         append("{")
-        append("\"format\":1,")
+        append("\"format\":2,")
         append("\"op\":${json(r.op)},\"stage\":${json(r.stage)},\"target\":${json(r.target)},")
         append("\"dev\":${r.dev},\"ino\":${r.ino},")
         append("\"hash\":${json(r.hash)},\"epoch\":${r.epoch},")
-        append("\"strategy\":${json(r.strategy)},\"phase\":${json(r.phase.name)}")
+        append("\"strategy\":${json(r.strategy)},\"phase\":${json(r.phase.name)},")
+        append("\"programRef\":")
+        val ref = r.programRef
+        if (ref == null) {
+            append("null")
+        } else {
+            append("{\"recoveryId\":${json(ref.recoveryId)},")
+            append("\"sourceCheckId\":${json(ref.sourceCheckId)},")
+            append("\"candidateEpoch\":${json(ref.candidateEpoch)}}")
+        }
         append("}")
     }
     internal fun parse(raw: String): PublishRecord {
         val map = org.json.JSONObject(raw)
-        check(map.getInt("format") == 1) { "publish_journal_format" }
+        val format = map.getInt("format")
+        check(format == 1 || format == 2) { "publish_journal_format" }
         val keys = map.keys().asSequence().toSet()
-        check(keys == setOf("format", "op", "stage", "target", "dev", "ino", "hash", "epoch", "strategy", "phase")) { "publish_journal_keys" }
+        val base = setOf("format", "op", "stage", "target", "dev", "ino", "hash", "epoch", "strategy", "phase")
+        if (format == 1) {
+            check(keys == base) { "publish_journal_keys" }
+        } else {
+            check(keys == base + "programRef") { "publish_journal_keys" }
+        }
+        val ref = if (format == 1 || map.isNull("programRef")) {
+            null
+        } else {
+            val m = map.getJSONObject("programRef")
+            PublishProgramRef(
+                recoveryId = m.optString("recoveryId", ""),
+                sourceCheckId = m.optString("sourceCheckId", ""),
+                candidateEpoch = m.optString("candidateEpoch", ""),
+            ).also { check(it.isValid()) { "publish_journal_program_ref" } }
+        }
         return PublishRecord(
             op = map.getString("op"), stage = map.getString("stage"), target = map.getString("target"),
             dev = map.getLong("dev"), ino = map.getLong("ino"),
             hash = map.getString("hash"), epoch = map.getLong("epoch"),
             strategy = map.getString("strategy"), phase = PublishPhase.valueOf(map.getString("phase")),
+            programRef = ref,
         ).also {
             check(it.op.isNotEmpty() && it.stage.isNotEmpty() && it.target.isNotEmpty() && it.hash.isNotEmpty()) { "publish_journal_empty" }
         }
@@ -300,6 +359,12 @@ private fun runPublish(
         // never invent a new intake. Preserve everything.
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
+    if (journal != null && journal.programRef != entry.programRef) {
+        // Program binding mismatch: an old control record without binding is
+        // preserved/refused, never inferred personal; a personal entry never
+        // resumes a control publication (and vice versa).
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
     val stageId = io.stat(stage.path)
     val targetId = io.stat(target.path)
     if (stageId != null && !stageId.regular) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
@@ -330,6 +395,7 @@ private fun freshPublish(
         op = entry.op, stage = stage.path, target = target.path,
         dev = stageId.dev, ino = stageId.ino, hash = entry.expectedHash,
         epoch = entry.epoch, strategy = entry.strategy, phase = PublishPhase.PLANNED,
+        programRef = entry.programRef,
     )
     commitPhase(writer, record, proof)?.let { return it }
     return linkThenUnlink(entry, writer, record, stage, target, io, proof, fault)

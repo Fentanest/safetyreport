@@ -59,6 +59,7 @@ final class PublishEntry {
     required this.epoch,
     this.strategy = 'link_then_unlink',
     this.exchangeToken,
+    this.programRef,
   });
 
   final String op;
@@ -67,6 +68,10 @@ final class PublishEntry {
 
   /// SHA-256 hex of the complete stage content.
   final String expectedHash;
+
+  /// Original publication journal marker, allocated once by the original
+  /// publisher before PLANNED. Independent of any native value, immutable
+  /// across re-entry: a retry never issues a new epoch.
   final int epoch;
   final String strategy;
 
@@ -74,7 +79,11 @@ final class PublishEntry {
   /// registry. Absent for first-creation (no family lease exists yet).
   final String? exchangeToken;
 
-  /// Durable phase journal. Same convention on Dart and Kotlin.
+  /// Original publication authorization (optlink-4.5 Q-a). Null ONLY for a
+  /// positively known original non-control personal creator.
+  final PublishProgramRef? programRef;
+
+  /// Durable phase journal. Fixed by [PublishPaths], never caller-chosen.
   String get journal => PublishPaths.journalFor(target);
 
   Map<String, Object?> toArgs() => {
@@ -85,7 +94,31 @@ final class PublishEntry {
     'epoch': epoch,
     'strategy': strategy,
     if (exchangeToken != null) 'exchangeToken': exchangeToken,
+    if (programRef != null) 'programRef': programRef!.toArgs(),
     'journal': journal,
+  };
+}
+
+/// Original publication authorization (optlink-4.5 Q-a): the recovery's
+/// identity as issued by the native private coordinator from its actually
+/// held plan — {recoveryId, original sourceCheckId, candidateEpoch}.
+/// `sourceCheckId` never follows the rotating current challenge;
+/// `candidateEpoch` must match the native original plan's UUID.
+final class PublishProgramRef {
+  const PublishProgramRef({
+    required this.recoveryId,
+    required this.sourceCheckId,
+    required this.candidateEpoch,
+  });
+
+  final String recoveryId;
+  final String sourceCheckId;
+  final String candidateEpoch;
+
+  Map<String, Object?> toArgs() => {
+    'recoveryId': recoveryId,
+    'sourceCheckId': sourceCheckId,
+    'candidateEpoch': candidateEpoch,
   };
 }
 

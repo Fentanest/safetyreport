@@ -17,6 +17,7 @@ final class PublicationRecord {
     required this.epoch,
     required this.strategy,
     required this.phase,
+    this.programRef,
   });
 
   final String op;
@@ -28,6 +29,10 @@ final class PublicationRecord {
   final int epoch;
   final String strategy;
   final PublicationPhase phase;
+
+  /// Original publication authorization (format2, optlink-4.5 Q-a).
+  /// Null in format1 journals and personal format2 journals.
+  final Map<String, Object?>? programRef;
 }
 
 /// The journal file itself is unreadable (missing bytes, broken JSON, wrong
@@ -45,19 +50,6 @@ class PublicationJournalCorrupt implements Exception {
 /// journal throws [PublicationJournalCorrupt] — the caller fails closed and
 /// never treats it as absence.
 abstract final class PublicationJournal {
-  static const _keys = {
-    'format',
-    'op',
-    'stage',
-    'target',
-    'dev',
-    'ino',
-    'hash',
-    'epoch',
-    'strategy',
-    'phase',
-  };
-
   static Future<PublicationRecord?> read(String journalPath) async {
     final file = File(journalPath);
     if (!await file.exists()) return null;
@@ -77,10 +69,50 @@ abstract final class PublicationJournal {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) throw const FormatException('not an object');
       final keys = decoded.keys.map((k) => '$k').toSet();
-      if (keys.length != _keys.length || !keys.containsAll(_keys)) {
+      const base = {
+        'format',
+        'op',
+        'stage',
+        'target',
+        'dev',
+        'ino',
+        'hash',
+        'epoch',
+        'strategy',
+        'phase',
+      };
+      final format = decoded['format'];
+      if (format != 1 && format != 2) throw const FormatException('format');
+      final expectedKeys = format == 1
+          ? base
+          : {...base, 'programRef'};
+      if (keys.length != expectedKeys.length ||
+          !keys.containsAll(expectedKeys)) {
         throw const FormatException('keys');
       }
-      if (decoded['format'] != 1) throw const FormatException('format');
+      Map<String, Object?>? programRef;
+      if (format == 2) {
+        final ref = decoded['programRef'];
+        if (ref != null) {
+          if (ref is! Map) throw const FormatException('programRef');
+          final recoveryId = ref['recoveryId'];
+          final sourceCheckId = ref['sourceCheckId'];
+          final candidateEpoch = ref['candidateEpoch'];
+          if (recoveryId is! String ||
+              recoveryId.isEmpty ||
+              sourceCheckId is! String ||
+              sourceCheckId.isEmpty ||
+              candidateEpoch is! String ||
+              candidateEpoch.isEmpty) {
+            throw const FormatException('programRef');
+          }
+          programRef = {
+            'recoveryId': recoveryId,
+            'sourceCheckId': sourceCheckId,
+            'candidateEpoch': candidateEpoch,
+          };
+        }
+      }
       final op = decoded['op'];
       final stage = decoded['stage'];
       final target = decoded['target'];
@@ -120,6 +152,7 @@ abstract final class PublicationJournal {
         epoch: epoch,
         strategy: strategy,
         phase: phase,
+        programRef: programRef,
       );
     } catch (e) {
       if (e is PublicationJournalCorrupt) rethrow;

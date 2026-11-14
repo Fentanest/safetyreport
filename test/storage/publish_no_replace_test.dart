@@ -57,6 +57,33 @@ void main() {
       exchangeToken: 'tok',
     ).toArgs();
     expect(withToken['exchangeToken'], 'tok');
+
+    // programRef는 있을 때만 싣는다(없으면 개인 creator 경로).
+    final withoutRef = PublishEntry(
+      op: 'op-1',
+      stage: '/d/s.db',
+      target: '/d/t.db',
+      expectedHash: 'b' * 64,
+      epoch: 9,
+    ).toArgs();
+    expect(withoutRef.containsKey('programRef'), isFalse);
+    final withRef = PublishEntry(
+      op: 'op-1',
+      stage: '/d/s.db',
+      target: '/d/t.db',
+      expectedHash: 'b' * 64,
+      epoch: 9,
+      programRef: const PublishProgramRef(
+        recoveryId: 'r1',
+        sourceCheckId: 'c1',
+        candidateEpoch: 'e1',
+      ),
+    ).toArgs();
+    expect(withRef['programRef'], {
+      'recoveryId': 'r1',
+      'sourceCheckId': 'c1',
+      'candidateEpoch': 'e1',
+    });
   });
 
   test('without an owner backend the bridge refuses before any channel use', () async {
@@ -152,7 +179,7 @@ void main() {
         '[]',
         jsonEncode({'format': 1}),
         jsonEncode({
-          'format': 2,
+          'format': 1,
           'op': 'o',
           'stage': 's',
           'target': 't',
@@ -162,6 +189,8 @@ void main() {
           'epoch': 3,
           'strategy': 'link_then_unlink',
           'phase': 'PLANNED',
+          // format1에 programRef 키가 있으면 형식 위반이다.
+          'programRef': null,
         }),
         journalJson('BOGUS'),
         journalJson('PLANNED').replaceFirst('"op"', '"extra","op"'),
@@ -173,6 +202,56 @@ void main() {
           PublicationJournal.read(path),
           throwsA(isA<PublicationJournalCorrupt>()),
           reason: 'case $i must fail closed, not read as absent',
+        );
+      }
+    });
+
+    test('format2 programRef를 읽고 검증한다', () async {
+      Map<String, Object?> journalV2(Map<String, Object?>? ref) => {
+        'format': 2,
+        'op': 'op-9',
+        'stage': '${dir.path}/stage.db',
+        'target': '${dir.path}/target.db',
+        'dev': 11,
+        'ino': 22,
+        'hash': 'c' * 64,
+        'epoch': 3,
+        'strategy': 'link_then_unlink',
+        'phase': 'PLANNED',
+        'programRef': ref,
+      };
+      final good = '${dir.path}/good-v2.publish-journal';
+      await File(good).writeAsString(
+        jsonEncode(
+          journalV2({
+            'recoveryId': 'r1',
+            'sourceCheckId': 'c1',
+            'candidateEpoch': 'e1',
+          }),
+        ),
+      );
+      final record = (await PublicationJournal.read(good))!;
+      expect(record.programRef, {
+        'recoveryId': 'r1',
+        'sourceCheckId': 'c1',
+        'candidateEpoch': 'e1',
+      });
+      // 개인 format2(null ref)는 유효하다.
+      final personal = '${dir.path}/personal-v2.publish-journal';
+      await File(personal).writeAsString(jsonEncode(journalV2(null)));
+      final personalRecord = (await PublicationJournal.read(personal))!;
+      expect(personalRecord.programRef, isNull);
+      // 빈 필드의 ref·키 누락은 거절이다.
+      for (final bad in [
+        journalV2({'recoveryId': '', 'sourceCheckId': 'c1', 'candidateEpoch': 'e1'}),
+        Map.of(journalV2({'recoveryId': 'r1', 'sourceCheckId': 'c1', 'candidateEpoch': 'e1'}))
+          ..remove('programRef'),
+      ]) {
+        final path = '${dir.path}/bad-v2-${bad.hashCode}.publish-journal';
+        await File(path).writeAsString(jsonEncode(bad));
+        await expectLater(
+          PublicationJournal.read(path),
+          throwsA(isA<PublicationJournalCorrupt>()),
         );
       }
     });
