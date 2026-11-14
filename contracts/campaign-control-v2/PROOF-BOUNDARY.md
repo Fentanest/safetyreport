@@ -71,3 +71,14 @@ product behavior, keeps supported common control/storage/codec, and does not add
 WM/background wake or Play Integrity sharing. No pending campaign demand/outcome
 pins an otherwise finished foreground root. Actual supported1000 roots must close;
 missing physical completion is not disguised as unsupported/zero.
+
+## Exact original-session wiring
+
+OWNED-COMPLETION.md is normative for the source→native link. Its finishOwnedScope
+is the single minimum added lifecycle method, not a new business grant/proof port.
+Native session identity and serial binding are issued before control DB initialization;
+ready/status carry the same session. The collector must replace the legacy completion
+bypass and swallowing-close authorization in the inspected code. Root state is checked
+by native in addition to the original source; source trust is not a claim that native
+can inspect Dart futures. Worker/foreground callbacks, never-attached behavior,
+idempotent lost replies and normal teardown are specified there and schema/goldens.
