@@ -98,6 +98,7 @@ enum ShareUploadWaitReason {
   officialRateLimited,
   networkUnavailable,
   storageUnavailable,
+  historicalEvidenceUnconfirmed,
   userPaused,
 }
 
