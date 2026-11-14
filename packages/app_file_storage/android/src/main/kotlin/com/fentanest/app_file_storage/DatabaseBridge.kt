@@ -124,33 +124,37 @@ internal object DatabaseBridge {
         return byOwner.map { (owner,leases) ->
             val handles=leases.filter { tagged(it,"handle") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }
             val workers=leases.filter { tagged(it,"activity") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }
-            val reservations=leases.filter { tagged(it,"pending") || tagged(it,"scope") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
+            // ENGINE-ORPHAN 3.3/3.4: a bootstrap/recovery record is proven only by its helper body scope's
+            // quiescence or the helper's exit — never by its open reservation's disposition.
+            val reservations=leases.filter { it.bootstrap==null && (tagged(it,"pending") || tagged(it,"scope")) }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
+            val scopes=leases.filter { it.bootstrap!=null && tagged(it,"scope") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
             val exchange=leases.any { it.value is DatabaseCoordinator.Exchange }
             val drainOnly=!exchange && leases.any { it.value is DatabaseCoordinator.Drain }
             val unproven=leases.filter { handleOf(it)==null && !(it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange) }
-            mapOf("owner" to owner,"handles" to handles,"workers" to workers,"reservations" to reservations,
+            mapOf("owner" to owner,"handles" to handles,"workers" to workers,"reservations" to reservations,"scopes" to scopes,
                 "exchange" to exchange,"drainOnly" to drainOnly,"borrowed" to leases.count { it.value is Borrowed },
                 "remaining" to mapOf(
                     "activity" to unproven.count { it.tag=="activity" || (it.parent?.let { p -> held[p]?.tag }=="activity") },
                     "open_in_flight" to unproven.count { it.value is DatabaseCoordinator.Connection && it.tag==null },
                     "exchange" to unproven.count { it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange },
                     "other" to unproven.count { it.value is DatabaseCoordinator.Write && it.parent?.let { p -> held[p] }==null }),
-                "provable" to ((handles.isNotEmpty() || workers.isNotEmpty() || reservations.isNotEmpty()) && unproven.isEmpty() && !exchange))
+                "provable" to ((handles.isNotEmpty() || workers.isNotEmpty() || reservations.isNotEmpty() || scopes.isNotEmpty()) && unproven.isEmpty() && !exchange))
         }
     }
     /** With a current claim, release only what [hostId]'s receipt proves: for each handle id the helper reports
      * closed, that connection lease and the writes taken on it. Nothing else (activity, opens in flight,
      * drain/exchange, other hosts' handles) is touched. Live owners are refused. Returns tokens released. */
     @Synchronized fun finish(claimId:String,target:String,family:File,hostId:String,closedIds:Collection<Int>,closedWorkers:Collection<Int> = emptyList(),
-                             closedReservations:Collection<Int> = emptyList()):Int {
+                             closedReservations:Collection<Int> = emptyList(),closedScopes:Collection<Int> = emptyList()):Int {
         val (claimed,_)=currentClaim(claimId)
         check(claimed==family){"database_claim_family"}
         if(target in attached) throw IllegalStateException("database_owner_attached")
         var released=0
         val connections=held.filter { (_,h) -> h.owner==target && h.path==family && (h.value is DatabaseCoordinator.Connection || h.value is Borrowed) &&
             h.tag?.split(":")?.let { p -> p.size==3 && p[1]==hostId &&
+                (if(h.bootstrap!=null) (p[0]=="scope" && p[2].toIntOrNull() in closedScopes) else
                 ((p[0]=="handle" && p[2].toIntOrNull() in closedIds) || (p[0]=="activity" && p[2].toIntOrNull() in closedWorkers) ||
-                    ((p[0]=="pending" || p[0]=="scope") && p[2].toIntOrNull() in closedReservations)) }==true }
+                    ((p[0]=="pending" || p[0]=="scope") && p[2].toIntOrNull() in closedReservations))) }==true }
         for((connId,_) in connections) {
             for((wid,w) in held.filter { it.value.parent==connId && it.value.value is DatabaseCoordinator.Write }) {
                 w.value.close();held.remove(wid);released++
@@ -269,7 +273,7 @@ internal object DatabaseBridge {
             "dbReclaimResult" -> {val p=family(context,path().path,control=true)?:error("database_scope");claimResult(p)}
             "dbReclaimFinish" -> {val p=family(context,path().path,control=true)?:error("database_scope")
                 fun ints(k:String)=((args[k] as List<*>?) ?: emptyList<Any>()).map { (it as Number).toInt() }
-                finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"))}
+                finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"),ints("closedScopes"))}
             "dbExchangeAdopt" -> {val p=family(context,path().path)?:error("database_scope");adopt(args["claimId"] as String,args["owner"] as String,p,owner)}
             "dbBorrow" -> {if(args.containsKey("controlBootstrap")) throw IllegalStateException("database_bootstrap_unprovable")
                 val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Exchange){"database_borrow"}
