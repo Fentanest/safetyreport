@@ -835,6 +835,24 @@ void main() {
       communityPath: path,
     );
     expect(badPersonal.datasetExchange.state, BootstrapItemState.malformed);
+    // 빈 표시·깨진 영수증도 malformed다.
+    await seedMeta(path, {'next_revision': '4'});
+    final personal5 = await LocalDbService.db;
+    await personal5.insert(
+      'sync_meta',
+      {'key': 'pc_import_current:ds-1', 'value': ''},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await personal5.insert(
+      'sync_meta',
+      {'key': LocalDbService.legacyResetMetaKey, 'value': '{broken'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await LocalDbService.closeDb();
+    final badPersonal2 = await inspectControlBootstrapSources(
+      communityPath: path,
+    );
+    expect(badPersonal2.datasetExchange.state, BootstrapItemState.malformed);
   });
 
   test('미분류 잔여는 거절이다', () async {
