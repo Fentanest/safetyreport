@@ -1,3 +1,9 @@
+## 2026-11-15 — 추정 재전송 훅의 미배선·확인 실패 진단
+
+- 개인 편집 뒤 선택 공유 훅의 예외를 버리지 않고, 기존 안전한 진단의 허용 코드·형 분류와 호출지점 ref로 남긴다. 미배선은 unavailable이며 정상 미선택 반환과 구분한다.
+- 원 오류 메시지·경로·계정·SQL은 출력하지 않고, 호출future는 정상 완료해 개인 편집을 되돌리지 않는다. 새 서비스 holder/DB/HTTP/예약은 없다.
+- 누락 진단6반례 실패→기존gate/rebuild 포함16건 통과·분석0. CONTROL callback이 Opus의 required sharing과 원 예외를 전달해야 하는 접점은 별도 표에 남겼다.
+
 ## 2026-11-15 — normal 준비 요청·캐시도 Cloud writer 필수
 
 - 정상 runtime의 account/status가 legacy Cloud 모드로 남던 경계를 실제 admission 벡터로 고정했다. normal body의 ownership/status 준비도 normal 역할로 처리하고, writer scope와 cache 앞의 SQL 가능 읽기를 먼저 검증한다.

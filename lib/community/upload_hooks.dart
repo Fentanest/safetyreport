@@ -1,4 +1,6 @@
 import 'manifest_result.dart';
+import 'auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'diagnostics/runtime_diagnostics.dart';
 import '../services/sync_operation_admission.dart';
 import 'dart:async';
 
@@ -184,10 +186,35 @@ class CommunityUploadHooks {
 
   static Future<void> resendFineEstimateNow() async {
     final fn = resendFineEstimate;
-    if (fn == null) return;
+    if (fn == null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: 'bootstrap_unavailable',
+        method: 'resend_fine_estimate',
+      );
+      return;
+    }
     try {
       await fn();
-    } catch (_) {}
+    } catch (error) {
+      // This optional sharing follow-up must not undo a private edit. Its
+      // failure is still observable; unavailable is never called unselected.
+      const missing = {
+        'sharing_status_unavailable',
+        'local_capture_origin_unavailable',
+      };
+      final unverified =
+          (error is AuthFenceWait && missing.contains(error.code)) ||
+          (error is StateError && missing.contains(error.message));
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: unverified ? 'preparation_unverified' : 'unavailable',
+        method: 'resend_fine_estimate',
+        error: error,
+      );
+    }
   }
 
   /// 로컬 차단까지 끝나 남은 표시가 없으면 true. 적용 실패·표시 남음이면 false —
