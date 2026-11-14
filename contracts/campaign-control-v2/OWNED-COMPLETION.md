@@ -330,3 +330,12 @@ sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use retur
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
 verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
 and old core definitions/examples/first45 objects remain; four actions unchanged.
+
+## optlink-4.4 unassigned cleanup before collector completion
+
+Native deadline/onStopped can stopAdmission while Dart holds an issued-unassigned
+intent. Normal collector already checks pending. Direct original ticket cancellation
+(cancelUnaccepted cancel→local disposition→same endpoint ack) needs no work stage;
+current clears on cancel,pending cancellation pins until ack,actual joins still required.
+Collector cannot produce finish proof while either phase unknown. No engine/detach/
+timeout substitute. See UNASSIGNED-CANCEL.md for exact wire,cache and close invariants.

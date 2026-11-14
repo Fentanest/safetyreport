@@ -196,3 +196,17 @@ upload permission, no server-rejection frozen re-sign/new key_id. D22713 stays d
 Actual producer-created retained scan/capture cursors/classifications deny D228 even
 without signatures or ACK. Empty supported schema/absent row remains neutral. Use
 the two original producer-shaped cursor fixtures,not a valid-row=fresh inference.
+
+## optlink-4.4 unassigned-ticket-closing (existing lifetime, both platforms actual)
+
+Read UNASSIGNED-CANCEL.md. Native-only race/binding/tx/cache/root-pin checks and actual
+sealed Dart cleanup/collector are both required for this supplement;case60 total stays.
+Kotlin host must add {op:stop_admission} invoking ORIGINAL session.stopAdmission through
+that actual session serial. Use issue-ticket response known→worker deadline/onStopped
+native stop→Dart cancel/ack→actual collector finish. Raw finishOwnedScope is not a normal
+collector failure reproduction. Production Worker tests verify original callbacks;
+iOS uses actual engine closing equivalent,no WM addition and NOT D227-deferred.
+Do not open closing work stage to create a cancellation handle. Missing action/complete
+race is NOT_IMPLEMENTED/NOT_RUN,not fake verdict or skipped PASS. Assigned ticket variant
+rejects and source resolves original handle/result cleanup. Same-ticket cancel/ack
+losses replay,changed identity rejects,late stage/execute grant0,lane sequence delta0.

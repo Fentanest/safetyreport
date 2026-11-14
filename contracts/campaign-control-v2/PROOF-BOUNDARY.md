@@ -214,3 +214,13 @@ sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use retur
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
 verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
 and old core definitions/examples/first45 objects remain; four actions unchanged.
+
+## optlink-4.4 ticket cancellation boundary
+
+Only native-known ORIGINAL unassigned ticket can use the new cancelUnaccepted ticket
+variant. Native tx orders cancel vs assignment/execution;assigned/committed outcome
+cannot be erased. Original signed consumer/producer/session/root identity stays bound.
+Pending unassigned cancellation pins root until same-ticket ack;unknown phase result
+keeps original obligation. Fresh work stage remains denied after native stopAdmission.
+No public completion proof,local deletion,new IDs or forced close. Existing handle
+route unchanged;UNASSIGNED-CANCEL.md is normative. Existing iOS lifetime scope is actual.
