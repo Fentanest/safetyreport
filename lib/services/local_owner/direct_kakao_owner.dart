@@ -1,0 +1,225 @@
+/// 206을 거치지 않는 폰 DB 주인 확인의 실제 구현.
+///
+/// 공식 `kakao_flutter_sdk_user`만 쓴다(자체 OAuth·WebView·토큰 서버 없음).
+/// 순서: 카카오톡 로그인 → 안 되면 카카오계정 로그인 → `UserApi.me()`의 id를
+/// 숫자 문자열로 쓴다. 주인 확인에는 id만 쓰고 프로필·이메일을 새로
+/// 요청하지 않는다. `logout()`·`unlink()`를 부르지 않는다(공유 웹훅 유발).
+///
+/// 206·`CommunityAuthService`를 import하지도 호출하지도 않는다.
+/// 키는 빌드 변수 `KAKAO_NATIVE_APP_KEY`(`--dart-define`)로만 받고,
+/// 없으면 [LocalOwnerFailureKind.notConfigured]로 명확히 실패한다.
+/// 번호·토큰·키는 로그·예외 문구·보고에 남기지 않는다(고정 문구만 쓴다).
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart';
+import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'local_owner_identity.dart';
+
+/// SDK 호출 뒷면. 시험에서는 가짜를 끼운다.
+abstract class DirectKakaoBackend {
+  Future<void> ensureInitialized(String nativeAppKey);
+  Future<bool> isKakaoTalkInstalled();
+  Future<void> loginWithTalk();
+  Future<void> loginWithAccount();
+
+  /// `UserApi.me()`의 회원번호. 프로필·이메일을 추가로 요청하지 않는다.
+  Future<int> myMemberId();
+}
+
+/// 실제 카카오 SDK 뒷면.
+final class KakaoSdkBackend implements DirectKakaoBackend {
+  bool _ready = false;
+  Future<void>? _starting;
+
+  @override
+  Future<void> ensureInitialized(String nativeAppKey) async {
+    if (_ready) return;
+    final starting = _starting;
+    if (starting != null) {
+      await starting;
+      return;
+    }
+    final job = KakaoSdk.init(nativeAppKey: nativeAppKey);
+    _starting = job;
+    try {
+      await job;
+      _ready = true;
+    } finally {
+      _starting = null;
+    }
+  }
+
+  @override
+  Future<bool> isKakaoTalkInstalled() => isKakaoTalkInstalled();
+
+  @override
+  Future<void> loginWithTalk() async {
+    await UserApi.instance.loginWithKakaoTalk();
+  }
+
+  @override
+  Future<void> loginWithAccount() async {
+    await UserApi.instance.loginWithKakaoAccount();
+  }
+
+  @override
+  Future<int> myMemberId() async {
+    final user = await UserApi.instance.me();
+    return user.id;
+  }
+}
+
+/// 206을 거치지 않는 폰 DB 주인 확인자.
+///
+/// 확인한 번호는 메모리와 SharedPreferences에 함께 둔다(재시작 뒤에도
+/// 가져오기·복원의 주인 대조가 206 없이 되게). 재설치하면 prefs가 지워져
+/// null(→ 거절)이 된다. DB 주인 표식(`sync_meta`) 자체는 건드리지 않는다.
+final class DirectKakaoOwner implements LocalOwnerIdentity {
+  DirectKakaoOwner({DirectKakaoBackend? backend, String? nativeAppKey})
+      : _backend = backend ?? KakaoSdkBackend(),
+        _nativeAppKey = nativeAppKey ?? _envNativeAppKey;
+
+  static const _envNativeAppKey = String.fromEnvironment(
+    'KAKAO_NATIVE_APP_KEY',
+  );
+
+  static const prefsMemberIdKey = 'local_owner_kakao_member_id_v1';
+
+  static final DirectKakaoOwner instance = DirectKakaoOwner();
+
+  final DirectKakaoBackend _backend;
+  final String _nativeAppKey;
+  String? _memberId;
+
+  Future<String?> _storedId() async {
+    final memory = _memberId;
+    if (memory != null && memory.isNotEmpty) return memory;
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString(prefsMemberIdKey);
+    if (stored == null || stored.isEmpty) return null;
+    _memberId = stored;
+    return stored;
+  }
+
+  Future<void> _storeId(String memberId) async {
+    _memberId = memberId;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(prefsMemberIdKey, memberId);
+  }
+
+  @override
+  Future<LocalOwnerResult> verify() async {
+    if (_nativeAppKey.isEmpty) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.notConfigured,
+        'kakao_key_missing',
+      );
+    }
+    try {
+      await _backend.ensureInitialized(_nativeAppKey);
+    } catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_init_failed',
+      );
+    }
+    final before = await _storedId();
+    try {
+      if (await _backend.isKakaoTalkInstalled()) {
+        await _backend.loginWithTalk();
+      } else {
+        await _backend.loginWithAccount();
+      }
+    } on PlatformException catch (e) {
+      if (_isCancel(e)) return const LocalOwnerCancelled();
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_login_failed',
+      );
+    } on SocketException catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.network,
+        'kakao_network_failed',
+      );
+    } on TimeoutException catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.network,
+        'kakao_network_failed',
+      );
+    } on HttpException catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.network,
+        'kakao_network_failed',
+      );
+    } catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_login_failed',
+      );
+    }
+    final int id;
+    try {
+      id = await _backend.myMemberId();
+    } on SocketException catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.network,
+        'kakao_network_failed',
+      );
+    } on TimeoutException catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.network,
+        'kakao_network_failed',
+      );
+    } on HttpException catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.network,
+        'kakao_network_failed',
+      );
+    } catch (_) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_me_failed',
+      );
+    }
+    if (id <= 0) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_me_failed',
+      );
+    }
+    final memberId = '$id';
+    // 확인 중에 다른 확인이 저장됐으면(동시 실행) 내 결과를 덮어쓰지 않고 버린다.
+    if (await _storedId() != before) {
+      return const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_owner_changed',
+      );
+    }
+    await _storeId(memberId);
+    return LocalOwnerVerified(memberId);
+  }
+
+  @override
+  Future<String?> currentKakaoId() => _storedId();
+
+  /// 확인된 주인을 잊는다(시험·복구용). DB 주인 표식은 건드리지 않는다.
+  @visibleForTesting
+  Future<void> forgetForTest() async {
+    _memberId = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(prefsMemberIdKey);
+  }
+
+  static bool _isCancel(PlatformException e) {
+    if (e.code.toUpperCase().contains('CANCEL')) return true;
+    final message = e.message ?? '';
+    if (message.toUpperCase().contains('CANCEL')) return true;
+    return false;
+  }
+}

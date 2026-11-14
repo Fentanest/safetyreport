@@ -15,6 +15,7 @@ import 'app_prefs_keys.dart';
 import 'database_snapshot.dart';
 import 'db_export_diagnostics.dart';
 import 'community_auth_service.dart';
+import 'local_owner/direct_kakao_owner.dart';
 import 'sync_operation_admission.dart';
 import 'orphan_db_recovery.dart' show OwnerHelperPortServer;
 // The pinned helper's request client (third_party/sqflite_common_ffi, SR patch P8).
@@ -626,7 +627,9 @@ class LocalDbService {
 
   static Future<String?> _defaultCurrentKakaoId() async {
     try {
-      return await CommunityAuthService.instance.currentKakaoId();
+      // 206을 거치지 않는 직접 확인(SharedPreferences에 둔 확인 번호).
+      // 확인할 수 없으면 null(→ 거절). 206 세션 조회로 대체하지 않는다.
+      return await DirectKakaoOwner.instance.currentKakaoId();
     } catch (_) {
       return null;
     }

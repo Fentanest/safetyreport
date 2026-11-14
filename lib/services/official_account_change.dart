@@ -27,7 +27,12 @@ class _OfficialAccountChange {
     // It is deliberately BEFORE admission and every community transaction.
     final kakao = await LocalDbService.currentKakaoId();
     final identity = await LocalDbService.accountChangeIdentity();
-    if (identity == null || kakao == null || identity.kakaoId != kakao) {
+    // 로컬 주인 대조: 206 세션의 kakaoId가 아니라 폰 DB 주인 표식과 직접 확인
+    // 번호를 비교한다. owner가 비어 있으면 새 기록 후보로 두고 뒤에서 판단한다.
+    final owner = await LocalDbService.dbOwner();
+    if (identity == null ||
+        kakao == null ||
+        (owner != null && owner != kakao)) {
       throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
     }
     final auth = CommunityAuthService.instance;
