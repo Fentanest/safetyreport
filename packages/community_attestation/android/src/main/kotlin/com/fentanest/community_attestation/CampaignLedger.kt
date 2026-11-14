@@ -344,7 +344,7 @@ internal class CampaignLedger(
                 if(business!=(m=="enterWrite"))invalid()
                 if(p.text("state")!="Granted")return result(if(p.text("state")=="InUse")"AlreadyEntered" else "Closed")
                 val ok=if(business) !stopped() && c.text("resetState")=="Ready" && get("participant",p.text("holderHandle"))?.optString("state")=="Running" && p.text("dbUuid")==c.text("boundDbUuid") else {
-                    val b=get("barrier",p.text("barrierId"));b?.optString("state")=="Held" && b.optString("engineId")==e && b.number("generation")==p.number("generation") && p.text("dbUuid")==c.text("boundDbUuid")
+                    val b=get("barrier",p.text("barrierId"));(c.text("resetState")=="Ready" || p.text("kind")=="db_reset") && b?.optString("state")=="Held" && b.optString("engineId")==e && b.number("generation")==p.number("generation") && p.text("dbUuid")==c.text("boundDbUuid")
                 }
                 if(!ok) {closePermit(p);result("Closed")} else {put("permit",p.text("id"),p.put("state","InUse"));result("InUse",true)}
             }
@@ -406,8 +406,9 @@ internal class CampaignLedger(
             }
             "dbResetObserved" -> {
                 val p=participant(a,e)
-                if(p.text("state") in setOf("Ended","Fenced","Revoking"))return result(p.text("state"))
-                if(p.text("state")=="Reserved") {revokeRow(p);return result("Ended")}
+                if(p.text("state")=="Ended")return result("Ended")
+                // Validate the still-owned original DB before recording any observation,
+                // including Fenced/Revoking/Reserved. An old DB cannot re-fence a new binding.
                 if(p.text("dbUuid")!=c.text("boundDbUuid"))throw ControlError("Stale")
                 if(!a.isNull("observedDbUuid") && a.text("observedDbUuid")==c.text("boundDbUuid"))return result(p.text("state"))
                 c.put("resetState","InProgress");save(c)
@@ -415,7 +416,9 @@ internal class CampaignLedger(
                     val id=uuid();val gen=inc(c.number("barrierGeneration"));c.put("barrierGeneration",gen);save(c)
                     put("barrier",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to "db_reset_observed","generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+30000)))
                 }
-                all("participant").forEach {revokeRow(it)};result("Stopped")
+                val neverEntered=p.text("state")=="Reserved"
+                all("participant").forEach {revokeRow(it)}
+                result(if(neverEntered)"Ended" else "Stopped")
             }
             "finishDriverWithoutPlan" -> {
                 val p=participant(a,e);if(p.text("unit")!="driver")invalid()

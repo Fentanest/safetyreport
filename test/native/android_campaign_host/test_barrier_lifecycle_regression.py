@@ -79,6 +79,7 @@ class Host:
             if code != 0:
                 raise AssertionError(f'native host exit {code}')
         finally:
+            self.process.stdout.close()
             EVIDENCE.mkdir(parents=True, exist_ok=True)
             (EVIDENCE / (self.name + '.jsonl')).write_text('\n'.join(json.dumps(item, ensure_ascii=False) for item in self.trace) + '\n')
             self.directory.cleanup()
