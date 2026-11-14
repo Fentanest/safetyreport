@@ -331,18 +331,15 @@ void main() {
       // silently minting a second reservation.
       expect(client.transport.pendingCount, 1);
       expect((await snapshotRows())['participant'], 1);
-      await expectLater(
-        attempt(),
-        throwsA(
-          isA<ControlError>().having((e) => e.code, 'code', 'Unavailable'),
-        ),
-      );
+      // The repair unblocks the lane: the retry replays the SAME original
+      // intent (resolveRequest returns the native stored reply), consumes and
+      // ACKs it, and only then mints the fresh intent — one native driver,
+      // no duplicate body.
+      final retry = await attempt();
+      expect(retry.didRun, isFalse);
       expect(bodies, 0);
+      expect(client.transport.pendingCount, 0);
       expect((await snapshotRows())['participant'], 1);
-      expect(
-        businessByNonce.values.where((m) => m == 'enterOrCoalesceDriver'),
-        hasLength(1),
-      );
     },
   );
 

@@ -10,6 +10,7 @@ import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
+import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -202,7 +203,7 @@ void main() {
   );
 
   test(
-    'replaced local UUID is refused without minting (mismatch duty kept)',
+    'replaced local UUID is refused as db_unverified without minting',
     () async {
       final executable = Platform.environment['SR_CONTROL_V2_HOST'];
       if (executable == null || !File(executable).existsSync()) {
@@ -227,24 +228,50 @@ void main() {
           final bound = resources.dbUuid;
           expect(bound, isNotEmpty);
           // Replace the local UUID while the host still binds the old one.
-          // Current code reports the mismatch as a kept cleanup duty
-          // (native_cleanup_pending): the v1 db_unverified code no longer
-          // reaches the productBootstrap boundary (teardown masks the
-          // fence-level db_unverified; evidence:
-          // db_unverified-masked-probe.log). Refusal + no minting hold.
+          // The installation boundary reveals the original db_unverified
+          // (lane repair 1a3e3d04): the SQL mismatch observation and its
+          // failed native notification are preserved as notificationFailure,
+          // and the teardown keeps the original pending duty instead of
+          // masking them (UnitCleanupPending chain).
           await store.setMeta('db_incarnation', 'other-local-uuid');
           OwnershipBroker.resetEngineForTest();
           registerM1fAuthProduct(openStore: () async => store);
-          await expectLater(
-            AuthCommitFenceBindings.productBootstrap!(),
-            throwsA(
-              isA<AuthFenceWait>().having(
-                (e) => e.code,
-                'code',
-                'native_cleanup_pending',
-              ),
-            ),
+          Object? thrown;
+          try {
+            await AuthCommitFenceBindings.productBootstrap!();
+          } catch (e) {
+            thrown = e;
+          }
+          expect(
+            thrown,
+            isA<AuthFenceWait>().having((e) => e.code, 'code', 'db_unverified'),
           );
+          Object? cursor = thrown;
+          AuthDbObservedMismatch? mismatch;
+          for (var i = 0; i < 8 && cursor != null && mismatch == null; i++) {
+            if (cursor is AuthDbObservedMismatch) {
+              mismatch = cursor;
+            } else if (cursor is AuthControlInstallationWait) {
+              cursor = cursor.cause;
+            } else if (cursor is UnitCleanupPending) {
+              cursor = cursor.primaryCause ?? cursor.cause;
+            } else {
+              cursor = null;
+            }
+          }
+          expect(
+            mismatch,
+            isNotNull,
+            reason: 'thrown=$thrown',
+          );
+          // Non-null by the guards above; a failed cast fails the test.
+          final resolved = mismatch as AuthDbObservedMismatch;
+          expect(resolved.observation.expectedDbUuid, bound);
+          expect(resolved.observation.observedDbUuid, 'other-local-uuid');
+          expect(resolved.notificationFailure, isNotNull);
+          // The original pending duty is kept, not dropped.
+          expect(OwnershipBroker.engine.pendingCleanups, isNotEmpty);
+          // Nothing is minted or adopted on the mismatch path.
           expect(
             await AuthControlWiring.readDbIncarnation(store),
             'other-local-uuid',
@@ -318,6 +345,73 @@ void main() {
         final rows = ((await host.command({'op': 'snapshot'}))['rows'] as Map)
             .cast<String, Object?>();
         expect(rows['participant'], 0);
+      } finally {
+        AuthControlSharing.unbind();
+        await host.close();
+      }
+    },
+  );
+
+  test(
+    'second bootstrap observes the held scope instead of minting another',
+    () async {
+      final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+      if (executable == null || !File(executable).existsSync()) {
+        throw StateError(
+          'SR_CONTROL_V2_HOST must name actual retained Kotlin host',
+        );
+      }
+      final host = await ControlV2NativeProcess.start(executable);
+      try {
+        AuthControlSharing.bind(
+          service: Object(),
+          mayQueryServer: () async => true,
+          isSharingActive: () async => true,
+        );
+        final broker = OwnershipBroker();
+        var begins = 0;
+        Future<Map<Object?, Object?>?> invoke(
+          String method,
+          Map<String, Object?> args,
+        ) async {
+          if (method == 'stageRequest' &&
+              (args['command'] as Map)['businessMethod'] == 'beginBootstrap') {
+            begins++;
+          }
+          return host.invoke(method, args);
+        }
+        CampaignControlClient clientFor() => CampaignControlClient(
+          invoke,
+          newRequestId: controlV2NewNonce,
+          broker: broker,
+        );
+        final started = Completer<void>();
+        final release = Completer<void>();
+        final first = AuthControlBootstrap(
+          client: clientFor(),
+          broker: broker,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async {
+            started.complete();
+            await release.future;
+            return '30000000-0000-4000-8000-000000000002';
+          },
+        ).run();
+        await started.future;
+        // The scope is registered before the factory runs: a second
+        // bootstrap on the same broker observes the held scope instead of
+        // issuing another native begin.
+        final second = await AuthControlBootstrap(
+          client: clientFor(),
+          broker: broker,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async => '30000000-0000-4000-8000-000000000002',
+        ).run();
+        expect(second.status, ControlBootstrapStatus.waiting);
+        expect(begins, 1);
+        release.complete();
+        final done = await first;
+        expect(done.status, ControlBootstrapStatus.ran);
       } finally {
         AuthControlSharing.unbind();
         await host.close();

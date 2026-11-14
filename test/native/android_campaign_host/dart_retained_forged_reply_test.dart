@@ -38,6 +38,7 @@ final class _ForgingInvoke {
   final businessByNonce = <String, String>{};
   String? forgeBusiness;
   String forgeCode = 'Busy';
+  Object? forgeGrant;
   int forges = 0;
 
   Future<Map<Object?, Object?>?> call(
@@ -67,7 +68,11 @@ final class _ForgingInvoke {
       final result = Map<String, Object?>.from(
         (inner['result'] as Map).cast<String, Object?>(),
       );
-      result['code'] = forgeCode;
+      if (forgeGrant != null) {
+        result['grant'] = forgeGrant;
+      } else {
+        result['code'] = forgeCode;
+      }
       inner['result'] = result;
       forged['reply'] = inner;
       return forged;
@@ -200,6 +205,23 @@ void main() {
         expect(client.transport.pendingCount, 1);
         final rows = await snapshotRows();
         expect(rows['participant'], 2);
+        // Lane repair: lifting the forgery lets the retry resolve the SAME
+        // intent against the native stored reply (the real Closed that
+        // already committed) — no new intent is minted, the SQL is not
+        // re-run, and the permit duty is confirmed done.
+        invoke.forgeBusiness = null;
+        invoke.forges = 0;
+        await broker.retryPendingCleanups();
+        expect(broker.pendingCleanups, isEmpty);
+        expect(client.transport.pendingCount, 0);
+        expect(
+          invoke.businessByNonce.values.where((m) => m == 'actualTxnEnd'),
+          hasLength(1),
+        );
+        expect(await store!.db.query('probe'), hasLength(1));
+        final healed = await snapshotRows();
+        expect(healed['participant'], 0);
+        expect(healed['permit'], 0);
       });
     }
   });
@@ -241,12 +263,24 @@ void main() {
           isTrue,
         );
         expect(client.transport.pendingCount, 1);
+        // Lane repair: lifting the forgery lets the retry resolve the SAME
+        // protected intent against the native stored reply (real Closed).
+        // The body ran exactly once — repair resumes, never re-executes.
+        invoke.forgeBusiness = null;
+        invoke.forges = 0;
+        await broker.retryPendingCleanups();
+        expect(broker.pendingCleanups, isEmpty);
+        expect(client.transport.pendingCount, 0);
+        expect(
+          invoke.businessByNonce.values.where((m) => m == 'closeProtected'),
+          hasLength(1),
+        );
+        expect(bodies, 1);
       });
     }
   });
 
-  group('forged abandonWrite replies are rejected at the transport entry', () {
-    for (final code in ['Busy', 'Ended', 'Granted']) {
+  group('forged abandonWrite replies are rejected at the transport entry', () {    for (final code in ['Busy', 'Ended', 'Granted']) {
       test('abandonWrite forged as $code throws, nothing is marked closed', () async {
         await bootstrap();
         final consumer = controlV2NewNonce();
@@ -286,11 +320,99 @@ void main() {
         );
         expect(invoke.forges, lessThan(99));
         // The unconfirmed intent holds its lane; nothing was marked done.
+        // Raw transport path: client.request registers no semantic onCancelled
+        // (Dart lane-repair rule), so no auto-discard happens here — the
+        // wedge is the asserted behavior. Product paths (fence/protection)
+        // register real onCancelled callbacks and resolve via retry instead
+        // (see the actualTxnEnd/closeProtected groups above).
         expect(client.transport.pendingCount, 1);
         expect(broker.pendingCleanups, isEmpty);
         final rows = await snapshotRows();
         expect(rows['participant'], 1);
       });
     }
+  });
+
+  group('malformed grant at entry is rejected before any body runs', () {
+    test('enterUnit with a non-boolean grant throws and runs body 0', () async {
+      await bootstrap();
+      final consumer = controlV2NewNonce();
+      String? handle;
+      Future<ControlReply> raw(
+        String method,
+        Map<String, Object?> payload,
+      ) => client.execute(
+        client.request(
+          method: method,
+          payload: payload,
+          consumerOwner: consumer,
+          consume: (request, reply) {
+            if (method == 'enterOrCoalesceDriver' &&
+                reply.code == 'Reserved') {
+              handle = reply.data['handle'] as String;
+            }
+            return ControlConsumption.observed;
+          },
+        ),
+      );
+      await raw('enterOrCoalesceDriver', {'dbUuid': _uuid});
+      await raw('enterUnit', {'handle': handle!});
+      final child = await raw('reserveUnit', {
+        'dbUuid': _uuid,
+        'parentHandle': handle!,
+        'unit': 'U-C.local',
+        'covered': true,
+      });
+      expect(child.code, 'Reserved');
+      final childHandle = child.data['handle'] as String;
+      // Bind the real native reservation to a broker op so the typed entry
+      // runs (an already-entered handle would take the Dart-side skip and
+      // never reach the transport).
+      final op = broker.adoptReservation(
+        childHandle,
+        _uuid,
+        OpKind.unit,
+        consumerOwner: consumer,
+      );
+      expect(op, isNotNull);
+      final executor = ControlExecutor(
+        control: client,
+        newRequestId: controlV2NewNonce,
+        broker: broker,
+      );
+      var bodies = 0;
+      invoke.forgeBusiness = 'enterUnit';
+      invoke.forgeGrant = 'yes';
+      invoke.forges = 99;
+      final stagedBefore = invoke.businessByNonce.values
+          .where((m) => m == 'enterUnit')
+          .length;
+      await expectLater(
+        executor.withReservedUnit(
+          handle: childHandle,
+          dbUuid: _uuid,
+          scope: null,
+          reserved: op,
+          body: (_, _) async {
+            bodies++;
+          },
+        ),
+        throwsA(
+          isA<ControlError>().having(
+            (e) => e.code,
+            'code',
+            'ProtocolUnknown',
+          ),
+        ),
+      );
+      invoke.forgeBusiness = null;
+      invoke.forgeGrant = null;
+      expect(bodies, 0);
+      // Retries reuse the same intent: exactly one enterUnit was staged.
+      expect(
+        invoke.businessByNonce.values.where((m) => m == 'enterUnit'),
+        hasLength(stagedBefore + 1),
+      );
+    });
   });
 }

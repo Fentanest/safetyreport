@@ -8,6 +8,11 @@
 // - late release of a dead barrier: v1 Lost/Ok, v2 Released (harmless no-op).
 // - renew/release of a collected (GC'd) barrier: v1 Lost, v2 Foreign.
 // - stale beginProtected: v1 Rejected, v2 InvalidTransition (thrown).
+// - native errors wedge their lane: raw() registers no semantic onCancelled
+//   (Dart lane-repair rule), so a rejected intent holds its lane head and the
+//   next same-lane intent throws Unavailable immediately (see the wedge test
+//   below). Product paths (fence/protection/adapters) register real
+//   callbacks and resolve via retry instead — see the forged-reply file.
 // - takeover acquire: v1 Acquired, v2 Held with a new generation.
 // - held/stale driver entry: v1 Denied, v2 Stopped grant (executor-level).
 // - never_entered is not a host snapshot string: the end state (Ended +
@@ -406,6 +411,40 @@ void main() {
   });
 
   group('permit table (none/granted/inUse/closed x events)', () {
+    test('raw native error wedges its lane; same-lane next intent is Unavailable at once', () async {
+      // Transport-level contract (Dart lane repair 1a3e3d04): a rejected
+      // intent stays unconfirmed and holds its lane head. The next intent on
+      // the same lane does NOT wait — it throws immediately
+      // (ControlV2Wait('unresolved_lane_head') translated to
+      // ControlError('Unavailable')). Raw client.request registers no
+      // semantic onCancelled, so nothing auto-discards the wedge; product
+      // paths register real callbacks and resolve via retry instead.
+      final a = controlV2NewNonce();
+      const ghost = '00000000-0000-4000-8000-000000000098';
+      await expectLater(
+        raw('enterUnit', {'handle': ghost}, a),
+        throwsA(
+          isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
+        ),
+      );
+      expect(client.transport.pendingCount, 1);
+      final before = DateTime.now();
+      await expectLater(
+        raw('enterUnit', {'handle': ghost}, a),
+        throwsA(
+          isA<ControlError>()
+              .having((e) => e.code, 'code', 'Unavailable')
+              .having(
+                (e) => e.message,
+                'reason',
+                'unresolved_lane_head',
+              ),
+        ),
+      );
+      expect(DateTime.now().difference(before).inSeconds, lessThan(10));
+      expect(client.transport.pendingCount, 1);
+    });
+
     test('none: ghost enterWrite is refused without effect', () async {
       final a = controlV2NewNonce();
       const ghost = '00000000-0000-4000-8000-000000000099';

@@ -4,6 +4,9 @@
 // foreign release codes, Fenced permit kinds, and the permit/driver state
 // tables' key cells. Planner/outcome/delivery demands are retired products.
 // New-owner takeover after expiry uses the host clock (no sleeps).
+// raw() is the raw-transport path (no semantic onCancelled): a rejected
+// intent holds its lane, so each test ends its lane with at most one native
+// error (see the tables file's wedge test for the pinned behavior).
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
