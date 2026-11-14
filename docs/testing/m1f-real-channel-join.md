@@ -145,18 +145,39 @@ worker는 첫 finish를 보낼 때마다 그 직전에 `worker-finish-attempt`(�
 
 ### foreground가 이번 실행을 가려내는 방법
 
+`run_id`는 WorkRequest id라서 WorkManager가 같은 요청을 다시 실행하면 같은 값이
+나온다(`CommunityBackgroundWorker.kt:133`). 새 실행은 native session·engine이 새로
+생기므로(`NativeCompletionSession.kt:9,32`) worker 인스턴스는 ready의
+`completionSession.sessionId`·`engineId`로 가린다.
+
 1. 예약 전에 `probeRun`(UUID)을 `m1f-join-worker-request.json`에 쓴다. worker는
-   시작할 때 이것을 읽어 모든 trace와 worker report에 `probeRun`과 `runId`
-   (ready의 `run_id`)를 넣는다. foreground는 `probeRun`이 같은 기록만 읽는다.
-2. 이 `probeRun`의 `worker-started`가 정확히 1개의 `runId`여야 한다(WorkManager
-   재시도가 섞이지 않음). worker report의 `probeRun`·`runId`가 같아야 한다.
-3. `workStatus`에는 run_id가 없으므로 시각으로 묶는다: `last_at_ms`가 이번 실행의
-   첫 `worker-finish-attempt` 시각(`atMs`) 이후이고 예약 시각 이후여야 한다.
-   native는 성공 finish 응답을 보낸 뒤에야 `executed`를 기록하므로, 이 조건을
-   만족하는 `executed`는 이번 실행의 성공 finish다(이 시험 앱은 다른 worker를
-   예약하지 않고, `workStatus`는 diagnostics 기록을 뺀다 — `CommunityBackgroundWorker.kt:87`).
-4. 대기 상한(worker 기록 6분, status 2분)은 진단용이다. 넘으면 지금까지 본
+   Dart 진입 직후 `worker-entered`를 남기고, ready 뒤 모든 trace에 `probeRun`·
+   `runId`·`sessionId`·`engineId`를 넣는다. foreground는 `probeRun`이 같은 기록만
+   읽는다.
+2. 그 기록에서 `worker-entered`와 `worker-started`가 **각각 정확히 1건**이어야
+   한다(집합으로 중복을 지우지 않고 센다). 나머지 기록(첫 finish 시도·오류·
+   미확인·fatal)은 모두 그 한 인스턴스의 `sessionId`·`engineId`·`runId`를 가져야
+   한다. 같은 요청의 재실행은 두 번째 `worker-entered`로, ready 전에 멈춘
+   실행도 같은 방식으로 드러나 실패한다.
+3. worker report는 인스턴스마다 다른 파일 `m1f-join-worker-report-<sessionId>.json`에
+   쓴다. 이 `probeRun`의 report가 정확히 1개이고, 파일 이름과 내용의
+   `sessionId`·`engineId`·`runId`가 2의 인스턴스와 같아야 한다. 재실행이 앞
+   실행의 report를 덮어쓸 수 없다.
+4. `workStatus`에는 인스턴스 식별자가 없다. `executed`는 Dart가 finish를 보낸
+   engine에서만 나오고(native `report`, `CommunityBackgroundWorker.kt:180-184`),
+   Dart가 finish를 보내려면 먼저 `worker-entered`를 남겨야 하므로, 아래가 모두
+   맞으면 이 `executed`는 2의 인스턴스 것이다: `last_at_ms`가 그 인스턴스의 첫
+   `worker-finish-attempt` 시각(`atMs`) 이후이고 예약 시각 이후, 그리고 status를
+   기다린 **뒤에** 2·3을 다시 확인해도 같은 인스턴스 하나뿐이다. (이 시험 앱은
+   다른 worker를 예약하지 않고, `workStatus`는 diagnostics 기록을 뺀다 —
+   `CommunityBackgroundWorker.kt:87`.)
+5. finish 재전송은 그 인스턴스 안에서만 인정한다: 시도 번호가 1..n으로 이어지고,
+   오류가 1..n-1번 시도에 하나씩 있고, 모든 시도가 첫 packet과 같아야 한다.
+6. 대기 상한(worker 기록 6분, status 2분)은 진단용이다. 넘으면 지금까지 본
    기록을 붙여 **실패**한다. 상한으로 통과가 나오지 않는다.
+7. 같은 종류의 식별 문제가 있던 재시작 경계 기록도 고쳤다: `restart-ready`는
+   dbUuid만으로 찾지 않고, 그 경계에서 만든 `restartMark`(state.json에도 저장)가
+   같은 기록이 정확히 1건인지 본다.
 
 ### 요구 ③ 항목별 분류
 
@@ -217,8 +238,8 @@ python3 tool/m1f_channel_join.py --serial emulator-XXXX --output /tmp/m1f-join-r
 `passed: true`, `continuity` 4개 전부 true. `before.json` 14개, `after.json` 3개.
 `before.json`의 `workerCases`가 W1~W5 5개 전부 통과, `workerStatus.last_outcome`
 이 `executed`다. `trace.jsonl`에 `restart-ready`·`malformed-rejected`·
-`invalid-rejected`와 이번 `probeRun`의 `worker-started`·`worker-finish-attempt`
-가 있다. 성공 finish 뒤의 worker 기록은 기대하지 않는다(engine 파괴).
+`invalid-rejected`와 이번 `probeRun`의 `worker-entered`·`worker-started`·
+`worker-finish-attempt`가 있고, `worker-reports/`에 이번 인스턴스의 report 1개가 있다. 성공 finish 뒤의 worker 기록은 기대하지 않는다(engine 파괴).
 실패 시 `last-report.json`·`trace.jsonl`·`logcat.txt`를 보고한다.
 before 대기는 worker 실행을 포함해 최대 900초이다.
 

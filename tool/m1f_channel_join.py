@@ -24,6 +24,12 @@ def wait_report(phase,seconds=240):
         if r.get('phase')==phase and r.get('done'):return r
         time.sleep(.5)
     raise TimeoutError(f'{phase} app report not completed: {report()}')
+def worker_reports():
+    # One report per worker engine instance (m1f-join-worker-report-<sessionId>.json).
+    r=subprocess.run([str(ADB),'-s',a.serial,'shell','run-as',PKG,'ls','files'],capture_output=True,text=True)
+    d=OUT/'worker-reports';d.mkdir(exist_ok=True)
+    for name in (r.stdout.split() if r.returncode==0 else []):
+        if name.startswith('m1f-join-worker-report-') and name.endswith('.json'):(d/name).write_text(private('files/'+name))
 def traces():
     result=[]
     for line in private('files/m1f-join-trace.jsonl').splitlines():
@@ -56,7 +62,7 @@ try:
     after=wait_report('after',270);(OUT/'after.json').write_text(json.dumps(after,ensure_ascii=False,indent=2))
     (OUT/'trace.jsonl').write_text(private('files/m1f-join-trace.jsonl'))
     # Worker engine records (written before its first finish; see the doc).
-    (OUT/'worker-report.json').write_text(private('files/m1f-join-worker-report.json'))
+    worker_reports()
     native=after.get('nativeStatus') or {}
     after_cases={c.get('name'):c.get('passed') for c in after.get('cases',[])}
     continuity={'ledgerEpochPreserved':native.get('ledgerEpoch')==state.get('ledgerEpoch'),
@@ -75,6 +81,6 @@ try:
 except BaseException:
     (OUT/'last-report.json').write_text(json.dumps(report(),ensure_ascii=False,indent=2))
     (OUT/'trace.jsonl').write_text(private('files/m1f-join-trace.jsonl'))
-    (OUT/'worker-report.json').write_text(private('files/m1f-join-worker-report.json'))
+    worker_reports()
     subprocess.run([str(ADB),'-s',a.serial,'logcat','-d'],stdout=(OUT/'logcat.txt').open('w'))
     raise

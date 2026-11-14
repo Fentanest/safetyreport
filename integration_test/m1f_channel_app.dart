@@ -119,7 +119,10 @@ CampaignControlClient _client(_CountingInvoker counting, {OwnershipBroker? broke
 const _workChannelName = 'com.fentanest.mysafetyreport/community_work';
 const _workerTask = 'community-status-check-v3';
 const _workerRequestName = 'm1f-join-worker-request.json';
-const _workerReportName = 'm1f-join-worker-report.json';
+/// One report per worker engine instance (`m1f-join-worker-report-<sessionId>.json`).
+/// A WorkManager re-run of the same request keeps `run_id` but gets a new
+/// native session/engine, so it can never overwrite this instance's report.
+const _workerReportPrefix = 'm1f-join-worker-report-';
 const _workerCaseNames = [
   'worker ready carries the contract session',
   'worker bootstrap and write run on the worker root',
@@ -207,20 +210,29 @@ Future<void> communityBackgroundMain() async {
             as String?
       : null;
   String? runId;
+  Map<String, Object?>? descriptor;
+  // Every record names the actual native worker instance (ready's
+  // completionSession sessionId/engineId + run_id). run_id alone is the
+  // WorkRequest id and repeats when WorkManager re-runs the same request.
   Future<void> wtrace(Map<String, Object?> data) => _trace({
     'probeRun': probeRun,
     'runId': runId,
+    'sessionId': descriptor?['sessionId'],
+    'engineId': descriptor?['engineId'],
     'atMs': DateTime.now().millisecondsSinceEpoch,
     ...data,
   });
-  final reportFile = File('${d.path}/$_workerReportName');
+  // Counted by the foreground: one per Dart entry of this probe, including an
+  // engine that fails before ready names its instance.
+  await wtrace({'event': 'worker-entered'});
+  File? reportFile;
   final report = <String, Object?>{
     'phase': 'worker',
     'probeRun': probeRun,
     'cases': <Object?>[],
   };
   Future<void> save() =>
-      reportFile.writeAsString(jsonEncode(report), flush: true);
+      reportFile!.writeAsString(jsonEncode(report), flush: true);
   Future<void> record(String name, Object? error, [StackTrace? st]) async {
     (report['cases'] as List).add({
       'name': name,
@@ -242,7 +254,6 @@ Future<void> communityBackgroundMain() async {
 
   const raw = MethodChannel(_workChannelName);
   final broker = OwnershipBroker.engine;
-  Map<String, Object?>? descriptor;
   WorkerSession? session;
   final workerStores = <CommunityStore>[];
   Future<CommunityStore> workerStore() async {
@@ -309,6 +320,11 @@ Future<void> communityBackgroundMain() async {
     runId = ready['run_id'] as String;
     descriptor = Map<String, Object?>.from(ready['completionSession'] as Map);
     report['runId'] = runId;
+    report['sessionId'] = descriptor['sessionId'];
+    report['engineId'] = descriptor['engineId'];
+    reportFile = File(
+      '${d.path}/$_workerReportPrefix${descriptor['sessionId']}.json',
+    );
     await wtrace({'event': 'worker-started', 'task': ready['task']});
     await test(_workerCaseNames[0], () async {
       _check(ready['task'] == _workerTask, 'scheduled task ${ready['task']}');
@@ -574,6 +590,63 @@ Future<T> _waitFor<T extends Object>(
   throw TimeoutException(
     'no $what within ${bound.inSeconds}s; seen: ${await context?.call()}',
   );
+}
+
+/// The single worker instance of one probe run. Fails when more than one
+/// engine entered or started for it, or when any record names another
+/// session/engine/run. Records are counted, never de-duplicated.
+Map<String, String> _oneWorkerInstance(List<Map<String, dynamic>> events) {
+  final entered = events.where((e) => e['event'] == 'worker-entered').length;
+  final started = [
+    for (final e in events)
+      if (e['event'] == 'worker-started') e,
+  ];
+  _check(
+    entered == 1 && started.length == 1,
+    'one worker engine for this probe (entered $entered, started ${started.length})',
+  );
+  final s = started.single;
+  final instance = <String, String>{};
+  for (final key in const ['sessionId', 'engineId', 'runId']) {
+    final value = s[key];
+    _check(value is String && value.isNotEmpty, 'started names its $key');
+    instance[key] = value as String;
+  }
+  for (final e in events) {
+    if (e['event'] == 'worker-entered') continue;
+    _check(
+      instance.entries.every((k) => e[k.key] == k.value),
+      'record ${e['event']} belongs to the started instance ($e)',
+    );
+  }
+  return instance;
+}
+
+/// Exactly one worker report of this probe run, written by [instance].
+Future<Map<String, dynamic>> _oneWorkerReport(
+  Directory d,
+  String probeRun,
+  Map<String, String> instance,
+) async {
+  final reports = <String, Map<String, dynamic>>{};
+  await for (final f in d.list()) {
+    final name = f.uri.pathSegments.last;
+    if (f is! File || !name.startsWith(_workerReportPrefix)) continue;
+    final content = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    if (content['probeRun'] == probeRun) reports[name] = content;
+  }
+  _check(
+    reports.length == 1 &&
+        reports.keys.single ==
+            '$_workerReportPrefix${instance['sessionId']}.json',
+    'one worker report for this probe (${reports.keys})',
+  );
+  final r = reports.values.single;
+  _check(
+    instance.entries.every((k) => r[k.key] == k.value),
+    'worker report names the started instance',
+  );
+  return r;
 }
 
 /// Fault wrappers observe stageRequest to learn which intent nonce belongs to
@@ -1526,26 +1599,17 @@ Future<void> main() async {
             decisive['event'] == 'worker-finish-attempt',
             'worker reached its first finish: $decisive',
           );
-          final runId = decisive['runId'] as String?;
           final firstFinishAtMs = decisive['atMs'] as int;
-          final started = (await mine())
-              .where((e) => e['event'] == 'worker-started')
-              .map((e) => e['runId'])
-              .toSet();
+          // One actual worker instance: counted records, not a de-duplicated
+          // set, and keyed by the native session/engine (a WorkManager re-run
+          // of the same request repeats run_id but not these).
+          final instance = _oneWorkerInstance(await mine());
+          final runId = instance['runId'];
           _check(
-            runId != null && started.length == 1 && started.single == runId,
-            'exactly one worker run for this probe ($started)',
+            decisive['sessionId'] == instance['sessionId'],
+            'first finish belongs to the started instance',
           );
-          final workerReport =
-              jsonDecode(
-                    await File('${d.path}/$_workerReportName').readAsString(),
-                  )
-                  as Map;
-          _check(
-            workerReport['probeRun'] == probeRun &&
-                workerReport['runId'] == runId,
-            'worker report belongs to this run',
-          );
+          final workerReport = await _oneWorkerReport(d, probeRun, instance);
           final workerCases = workerReport['cases'] as List;
           report['workerCases'] = workerCases;
           _check(
@@ -1580,6 +1644,16 @@ Future<void> main() async {
             context: mine,
           );
           report['workerStatus'] = status;
+          // workStatus carries no instance id. It is bound to this instance
+          // because `executed` is written only after a Dart finish of an
+          // engine whose entry is counted here, and after waiting for it the
+          // probe still has exactly the same single instance and report.
+          final settled = _oneWorkerInstance(await mine());
+          _check(
+            jsonEncode(settled) == jsonEncode(instance),
+            'still one instance after native status ($settled vs $instance)',
+          );
+          await _oneWorkerReport(d, probeRun, instance);
           _check(
             status['last_outcome'] == 'executed',
             'native recorded the owned finish (${status['last_outcome']})',
@@ -1601,9 +1675,19 @@ Future<void> main() async {
           ];
           report['workerFinishAttempts'] = attempts.length;
           report['workerFinishErrors'] = errors;
+          // Attempts and errors already belong to the one instance (checked
+          // by _oneWorkerInstance); re-sends happen only inside that isolate.
+          final numbers = [for (final e in attempts) e['attempt']];
+          final errorNumbers = [
+            for (final e in await mine())
+              if (e['event'] == 'worker-finish-error') e['attempt'],
+          ];
           _check(
-            attempts.every((e) => e['samePacket'] == true) &&
-                errors.length == attempts.length - 1,
+            jsonEncode(numbers) ==
+                    jsonEncode([for (var i = 1; i <= attempts.length; i++) i]) &&
+                jsonEncode(errorNumbers) ==
+                    jsonEncode([for (var i = 1; i < attempts.length; i++) i]) &&
+                attempts.every((e) => e['samePacket'] == true),
             'retries reuse the first packet ($attempts, $errors)',
           );
           _check(
@@ -1630,6 +1714,8 @@ Future<void> main() async {
             'dbUuid': currentDb,
             'beforePid': pid,
             'authRows': committed,
+            // Names this boundary; dbUuid alone repeats across before runs.
+            'restartMark': controlV2NewNonce(),
           });
           await stateFile.writeAsString(jsonEncode(state), flush: true);
           await _trace({'event': 'restart-ready', 'state': state});
@@ -1638,7 +1724,7 @@ Future<void> main() async {
           await _waitTrace(
             (e) =>
                 e['event'] == 'restart-ready' &&
-                (e['state'] as Map?)?['dbUuid'] == state['dbUuid'],
+                (e['state'] as Map?)?['restartMark'] == state['restartMark'],
             seconds: 5,
           );
         },
@@ -1736,13 +1822,15 @@ Future<void> main() async {
           'same ledger epoch',
         );
         final traces = await _traces();
+        final marked = traces.where(
+          (e) =>
+              e['event'] == 'restart-ready' &&
+              (e['state'] as Map?)?['restartMark'] == state['restartMark'] &&
+              (e['state'] as Map?)?['dbUuid'] == state['dbUuid'],
+        );
         _check(
-          traces.any(
-            (e) =>
-                e['event'] == 'restart-ready' &&
-                (e['state'] as Map?)?['dbUuid'] == state['dbUuid'],
-          ),
-          'pre-restart trace continuity',
+          state['restartMark'] is String && marked.length == 1,
+          'pre-restart trace continuity (${marked.length})',
         );
       },
     );
