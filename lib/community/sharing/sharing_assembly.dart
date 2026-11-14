@@ -116,9 +116,11 @@ Future<bool> sharingConsentEvidence({
   required Future<String?> Function() sessionFingerprint,
 }) async {
   if (store == null) return false;
-  final owner = await dbOwner();
+  // 세션 지문이 없으면 과거 동의 기록을 찾을 열쇠가 없다 — 개인 DB를 읽기 전에
+  // 끝낸다. 지문 읽기 자체가 실패하면 예외가 전파된다(확인 못 함).
   final fingerprint = await sessionFingerprint();
   if (fingerprint == null) return false;
+  final owner = await dbOwner();
   final history = await ConsentHistory(store).latest(fingerprint);
   if (history == null) return false;
   if (history['local_revoke'] == true || history['suspended'] == true) {
@@ -263,6 +265,68 @@ Future<int> readStoredRevocationRevision(DatabaseExecutor db) async {
   } on FormatException {
     throw StateError('공유 관측 기록을 읽지 못했어요.');
   }
+}
+
+/// 수동 전체 동기화의 dataset 회전 때 저장된 origin의 local dataset id만 새 값으로
+/// 옮긴다. 호출자가 넘긴 같은 tx 안에서 실행된다(회전과 원자적으로).
+/// 조건: 저장 행이 `knownGrant`이고 그 `local_dataset_id`가 `from`과 같을 때만
+/// `to`로 바꾼다. grant·owner·dataset_key·지문·db_incarnation·**철회 revision은
+/// 그대로** 둔다(새 grant·원문 재라벨이 아니다 — 관측의 출처를 바꾸지 않고
+/// 그릇만 옮긴다).
+///
+/// 결과는 typed로 돌리고 예외로 tx를 깨지 않는다(읽기 실패·파손 포함):
+/// - `moved`: 옮겼다.
+/// - `absent`: 행 없음·철회 툼스톤(none) — 아무것도 쓰지 않는다.
+/// - `mismatch`: `from` 불일치·파손·읽기 실패 — 쓰지 않고 실패로 드러낸다
+///   (추정으로 옮기지 않는다).
+/// 쓰기(update) 자체가 실패하면 예외가 전파된다(호출자 tx가 롤백되도록 —
+/// "못 옮김"과 "못 씀"을 구별한다). tx를 실패시킬지는 호출자가 결과로 판단한다:
+/// absent/mismatch여도 회전 자체는 이어갈 수 있으나, 옮기지 않은 origin은
+/// 이후 `recheck`에서 새 dataset과 맞지 않아 공유 생성이 막힌다(fail-closed).
+/// 새 정부 fetch보다 먼저 고정되는 순서는 호출자(전송 갈래)가 지킨다.
+/// HTTP·native 호출 0.
+enum CaptureDatasetMoveResult { moved, absent, mismatch }
+
+Future<CaptureDatasetMoveResult> moveLocalCaptureDataset({
+  required DatabaseExecutor db,
+  required String from,
+  required String to,
+}) async {
+  Map<String, Object?> row;
+  try {
+    final rows = await db.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [localCaptureOriginMetaKey],
+    );
+    if (rows.isEmpty) return CaptureDatasetMoveResult.absent;
+    final value = rows.single['value'];
+    if (value is! String) return CaptureDatasetMoveResult.mismatch;
+    final decoded = jsonDecode(value);
+    if (decoded is! Map) return CaptureDatasetMoveResult.mismatch;
+    row = decoded.cast<String, Object?>();
+    final grant = row['grant_id'];
+    if (grant == null) return CaptureDatasetMoveResult.absent;
+    if (grant is! String ||
+        grant.isEmpty ||
+        row['local_dataset_id'] != from) {
+      return CaptureDatasetMoveResult.mismatch;
+    }
+    if (row['revocation_revision'] is! int) {
+      return CaptureDatasetMoveResult.mismatch;
+    }
+  } catch (_) {
+    return CaptureDatasetMoveResult.mismatch;
+  }
+  row['local_dataset_id'] = to;
+  await db.update(
+    'meta',
+    {'value': jsonEncode(row)},
+    where: 'key=?',
+    whereArgs: [localCaptureOriginMetaKey],
+  );
+  return CaptureDatasetMoveResult.moved;
 }
 
 /// 최종 동의가 서버에서 확인된 순간에 원 grant·owner·DB scope를 영속으로 기록한다.
