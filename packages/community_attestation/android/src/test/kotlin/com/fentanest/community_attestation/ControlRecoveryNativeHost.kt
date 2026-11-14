@@ -64,46 +64,49 @@ class ControlRecoveryNativeHostFixture {
         }
         val wire=java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out),true,"UTF-8")
         val sessions=linkedMapOf<String,HostSession>()
+        var progress:CompletionHostPort?=null
         fun published()=CampaignControl::class.java.getDeclaredField("instance").apply {isAccessible=true}.get(null) as? CampaignLedger
         fun create(kind:String,task:String?):HostSession {
             val session=when(kind){"engine"->NativeCompletionSession.engine();"worker"->NativeCompletionSession.worker(uuid(),task);else->invalid()}
             CampaignControl.completionContext.set(session)
-            val messenger=Messenger()
+            val messenger=Messenger {event,ack ->requireNotNull(progress).capture(event,ack)}
             val channel=try{CampaignControlChannel(context,messenger)}finally{CampaignControl.completionContext.remove()}
             return HostSession(session,channel,messenger,task).also {sessions[session.sessionId]=it}
         }
-        var current=create("engine",null)
+        val selected=java.util.concurrent.atomic.AtomicReference(create("engine",null))
+        fun current()=selected.get()
+        progress=CompletionHostPort({current().session},{wire.println(it.toString());wire.flush()},false)
         fun snapshot():JSONObject {
             val ledger=published()
             val rows=ledger?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}}
-            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current.session.describe(),"activeSessionCount" to sessions.size,"controlState" to current.session.nativeControlSnapshot())
+            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current().session.describe(),"activeSessionCount" to sessions.size,"controlState" to current().session.nativeControlSnapshot())
         }
         fun serial(body:()->JSONObject):JSONObject {
-            val reply=java.util.concurrent.CompletableFuture<JSONObject>();current.session.submit {try{reply.complete(body())}catch(e:Throwable){reply.completeExceptionally(e)}}
+            val reply=java.util.concurrent.CompletableFuture<JSONObject>();current().session.submit {try{reply.complete(body())}catch(e:Throwable){reply.completeExceptionally(e)}}
             return try{reply.get(20,TimeUnit.SECONDS)}catch(e:java.util.concurrent.ExecutionException){throw (e.cause ?: e)}
         }
         try {
-            generateSequence(::readLine).forEach {line ->
+            progress.commands {shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10))}.forEach {command ->
                 var lifecycle=false
                 val response=try {
-                    val command=JSONObject(line);require(!command.has("expect"));val op=if(command.optString("method").startsWith("worker."))command.text("method") else command.optString("op")
+                    require(!command.has("expect"));val op=if(command.optString("method").startsWith("worker."))command.text("method") else command.optString("op")
                     when(op) {
                         "new_session"->{
                             val finished=sessions.values.filter {it.session.scopeClosed};for(old in finished){old.channel.detach();sessions.remove(old.session.sessionId)}
-                            current=create(command.text("kind"),command.optString("task").takeIf {it.isNotEmpty()});snapshot()
+                            selected.set(create(command.text("kind"),command.optString("task").takeIf {it.isNotEmpty()}));snapshot()
                         }
-                        "use_session"->{current=sessions[command.text("sessionId")] ?: throw ControlError("Foreign");snapshot()}
+                        "use_session"->{selected.set(sessions[command.text("sessionId")] ?: throw ControlError("Foreign"));snapshot()}
                         "snapshot","currentSession","current_session"->snapshot()
-                        "stop_admission"->serial {current.session.stopAdmission();snapshot()}
+                        "stop_admission"->serial {current().session.stopAdmission();snapshot()}
                         "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)
-                        "worker.ready","worker_ready"->{lifecycle=true;serial {current.session.ready(current.task ?: throw ControlError("CompletionMismatch"))}}
-                        "worker.finish","worker_finish"->{lifecycle=true;serial {current.session.workerFinish(command.getJSONObject("args"))}}
+                        "worker.ready","worker_ready"->{lifecycle=true;serial {current().session.ready(current().task ?: throw ControlError("CompletionMismatch"))}}
+                        "worker.finish","worker_finish"->{lifecycle=true;serial {current().session.workerFinish(command.getJSONObject("args"))}}
                         "native_request"->{
-                            if(current.session.root==null)current.messenger.invoke("status",obj("protocol" to 2))
+                            if(current().session.root==null)current().messenger.invoke("status",obj("protocol" to 2))
                             serial {
-                            val a=current.session.root ?: throw ControlError("CompletionUnavailable");val args=command.getJSONObject("args");val method=args.text("businessMethod")
-                            current.session.assertOrdinary("stageRequest",obj("ticket" to obj("lane" to controlV2Lane(method))))
-                            val result=current.session.boundLedger!!.v2.nativeRequest(a,method,args.getJSONObject("payload"))
+                            val a=current().session.root ?: throw ControlError("CompletionUnavailable");val args=command.getJSONObject("args");val method=args.text("businessMethod")
+                            current().session.assertOrdinary("stageRequest",obj("ticket" to obj("lane" to controlV2Lane(method))))
+                            val result=current().session.boundLedger!!.v2.nativeRequest(a,method,args.getJSONObject("payload"))
                             obj("disposition" to "AcceptedMine","accepted" to true,"grant" to false,"reply" to obj("businessMethod" to method,"result" to result))
                             }
                         }
@@ -116,7 +119,7 @@ class ControlRecoveryNativeHostFixture {
                         "allocate_sequence"->{obj("current" to runtime.nextSequence(command.text("scopeHash")))}
                         "inject_tx_failure"->{if(command.text("businessMethod")!="releaseStop" || command.text("point")!="before_receipt")throw ControlError("Unsupported");(published() ?: throw ControlError("CompletionUnavailable")).v2.failNextReleaseStopForTest=true;obj("ok" to true)}
                         "restart","golden_reset","golden_action"->throw ControlError("Unsupported") // real restart means a new OS process
-                        else->{val method=if(op in setOf("attach","status"))"status" else command.text("method");lifecycle=method in setOf("finishOwnedScope","recoverControl");current.messenger.invoke(method,if(op in setOf("attach","status"))obj("protocol" to 2) else command.getJSONObject("args"))}
+                        else->{val method=if(op in setOf("attach","status"))"status" else command.text("method");lifecycle=method in setOf("finishOwnedScope","recoverControl");current().messenger.invoke(method,if(op in setOf("attach","status"))obj("protocol" to 2) else command.getJSONObject("args"))}
                     }
                 }catch(error:Exception) {
                     val cause=if(error is java.util.concurrent.ExecutionException)error.cause ?: error else error
@@ -126,15 +129,19 @@ class ControlRecoveryNativeHostFixture {
                 wire.println(response.toString());wire.flush()
             }
         }finally {
+            progress.close()
             sessions.values.forEach {it.channel.detach();it.session.serial.shutdown();it.session.serial.awaitTermination(5,TimeUnit.SECONDS)}
             published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
         }
     }
     private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?)
-    private class Messenger:BinaryMessenger {
+    private class Messenger(private val capture:(JSONObject,(JSONObject?)->Unit)->Unit):BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
         override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
-        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){throw AssertionError("outbound")}
+        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {
+            val call=StandardMethodCodec.INSTANCE.decodeMethodCall(message!!.duplicate().apply {flip()});check(call.method=="completionProgress")
+            capture(JSONObject(call.arguments as Map<*,*>)){ack ->callback!!.reply(StandardMethodCodec.INSTANCE.encodeSuccessEnvelope(codec(ack)).apply {flip()})}
+        }
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
         fun invoke(method:String,args:JSONObject):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
