@@ -128,6 +128,28 @@ class _OfficialAccountChange {
         return;
       }
       final now = await readerFactory(probeStore).assess();
+      // 세션 자체가 바뀌어도 버린다. 판정 종류가 우연히 같아(presentStable 유지)
+      // 종류 대조를 통과해도 주인·인스턴스가 다르면 다른 공유 상태다.
+      // 우리 revocation·공유 effect는 세션 키를 쓰지 않으므로 이 셋은 바뀌지 않는다.
+      final session0 = gateAssessment.session;
+      final session1 = now.session;
+      final sessionChanged =
+          session0?.kind != session1?.kind ||
+          session0?.ownerId != session1?.ownerId ||
+          session0?.loginInstance != session1?.loginInstance;
+      if (sessionChanged) {
+        throw const AccountChangeFailure('identity_changed');
+      }
+      if (sharedMode) {
+        // 공유 모드의 전환(transitioning)은 officialScope(controller)가 몰고
+        // 간다. refresh는 로컬 주인·세션 교체만 보고 판정 종류는 controller에
+        // 맡긴다. controller가 경합·잔여 전이를 막으면 그 판정이 선다.
+        if (await LocalDbService.getDbPath() != path) {
+          throw const AccountChangeFailure('identity_changed');
+        }
+        memory();
+        return;
+      }
       // 우리 손으로 만든 흔적은 경로 변경이 아니다. 나머지는 버린다.
       // - ownPending: 같은 fence changeId·target의 personal pending(우리 prepare).
       final ownPending =
@@ -151,18 +173,8 @@ class _OfficialAccountChange {
       // 그 경우다. 기록이 없거나 종류가 다르면 버린다.
       final stableUnderOwnRecord =
           ownRecord && now.kind == SharedScopeKind.presentStable;
-      // 세션 자체가 바뀌어도 버린다. 판정 종류가 우연히 같아(presentStable 유지)
-      // 종류 대조를 통과해도 주인·인스턴스가 다르면 다른 공유 상태다.
-      // 우리 revocation은 세션 키를 쓰지 않으므로 이 셋은 바뀌지 않는다.
-      final session0 = gateAssessment.session;
-      final session1 = now.session;
-      final sessionChanged =
-          session0?.kind != session1?.kind ||
-          session0?.ownerId != session1?.ownerId ||
-          session0?.loginInstance != session1?.loginInstance;
       if (now.kind == SharedScopeKind.unavailable ||
           (now.kind == SharedScopeKind.pending && !ownPending) ||
-          sessionChanged ||
           (!ownPending &&
               !stableUnderOwnRecord &&
               (now.kind != gateAssessment.kind ||
