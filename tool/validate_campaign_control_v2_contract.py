@@ -39,3 +39,10 @@ assert len({x['name'] for x in vectors['scenarios']}) == len(vectors['scenarios'
 assert {'work', 'settle'} == {x['core']['lane'] for x in vectors['codec'] if 'core' in x}
 assert vectors['codec'][0]['ticket'] != vectors['codec'][1]['ticket']
 print(f"PASS schema/codec/assets: {len(vectors['scenarios'])} normative scenarios; native runtime NOT_RUN")
+
+for case in vectors.get('proofCodec', []):
+    raw = json.dumps(case['claims'], sort_keys=True, separators=(',', ':')).encode()
+    assert raw.decode() == case['canonical']
+    mac = hmac.new(key, raw, hashlib.sha256).hexdigest()
+    assert mac == case['mac']
+    assert case['token'] == case['prefix'] + '.' + base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + mac
