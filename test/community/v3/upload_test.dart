@@ -1338,11 +1338,14 @@ void main() {
       normal().event(input('gsrc')),
       throwsA(predicate((e) => e is StateError && e.message == 'quarantined')),
     );
-    // lane 전환만으로 같은 의도를 우회할 수 없다.
+    // The retired lane is rejected before allocation as well. The normal
+    // quarantine check above remains required, and no old guard is changed.
+    final beforeRetiredLane = jsonEncode(state.rows);
     await expectLater(
       campaign().event(input('gsrc')),
-      throwsA(predicate((e) => e is StateError && e.message == 'quarantined')),
+      throwsA(predicate((e) => e is StateError && e.message == 'feature_retired')),
     );
+    expect(jsonEncode(state.rows), beforeRetiredLane);
     // revision이 올라가지 않았고 새 head가 생기지 않았다.
     expect(await state.read('head:gsrc'), isNull);
     expect(await state.read('head:campaign:1:gsrc'), isNull);
@@ -1836,33 +1839,33 @@ void main() {
     var state = SqlV3State(db, 'scope');
     await state.initialize();
     var signs = 0;
-    V3Upload worker(V3Api api, String ns) => V3Upload(api: api, state: state, session: () async => issued(),
+    V3Upload worker(V3Api api, String operationRun) => V3Upload(api: api, state: state, session: () async => issued(),
       sequence: (_) async => signs + 1, sign: (_) async { signs++; return Uint8List.fromList([0x30,6,2,1,1,2,1,1]); },
-      current: () async => true, runId: () async => ns.isEmpty ? 'current-worker-run' : 'campaign-original-run', headNamespace: ns);
+      current: () async => true, runId: () async => operationRun);
     final lost = Api()..lose = true;
-    await expectLater(worker(lost, 'campaign:7:').run(inputs: [input('renew-source')], version: '2.7.0', trigger: 'manual',
-      datasetKey: 'a' * 64, purpose: 'campaign', campaignGeneration: 7, manifestVersion: 'manifest-7', revisionOverrides: const {'renew-source':1}), throwsA(isA<TimeoutException>()));
+    await expectLater(worker(lost, '11111111-1111-4111-8111-111111111111').run(inputs: [input('renew-source')], version: '2.7.0', trigger: 'manual',
+      datasetKey: 'a' * 64), throwsA(isA<TimeoutException>()));
     final original = lost.sent.single;
     final event = (original['events'] as List).single as Map;
     final id = event['event_id'] as String;
-    await expectLater(worker(ThrowApi(ingestError: const V3Failure('upload_session_expired', retryable: false, httpStatus: 401)), '').run(
+    await expectLater(worker(ThrowApi(ingestError: const V3Failure('upload_session_expired', retryable: false, httpStatus: 401)), '22222222-2222-4222-8222-222222222222').run(
       inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64), throwsA(isA<V3Failure>()));
     expect(await state.read('batch:$id'), isNull);
     expect((await state.read('renewal:$id'))!['body'], original);
-    await state.remove('head:campaign:7:renew-source');
+    await state.remove('head:renew-source');
     await db.close();
     db = await databaseFactoryFfi.openDatabase(path);
     addTearDown(db.close);
     state = SqlV3State(db, 'scope');
     expect(await v3NextDue(state, now: DateTime.now()), isNotNull, reason: 'renewal is discoverable work without a head');
     final api = Api()..receiptState = 'published';
-    final result = await worker(api, '').run(inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64);
+    final result = await worker(api, '22222222-2222-4222-8222-222222222222').run(inputs: const [], version: '2.7.0', trigger: 'manual', datasetKey: 'a' * 64);
     expect(result['sent'], 1); expect(signs, 2, reason: 'only definitive renewal authorizes a new envelope');
     final replacement = api.sent.single;
     expect(replacement['events'], original['events']); expect(replacement['request_id'], isNot(original['request_id']));
-    expect(replacement['purpose'], 'campaign'); expect(replacement['campaign_generation'], 7);
-    expect(replacement['manifest_version'], 'manifest-7'); expect(replacement['run_id'], original['run_id']);
-    expect((await state.read('receipt:$id'))!['_head_namespace'], 'campaign:7:');
+    expect(replacement['purpose'], 'upload'); expect(replacement['campaign_generation'], isNull);
+    expect(replacement['manifest_version'], isNull); expect(replacement['run_id'], original['run_id']);
+    expect((await state.read('receipt:$id'))!['_head_namespace'], '');
     expect(await state.read('head:renew-source'), isNull); expect(await v3NextDue(state, now: DateTime.now()), isNull);
   });
 

@@ -2,14 +2,8 @@ import '../gate/status_read_cache.dart';
 import 'dart:async';
 import '../attestation/upload_session_cache.dart';
 import '../auth/authorized_sql.dart' as authsql;
-import '../auth/product_auth_fence.dart'
-    show authorizedV3State, authorizedV3StateRoot;
-import '../challenge/challenge_errors.dart' show rethrowSqlAuthorityFailure;
-import '../campaign/slice/slice_wiring.dart';
-import '../campaign/campaign_run_adapter.dart';
-import '../campaign/run_key.dart';
-import '../challenge/challenge_join.dart';
-import '../challenge/challenge_store.dart';
+import '../auth/product_auth_fence.dart' show authorizedV3State;
+import '../auth/sql_authority_errors.dart' show rethrowSqlAuthorityFailure;
 import '../attestation/session_contract.dart' show IssuedUploadSession;
 import 'product_authority.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -91,6 +85,11 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
   Set<String> excludedSourceKeys = const {},
   bool discoverStored = true,
   Future<void> Function(String sourceId)? refreshSource,
+  Future<Map<String, Object?>> Function(
+    String sourceId,
+    Map<String, Object?> snapshot,
+  )?
+  inputFor,
 }) async {
   final clock = now ?? DateTime.now;
   var rediscover = false;
@@ -207,7 +206,17 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         continue;
       }
       remember(row, 'ready', identity);
-      inputs.add(v3ReadyInput(id, snapshot, clock()));
+      try {
+        inputs.add(
+          inputFor == null
+              ? v3ReadyInput(id, snapshot, clock())
+              : await inputFor(id, snapshot),
+        );
+      } on V3Failure catch (error) {
+        if (error.code != 'normal_observation_changed') rethrow;
+        await deferOrExhaust(row, itemId, sourceId: id);
+        continue;
+      }
       deliveredIds.add(itemId);
     }
     return V3OutboxDrain(
@@ -294,71 +303,19 @@ Future<IssuedUploadSession> issueV3UploadSession({
   return issued;
 }
 
-/// Session service injected into campaign descriptors after their existing
-/// capability/network gates. Uses the bound store and original unit writer;
-/// it performs no route selection, store open, bootstrap or new driver entry.
+/// Compatibility tombstone for an old registry until CONTROL removes it.
+/// Never opens a store, issues a session, signs or starts a product worker.
 Future<IssuedUploadSession> issueCampaignSliceSession({
   required CommunityStore store,
   required authsql.UnitAuthSession unit,
-  required CampaignRunKey key,
+  required Object key,
   required Map<String, Object?> context,
   required http.Client client,
   required V3Http api,
   required Future<bool> Function() current,
   required Future<authsql.AuthSessionIdentity?> Function() readIdentity,
 }) async {
-  final service = CommunityAuthService.instance;
-  final identity = await service.workLogIdentity();
-  if (identity == null ||
-      identity.owner != unit.ticket.ownerId ||
-      !await current()) {
-    throw const authsql.AuthUnavailable('auth_session_mismatch');
-  }
-  final runtime = V3AppRuntime.attached(
-    auth: service,
-    identity: identity,
-    client: client,
-    api: api,
-    store: store,
-  )..scopeCurrent = current;
-  final scope = v3StateScope(
-    owner: key.accountId,
-    dataset: key.datasetKey,
-    local: key.localDatasetId,
-  );
-  final state = authorizedV3StateRoot(
-    database: store.db,
-    ticket: unit.ticket,
-    write: unit.write,
-    scope: scope,
-  );
-  return issueV3UploadSession(
-    api: api,
-    state: state,
-    context: context,
-    owner: key.accountId,
-    prove: (onAttemptId, binding) => runtime.prove(
-      'upload',
-      context: context,
-      writeRunner: unit.write,
-      sessionBinding: binding,
-      onAttemptId: onAttemptId,
-    ),
-    current: current,
-    runId: () async {
-      final snapshot = await W4CampaignRunIdAdapter(
-        store: store,
-        writeRunner: unit.write,
-        owner: key.accountId,
-        sessionOwner: () async => (await readIdentity())?.owner,
-        sessionLoginEpoch: () async => (await readIdentity())?.loginInstance,
-      ).resolveSnapshot(key);
-      if (snapshot == null) {
-        throw const V3Failure('context_mismatch', retryable: false);
-      }
-      return snapshot.runId;
-    },
-  );
+  throw const V3Failure('feature_retired', retryable: false);
 }
 
 class V3AppRuntime {
@@ -645,12 +602,6 @@ class V3AppRuntime {
     }
   }
 
-  /// Notify the native scheduler after a queued challenge. Its separately
-  /// entered C.recv unit owns HTTP and SQL; no uploader unit is borrowed.
-  void _wakeChallengeWorker(String scope) {
-    unawaited(CampaignSliceWiring.requestEvaluationOnly());
-  }
-
   /// Compatibility entry: Q2 is attempted only for legacy consumption. The
   /// ordinary upload lane retains its existing independent admission/fences.
   Future<Map<String, int>> uploadWithProductAuthority(
@@ -705,12 +656,6 @@ class V3AppRuntime {
       ),
     );
     await state.initialize();
-    // M1e T0: 큐 표는 어떤 enqueue보다 먼저 있어야 ACK 정착 tx가 영구 롤백되지 않는다.
-    await ChallengeStore.initialize(store.db);
-    final challengeJoin = V3ChallengeJoin(
-      owner: identity.owner,
-      liveContext: (ex) => store.activeContext(ex),
-    );
     // 진입 fence: 광고 대기 중 회전한 옛 snapshot이면 새 baseline으로
     // 진행하지 않고 즉시 중단한다.
     if (fixedRunScope != null) {
@@ -879,7 +824,6 @@ class V3AppRuntime {
           api: api,
           state: state,
           legacySelection: legacySelection,
-          challenge: challengeJoin,
           journalEvidence: (input) => v3JournalEvidence(
             store.db,
             local: local,
@@ -925,7 +869,6 @@ class V3AppRuntime {
     await queue.acknowledgeSettlements(result.settlements, state: state);
     // second look only when this run settled something that can change a legacy row's verdict (D124)
     await consumeLegacy(force: result.settlements.isNotEmpty);
-    if (challengeJoin.takeWake()) _wakeChallengeWorker(scope);
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.
     for (final row in drain.exhausted) {
