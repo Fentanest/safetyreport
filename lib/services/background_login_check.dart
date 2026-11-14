@@ -625,10 +625,17 @@ Future<bool> runCommunityUploadTask(
 
 /// 백그라운드 isolate 용 초기화(신고 내역 다시 불러오기) 필요 판정 — main.dart `standaloneRebuild(...).required()` 와 같은
 /// 규칙을 ReportProvider 없이(아이디는 SharedPreferences 에서) 계산한다.
+///
+/// D217: 로컬 개인 확인·공유 상태·공유 대기 wake를 main.dart 공장과 같이 둔다.
+/// 백그라운드 isolate에는 전역 조립이 없을 수 있어 [sharing]이 없으면
+/// "미배선은 미완료"로 둔다(계약: missing wiring is not ready).
 Future<bool> headlessRebuildRequired(
   CommunityStore store,
   SharedPreferences prefs, {
   Future<PersonalDbFacts> Function()? personalDbFacts,
+  RebuildPersonalCheck? personalCheck,
+  SharingStatusService? sharing,
+  RebuildSharingWake? onSharingPending,
 }) {
   final id = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
   return CommunityRebuild(
@@ -637,9 +644,54 @@ Future<bool> headlessRebuildRequired(
     scopeGeneration: () => 0,
     sourceNamespace: () async => id.isEmpty ? '' : datasetKeyForOfficialId(id),
     gateFresh: () async => false,
+    personalCheck:
+        personalCheck ??
+        () => _headlessPersonalCheck(
+          id.isEmpty ? null : () => Future<String?>.value(id),
+        ),
+    sharing: sharing ?? SharingScope.service,
+    onSharingPending:
+        onSharingPending ??
+        (_) {
+          try {
+            const NativeWorkScheduler().registerOneOffTask(
+              'community-upload-wake-v3',
+              communityPeriodicTaskName,
+            );
+          } catch (_) {}
+        },
     personalDbPath: LocalDbService.getDbPath,
     personalDbFacts: personalDbFacts ?? LocalDbService.personalDbFacts,
   ).required();
+}
+
+/// D217 로컬 개인 확인(백그라운드 isolate 용). 서버 요청 0.
+Future<RebuildPersonalAccess> _headlessPersonalCheck(
+  Future<String?> Function()? officialAccountId,
+) async {
+  try {
+    final result = await checkPersonalAccess(
+      officialAccountId:
+          officialAccountId ??
+          () async {
+            final prefs = await SharedPreferences.getInstance();
+            final id = prefs.getString(AppPrefsKeys.standaloneUsername);
+            return (id == null || id.isEmpty) ? null : id;
+          },
+    );
+    return switch (result.status) {
+      PersonalAccessStatus.ok => RebuildPersonalAccess.ready,
+      PersonalAccessStatus.noOfficialAccount =>
+        RebuildPersonalAccess.loginRequired,
+      PersonalAccessStatus.ownerEmpty => RebuildPersonalAccess.ownerRequired,
+      PersonalAccessStatus.locked || PersonalAccessStatus.ownerQuarantined =>
+        RebuildPersonalAccess.locked,
+      PersonalAccessStatus.accountChangePending =>
+        RebuildPersonalAccess.scopeChanged,
+    };
+  } catch (_) {
+    return RebuildPersonalAccess.storageUnavailable;
+  }
 }
 
 /// Standalone 하루 1회 로그인 점검.

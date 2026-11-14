@@ -1,3 +1,6 @@
+import 'rebuild_contract.dart';
+export 'rebuild_contract.dart';
+import '../sharing/sharing_status.dart';
 import '../../services/file_storage.dart';
 import '../manifest_result.dart';
 import '../../services/sqlite_connection.dart';
@@ -169,6 +172,9 @@ class CommunityRebuild extends ChangeNotifier {
     required Future<String> Function() localDatasetId,
     required Future<String?> Function() sourceNamespace,
     required Future<bool> Function() gateFresh,
+    this.personalCheck,
+    this.sharing,
+    this.onSharingPending,
     RebuildEngine engine = const RebuildEngine(),
     Future<RebuildBackupResult> Function(String runId)? backup,
     Future<ManifestResult> Function()? manifestCheck,
@@ -191,6 +197,18 @@ class CommunityRebuild extends ChangeNotifier {
        _manifestCheck = manifestCheck ?? CommunityUploadHooks.checkManifest,
        _gateCheck = gateCheck,
        _personalDbPath = personalDbPath;
+
+  /// Local-only injection from FLOW. Missing wiring is not a ready result.
+  final RebuildPersonalCheck? personalCheck;
+  final SharingStatusService? sharing;
+  final RebuildSharingWake? onSharingPending;
+  final RebuildSharingProgress _sharingProgress = const RebuildSharingProgress(RebuildSharingPhase.unknown);
+  RebuildSharingProgress get sharingProgress => _sharingProgress;
+  RebuildResult get result => RebuildResult(
+    personal: state == RebuildStates.completed ? RebuildPersonalOutcome.completed :
+      state == RebuildStates.completedWithGaps ? RebuildPersonalOutcome.completedWithGaps : RebuildPersonalOutcome.incomplete,
+    sharing: _sharingProgress,
+  );
 
   final Duration stallTimeout;
   final Duration pollInterval;
