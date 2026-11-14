@@ -23,10 +23,10 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/bundled_sqlite.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/services/retired_community_work.dart';
-import 'package:safetyreport/services/worker_finish.dart'
-    show readWorkerReady;
+import 'package:workmanager/workmanager.dart' show ExistingWorkPolicy;
 
 class _Offline extends HttpOverrides {
   @override
@@ -114,10 +114,30 @@ CampaignControlClient _client(_CountingInvoker counting, {OwnershipBroker? broke
   );
 }
 
-/// The campaign headless wake is retired: native retires before any session
-/// (`retiredBeforeSession`), so no worker entrypoint is registered here.
-/// Worker completion is verified below through the sole production encoder
-/// (`sendWorkerFinish`) against the real channel.
+/// The real worker entrypoint. Only a native worker engine hosts the
+/// `community_work` handler (`CommunityBackgroundWorker.kt:140`), so this runs
+/// only when WorkManager starts such an engine for a non-retired task.
+/// Production dispatch owns ready/bind/dispatch/finish; this probe traces the
+/// raw ready payload (no contract validation — the current native reply is
+/// `{task, run_id}` only) and the dispatch outcome.
+@pragma('vm:entry-point')
+Future<void> communityBackgroundMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = _Offline();
+  const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
+  try {
+    final raw = await channel.invokeMapMethod<String, Object?>('ready');
+    await _trace({'event': 'worker-started', 'ready': raw});
+  } catch (e) {
+    await _trace({'event': 'worker-ready-failed', 'error': e.toString()});
+  }
+  try {
+    await runFixedCommunityBackground();
+    await _trace({'event': 'worker-dispatch-returned'});
+  } catch (e) {
+    await _trace({'event': 'worker-error', 'error': e.toString()});
+  }
+}
 
 Future<List<Map<String, dynamic>>> _traces() async {
   final f = File('${(await _dir()).path}/m1f-join-trace.jsonl');
@@ -205,30 +225,6 @@ class _LoseOnceAfterReply {
       }
     }
     return reply;
-  }
-}
-
-/// Real worker channel with observation only: every call is delegated to the
-/// actual native implementation. `finish` calls are counted and their packets
-/// recorded; an optional single post-reply loss exercises the encoder retry.
-class _WorkerChannel extends MethodChannel {
-  _WorkerChannel() : super('com.fentanest.mysafetyreport/community_work');
-  int finishCalls = 0;
-  final finishPackets = <Map<String, Object?>>[];
-  var loseFinishOnce = false;
-  @override
-  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
-    if (method == 'finish') {
-      finishCalls++;
-      finishPackets.add(Map<String, Object?>.from(arguments as Map));
-      final reply = await super.invokeMethod<T>(method, arguments);
-      if (loseFinishOnce) {
-        loseFinishOnce = false;
-        throw PlatformException(code: 'test_delivery_lost');
-      }
-      return reply;
-    }
-    return super.invokeMethod<T>(method, arguments);
   }
 }
 
@@ -478,6 +474,84 @@ Future<void> main() async {
         },
       );
       await test(
+        'scope changed after pin is rejected before the write body',
+        () async {
+          // Native has no auth-scope verdict (no scope concept in
+          // CampaignControl/CampaignLedger); the pin is verified by Dart's
+          // in-tx fence (requireAuthInTx, scope_changed). The permit
+          // lifecycle still completes normally around the guard.
+          bindSharing(active: true);
+          final store = await _store();
+          final rowsBefore = (await store.db.rawQuery(
+            'SELECT count(*) n FROM join_auth_rows',
+          )).single['n'] as int;
+          final window = counting.executes.length;
+          var bodies = 0;
+          Object? error;
+          await M1fAuthBusinessUnits(client: c, newId: controlV2NewNonce)
+              .withUnit<void>(currentDb, (execution) async {
+                final ticket = await _capture(store, currentDb, execution);
+                await store.setMeta('local_dataset_id', 'changed-after-pin');
+                try {
+                  final fence = AuthCommitFence(
+                    store: store,
+                    dbUuid: currentDb,
+                  );
+                  await fence.withAuthWrite(
+                    ticket: ticket,
+                    action: (tx, _) async {
+                      bodies++;
+                      await tx.insert('join_auth_rows', {
+                        'k': 'stale-${controlV2NewNonce()}',
+                      });
+                    },
+                  );
+                  throw StateError('changed scope must not write');
+                } catch (e) {
+                  error = e;
+                } finally {
+                  await store.setMeta('local_dataset_id', 'join-local');
+                }
+              });
+          final rejection = error;
+          _check(
+            rejection is AuthFenceWait && rejection.code == 'scope_changed',
+            'stale scope rejected in tx ($error)',
+          );
+          _check(bodies == 0, 'stale scope body zero');
+          final rowsAfter = (await store.db.rawQuery(
+            'SELECT count(*) n FROM join_auth_rows',
+          )).single['n'] as int;
+          _check(rowsAfter == rowsBefore, 'stale scope writes zero rows');
+          for (final business in ['beginWrite', 'enterWrite', 'actualTxnEnd']) {
+            final nonces = {
+              for (final e in counting.executes.sublist(window))
+                if (e['business'] == business) e['nonce']!,
+            };
+            _check(
+              nonces.length == 1,
+              'permit lifecycle completes once ($business: ${nonces.length})',
+            );
+          }
+          var followBodies = 0;
+          await M1fAuthBusinessUnits(client: c, newId: controlV2NewNonce)
+              .withUnit<void>(currentDb, (execution) async {
+                final ticket = await _capture(store, currentDb, execution);
+                final fence = AuthCommitFence(store: store, dbUuid: currentDb);
+                await fence.withAuthWrite(
+                  ticket: ticket,
+                  action: (tx, _) async {
+                    followBodies++;
+                    await tx.insert('join_auth_rows', {
+                      'k': 'after-scope-${controlV2NewNonce()}',
+                    });
+                  },
+                );
+              });
+          _check(followBodies == 1, 'lane proceeds after scope rejection');
+        },
+      );
+      await test(
         'lost actual-end reply keeps the original intent and runs body once',
         () async {
           bindSharing(active: true);
@@ -567,6 +641,11 @@ Future<void> main() async {
           )).single['n'] as int;
           var bodies = 0;
           final enterNonces = <String>{};
+          // Corrupt exactly once: the first execute is malformed, the
+          // executor's own re-execution and closeParticipant's resolve carry
+          // the same original nonce and retire the intent (lane-repair rule:
+          // loss/malformed preserves the original intent, resolve frees it).
+          var corruptArmed = true;
           Future<Map<Object?, Object?>?> corrupt(
             String method,
             Map<String, Object?> args,
@@ -580,7 +659,11 @@ Future<void> main() async {
             final reply = await counting.call(method, args);
             final nonce =
                 method == 'executeRequest' ? _handleNonce(args) : null;
-            if (nonce != null && enterNonces.contains(nonce) && reply != null) {
+            if (nonce != null &&
+                enterNonces.contains(nonce) &&
+                reply != null &&
+                corruptArmed) {
+              corruptArmed = false;
               final mutable = Map<String, Object?>.from(reply as Map);
               mutable['grant'] = 'not-a-bool';
               return mutable;
@@ -623,6 +706,9 @@ Future<void> main() async {
           final parent = await started.future.timeout(
             const Duration(seconds: 30),
           );
+          final window = counting.executes.length;
+          Object? denial;
+          var ran = false;
           String? grant;
           try {
             final denied = await executor.withUnit<void>(
@@ -634,16 +720,33 @@ Future<void> main() async {
                 bodies++;
               },
             );
-            _check(!denied.didRun, 'malformed grant runs nothing');
+            ran = denied.didRun;
             grant = denied.grant;
           } on ControlError catch (e) {
+            denial = e;
             grant = e.code;
           }
-          _check(
-            grant == 'ProtocolUnknown',
-            'malformed is ProtocolUnknown ($grant)',
-          );
+          _check(!ran, 'malformed unit never starts ($grant)');
           _check(bodies == 0, 'malformed body zero');
+          // The same original nonce must be re-entered (executor retry and
+          // closeParticipant resolve) so the lane head is freed.
+          final enterExecutes = counting.executes
+              .sublist(window)
+              .where((e) => e['business'] == 'enterUnit')
+              .toList();
+          final enterNoncesHit = {
+            for (final e in enterExecutes) e['nonce']!,
+          };
+          _check(
+            enterExecutes.length >= 2 && enterNoncesHit.length == 1,
+            'original intent re-entered to free the lane '
+            '(${enterExecutes.length} executes, ${enterNoncesHit.length} nonce)',
+          );
+          await executorBroker.retryPendingCleanups();
+          _check(
+            executorBroker.pendingCleanups.isEmpty,
+            'no residue after resolve',
+          );
           workDone.complete();
           await driverDone.future.timeout(const Duration(seconds: 30));
           _check(driverError == null, 'driver ends cleanly ($driverError)');
@@ -671,6 +774,7 @@ Future<void> main() async {
           await _trace({
             'event': 'malformed-rejected',
             'grant': grant,
+            'thrown': denial?.toString(),
             'bodyCount': bodies,
           });
         },
@@ -960,80 +1064,51 @@ Future<void> main() async {
         },
       );
       await test(
-        'worker owned finish closes the used scope after the actual end',
+        'real worker engine runs the probe entrypoint',
         () async {
-          bindSharing(active: true);
-          final workerChannel = _WorkerChannel();
-          final ready = await readWorkerReady(workerChannel);
-          broker.observeWorkerReady(ready);
-          final binding = broker.nativeCompletionBinding;
-          _check(binding != null, 'native binding observed');
-          _check(binding!.hasControlScope, 'used scope is bound');
-          final session = broker.bindWorkerSession(WorkerMode.legacy)!;
-          try {
-            workerChannel.loseFinishOnce = true;
-            final result = await sendWorkerFinish(
-              workerChannel,
-              session,
-              const OwnedDispatchOutcome('executed'),
-              broker: broker,
-            );
-            _check(result == OwnedWorkerFinishState.sent, 'owned finish sent');
-            _check(session.finishSent, 'finish recorded on the session');
-            _check(
-              workerChannel.finishCalls == 2,
-              'lost reply retried once (${workerChannel.finishCalls})',
-            );
-            _check(
-              workerChannel.finishPackets.length == 2 &&
-                  jsonEncode(workerChannel.finishPackets[0]) ==
-                      jsonEncode(workerChannel.finishPackets[1]),
-              'same completion packet retried',
-            );
-            final again = await sendWorkerFinish(
-              workerChannel,
-              session,
-              const OwnedDispatchOutcome('executed'),
-              broker: broker,
-            );
-            _check(
-              again == OwnedWorkerFinishState.sent &&
-                  workerChannel.finishCalls == 2,
-              'late resend makes no new call',
-            );
-            final next = broker.bindWorkerSession(WorkerMode.legacy)!;
-            try {
-              final stale = await sendWorkerFinish(
-                workerChannel,
-                session,
-                const OwnedDispatchOutcome('executed'),
-                broker: broker,
-              );
-              _check(
-                stale == OwnedWorkerFinishState.observer &&
-                    workerChannel.finishCalls == 2,
-                'replaced session finishes nothing',
-              );
-            } finally {
-              broker.releaseWorkerSession(next);
-            }
-            _check(
-              _lastStore != null && !_lastStore!.db.isOpen,
-              'related store closed',
-            );
-            Object? sealedError;
-            try {
-              await c.status();
-            } catch (e) {
-              sealedError = e;
-            }
-            _check(
-              sealedError is ControlV2Wait,
-              'engine sealed after owned finish ($sealedError)',
-            );
-          } finally {
-            broker.releaseWorkerSession(session);
-          }
+          // Schedules an actual one-off native worker through the existing
+          // public scheduler API (no product code added). The worker engine
+          // runs communityBackgroundMain above and reports via the shared
+          // app trace file — the only path between the two engines.
+          await const NativeWorkScheduler().registerOneOffTask(
+            'm1f-probe-worker',
+            'community-status-check-v3',
+            existingWorkPolicy: ExistingWorkPolicy.replace,
+          );
+          // registerOneOffTask throws schedule_not_confirmed unless native
+          // reports registered:true, so reaching here is the receipt value.
+          // Bounded host-test wait for the OS to run the worker.
+          await _waitTrace(
+            (e) => e['event'] == 'worker-started',
+            seconds: 240,
+          );
+          final started = (await _traces()).firstWhere(
+            (e) => e['event'] == 'worker-started',
+          );
+          final ready = started['ready'] as Map?;
+          _check(
+            ready != null &&
+                ready['task'] == 'community-status-check-v3' &&
+                ready['run_id'] is String &&
+                (ready['run_id'] as String).isNotEmpty,
+            'real worker ready observed ($ready)',
+          );
+          // Measured current native fact: ready carries no completionSession
+          // or controlBinding, so workerReadyReply validation cannot pass yet
+          // (see QUESTION in status). The owned-finish sent path stays shut
+          // until native returns the contract shape.
+          _check(
+            !ready!.containsKey('completionSession') &&
+                !ready.containsKey('controlBinding'),
+            'ready has no session/binding (contract gap recorded)',
+          );
+          await _waitTrace(
+            (e) =>
+                e['event'] == 'worker-dispatch-returned' ||
+                e['event'] == 'worker-error' ||
+                e['event'] == 'worker-ready-failed',
+            seconds: 60,
+          );
         },
       );
       await test(

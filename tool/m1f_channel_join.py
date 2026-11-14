@@ -40,7 +40,8 @@ try:
     # Only a newly installed dedicated fixture package, never an account/device app.
     adb('shell','pm','clear',PKG,stdout=subprocess.DEVNULL)
     adb('shell','am','start','-W','-n',f'{PKG}/com.fentanest.mysafetyreport.MainActivity',stdout=(OUT/'launch-before.log').open('w'))
-    before=wait_report('before');(OUT/'before.json').write_text(json.dumps(before,ensure_ascii=False,indent=2))
+    # The before phase schedules and awaits a real WorkManager worker run.
+    before=wait_report('before',600);(OUT/'before.json').write_text(json.dumps(before,ensure_ascii=False,indent=2))
     state=json.loads(private('files/m1f-join-state.json'));(OUT/'state.json').write_text(json.dumps(state,indent=2))
     if state.get('stage')!='restart-ready':raise RuntimeError('fixture did not reach process-restart boundary')
     if not state.get('dbUuid') or not state.get('ledgerEpoch'):raise RuntimeError('fixture state missing binding identity')
@@ -62,7 +63,7 @@ try:
                 'authRowsPreserved':after_cases.get('actual process restart preserves ledger DB identity and business SQL') is True}
     (OUT/'continuity.json').write_text(json.dumps(continuity,indent=2))
     cases=before.get('cases',[])+after.get('cases',[])
-    EXPECTED=16
+    EXPECTED=17
     missing=[c for c in cases if not isinstance(c,dict) or 'passed' not in c]
     summary={'serial':a.serial,'package':PKG,'passed':sum(c['passed'] for c in cases),'failed':sum(not c['passed'] for c in cases),
              'cases':cases,'continuity':continuity,'expected':EXPECTED}
