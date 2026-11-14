@@ -120,7 +120,7 @@ void main() {
     );
   });
 
-  test('corrupt row fails visibly instead of resetting to zero', () async {
+  test('corrupt row never resets to zero (reads fail visibly; revocation still lands)', () async {
     // P2-5: 읽기 실패는 0으로 추정하지 않고 예외로 드러낸다.
     await store.db.insert('meta', {
       'key': localCaptureOriginMetaKey,
@@ -134,10 +134,13 @@ void main() {
       recordLocalCaptureOrigin(store: store, scope: _scope()),
       throwsStateError,
     );
-    await expectLater(
-      bumpSharingRevocation(store: store),
-      throwsStateError,
-    );
+    // P2-17: 철회는 깨진 행 때문에 멈추지 않는다 — 그래도 0으로 되돌리지 않고, 지금까지의
+    // 어떤 값보다 큰 revision(시각 ms)으로 남긴다.
+    final at = DateTime.utc(2026, 11, 15, 5);
+    await bumpSharingRevocation(store: store, now: () => at);
+    final rev = await readStoredRevocationRevision(store.db);
+    expect(rev, isNot(0));
+    expect(rev, at.millisecondsSinceEpoch);
   });
 
   test('grant-less row reads none, key-less row reads unavailable', () async {
