@@ -35,7 +35,12 @@ class CampaignBarrierRegressionTest {
             f.call("dbResetObserved","handle" to parent,"observedDbUuid" to observation)
             val control=f.row("control","1")!!
             assertEquals("InProgress",control.text("resetState"));assertEquals(f.database,control.text("boundDbUuid"));assertFalse(control.has("resetTargetUuid"))
-            if(state=="Reserved")assertNull(f.row("participant",parent)) // never_entered, actual ACK/terminal GC
+            if(state=="Reserved") {
+                assertEquals("Ended",f.row("participant",parent)!!.text("state"))
+                assertFalse(f.row("participant",parent)!!.flag("originalEndConfirmed"))
+                assertEquals("Ended",f.call("end","handle" to parent).text("code"))
+                assertNull(f.row("participant",parent)) // only the original cleanup and its ACK permit GC
+            }
             try {f.call("enterOrCoalesceDriver","dbUuid" to f.database);fail("normal admission after mismatch")}catch(e:ControlError){assertEquals("StorageWait",e.code)}
             variants++
         }
