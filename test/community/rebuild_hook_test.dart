@@ -86,7 +86,7 @@ void main() {
       }
     });
 
-    test('mergeRebuildStaging: 병합만, 없는 행은 carry-forward', () async {
+    test('unscoped legacy rebuild merge is explicit rejection and preserves original staging', () async {
       sqfliteFfiInit();
       final dir = await Directory.systemTemp.createTemp('sr_t6_merge_');
       final store = await openStore(dir);
@@ -105,11 +105,12 @@ void main() {
             scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R0', trigger: 'rebuild', rebuildRunId: 'run1',
             store: store,);
-        final merged = await mergeRebuildStaging('run1', store: store);
-        expect(merged, equals(2));
+        final original=await store.db.query('report_latest_staging');
+        await expectLater(mergeRebuildStaging('run1',store:store),throwsUnsupportedError);
+        expect(await store.db.query('report_latest_staging'),original);
         final latest = await store.db.rawQuery(
             'SELECT source_report_id AS id FROM report_latest ORDER BY id');
-        expect(latest.map((r) => r['id']).toList(), equals(['R0', 'R1']));
+        expect(latest.map((r) => r['id']).toList(), equals(['R0']));
         // 영구 실패 R2 는 staging 에 없어 기존 행 그대로 (여기서는 없음).
         final r2 = await store.db.rawQuery(
             "SELECT * FROM report_latest WHERE source_report_id='R2'");

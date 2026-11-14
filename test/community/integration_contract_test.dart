@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // 통합 검수(2026-09-26)에서 추가: 병렬 작업 사이에 비어 있던 계약 검사.
 // - observations.json 의 event_decisions 7건(2026-09-28: status_correction 발급 중단, server_completed 합성 없음)
 // - manifest 요청·응답 계약(POST 본문, 형식 검증, total·중복·dataset/epoch·토큰 규칙) — PC 와 같은 규칙
@@ -450,7 +451,7 @@ void main() {
         );
 
         var sends = 0;
-        final uploader = CommunityUploader(
+        final uploader = CommunityUploader(sharing: AllowedSharing(),
           gate: _AlwaysFresh(),
           tokens: _Tok(),
           appMode: () async => AppMode.standalone,

@@ -1,0 +1,494 @@
+import 'dart:async';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:community_attestation/community_attestation.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/v3/app_runtime.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'normal_source_fixture.dart';
+import 'upload_test.dart' as wire;
+import '../auth/auth_fence_fixture.dart';
+import '../fake_account.dart';
+import '../ownership/common_status_test.dart' as ownership;
+
+class _Auth extends StubAuthService {
+  @override
+  Future<({String owner, String loginEpoch})?> workLogIdentity() async =>
+      (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope');
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async =>
+      const ExternalAuthSession(
+        ownerId: NormalSourceFixture.owner,
+        loginInstance: 'original-login-instance',
+        usable: true,
+      );
+}
+
+class _Units implements AuthBusinessUnitProvider {
+  _Units(this.port);
+  final WritePort port;
+  int started = 0, ended = 0;
+  @override
+  Future<T> withUnit<T>(
+    String uuid,
+    Future<T> Function(AuthExecutionContext) body,
+  ) async {
+    expect(uuid, 'db-1');
+    started++;
+    try {
+      return await AuthExecutionContext.run(port, body);
+    } finally {
+      ended++;
+    }
+  }
+}
+
+class _RuntimeUploader implements CommunityUploader {
+  _RuntimeUploader(this.run);
+  final Future<Map<String, int>> Function() run;
+  @override
+  Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    await run();
+    return const UploadRunResult(runId: 'synthetic', result: 'sent');
+  }
+
+  @override
+  Future<DateTime?> nextDueAt() async => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late NormalSourceFixture f;
+  late _Auth auth;
+  late _Units units;
+  late V3Http api;
+  late http.Client client;
+  int actual = 0, sequence = 0;
+  final routes = <String>[];
+  String? lock;
+  String? expectedCollector;
+  Completer<void>? holdRaw;
+  late Completer<void> rawStarted;
+  setUp(() async {
+    f = NormalSourceFixture();
+    await f.open();
+    auth = _Auth();
+    units = _Units(WritePort());
+    actual = sequence = 0;
+    routes.clear();
+    lock = null;
+    expectedCollector = null;
+    holdRaw = null;
+    rawStarted = Completer<void>();
+    await f.store.setMeta('db_incarnation', 'db-1');
+    await f.store.db.execute(AuthCommitFence.schema);
+    await f.store.db.insert('auth_authority', {
+      'id': 1,
+      'format_version': 1,
+      'db_incarnation': 'db-1',
+      'auth_generation': 1,
+      'phase': 'stable',
+      'owner_id': NormalSourceFixture.owner,
+      'login_instance': 'original-login-instance',
+    });
+    AuthCommitFenceBindings.businessUnits = units;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, (call) async {
+          final id = (call.arguments as Map)['lease_id'] as String;
+          if (call.method == 'authLockSessionAcquire') {
+            if (lock != null && lock != id) return false;
+            lock = id;
+            return true;
+          }
+          if (call.method == 'authLockSessionRelease') {
+            expect(lock, id);
+            lock = null;
+            return null;
+          }
+          throw MissingPluginException();
+        });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AndroidAttestationProvider.channel, (
+          call,
+        ) async {
+          expect(AuthExecutionContext.current, isNotNull);
+          expect(units.port.open, 0);
+          if (call.method == 'nextSequence') return ++sequence;
+          if (call.method == 'sign') {
+            return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+          }
+          throw MissingPluginException();
+        });
+    client = MockClient((request) async {
+      actual++;
+      expect(
+        AuthExecutionContext.current,
+        isNotNull,
+        reason: 'normal runtime never sends unitless',
+      );
+      expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+      expect(
+        (await f.store.leaseRow('personal_sync'))?['owner'],
+        expectedCollector,
+      );
+      expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
+      final route = request.url.path.split('/functions/v1/').last;
+      routes.add(route);
+      final body =
+          (jsonDecode(
+                    utf8.decode(
+                      request.headers['content-encoding'] == 'gzip'
+                          ? gzip.decode(request.bodyBytes)
+                          : request.bodyBytes,
+                    ),
+                  )
+                  as Map)
+              .cast<String, Object?>();
+      final Map<String, Object?> response;
+      if (route == 'community-account/status') {
+        response = {'account_upload': ownership.allowedCtl('8')};
+      } else if (route == 'community-ingest-v3/ownership-status') {
+        response = ownership.page();
+      } else {
+        response = await f.server.post(
+          route,
+          body,
+          compressed: route == 'community-ingest-v3',
+        );
+      }
+      if (route == 'community-ingest-v3' && holdRaw != null) {
+        if (!rawStarted.isCompleted) rawStarted.complete();
+        await holdRaw!.future;
+      }
+      return http.Response(jsonEncode(response), 200);
+    });
+    api = V3Http(
+      origin: 'https://example.supabase.co',
+      publicKey: 'synthetic',
+      client: client,
+      token: ({rejected}) async => 'synthetic',
+      current: () async => true,
+    );
+  });
+  tearDown(() async {
+    expect(units.port.open, 0);
+    expect(lock, isNull);
+    AuthCommitFenceBindings.businessUnits = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AndroidAttestationProvider.channel, null);
+    client.close();
+    await f.close();
+  });
+  V3AppRuntime runtime({
+    bool inject = true,
+    SyncSqlParticipation? participation,
+  }) => V3AppRuntime.forTesting(
+    auth: auth,
+    identity: (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope'),
+    client: client,
+    api: api,
+    store: f.store,
+    sharing: inject ? f.sharing : null,
+    participation: participation,
+    testUploadSession: () async {
+      expect(AuthExecutionContext.current, isNotNull);
+      return wire.issued();
+    },
+  );
+  Future<Map<String, int>> upload(V3AppRuntime value) => value.upload(
+    f.context,
+    '2.7.5',
+    'realtime',
+    ownsLease: () async =>
+        throw StateError('raw external lease writer forbidden'),
+    leaseOwner: 'synthetic-lease',
+  );
+  test(
+    'unwired runtime fails before SQL/session/HTTP and cannot fabricate a unit',
+    () async {
+      await expectLater(
+        upload(runtime(inject: false)),
+        throwsA(
+          isA<V3Failure>().having(
+            (e) => e.code,
+            'code',
+            'sharing_service_required',
+          ),
+        ),
+      );
+      expect(actual, 0);
+      expect(units.started, 0);
+      expect(sequence, 0);
+    },
+  );
+  test('missing native provider fails closed before session or HTTP', () async {
+    AuthCommitFenceBindings.businessUnits = null;
+    await expectLater(
+      upload(runtime()),
+      throwsA(
+        isA<V3Failure>().having(
+          (e) => e.code,
+          'code',
+          'native_execution_unavailable',
+        ),
+      ),
+    );
+    expect(actual, 0);
+    expect(sequence, 0);
+  });
+  test(
+    'normal runtime journal to actual HTTP and terminal receipt uses original common unit',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'current-json');
+      final outcome = await upload(runtime());
+      expect(outcome['acked'], 1);
+      expect(outcome['published'], 1);
+      expect(units.started, 1);
+      expect(units.ended, 1);
+      expect(units.port.begin, greaterThan(0));
+      expect(units.port.begin, units.port.end);
+      expect(f.server.sent, hasLength(1));
+      final event = ((f.server.sent.single['events'] as List).single as Map);
+      final snapshot = (await f.source.load(f.id(1))).snapshot!;
+      expect(
+        (event['raw'] as Map)['sha256'],
+        (snapshot['raw'] as Map)['sha256'],
+      );
+      expect(event['supplement_sha256'], snapshot['supplement_sha256']);
+      expect(
+        (await f.state.read('receipt:${event['event_id']}'))!['_validated'],
+        isTrue,
+      );
+      expect(routes, contains('community-ingest-v3'));
+      expect(actual, greaterThan(1));
+      expect(
+        (await f.store.leaseRow('personal_sync'))?['owner'],
+        expectedCollector,
+      );
+    },
+  );
+  test(
+    'next government response is held while prior saved JSON obtains actual ACK and receipt',
+    () async {
+      await f.seed(1);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      addTearDown(() {
+        CommunityUploadHooks.wakeParticipatingUpload = null;
+        CommunityUploadHooks.prepareCollectionUploadPump = null;
+      });
+      final acked = Completer<void>(), governmentNext = Completer<void>();
+      controller.start(
+        () async => _RuntimeUploader(() => upload(runtime())),
+        sharing: f.sharing,
+        buildParticipating: (permit) async => _RuntimeUploader(() async {
+          final outcome = await upload(runtime(participation: permit));
+          if (outcome['acked'] == 1 && !acked.isCompleted) acked.complete();
+          return outcome;
+        }),
+      );
+      await controller.idle();
+      CommunityUploadHooks.wakeParticipatingUpload =
+          controller.wakeWithParticipation;
+      var collectorEnded = false;
+      final collecting = SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(() async {
+          expectedCollector =
+              (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+          await f.observe(1, 'new-json');
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await governmentNext.future;
+        }),
+        null,
+        openStore: () async => f.store,
+      ).whenComplete(() => collectorEnded = true);
+      await acked.future;
+      expect(collectorEnded, isFalse);
+      expect(f.server.sent, hasLength(1));
+      final event = ((f.server.sent.single['events'] as List).single as Map);
+      expect(
+        (await f.state.read('receipt:${event['event_id']}'))!['state'],
+        'published',
+      );
+      expect(
+        (await f.store.leaseRow('personal_sync'))!['owner'],
+        expectedCollector,
+      );
+      governmentNext.complete();
+      await collecting;
+      await controller.idle();
+      expectedCollector = null;
+      expect(units.port.open, 0);
+    },
+  );
+  test(
+    'shared raw HTTP is held while the next personal save proceeds under the unchanged collector lease',
+    () async {
+      await f.seed(2);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      addTearDown(() {
+        CommunityUploadHooks.wakeParticipatingUpload = null;
+        CommunityUploadHooks.prepareCollectionUploadPump = null;
+      });
+      controller.start(
+        () async => _RuntimeUploader(() => upload(runtime())),
+        sharing: f.sharing,
+        buildParticipating: (permit) async =>
+            _RuntimeUploader(() => upload(runtime(participation: permit))),
+      );
+      await controller.idle();
+      CommunityUploadHooks.wakeParticipatingUpload =
+          controller.wakeWithParticipation;
+      holdRaw = Completer<void>();
+      final storedSecond = Completer<void>(),
+          governmentNext = Completer<void>();
+      final collecting = SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(() async {
+          final lease = (await f.store.leaseRow('personal_sync'))!;
+          expectedCollector = lease['owner'] as String;
+          await f.observe(1, 'first');
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await rawStarted.future;
+          await f.observe(2, 'second');
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          expect(await f.store.leaseRow('personal_sync'), lease);
+          expect(units.port.open, 0);
+          storedSecond.complete();
+          await governmentNext.future;
+        }),
+        null,
+        openStore: () async => f.store,
+      );
+      await storedSecond.future;
+      expect((await f.source.load(f.id(2))).snapshot, isNotNull);
+      expect(f.server.sent, hasLength(1));
+      holdRaw!.complete();
+      await controller.idle();
+      expect(f.server.sent, hasLength(2));
+      governmentNext.complete();
+      await collecting;
+      expectedCollector = null;
+      expect(units.port.open, 0);
+    },
+  );
+  for (final cut in [
+    'seal',
+    'work-revision',
+    'access-revision',
+    'binding',
+    'db-incarnation',
+    'auth-generation',
+  ]) {
+    test(
+      'late actual runtime ACK after $cut cannot write; immutable batch remains for recovery',
+      () async {
+        await f.seed(1);
+        final errors = <Object>[];
+        final controller = CommunityUploadController(
+          onFailure: (e, s) => errors.add(e),
+        );
+        addTearDown(controller.stop);
+        addTearDown(() {
+          CommunityUploadHooks.wakeParticipatingUpload = null;
+          CommunityUploadHooks.prepareCollectionUploadPump = null;
+        });
+        controller.start(
+          () async => _RuntimeUploader(() => upload(runtime())),
+          sharing: f.sharing,
+          buildParticipating: (permit) async =>
+              _RuntimeUploader(() => upload(runtime(participation: permit))),
+        );
+        await controller.idle();
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+        holdRaw = Completer<void>();
+        final governmentNext = Completer<void>();
+        final collecting = SyncOperationAdmission.runPersonal(
+          () => SyncEngine.withCollectionUploadPump(() async {
+            expectedCollector =
+                (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+            await f.observe(1, 'one-accepted-body');
+            await SyncEngine.finishCollectionUpload(isRebuild: true);
+            await governmentNext.future;
+          }),
+          null,
+          openStore: () async => f.store,
+        );
+        await rawStarted.future;
+        final original = f.server.sent.single;
+        final id = ((original['events'] as List).single as Map)['event_id'];
+        expect(await f.state.read('batch:$id'), original);
+        if (cut == 'seal') {
+          governmentNext.complete();
+          await collecting;
+          expectedCollector = null;
+        }
+        if (cut == 'work-revision') {
+          await f.store.setMeta('work_generation', '1');
+        }
+        if (cut == 'access-revision') {
+          await f.store.setMeta('access_explicit_denial_v1', 'consent_revoked');
+          await f.store.setMeta('access_denial_revision_v1', '1');
+        }
+        if (cut == 'binding') {
+          await f.store.setContext({
+            ...f.context,
+            'connection_id': '77777777-7777-4777-8777-777777777777',
+            'writer_epoch': 8,
+          });
+        }
+        if (cut == 'db-incarnation') {
+          await f.store.setMeta('db_incarnation', 'db-2');
+        }
+        if (cut == 'auth-generation') {
+          await f.store.db.update('auth_authority', {
+            'auth_generation': 2,
+          }, where: 'id=1');
+        }
+        holdRaw!.complete();
+        await controller.idle();
+        expect(errors, isNotEmpty);
+        expect(await f.state.read('batch:$id'), original);
+        expect(await f.state.read('ack:$id'), isNull);
+        expect(await f.state.read('tracking:$id'), isNull);
+        expect(await f.state.entries('settlement:'), isEmpty);
+        expect(units.port.open, 0);
+        if (!governmentNext.isCompleted) {
+          governmentNext.complete();
+          await collecting;
+          expectedCollector = null;
+        }
+        if (cut == 'seal') {
+          // A later independent attempt is allowed only after the original owner
+          // ended. It replays the retained exact request, not a replacement UUID.
+          holdRaw = null;
+          controller.wake('recovery');
+          await controller.idle();
+          expect(f.server.sent, hasLength(2));
+          expect(f.server.sent.last, original);
+          expect(
+            f.server.originals,
+            hasLength(1),
+            reason: 'one server-side event effect',
+          );
+          expect((await f.state.read('receipt:$id'))!['state'], 'published');
+        }
+      },
+    );
+  }
+}

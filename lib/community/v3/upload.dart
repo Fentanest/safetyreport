@@ -1,5 +1,4 @@
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
-import '../challenge/challenge_join.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import '../attestation/session_contract.dart';
@@ -10,10 +9,11 @@ import 'persistence.dart';
 import 'wire.dart';
 import 'settlement.dart';
 import 'metadata.dart';
-import 'campaign_target.dart';
+import 'retired_product_origins.dart';
 import 'legacy_outbox.dart';
 import 'product_authority.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
+import 'binding_recovery.dart';
 import '../ownership/upload_gate.dart';
 export 'settlement.dart';
 
@@ -47,7 +47,9 @@ class V3Upload {
     this.renewRejectedSession = false,
     this.journalEvidence,
     this.legacyCurrent,
-    this.challenge,
+    // Historical source compatibility only. No product object is retained or
+    // consumed; CONTROL removes its callers with the retired product runners.
+    Object? challenge,
     this.legacySelection,
     this.ownershipRules,
     DateTime Function()? now,
@@ -60,9 +62,6 @@ class V3Upload {
   journalEvidence;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
 
-  /// M1e: stores an ACK's challenge in the same transaction as the ACK.
-  /// Null keeps the lane exactly as before (tests, tools).
-  final V3ChallengeJoin? challenge;
   final LegacySelectionExecutor? legacySelection;
   final bool renewRejectedSession;
   final V3Api api;
@@ -101,6 +100,11 @@ class V3Upload {
     // 다르면 덮어쓰지 않고 실패한다 (호출자는 unresolved로 둔다).
     int? revisionOverride,
   }) async {
+    if (headNamespace.isNotEmpty ||
+        revisionOverride != null ||
+        RetiredProductOrigins.productEvent(rawEvent)) {
+      throw StateError('feature_retired');
+    }
     final rawMap = rawEvent['raw'];
     final rawSha = rawMap is Map ? rawMap['sha256'] : null;
     final suppSha = rawEvent['supplement_sha256'];
@@ -232,6 +236,7 @@ class V3Upload {
     final needsFresh = owed != null && await state.read(owedMarker!) == null;
     if (!repaired &&
         !needsFresh &&
+        candidate?['_lineage_changed'] != true &&
         h != null &&
         h['content'] == content &&
         h['binding'] == bindingHash &&
@@ -513,6 +518,13 @@ class V3Upload {
     List<V3QueueObservation> observations = const [],
     String? accountId,
   }) async {
+    if (purpose != 'upload' ||
+        headNamespace.isNotEmpty ||
+        campaignGeneration != null ||
+        manifestVersion != null ||
+        revisionOverrides != null) {
+      throw const V3Failure('feature_retired', retryable: false);
+    }
     try {
       for (var renewal = 0; ; renewal++) {
         try {
@@ -592,7 +604,12 @@ class V3Upload {
   }) async {
     await fence();
     V3Failure? ownershipHold;
-    if (api is OwnershipAwareV3Api) {
+    // Local-only settlement/idle discovery must not fetch a snapshot/session.
+    // Pending batches and due receipts still enter the same ownership gates.
+    final at=now();
+    final due=inputs.isEmpty?await v3NextDue(state,now:at):at;
+    final networkDue=due!=null && !due.isAfter(at);
+    if (networkDue && api is OwnershipAwareV3Api) {
       try {
         await (api as OwnershipAwareV3Api).checkOwnership({
           'connection_id': binding?['connection_id'],
@@ -612,7 +629,7 @@ class V3Upload {
     // The ONE entrance for the own snapshot of an allowed account on the lane:
     // none applied / stale => one ownership-status read (cold Worker/wake units
     // have no foreground status before them). Failure keeps the old state.
-    if (ownershipRules == null && api is OwnershipRulesV3Api) {
+    if (networkDue && ownershipRules == null && api is OwnershipRulesV3Api) {
       await (api as OwnershipRulesV3Api).refreshOwnershipRulesIfDue();
     }
     var rules = await _resolveRules();
@@ -624,24 +641,8 @@ class V3Upload {
       ];
     }
     final result = V3UploadResult();
-    final campaignAudit = V3CampaignTargets(
-      state: state,
-      run: purpose == 'campaign' ? await runId() : '',
-      dataset: datasetKey,
-      account: accountId,
-      binding: binding,
-      generation: campaignGeneration,
-      manifest: manifestVersion,
-      revisions: revisionOverrides,
-      attemptSeq: campaignAttemptOfNamespace(headNamespace),
-    );
-    final campaign = purpose == 'campaign' ? campaignAudit : null;
-    await campaignAudit.prepare(campaign == null ? const [] : inputs);
-    final selectedNormalEvents = <String>{};
-    bool eventAllowed(String id) => campaign != null
-        ? campaignAudit.allowsEvent(id)
-        : campaignAudit.allowsOutsideCampaign(id) ||
-              selectedNormalEvents.contains(id);
+    final retiredOrigins = await RetiredProductOrigins.read(state);
+    bool eventAllowed(String id) => retiredOrigins.allows(id);
     if (ownershipHold != null) {
       // Upload restriction does not hide already stored ACK/receipt evidence.
       // Read-only receipt queries remain bounded and no new event is selected.
@@ -652,7 +653,7 @@ class V3Upload {
           result,
           datasetKey,
           pollStoredReceipts: pollStoredReceipts,
-          eventAllowed: campaignAudit.allowsOutsideCampaign,
+          eventAllowed: retiredOrigins.allows,
         );
       }
       result['ownership_blocked'] = 1;
@@ -766,6 +767,47 @@ class V3Upload {
     final waitingSources = <String>{};
     final countedInactive = <String>{};
     final batches = await state.entries('batch:');
+    final deferredBinding =
+        <
+          ({String id, Map<String, Object?> body, Map<String, Object?>? event})
+        >[];
+    Future<void> recoverBinding(
+      String id,
+      Map<String, Object?> body,
+      Map<String, Object?>? originalEvent,
+    ) async {
+      final recovered = await V3BindingRecovery(
+        state: state,
+        api: api,
+        current: current,
+        now: now,
+      ).resolve(id, dataset: datasetKey, owner: accountId, binding: binding!);
+      if (recovered.disposition == V3BindingDisposition.notReceived) {
+        await _transition(id, body, await state.read('ack:$id'), (tx) async {
+          await tx.write('superseded:$id', body);
+          await tx.remove('batch:$id');
+        });
+      } else {
+        final source = originalEvent?['source_report_id'];
+        final changedInput = inputs.any(
+          (input) =>
+              input['source_report_id'] == source &&
+              ((input['raw'] as Map?)?['sha256'] !=
+                      (originalEvent?['raw'] as Map?)?['sha256'] ||
+                  input['supplement_sha256'] !=
+                      originalEvent?['supplement_sha256']),
+        );
+        if (source is String &&
+            (!changedInput ||
+                recovered.disposition == V3BindingDisposition.unresolved)) {
+          waitingSources.add(source);
+        }
+        if (recovered.disposition != V3BindingDisposition.complete) {
+          result['waiting'] = result['waiting']! + 1;
+        }
+      }
+    }
+
     for (final entry in (await state.entries('quarantined:')).entries) {
       final id = entry.key.substring('quarantined:'.length);
       await fence();
@@ -799,6 +841,41 @@ class V3Upload {
     for (final entry in batches.entries) {
       await fence();
       final id = entry.key.substring('batch:'.length), body = entry.value;
+      if (body['purpose'] == 'campaign') continue;
+      final originalEvent = _singleEvent(body);
+      // Recovery changes binding policy only. It cannot grant malformed old
+      // request bytes permission to make even a receipt HTTP request. Apply
+      // the original scope/shape/ACK classifier with the ORIGINAL binding first.
+      final originalDecision = await _decide(
+        id,
+        body,
+        await state.read('ack:$id'),
+        datasetKey,
+        compactV3Binding(body),
+        accountId,
+      );
+      if (['resend', 'finalize'].contains(originalDecision.kind) &&
+          purpose == 'upload' &&
+          headNamespace.isEmpty &&
+          binding != null &&
+          body['purpose'] == 'upload' &&
+          body['consent_grant_id'] == binding['consent_grant_id'] &&
+          (body['connection_id'] != binding['connection_id'] ||
+              body['writer_epoch'] != binding['writer_epoch']) &&
+          !await v3IsInactive(state, id) &&
+          eventAllowed(id)) {
+        final source = originalEvent?['source_report_id'];
+        if (inputs.isNotEmpty &&
+            !inputs.any((input) => input['source_report_id'] == source)) {
+          // A different source's unresolved request cannot put receipt HTTP
+          // ahead of this newly saved JSON. Its original obligation remains
+          // durable and is recovered below, after fresh sends in THIS run.
+          deferredBinding.add((id: id, body: body, event: originalEvent));
+        } else {
+          await recoverBinding(id, body, originalEvent);
+        }
+        continue;
+      }
       final inactive = await v3IsInactive(state, id);
       final cached = inactive ? null : await state.read('ack:$id');
       final decision = await _decide(
@@ -886,6 +963,7 @@ class V3Upload {
         continue;
       }
       final body = saved.cast<String, Object?>();
+      if (body['purpose'] == 'campaign') continue;
       // I10e: session renewal is not evidence that disambiguates a target.
       if (!eventAllowed(id)) {
         result['waiting'] = result['waiting']! + 1;
@@ -1007,77 +1085,25 @@ class V3Upload {
       }
       if (waitingSources.contains(input['source_report_id'])) continue;
       try {
-        Map<String, Object?>? e;
-        if (campaign != null) {
-          final evidence = await journalEvidence?.call(input);
-          await fence();
-          try {
-            e = await campaign.select(input, (tx, target) async {
-              final selector = V3Upload(
-                api: api,
-                state: tx,
-                session: session,
-                sequence: sequence,
-                sign: sign,
-                current: () async => true,
-                runId: runId,
-                headNamespace: target.headNamespace,
-                now: now,
-                journalEvidence: (_) async => evidence,
-              ).._reuploadOwed = _reuploadOwed;
-              try {
-                return await selector.event(
-                  input,
-                  binding: binding,
-                  revisionOverride: target.revision,
-                );
-              } on StateError catch (error) {
-                throw _SelectionDeferred(error);
-              }
-            });
-          } on _SelectionDeferred catch (deferred) {
-            throw deferred.original;
-          }
-        } else {
-          e = await _selectAndLink(
-            input,
-            remaining,
-            binding,
-            revisionOverrides?[input['source_report_id'] as String],
-          );
+        if (RetiredProductOrigins.productEvent(input)) {
+          result['blocked'] = result['blocked']! + 1;
+          continue;
         }
+        final e = await _selectAndLink(
+          input,
+          remaining,
+          binding,
+          revisionOverrides?[input['source_report_id'] as String],
+        );
         if (e == null) {
           result['waiting'] = result['waiting']! + 1;
           continue;
         }
         final id = e['event_id'] as String;
         if (await v3IsInactive(state, id)) continue;
-        if (campaign == null && !campaignAudit.isCampaignEvent(id)) {
-          selectedNormalEvents.add(id);
-        }
-        if (!eventAllowed(id)) {
+        if (!eventAllowed(id) || RetiredProductOrigins.productEvent(e)) {
           result['waiting'] = result['waiting']! + 1;
           continue;
-        }
-        if (campaign != null) {
-          final body = await state.read('batch:$id');
-          if (body != null) {
-            final cached = await state.read('ack:$id');
-            final decision = await _decide(
-              id,
-              body,
-              cached,
-              datasetKey,
-              binding,
-              accountId,
-            );
-            if (decision.kind == 'finalize') {
-              if (!await _finalize(id, body, cached!, settleEvent)) continue;
-            } else if (decision.kind != 'resend') {
-              result['waiting'] = result['waiting']! + 1;
-              continue;
-            }
-          }
         }
         events[id] = e;
       } on StateError catch (error) {
@@ -1117,7 +1143,24 @@ class V3Upload {
     // Stored batch/renewal events (not only fresh inputs) are judged by the
     // same rules; the HTTP boundary re-checks after any refresh.
     final heldRules = rules;
-    for (final e in events.values) {
+    // Normal selected sources lead the HTTP order, including their original
+    // batch/renewal. Other sources cannot make old failures a fresh prerequisite.
+    final ordered = <Map<String, Object?>>[];
+    final used = <String>{};
+    if (purpose == 'upload' && headNamespace.isEmpty) {
+      for (final input in inputs.take(20)) {
+        for (final event in events.values) {
+          if (event['source_report_id'] == input['source_report_id'] &&
+              used.add(event['event_id'] as String)) {
+            ordered.add(event);
+          }
+        }
+      }
+    }
+    for (final event in events.values) {
+      if (used.add(event['event_id'] as String)) ordered.add(event);
+    }
+    for (final e in ordered) {
       await fence();
       final id = e['event_id'] as String;
       // I10e common boundary: every producer (batch, renewal, fresh) reaches
@@ -1167,10 +1210,7 @@ class V3Upload {
                 session: issued,
                 events: [e],
                 sequence: await sequence(issued.sessionId),
-                runId:
-                    origin?['run_id'] as String? ??
-                    campaign?.run ??
-                    await runId(),
+                runId: origin?['run_id'] as String? ?? await runId(),
                 version: version,
                 trigger: trigger,
                 purpose: origin?['purpose'] as String? ?? purpose,
@@ -1192,7 +1232,6 @@ class V3Upload {
             await fence();
             final canonical = body;
             await v3Atomic(state, (tx) async {
-              await recordCampaignRequest(tx, canonical);
               await tx.write('batch:$id', canonical);
             });
           }
@@ -1207,7 +1246,6 @@ class V3Upload {
           );
           if (decision.kind != 'resend') continue;
           await fence();
-          await v3Atomic(state, (tx) => recordCampaignRequest(tx, body!));
           ack = await api.post('community-ingest-v3', body, compressed: true);
           try {
             validateV3Ack(ack, body, v3HashForRequest(body));
@@ -1339,6 +1377,13 @@ class V3Upload {
           state,
           (tx) => settleEvent(tx, e, id, 'delivered', 'tracking:$id'),
         );
+      }
+    }
+    for (final pending in deferredBinding) {
+      if (await networkAllowed()) {
+        await recoverBinding(pending.id, pending.body, pending.event);
+      } else {
+        result['waiting'] = result['waiting']! + 1;
       }
     }
     await fence();
@@ -1562,7 +1607,6 @@ class V3Upload {
         quarantinedAtMs: now().millisecondsSinceEpoch,
         observation: observation,
       );
-      await challenge?.recordQuarantined(tx, id, ack);
       final source = observation?['source_report_id'];
       if (source is String) {
         await settle(
@@ -1644,12 +1688,6 @@ class V3Upload {
         });
       }
       await tx.write('ack:$id', ack);
-      await challenge?.applyAtAckTx(
-        tx,
-        ack: ack,
-        body: body,
-        ackKey: 'ack:$id',
-      );
       await writeV3Metadata(tx, 'tracking:$id', tracking);
       final receipt = await tx.read('receipt:$id');
       if (row['status'] != 'rejected' && !_terminalPublished(receipt)) {
@@ -1661,7 +1699,6 @@ class V3Upload {
         await tx.remove('receipt_due:$id');
       }
       await settle(tx, e, id, 'delivered', 'tracking:$id');
-      await recordCampaignDelivery(tx, id);
       await tx.remove('batch:$id');
     });
     if (changed &&
@@ -1691,17 +1728,6 @@ class V3Upload {
       final key = 'late_ack:$id:${v3Hash(ack)}';
       if (await tx.read(key) != null) return;
       await tx.write(key, ack);
-      final join = challenge;
-      if (join == null) return;
-      if (verified) {
-        await join.applyAtAckTx(tx, ack: ack, body: body, ackKey: key);
-      } else {
-        await join.applyUnverified(
-          tx,
-          ackKey: key,
-          unknownProtocol: unknownProtocol,
-        );
-      }
     });
   }
 
@@ -1988,8 +2014,8 @@ String _failureTransition(V3Failure error) {
   return 'wait';
 }
 
-/// Domain waits must roll back selection but remain per-item waits, not a
-/// storage failure that aborts unrelated healthy work (I4/I9).
+/// Domain selection waits roll back the original shared SQL transaction and
+/// remain per-source waits, including retained legacy origin selection.
 class _SelectionDeferred extends V3Failure {
   _SelectionDeferred(this.original)
     : super('selection_deferred', retryable: false);

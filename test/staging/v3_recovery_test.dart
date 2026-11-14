@@ -1,3 +1,4 @@
+import '../community/sharing_fixture.dart';
 import 'dart:io';
 import 'dart:async';
 import 'dart:typed_data';
@@ -111,23 +112,23 @@ void main() {
       await CommunityStore.closeForTest(store.path);
       await reopen();
       expect(
-        await recoveryDue(store, now: now.add(const Duration(seconds: 2))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(seconds: 2))),
         true,
       );
       await run(api, now);
       expect(api.sent[1], api.sent[0]);
       expect(
-        await recoveryDue(store, now: now.add(const Duration(minutes: 14))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(minutes: 14))),
         false,
       );
       expect(
-        await recoveryDue(store, now: now.add(const Duration(minutes: 16))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(minutes: 16))),
         true,
       );
       api.receiptState = 'published';
       await run(api, now.add(const Duration(minutes: 16)));
       expect(
-        await recoveryDue(store, now: now.add(const Duration(days: 1))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(days: 1))),
         false,
       );
     },
@@ -142,22 +143,22 @@ void main() {
       await CommunityStore.closeForTest(store.path);
       await reopen();
       expect(
-        await recoveryDue(store, now: now.add(const Duration(minutes: 19))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(minutes: 19))),
         false,
       );
       expect(
-        await recoveryDue(store, now: now.add(const Duration(minutes: 21))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(minutes: 21))),
         true,
       );
       auth.owner = 'other';
       expect(
-        await recoveryDue(store, now: now.add(const Duration(days: 1))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(days: 1))),
         false,
       );
       auth.owner = 'owner';
       await store.rotateDataset('test');
       expect(
-        await recoveryDue(store, now: now.add(const Duration(days: 1))),
+        await recoveryDue(store, sharing: AllowedSharing(), now: now.add(const Duration(days: 1))),
         false,
       );
     },

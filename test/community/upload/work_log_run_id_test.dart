@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // D26수정: work_log run_id는 실행마다 고유 id다(native recover가 keyed 재사용의
 // interrupted를 소실시키므로). uploader run·envelope는 keyed run id를 유지한다.
 // lease가 선점되어 있으면 실행 자체가 시작되지 않으므로 work_log 행이 조용히
@@ -107,7 +108,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader() => CommunityUploader(
+  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,

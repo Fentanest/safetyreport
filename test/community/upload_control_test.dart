@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // 업로드 장애 대응 UC-1 시나리오 (요청서 §12-A) — 실제 업로더·ingest 클라이언트 + 가짜 HTTP 계층·시계·난수.
 //
 // PC tests/test_community_upload_control.py 와 같은 시나리오·같은 기대값(대기 시각·결과 코드·행 상태).
@@ -167,7 +168,7 @@ class Harness {
     return http.Response.bytes(utf8.encode(body), status, headers: respHeaders);
   });
 
-  CommunityUploader uploader({int budget = runMaxRequests, int limit = maxBodyBytes}) => CommunityUploader(
+  CommunityUploader uploader({int budget = runMaxRequests, int limit = maxBodyBytes}) => CommunityUploader(sharing: AllowedSharing(),
         gate: gate,
         tokens: tokens,
         appMode: () async => AppMode.standalone,
@@ -424,7 +425,7 @@ void main() {
     expect(due, at((await h.control())!['next_attempt_at']));
     h.responder = (env, _) => ackBody(env['events'] as List);
     final controller = CommunityUploadController(now: () => h.now);
-    controller.start(() async => h.uploader());
+    controller.start(() async => h.uploader(), sharing:AllowedSharing());
     await controller.idle();
     expect(h.requests.length, 1, reason: '시각 전에는 깨지 않는다');
     expect(controller.scheduledAt, due);
@@ -522,7 +523,7 @@ void main() {
         headers['Authorization'] == 'Bearer tok2' ? ackBody(env['events'] as List) : errBody(401, 'auth_required');
     final sleeps = <(int, Duration)>[];
     var clock = 0;
-    final u = CommunityUploader(
+    final u = CommunityUploader(sharing: AllowedSharing(),
       gate: h.gate,
       tokens: h.tokens,
       appMode: () async => AppMode.standalone,
@@ -865,7 +866,7 @@ void main() {
   test('client and demo modes never send or record', () async {
     await h.capture('R1');
     for (final (mode, demo) in [(AppMode.server, false), (AppMode.standalone, true)]) {
-      final u = CommunityUploader(
+      final u = CommunityUploader(sharing: AllowedSharing(),
         gate: h.gate,
         tokens: h.tokens,
         appMode: () async => mode,

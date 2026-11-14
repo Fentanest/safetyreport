@@ -1,3 +1,6 @@
+import '../support/rebuild_personal_commit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 // 초기화 상태기계 — 가짜 엔진·백업 주입 (G01·G02·G05·G06·G07·G12·G16 해당 부분).
 import 'dart:io';
@@ -52,12 +55,16 @@ class _FakeEngine extends RebuildEngine {
             'penalty_points': '',
             'progress_status': '처리중',
           },
-          scope: await UploadScope.read(projectNamespace: 'fixture', store: store),
+          scope: await UploadScope.read(
+            projectNamespace: 'fixture',
+            store: store,
+          ),
           sourceReportId: id,
           trigger: 'rebuild',
           rebuildRunId: runId,
           store: store,
         );
+        await saveSyntheticRebuildCommit(store!, runId, id);
         await store!.db.insert('rebuild_items', {
           'run_id': runId,
           'source_report_id': id,
@@ -73,7 +80,18 @@ class _FakeEngine extends RebuildEngine {
       }
     }
     await afterItems?.call(runId);
-    return result;
+    final cumulative =
+        (await store!.db.rawQuery(
+              "SELECT COUNT(*) n FROM rebuild_items WHERE run_id=? AND state='fetched'",
+              [runId],
+            )).single['n']
+            as int;
+    return RebuildRunOutcome(
+      listComplete: result.listComplete,
+      fetched: cumulative,
+      permanentFailures: result.permanentFailures,
+      orphanCount: result.orphanCount,
+    );
   }
 }
 
@@ -105,6 +123,7 @@ class _WaitingEngine extends _FakeEngine {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
   late Directory tmp;
@@ -113,6 +132,9 @@ void main() {
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('rebuild_state_test');
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(tmp.path);
+    SharedPreferences.setMockInitialValues({});
     dbPath = '${tmp.path}/community.db';
     store = await CommunityStore.open(
       path: dbPath,
@@ -122,6 +144,7 @@ void main() {
 
   tearDown(() async {
     CommunityRebuildGuard.active = false;
+    await LocalDbService.closeDb();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
@@ -140,6 +163,7 @@ void main() {
     engine ??= _FakeEngine();
     engine.store = store;
     final rebuild = CommunityRebuild(
+      personalCheck: () async => RebuildPersonalAccess.ready,
       store: store,
       progressClock: progressClock,
       stallTimeout: stallTimeout,
@@ -454,134 +478,61 @@ void main() {
     expect(CommunityRebuildGuard.active, isFalse);
   });
 
-  test('G02: gate not fresh blocks before manifest and engine', () async {
-    var manifestCalls = 0;
-    final engine = _FakeEngine();
-    final rebuild = makeRebuild(
-      engine: engine,
-      gateFresh: () async => false,
-      manifestCheck: () async {
-        manifestCalls++;
-        return const ManifestResult(ManifestStatus.ok);
-      },
-    );
-    expect(await rebuild.start(confirmedBy: 'user'), isFalse);
-    expect(rebuild.state, RebuildStates.prerequisitesRequired);
-    expect(manifestCalls, 0);
-    expect(engine.runs, isEmpty);
-  });
-
-  test('G05: manifest failure blocks engine start', () async {
-    final engine = _FakeEngine();
-    final rebuild = makeRebuild(
-      engine: engine,
-      manifestCheck: () async =>
-          const ManifestResult(ManifestStatus.invalidResponse),
-    );
-    expect(await rebuild.start(confirmedBy: 'user'), isFalse);
-    expect(
-      (rebuild.job?['last_error'] as String?),
-      'manifest_invalid_response',
-    );
-    expect(engine.runs, isEmpty);
-  });
-
-  test('manifest exception is retryable and resumes the same job', () async {
-    final engine = _FakeEngine();
-    var available = false;
-    final rebuild = makeRebuild(
-      engine: engine,
-      manifestCheck: () async {
-        if (!available) throw TimeoutException('manifest');
-        return const ManifestResult(ManifestStatus.ok);
-      },
-    );
-    expect(await rebuild.start(confirmedBy: 'user'), isFalse);
-    expect(rebuild.state, RebuildStates.waitingRetry);
-    expect(rebuild.job?['last_error'], 'manifest_network');
-    expect(engine.runs, isEmpty);
-    final runId = rebuild.job?['run_id'];
-    available = true;
-    expect(await rebuild.start(confirmedBy: 'resume'), isTrue);
-    expect(rebuild.job?['run_id'], runId);
-    expect(engine.runs, hasLength(1));
-  });
+  test(
+    'G02 D217: stale shared gate does not block private completion',
+    () async {
+      var gateCalls = 0, manifestCalls = 0;
+      final engine = _FakeEngine();
+      final rebuild = makeRebuild(
+        engine: engine,
+        gateFresh: () async {
+          gateCalls++;
+          return false;
+        },
+        manifestCheck: () async {
+          manifestCalls++;
+          throw TimeoutException('shared manifest');
+        },
+      );
+      expect(await rebuild.start(confirmedBy: 'user'), isTrue);
+      expect(engine.runs, hasLength(1));
+      expect(gateCalls, 0);
+      expect(manifestCalls, 0);
+      expect(rebuild.state, RebuildStates.completed);
+    },
+  );
 
   for (final status in ManifestStatus.values.where(
     (s) => s != ManifestStatus.ok,
   )) {
     test(
-      'manifest ${status.code}: durable reason, no premature collection, same-run recovery',
+      'D217 shared ${status.code} is never adopted as private job failure',
       () async {
+        var calls = 0;
         final engine = _FakeEngine();
-        var available = false;
         final rebuild = makeRebuild(
           engine: engine,
-          manifestCheck: () async => available
-              ? const ManifestResult(ManifestStatus.ok)
-              : ManifestResult(
-                  status,
-                  httpStatus: 403,
-                  serverCode: 'synthetic_code',
-                  requestId: 'request-252',
-                ),
+          manifestCheck: () async {
+            calls++;
+            return ManifestResult(
+              status,
+              httpStatus: 403,
+              serverCode: 'synthetic_code',
+              requestId: 'synthetic-request',
+            );
+          },
         );
-        expect(await rebuild.start(confirmedBy: 'user'), isFalse);
-        final failure = ManifestResult(status);
-        expect(
-          rebuild.state,
-          failure.retryable
-              ? RebuildStates.waitingRetry
-              : RebuildStates.prerequisitesRequired,
-        );
-        expect(rebuild.job?['last_error'], failure.jobError);
-        expect(rebuild.manifestFailure?.action, failure.action);
-        expect(rebuild.notice, failure.message);
-        expect(engine.runs, isEmpty);
-        final runId = rebuild.job!['run_id'];
-        final diagnostic = await store.meta('rebuild_manifest:$runId');
-        expect(diagnostic, contains('request-252'));
-        expect(diagnostic, contains('synthetic_code'));
-        await rebuild.load();
-        expect(rebuild.manifestFailure?.status, status);
-        available = true;
-        expect(await rebuild.start(confirmedBy: 'resume'), isTrue);
-        expect(rebuild.job!['run_id'], runId);
-        expect(engine.runs, [runId]);
+        expect(await rebuild.start(confirmedBy: 'user'), isTrue);
+        final run = rebuild.job!['run_id'];
+        expect(calls, 0);
+        expect(rebuild.manifestFailure, isNull);
+        expect(rebuild.job!['last_error'], isNull);
+        await rebuild.resume();
+        expect(engine.runs, [run]);
+        expect(await store.meta('rebuild_manifest:$run'), isNull);
       },
     );
   }
-
-  test(
-    'recovery forces gate check before manifest, and repeats it for the same job',
-    () async {
-      final calls = <String>[];
-      var consent = false;
-      final rebuild = makeRebuild(
-        gateCheck: () async {
-          calls.add('force_gate_and_connection');
-          return ManifestResult(
-            consent ? ManifestStatus.ok : ManifestStatus.consentRequired,
-          );
-        },
-        manifestCheck: () async {
-          calls.add('manifest');
-          return const ManifestResult(ManifestStatus.ok);
-        },
-      );
-      expect(await rebuild.start(confirmedBy: 'user'), isFalse);
-      final runId = rebuild.job!['run_id'];
-      expect(calls, ['force_gate_and_connection']);
-      consent = true;
-      expect(await rebuild.start(confirmedBy: 'resume'), isTrue);
-      expect(calls, [
-        'force_gate_and_connection',
-        'force_gate_and_connection',
-        'manifest',
-      ]);
-      expect(rebuild.job!['run_id'], runId);
-    },
-  );
 
   test('G06: backup failure leaves failed with no changes', () async {
     final engine = _FakeEngine();
@@ -673,6 +624,7 @@ void main() {
       final engine = _FakeEngine()..store = store;
       late final CommunityRebuild rebuild;
       rebuild = CommunityRebuild(
+        personalCheck: () async => RebuildPersonalAccess.ready,
         store: store,
         localDatasetId: store.localDatasetId,
         scopeGeneration: () => generation,

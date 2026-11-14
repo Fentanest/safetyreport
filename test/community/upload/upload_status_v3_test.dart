@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // uploadStatus의 staging 분기를 DB fixture로 실제 호출한다(P3-2).
 // legacy pending 10 + v3 waiting 10 + legacy 시각·사유·인증을 깔고,
 // v3 JSON(새 형식·옛 형식·문맥 불일치)별로 패널 수치를 확인한다.
@@ -136,7 +137,7 @@ void main() {
     );
   }
 
-  CommunityUploader uploader() => CommunityUploader(
+  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,
@@ -170,35 +171,36 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('v3 active: waiting 10, stored 10 with time, legacy mix removed',
+  test('v3 status uses 13 durable obligations rather than adding last-run waiting 10',
       () async {
     await seedLegacy();
     await seedV3();
     final s = await uploader().uploadStatus();
-    // 구 코드면 pending 20(legacy 10 + v3 waiting 10)이 나온다.
-    expect(s.pending, 10);
-    expect(s.countsAreReports, isFalse);
-    expect(s.stored, 10);
-    expect(s.published, 10);
+    // 14 latest eligible sources, one blocked; v1 ACK-only is not JSON proof.
+    // Last-run waiting10 is never added to this durable source count.
+    expect(s.pending, 13);
+    expect(s.countsAreReports, isTrue);
+    expect(s.stored, 0);
+    expect(s.published, 0);
     expect(s.lastCentralAckAt, '2026-10-22T00:00:00Z');
     expect(s.lastCentralAckUnknown, isFalse);
     // 대기 시각·인증·보류 사유·전송 불가는 legacy에서 오지 않는다.
-    expect(s.oldestUnsentAt, isNull);
+    expect(s.oldestUnsentAt, '2026-10-20T00:00:00Z');
     expect(s.nextRetryAt, '2026-10-22T00:15:00Z');
     expect(s.authRequired, 0);
     expect(s.deadLetter, 0);
     expect(s.blockedReasons, isEmpty);
     expect(s.quarantined, 0);
     expect(s.lastProjection, isNull);
-    expect(s.states['blocked'], 0);
+    expect(s.states['blocked'], 1);
   });
 
-  test('old v3 format: stored 10 with unknown time text flag', () async {
+  test('old last-run format preserves unknown ACK time but cannot fabricate 10 completed reports', () async {
     await seedLegacy();
     await seedV3(ackedAt: null);
     // acked_at 키가 없으면 null로 저장된다.
     final s = await uploader().uploadStatus();
-    expect(s.stored, 10);
+    expect(s.stored, 0);
     expect(s.lastCentralAckAt, isNull);
     expect(s.lastCentralAckUnknown, isTrue);
   });
