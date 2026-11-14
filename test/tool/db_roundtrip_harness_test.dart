@@ -26,7 +26,6 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final kakaoId = env['SR_RT_KAKAO_ID'];
       LocalDbService.currentKakaoId = () async => kakaoId;
-      await noteFreshVerifyForTest(kakaoId ?? testKakaoId);
 
       try {
         final imported = await importFreshDb(

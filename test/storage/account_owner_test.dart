@@ -102,7 +102,6 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     LocalDbService.currentKakaoId = () async => '910001';
-    await noteFreshVerifyForTest('910001');
     await _reset();
     await _seed();
   });
@@ -292,27 +291,29 @@ void main() {
     });
 
     test('generation changed after verify refuses until re-verified', () async {
+      final path = await _serverDb(dir, '910001');
+      final stale = await freshTicketForTest(path);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('native_config_generation', 1);
-      final path = await _serverDb(dir, '910001');
       await expectLater(
-        LocalDbService.importFromServerDb(path),
+        LocalDbService.importFromServerDb(path, ticket: stale),
         throwsA(isA<ForeignDatabaseException>()),
       );
-      await noteFreshVerifyForTest('910001');
-      expect(await LocalDbService.importFromServerDb(path), 1);
+      final fresh = await freshTicketForTest(path);
+      expect(await LocalDbService.importFromServerDb(path, ticket: fresh), 1);
     });
 
     test('one success consumes the ticket; a second entry needs a new verify', () async {
       final first = await _serverDb(dir, '910001', id: 's1');
-      expect(await LocalDbService.importFromServerDb(first), 1);
+      final used = await freshTicketForTest(first);
+      expect(await LocalDbService.importFromServerDb(first, ticket: used), 1);
       final second = await _serverDb(dir, '910001', id: 's2');
       await expectLater(
-        LocalDbService.importFromServerDb(second),
+        LocalDbService.importFromServerDb(second, ticket: used),
         throwsA(isA<ForeignDatabaseException>()),
       );
-      await noteFreshVerifyForTest('910001');
-      expect(await LocalDbService.importFromServerDb(second), 1);
+      final fresh = await freshTicketForTest(second);
+      expect(await LocalDbService.importFromServerDb(second, ticket: fresh), 1);
     });
   });
 }

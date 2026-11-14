@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_prefs_keys.dart';
 import 'local_db_service.dart';
+import 'local_owner/local_owner_identity.dart';
 import 'prepared_db_imports.dart';
 
 /// SettingsScreen 이 모드 전환 시 SetupScreen 에 넘기는 임시 액션.
@@ -16,16 +17,22 @@ sealed class PendingDbImportAction {
   const PendingDbImportAction();
 
   /// 적용 결과 사람용 메시지 (성공 시 SnackBar 본문). null 이면 호출부가 메시지 안 띄움.
-  Future<String?> apply();
+  ///
+  /// [ticket]은 직전 직접 확인의 일회용 티켓이다. FLOW가 verifyForImport로
+  /// 받아서 넘긴다. 없거나 무효하면 진입이 거절된다.
+  Future<String?> apply({ImportOwnerTicket? ticket});
 
   /// 테스트에서 실제 DB 교체 대신 쓰는 적용 함수. null 이면 [apply].
   @visibleForTesting
   static Future<String?> Function(PendingDbImportAction action)? applyOverride;
 
-  static Future<String?> _runApply(PendingDbImportAction action) =>
+  static Future<String?> _runApply(
+    PendingDbImportAction action, {
+    ImportOwnerTicket? ticket,
+  }) =>
       PreparedDbImports.applying(
         action.path,
-        () => (applyOverride ?? (a) => a.apply())(action),
+        () => (applyOverride ?? (a) => a.apply(ticket: ticket))(action),
       );
 
   String encode();
@@ -81,12 +88,13 @@ sealed class PendingDbImportAction {
       Object error,
     )
     onFailure,
+    ImportOwnerTicket? ticket,
   }) async {
     final action = await read();
     if (action == null) return const PendingDbImportOutcome._none();
     while (true) {
       try {
-        final message = await _runApply(action);
+        final message = await _runApply(action, ticket: ticket);
         await _clearIfCurrent(action);
         return PendingDbImportOutcome._(
           PendingDbImportStatus.applied,
@@ -196,10 +204,14 @@ class ConvertServerDbAction extends PendingDbImportAction {
   String encode() => 'convert:$path';
 
   @override
-  Future<String?> apply() => PreparedDbImports.applying(path, () async {
-    final imported = await LocalDbService.importFromServerDb(path);
-    return '서버 DB 변환 완료: $imported건 임포트';
-  });
+  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+      PreparedDbImports.applying(path, () async {
+        final imported = await LocalDbService.importFromServerDb(
+          path,
+          ticket: ticket,
+        );
+        return '서버 DB 변환 완료: $imported건 임포트';
+      });
 }
 
 /// 모바일 형식 백업 .db 를 그대로 덮어쓰기.
@@ -212,10 +224,11 @@ class CopyMobileBackupAction extends PendingDbImportAction {
   String encode() => 'copy:$path';
 
   @override
-  Future<String?> apply() => PreparedDbImports.applying(path, () async {
-    await LocalDbService.replaceFromBackup(path);
-    return '백업 복원 완료: ${path.split('/').last}';
-  });
+  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+      PreparedDbImports.applying(path, () async {
+        await LocalDbService.replaceFromBackup(path, ticket: ticket);
+        return '백업 복원 완료: ${path.split('/').last}';
+      });
 }
 
 /// 사용자가 직접 고른 .db 파일. 서버/모바일 형식을 자동 판별.
@@ -228,16 +241,20 @@ class DetectAndApplyDbFileAction extends PendingDbImportAction {
   String encode() => 'file:$path';
 
   @override
-  Future<String?> apply() => PreparedDbImports.applying(path, () async {
-    final kind = await LocalDbService.detectDbKind(path);
-    if (kind == 'server') {
-      final imported = await LocalDbService.importFromServerDb(path);
-      return '서버 DB 변환 완료: $imported건 임포트';
-    }
-    if (kind == 'mobile') {
-      await LocalDbService.replaceFromBackup(path);
-      return '모바일 백업 복원 완료: ${path.split('/').last}';
-    }
-    throw Exception('알 수 없는 DB 형식입니다. 서버 DB 또는 모바일 백업 .db 파일만 사용할 수 있습니다.');
-  });
+  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+      PreparedDbImports.applying(path, () async {
+        final kind = await LocalDbService.detectDbKind(path);
+        if (kind == 'server') {
+          final imported = await LocalDbService.importFromServerDb(
+            path,
+            ticket: ticket,
+          );
+          return '서버 DB 변환 완료: $imported건 임포트';
+        }
+        if (kind == 'mobile') {
+          await LocalDbService.replaceFromBackup(path, ticket: ticket);
+          return '모바일 백업 복원 완료: ${path.split('/').last}';
+        }
+        throw Exception('알 수 없는 DB 형식입니다. 서버 DB 또는 모바일 백업 .db 파일만 사용할 수 있습니다.');
+      });
 }

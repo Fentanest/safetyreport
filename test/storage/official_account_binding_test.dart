@@ -1,5 +1,6 @@
 import '../support/auth_protocol_adapter.dart';
 import '../support/kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -44,7 +45,6 @@ void main() {
     });
     FlutterSecureStorage.setMockInitialValues({});
     LocalDbService.currentKakaoId = () async => '910001';
-    await noteFreshVerifyForTest('910001');
     LocalDbService.accountChangeIdentity = () async {
       final id = await LocalDbService.currentKakaoId();
       return id == null
@@ -614,8 +614,7 @@ void main() {
       expect(refused.status, PendingDbImportStatus.kept);
       // The root's onboarding precedes Setup. Model its successful reauthentication.
       LocalDbService.currentKakaoId = () async => '910001';
-      await noteFreshVerifyForTest('910001');
-      expect(
+        expect(
         (await SharedPreferences.getInstance()).getString(
           AppPrefsKeys.standaloneUsername,
         ),
@@ -623,6 +622,10 @@ void main() {
       );
       final applied = await PendingDbImportAction.applyPending(
         onFailure: (_, e) async => fail('$e'),
+        ticket: await freshTicketForTest(
+          file,
+          purpose: ImportPurpose.backupRestore,
+        ),
       );
       expect(applied.status, PendingDbImportStatus.applied);
       expect(await PendingDbImportAction.read(), isNull);
@@ -643,6 +646,10 @@ void main() {
       await PendingDbImportAction.save(DetectAndApplyDbFileAction(file));
       final applied = await PendingDbImportAction.applyPending(
         onFailure: (_, e) async => fail('$e'),
+        ticket: await freshTicketForTest(
+          file,
+          purpose: ImportPurpose.backupRestore,
+        ),
       );
       expect(applied.status, PendingDbImportStatus.applied);
       expect(await PendingDbImportAction.read(), isNull);

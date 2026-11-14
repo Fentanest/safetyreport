@@ -13,6 +13,7 @@ import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import '../support/server_db_fixture.dart';
 
 Future<String> _serverDb(
@@ -120,7 +121,6 @@ void main() {
   });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    await noteFreshVerifyForTest();
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
   });
@@ -749,13 +749,26 @@ void main() {
       await alter(b, ["UPDATE mysafety_report SET 신고명 = 'B' WHERE ID='s1'"]);
       await importFreshDb(b);
       expect((await _row('s1'))['신고명'], 'B');
-      await noteFreshVerifyForTest();
-      expect(await LocalDbService.revertToPreviousImport(), isTrue);
+      final before = await LocalDbService.latestImportBackup();
+      expect(before, isNotNull);
+      final revertTicket = await freshTicketForTest(
+        before!,
+        purpose: ImportPurpose.revertPrevious,
+      );
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: revertTicket),
+        isTrue,
+      );
       expect((await _row('s1'))['신고명'], 'A');
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      await noteFreshVerifyForTest();
+      final latest = await LocalDbService.latestImportBackup();
+      expect(latest, isNotNull);
+      final revertAgain = await freshTicketForTest(
+        latest!,
+        purpose: ImportPurpose.revertPrevious,
+      );
       expect(
-        await LocalDbService.revertToPreviousImport(),
+        await LocalDbService.revertToPreviousImport(ticket: revertAgain),
         isTrue,
         reason: '되돌리기 직전 DB(B)도 사본으로 남는다',
       );

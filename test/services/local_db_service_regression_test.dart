@@ -147,7 +147,6 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    await noteFreshVerifyForTest();
     await _resetStandaloneDb();
   });
 

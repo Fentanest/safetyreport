@@ -8,9 +8,14 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/kakao_owner.dart' show FakeDirectKakaoBackend;
 
 /// 이 파일 안의 직접 HTTP는 전부 막는다. 206 요청 0의 guard.
 class _DenyHttp extends HttpOverrides {
@@ -79,5 +84,84 @@ void main() {
       throwsA(isA<ForeignDatabaseException>()),
     );
     expect(await LocalDbService.dbOwner(), '910002');
+  });
+
+  test('도중에 세션이 생기면 경로가 바뀌므로 버린다', () async {
+    var calls = 0;
+    final realIdentity = LocalDbService.accountChangeIdentity;
+    addTearDown(() => LocalDbService.accountChangeIdentity = realIdentity);
+    LocalDbService.accountChangeIdentity = () async {
+      calls++;
+      if (calls == 1) return null;
+      return (
+        kakaoId: '910001',
+        fingerprint: 'appeared',
+        connectedAt: 'appeared',
+      );
+    };
+    await expectLater(
+      LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-local',
+      ),
+      throwsA(isA<AccountChangeFailure>()),
+    );
+    expect(await LocalDbService.dbOwner(), isNull);
+  });
+
+  test('도중에 세션이 사라지면 경로가 바뀌므로 버린다', () async {
+    const session = (
+      kakaoId: '910001',
+      fingerprint: 'present',
+      connectedAt: 'present',
+    );
+    var calls = 0;
+    final realIdentity = LocalDbService.accountChangeIdentity;
+    addTearDown(() => LocalDbService.accountChangeIdentity = realIdentity);
+    LocalDbService.accountChangeIdentity = () async =>
+        ++calls <= 1 ? session : null;
+    await expectLater(
+      LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-local',
+      ),
+      throwsA(isA<AccountChangeFailure>()),
+    );
+    expect(await LocalDbService.dbOwner(), isNull);
+  });
+
+  test('도중에 A→B→A로 다녀와도 버린다(스냅샷 순번)', () async {
+    // 읽기 경계를 넘나들며 값이 바뀌는 상황을 스텁 안에서 직접 만든다.
+    // 게이트 호출(1회차) 뒤, refresh 확인 때 A→B→A 전체를 수행한다.
+    var kakao = '910001';
+    LocalDbService.currentKakaoId = () async => kakao;
+    addTearDown(() => LocalDbService.currentKakaoId = realKakao);
+    final probe = File('${dir.path}/probe.db');
+    await probe.writeAsString('probe');
+    var reads = 0;
+    final realIdentity = LocalDbService.accountChangeIdentity;
+    addTearDown(() => LocalDbService.accountChangeIdentity = realIdentity);
+    LocalDbService.accountChangeIdentity = () async {
+      if (++reads == 2) {
+        kakao = '910002';
+        await DirectKakaoOwner(
+          backend: FakeDirectKakaoBackend(memberId: 910002),
+          nativeAppKey: 'test-key',
+        ).verifyForImport(
+          purpose: ImportPurpose.serverImport,
+          sourcePath: probe.path,
+        );
+        kakao = '910001';
+      }
+      return null;
+    };
+    await expectLater(
+      LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-local',
+      ),
+      throwsA(isA<AccountChangeFailure>()),
+    );
+    expect(await LocalDbService.dbOwner(), isNull);
   });
 }

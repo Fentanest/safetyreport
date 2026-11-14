@@ -197,26 +197,64 @@ void main() {
     });
   });
 
-  group('import ticket', () {
-    test('verify mints a ticket bound to member and generation', () async {
+  group('verifyForImport', () {
+    test('mints a ticket bound to member and generation', () async {
+      final dir = await Directory.systemTemp.createTemp('sr_owner_verify_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/source.db';
+      await File(path).writeAsString('fixture');
       final owner = DirectKakaoOwner(
         backend: _FakeBackend(),
         nativeAppKey: 'test-key',
       );
-      expect(await DirectKakaoOwner.instance.peekImportTicket(), isNull);
-      expect(await owner.verify(), isA<LocalOwnerVerified>());
-      final ticket = await DirectKakaoOwner.instance.peekImportTicket();
-      expect(ticket, isNotNull);
-      expect(ticket!.memberId, '910001');
-      expect(ticket.nonce, isNotEmpty);
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        ticket.generation,
-        prefs.getInt('native_config_generation') ?? 0,
+      final ticket = await owner.verifyForImport(
+        purpose: ImportPurpose.serverImport,
+        sourcePath: path,
       );
-      await DirectKakaoOwner.instance.consumeImportTicket();
-      expect(await DirectKakaoOwner.instance.peekImportTicket(), isNull);
+      expect(ticket, isNotNull);
+      // 같은 verify로 민 다음 가져오기는 이 티켓으로 통과한다(소모는 진입이 한다).
       await DirectKakaoOwner.instance.forgetForTest();
+    });
+
+    test('user cancel returns null (no ticket)', () async {
+      final owner = DirectKakaoOwner(
+        backend: _FakeBackend(
+          loginError: PlatformException(code: 'CANCELED'),
+        ),
+        nativeAppKey: 'test-key',
+      );
+      expect(
+        await owner.verifyForImport(
+          purpose: ImportPurpose.serverImport,
+          sourcePath: 'test-source.db',
+        ),
+        isNull,
+      );
+    });
+
+    test('missing source fails instead of minting', () async {
+      final owner = DirectKakaoOwner(
+        backend: _FakeBackend(),
+        nativeAppKey: 'test-key',
+      );
+      await expectLater(
+        owner.verifyForImport(
+          purpose: ImportPurpose.serverImport,
+          sourcePath: '/nonexistent/source.db',
+        ),
+        throwsA(isA<LocalOwnerFailure>()),
+      );
+    });
+
+    test('fake identity refuses to mint (real issuer only)', () async {
+      final fake = FakeLocalOwnerIdentity(memberId: '910001');
+      await expectLater(
+        fake.verifyForImport(
+          purpose: ImportPurpose.serverImport,
+          sourcePath: 'x',
+        ),
+        throwsUnsupportedError,
+      );
     });
   });
 

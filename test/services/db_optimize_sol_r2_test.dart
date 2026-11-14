@@ -246,12 +246,11 @@ void main() {
       'stats': {},
     });
     final ownerOfDb = LocalDbService.currentKakaoId;
-    LocalDbService.currentKakaoId = () async => 'kakao-solr2';
-    await noteFreshVerifyForTest('kakao-solr2');
+    LocalDbService.currentKakaoId = () async => '920001';
     try {
       await LocalDbService.setMeta(
         LocalDbService.kakaoMemberMetaKey,
-        'kakao-solr2',
+        '920001',
       );
       await LocalDbService.closeDb();
       final backupPath = '${tempDbDir.path}/sol_r2_backup.db';
@@ -264,7 +263,7 @@ void main() {
       };
       DbOptimize.captureForTest = fakeCapture();
       // 실제 복원 경로(성공).
-      await restoreFreshDb(backupPath, 'kakao-solr2');
+      await restoreFreshDb(backupPath, '920001');
       expect(hookCalls, 1);
       // 재판단으로 최적화가 돌아 done 이 된다(네트워크 없이 저장된 원본만으로).
       await waitForCondition(

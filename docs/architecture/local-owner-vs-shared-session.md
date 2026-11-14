@@ -26,13 +26,18 @@ FLOW 갈래 문서를 본다. 사용자 문구는 쉬운 말로 쓴다(내부 �
   (`local_owner_kakao_member_id_v1`)에 함께 둔다. 재시작 뒤에도 가져오기·복원의
   주인 대조가 206 없이 된다. 평문 숫자 문자열이다(DB `sync_meta`에도 같은 값이
   평문으로 있다 — 문제라기보다 기록이다). 앱을 지우면 함께 지워져 null(→ 거절)이 된다.
-- 직접 확인이 성공하면 **가져오기·복원 1회용 티켓**도 함께 만든다(번호+개정+난수).
-  가져오기·복원 진입은 저장 번호가 아니라 이 티켓을 요구하고, 1회 성공하면
-  소모한다. FLOW가 확인을 부르지 않으면 진입 자체가 안 된다.
-  개정(`native_config_generation`)이 바뀌면(계정·DB 교체) 티켓이 무효가 된다.
+- 가져오기·복원·되돌리기는 직전 직접 확인의 **일회용 티켓**을 요구한다.
+  `verifyForImport(목적, 원본 경로)`가 카카오 로그인 뒤에 티켓 1개를 만들고,
+  진입 함수가 파일 잠금 안에서 티켓을 검증·소모한다. 묶는 것: 일회용 난수·
+  확인된 번호·확인 순번·목적·원본 경로·원본 SHA-256·개정·발급 시각(단조).
+  슬롯은 프로세스 안에만 있고(재시작·백그라운드 경과·새 확인·개정 변경에 무효),
+  5분 수명이다. 같은 티켓으로 두 번 들어갈 수 없고, 옛 티켓이 새 티켓을
+  소모하지 않는다. 티켓이 없거나 위조·불일치면 '다시 로그인'으로 거절한다.
 - 코드 접점: `lib/services/local_owner/local_owner_identity.dart`
-  (`LocalOwnerIdentity.verify`·`currentKakaoId`, `sameLocalOwner`,
-  시험용 `FakeLocalOwnerIdentity`). FLOW는 이 인터페이스만 쓴다.
+  (`LocalOwnerIdentity.verify`·`verifyForImport`·`currentKakaoId`,
+  `ImportOwnerTicket`(불투명)·`ImportPurpose`, `sameLocalOwner`,
+  시험용 `FakeLocalOwnerIdentity`). FLOW는 이 인터페이스만 쓰고,
+  가져오기·복원·되돌리기 진입에 티켓을 넘긴다.
 
 ## 로컬 주인 확인이 쓰지 않는 것 (공유 쪽 경계)
 

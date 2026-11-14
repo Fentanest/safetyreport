@@ -80,7 +80,6 @@ void main() {
       );
       return kakao;
     };
-    await noteFreshVerifyForTest('910001');
     LocalDbService.accountChangeIdentity = () async {
       expect(
         AccountChangeGuard.current?.insideWriteForTest ?? false,

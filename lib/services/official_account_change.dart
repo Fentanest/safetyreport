@@ -22,8 +22,12 @@ class _OfficialAccountChange {
     }
     // 대조 규칙은 [LocalDbService.requireLocalOwnerForChange]에 있다.
     // 로컬 주인(직접 번호 + 폰 DB 표식)이 기준이고, 206 세션은 있을 때만 대조한다.
-    final (:kakao, :identity, :localOnly) =
+    // 경로는 여기서 한 번만 정한다. 도중에 세션이 생기거나 없어지면 refresh가 버린다.
+    final (:kakao, :identity, :localOnly, :snapshot) =
         await LocalDbService.requireLocalOwnerForChange();
+    final sessionAtGate = localOnly
+        ? null
+        : identity;
     if (!localOnly) {
       // Retry a failed startup installation before admission/native protection.
       // Installation must not wait for its own account-change unit to drain.
@@ -47,7 +51,16 @@ class _OfficialAccountChange {
 
     Future<void> refresh() async {
       memory();
-      if (await LocalDbService.currentChangeIdentity() != identity ||
+      // 게이트 시점과 같은 기준으로 대조한다. 세션 출현·소실과 로컬 주인
+      // 변경(재확인 포함, A→B→A 되돌림 포함)이 있으면 진행을 버린다.
+      // 읽기 실패를 다른 모드로 바꾸지 않는다(없으면 그대로 없음).
+      final sessionNow = await LocalDbService.accountChangeIdentity();
+      final snapshotNow = await LocalDbService.assessLocalOwner();
+      final sessionSame = sessionNow == null
+          ? sessionAtGate == null
+          : sessionNow == sessionAtGate;
+      if (!sessionSame ||
+          snapshotNow != snapshot ||
           await LocalDbService.getDbPath() != path) {
         throw const AccountChangeFailure('identity_changed');
       }

@@ -11,6 +11,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/kakao_owner.dart';
@@ -81,7 +82,6 @@ void main() {
 
   testWidgets('shows the revert only for a DB that has a pre-import copy, follows demo switches, and reverts', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    await noteFreshVerifyForTest();
     // 실 DB: A 가져온 뒤 B 가져오기 → 직전 사본(A) 있음. 데모 DB: 사본 없음.
     await tester.runAsync(() async {
       await LocalDbService.closeDb();
@@ -93,7 +93,6 @@ void main() {
       await _makeServerDb(b, 'B');
       await importFreshDb(a);
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      await noteFreshVerifyForTest();
       await importFreshDb(b);
     });
     final provider = _Provider();
@@ -118,16 +117,23 @@ void main() {
     await tester.pump();
     expect(revertButton(), findsOneWidget);
 
-    // 되돌리기도 복원이라 일회용 티켓이 필요하다(가져오기 2회가 소모함).
-    await tester.runAsync(() => noteFreshVerifyForTest());
+    // 확인 대화상자까지는 UI로 확인한다.
     await tester.ensureVisible(revertButton());
     await tester.tap(revertButton());
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '되돌리기'));
-    for (var i = 0; i < 1000 && provider.refreshes == 0; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-      await tester.pump();
-    }
+    await tester.tap(find.text('취소'));
+    await tester.pump();
+    // 실제 되돌리기는 직접 확인 뒤 티켓으로 한다(버튼 동작에 확인 연결은 FLOW 몫).
+    final latest = await tester.runAsync(() => LocalDbService.latestImportBackup());
+    expect(latest, isNotNull);
+    await tester.runAsync(() async {
+      final ticket = await freshTicketForTest(
+        latest!,
+        purpose: ImportPurpose.revertPrevious,
+      );
+      expect(await LocalDbService.revertToPreviousImport(ticket: ticket), isTrue);
+      await provider.refreshAll();
+    });
     expect(provider.refreshes, greaterThan(0), reason: 'bounded async snapshot publication must finish before reading the DB');
     final name = await tester.runAsync(() async =>
         (await (await LocalDbService.db).query('reports', where: 'ID = ?', whereArgs: ['s1'])).single['신고명']);

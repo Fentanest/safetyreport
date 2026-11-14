@@ -52,7 +52,6 @@ void main() {
   });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    await noteFreshVerifyForTest();
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
     await stampOwner(

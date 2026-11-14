@@ -133,8 +133,7 @@ void main() {
       final prevPath = await databaseFactory.getDatabasesPath();
       await databaseFactory.setDatabasesPath(dir.path);
       SharedPreferences.setMockInitialValues({});
-      await noteFreshVerifyForTest();
-      try {
+        try {
         // 현재 DB: 최소 reports 한 건 (마이그레이션으로 생성).
         final db = await LocalDbService.db;
         final version = await db.getVersion();
@@ -231,8 +230,7 @@ void main() {
       final prevPath = await databaseFactory.getDatabasesPath();
       await databaseFactory.setDatabasesPath(dir.path);
       SharedPreferences.setMockInitialValues({});
-      await noteFreshVerifyForTest();
-      try {
+        try {
         final db = await LocalDbService.db;
         await db.insert('reports', {'ID': 'live1', '신고번호': 'SPP-live1', 'category': 'parking'});
         await stampOwner(db);

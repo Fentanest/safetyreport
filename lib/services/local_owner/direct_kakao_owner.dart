@@ -78,11 +78,38 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
   }
 }
 
+/// 실제 티켓. 구현 쪽만 들고 있고, 외부는 opaque 취급한다.
+/// 같은 라이브러리라 private 필드에 닿는다.
+final class _DirectTicket extends ImportOwnerTicket {
+  const _DirectTicket({
+    required this.nonce,
+    required this.memberId,
+    required this.verificationRev,
+    required this.purpose,
+    required this.sourcePath,
+    required this.sourceDigest,
+    required this.configRevision,
+    required this.issuedElapsedMs,
+  });
+
+  final String nonce;
+  final String memberId;
+  final int verificationRev;
+  final ImportPurpose purpose;
+  final String sourcePath;
+  final String sourceDigest;
+  final int configRevision;
+  final int issuedElapsedMs;
+}
+
 /// 206을 거치지 않는 폰 DB 주인 확인자.
 ///
 /// 확인한 번호는 메모리와 SharedPreferences에 함께 둔다(재시작 뒤에도
 /// 가져오기·복원의 주인 대조가 206 없이 되게). 재설치하면 prefs가 지워져
 /// null(→ 거절)이 된다. DB 주인 표식(`sync_meta`) 자체는 건드리지 않는다.
+///
+/// 가져오기·복원 티켓은 프로세스 안의 단일 슬롯에만 둔다(prefs에 남기지
+/// 않는다). 재시작·백그라운드 경과·새 확인·개정 변경이면 무효가 된다.
 final class DirectKakaoOwner implements LocalOwnerIdentity {
   DirectKakaoOwner({DirectKakaoBackend? backend, String? nativeAppKey})
       : _backend = backend ?? KakaoSdkBackend(),
@@ -94,13 +121,23 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
 
   static const prefsMemberIdKey = 'local_owner_kakao_member_id_v1';
 
-  /// 직전 직접 확인이 남긴 가져오기·복원 일회용 티켓. 확인 때 만들고
-  /// 진입 1회가 성공하면 지운다. FLOW가 만들거나 재사용할 수 없다.
-  static const prefsTicketKey = 'local_owner_import_ticket_v1';
-  static const prefsTicketOwnerKey = 'local_owner_import_ticket_owner_v1';
-  static const prefsTicketGenKey = 'local_owner_import_ticket_gen_v1';
-
   static final DirectKakaoOwner instance = DirectKakaoOwner();
+
+  /// 일회용 티켓 수명. 진입 허가의 유효기간이지 I/O 상한이 아니다.
+  static const Duration maxTicketAge = Duration(minutes: 5);
+
+  /// 시험에서 단조 시계를 덮는다. 만료 판정용이다.
+  @visibleForTesting
+  static int Function()? debugNowMs;
+
+  static final Stopwatch _uptime = Stopwatch()..start();
+  static _DirectTicket? _slot;
+  static int _verifySeq = 0;
+
+  /// 성공한 직접 확인 횟수(프로세스 내). 스냅샷의 신선도 비교용이다.
+  static int get lastVerifySeq => _verifySeq;
+
+  static int _nowMs() => debugNowMs?.call() ?? _uptime.elapsedMilliseconds;
 
   final DirectKakaoBackend _backend;
   final String _nativeAppKey;
@@ -122,50 +159,10 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     await prefs.setString(prefsMemberIdKey, memberId);
   }
 
-  /// 직전 직접 확인의 일회용 티켓(번호+개정+난수). 없으면 null.
-  /// 가져오기·복원 진입이 검증·소모한다.
-  Future<({String nonce, String memberId, int generation})?> peekImportTicket() async {
-    final prefs = await SharedPreferences.getInstance();
-    final nonce = prefs.getString(prefsTicketKey);
-    final memberId = prefs.getString(prefsTicketOwnerKey);
-    final generation = prefs.getInt(prefsTicketGenKey);
-    if (nonce == null ||
-        nonce.isEmpty ||
-        memberId == null ||
-        memberId.isEmpty ||
-        generation == null) {
-      return null;
-    }
-    return (nonce: nonce, memberId: memberId, generation: generation);
-  }
-
-  /// 가져오기·복원 1회가 성공하면 티켓을 소모한다. 다음 진입은 새 확인이 필요.
-  Future<void> consumeImportTicket() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(prefsTicketKey);
-    await prefs.remove(prefsTicketOwnerKey);
-    await prefs.remove(prefsTicketGenKey);
-  }
-
-  /// 확인 성공 때 일회용 티켓을 민다. 번호·개정·난수를 묶는다.
-  Future<void> _mintImportTicket(String memberId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final random = Random.secure();
-    final nonce = crypto.sha256
-        .convert(List<int>.generate(32, (_) => random.nextInt(256)))
-        .toString();
-    await prefs.setString(prefsTicketKey, nonce);
-    await prefs.setString(prefsTicketOwnerKey, memberId);
-    await prefs.setInt(
-      prefsTicketGenKey,
-      prefs.getInt('native_config_generation') ?? 0,
-    );
-  }
-
-  @override
-  Future<LocalOwnerResult> verify() async {
+  /// null이면 사용자 취소. 나머지는 [LocalOwnerFailure] throw(Error는 전파).
+  Future<String?> _directMemberIdOrNull() async {
     if (_nativeAppKey.isEmpty) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.notConfigured,
         'kakao_key_missing',
       );
@@ -173,12 +170,11 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     try {
       await _backend.ensureInitialized(_nativeAppKey);
     } on Exception catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_init_failed',
       );
     }
-    final before = await _storedId();
     try {
       if (await _backend.isKakaoTalkInstalled()) {
         await _backend.loginWithTalk();
@@ -186,29 +182,29 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         await _backend.loginWithAccount();
       }
     } on PlatformException catch (e) {
-      if (_isCancel(e)) return const LocalOwnerCancelled();
-      return const LocalOwnerFailure(
+      if (_isCancel(e)) return null;
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_login_failed',
       );
     } on SocketException catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
     } on TimeoutException catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
     } on HttpException catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
     } on Exception catch (_) {
       // 프로그램 오류(Error 계열)는 일부러 잡지 않는다. 진단에 드러나게 둔다.
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_login_failed',
       );
@@ -217,33 +213,46 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     try {
       id = await _backend.myMemberId();
     } on SocketException catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
     } on TimeoutException catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
     } on HttpException catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
     } on Exception catch (_) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_me_failed',
       );
     }
     if (id <= 0) {
-      return const LocalOwnerFailure(
+      throw const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_me_failed',
       );
     }
-    final memberId = '$id';
+    _verifySeq++;
+    return '$id';
+  }
+
+  @override
+  Future<LocalOwnerResult> verify() async {
+    final before = await _storedId();
+    final String? memberId;
+    try {
+      memberId = await _directMemberIdOrNull();
+    } on LocalOwnerFailure catch (e) {
+      return e;
+    }
+    if (memberId == null) return const LocalOwnerCancelled();
     // 확인 중에 다른 확인이 저장됐으면(동시 실행) 내 결과를 덮어쓰지 않고 버린다.
     if (await _storedId() != before) {
       return const LocalOwnerFailure(
@@ -252,21 +261,131 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       );
     }
     await _storeId(memberId);
-    // 가져오기·복원 1회분의 일회용 티켓을 민다. 번호·개정·난수를 묶는다.
-    await _mintImportTicket(memberId);
     return LocalOwnerVerified(memberId);
+  }
+
+  @override
+  Future<ImportOwnerTicket?> verifyForImport({
+    required ImportPurpose purpose,
+    required String sourcePath,
+  }) async {
+    final before = await _storedId();
+    final String? memberId;
+    try {
+      memberId = await _directMemberIdOrNull();
+    } on LocalOwnerFailure {
+      rethrow;
+    }
+    if (memberId == null) return null;
+    // 확인 중에 다른 확인이 저장됐으면(동시 실행) 진행하지 않는다.
+    if (await _storedId() != before) {
+      throw const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'kakao_owner_changed',
+      );
+    }
+    await _storeId(memberId);
+    final String digest;
+    try {
+      digest = await _sha256HexOf(File(sourcePath));
+    } on Exception catch (_) {
+      throw const LocalOwnerFailure(
+        LocalOwnerFailureKind.unknown,
+        'import_source_missing',
+      );
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final random = Random.secure();
+    final nonce = crypto.sha256
+        .convert(List<int>.generate(32, (_) => random.nextInt(256)))
+        .toString();
+    _slot = _DirectTicket(
+      nonce: nonce,
+      memberId: memberId,
+      verificationRev: _verifySeq,
+      purpose: purpose,
+      sourcePath: sourcePath,
+      sourceDigest: digest,
+      configRevision: prefs.getInt('native_config_generation') ?? 0,
+      issuedElapsedMs: _nowMs(),
+    );
+    return _slot;
+  }
+
+  /// 티켓을 검증·소모한다. 슬롯 대조·목적·번호·개정·수명·원본을 모두 묶는다.
+  /// 비교·소모 구간에 await가 없어 둘로 나뉘지 않는다. 검증에 통과한 티켓만
+  /// 소모한다. 실패한 검증·소모된 티켓의 재시도는 새 확인이 필요하다.
+  /// [ImportTicketRejected]를 던진다(진입이 사용자 문구로 바꾼다).
+  Future<void> claimImportTicket({
+    required ImportOwnerTicket ticket,
+    required ImportPurpose purpose,
+    required String entryPath,
+    required String stagedDbPath,
+    required String fileOwner,
+    required String currentMemberId,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final generation = prefs.getInt('native_config_generation') ?? 0;
+    late final String stagedDigest;
+    try {
+      stagedDigest = await _sha256HexOf(File(stagedDbPath));
+    } on Exception catch (_) {
+      // 스테이징을 읽지 못하면 대조 자체가 불가 → 거절(원본 없음 취급).
+      throw const ImportTicketRejected(ImportTicketFailure.sourceMismatch);
+    }
+    // ---- 원자 구간: 여기부터 슬롯 소모까지 await 없음 ----
+    // 외부가 만든 가짜 티켓은 여기서 걸러진다(슬롯의 nonce와 대조 불가).
+    final presented = ticket is _DirectTicket ? ticket : null;
+    final slot = _slot;
+    ImportTicketFailure? reject;
+    if (slot == null || presented == null) {
+      reject = slot == null
+          ? ImportTicketFailure.noTicket
+          : ImportTicketFailure.staleTicket;
+    } else if (slot.nonce != presented.nonce) {
+      reject = ImportTicketFailure.staleTicket;
+    } else if (slot.purpose != purpose) {
+      reject = ImportTicketFailure.purposeMismatch;
+    } else if (slot.memberId != currentMemberId ||
+        slot.memberId != fileOwner ||
+        slot.memberId != presented.memberId) {
+      reject = ImportTicketFailure.memberMismatch;
+    } else if (slot.verificationRev != presented.verificationRev) {
+      reject = ImportTicketFailure.staleTicket;
+    } else if (slot.configRevision != generation) {
+      reject = ImportTicketFailure.generationMismatch;
+    } else if (_nowMs() - slot.issuedElapsedMs > maxTicketAge.inMilliseconds) {
+      reject = ImportTicketFailure.expired;
+    } else if (slot.sourcePath != entryPath ||
+        slot.sourceDigest != stagedDigest) {
+      reject = ImportTicketFailure.sourceMismatch;
+    }
+    if (reject != null) {
+      // 검증 실패는 슬롯을 건드리지 않는다. 옛 티켓의 실패가 새 티켓을
+      // 소모하지 않고, 같은 티켓의 재시도도 같은 이유로 거절된다.
+      throw ImportTicketRejected(reject);
+    }
+    // 검증 통과분만 소모한다. 이후 단계의 성공·실패와 무관하게 같은 티켓으로
+    // 다시 들어올 수 없다(새 확인이 새 티켓을 민다).
+    _slot = null;
+  }
+
+  static Future<String> _sha256HexOf(File file) async {
+    final digest = await crypto.sha256.bind(file.openRead()).first;
+    return digest.toString();
   }
 
   @override
   Future<String?> currentKakaoId() => _storedId();
 
   /// 확인된 주인을 잊는다(시험·복구용). DB 주인 표식은 건드리지 않는다.
+  /// 진행 중 티켓 슬롯도 함께 비운다.
   @visibleForTesting
   Future<void> forgetForTest() async {
     _memberId = null;
+    _slot = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefsMemberIdKey);
-    await consumeImportTicket();
   }
 
   static bool _isCancel(PlatformException e) {
