@@ -278,12 +278,24 @@ internal object DatabaseBridge {
                 val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
             "dbPublishNoReplace" -> {
-                // The journal is the target's sibling by convention; a caller
-                // must not redirect it anywhere else.
+                // journal은 target에서 파생된 고정 경로만 받는다. 임의 sibling
+                // journal 경로는 존재할 수 없으므로(계약 4.7 namespace),
+                // 다르면 거절한다.
                 val journalArg=File(args["journal"] as String)
                 val targetArg=File(args["target"] as String)
                 check(journalArg.parentFile==targetArg.parentFile){"publish_journal_scope"}
+                check(journalArg.path==targetArg.path+".publish-journal"){"publish_journal_scope"}
                 val proof=PublishOwnerProofs.channel(owner) { owner in attached }
+                val refArg=args["programRef"]
+                val programRef=when(refArg){
+                    null -> null
+                    is Map<*,*> -> PublishProgramRef(
+                        recoveryId=refArg["recoveryId"] as? String ?: "",
+                        sourceCheckId=refArg["sourceCheckId"] as? String ?: "",
+                        candidateEpoch=refArg["candidateEpoch"] as? String ?: "",
+                    ).also { check(it.isValid()){"publish_program_ref"} }
+                    else -> throw IllegalArgumentException("publish_program_ref")
+                }
                 val outcome=NativeStorage.publishNoReplace(
                     context,
                     PublishEntry(
@@ -294,6 +306,7 @@ internal object DatabaseBridge {
                         epoch=(args["epoch"] as Number).toLong(),
                         strategy=(args["strategy"] as String?) ?: "link_then_unlink",
                         exchangeToken=args["exchangeToken"] as String?,
+                        programRef=programRef,
                     ),
                     FilePublishPhaseWriter(
                         File(args["journal"] as String),

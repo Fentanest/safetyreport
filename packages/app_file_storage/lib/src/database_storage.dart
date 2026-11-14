@@ -46,6 +46,12 @@ class PublishRefused implements Exception {
 
 /// Typed entry for one journaled no-clobber publication (optlink-4.1 Q2).
 /// All fields are identity: a re-entry with any changed field is refused.
+///
+/// The journal path is NOT caller-chosen: it is always
+/// [PublishPaths.journalFor] of the target (contract optlink-4.7: custom
+/// sibling journal paths are closed, so "no journal here" is enumerable).
+/// The stage path follows [PublishPaths.stageFor] for community creations;
+/// the primitive re-verifies the exact pair before link/unlink.
 final class PublishEntry {
   const PublishEntry({
     required this.op,
@@ -55,8 +61,8 @@ final class PublishEntry {
     required this.epoch,
     this.strategy = 'link_then_unlink',
     this.exchangeToken,
-    String? journal,
-  }) : journal = journal ?? '$target.publish-journal';
+    this.programRef,
+  });
 
   final String op;
   final String stage;
@@ -64,6 +70,10 @@ final class PublishEntry {
 
   /// SHA-256 hex of the complete stage content.
   final String expectedHash;
+
+  /// Original publication journal marker, allocated once by the original
+  /// publisher before PLANNED. Independent of any native value, immutable
+  /// across re-entry: a retry never issues a new epoch.
   final int epoch;
   final String strategy;
 
@@ -71,8 +81,12 @@ final class PublishEntry {
   /// registry. Absent for first-creation (no family lease exists yet).
   final String? exchangeToken;
 
-  /// Durable phase journal. Same convention on Dart and Kotlin.
-  final String journal;
+  /// Original publication authorization (optlink-4.5 Q-a). Null ONLY for a
+  /// positively known original non-control personal creator.
+  final PublishProgramRef? programRef;
+
+  /// Durable phase journal. Fixed by [PublishPaths], never caller-chosen.
+  String get journal => PublishPaths.journalFor(target);
 
   Map<String, Object?> toArgs() => {
     'op': op,
@@ -82,8 +96,52 @@ final class PublishEntry {
     'epoch': epoch,
     'strategy': strategy,
     if (exchangeToken != null) 'exchangeToken': exchangeToken,
+    if (programRef != null) 'programRef': programRef!.toArgs(),
     'journal': journal,
   };
+}
+
+/// Original publication authorization (optlink-4.5 Q-a): the recovery's
+/// identity as issued by the native private coordinator from its actually
+/// held plan — {recoveryId, original sourceCheckId, candidateEpoch}.
+/// `sourceCheckId` never follows the rotating current challenge;
+/// `candidateEpoch` must match the native original plan's UUID.
+final class PublishProgramRef {
+  const PublishProgramRef({
+    required this.recoveryId,
+    required this.sourceCheckId,
+    required this.candidateEpoch,
+  });
+
+  final String recoveryId;
+  final String sourceCheckId;
+  final String candidateEpoch;
+
+  Map<String, Object?> toArgs() => {
+    'recoveryId': recoveryId,
+    'sourceCheckId': sourceCheckId,
+    'candidateEpoch': candidateEpoch,
+  };
+}
+
+/// Fixed publication file layout (contract optlink-4.7 namespace table).
+/// One source of truth: the creator boundary, the open journal check, the
+/// Kotlin dispatch check, and the strict reader all derive names from here.
+/// No other journal/stage paths exist in product code (grep-verified).
+abstract final class PublishPaths {
+  /// `<target>.publish-journal`: the only durable phase journal location.
+  static String journalFor(String target) => '$target.publish-journal';
+
+  /// `<target>.publish-journal.tmp`: journal commit staging file.
+  static String journalTmpFor(String target) =>
+      '${journalFor(target)}.tmp';
+
+  /// `<target>.publish-stage`: the only stage location community creations
+  /// may use (single fixed name; one publication per target at a time).
+  static String stageFor(String target) => '$target.publish-stage';
+
+  /// `<target>.publish-lock`: the per-target OS lock file (transient).
+  static String lockFor(String target) => '$target.publish-lock';
 }
 
 class _Token {

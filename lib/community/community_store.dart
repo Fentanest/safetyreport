@@ -240,9 +240,15 @@ class CommunityStore {
   /// throw한다(열지 않는다). 이 검사는 읽기 전용이며, 게시의 마무리는
   /// primitive가 같은 작업 기록으로만 한다.
   static Future<void> _recoverInterruptedPublication(String resolved) async {
-    final journalPath = '$resolved.publish-journal';
+    final journalPath = PublishPaths.journalFor(resolved);
     final record = await PublicationJournal.read(journalPath);
     if (record == null || record.phase == PublicationPhase.published) return;
+    // 고정 namespace 강제: journal이 가리키는 target·stage가 이 파일의
+    // 고정 이름이 아니면 이어하지 않고 닫는다(타깃 바깥 게시는 없다).
+    if (record.target != resolved ||
+        record.stage != PublishPaths.stageFor(resolved)) {
+      throw StateError('발행 기록의 대상이 이 파일이 아니어서 열지 않았어요.');
+    }
     await DatabaseStorage.publishNoReplace(
       PublishEntry(
         op: record.op,
@@ -251,7 +257,6 @@ class CommunityStore {
         expectedHash: record.hash,
         epoch: record.epoch,
         strategy: record.strategy,
-        journal: journalPath,
       ),
     );
   }

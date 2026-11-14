@@ -531,7 +531,8 @@ void main() {
     }
   });
 
-  test('두 번째 키(control_creation_v1)도 같은 모양으로 읽는다', () async {
+  test('control_creation_v1 실제 행은 unknown alias로 거절한다', () async {
+    // 계약 4.7: writer 없는 오기 locator. 지원 receipt로 읽지 않는다.
     final good = jsonEncode({
       'v': 1,
       'creator': 'legacy-writer',
@@ -544,20 +545,80 @@ void main() {
       controlReceipt: good,
     );
     final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.malformed);
+    expect(found.activationTrace.state, BootstrapItemState.malformed);
+    expect(found.currentGenerationTrace.state, BootstrapItemState.malformed);
+  });
+
+  Future<void> writeJournal(String target, Map<String, Object?> record) async {
+    await File('$target.publish-journal').writeAsString(jsonEncode(record));
+  }
+
+  Map<String, Object?> journalRecord(
+    String target, {
+    String phase = 'PLANNED',
+  }) => {
+    'format': 1,
+    'op': 'op-1',
+    'stage': '$target.publish-stage',
+    'target': target,
+    'dev': 11,
+    'ino': 22,
+    'hash': 'c' * 64,
+    'epoch': 3,
+    'strategy': 'link_then_unlink',
+    'phase': phase,
+  };
+
+  test('journal+stage는 원 흔적이다 (3행 동일 판정)', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await writeJournal(path, journalRecord(path));
+    await File('$path.publish-stage').writeAsString('x');
+    final found = await inspectControlBootstrapSources(communityPath: path);
     expect(found.creationReceipt.state, BootstrapItemState.present);
-    expect(
-      (found.creationReceipt.value as Map)['key'],
-      'control_creation_v1',
-    );
-    final badPath = await seedCommunity(
-      auth: false,
-      contextActive: false,
-      controlReceipt: 'broken',
-    );
-    final badFound = await inspectControlBootstrapSources(
-      communityPath: badPath,
-    );
-    expect(badFound.creationReceipt.state, BootstrapItemState.malformed);
+    expect(found.activationTrace.state, BootstrapItemState.present);
+    expect(found.currentGenerationTrace.state, BootstrapItemState.present);
+  });
+
+  test('binding 불일치 journal은 거절한다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final record = journalRecord('/other/community.db');
+    await writeJournal(path, record);
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.malformed);
+    // stage 이름이 고정 패턴이 아니면 binding 불일치다.
+    final record2 = Map<String, Object?>.from(journalRecord(path))
+      ..['stage'] = '$path.somewhere-else.db';
+    await writeJournal(path, record2);
+    await File('$path.somewhere-else.db').writeAsString('x');
+    final found2 = await inspectControlBootstrapSources(communityPath: path);
+    expect(found2.creationReceipt.state, BootstrapItemState.malformed);
+  });
+
+  test('고립 tmp·깨진 journal은 거절한다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await File('$path.publish-journal.tmp').writeAsString('partial');
+    final orphan = await inspectControlBootstrapSources(communityPath: path);
+    expect(orphan.creationReceipt.state, BootstrapItemState.malformed);
+    await File('$path.publish-journal.tmp').delete();
+    await writeJournal(path, {'format': 1, 'bogus': true});
+    final broken = await inspectControlBootstrapSources(communityPath: path);
+    expect(broken.creationReceipt.state, BootstrapItemState.malformed);
+  });
+
+  test('끊긴 게시는 열기로 재개하지 않는다', () async {
+    // 읽기만 한다: target을 만들거나 journal을 진행시키면 안 된다.
+    // community 파일 자체는 없이 journal+stage만 둔다.
+    final path = '${dir.path}/unopened-${DateTime.now().microsecondsSinceEpoch}.db';
+    final record = journalRecord(path);
+    await writeJournal(path, record);
+    await File('$path.publish-stage').writeAsString('x');
+    final before = await File('$path.publish-journal').readAsString();
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.communityFileExists, isFalse);
+    expect(File(path).existsSync(), isFalse);
+    expect(await File('$path.publish-journal').readAsString(), before);
+    expect(await File('$path.publish-stage').readAsString(), 'x');
   });
 
   Future<void> seedMeta(String path, Map<String, String> entries) async {

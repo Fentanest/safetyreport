@@ -72,7 +72,7 @@ void main() {
     await CommunityStore.closeForTest(path);
 
     final path2 = await freshPath('published');
-    final stage = File('${dir.path}/staged.db')..writeAsStringSync('x');
+    final stage = File('$path2.publish-stage')..writeAsStringSync('x');
     addTearDown(() async {
       if (await stage.exists()) await stage.delete();
     });
@@ -92,7 +92,7 @@ void main() {
 
   test('끊긴 게시는 backend 없이 fail-closed로 닫힌다', () async {
     final path = await freshPath('interrupted');
-    final stage = File('$path.stage')..writeAsStringSync('staged-bytes');
+    final stage = File('$path.publish-stage')..writeAsStringSync('staged-bytes');
     addTearDown(() async {
       if (await stage.exists()) await stage.delete();
     });
@@ -140,7 +140,7 @@ void main() {
           throw StateError('unexpected ${call.method}');
         });
     final path = await freshPath('resume');
-    final stage = File('$path.stage')..writeAsStringSync('staged-bytes');
+    final stage = File('$path.publish-stage')..writeAsStringSync('staged-bytes');
     addTearDown(() async {
       if (await stage.exists()) await stage.delete();
     });
@@ -164,14 +164,13 @@ void main() {
     expect(args['target'], path);
   });
 
-  test('이어하기 거절이면 열고 있던 target 없이 닫힌다', () async {
-    DatabaseStorage.debugNativeBridge = true;
+  test('이어하기 거절이면 열고 있던 target 없이 닫힌다', () async {    DatabaseStorage.debugNativeBridge = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
           throw PlatformException(code: 'PUBLISH_REFUSED', details: 'conflict');
         });
     final path = await freshPath('refused');
-    final stage = File('$path.stage')..writeAsStringSync('staged-bytes');
+    final stage = File('$path.publish-stage')..writeAsStringSync('staged-bytes');
     addTearDown(() async {
       if (await stage.exists()) await stage.delete();
     });
@@ -190,5 +189,33 @@ void main() {
     );
     expect(File(path).existsSync(), isFalse);
     expect(await stage.exists(), isTrue);
+  });
+
+  test('고정 namespace 밖 journal·stage로는 이어하지 않는다', () async {
+    final path = await freshPath('scoped');
+    // journal이 다른 target·stage를 가리키면 이 파일의 것이 아니다.
+    await File('$path.publish-journal').writeAsString(
+      jsonEncode({
+        'format': 1,
+        'op': 'op-1',
+        'stage': '/elsewhere/stage.db',
+        'target': '/elsewhere/target.db',
+        'dev': 11,
+        'ino': 22,
+        'hash': 'c' * 64,
+        'epoch': 3,
+        'strategy': 'link_then_unlink',
+        'phase': 'PLANNED',
+      }),
+    );
+    addTearDown(() async {
+      final j = File('$path.publish-journal');
+      if (await j.exists()) await j.delete();
+    });
+    await expectLater(
+      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      throwsA(isA<StateError>()),
+    );
+    expect(File(path).existsSync(), isFalse);
   });
 }
