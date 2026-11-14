@@ -1,3 +1,7 @@
+## 2026-11-14 — 선택 공유의 시작·재개 인터페이스
+
+- FLOW 연결용 `ShareUploadService`와 grant별 scope·진행 DTO를 추가했다. 수집 완료와 확정 receipt에 따른 전송 완료를 구별하며, 기존 job 재개·사용자 중단·자동 회복의 호출 계약을 분리했다. 이 커밋은 인터페이스만 제공하고 전체 동기화 job·전송 실행은 아직 연결하지 않는다. 새 계약 시험 6건과 기존 upload 디렉터리 시험을 합쳐 53건 통과, 새 파일 분석 지적 0건.
+
 ## 2026-11-13 — 동의 저장 뒤 확인 수리 (fix/consent-confirm)
 
 - 원인: 동의 저장 뒤 `gate.refreshNow()`가 저장 전에 시작한 읽기에 합류하거나 서버 지시 대기로 읽기를 건너뛰어, 화면이 옛 상태로 '확인 못 함'이라 안내하고 동의 버튼을 되살렸다(`community_gate.dart` `refreshNow`, `community_onboarding_screen.dart` `_saveConsent`). 온보딩 화면은 `cloud_unavailable`·상태 미확인을 '동의 안 됨'으로 보고 동의 카드를 보였다.
