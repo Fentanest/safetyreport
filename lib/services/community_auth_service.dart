@@ -3,6 +3,7 @@ import 'app_platform_capabilities.dart';
 import '../community/gate/status_read_cache.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/shared_scope_types.dart';
 import 'sync_operation_admission.dart';
 import '../community/cloud_availability.dart';
 import '../community/ownership/egress_http.dart';
@@ -159,7 +160,7 @@ class CommunityDisconnectResult {
 /// - Supabase Auth REST 계약은 GoTrue v2.197.0 기준(safeauth protocol.md §6). supabase_flutter 는 쓰지 않는다.
 ///
 /// 설계: `docs/architecture/community-account.md`.
-class CommunityAuthService {
+class CommunityAuthService implements SharedScopeSessionReader {
   static const sessionKey = AppPrefsKeys.communitySession;
   static const pendingLoginKey = AppPrefsKeys.communityPendingLogin;
   static const consumedCallbackKey = AppPrefsKeys.communityConsumedCallback;
@@ -287,6 +288,211 @@ class CommunityAuthService {
           unawaited(recheckPreparation());
         }
       }
+    }
+  }
+
+  /// Read-only SOURCE for account-change assessment. Unlike _safeRead, storage
+  /// failure is explicit. No refresh, retirement, delete, native install or HTTP.
+  /// The hash binds the raw source; no credentials enter the returned DTO/logs.
+  @override
+  Future<SharedSessionInspection> inspectSharedSessionStrict() async {
+    AuthCommitFence.requireOutsideSql();
+    final revision = _accountIdentityRevision;
+    final changes = _sessionChanges;
+    final memoryPending = _interactiveLogin;
+    Map<String, String> entries;
+    String? raw;
+    try {
+      raw = await _storage.read(key: sessionKey);
+      entries = await _storage.readAll();
+    } on Exception {
+      return SharedSessionInspection(
+        kind: SharedSessionKind.unreadable,
+        sourceStamp: 'unreadable',
+        reason: 'secure_read_failed',
+      );
+    }
+    if (entries[sessionKey] != raw ||
+        revision != _accountIdentityRevision ||
+        changes != _sessionChanges ||
+        memoryPending != _interactiveLogin) {
+      return SharedSessionInspection(
+        kind: SharedSessionKind.unreadable,
+        sourceStamp: 'changed',
+        reason: 'secure_source_changed',
+      );
+    }
+    final relevant = <String, String>{
+      for (final key
+          in (entries.keys
+              .where(
+                (key) =>
+                    key == sessionKey ||
+                    key == pendingLoginKey ||
+                    key == 'community_v3_attestation_pending' ||
+                    key == 'community_v3_upload_session' ||
+                    key.startsWith('community_consent_history_v1:'),
+              )
+              .toList()
+            ..sort()))
+        key: entries[key]!,
+    };
+    final stamp = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              'source': relevant,
+              'identity_revision': revision,
+              'changes': changes,
+              'interactive': memoryPending,
+              'namespace': config.supabaseUrl,
+            }),
+          ),
+        )
+        .toString();
+    SharedSessionInspection invalid(String reason) => SharedSessionInspection(
+      kind: SharedSessionKind.invalid,
+      sourceStamp: stamp,
+      reason: reason,
+    );
+    try {
+      final pending = entries[pendingLoginKey];
+      if (pending != null && _PendingLogin.decode(pending) == null) {
+        return invalid('pending_login_invalid');
+      }
+      var bindingPresent = false;
+      for (final key in [
+        'community_v3_attestation_pending',
+        'community_v3_upload_session',
+      ]) {
+        final stored = entries[key];
+        if (stored == null) continue;
+        final binding = jsonDecode(stored);
+        if (binding is! Map || binding.isEmpty) {
+          return invalid('stored_binding_invalid');
+        }
+        bindingPresent = true;
+      }
+      final history = <SharedHistoryEvidence>[];
+      for (final key in relevant.keys.where(
+        (key) => key.startsWith('community_consent_history_v1:'),
+      )) {
+        final fingerprint = key.substring(
+          'community_consent_history_v1:'.length,
+        );
+        if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(fingerprint)) {
+          return invalid('consent_history_invalid');
+        }
+        final value = jsonDecode(relevant[key]!);
+        if (value is! Map) return invalid('consent_history_invalid');
+        final g1 = value['last_g1'];
+        if (g1 != null && g1 is! Map) return invalid('consent_history_invalid');
+        final member = g1 is Map ? g1['member'] : null;
+        final dataset = g1 is Map ? g1['dataset'] : null;
+        final grant = value['grant_id'];
+        if ([
+          member,
+          dataset,
+          grant,
+        ].any((v) => v != null && (v is! String || v.isEmpty))) {
+          return invalid('consent_history_invalid');
+        }
+        history.add(
+          SharedHistoryEvidence(
+            accountFingerprint: fingerprint,
+            localMemberId: member as String?,
+            datasetKey: dataset as String?,
+            grantId: grant as String?,
+          ),
+        );
+      }
+      final identityPending = memoryPending || changes != 0 || pending != null;
+      if (raw == null) {
+        return SharedSessionInspection(
+          kind: SharedSessionKind.absent,
+          sourceStamp: stamp,
+          identityPending: identityPending,
+          bindingPresent: bindingPresent,
+          history: history,
+        );
+      }
+      final value = jsonDecode(raw);
+      if (value is! Map || (value['v'] != null && value['v'] != 1)) {
+        return invalid('session_format_invalid');
+      }
+      for (final key in [
+        'user_id',
+        'login_instance',
+        'access_token',
+        'refresh_token',
+        'kakao_id',
+        'connected_at',
+        'state',
+      ]) {
+        if (value[key] != null && value[key] is! String) {
+          return invalid('session_format_invalid');
+        }
+      }
+      final owner = value['user_id'] as String?;
+      final login = value['login_instance'] as String?;
+      final member = value['kakao_id'] as String?;
+      final connected = value['connected_at'] as String?;
+      final expires = value['expires_at'];
+      if (owner == null ||
+          owner.isEmpty ||
+          (expires != null &&
+              (expires is! int || expires < 0 || expires > 8640000000000)) ||
+          (member != null && !RegExp(r'^[0-9]{1,20}$').hasMatch(member)) ||
+          (connected != null && DateTime.tryParse(connected) == null) ||
+          (value['state'] != null &&
+              !['active', 'reauth_required'].contains(value['state']))) {
+        return invalid('session_format_invalid');
+      }
+      final access = value['access_token'] as String?;
+      final refresh = value['refresh_token'] as String?;
+      if (config.isConfigured &&
+          access != null &&
+          _hasForeignAccessIssuer(access)) {
+        return invalid('session_issuer_mismatch');
+      }
+      final legacy =
+          value['v'] == null ||
+          login == null ||
+          login.isEmpty ||
+          member == null ||
+          connected == null ||
+          expires == null ||
+          access == null ||
+          refresh == null;
+      final SharedSessionKind kind;
+      if (legacy) {
+        kind = SharedSessionKind.legacy;
+      } else if (!config.isConfigured ||
+          value['state'] == 'reauth_required' ||
+          refresh.isEmpty ||
+          access.isEmpty) {
+        kind = SharedSessionKind.inactive;
+      } else if (DateTime.fromMillisecondsSinceEpoch(
+        (expires as int) * 1000,
+      ).isAfter(_now())) {
+        kind = SharedSessionKind.usable;
+      } else {
+        kind = SharedSessionKind.expired;
+      }
+      return SharedSessionInspection(
+        kind: kind,
+        sourceStamp: stamp,
+        ownerId: owner,
+        loginInstance: login,
+        kakaoMemberId: member,
+        connectedAt: connected,
+        projectNamespace: config.isConfigured ? config.supabaseUrl : null,
+        identityPending: identityPending,
+        bindingPresent: bindingPresent,
+        history: history,
+      );
+    } on FormatException {
+      return invalid('secure_json_invalid');
     }
   }
 
