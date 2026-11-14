@@ -107,6 +107,8 @@ internal object CampaignControl {
                 throw (failure as? ControlError ?: ControlError("Fault"))
             }
             instance=ledger
+            // ENGINE-ORPHAN 3.2: storage binds community bootstrap leases to THIS ledger's capability gate.
+            com.fentanest.app_file_storage.ControlBootstrapIo.gate=ledger.bootstrapGate
             return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
     }

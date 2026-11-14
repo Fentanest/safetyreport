@@ -74,12 +74,16 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-host-') as directory, tem
             bootstrapOwnerAfterDetachIsA=after_detach['bootstrapEngineId'] == a_session['engineId'],
             bFirst=b_first['code'], bAfterOneHour=b_later['code'],
             bootstrapStillA=final['ledger']['bootstrapEngineId'] == a_session['engineId'],
+            bootstrapOwnerIsB=final['ledger']['bootstrapEngineId'] == created['currentSession']['engineId'],
             health=final['ledger']['health'])
         print('OBSERVED ' + json.dumps(observed, sort_keys=True), flush=True)
         assert observed['hostPidSame'] and observed['processEpochSame'] and observed['ledgerEpochSame'], observed
         assert observed['elapsedAdvancedMs'] >= 3600 * 1000, observed
-        # Requirement: after A's sealed scope (no I/O registered) ran down, B is not stuck at Busy.
-        assert b_later['code'] == 'Granted', 'ENGINE-ORPHAN: B stays Busy after production detach of A ' + json.dumps(observed, sort_keys=True)
+        # Requirement: A never admitted storage I/O (ReservedNoIo), so its sealed scope ran down at detach and B
+        # obtains the bootstrap in the same process/epochs. B's own later request is Busy against B's live grant.
+        assert 'Granted' in (b_first['code'], b_later['code']), 'ENGINE-ORPHAN: B stays Busy after production detach of A ' + json.dumps(observed, sort_keys=True)
+        assert observed['bootstrapOwnerIsB'] and not observed['bootstrapStillA'], observed
+        assert b_first['code'] == 'Granted' and b_later['code'] == 'Busy', observed
         print('PASS android: production detach of A, B Granted in the same process/epoch', flush=True)
     finally:
         process.stdin.close()
