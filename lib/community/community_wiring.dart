@@ -92,8 +92,8 @@ class CommunityWiring {
     } else {
       AuthControlSharing.unbind();
     }
-    // Integration hook after UPLOAD's fields arrive:
-    // CommunityUploadHooks.sharingStatus = sharingStatus as SharingStatusService?;
+    // Integration passes this exact service into UPLOAD constructors/factories.
+    // SharingScope remains the sole holder; no upload_hooks status holder.
     gate = communityGate;
     unawaited(
       Future<void>(() async {
