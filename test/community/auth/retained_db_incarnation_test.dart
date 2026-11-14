@@ -16,8 +16,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../support/control_v2_native_process.dart';
 
-const _uuid = '30000000-0000-4000-8000-000000000002';
-
 Future<CommunityStore> _openStore(Directory dir) => CommunityStore.open(
   path: '${dir.path}/community.db',
   factory: databaseFactoryFfi,
@@ -27,6 +25,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
     sqfliteFfiInit();
     directory = await Directory.systemTemp.createTemp('retained-incarn-');
   });
@@ -48,7 +47,7 @@ void main() {
   );
 
   test(
-    'normal shared entry creates no incarnation when none exists',
+    'normal shared write with locally missing incarnation is refused before SQL and creates nothing',
     () async {
       final executable = Platform.environment['SR_CONTROL_V2_HOST'];
       if (executable == null || !File(executable).existsSync()) {
@@ -58,40 +57,91 @@ void main() {
       }
       final host = await ControlV2NativeProcess.start(executable);
       try {
-        final broker = OwnershipBroker();
-        final client = CampaignControlClient(
-          (method, args) => host.invoke(method, args),
-          newRequestId: controlV2NewNonce,
-          broker: broker,
-        );
         AuthControlSharing.bind(
           service: Object(),
           mayQueryServer: () async => true,
           isSharingActive: () async => true,
         );
+        AuthControlWiring.invoker = (method, args) =>
+            host.invoke(method, args);
         try {
           final store = await _openStore(directory);
+          // Bind through the real production bootstrap callback: the native
+          // side holds a bound UUID while local storage is fresh.
+          registerM1fAuthProduct(openStore: () async => store);
+          final resources =
+              await AuthCommitFenceBindings.productBootstrap!();
+          final bound = resources.dbUuid;
+          expect(bound, isNotEmpty);
+          expect(
+            await AuthControlWiring.readDbIncarnation(store),
+            bound,
+          );
+          // Local-only loss: the native bound UUID stays, the local row goes.
+          await store.db.rawDelete(
+            "DELETE FROM meta WHERE key='db_incarnation'",
+          );
           expect(
             await AuthControlWiring.readDbIncarnation(store),
             isNull,
           );
+          await store.db.execute(AuthCommitFence.schema);
+          await store.db.execute(
+            'CREATE TABLE probe(k TEXT PRIMARY KEY)',
+          );
+          await store.db.insert('auth_authority', {
+            'id': 1,
+            'format_version': 1,
+            'db_incarnation': bound,
+            'auth_generation': 1,
+            'phase': 'stable',
+            'owner_id': 'A',
+            'login_instance': 'A-1',
+          });
+          var actions = 0;
           await expectLater(
-            M1fAuthBusinessUnits(
-              client: client,
-              newId: controlV2NewNonce,
-              broker: broker,
-            ).withUnit(_uuid, (_) async {}),
-            throwsA(isA<AuthFenceWait>()),
+            resources.businessUnits.withUnit(bound, (execution) async {
+              final fence = AuthCommitFence(store: store, dbUuid: bound);
+              final ticket = await fence.captureTicket(
+                readSession: () async => const ExternalAuthSession(
+                  ownerId: 'A',
+                  loginInstance: 'A-1',
+                  usable: true,
+                ),
+                execution: execution,
+              );
+              await fence.withAuthWrite(
+                ticket: ticket,
+                action: (tx, _) async {
+                  actions++;
+                  await tx.insert('probe', {'k': 'late'});
+                },
+              );
+            }),
+            throwsA(
+              isA<AuthFenceWait>().having(
+                (e) => e.code,
+                'code',
+                'db_incarnation_unavailable',
+              ),
+            ),
           );
+          expect(actions, 0);
+          expect(await store.db.query('probe'), isEmpty);
+          // Nothing recreated the missing local UUID.
           expect(
             await AuthControlWiring.readDbIncarnation(store),
             isNull,
-            reason: 'the normal path waits instead of creating',
           );
-          expect(client.transport.pendingCount, 0);
-          expect(broker.pendingCleanups, isEmpty);
+          expect(
+            ((await host.command({'op': 'snapshot'}))['rows']
+                as Map)['participant'],
+            0,
+          );
           await CommunityStore.closeForTest(store.path);
         } finally {
+          AuthControlWiring.invoker = null;
+          AuthCommitFenceBindings.productBootstrap = null;
           AuthControlSharing.unbind();
         }
       } finally {
@@ -119,6 +169,7 @@ void main() {
         newRequestId: controlV2NewNonce,
         broker: broker,
       );
+      await host.command({'op': 'snapshot'});
     });
     tearDown(() async {
       if (store != null) {
@@ -136,28 +187,51 @@ void main() {
     test(
       'Recovering bootstrap creates the UUID, binds it, enters no driver',
       () async {
-        var opens = 0;
-        final result = await AuthControlBootstrap(
-          client: client,
-          broker: broker,
-          newId: controlV2NewNonce,
-          bootstrapDb: () async {
-            opens++;
-            store ??= await _openStore(directory);
-            return AuthControlWiring.ensureDbIncarnation(store!);
-          },
-        ).run(endCapabilityOnFailure: true);
-        expect(result.status, ControlBootstrapStatus.ran);
-        expect(opens, 1);
-        final created = await AuthControlWiring.readDbIncarnation(store!);
-        expect(created, isNotNull);
-        final status = await client.status();
-        expect(status.data['boundDbUuid'], created);
-        final rows =
-            ((await host.command({'op': 'snapshot'}))['rows'] as Map);
-        expect(rows['participant'], 0);
-        expect(broker.pendingCleanups, isEmpty);
-        expect(client.transport.pendingCount, 0);
+        AuthControlSharing.bind(
+          service: Object(),
+          mayQueryServer: () async => true,
+          isSharingActive: () async => true,
+        );
+        AuthControlWiring.invoker = (method, args) async {
+          // ignore: avoid_print
+          print('GROUP invoke $method');
+          final r = await host.invoke(method, args);
+          // ignore: avoid_print
+          print('GROUP reply $method ok');
+          return r;
+        };
+        try {
+          var opens = 0;
+          registerM1fAuthProduct(
+            openStore: () async {
+              opens++;
+              store ??= await _openStore(directory);
+              return store;
+            },
+          );
+          // ignore: avoid_print
+          print('GROUP bootstrapping');
+          // The real production bootstrap callback, not a test mimic.
+          final resources =
+              await AuthCommitFenceBindings.productBootstrap!();
+          // ignore: avoid_print
+          print('GROUP bootstrapped');
+          expect(opens, 1);
+          final created = await AuthControlWiring.readDbIncarnation(store!);
+          expect(created, isNotNull);
+          expect(resources.dbUuid, created);
+          expect(
+            ((await host.command({'op': 'snapshot'}))['rows']
+                as Map)['participant'],
+            0,
+          );
+          expect(broker.pendingCleanups, isEmpty);
+          expect(client.transport.pendingCount, 0);
+        } finally {
+          AuthControlWiring.invoker = null;
+          AuthCommitFenceBindings.productBootstrap = null;
+          AuthControlSharing.unbind();
+        }
       },
     );
   });
