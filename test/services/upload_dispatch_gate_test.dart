@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -80,5 +81,14 @@ void main() {
     await run(verifyCalls: verifyCalls, uploadCalls: uploadCalls);
     expect(verifyCalls, isNotEmpty);
   });
-}
+
+  test('gate read failure propagates instead of silently disabling', () async {
+    // P2-5: 읽기 실패는 false로 덮지 않는다. 호출자가 재시도 쪽으로 닫는다.
+    await expectLater(
+      mayQuerySharingBackground(
+        openStore: () async => throw StateError('disk'),
+      ),
+      throwsStateError,
+    );
+  });
 }

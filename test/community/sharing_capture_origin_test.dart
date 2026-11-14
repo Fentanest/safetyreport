@@ -120,6 +120,48 @@ void main() {
     );
   });
 
+  test('corrupt row fails visibly instead of resetting to zero', () async {
+    // P2-5: 읽기 실패는 0으로 추정하지 않고 예외로 드러낸다.
+    await store.db.insert('meta', {
+      'key': localCaptureOriginMetaKey,
+      'value': '{broken',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await expectLater(
+      readStoredRevocationRevision(store.db),
+      throwsStateError,
+    );
+    await expectLater(
+      recordLocalCaptureOrigin(store: store, scope: _scope()),
+      throwsStateError,
+    );
+    await expectLater(
+      bumpSharingRevocation(store: store),
+      throwsStateError,
+    );
+  });
+
+  test('grant-less row reads none, key-less row reads unavailable', () async {
+    // P3-2: grant 없음 + revision 있음 = 툼스톤(none). 키 자체 없음({} 파손)은
+    // unavailable이다(읽기 실패가 none으로 떨어지지 않는다).
+    await store.db.insert('meta', {
+      'key': localCaptureOriginMetaKey,
+      'value': '{"revocation_revision": 3}',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    expect(
+      await service.readLocalCaptureOrigin(),
+      const LocalCaptureOrigin.none(),
+    );
+    expect(await readStoredRevocationRevision(store.db), 3);
+    await store.db.insert('meta', {
+      'key': localCaptureOriginMetaKey,
+      'value': '{}',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    expect(
+      await service.readLocalCaptureOrigin(),
+      const LocalCaptureOrigin.unavailable(),
+    );
+  });
+
   test('two bumps reach revision 2 and the tombstone stays none', () async {
     await record();
     await bumpSharingRevocation(store: store);

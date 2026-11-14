@@ -32,6 +32,8 @@ class _FakeGate extends CommunityGate {
   bool enter = false;
   CommunityAccountStatus? cannedStatus;
   int refreshCalls = 0;
+  bool failRecord = false;
+  bool outstanding = false;
 
   @override
   bool get canEnter => enter;
@@ -47,7 +49,12 @@ class _FakeGate extends CommunityGate {
   }
 
   @override
-  Future<void> recordConsentAccepted() async {}
+  Future<void> recordConsentAccepted() async {
+    if (failRecord) throw StateError('consent record failed');
+  }
+
+  @override
+  bool get consentRecordOutstanding => outstanding;
 
   @override
   void claimForThisDevice() {}
@@ -304,6 +311,23 @@ void main() {
     expect(find.text('공유하고 있어요.'), findsNothing);
     expect(find.textContaining('신고 확인'), findsNothing);
     expect(find.textContaining('마치지 못했어요'), findsOneWidget);
+  });
+
+  testWidgets('record failure is shown, not swallowed', (tester) async {
+    // P3-1: 서버는 받았는데 휴대폰 기록을 못 남기면 그 사실을 알린다.
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.failRecord = true;
+    gate.outstanding = true;
+    await tester.pumpWidget(app());
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(
+      find.textContaining('이 휴대폰에 기록하지 못했어요'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('already sharing opens progress directly', (tester) async {

@@ -198,4 +198,88 @@ void main() {
     // 과거 동의 기록 증거는 조립 단위 시험이 맡는다
     // (sharing_assembly_test: recorded grant is evidence).
   });
+
+  test('M2: gate denial is enforced, not bypassed', () async {
+    // 변이 M2(게이트의 mayQuerySharing 차단을 지움)를 죽인다.
+    // 유효 세션 + 명시적 거부 → sharing_unselected에서 멈춘다.
+    auth.setPhase(CommunityAccountPhase.connected);
+    final g = CommunityGate(
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => 'user1',
+      mayQuerySharingOverride: () async => false,
+    );
+    addTearDown(g.dispose);
+    final state = await g.refreshNow();
+    expect(state.state, 'sharing_unselected');
+    expect(server.requests, isEmpty);
+  });
+
+  test('mayQuerySharingResult distinguishes unknown from no', () async {
+    // P2-5: 판정 실패는 "확인 못 함"이다. 연동 안 함과 합치지 않는다.
+    final throwing = CommunityGate(
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => 'user1',
+      mayQuerySharingOverride: () async => throw StateError('disk'),
+    );
+    addTearDown(throwing.dispose);
+    expect(
+      await throwing.mayQuerySharingResult(),
+      MayQueryResult.unknown,
+    );
+    expect(await gate().mayQuerySharingResult(), MayQueryResult.no);
+  });
+
+  test('unreadable gate verdict does not become unselected', () async {
+    // P2-5: 확인 못 함 → 다음 확인에 맡긴다. sharing_unselected로 바꾸지 않는다.
+    auth.setPhase(CommunityAccountPhase.connected);
+    final g = CommunityGate(
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => 'user1',
+      mayQuerySharingOverride: () async => throw StateError('disk'),
+    );
+    addTearDown(g.dispose);
+    final state = await g.refreshNow();
+    expect(state.state, isNot('sharing_unselected'));
+    expect(state.state, 'cloud_unavailable');
+  });
+
+  test('D216: server no-consent releases a dormant session and clears marks', () async {
+    // 옛 세션 + 서버 "동의 없음" + 로컬 동의 흔적 없음 → 세션 정리 + 표시 지움.
+    // 그 뒤로는 지도 탭 버튼 전까지 206 요청 0.
+    await _configureOfficial();
+    expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
+    auth.setPhase(CommunityAccountPhase.connected);
+    server = FakeAccountServer(
+      status: () => statusJson(consentState: 'none', consentPolicy: null),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+    await prefs.setBool(AppPrefsKeys.sharingHadValidConsent, true);
+    final g = gate();
+    final state = await g.refreshNow();
+    expect(state.state, 'consent_required');
+    expect(server.requests, isNotEmpty);
+    expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
+    expect(prefs.getBool(AppPrefsKeys.sharingSelected), isNot(true));
+    expect(prefs.getBool(AppPrefsKeys.sharingHadValidConsent), isNot(true));
+    final before = server.requests.length;
+    final again = await g.refreshNow();
+    expect(again.state, 'kakao_required');
+    expect(server.requests.length, before, reason: '정리 뒤 206 요청 0');
+  });
 }

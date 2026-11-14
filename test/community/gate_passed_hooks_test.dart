@@ -6,6 +6,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,5 +75,32 @@ void main() {
     expect(wsCalls, 0);
     await provider.onGatePassed();
     expect(wsCalls, 1);
+  });
+
+  test('M9: unselected phone registers no upload jobs', () async {
+    // 변이 M9(onGatePassed의 isSharingActive 조건을 true로)를 죽인다.
+    // 선택하지 않은 폰은 예약하지 않고 오히려 취소한다.
+    var registerCalls = 0;
+    var cancelCalls = 0;
+    CommunityUploadHooks.registerBackgroundJobs = () async {
+      registerCalls++;
+    };
+    CommunityUploadHooks.cancelBackgroundJobs = () async {
+      cancelCalls++;
+    };
+    addTearDown(() {
+      CommunityUploadHooks.registerBackgroundJobs = null;
+      CommunityUploadHooks.cancelBackgroundJobs = null;
+    });
+    SharingScope.resetForTest();
+    SharingScope.install(SharingStatusService());
+    addTearDown(SharingScope.resetForTest);
+    final provider = await _providerWith({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'user1',
+    });
+    await provider.onGatePassed();
+    expect(registerCalls, 0, reason: '미선택 폰은 업로드 예약 0');
+    expect(cancelCalls, 1);
   });
 }
