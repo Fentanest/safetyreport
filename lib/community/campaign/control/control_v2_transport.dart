@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
 
 import 'control_v2_codec.dart';
+import 'completion_progress_types.dart';
 import '../../diagnostics/runtime_diagnostics.dart';
 import 'ownership.dart'
     show OwnedScopeCompletionProof, OriginalDbObservationPermit;
@@ -161,8 +164,10 @@ final class ControlV2Transport {
     required this.newNonce,
     this.onStatus,
     this.onRetired,
+    this.onNativeProgress,
   });
   final void Function()? onRetired;
+  final void Function()? onNativeProgress;
   final void Function(Map<String, Object?>)? onStatus;
   final ControlV2Invoker _invoke;
   final String Function() newNonce;
@@ -175,6 +180,122 @@ final class ControlV2Transport {
       _controlAttempted = false;
   final Set<Future<void>> _activeCalls = {};
   int get activeCallCount => _activeCalls.length;
+  final Set<Future<void>> _completionDeliveries = {};
+  int get activeOwnerWorkCount => _activeCalls
+      .where((call) => !_completionDeliveries.contains(call))
+      .length;
+  Map<String, Object?>? _completionDescriptor, _ownedFinishArgs, _terminalReply;
+  Completer<Map<String, Object?>>? _terminalReplyReady;
+  bool _progressInstalled = false, _terminalApplied = false;
+  int _nativeProgressRevision = 0;
+  String? _lastProgressDigest;
+  int? _terminalRevision;
+  int? _foregroundRpcCall;
+  bool _foregroundRpcObserved = false;
+  void _observeForegroundReply() {
+    final call = _foregroundRpcCall;
+    if (call == null || _foregroundRpcObserved) return;
+    _foregroundRpcObserved = true;
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.reply,
+      channel: RuntimeDiagChannel.campaignControlV2,
+      method: 'finishOwnedScope',
+      call: call,
+    );
+  }
+
+  void installForegroundCompletionProgress() {
+    if (_progressInstalled || _completionDescriptor?['kind'] == 'worker') {
+      return;
+    }
+    _progressInstalled = true;
+    const MethodChannel(campaignControlV2ChannelName).setMethodCallHandler((
+      call,
+    ) async {
+      if (call.method != 'completionProgress') throw MissingPluginException();
+      return _receiveForegroundProgress(
+        CompletionProgressEvent.fromWire(call.arguments),
+      );
+    });
+  }
+
+  Map<String, Object?> _receiveForegroundProgress(
+    CompletionProgressEvent event,
+  ) {
+    final descriptor = _completionDescriptor;
+    if (descriptor == null ||
+        descriptor['kind'] != 'engine' ||
+        event.sessionId != descriptor['sessionId'] ||
+        event.engineId != descriptor['engineId'] ||
+        event.runId != descriptor['runId']) {
+      return event.ack(CompletionProgressDisposition.ignored);
+    }
+    final digest = sha256
+        .convert(utf8.encode(controlV2Canonical(event.toWire())))
+        .toString();
+    if (event.revision == _nativeProgressRevision &&
+        _lastProgressDigest != digest) {
+      throw const ControlV2ProtocolError('progress_revision_rebound');
+    }
+    final terminal = event.terminalResult;
+    if (terminal != null) {
+      final args = _ownedFinishArgs, proof = _ownedFinishProof;
+      if (args == null ||
+          proof == null ||
+          terminal['completionKind'] != 'foreground') {
+        return event.ack(CompletionProgressDisposition.ignored);
+      }
+      final reply = terminal['reply'] as Map<String, Object?>;
+      if (terminal['packetDigest'] !=
+              sha256
+                  .convert(utf8.encode(controlV2Canonical(args)))
+                  .toString() ||
+          reply['sessionId'] != proof.binding.sessionId ||
+          reply['completionId'] != proof.completionId) {
+        throw const ControlV2ProtocolError('terminal_packet_mismatch');
+      }
+      if (_terminalRevision != null && _terminalRevision != event.revision) {
+        return event.ack(CompletionProgressDisposition.ignored);
+      }
+      if (_terminalReply != null && !_equal(_terminalReply, reply)) {
+        throw const ControlV2ProtocolError('terminal_result_rebound');
+      }
+      _terminalRevision ??= event.revision;
+      _terminalReply ??= reply;
+      if (_terminalApplied) {
+        return event.ack(CompletionProgressDisposition.resultReceived);
+      }
+      proof.validateForTerminalDelivery(this);
+      // Commit ownership of the handoff BEFORE Received. The handler never
+      // awaits an RPC or the original sender and busy cannot discard this reply.
+      final handoff = _terminalReplyReady ??= Completer<Map<String, Object?>>();
+      scheduleMicrotask(() {
+        if (!handoff.isCompleted) {
+          try {
+            _applyForegroundTerminal(proof, reply);
+            handoff.complete(reply);
+          } catch (error, stack) {
+            handoff.completeError(error, stack);
+          }
+        }
+      });
+      return event.ack(CompletionProgressDisposition.received);
+    }
+    if (event.revision == _terminalRevision) {
+      throw const ControlV2ProtocolError('progress_revision_rebound');
+    }
+    if (event.revision > _nativeProgressRevision) {
+      _nativeProgressRevision = event.revision;
+      _lastProgressDigest = digest;
+      onNativeProgress?.call(); // listener owns pending revision before ACK
+    }
+    return event.ack(
+      _terminalApplied
+          ? CompletionProgressDisposition.closed
+          : CompletionProgressDisposition.received,
+    );
+  }
 
   /// Snapshot of the immutable original local intents, never reconstructed IDs.
   /// Exposes no capability/handle or reducer and confers no new execution grant.
@@ -224,6 +345,11 @@ final class ControlV2Transport {
       },
       onError: (Object error, StackTrace stack) {
         _ownedFinishFlight = null;
+        final receipt = _ownedFinishAck;
+        if (receipt != null && receipt.matches(proof, this)) {
+          done.complete(receipt);
+          return;
+        }
         done.completeError(error, stack);
       },
     );
@@ -234,15 +360,30 @@ final class ControlV2Transport {
     OwnedScopeCompletionProof proof,
   ) async {
     final args = proof.encodeForTransport(this);
-    final reply = await _rpc(
-      'finishOwnedScope',
-      args,
-      'ownedScopeCompletionReply',
-    );
+    _ownedFinishArgs = controlV2Freeze(args) as Map<String, Object?>;
+    final rpc = _rpc('finishOwnedScope', args, 'ownedScopeCompletionReply');
+    final reply = proof.binding.kind == 'engine'
+        ? await Future.any([
+            rpc,
+            (_terminalReplyReady ??= Completer<Map<String, Object?>>()).future,
+          ])
+        : await rpc;
     if (reply['sessionId'] != proof.binding.sessionId ||
         reply['completionId'] != proof.completionId) {
       throw const ControlV2ProtocolError('owned_close_ack_mismatch');
     }
+    return _applyForegroundTerminal(proof, reply);
+  }
+
+  OwnedScopeCloseAck _applyForegroundTerminal(
+    OwnedScopeCompletionProof proof,
+    Map<String, Object?> reply,
+  ) {
+    final existing = _ownedFinishAck;
+    if (existing != null && existing.matches(proof, this)) return existing;
+    proof.validateForTerminalDelivery(this);
+    _activeCalls.removeAll(_completionDeliveries);
+    _completionDeliveries.clear();
     final ack = OwnedScopeCloseAck._(
       proof,
       this,
@@ -250,6 +391,12 @@ final class ControlV2Transport {
       reply['completionId'] as String,
     );
     proof.confirmNativeClosure(this, ack);
+    _ownedFinishAck = ack;
+    _terminalApplied = proof.binding.kind == 'engine';
+    if (_terminalApplied) {
+      _observeForegroundReply();
+      onNativeProgress?.call();
+    }
     return ack;
   }
 
@@ -339,6 +486,7 @@ final class ControlV2Transport {
       throw const ControlV2ProtocolError('attachment_changed');
     }
     _identity ??= Map.unmodifiable(identity);
+    _completionDescriptor = state['completionSession'] as Map<String, Object?>;
     onStatus?.call(state);
     return state;
   }
@@ -771,10 +919,14 @@ final class ControlV2Transport {
     }
     final done = Completer<void>();
     _activeCalls.add(done.future);
+    if (method == 'finishOwnedScope' && _equal(args, _ownedFinishArgs)) {
+      _completionDeliveries.add(done.future);
+    }
     try {
       return await _rpcRaw(method, args, definition);
     } finally {
       _activeCalls.remove(done.future);
+      _completionDeliveries.remove(done.future);
       done.complete();
     }
   }
@@ -793,33 +945,46 @@ final class ControlV2Transport {
       method: method,
       call: call,
     );
+    final finalDelivery =
+        method == 'finishOwnedScope' &&
+        _ownedFinishProof?.binding.kind == 'engine';
+    if (finalDelivery) {
+      _foregroundRpcCall = call;
+      _foregroundRpcObserved = false;
+    }
     try {
       final reply = await _rpcWire(method, args, replyDefinition);
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.reply,
-        channel: RuntimeDiagChannel.campaignControlV2,
-        method: method,
-        call: call,
-        code: reply['code'] is String ? reply['code'] as String : null,
-      );
+      if (!finalDelivery || !_foregroundRpcObserved) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.reply,
+          channel: RuntimeDiagChannel.campaignControlV2,
+          method: method,
+          call: call,
+          code: reply['code'] is String ? reply['code'] as String : null,
+        );
+      }
+      if (finalDelivery) _foregroundRpcObserved = true;
       return reply;
     } catch (error) {
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.error,
-        channel: RuntimeDiagChannel.campaignControlV2,
-        method: method,
-        call: call,
-        code: error is ControlV2NativeError
-            ? error.code
-            : error is PlatformException
-            ? error.code
-            : error is ControlV2ProtocolError
-            ? 'ProtocolUnknown'
-            : null,
-        error: error,
-      );
+      if (!finalDelivery || !_foregroundRpcObserved) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          channel: RuntimeDiagChannel.campaignControlV2,
+          method: method,
+          call: call,
+          code: error is ControlV2NativeError
+              ? error.code
+              : error is PlatformException
+              ? error.code
+              : error is ControlV2ProtocolError
+              ? 'ProtocolUnknown'
+              : null,
+          error: error,
+        );
+      }
+      if (finalDelivery) _foregroundRpcObserved = true;
       rethrow;
     }
   }

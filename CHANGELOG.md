@@ -1,3 +1,9 @@
+## 2026-11-15 — 원 완료 결과의 callback 인계와 중복 수신 방어
+
+- 4.6 completionProgress는 원 session/engine/run·revision을 검증하고, busy 중에도 재진입 책임을 기록한 뒤 Received를 반환한다. callback에서 native 완료 호출을 기다리지 않는다.
+- terminalResult는 원 packet digest·completionId·reply 의미와 원 source를 대조한 뒤 1회 인계한다. 이미 적용한 결과는 ResultReceived로 재확인하고, RPC/callback 경합·늦은 오류·이미 pending으로 끝난 시도도 새 finish 없이 같은 결과로 수렴한다.
+- callback으로 받은 최종 응답도 원 call/reply 관측을 한 쌍만 닫으며 식별자·packet·digest는 로그에 싣지 않는다. 관련106건 통과, busy 예약 책임·terminal 인계를 없앤 두 변이 검출 및 복원을 확인했다. Native4.6 mailbox 생산/전달의 실제 통합은 별도 미실행 관문이다.
+
 ## 2026-11-15 — 실제 종료를 기다리는 foreground disposal 공개 접점
 
 - 같은 broker의 beginOwnedControlDisposal은 같은 operation을 공유한다. done은 실제 source/manager/native 완료에서만 성공하고, 미확정 원인은 waiting/blocked 상태로 관찰한다. 시간 경과를 engine 파괴 허가로 바꾸지 않는다.

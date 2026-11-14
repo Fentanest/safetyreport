@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import '../community/campaign/control/ownership.dart';
 import '../community/campaign/control/control_v2_transport.dart';
 import '../community/campaign/control/control_v2_codec.dart';
+import '../community/campaign/control/completion_progress_types.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import 'owned_control_disposal.dart';
 import 'package:flutter/foundation.dart';
 import 'local_db_service.dart';
+
+part 'worker_completion_progress.dart';
 
 /// Legacy notification task-result helper. This Void result is NEVER a control
 /// completion proof. Shared Worker/engine completion uses the original collector
@@ -34,6 +39,7 @@ Future<Map<String, Object?>> _workerRpc(
   Map<String, Object?>? args,
   String definition, {
   void Function(Map<String, Object?>)? verify,
+  _WorkerProgressReceipt? receipt,
 }) async {
   final call = RuntimeDiagnostics.nextCall();
   RuntimeDiagnostics.emit(
@@ -43,6 +49,20 @@ Future<Map<String, Object?>> _workerRpc(
     method: method,
     call: call,
   );
+  var observed = false;
+  void observedReply(Map<String, Object?> _) {
+    if (observed) return;
+    observed = true;
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.reply,
+      channel: RuntimeDiagChannel.communityWork,
+      method: method,
+      call: call,
+    );
+  }
+
+  receipt?.observations.add(observedReply);
   try {
     final reply = await channel.invokeMapMethod<String, Object?>(method, args);
     if (reply == null) throw const ControlV2Wait('worker_reply_unconfirmed');
@@ -51,26 +71,24 @@ Future<Map<String, Object?>> _workerRpc(
     if (method == 'ready') {
       RuntimeDiagnostics.workerReady(call, reply);
     } else {
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.reply,
-        channel: RuntimeDiagChannel.communityWork,
-        method: method,
-        call: call,
-      );
+      observedReply(reply);
     }
     return reply;
   } catch (error) {
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: method,
-      call: call,
-      code: error is PlatformException ? error.code : null,
-      error: error,
-    );
+    if (!observed) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        channel: RuntimeDiagChannel.communityWork,
+        method: method,
+        call: call,
+        code: error is PlatformException ? error.code : null,
+        error: error,
+      );
+    }
     rethrow;
+  } finally {
+    receipt?.observations.remove(observedReply);
   }
 }
 
@@ -98,7 +116,10 @@ final class _WorkerResumption {
       _revision++;
       _queue();
     });
+    receipt = _WorkerProgressReceipt(this);
+    receipt.install();
   }
+  late final _WorkerProgressReceipt receipt;
   final MethodChannel channel;
   final WorkerSession session;
   final OwnershipBroker broker;
@@ -276,31 +297,43 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
             controlV2Canonical(packet)) {
       throw const ControlV2Wait('worker_source_changed');
     }
+    final receipt = _workerResumes[session]!.receipt;
+    receipt.bind(packet, originalProof);
     Object? failure;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        await _workerRpc(
-          channel,
-          'finish',
-          packet,
-          'workerFinishReply',
-          verify: (reply) {
-            final completion = packet!['completion'] as Map;
-            if (reply['sessionId'] != completion['sessionId'] ||
-                reply['completionId'] != completion['completionId'] ||
-                reply['control'] != completion['control']) {
-              throw const ControlV2Wait('worker_finish_mismatch');
-            }
-          },
-        );
-        broker.acknowledgeFinish(session);
+        final reply = await Future.any<Map<String, Object?>>([
+          _workerRpc(
+            channel,
+            'finish',
+            packet,
+            'workerFinishReply',
+            receipt: receipt,
+            verify: (reply) {
+              final completion = packet!['completion'] as Map;
+              if (reply['sessionId'] != completion['sessionId'] ||
+                  reply['completionId'] != completion['completionId'] ||
+                  reply['control'] != completion['control']) {
+                throw const ControlV2Wait('worker_finish_mismatch');
+              }
+            },
+          ),
+          receipt.result,
+        ]);
+        receipt.apply(reply);
         return OwnedWorkerFinishState.sent;
       } on Error {
         rethrow;
       } catch (error) {
+        if (receipt.applied) return OwnedWorkerFinishState.sent;
+        if (receipt.offered) {
+          receipt.apply(await receipt.result);
+          return OwnedWorkerFinishState.sent;
+        }
         failure = error;
       }
     }
+    if (receipt.applied) return OwnedWorkerFinishState.sent;
     broker.deferFinish(session);
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.owner,
@@ -312,6 +345,9 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
     );
     return OwnedWorkerFinishState.pending;
   } catch (error) {
+    if (_workerResumes[session]?.receipt.applied == true) {
+      return OwnedWorkerFinishState.sent;
+    }
     broker.deferFinish(session);
     if (error is Error) rethrow;
     RuntimeDiagnostics.emit(

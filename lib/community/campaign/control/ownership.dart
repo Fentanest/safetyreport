@@ -296,6 +296,13 @@ class OwnershipBroker {
   Future<OwnedCompletionResult>? _completionFlight;
   OwnedCompletionResult? _ownedCompletion;
   ControlV2Transport? _transport;
+  bool _foregroundProgressArmed = false;
+
+  /// Receive-only registration; it cannot create a native root or grant work.
+  void armForegroundCompletionProgress() {
+    _foregroundProgressArmed = true;
+    _transport?.installForegroundCompletionProgress();
+  }
 
   /// Every client in this engine uses the same two lane queues and unresolved
   /// intent registry. NativeDispatcher shares the native arbiter, not this map.
@@ -306,12 +313,17 @@ class OwnershipBroker {
     if (_engineSealed && _transport == null) {
       throw const ControlV2Wait('engine_scope_closed');
     }
-    return _transport ??= ControlV2Transport(
+    final transport = _transport ??= ControlV2Transport(
       invoke ?? controlV2MethodChannelInvoker(),
       newNonce: newNonce ?? controlV2NewNonce,
       onStatus: _observeControlStatus,
       onRetired: _notifyCompletionProgress,
+      onNativeProgress: _notifyCompletionProgress,
     );
+    if (_foregroundProgressArmed) {
+      transport.installForegroundCompletionProgress();
+    }
+    return transport;
   }
 
   void observeWorkerReady(Map<String, Object?> ready) {

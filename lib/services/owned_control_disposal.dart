@@ -66,6 +66,7 @@ final class OwnedControlDisposalOperation {
       _revision++;
       _queue();
     });
+    _owner.armForegroundCompletionProgress();
     _queue();
   }
 
