@@ -1,3 +1,9 @@
+## 2026-11-15 — 실제 종료를 기다리는 foreground disposal 공개 접점
+
+- 같은 broker의 beginOwnedControlDisposal은 같은 operation을 공유한다. done은 실제 source/manager/native 완료에서만 성공하고, 미확정 원인은 waiting/blocked 상태로 관찰한다. 시간 경과를 engine 파괴 허가로 바꾸지 않는다.
+- 실제 원 cleanup 진행에 깨어나 원 종료를 이어가며 기존 helper의 3회 재시도 고리를 단일 시도로 바꿨다. worker는 원 진행 controller를, AppExit/legacy는 operation.done을 사용한다.
+- 실제 stop 전후의 대기·회복과 완료 응답 유실의 단일 시도를 포함해 local/worker/storage 관련14건을 확인했다. Native4.6 terminalResult 연결은 별도 후속이다.
+
 ## 2026-11-15 — 원 worker의 실제 cleanup 진행 뒤 자동 재진입
 
 - 원 session에 listener를 선등록하고 실제 source/manager/cleanup·요청 ACK 진행이 오면 같은 worker finish를 single-flight로 재시도한다. 진행 중 사건은 revision으로 보존하고 다음 시도에 넘기며 타이머·polling·새 작업은 쓰지 않는다.

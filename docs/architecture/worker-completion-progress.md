@@ -9,3 +9,9 @@ Listener는 원 session·outcome·close factory를 고정하고 같은 completio
 `runFixedCommunityBackground`의 새 isolate는 다른 isolate의 메모리 pending을 상속하지 않는다. 재진입은 새 entry 실행이 아니라 원 listener가 같은 `sendWorkerFinish`를 호출한다. native stop/deadline 뒤에도 같은 원 cleanup/packet만 처리하며 정상 업무 입장을 다시 열지 않는다.
 
 현재 구현은 Dart 내부 실제 진행에 한정한다. Native session queue/ref 해소의 `completionProgress` dirty mailbox와 terminal-result 확인은 optlink-4.6 계약/Native 구현을 별도 소비한다. event의 Received ACK를 finish 결과 수신 확인으로 취급하거나 event handler에서 sender를 await하지 않는다. 그 연결 전에는 전체 worker 재진입 수리가 완료됐다고 세지 않는다. 실제 FlutterEngine/WorkManager 기기 수명은 별도 검증 대상이다.
+
+## Foreground와 legacy engine
+
+`beginOwnedControlDisposal({broker})`가 반환한 operation의 `done`은 실제 완료에서만 성공한다. `status`는 waitingSource/waitingNative/blocked/complete와 고정 reason을 제공한다. 같은 broker의 호출은 같은 operation을 공유하고, pending을 false 반환이나 성공으로 소비하지 않는다. 원 source가 끝내지 못하면 blocked 이유를 표시하되 engine 종료 권한을 주지 않는다. D236의 native rundown은 별도 근거다.
+
+기존 `closeOwnedControlBeforeEngineDisposal`는 worker controller가 쓰는 단일 시도 함수다. AppExit와 legacy dispatcher는 횟수 제한 고리를 만들지 않고 operation.done을 기다린다. Native4.6의 foreground terminal reply는 원 packet/proof와 대조해 이 대기에 연결한다.
