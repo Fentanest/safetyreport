@@ -1,0 +1,68 @@
+import 'package:sqflite/sqflite.dart';
+import '../upload/share_upload_service.dart';
+import 'normal_observation.dart';
+import 'persistence.dart';
+import 'source_queue.dart';
+
+/// Local durable wake, including a crash before queue/head publication. Reads
+/// only compact SQL aggregates; it neither loads raw bodies nor creates work.
+Future<DateTime?> normalJournalNextDue({
+  required DatabaseExecutor db,
+  required ShareUploadScope scope,
+  required Map<String, Object?> context,
+  required DateTime now,
+}) async {
+  final tables = (await db.rawQuery(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('v3_client_state','v3_source_queue')",
+  )).map((r) => r['name']).toSet();
+  final stateScope = v3StateScope(
+    owner: scope.ownerId,
+    dataset: scope.datasetKey,
+    local: scope.localDatasetId,
+  );
+  final queueScope = v3NormalQueueScope(
+    namespace: scope.projectNamespace,
+    owner: scope.ownerId,
+    local: scope.localDatasetId,
+    context: context,
+  );
+  final hasState = tables.contains('v3_client_state');
+  final journal = await db.rawQuery(
+    '''SELECT MIN(${hasState ? "COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)" : '0'}) due
+    FROM source_journal j ${hasState ? 'LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id' : ''}
+    WHERE $normalJournalScope AND j.personal_save_state='saved'
+      AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.project_namespace=j.project_namespace
+        AND newer.local_dataset_id=j.local_dataset_id AND newer.dataset_key=j.dataset_key
+        AND newer.contributor_fingerprint=j.contributor_fingerprint AND newer.consent_grant_id=j.consent_grant_id
+        AND newer.source_report_id=j.source_report_id AND newer.source_revision>j.source_revision)
+      ${hasState ? 'AND NOT EXISTS(SELECT 1 FROM v3_client_state l WHERE l.scope=? AND l.key=?||j.event_id)' : ''}''',
+    [
+      if (hasState) ...[
+        stateScope,
+        'capture_retry:${normalObligationScope(scope)}:',
+      ],
+      ...normalJournalArgs(scope),
+      if (hasState) ...[stateScope, 'capture_link:$queueScope:'],
+    ],
+  );
+  int? ms = journal.single['due'] as int?;
+  if (tables.contains('v3_source_queue')) {
+    final queued = await db.rawQuery(
+      "SELECT MIN(COALESCE(next_retry_ms,0)) due FROM v3_source_queue WHERE scope=? AND delivery='pending'",
+      [queueScope],
+    );
+    final candidate = queued.single['due'] as int?;
+    if (candidate != null && (ms == null || candidate < ms)) ms = candidate;
+  }
+  if (ms == null) return null;
+  if (hasState) {
+    final retry = (await SqlV3State.readOnly(
+      db,
+      stateScope,
+    ).read('retry'))?['after_ms'];
+    if (retry is int && retry > ms) ms = retry;
+  }
+  if (ms < now.millisecondsSinceEpoch) ms = now.millisecondsSinceEpoch;
+  return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+}
