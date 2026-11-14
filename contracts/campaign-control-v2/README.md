@@ -10,7 +10,7 @@ already passes. Old feature tables may remain inert; they grant no normal author
 
 Kept: 24 existing common mutations, observations status/processIncarnation plus
 laneSnapshot, and the existing issue/stage/execute/resolve/cancel/consume/ACK framing
-(10 channel methods). Original native resource UUIDs bind to the original consumer.
+(11 channel methods, including the owned lifecycle notice). Original native resource UUIDs bind to the original consumer.
 The five unused common safety helpers listed in x-unexpandedCommonHelpers are not
 an excuse to invent new callers; dead wrappers are removed after the caller audit.
 The native DB-incarnation/barrier safety checks themselves must not be weakened.
@@ -19,8 +19,8 @@ Removed: requestEvaluation, planner/plan/delivery/repair, recordUnitOutcome,
 unitRetry and endUnitWithOutcome; campaign result/backoff/demand/scheduler state;
 Native body CAS/NotRun RPC; co2/ro2/bd2 and all six-domain observation wire/ABI.
 The old resource-observation-port files are deleted, not left as a missing-port
-fallback. Native closeActualRoot is an original-owner **lifecycle action**, not a
-public closeRoot RPC that trusts bool/closed strings. Native v1 mutation fallback0.
+fallback. Native closeActualRoot remains internal. finishOwnedScope is a bounded original-
+engine completion notice, not a public closeRoot RPC that trusts bool/closed strings. Native v1 mutation fallback0.
 
 reserveUnit no longer has outcomeRequired. Product descriptors are gone; retained
 common auth labels U-M2/U-C.local still name actual shared auth operations. They
@@ -127,3 +127,22 @@ examples/codec/generated parity and negative retired-method examples. Asset test
 are not B runtime PASS. Platform owners update old method-count assertions to24
 and retired-work expectations to0. No broad observation port is a release fallback.
 See PROOF-BOUNDARY.md (narrow source/lifecycle trust) and NORMAL-WRITER.md (§8 API).
+
+## Original completion source / executor addendum (optlink-2)
+
+OWNED-COMPLETION.md fixes the missing production link. Native ready/status issue the
+same per-engine memory session; the original private Dart collector joins actual
+owned work plus confirmed related manager closes, then finishOwnedScope (one added
+v2 lifecycle method, mutation count24 unchanged) binds that completion to the actual
+native attachment. Native seals/drains/checks terminal state/refs and caches one
+result. Existing community_work.finish only accepts matching typed completion before
+worker outcome/engine teardown; unused control makes no v2/get/attach call. No bool/
+void-close proof, native body CAS, HMAC resource proof or broad observer returns.
+
+Every scenario now declares executor/executionOwner and caseId. EXECUTORS.md lists
+all original23 assignments and new lifecycle24–29. Run and report **only the role's
+complete assignment**. Dart owns actual Dart/native integration, with Kotlin host
+support requested via the orchestrator; native-only cannot fake SharingStatusService,
+NormalProductAuthority or Dart gateway decisions with scalar seeds. iOS variants
+execute supported engine/policy assertions, not WorkManager. The common Dart driver
+requires an explicit executor and checks complete assigned-case execution.

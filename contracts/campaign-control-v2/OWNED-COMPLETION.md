@@ -1,0 +1,216 @@
+# Original owned completion → native lifecycle (optlink-2)
+
+## The missing link in the inspected code
+
+Dart18ba2bfb: background_login_check.sendWorkerFinish begins finish before
+finishWorkerAfterDbClose, then sends resourcesEnded=true. worker_finish catches
+close failure. OwnershipBroker.completionProof skips owned-work checks for legacy.
+Kotlin9fed9d98: CommunityBackgroundWorker.ready returns only task/run_id; finish
+uses outcome and destroys the engine. CampaignControlChannel has a separate serial
+queue and unrelated default engine UUID. None is an original completion source.
+These paths must be wired as below; resourcesEnded/void-close never authorizes GC.
+
+## One native memory binding per engine, before any control DB access
+
+Native creates CompletionSession {sessionId(UUID),engineId(UUID),kind(worker|engine),
+runId(UUID for worker; null for ordinary engine), state, serial, root?, cache?}.
+For a CommunityBackgroundWorker this happens AFTER retired-task classification,
+before FlutterEngine creation. Set CampaignControl.engineIdentity around that engine
+construction and map it to this session (or pass the actual native context through
+the existing thread-local registration). CampaignControlChannel captures **the same
+session object and serial executor**. No second engine ID/serial/session per client.
+This memory context attaches a root reference only when a permitted real v2 call
+lazily attaches the root. ready never calls get/attach/status/open SQLite.
+
+Existing community_work.ready adds completionSession, and run_id must equal its
+runId. It also returns controlBinding=null or the currently bound root identity/
+generation/dartRoot capability from native memory, never by get(). This idempotent
+ready re-observation resolves a lost first status reply without creating a root. Common status adds the **same** completionSession. An ordinary foreground or
+plugin-owned engine gets kind=engine/runId=null in status. Native root binding is
+recorded from its real attachment/ledger; caller IDs never select or create one.
+The local ws-N label stays local and is not converted into a native session UUID.
+
+## Exact Dart source/API (CONTROL Dart owns it)
+
+OwnershipBroker keeps the native binding with its existing engine transport;
+bindWorkerSession also records that binding from ready, validated against any
+subsequent status. NativeCompletionBinding is decoded only by the engine/worker
+adapter, not a widget-supplied identity. Source mismatch blocks completion.
+
+`OwnershipBroker.prepareOwnedCompletion(binding, worker?, closeSource)` returns
+a sealed `Future<OwnedCompletionResult>`: Ready(private proof),
+NoControlScope(never used control), or Pending(original obligation). Null/failed
+status is not treated as never-used. The worker with no root still forms its
+private unused-scope completion against the native ready session; native checks
+actual root absence. Existing-binding attempts with a lost status reply must be
+resolved from the same session/status, never replaced by NoControlScope. The proof's constructor is library-private. Implement the completion collector
+inside the existing ownership library (a part file is sufficient) so its sealed
+RelatedCloseResult constructor is callable only by the original narrow resource
+adapter after actual manager confirmation. worker_finish delegates to this
+collector; callers cannot manufacture RelatedCloseResult from a bool or string.
+The method is single-flight for that original engine/session and:
+
+1. Seals normal actual starts/child registration (including legacy mode); joins
+   its registered actual operations, bootstrap, children and related raw
+   SQL/HTTP/stream/file continuations. Resolves/ACKs all original intents and
+   cleanup obligations. An observed/unowned resource cannot create a proof.
+2. Calls the narrow related-resource close source. The source returns a sealed
+   RelatedCloseResult bound to this session/candidate, confirmed only after the
+   **raw** close/borrow-release future and existing manager acknowledgment.
+   Throws/failed/unknown preserve pending. No result from the old swallowing
+   finishWorkerAfterDbClose helper is admissible. Independently manager-owned
+   shared connections are not force-closed; this scope's own obligations must end.
+3. Registers actual close/finalizer I/O BEFORE invoking it and joins it; then checks
+   current work/owner revision, pending actual/child/bootstrap/cleanup/request/ACK
+   counts again. All worker modes use these tests. Only then creates immutable
+   {nativeBinding,completionId(UUID),ownerRevision} and completionReady state.
+   Future completion/close callback is evidence, not a timer or literal count0.
+
+The existing sendWorkerFinish is the sole worker encoder. It uses this method
+AFTER the dispatch actual future; it must no longer cache a pre-close proof.
+Caller cannot pass a bool, closed string or replacement owner to mint the proof.
+The close source is the trusted original manager/wrapper, not native heap/socket
+inspection. If source logic falsely claims done native cannot detect every such
+bug; original gateway/raw-Future/manager tests remain mandatory.
+
+`ControlV2Transport.finishOwnedScope(OwnedScopeCompletionProof)` accepts only that
+original broker proof and revalidates its sealed revision/binding. It sends the
+schema's args_finishOwnedScope. No ordinary client dispose/end sends this notice.
+If the engine has **never used** control, return a private NoControlScope result
+without making this v2 call (not even status); unselected control calls remain0.
+
+## Smallest wire addition and existing Worker finish
+
+The 24 business mutations stay. One lifecycle method finishOwnedScope is added to
+the existing v2 channel (10 ->11). It is NOT executeRequest, grants no work, stores
+no operation_receipt/cursor and never creates/attaches a root. Payload is original
+identity/generation, dartRoot's existing producerCapability, native sessionId,
+private completionId and ownerRevision. No resourcesEnded or six-domain proof.
+
+Before lazy ledger() access the native channel handles this method against its
+already-bound session/root or cached result. No root -> CompletionUnavailable,
+no get/attach side effect. Wrong session/generation/engine/binding/capability ->
+CompletionMismatch/Foreign. Native never chooses a root by the supplied rootId.
+
+For an attached worker: after OwnedScopeClosed ACK, send existing community_work
+finish with {outcome,completion:{sessionId,engineId,runId,completionId,ownerRevision,
+control:closed}}. Native checks that exact session's cached closure ID/revision
+before acknowledging task outcome/destroying its engine. Reply is workerFinishReply.
+For a never-attached worker: same private source proof, control:unused, no v2 call;
+Native independently checks rootWasEverAttached=false and its accepted-control
+queue/effects0. This closes no control DB and does not claim every unrelated
+subsystem's handle was released. Legacy resourcesEnded-only/outcome-only requests
+cannot close a root or be treated as positive owned completion.
+
+Pending proof/close failure sends no positive notice. Timeout/onStopped may report
+its task result/revoke admission but MUST NOT manufacture source completion or
+call the old unconditional destroy/GC path for live related control work. Separate
+workResultSent, ownedScopeClosed and engineDestroyed guards; returning a WM result
+is not permission to collect a root. Retain the engine/source needed for pending
+cleanup, reattempt the same completion from original completion/ACK callbacks.
+No new polling scheduler is added. Actual unresolved detach stays pending until
+real confirmation or ProcessGone; normal completed scopes must not remain pending.
+
+## What native must check, besides the source notice
+
+Session admission closes at receipt under the **same session serial boundary**
+as all accepted channel calls; recheck it before execution/get/attach. Drain earlier
+accepted calls and native effects; allow only original resolve/ACK/cleanup against
+an already-existing root while closing, never fresh bootstrap/reserve/enter/start.
+Then closeAdmission on that actual attachment and run internal closeActualRoot:
+
+- Same original session, object-bound attachment and epochs/generation/producer.
+- Native validates the bound original session/capability and immutable completion
+  ID/revision. The source, not native heap inspection, validates its sealed Dart
+  candidate. No unresolved native
+  pending/head/receipt/ACK/cleanup refs (not just receipt count); native effects and
+  queued calls0, except this finalizer's bookkeeping itself.
+- No Reserved/Running/Revoking/Fenced participant, Granted/InUse permit or Held/
+  Stale barrier requiring this root. Terminal GC obeys parent/permit/ref checks.
+- Actual related source join/manager close was provided by the original adapter;
+  unknown is not terminal. Finalizer starting new physical I/O remains registered
+  and blocks completion; it cannot enroll between final check and deletion.
+- Hold the existing admission/serial fence through final current-state inspection,
+  terminal GC, stream/producer removal and irreversible Closed. Manager reads are
+  prepared outside SQLite locks, with original owner revision and monotonic existing
+  release acknowledgment; no separate read-true then later delete gap.
+
+Busy/live/ref -> CompletionPending, keep the same completion pending and engine
+ownership. Lifecycle errors use accepted=null (there is no request sequence to
+cancel). Fault/ambiguous commit preserves uncertainty, no forced Closed.
+
+Native caches one immutable successful completion result per session until teardown.
+Same ID/revision/payload -> identical OwnedScopeClosed, no extra GC/work. Changed
+payload -> CompletionMismatch. Special cached handling precedes ordinary closed-root
+checks. Late ordinary status/calls cannot recreate a closed session/root. Detach
+releases only its session registry entry after queues/references end; no unbounded
+global closed-session history. Failed/unconfirmed finish retries the original ID,
+not a new cleanup intent. Do not destroy before sending the matching ACK.
+
+## Actual root lifetime, including foreground/iOS
+
+Auth preparation, account protection and each normal unit end their own resources
+and ACKs; **they do not close the engine root after every unit**. One root is reused
+by all clients throughout the engine. Per-operation terminal GC solves long runs.
+A selected background worker closes at its original dispatch completion as above.
+An ordinary engine uses the same prepareOwnedCompletion/finishOwnedScope helper
+once BEFORE controlled engine disposal. FLOW's existing AppExit/engine-owner hook
+must await this helper, not infer completion from AppExit.closeDatabaseBeforeExit
+(which also has a timeout). If exit continues without actual confirmation, send no
+positive notice; native detach only seals admission and keeps uncertainty. No main/
+FLOW file is edited by the contract owner. CONTROL Dart provides the callback;
+FLOW owns its single exit-hook integration. A forced OS/process death is recovery,
+not a successful normal-completion measurement.
+
+Plugin legacy backgroundTaskDispatcher has no community_work Worker owner. Its
+adapter closes an already-used control root with this same engine binding before
+returning to the plugin; unused control returns without v2. iOS uses engine mode
+and this supported-control disposal path, with no Android Worker/WM simulation.
+1000 normal controlled-disposal roots must leave0 on both supported platforms;
+forcing every idle foreground root into permanent CleanupOnly is incomplete.
+
+### Worker/foreground integration hooks and ownership
+
+CONTROL Dart provides prepareOwnedCompletion and the validated transport encoder,
+and updates background_login_check/sendWorkerFinish, worker_finish, broker/transport
+binding. Kotlin owns NativeCompletionSession/worker/channel routing and the shared
+serial barrier. Swift implements the same engine session/finishOwnedScope path,
+not the Android Worker channel. FLOW owns the thin AppExit/pre-disposal call site;
+CONTROL supplies the callback. A normal foreground engine keeps one root during
+auth preparation/account transition/normal units and closes it only before its
+controlled disposal. Forced exit without source confirmation leaves uncertainty;
+do not claim this as normal1000 roots PASS. These are the only new lifecycle wires,
+not a new observation system.
+
+Native ownerRevision is a repeat/binding consistency check, not an independent
+measurement of the Dart heap. Source checks its sealed revision on every retry.
+Neither ready.controlBinding nor a completion ID authorizes shared work. Native
+producerCapability is the existing original root capability and must never be
+printed. If completion is pending, callbacks retry that same completion; they do
+not run task dispatch again or mint a new worker/session.
+
+### Collector implementation type boundary
+
+The implementation may organize these declarations as a part of ownership.dart;
+these are the fixed roles/signatures, not public bool constructors:
+
+- NativeCompletionBinding: adapter-decoded native session + immutable current
+  control binding; worker ready and later status must name the same engine/session.
+- OwnedCompletionCandidate: broker-private, created after normal enrollment is
+  sealed. Related cleanup/finalizer still registers before starting and is joined.
+- RelatedCloseResult: sealed, constructors private to the original completion/
+  manager-adapter library. Confirmed only from actual manager close/borrow release;
+  Failed/Pending retain original scope/attempt. Never adapt a swallowing void helper.
+- prepareOwnedCompletion(binding,worker?,closeSource) -> Future<OwnedCompletionResult>:
+  Ready(OwnedScopeCompletionProof), NoControlScope or Pending. For Worker mode the
+  unused-control ready-session proof is still validated by native root absence.
+- finishOwnedScope(proof) -> Future<OwnedScopeCloseAck>: the transport validates
+  identical broker/binding, current sealed owner revision and fixed completionId
+  before encoding. Caller cannot supply arbitrary payload/closed state.
+
+The narrow source collector owns storage close semantics. A session whose related
+manager work is only a released borrower may confirm that borrower, without closing
+an unrelated shared connection. A missing/failed related close leaves Pending.
+Native does not independently inspect that Dart Future; it checks the trusted bound
+source notification plus its independent native closure invariants. These sources
+must be implemented and tested, not filled with stub confirmations to unblock GC.
