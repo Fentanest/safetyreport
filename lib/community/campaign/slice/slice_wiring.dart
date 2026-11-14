@@ -6,6 +6,7 @@
 library;
 
 import 'package:flutter/services.dart';
+import '../../auth/auth_control_bootstrap.dart';
 
 import '../../community_store.dart';
 import '../../catchup/auth_fence_port.dart';
@@ -44,25 +45,16 @@ class CampaignSliceWiring {
   static final List<SliceUnit> units = [];
 
   /// 시험·교체용. null이면 실제 MethodChannel.
-  static ControlInvoker? invoker;
+  static ControlInvoker? get invoker => AuthControlWiring.invoker;
+  static set invoker(ControlInvoker? value) =>
+      AuthControlWiring.invoker = value;
 
   /// `meta.db_incarnation`: DB 생성/도입 transaction에서 한 번 만든다 (정본 §1.3).
   /// 이미 있으면 그대로 읽는다. 참가자는 새 DB를 따라 자동으로 바꾸지 않는다.
   static Future<String> ensureDbIncarnation(CommunityStore store) =>
-      store.transaction((tx) async {
-        final cur = await store.meta('db_incarnation', tx);
-        if (cur != null && cur.isNotEmpty) return cur;
-        final id = newUuidV4();
-        await store.setMeta('db_incarnation', id, tx);
-        return id;
-      });
-
-  /// 정상 경로의 읽기 전용 조회: 없으면 null (생성하지 않는다).
+      AuthControlWiring.ensureDbIncarnation(store);
   static Future<String?> readDbIncarnation(CommunityStore store) =>
-      store.transaction((tx) async {
-        final cur = await store.meta('db_incarnation', tx);
-        return cur == null || cur.isEmpty ? null : cur;
-      });
+      AuthControlWiring.readDbIncarnation(store);
 
   /// 여섯 실제 owner 진입점. 등록 시 I/O 없이 준비할 descriptor만 만든다.
   static List<SliceUnit> defaultUnits(
