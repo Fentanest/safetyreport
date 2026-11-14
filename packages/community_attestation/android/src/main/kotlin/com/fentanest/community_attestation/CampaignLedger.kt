@@ -42,18 +42,25 @@ internal fun canonical(v: Any?): String = when(v) {
 }
 
 /** Short control-only SQLite transactions. No community DB, engine or WM call here. */
-internal class CampaignLedger(
+internal class CampaignLedger private constructor(
     internal val db: SQLiteDatabase,
     val processEpoch: String,
     private val elapsed: () -> Long,
     private val wall: () -> Long,
-    private val ownerValid: () -> Boolean = { true },
+    private val ownerValid: () -> Boolean,
+    private val recoverySeed:RecoveryPlan?,
 ) {
+    constructor(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean={true}):this(db,processEpoch,elapsed,wall,ownerValid,null)
     private var fault=false
     private var originalRequest:JSONObject?=null
     internal fun v2CapacityWait()=listOf("operation_receipt","participant","permit","barrier").any {count(it)>=20000}
     private val receiptPressure:Boolean get()=count("operation_receipt")>=20000
     companion object {
+        internal fun forRecoveryStage(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean,plan:RecoveryPlan):CampaignLedger {
+            if(!ownerValid())throw ControlError("Fault")
+            require(plan.phase==RecoveryJournalPhase.ARCHIVED && plan.origin==RecoveryOrigin.CONTROL && plan.continuity!=null)
+            return CampaignLedger(db,processEpoch,elapsed,wall,ownerValid,plan)
+        }
         /** Null in production. Observation-only crash cuts, never a recovery policy. */
         internal var creationStepForTest:((String)->Unit)?=null
         val tables=listOf("request_stream","request_producer","request_head","pending_outcome","control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
@@ -66,9 +73,26 @@ internal class CampaignLedger(
         tx {
             tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)");creationStepForTest?.invoke("table_$it") }
             var c=get("control","1")
+            val hadControl=c!=null
             if(c==null) {
-                c=obj("schemaVersion" to 1,"ledgerEpoch" to uuid(),"nextSeq" to 1L,"barrierGeneration" to 0L,
+                c=obj("schemaVersion" to 1,"ledgerEpoch" to (recoverySeed?.candidateEpoch ?: uuid()),"nextSeq" to 1L,"barrierGeneration" to 0L,
                     "resetState" to "Ready")
+            }
+            recoverySeed?.let {seed ->
+                val facts=seed.continuity ?: throw ControlError("Unsupported")
+                if(seed.origin!=RecoveryOrigin.CONTROL)throw ControlError("Unsupported")
+                if(c.has("recoveryCandidate")) {
+                    val stamp=c.getJSONObject("recoveryCandidate")
+                    if(c.text("ledgerEpoch")!=seed.candidateEpoch || stamp.text("recoveryId")!=seed.recoveryId)throw ControlError("Fault")
+                }else {
+                    if(hadControl)throw ControlError("Fault")
+                    // Only the owned, unpublished stage constructor supplies this seed.
+                    // Source approval and canonical publication are separate coordinator steps.
+                    c.put("ledgerEpoch",seed.candidateEpoch).put("resetState",facts.resetState)
+                    if(facts.bound==null)c.remove("boundDbUuid") else c.put("boundDbUuid",facts.bound)
+                    if(facts.resetTarget==null)c.remove("resetTargetUuid") else c.put("resetTargetUuid",facts.resetTarget)
+                    c.put("recoveryCandidate",obj("format" to 1,"recoveryId" to seed.recoveryId,"candidateEpoch" to seed.candidateEpoch,"origin" to seed.origin.wire,"oldLedgerEpoch" to facts.ledgerEpoch))
+                }
             }
             if(c.number("schemaVersion") !in 1L..2L) throw ControlError("Fault")
             c.put("previousSchema",c.number("schemaVersion")).put("schemaVersion",2)
