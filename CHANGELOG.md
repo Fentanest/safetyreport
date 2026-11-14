@@ -1,3 +1,9 @@
+## 2026-11-15 — 보존 원 서명의 F 부분 연속성 검사
+
+- UPLOAD readonly snapshot/원 signing stream을 소비해 기존 공개 JWK로 P-256/SHA256/P1363 서명을 실제 검증한다. canonical JWK 지문·원 session scope·counter를 따로 확인하고 키와 원 A/F를 다시 대조한다. 키 생성·순번 할당·재서명·HTTP는 하지 않는다.
+- remoteUnknown은 실제 검증된 nonempty F 자료로만 남고 F0로 바꾸지 않는다. invalid/unsupported/unreadable·누락/변경 키·counter·서명·raw hash 오류는 차단한다. superseded-only 원문과 unsigned cursor 사용 흔적도 유지한다.
+- F 소비자/계약벡터/원 readonly hook 관련155건 통과, ECDSA 검증을 없애는 변이 검출·복원, 선택 분석0. 전체 source/program/원 intake/native 승인 연결과 실제 platform key port 통합은 별도 미완료 범위다.
+
 ## 2026-11-15 — 원 완료 결과의 callback 인계와 중복 수신 방어
 
 - 4.6 completionProgress는 원 session/engine/run·revision을 검증하고, busy 중에도 재진입 책임을 기록한 뒤 Received를 반환한다. callback에서 native 완료 호출을 기다리지 않는다.
