@@ -1146,8 +1146,8 @@
     },
     {
       "sourceId": "owner.creation",
-      "artifactLocator": "OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
-      "producer": "actual original raw meta.creation_receipt v1 plus original target.publish-journal inventory,shared across OWNER3;never fake activation row/prefs generation",
+      "artifactLocator": "OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent",
+      "producer": "actual original SQL-v1/v2 receipt + fixed publication1/2 + no-backup OWNER genesis/activation inventory;strict installation pairing per CREATION-SCOPE.md;never independent fake activation row",
       "singleton": {
         "variant": "supported_raw_creation_receipt_v1_or_original_publication_history",
         "sourceStatus": "present",
@@ -1218,8 +1218,8 @@
     },
     {
       "sourceId": "owner.activation",
-      "artifactLocator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
-      "producer": "actual original raw meta.creation_receipt v1 plus original target.publish-journal inventory,shared across OWNER3;never fake activation row/prefs generation",
+      "artifactLocator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent",
+      "producer": "actual original SQL-v1/v2 receipt + fixed publication1/2 + no-backup OWNER genesis/activation inventory;strict installation pairing per CREATION-SCOPE.md;never independent fake activation row",
       "singleton": {
         "variant": "supported_raw_creation_receipt_v1_or_original_publication_history",
         "sourceStatus": "present",
@@ -1396,8 +1396,8 @@
     },
     {
       "sourceId": "owner.current_generation",
-      "artifactLocator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
-      "producer": "actual original raw meta.creation_receipt v1 plus original target.publish-journal inventory,shared across OWNER3;never fake activation row/prefs generation",
+      "artifactLocator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent",
+      "producer": "actual original SQL-v1/v2 receipt + fixed publication1/2 + no-backup OWNER genesis/activation inventory;strict installation pairing per CREATION-SCOPE.md;never independent fake activation row",
       "singleton": {
         "variant": "supported_raw_creation_receipt_v1_or_original_publication_history",
         "sourceStatus": "present",

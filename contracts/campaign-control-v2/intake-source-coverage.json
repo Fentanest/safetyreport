@@ -788,23 +788,23 @@
     {
       "id": "owner.creation",
       "readKey": "creatorReceipt",
-      "locator": "OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
+      "locator": "OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent",
       "readerOwner": "OWNER",
-      "positive": "any retained supported raw v1 creation_receipt or original creator/publication lineage,including unactivated/PUBLISHED; blocks D228 only,not fresh approval or proof of past bound/activated/native generation",
-      "neutral": "absent ONLY after successful complete read/enumeration of original receipt AND creator/publication inventory;missing writer/unknown namespace never default absent;native inventory separately merges",
+      "positive": "any supported original receipt/creator/publication/install-bound genesis/activation lineage is present and blocks D228;present alone is NOT FreshCreation or proof of native bound",
+      "neutral": "absent ONLY after complete implemented writer-version/path inventory successfully reads actual absence;known historical no-writer source may be absent only under CREATION-SCOPE.md §6;unfixed path/incomplete read never absent",
       "references": [
         "O:lib/community/community_creation.dart:41",
-        "O:lib/community/community_creation.dart:94",
-        "O:lib/community/community_store.dart:191",
-        "O:lib/community/community_store.dart:243",
-        "O:packages/app_file_storage/lib/src/publication_journal.dart:48",
-        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt:151",
-        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/DatabaseBridge.kt:249"
+        "O:packages/app_file_storage/lib/src/database_storage.dart:129",
+        "O:packages/app_file_storage/lib/src/publication_journal.dart:67",
+        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt:184",
+        "O:lib/services/control_bootstrap_inspection.dart:755",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt:10",
+        "CREATION-SCOPE.md:1"
       ],
       "scope": "same original OWNER inventory reused without mutation across these3 read keys;all retained original operation lineages,not only current scope;prefs native_config_generation does NOT link receipt/native generation",
       "onReadFailure": "unreadable",
       "onUnsupportedOrMalformed": "malformed",
-      "inventoryContract": "ownerCreatorInventory47"
+      "inventoryContract": "creationScope49 (supersedes ownerCreatorInventory47 only where exact supported paths/writers now fixed;unknown genesis basename still blocks)"
     },
     {
       "id": "native.creation",
@@ -823,23 +823,23 @@
     {
       "id": "owner.activation",
       "readKey": "activationTrace",
-      "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
+      "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent",
       "readerOwner": "OWNER",
-      "positive": "any retained supported raw v1 creation_receipt or original creator/publication lineage,including unactivated/PUBLISHED; blocks D228 only,not fresh approval or proof of past bound/activated/native generation",
-      "neutral": "absent ONLY after successful complete read/enumeration of original receipt AND creator/publication inventory;missing writer/unknown namespace never default absent;native inventory separately merges",
+      "positive": "any supported original receipt/creator/publication/install-bound genesis/activation lineage is present and blocks D228;present alone is NOT FreshCreation or proof of native bound",
+      "neutral": "absent ONLY after complete implemented writer-version/path inventory successfully reads actual absence;known historical no-writer source may be absent only under CREATION-SCOPE.md §6;unfixed path/incomplete read never absent",
       "references": [
         "O:lib/community/community_creation.dart:41",
-        "O:lib/community/community_creation.dart:94",
-        "O:lib/community/community_store.dart:191",
-        "O:lib/community/community_store.dart:243",
-        "O:packages/app_file_storage/lib/src/publication_journal.dart:48",
-        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt:151",
-        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/DatabaseBridge.kt:249"
+        "O:packages/app_file_storage/lib/src/database_storage.dart:129",
+        "O:packages/app_file_storage/lib/src/publication_journal.dart:67",
+        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt:184",
+        "O:lib/services/control_bootstrap_inspection.dart:755",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt:10",
+        "CREATION-SCOPE.md:1"
       ],
       "scope": "same original OWNER inventory reused without mutation across these3 read keys;all retained original operation lineages,not only current scope;prefs native_config_generation does NOT link receipt/native generation",
       "onReadFailure": "unreadable",
       "onUnsupportedOrMalformed": "malformed",
-      "inventoryContract": "ownerCreatorInventory47",
+      "inventoryContract": "creationScope49 (supersedes ownerCreatorInventory47 only where exact supported paths/writers now fixed;unknown genesis basename still blocks)",
       "conservativeDuplicateOf": "owner.creation"
     },
     {
@@ -935,23 +935,23 @@
     {
       "id": "owner.current_generation",
       "readKey": "currentGenerationTrace",
-      "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent",
+      "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent",
       "readerOwner": "OWNER",
-      "positive": "any retained supported raw v1 creation_receipt or original creator/publication lineage,including unactivated/PUBLISHED; blocks D228 only,not fresh approval or proof of past bound/activated/native generation",
-      "neutral": "absent ONLY after successful complete read/enumeration of original receipt AND creator/publication inventory;missing writer/unknown namespace never default absent;native inventory separately merges",
+      "positive": "any supported original receipt/creator/publication/install-bound genesis/activation lineage is present and blocks D228;present alone is NOT FreshCreation or proof of native bound",
+      "neutral": "absent ONLY after complete implemented writer-version/path inventory successfully reads actual absence;known historical no-writer source may be absent only under CREATION-SCOPE.md §6;unfixed path/incomplete read never absent",
       "references": [
         "O:lib/community/community_creation.dart:41",
-        "O:lib/community/community_creation.dart:94",
-        "O:lib/community/community_store.dart:191",
-        "O:lib/community/community_store.dart:243",
-        "O:packages/app_file_storage/lib/src/publication_journal.dart:48",
-        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt:151",
-        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/DatabaseBridge.kt:249"
+        "O:packages/app_file_storage/lib/src/database_storage.dart:129",
+        "O:packages/app_file_storage/lib/src/publication_journal.dart:67",
+        "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt:184",
+        "O:lib/services/control_bootstrap_inspection.dart:755",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt:10",
+        "CREATION-SCOPE.md:1"
       ],
       "scope": "same original OWNER inventory reused without mutation across these3 read keys;all retained original operation lineages,not only current scope;prefs native_config_generation does NOT link receipt/native generation",
       "onReadFailure": "unreadable",
       "onUnsupportedOrMalformed": "malformed",
-      "inventoryContract": "ownerCreatorInventory47",
+      "inventoryContract": "creationScope49 (supersedes ownerCreatorInventory47 only where exact supported paths/writers now fixed;unknown genesis basename still blocks)",
       "conservativeDuplicateOf": "owner.creation"
     },
     {
@@ -1152,7 +1152,7 @@
     "classification": "invalid/unsupported/unreadable => rejecting status;coherent remoteUnknown stays NONEMPTY and may be preserved only through full normal frozen-key/source validation,not F0 bypass;valid response cache is access history,not invented request absence"
   },
   "auditedFileSha256": {
-    "O:lib/services/control_bootstrap_inspection.dart": "e9c295dd4c87b3b83a34c0e714b771a5d18481e7f9ace5d0cf9c1b90649d0863",
+    "O:lib/services/control_bootstrap_inspection.dart": "b1e677c0c44abcc753357fa95bfc488462b6860998695dc2c5e0016e53d21c47",
     "D:lib/community/auth/auth_commit_fence.dart": "475c9a984b6e5974da67f8f0fb278732b0579c36769bead4f21ff3b734eefe32",
     "O:lib/services/local_db_service.dart": "f2d4e2fbd95f4f0bdf6b4f08cc451bcbd4cf1117891a1fffec903cd34b49a990",
     "U:lib/community/community_store.dart": "e50314cf1eb2cfc5f0be5cddc8a3129be60f9f3c912b502009fbd4b0dc3a8dac",
@@ -1203,10 +1203,10 @@
     "D:lib/services/sync_engine.dart": "99703b8cabf5094331e1740fd9dd5c3fc8c03bf9c23779ffd3b44549c15747eb",
     "D:lib/services/rating_service.dart": "ff9d048483a8d6ab47cc140c796f92986af5278e34d0911ae623b8d045a9b69b",
     "D:lib/services/maintenance_service.dart": "c7e3d2cecefe734efd5ec3f2233d0faa62e121bd9f587ffd0e48f20cc4beda5f",
-    "O:lib/community/community_store.dart": "af092d602b48fde49ee29d16ace2043a6485caa0e7f39273a42eb75e0efc694c",
-    "O:packages/app_file_storage/lib/src/publication_journal.dart": "27508139388c1b970eac900321f44a002966cd25f36ad64df4fb422c1219b3ed",
-    "O:packages/app_file_storage/lib/src/database_storage.dart": "360fd1368aa265cf8f977c839e57806333ab53cf0ae6764cfef03de959bc083a",
-    "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt": "d6df6a6175c3417396219a1ba63991abce18d8655602240bdb3b9bcd588706e0",
+    "O:lib/community/community_store.dart": "106cf28c1148d8b5885f5b612942205729664e3453e7cbcd95d89c7f13e9dc53",
+    "O:packages/app_file_storage/lib/src/publication_journal.dart": "3ebb5e0e122f7fd50beb61eb835d744ebd8009d386a6dd0667a5d627eb86f0e6",
+    "O:packages/app_file_storage/lib/src/database_storage.dart": "fe1754afcfdb53a37b755da6556bbf0ad0a6593695ffcd4ef49f8f1ada75351f",
+    "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishNoReplace.kt": "604f25f0f4cf0f4fcd714aba4a1d168f47867d1d45cf77fbce1719af936ae92a",
     "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PublishOwnerProof.kt": "51cc8f63212cde8ef985e570c89d3a8421f0eb53258fff9dd9bfad5adfd15d6b",
     "O:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/DatabaseBridge.kt": "95e3c155c11ce81525f8f1be62622efdfb199d6a7aa772fb9a041deb6cbbe68f"
   },
@@ -1309,6 +1309,68 @@
       "4.5 planned format2 programRef integration:audited code writes format1 only;unsupported new formats never silently parsed as1"
     ],
     "aggregate": "one immutable original raw inventory reused for3 mandatory observations;any supported lineage -> present all3;any failed mandatory read -> unreadable;unknown/malformed/unlocated mandatory coverage -> reject,never synthesize absent. Native native.activation/native.current_generation remain authoritative for their own facts;OWNER rows assert history/attempt/current creator trace only",
-    "notGenerationProof": "native_config_generation read-only configurationRevision retained as existing observation;no conversion of prefs number into receipt/native-generation link or activation"
+    "notGenerationProof": "native_config_generation read-only configurationRevision retained as existing observation;no conversion of prefs number into receipt/native-generation link or activation",
+    "supersededWhereFixedBy": "creationScope49;old audit retained as history,not current selected path policy"
+  },
+  "creationScope49": {
+    "revision": "optlink-4.9",
+    "decision": "D241",
+    "document": "CREATION-SCOPE.md",
+    "documentSha256": "02e7e42b170ce54417ae127fbe7d12045a55a08b1b13c36873c0cf9b292aa17f",
+    "ownerAudit": {
+      "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
+      "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
+    },
+    "nativeAudit": {
+      "commit": "d875a6b42ce7aa195ab2192b2440b822702a8b10",
+      "installation": "Android noBackupFilesDir/community_install.id;community_install.lock;AtomicFile .bak/.new plus .creation.json/.new/.bak and .unacknowledged-*",
+      "inspection": "NEW strict read-existing private port required;NativeInstallation.id AND CheckedAtomicState.read are mutating,not inspection"
+    },
+    "publication": {
+      "journal": "<target>.publish-journal",
+      "temporary": "<target>.publish-journal.tmp",
+      "stage": "<target>.publish-stage",
+      "lock": "<target>.publish-lock",
+      "readFormats": [
+        1,
+        2
+      ],
+      "writeFormat": 2,
+      "format2AdditionalKey": "programRef",
+      "programRef": "null only original personal creator;control requires original recoveryId/sourceCheckId/candidateEpoch;not rotated checkId",
+      "epoch": "Long publication marker,NOT native generation"
+    },
+    "creationRecord": {
+      "choice": "separate OWNER-only no-backup record,not relocated/overloaded publication journal",
+      "root": "Android context.noBackupFilesDir OWNER child namespace",
+      "basename": "IMPLEMENTATION_MUST_FIX_OWNER;no invented physical filename or absent default",
+      "storageFormatVersion": 1,
+      "sqlNewReceiptVersion": 2,
+      "legacySqlReceiptVersion": 1,
+      "phases": [
+        "PREPARED",
+        "SQL_PREPARED",
+        "PUBLISHED",
+        "ACTIVATING",
+        "ACTIVATED"
+      ],
+      "scope": "existing native installation UUID + original owner creation op/DB/phase,no additional nonce",
+      "activation": "SQL activated commit then external activated durability then original native first binding;candidate/ledger generation pinned,never rollback",
+      "inspection": "raw complete supported family,all original sources;no open/migrate/resume/ensureId/key creation or public verified bool"
+    },
+    "knownHistoricalProducer": {
+      "ownerCommit": "14f1ff50e4eac4b60182518d7433e685493e916d",
+      "noBackupGenesisWriter": "none in this audited producer",
+      "successfullyAbsent": "requires compiled exact current+legacy registry AND actual complete namespace reads;not inferred only from absent receipt or historical app version"
+    },
+    "remainingGates": [
+      "OWNER actual fixed no-backup basename/family/resolver/exact record encoding",
+      "private installation port composition + source/native activation lease wiring",
+      "SQL-v2 parser + exclusive first-stage interval coverage across ALL writers",
+      "backup/import/export concrete exclusion implementation + real-device transfer validation",
+      "iOS actual existing installation identity/no-backup root/capability mapping"
+    ],
+    "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
+    "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes"
   }
 }
