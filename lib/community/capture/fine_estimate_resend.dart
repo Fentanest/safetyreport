@@ -112,6 +112,24 @@ Future<CaptureResult?> refreshFineEstimateFor(
         },
       );
   if (!scopeSame) return null;
+  // 재해석할 관측 자체가 같은 owner·같은 grant·같은 dataset이어야 한다(P1).
+  // 값 대조는 전송 담당과 같은 helper로 한다. 없거나 다르면 발급 0.
+  final latest = await s.db.rawQuery(
+    'SELECT local_dataset_id, dataset_key, contributor_fingerprint, consent_grant_id FROM source_journal WHERE source_report_id=? ORDER BY source_revision DESC LIMIT 1',
+    [id],
+  );
+  if (latest.isEmpty) return null;
+  final observedSame = sameGrantObservationScope(
+    observation: latest.first,
+    localDatasetId: await s.localDatasetId(),
+    context: {
+      'dataset_key': origin.datasetKey,
+      'contributor_fingerprint':
+          origin.contributorFingerprint ?? origin.ownerId,
+      'consent_grant_id': origin.consentGrantId,
+    },
+  );
+  if (!observedSame) return null;
   final rows = await LocalDbService.communityResendRows([id]);
   if (rows.isEmpty) return null;
   final cap = await capture(
