@@ -9,6 +9,11 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/background_login_check.dart';
+import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
@@ -158,6 +163,91 @@ void main() {
     expect(await entry(), 'drained');
     expect(sawActualHttp, isFalse);
   });
+
+  // 3회차 지적: 대기 작업이 0이면 개인 수집을 부르든 안 부르든 결과가 같았다.
+  // 대기 작업 1건을 두고, 알림 진입이 그 신고를 공식 상세로 다시 받아 개인 DB에
+  // 저장했는지를 값으로 본다(수집 호출을 지우면 저장이 일어나지 않는다).
+  Future<void> seedPendingReport() async {
+    // 다시 불러오기를 이미 마친 설치본: 신고가 없을 때 기준선을 먼저 남긴다.
+    final prefs = await SharedPreferences.getInstance();
+    expect(await headlessRebuildRequired(await CommunityStore.open(), prefs), isFalse);
+    await LocalDbService.upsertReport(
+      Report(
+        id: 'N1',
+        reportNumber: 'SPP-2611-N1',
+        name: '(자동차·교통위반) 신호위반',
+        date: '2026-11-01',
+        responseDate: '',
+        agency: '',
+        manager: '',
+        status: '처리중',
+        result: '처리중',
+        fineInfo: '',
+        penaltyPoints: '',
+        carNumber: '',
+        law: '',
+        location: '',
+        occurrenceDate: '',
+        occurrenceTime: '',
+        reportContent: '',
+        processContent: '',
+      ),
+      'traffic',
+      '자동차·교통위반-신호위반',
+    );
+    await StandalonePendingQueueStore.append(['SPP-2611-N1']);
+    // 시험 환경에는 앱 문서 폴더(path_provider)가 없다: 재시도 의도 파일과 이름공간만 준다.
+    SyncEngine.retryFileForTest = File('${dir.path}/capture_retry.json');
+    SyncEngine.projectNamespaceForTest = 'notif-test';
+    addTearDown(() {
+      SyncEngine.retryFileForTest = null;
+      SyncEngine.projectNamespaceForTest = null;
+    });
+    StandaloneApiService.detailForTest = (id) async {
+      final result = <String, dynamic>{
+        'C_NO': id,
+        'STTEMNT_NO': 'SPP-2611-N1',
+        'C_NOW': 10,
+        'C_A_TITLE': '(자동차·교통위반) 신호위반',
+        'C_DATE': '2026-11-01 09:00:00',
+        'C_A_CONTENTS': '신고합니다',
+        'answers': [
+          {
+            'C_MANAGER_TYPE_NM': '수용',
+            'C_MANAGE_CONTENTS': '과태료를 부과했어요.',
+            'C_MANAGE_ORG_NAME': '시험 경찰서',
+            'C_DATE': '2026-11-03',
+          },
+        ],
+      };
+      return (result: result, envelope: {'result': result});
+    };
+    addTearDown(() => StandaloneApiService.detailForTest = null);
+  }
+
+  Future<String?> personalResult() async {
+    final rows = await (await LocalDbService.db).query(
+      'reports',
+      where: 'ID=?',
+      whereArgs: ['N1'],
+    );
+    return rows.single['처리상태'] as String?;
+  }
+
+  test('unselected phone: the notification drain really saves the pending report', () async {
+    await seedPendingReport();
+    expect(await personalResult(), isNot('수용'));
+    expect(await entry(), 'drained');
+    expect(await personalResult(), '수용', reason: '개인 수집이 실제로 돌았다');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+    // 고르지 않은 폰: 공유 쪽 흔적 0.
+    final store = await CommunityStore.open();
+    expect(await store.db.query('source_journal'), isEmpty);
+    expect(sawActualHttp, isFalse);
+  });
+
 }
 
 class _Cooling extends CloudAvailability {
