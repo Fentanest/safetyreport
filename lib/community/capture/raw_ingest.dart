@@ -121,17 +121,21 @@ String rawContractScope(Map<String, Object?> context) => [
   'consent_grant_id',
 ].map((k) => context[k] ?? '').join('|');
 
+/// Exact original compact content projection. No original body or success
+/// is manufactured; nullable legacy keys retain their original values.
+Map<String, Object?> rawEventContentProjection(Map event) => {
+  'compact': true,
+  'raw': {'sha256': (event['raw'] as Map?)?['sha256']},
+  'supplement_sha256': event['supplement_sha256'],
+  'client_observation_sha256': event['client_observation_sha256'],
+};
+
 /// The part of a stored raw event that [rawContentKey] reads (hashes only).
 String? compactRawEvent(String json) {
   try {
     final event = (jsonDecode(json) as Map).cast<String, Object?>();
     if (event['compact'] == true) return null;
-    return jsonEncode({
-      'compact': true,
-      'raw': {'sha256': (event['raw'] as Map?)?['sha256']},
-      'supplement_sha256': event['supplement_sha256'],
-      'client_observation_sha256': event['client_observation_sha256'],
-    });
+    return jsonEncode(rawEventContentProjection(event));
   } catch (_) {
     return null;
   }

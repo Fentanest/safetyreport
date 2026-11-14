@@ -1,3 +1,8 @@
+## 2026-11-15 — 원 raw compact projection 공유
+
+- compactRawEvent의 기존 raw/supplement/client-observation hash projection을 순수 함수로 추출했다. 정상 ACK 뒤 compaction과 역사 읽기가 같은 field projection을 사용하며 원문이나 성공 기록을 만들어내지 않는다.
+- 기존 raw v2 vector와 원 compact field/nullable 값/본문 미복사4건 통과·분석0. 정상 compaction에서 helper 호출을 빼는 변이가 field 보존 단언으로 실패했다.
+
 ## 2026-11-15 — 저장된 역사 ACK field 규칙의 원 검증 공유
 
 - 기존 ACK의 event ID·projection·durable status/receipt field 규칙을 순수 함수로 분리해 정상 해석과 역사 journal projection 읽기가 공유한다. 전체 ACK나 durable 성공 flag를 만들어내지 않고 저장된 field만 반환한다.
