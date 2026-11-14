@@ -1,3 +1,9 @@
+## 2026-11-15 — 원 grant가 남아도 확인된 공유 거부 뒤 관측 발급 금지
+
+- AccessEvidence의 명시적 거부 뒤 원 grant 행·matching inactive context가 남아 공유 journal이 만들어지던 실제 두 반례를 수리했다. 원 tx에서 기존 shared admission의 거부 meta를 확인해 shared draft만 보류한다.
+- fetch 전/응답 중 거부 모두 개인 신고·원문 저장은 진행하고 journal/outbox/queue/witness0이다. 일시 연결 실패의 원 grant 관측은 계속 허용하며 새 서버 판정/프로토콜/정책 목록은 없다.
+- 관련77건 및 실제 알림18건 표준 concurrency2 통과·분석0. 거부 검사 제거 변이는 두 반례를 다시 실패시켰다. 알림의 옛 개인 차단 기대는 D185의 개인 저장·queue ACK 유지/shared0으로 대체했다.
+
 ## 2026-11-15 — 개인 저장 경계·삭제 재파싱의 요구 대조
 
 - 공유 저장소가 사라졌을 때 원 grant 관측은 개인 저장 전에 실패하고, 미연동 개인 관측은 공유 저장소 없이 원문·신고를 저장한다는 D185/D212 경계를 실제 DB로 대조했다. 옛 무조건 개인 차단 기대는 reference에 보존했다.

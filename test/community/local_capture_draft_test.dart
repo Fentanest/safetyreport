@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'v3/normal_source_fixture.dart';
 
@@ -250,6 +251,49 @@ void main() {
     expect(row['writer_epoch'], 7);
     expect(server, 0);
   });
+  for (final boundary in ['before-fetch', 'during-response']) {
+    test(
+      'confirmed sharing rejection $boundary keeps private save and produces zero journal despite retained grant row',
+      () async {
+        await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+        final evidence = AccessEvidence(
+          f.store,
+          await SharedPreferences.getInstance(),
+        );
+        if (boundary == 'before-fetch') {
+          await evidence.reject('consent_revoked');
+        }
+        final fixed = await origin();
+        if (boundary == 'during-response') {
+          await evidence.reject('consent_revoked');
+        }
+        expect(
+          await f.store.meta('access_explicit_denial_v1'),
+          'consent_revoked',
+        );
+        expect((await f.store.context())!['state'], 'inactive');
+        expect(
+          (await f.store.context())!['consent_grant_id'],
+          recorded['grant_id'],
+        );
+        final result = await save(fixed);
+        expect(result.rawReady, true);
+        expect(result.capture, isNull);
+        expect(await f.personal.query('reports'), hasLength(1));
+        expect(await f.personal.query('report_detail_raw'), hasLength(1));
+        expect(await f.store.db.query('source_journal'), isEmpty);
+        expect(await f.store.db.query('outbox'), isEmpty);
+        expect(await f.store.db.query('v3_source_queue'), isEmpty);
+        expect(
+          await f.personal.rawQuery(
+            "SELECT key FROM sync_meta WHERE key GLOB 'community_capture_commit_v1:*'",
+          ),
+          isEmpty,
+        );
+        expect(server, 0);
+      },
+    );
+  }
   test(
     'unavailable origin errors before fetch; never none or fake saved',
     () async {
