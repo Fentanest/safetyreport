@@ -9,6 +9,7 @@ import sys
 import jsonschema
 import argparse
 import copy
+import re
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-frozen', action='store_true')
@@ -35,8 +36,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4'
-    assert s['x-reviewStatus'] == 'FROZEN_SELECTED_PROFILES'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.1'
+    assert s['x-reviewStatus'] == 'FROZEN_ASTRA_QA_CORRECTION'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -47,7 +48,8 @@ def asset_digest(value):
 baseline = schema['x-compatibilityBaseline']
 assert baseline['baseCommit'] == '1a92ac902148015dcbf0c17aa4a05c52576b6b8b'
 assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recoveryRpc',
-    'recoveryReply','recoverySequenceReply','recoveryProgram'])
+    'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
+    'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet'])
 assert asset_digest({k:v for k,v in schema['$defs'].items()
     if k not in baseline['newDefinitionNames']}) == baseline['oldDefinitionsSha256']
 assert asset_digest(vectors['wireExamples']) == baseline['oldWireExamplesSha256']
@@ -99,6 +101,87 @@ for case in vectors['scenarios']:
             assert policy['selected'] == vectors['policyDecisions']['iosRecoveryTiming']['selected']
             assert policy['steps'] == []
         else: validate_steps(case, policy.get('steps', base_steps))
+
+supplements = vectors['executionSupplements']
+assert len({s['id'] for s in supplements}) == len(supplements) == 8
+for supplement in supplements:
+    assert supplement['executor'] in ['native_only','dart_native']
+    assert all(1 <= n <= 60 for n in supplement['caseIds'])
+    assert supplement['steps']
+    for step in supplement['steps']:
+        if step['action'] == 'send_old_completion_from_new_session':
+            assert step == vectors['scenarios'][28]['steps'][4]
+        else:
+            rule = schema['x-supplementActions'][step['action']]
+            jsonschema.Draft202012Validator(rule['args']).validate(step['args'])
+        assert step['expect'] and 'expect' not in step['args']
+assert next(x for x in supplements if x['id']=='barrier-all-roots')['ios'] == 'runtime_required_not_D227_deferred'
+assert {x['executor'] for x in supplements if x['id'].startswith('case29-')} == {'native_only','dart_native'}
+
+# New source notices cannot silently accept the old missing-evidence format.
+notices = [x for x in vectors['recoveryWireExamples'] if x.get('method')=='recoverControl'
+           and x['args']['action'] in ['sourceVerified','pendingResolved']]
+for notice in notices:
+    old = copy.deepcopy(notice);old['args'].pop('sourceEvidence')
+    assert not validator.is_valid(old)
+legacy = next(x for x in notices if x['args']['sourceEvidence']['kind']=='legacy_empty_exception_D228')
+read_keys = schema['x-sourceEvidenceRules']['readKeys']
+assert len(read_keys)==len(set(read_keys))==14
+for name in read_keys:
+    for fault in ['present','unreadable','malformed','missing']:
+        invalid=copy.deepcopy(legacy)
+        reads=invalid['args']['sourceEvidence']['intakeReadSet']['reads']
+        if fault=='missing':reads.pop(name)
+        else:reads[name]=fault
+        assert not validator.is_valid(invalid), (name,fault)
+for fault in ['extra','version']:
+    invalid=copy.deepcopy(legacy);r=invalid['args']['sourceEvidence']['intakeReadSet']
+    if fault=='extra':r['reads']['unexpected']='absent'
+    else:r['version']=2
+    assert not validator.is_valid(invalid)
+e=legacy['args']['sourceEvidence']
+record={'formatVersion':1,'recoveryId':legacy['args']['recoveryId'],
+    'candidateEpoch':legacy['args']['candidateEpoch'],
+    **{k:e[k] for k in ['legacyIntakeId','adoptionOperationId','creationScopeId','dbUuid','intakeReadSet']}}
+assert asset_digest(record)==e['intakeRecordSha256']
+
+# Independent synthetic cryptographic checks. This is asset evidence, not the
+# runtime original-source validator or native keystore implementation.
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives import hashes
+from cryptography.exceptions import InvalidSignature
+keys = json.loads((folder/'frozen-key-vectors.json').read_text())
+def b64(value): return base64.urlsafe_b64decode(value+'='*((-len(value))%4))
+def signing_body(body):
+    body=copy.deepcopy(body);body.pop('signature',None)
+    for event in body['events']:event['raw'].pop('body',None)
+    return {'canonical':'community-canonical-v3','method':'POST',
+        'route':'/community-ingest-v3','body':body}
+def frozen_checks(row):
+    b=row['body'];jwk=row['publicKeyJwk'];signature_valid=False
+    canonical_bytes=json.dumps(signing_body(b),ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
+    try:
+        assert jwk and set(jwk)=={'kty','crv','x','y'} and jwk['kty']=='EC' and jwk['crv']=='P-256'
+        assert re.fullmatch(r'[A-Za-z0-9_-]{86}',b['signature'])
+        sig=b64(b['signature']);assert len(sig)==64
+        assert base64.urlsafe_b64encode(sig).decode().rstrip('=')==b['signature']
+        pub=ec.EllipticCurvePublicNumbers(int.from_bytes(b64(jwk['x']),'big'),int.from_bytes(b64(jwk['y']),'big'),ec.SECP256R1()).public_key()
+        pub.verify(utils.encode_dss_signature(int.from_bytes(sig[:32],'big'),int.from_bytes(sig[32:],'big')),canonical_bytes,ec.ECDSA(hashes.SHA256()))
+        signature_valid=True
+    except (AssertionError,ValueError,InvalidSignature,TypeError):pass
+    raw_ok=all(len(x['raw']['body'].encode())==x['raw']['size'] and
+        hashlib.sha256(x['raw']['body'].encode()).hexdigest()==x['raw']['sha256'] for x in b['events'])
+    eligible=signature_valid and raw_ok and jwk is not None and asset_digest(jwk)==row['existingKeyId'] and \
+        row['requestDigest']==hashlib.sha256(canonical_bytes).hexdigest() and \
+        row['sessionScopeHash']==asset_digest(b['session_id']) and \
+        row['currentSequence'] is not None and row['currentSequence']>=b['sequence']
+    return eligible,signature_valid
+assert keys['canonicalJwkSha256']==asset_digest(keys['publicKeyJwk'])
+assert keys['canonicalJwkSha256']!=keys['spkiSha256']
+for vector in keys['cases']:
+    eligible,verified=frozen_checks(vector['input'])
+    assert eligible==vector['eligible'],vector['name']
+    if 'signatureValid' in vector: assert verified==vector['signatureValid'],vector['name']
 key = bytes.fromhex(vectors['syntheticHmacKeyHex'])
 for case in vectors['codec']:
     value = case.get('core', case.get('value'))

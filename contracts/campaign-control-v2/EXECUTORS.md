@@ -1,4 +1,9 @@
-# Frozen optlink-4 execution assignments
+> **Current correction: optlink-4.1.** [RECOVERY-QA.md](RECOVERY-QA.md) is normative
+> for required sourceEvidence/intakeReadSet, phase×alias publication, platform24/28,
+> case29's split and all-affected-root checks, and exact frozen-key verification.
+> Old3386e34d source notice without evidence is rejected; no implicit fallback.
+
+# Frozen optlink-4.1 execution assignments
 
 D221 Android recovery; D228 case59 first-binding exception; D227 iOS B. Both policies
 are SELECTED. Old wire definitions/examples/cases1–45 remain unchanged. Missing
@@ -145,3 +150,17 @@ First integration is unselected personal DB creation→personal append→later c
 
 Asset validation/generation is not runtime/mutation PASS. Platform/source owners
 report their actual assigned cases plus deferred/not-implemented explicitly.
+
+## optlink-4.1 execution/source correction
+
+See RECOVERY-QA.md Q1/Q2/platform/execution/key sections and machine-readable
+executionSupplements. SourceEvidence is REQUIRED in both source notices; initial
+legacy vector is durably pinned and repeated unchanged after own adoption. OWNER
+owns the exact-pair publication primitive; generic S1 nlink guards stay. Every common
+open checks its publication journal. App min24 is separate from control28. iOS34/60
+all-root barrier repair and29 native negative are NOT deferred; only recovery13 are.
+case29 step5 is native_only; integration complete needs both fixed-source evidence
+sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use returned
+existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
+verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
+and old core definitions/examples/first45 objects remain; four actions unchanged.
