@@ -1,3 +1,8 @@
+## 2026-11-15 — 원 quarantine barrier projection 읽기 공유
+
+- 기존 격리 intent의 source/content/binding/관측 revision/floor barrier를 만드는 순수 함수를 공개하고 정상 경로도 같은 함수를 사용한다. 격리 해제나 새 전송 허가를 만들지 않는다.
+- 기존 guard/저장규칙2건과 실제 정상 격리의 field/floor 보존1건 통과·분석0. helper를 빈 map으로 바꾸는 변이는 기존 전송 시험만으로는 잡히지 않아 실제 barrier 보존 단언을 추가했고 실패를 확인했다.
+
 ## 2026-11-15 — 원 capture-link 관측 projection 공유
 
 - normal bridge가 기록하던 journal/revision/source/hash/binding/시각/trigger field를 순수 함수로 분리했다. 정상 쓰기와 역사 읽기가 같은 field projection을 사용하며 scope·queue 권한을 만들어내지 않는다.
