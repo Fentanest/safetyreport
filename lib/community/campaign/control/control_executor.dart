@@ -10,6 +10,7 @@ import 'control_channel.dart';
 import 'control_types.dart';
 import 'control_v2_transport.dart';
 import 'ownership.dart';
+import '../../diagnostics/runtime_diagnostics.dart';
 
 class UnitFence {
   UnitFence({required this.handle, required this.dbUuid, required this.scope});
@@ -248,10 +249,24 @@ class ControlExecutor {
       if (failed != null && enter == null) throw failed;
       return UnitOutcome.skipped(enter?.code ?? 'EnterUnknown', handle: handle);
     }
+    void observe(RuntimeDiagStage stage, {String? code, Object? error}) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.unit,
+        stage,
+        code: code,
+        error: error,
+        db: dbUuid,
+        handle: handle,
+        parent: op.parent?.resourceId,
+      );
+    }
+
+    observe(RuntimeDiagStage.entered);
     T? value;
     Object? failure;
     StackTrace? stack;
     try {
+      observe(RuntimeDiagStage.bodyStart);
       value = await broker.runRelatedActual<T>(
         () => body(
           UnitFence(handle: handle, dbUuid: dbUuid, scope: scope),
@@ -262,6 +277,11 @@ class ControlExecutor {
       failure = error;
       stack = trace;
     }
+    observe(
+      RuntimeDiagStage.bodyResult,
+      code: failure == null ? 'completed' : 'failed',
+      error: failure,
+    );
     // Enrolled children are actual Futures, never timeout wrappers. Preserve the
     // first failure while joining every child before any terminal request.
     for (var n = 0; n < op.children.length; n++) {
@@ -293,6 +313,7 @@ class ControlExecutor {
       broker.markCleanupPending(op, 'end_unconfirmed');
       throw UnitCleanupPending(handle, 'end_unconfirmed');
     }
+    observe(RuntimeDiagStage.ended, code: outcome);
     if (failure != null) Error.throwWithStackTrace(failure, stack!);
     return UnitOutcome.ran(value as T, handle: handle);
   }

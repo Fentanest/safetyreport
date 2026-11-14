@@ -1,3 +1,9 @@
+## 2026-11-14 — typed 제어·worker 관측의 상관 기록 복구
+
+- v2 전송에서 빠졌던 call/reply/error의 상관 기록을 복구하고 실제 채널 이름을 구분했다. worker ready/finish도 각 시도마다 같은 call ID로 짝을 남기며 원 codec 검증·completion ACK 조건을 유지한다.
+- bootstrap의 실제 I/O/검증과 unit body/child/실제 End 관측을 분리했다. token·capability·nonce·session/계정/신고 원값은 로그에 싣지 않는다. SR_U2는 기존 로컬 stdout만 사용하며 206 payload는 바꾸지 않는다.
+- 실제 typed/native·SQL·worker와 전송의 관련 85건 통과. 관측 제거 변이가 검출됐고, disabled/실패한 sink에서도 원 SQL과 종료가 유지됨을 확인했다.
+
 ## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
 
 - 저장소 읽기 실패/재개와 연결 준비 상태의 회복 시험을 실제 Kotlin v2 host·SQLite로 옮겼다. v1 FakeNative와 폐지 slice 조립에 의존하지 않는다.

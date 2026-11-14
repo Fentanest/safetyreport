@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 
 import 'control_v2_codec.dart';
+import '../../diagnostics/runtime_diagnostics.dart';
 import 'ownership.dart'
     show OwnedScopeCompletionProof, OriginalDbObservationPermit;
 
@@ -635,6 +636,50 @@ final class ControlV2Transport {
     String? replyDefinition,
   ) async {
     _contract.validate('args_$method', args);
+    final call = RuntimeDiagnostics.nextCall();
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.call,
+      channel: RuntimeDiagChannel.campaignControlV2,
+      method: method,
+      call: call,
+    );
+    try {
+      final reply = await _rpcWire(method, args, replyDefinition);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.reply,
+        channel: RuntimeDiagChannel.campaignControlV2,
+        method: method,
+        call: call,
+        code: reply['code'] is String ? reply['code'] as String : null,
+      );
+      return reply;
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        channel: RuntimeDiagChannel.campaignControlV2,
+        method: method,
+        call: call,
+        code: error is ControlV2NativeError
+            ? error.code
+            : error is PlatformException
+            ? error.code
+            : error is ControlV2ProtocolError
+            ? 'ProtocolUnknown'
+            : null,
+        error: error,
+      );
+      rethrow;
+    }
+  }
+
+  Future<Map<String, Object?>> _rpcWire(
+    String method,
+    Map<String, Object?> args,
+    String? replyDefinition,
+  ) async {
     Map<Object?, Object?>? raw;
     try {
       raw = await _invoke(method, args);

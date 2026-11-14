@@ -9,6 +9,7 @@ import '../campaign/control/ownership.dart';
 import 'auth_commit_fence.dart';
 import 'auth_control_bootstrap.dart';
 import 'auth_control_sharing.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 
 Future<ControlReply> _original(
   CampaignControlClient client,
@@ -328,10 +329,22 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
   ) async {
-    if (_preparation) {
-      await AuthControlSharing.requirePreparation();
-    } else {
-      await AuthControlSharing.requireBusiness();
+    try {
+      if (_preparation) {
+        await AuthControlSharing.requirePreparation();
+      } else {
+        await AuthControlSharing.requireBusiness();
+      }
+    } on AuthFenceWait catch (error) {
+      if (error.code == 'sharing_not_allowed') {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.unit,
+          RuntimeDiagStage.skipped,
+          code: 'gate_closed',
+          unit: unit,
+        );
+      }
+      rethrow;
     }
     await broker.retryPendingCleanups();
     if (broker.pendingCleanups.isNotEmpty ||

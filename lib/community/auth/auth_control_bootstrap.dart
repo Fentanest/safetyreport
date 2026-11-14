@@ -58,6 +58,7 @@ class AuthControlBootstrap {
     }
     final consumer = controlV2NewNonce();
     op.consumerOwner = consumer;
+    RuntimeDiagnostics.emit(RuntimeDiagEvent.bootstrap, RuntimeDiagStage.start);
     String? capability;
     ControlRequestIntent? endIntent;
     var fresh = false, abandoned = false, verified = false;
@@ -171,6 +172,12 @@ class AuthControlBootstrap {
       late String uuid;
       try {
         uuid = await broker.runRelatedActual(open);
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.bootstrap,
+          RuntimeDiagStage.observed,
+          code: 'db_local_verified',
+          db: uuid,
+        );
       } finally {
         await settleIo();
         session?.bootstrapIoEnded = true;
@@ -190,11 +197,23 @@ class AuthControlBootstrap {
         broker.markCleanupPending(op, 'bootstrap_not_verified');
         return result(ControlBootstrapStatus.waiting, 'Recovering');
       }
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.observed,
+        code: confirmed.code,
+        db: uuid,
+      );
       final live = await client.status();
       if (live.code != 'Ready' || live.data['boundDbUuid'] != uuid) {
         throw ControlError('Stale', 'bootstrap_db_changed');
       }
       broker.endBootstrapScope(op);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.result,
+        code: 'BootstrapReady',
+        db: uuid,
+      );
       return result(ControlBootstrapStatus.ran, 'BootstrapReady');
     } catch (error) {
       RuntimeDiagnostics.emit(
