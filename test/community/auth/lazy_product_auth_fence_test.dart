@@ -9,14 +9,15 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../support/authorized_sql_fixture.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   late AuthorizedSqlFixture f;
   setUp(() async {
     f = AuthorizedSqlFixture();
     await f.open();
-    await f.base.store.setMeta('db_incarnation', 'dbA');
+    await f.base.store.setMeta('db_incarnation', 'db-1');
   });
-  tearDown(() async => f.close());
+  tearDown(() => f.close());
 
   test(
     'old lazy factory and opaque ticket do not adopt a replacement DB at the same generation',
@@ -30,7 +31,7 @@ void main() {
         },
       );
       late AuthTicket original;
-      final first = f.port('first')..uuid = 'dbA';
+      final first = f.port('first')..uuid = 'db-1';
       await core.AuthExecutionContext.run(first, (e) async {
         original = await lazy.captureTicket(
           f.reader,
