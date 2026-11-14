@@ -56,6 +56,153 @@ const _unreadable = BootstrapItem(BootstrapItemState.unreadable);
 const _malformed = BootstrapItem(BootstrapItemState.malformed);
 const _present = BootstrapItem(BootstrapItemState.present);
 
+// 계약 4.3 inventory.unclassified용 알려진 집합. 출처는 주석의 파일:줄이다.
+// 여기에 없는 community 표·meta 키·secure community_* 키는 reject(malformed).
+// 다른 갈래가 새 표·키를 만들면 이 집합도 함께 갱신해야 한다.
+
+/// community.db에 코드가 만드는 표 전부.
+/// _schema+번호 단계+마이그레이션 임시명(community_store.dart),
+/// backfill 표(backfill_store.dart), CONTROL 표(auth_*),
+/// legacy_outbox_*(v3/legacy_outbox.dart),
+/// v3_client_state·v3_source_queue·v3_source_cursor(v3/persistence.dart,
+/// v3/source_queue.dart), campaign retired 표(campaign/campaign_store.dart,
+/// campaign/reconcile_rec_store.dart).
+const _knownCommunityTables = {
+  'meta',
+  'context',
+  'source_journal',
+  'outbox',
+  'report_latest',
+  'report_latest_staging',
+  'detail_status',
+  'server_completed',
+  'upload_runs',
+  'upload_runs_v2',
+  'upload_runs_v5',
+  'schedule_runs',
+  'rebuild_jobs',
+  'rebuild_items',
+  'leases',
+  'upload_control',
+  'raw_backfill_items',
+  'raw_backfill_supplements',
+  'raw_body_blobs',
+  'auth_authority',
+  'auth_transition_preparation',
+  'legacy_outbox_disposition',
+  'legacy_outbox_handoff',
+  'legacy_outbox_history',
+  'legacy_outbox_resolution',
+  'legacy_outbox_scan',
+  'legacy_outbox_deferred_scan',
+  'legacy_outbox_handoff_items',
+  'v3_client_state',
+  'v3_source_queue',
+  'v3_source_cursor',
+  'campaign_runs',
+  'campaign_attempts',
+  'campaign_attempt_items',
+  'campaign_attempt_source',
+  'campaign_reconcile_rec',
+};
+
+/// community.db meta에 코드·계약이 적는 키(정확히 일치).
+const _knownCommunityMetaKeys = {
+  'schema_version',
+  'local_dataset_id',
+  'next_revision',
+  'dataset_history',
+  'db_incarnation',
+  'revoke_pending',
+  'access_denial_revision_v1',
+  'access_explicit_denial_v1',
+  'work_generation',
+  'source_generation',
+  'official_account_change_shared_scope_v1',
+  'creation_receipt',
+  'control_creation_v1',
+  'legacy_db_instance',
+  'client_notice',
+  'client_upgrade_required',
+  'client_notice_shown',
+  'ingest_status',
+  'manifest_scope',
+  'writer_reconnect_pending_v1',
+  'offline_capture',
+  'raw_contract_scope',
+  'raw_backfill',
+  'raw_backfill_retry',
+  'raw_login_manual',
+  'raw_login_pauses',
+};
+
+/// community.db meta 키 접두사(계약 meta.capture_processing 행 + 홑키들).
+const _knownCommunityMetaPrefixes = [
+  'consent_catchup:',
+  'ccm:',
+  'v3_status:',
+  'fine_estimate_resend_',
+  'rebuild_',
+  'raw_receipt:',
+  'deletion_pending:',
+  'progress_report.',
+  'pc_import_current:',
+];
+
+/// secure community_* 키(Dart/OWNER 쪽, 정확한 키).
+const _knownSecureKeys = {
+  'community_session_v1',
+  'community_pending_login_v1',
+  'community_consumed_callback_v1',
+  'community_connection_v1',
+  'community_v3_attestation_pending',
+  'community_v3_upload_session',
+};
+
+/// secure community_* 키 접두사.
+const _knownSecurePrefixes = [
+  'community_consent_history_v1:',
+  'community_v3_session_wait_',
+  'community_v3_session_rejected_',
+];
+
+/// leases 표의 역할 분류(계약 4.3 sql.shared_leases).
+/// personal_*는 개인 동작이라 공유 흔적이 아니다(같은 추론을 rebuild에도
+/// 적용한다 — 개인 다시 불러오기). consent·upload·campaign은 공유 쪽이다.
+/// 목록에 없는 이름은 unknown → malformed.
+bool _isPersonalLease(String name) =>
+    name == 'personal_sync' || name == 'rebuild';
+bool _isSharedLease(String name) =>
+    name == 'consent-catchup' ||
+    name.startsWith('consent-history:') ||
+    name == 'upload' ||
+    name.startsWith('campaign:');
+
+/// 여러 하위 판독을 하나로 합친다: malformed > unreadable > present > absent.
+/// 값은 항목별 상태만 담는다.
+BootstrapItem _combineEvidence(Map<String, BootstrapItem> parts) {
+  final states = <String, String>{};
+  var sawMalformed = false;
+  var sawUnreadable = false;
+  var sawPresent = false;
+  for (final entry in parts.entries) {
+    states[entry.key] = entry.value.state.name;
+    if (entry.value.state == BootstrapItemState.malformed) {
+      sawMalformed = true;
+    } else if (entry.value.state == BootstrapItemState.unreadable) {
+      sawUnreadable = true;
+    } else if (entry.value.state == BootstrapItemState.present) {
+      sawPresent = true;
+    }
+  }
+  if (sawMalformed) {
+    return BootstrapItem(BootstrapItemState.malformed, states);
+  }
+  if (sawUnreadable) return _unreadable;
+  if (sawPresent) return BootstrapItem(BootstrapItemState.present, states);
+  return _absent;
+}
+
 /// 계약 4.3 meta.access 6키 묶음 판정. 키별 positive/neutral은 계약 그대로다.
 /// - access_explicit_denial_v1·revoke_pending·sharing_capture_origin_v1:
 ///   없음 absent, nonempty positive.
@@ -172,6 +319,10 @@ final class OwnerBootstrapInspection {
     required this.secureSessionRejected,
     required this.prefsSharedAccess,
     required this.metaAccess,
+    required this.fileExchange,
+    required this.sharedLeases,
+    required this.datasetExchange,
+    required this.inventoryUnclassified,
     required this.personalDb,
     required this.personalOwner,
     required this.personalPending,
@@ -255,6 +406,32 @@ final class OwnerBootstrapInspection {
   /// present, 전부 neutral·absent면 absent다. 값은 키별 상태만 담는다.
   final BootstrapItem metaAccess;
 
+  /// 파일 교환 흔적(개인 DB 형제 `.exchange.*` + 계정 변경 복구 artefacts).
+  /// 어느 하나라도 있으면 present, 없으면 absent, 목록 실패는 unreadable이다.
+  /// 자동 업그레이드 백업(`<db>.pre_v*.bak`)은 패턴이 달라서 닿지 않는다.
+  /// 값은 개수만 담는다 (계약 4.3 file.exchange).
+  final BootstrapItem fileExchange;
+
+  /// `leases` 표 묶음. recognized 공유 lease가 있으면 present, 개인 lease만
+  /// 있으면 absent, 빈 표면 absent, 모르는 이름이 있으면 malformed,
+  /// 조회 실패는 unreadable이다 (계약 4.3 sql.shared_leases).
+  /// 값은 부류별 개수만 담는다.
+  final BootstrapItem sharedLeases;
+
+  /// dataset 교환 묶음(community dataset_history·next_revision +
+  /// 개인 pc_import_current:*·legacy_reset).
+  /// 초기값(dataset_history=[]·next_revision=1)은 neutral이다.
+  /// 무효 값이 하나라도 있으면 malformed (계약 4.3 meta.dataset_exchange).
+  /// 값은 항목별 상태만 담는다.
+  final BootstrapItem datasetExchange;
+
+  /// 미분류 잔여 스캔(community SQL 카탈로그 + meta + secure community_*
+  /// 잔여). 알려진 집합(`_known*`)에 배정되지 않은 항목이 하나라도 있으면
+  /// malformed(UNKNOWN = reject), 하나도 없으면 absent, 조회 실패는
+  /// unreadable이다 (계약 4.3 inventory.unclassified).
+  /// 값은 개수와 표 이름만 담는다(secure 키 이름은 식별자 우려로 개수만).
+  final BootstrapItem inventoryUnclassified;
+
   /// 개인 DB. 값은 path·identity만 담는다(내용·주인 번호는 담지 않는다).
   /// 파일 없음은 absent, identity 실패는 unreadable이다.
   final BootstrapItem personalDb;
@@ -315,6 +492,10 @@ final class OwnerBootstrapInspection {
     'secure_session_rejected': secureSessionRejected.values,
     'prefs_shared_access': prefsSharedAccess.values,
     'meta_access': metaAccess.values,
+    'file_exchange': fileExchange.values,
+    'shared_leases': sharedLeases.values,
+    'dataset_exchange': datasetExchange.values,
+    'inventory_unclassified': inventoryUnclassified.values,
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
@@ -357,6 +538,14 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var sharedChangeRecord = _unreadable;
   var creationReceipt = _unreadable;
   var metaAccess = _unreadable;
+  var sharedLeases = _unreadable;
+  var datasetExchangeCommunity = _unreadable;
+  var fileExchange = _unreadable;
+  var datasetExchange = _unreadable;
+  var inventoryUnclassified = _unreadable;
+  List<String> communityTables = const [];
+  List<String> communityMetaKeys = const [];
+  bool communityCatalogOk = false;
 
   if (fileExists) {
     Database? db;
@@ -537,6 +726,116 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // 담는다(원문 없음). malformed > unreadable > present > absent 순으로
       // 합친다(부분 읽기·무효 값으로 positive를 주장하지 않는다).
       metaAccess = await _readMetaAccess(db);
+
+      // 미분류 스캔용 카탈로그 수집(community SQL 표 + meta 키 전부).
+      // 조회 실패는 각 항목이 아니라 inventoryUnclassified에서 unreadable로
+      // 합친다.
+      try {
+        final tables = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        );
+        communityTables = [
+          for (final r in tables) r['name'] as String,
+        ];
+        final keys = await db.rawQuery('SELECT key FROM meta');
+        communityMetaKeys = [
+          for (final r in keys) r['key'] as String,
+        ];
+        communityCatalogOk = true;
+      } catch (_) {
+        communityCatalogOk = false;
+      }
+
+      // 계약 4.3 meta.dataset_exchange (community 쪽: dataset_history·
+      // next_revision). 초기값(dataset_history=[]·next_revision=1)은
+      // neutral(absent), avanzado만 positive, 무효 값은 malformed다.
+      Future<BootstrapItem> communityMeta(
+        String key, {
+        required bool Function(String value) positive,
+        required bool Function(String value) neutral,
+      }) async {
+        try {
+          final rows = await db!.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: [key],
+          );
+          if (rows.isEmpty) return _absent;
+          final raw = rows.single['value'];
+          if (raw is! String || raw.isEmpty) return _malformed;
+          if (neutral(raw)) return _absent;
+          return positive(raw) ? _present : _malformed;
+        } catch (_) {
+          return _unreadable;
+        }
+      }
+
+      bool advancedGeneration(String raw) {
+        final n = int.tryParse(raw);
+        return n != null && n > 0;
+      }
+
+      final history = await communityMeta(
+        'dataset_history',
+        positive: (raw) {
+          try {
+            final decoded = jsonDecode(raw);
+            return decoded is List && decoded.isNotEmpty;
+          } catch (_) {
+            return false;
+          }
+        },
+        neutral: (raw) => raw == '[]',
+      );
+      final nextRevision = await communityMeta(
+        'next_revision',
+        positive: advancedGeneration,
+        neutral: (raw) => raw == '1',
+      );
+      datasetExchangeCommunity = _combineEvidence({
+        'dataset_history': history,
+        'next_revision': nextRevision,
+      });
+
+      // 계약 4.3 sql.shared_leases: recognized 공유 lease면 present, 개인
+      // lease만 있으면 absent, 빈 표면 absent, 모르는 이름은 malformed.
+      try {
+        final rows = await db.query('leases', columns: ['name']);
+        if (rows.isEmpty) {
+          sharedLeases = _absent;
+        } else {
+          var shared = 0;
+          var personal = 0;
+          var unknown = false;
+          for (final r in rows) {
+            final name = r['name'];
+            if (name is! String) {
+              unknown = true;
+              continue;
+            }
+            if (_isSharedLease(name)) {
+              shared++;
+            } else if (_isPersonalLease(name)) {
+              personal++;
+            } else {
+              unknown = true;
+            }
+          }
+          if (unknown) {
+            sharedLeases = _malformed;
+          } else if (shared > 0) {
+            sharedLeases = BootstrapItem(BootstrapItemState.present, {
+              'shared': shared,
+              'personal': personal,
+            });
+          } else {
+            sharedLeases = _absent;
+          }
+        }
+      } catch (_) {
+        sharedLeases = _unreadable;
+      }
     } catch (_) {
       // 파일을 열지 못하면 전부 unreadable이다(없음 아님).
     } finally {
@@ -552,6 +851,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var personalPending = _unreadable;
   var personalRestart = _unreadable;
   var personalPhase = _unreadable;
+  var datasetExchangePersonal = _unreadable;
   try {
     final personalPath = await LocalDbService.getDbPath();
     final personalFile = File(personalPath);
@@ -578,6 +878,9 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
             readOnly: true,
             singleInstance: false,
           );
+          // 이후 await 사이에도 유효한 열린 핸들. 클로저 밖 직선 코드에서는
+          // non-null 지역 변수로 고정한다(promotion 유지용).
+          final personalDbOpen = pdb;
           // sync_meta 항목 하나씩 독립 판정. 조회 오류는 unreadable이지
           // absent가 아니다(catch가 null을 만들지 않는다).
           Future<BootstrapItem> syncMetaItem(
@@ -585,7 +888,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
             bool emptyIsAbsent = false,
           }) async {
             try {
-              final rows = await pdb!.query(
+              final rows = await personalDbOpen.query(
                 'sync_meta',
                 columns: ['value'],
                 where: 'key = ?',
@@ -660,11 +963,67 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
               personalPhase = _malformed;
             }
           }
+
+          // 계약 4.3 meta.dataset_exchange (개인 쪽).
+          // pc_import_current:*: 표시 있으면 positive, 빈 값은 malformed.
+          BootstrapItem pcImport;
+          try {
+            final rows = await personalDbOpen.rawQuery(
+              "SELECT key, value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
+            );
+            if (rows.isEmpty) {
+              pcImport = _absent;
+            } else {
+              var bad = false;
+              for (final r in rows) {
+                final v = r['value'];
+                if (v is! String || v.isEmpty) {
+                  bad = true;
+                  break;
+                }
+              }
+              pcImport = bad ? _malformed : _present;
+            }
+          } catch (_) {
+            pcImport = _unreadable;
+          }
+          // legacy_reset: JSON이면 positive, 빈 값·형식 위반은 malformed.
+          BootstrapItem legacyReset;
+          try {
+            final rows = await personalDbOpen.query(
+              'sync_meta',
+              columns: ['value'],
+              where: 'key = ?',
+              whereArgs: [LocalDbService.legacyResetMetaKey],
+            );
+            if (rows.isEmpty) {
+              legacyReset = _absent;
+            } else {
+              final raw = rows.single['value'];
+              if (raw is! String || raw.isEmpty) {
+                legacyReset = _malformed;
+              } else {
+                try {
+                  jsonDecode(raw);
+                  legacyReset = _present;
+                } catch (_) {
+                  legacyReset = _malformed;
+                }
+              }
+            }
+          } catch (_) {
+            legacyReset = _unreadable;
+          }
+          datasetExchangePersonal = _combineEvidence({
+            'pc_import_current': pcImport,
+            'legacy_reset': legacyReset,
+          });
         } catch (_) {
           personalOwner = _unreadable;
           personalPending = _unreadable;
           personalRestart = _unreadable;
           personalPhase = _unreadable;
+          datasetExchangePersonal = _unreadable;
         } finally {
           final pending = pdb;
           if (pending != null) {
@@ -828,6 +1187,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var secureConnection = _unreadable;
   var secureSessionWait = _unreadable;
   var secureSessionRejected = _unreadable;
+  List<String> secureKeys = const [];
+  bool secureKeysOk = false;
   try {
     const secure = FlutterSecureStorage(
       aOptions: appSecureStorageOptions,
@@ -840,6 +1201,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     // 원 raw read 전용: readAll로 한 번 읽는다. loader·recoverReadErrors·
     // discard를 쓰지 않는다(읽는 것만으로 값을 지우면 안 된다).
     final all = await secure.readAll();
+    secureKeys = all.keys.toList();
+    secureKeysOk = true;
     bool validSlotObject(String raw, {bool requireScopeValue = false}) {
       try {
         final decoded = jsonDecode(raw);
@@ -904,6 +1267,92 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     secureSessionRejected = _unreadable;
   }
 
+  // 계약 4.3 file.exchange: 개인 DB 형제 exchange artefacts + 계정 변경
+  // 복구 artefacts. 어느 하나라도 있으면 present, 없으면 absent.
+  // 목록 실패는 unreadable이다(없음으로 치지 않는다).
+  // 자동 업그레이드 백업(`<db>.pre_v*.bak`)은 패턴이 달라서 닿지 않는다.
+  try {
+    final personalPath = await LocalDbService.getDbPath();
+    final sep = Platform.pathSeparator;
+    final parent = Directory(personalPath).parent;
+    final base = personalPath.split(sep).last;
+    var count = 0;
+    try {
+      for (final e in parent.listSync(followLinks: false)) {
+        final name = e.path.split(sep).last;
+        if (name == '$base.exchange.json' ||
+            name == '$base.exchange.json.tmp' ||
+            name.startsWith('$base.exchange-good-') ||
+            name.startsWith('$base.exchange-recovery')) {
+          count++;
+        }
+      }
+    } catch (_) {
+      throw const FileSystemException('교환 기록을 읽지 못했어요.');
+    }
+    try {
+      final root = await AccountRecoveryFiles.root();
+      if (await root.exists()) {
+        for (final e in root.listSync(followLinks: false, recursive: true)) {
+          if (e is File) count++;
+        }
+      }
+    } catch (_) {
+      throw const FileSystemException('교환 기록을 읽지 못했어요.');
+    }
+    fileExchange = count > 0
+        ? BootstrapItem(BootstrapItemState.present, {'artifacts': count})
+        : _absent;
+  } catch (_) {
+    fileExchange = _unreadable;
+  }
+
+  // dataset 교환 묶음 합치기(community + 개인).
+  datasetExchange = _combineEvidence({
+    'community': datasetExchangeCommunity,
+    'personal': datasetExchangePersonal,
+  });
+
+  // 계약 4.3 inventory.unclassified: 알려진 집합에 배정되지 않은 잔여가
+  // 하나라도 있으면 malformed(UNKNOWN = reject), 하나도 없으면 absent.
+  // 카탈로그·secure 목록 조회 실패는 unreadable이다.
+  // 값은 표 이름 목록과 개수만 담는다(secure 키 이름은 개수만).
+  try {
+    if (!communityCatalogOk || !secureKeysOk) {
+      throw const FileSystemException('목록을 읽지 못했어요.');
+    }
+    final unknownTables = [
+      for (final t in communityTables)
+        if (!_knownCommunityTables.contains(t)) t,
+    ];
+    final unknownMeta = [
+      for (final k in communityMetaKeys)
+        if (!_knownCommunityMetaKeys.contains(k) &&
+            !_knownCommunityMetaPrefixes.any(k.startsWith))
+          k,
+    ];
+    var unknownSecure = 0;
+    for (final k in secureKeys) {
+      if (!k.startsWith('community_')) continue;
+      if (_knownSecureKeys.contains(k)) continue;
+      if (_knownSecurePrefixes.any(k.startsWith)) continue;
+      unknownSecure++;
+    }
+    if (unknownTables.isNotEmpty ||
+        unknownMeta.isNotEmpty ||
+        unknownSecure > 0) {
+      inventoryUnclassified = BootstrapItem(BootstrapItemState.malformed, {
+        'tables': unknownTables,
+        'meta': unknownMeta.length,
+        'secure': unknownSecure,
+      });
+    } else {
+      inventoryUnclassified = _absent;
+    }
+  } catch (_) {
+    inventoryUnclassified = _unreadable;
+  }
+
   final valuesForStamp = {
     'community_file': fileExists,
     'db_incarnation': dbIncarnation.values,
@@ -924,6 +1373,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     'secure_session_rejected': secureSessionRejected.values,
     'prefs_shared_access': prefsSharedAccess.values,
     'meta_access': metaAccess.values,
+    'file_exchange': fileExchange.values,
+    'shared_leases': sharedLeases.values,
+    'dataset_exchange': datasetExchange.values,
+    'inventory_unclassified': inventoryUnclassified.values,
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
@@ -958,6 +1411,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     secureSessionRejected: secureSessionRejected,
     prefsSharedAccess: prefsSharedAccess,
     metaAccess: metaAccess,
+    fileExchange: fileExchange,
+    sharedLeases: sharedLeases,
+    datasetExchange: datasetExchange,
+    inventoryUnclassified: inventoryUnclassified,
     personalDb: personalDb,
     personalOwner: personalOwner,
     personalPending: personalPending,

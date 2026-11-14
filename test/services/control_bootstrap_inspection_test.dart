@@ -12,6 +12,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
@@ -562,7 +564,11 @@ void main() {
     final db = await openDatabase(path, singleInstance: false);
     try {
       for (final e in entries.entries) {
-        await db.insert('meta', {'key': e.key, 'value': e.value});
+        await db.insert(
+          'meta',
+          {'key': e.key, 'value': e.value},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
     } finally {
       await db.close();
@@ -665,8 +671,7 @@ void main() {
     expect(bad.metaAccess.state, BootstrapItemState.malformed);
   });
 
-  test('검사는 secure·prefs·파일을 바꾸지 않는다', () async {
-    final path = await seedCommunity(auth: false, contextActive: false);
+  test('검사는 secure·prefs·파일을 바꾸지 않는다', () async {    final path = await seedCommunity(auth: false, contextActive: false);
     await seedMeta(path, {'revoke_pending': 'op-9'});
     FlutterSecureStorage.setMockInitialValues({
       'community_consent_history_v1:aaa': jsonEncode({'g1': true}),
@@ -697,4 +702,190 @@ void main() {
       beforeFiles,
     );
   });
+
+  test('파일 교환 흔적은 형제 artefacts로 읽는다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await LocalDbService.db;
+    await LocalDbService.closeDb();
+    final support = await Directory.systemTemp.createTemp('sr_acr_empty_');
+    addTearDown(() async {
+      if (await support.exists()) await support.delete(recursive: true);
+    });
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _SupportPaths(support.path);
+    final personalPath = await LocalDbService.getDbPath();
+    final parent = Directory(personalPath).parent;
+    final base = personalPath.split(Platform.pathSeparator).last;
+    final exchangeJson = '${parent.path}/$base.exchange.json';
+    final exchangeGood = '${parent.path}/$base.exchange-good-op-1.db';
+    final preBackup = '${parent.path}/$base.pre_v17.1234567890.bak';
+    try {
+      final found0 = await inspectControlBootstrapSources(communityPath: path);
+      expect(found0.fileExchange.state, BootstrapItemState.absent);
+      await File(exchangeJson).writeAsString('{}');
+      final found1 = await inspectControlBootstrapSources(communityPath: path);
+      expect(found1.fileExchange.state, BootstrapItemState.present);
+      expect(
+        (found1.fileExchange.value as Map)['artifacts'],
+        1,
+      );
+      // 자동 업그레이드 백업은 패턴이 달라서 닿지 않는다.
+      await File(preBackup).writeAsString('x');
+      final found2 = await inspectControlBootstrapSources(communityPath: path);
+      expect(
+        (found2.fileExchange.value as Map)['artifacts'],
+        1,
+        reason: 'pre_v 백업은 교환 흔적이 아니다',
+      );
+      // exchange-good artefacts도 같은 묶음이다.
+      await File(exchangeGood).writeAsString('x');
+      final found3 = await inspectControlBootstrapSources(communityPath: path);
+      expect(
+        (found3.fileExchange.value as Map)['artifacts'],
+        2,
+      );
+    } finally {
+      PathProviderPlatform.instance = previous;
+      for (final p in [exchangeJson, exchangeGood, preBackup]) {
+        final f = File(p);
+        if (await f.exists()) await f.delete();
+      }
+    }
+  });
+
+  test('leases는 역할로 분류한다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final db = await openDatabase(path, singleInstance: false);
+    await db.execute(
+      'CREATE TABLE leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until TEXT NOT NULL)',
+    );
+    Future<void> lease(String name) => db.insert('leases', {
+      'name': name,
+      'owner': 'o',
+      'until': '2099-01-01T00:00:00.000Z',
+    });
+    final empty = await inspectControlBootstrapSources(communityPath: path);
+    expect(empty.sharedLeases.state, BootstrapItemState.absent);
+    await lease('personal_sync');
+    await lease('rebuild');
+    final personal = await inspectControlBootstrapSources(communityPath: path);
+    expect(
+      personal.sharedLeases.state,
+      BootstrapItemState.absent,
+      reason: '개인 동작 lease는 공유 흔적이 아니다',
+    );
+    await lease('consent-catchup');
+    final shared = await inspectControlBootstrapSources(communityPath: path);
+    expect(shared.sharedLeases.state, BootstrapItemState.present);
+    expect((shared.sharedLeases.value as Map)['shared'], 1);
+    expect((shared.sharedLeases.value as Map)['personal'], 2);
+    await lease('mystery-lease');
+    final unknown = await inspectControlBootstrapSources(communityPath: path);
+    expect(unknown.sharedLeases.state, BootstrapItemState.malformed);
+    await db.close();
+  });
+
+  test('dataset 교환 묶음은 초기값을 neutral로 본다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {
+      'dataset_history': '[]',
+      'next_revision': '1',
+    });
+    await LocalDbService.db;
+    await LocalDbService.closeDb();
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.datasetExchange.state, BootstrapItemState.absent);
+    await seedMeta(path, {
+      'dataset_history': jsonEncode([
+        {'dataset_id': 'old'},
+      ]),
+      'next_revision': '4',
+    });
+    final advanced = await inspectControlBootstrapSources(communityPath: path);
+    expect(advanced.datasetExchange.state, BootstrapItemState.present);
+    final states = advanced.datasetExchange.value as Map;
+    expect(states['community'], 'present');
+    expect(states['personal'], 'absent');
+    // 무효한 세대 값은 malformed다.
+    await seedMeta(path, {'next_revision': 'many'});
+    final bad = await inspectControlBootstrapSources(communityPath: path);
+    expect(bad.datasetExchange.state, BootstrapItemState.malformed);
+    await seedMeta(path, {'next_revision': '4'});
+    final personal2 = await LocalDbService.db;
+    await personal2.insert('sync_meta', {
+      'key': 'pc_import_current:ds-1',
+      'value': 'source-rebuild-2026-10-11.1',
+    });
+    await personal2.insert('sync_meta', {
+      'key': LocalDbService.legacyResetMetaKey,
+      'value': jsonEncode({'at': 't'}),
+    });
+    await LocalDbService.closeDb();
+    final personal3 = await inspectControlBootstrapSources(communityPath: path);
+    expect(personal3.datasetExchange.state, BootstrapItemState.present);
+    // 빈 표시·깨진 영수증은 malformed다.
+    final personal4 = await LocalDbService.db;
+    await personal4.insert(
+      'sync_meta',
+      {'key': 'pc_import_current:ds-1', 'value': ''},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await LocalDbService.closeDb();
+    final badPersonal = await inspectControlBootstrapSources(
+      communityPath: path,
+    );
+    expect(badPersonal.datasetExchange.state, BootstrapItemState.malformed);
+  });
+
+  test('미분류 잔여는 거절이다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final clean = await inspectControlBootstrapSources(communityPath: path);
+    expect(clean.inventoryUnclassified.state, BootstrapItemState.absent);
+    final db = await openDatabase(path, singleInstance: false);
+    await db.execute('CREATE TABLE mystery_feature (id INTEGER)');
+    await db.insert('meta', {'key': 'mystery_flag', 'value': '1'});
+    await db.close();
+    final dirty = await inspectControlBootstrapSources(communityPath: path);
+    expect(dirty.inventoryUnclassified.state, BootstrapItemState.malformed);
+    final unknown = dirty.inventoryUnclassified.value as Map;
+    expect((unknown['tables'] as List), contains('mystery_feature'));
+    expect(unknown['meta'], 1);
+    FlutterSecureStorage.setMockInitialValues({
+      'community_mystery_key': 'x',
+    });
+    final secure = await inspectControlBootstrapSources(communityPath: path);
+    expect(secure.inventoryUnclassified.state, BootstrapItemState.malformed);
+  });
+
+  test('계정 변경 복구 artefacts도 교환 흔적이다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await LocalDbService.db;
+    await LocalDbService.closeDb();
+    final support = await Directory.systemTemp.createTemp('sr_acr_');
+    addTearDown(() async {
+      if (await support.exists()) await support.delete(recursive: true);
+    });
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _SupportPaths(support.path);
+    try {
+      final before = await inspectControlBootstrapSources(communityPath: path);
+      expect(before.fileExchange.state, BootstrapItemState.absent);
+      final opDir = Directory(
+        '${support.path}/account-change-recovery/11111111-2222-4333-8444-555555555555',
+      );
+      await opDir.create(recursive: true);
+      await File('${opDir.path}/backup.db').writeAsString('x');
+      final after = await inspectControlBootstrapSources(communityPath: path);
+      expect(after.fileExchange.state, BootstrapItemState.present);
+    } finally {
+      PathProviderPlatform.instance = previous;
+    }
+  });
+}
+
+class _SupportPaths extends PathProviderPlatform with MockPlatformInterfaceMixin {
+  _SupportPaths(this.root);
+  final String root;
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
 }
