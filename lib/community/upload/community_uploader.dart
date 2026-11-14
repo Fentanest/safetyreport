@@ -1,3 +1,4 @@
+import '../v3/normal_backlog.dart';
 import '../gate/status_read_cache.dart';
 import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
@@ -977,20 +978,24 @@ class CommunityUploader {
         activeCtx: ctx,
       );
       if (v3 != null) {
-        countsAreReports = false;
-        states['pending'] = 0;
+        final backlog = await readNormalUploadBacklog(
+          db: store.db, namespace: projectNamespace(supabaseUrl),
+          local: await store.localDatasetId(), context: ctx,
+          owner: await CommunityAuthService.instance.sessionUserId(),
+        );
+        countsAreReports = true;
+        states['pending'] = backlog.pending;
         states['in_flight'] = 0;
-        states['retry_wait'] = v3.retryWait;
-        states['blocked'] = v3.blocked;
-        stored = v3.stored;
-        published = v3.published;
+        states['retry_wait'] = 0;
+        states['blocked'] = backlog.blocked;
+        stored = backlog.completed;
+        published = backlog.published;
         lastAck = v3.ackedAt;
-        lastAckUnknown = v3.timeUnknown;
         lastAckUnknown = v3.timeUnknown;
         // 대기 관련 시각도 v3 한 곳에서 온다. legacy outbox 행은 v3 runtime이
         // 다시 보내지 않는 유령이므로 MIN(captured_at)·MIN(next_retry_at)을
         // 쓰지 않는다. v3 queue에는 확인 시각 열이 없어 oldest는 비운다.
-        oldest = null;
+        oldest = backlog.oldest;
         nextRetry = v3.nextRetryAt;
         // legacy 전용 필드는 v3 활성 문맥에서 0·빈 값으로 둔다.
         states['auth_required'] = 0;

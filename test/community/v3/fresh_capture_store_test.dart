@@ -1,6 +1,10 @@
 // HOTFIX-276 T1/T2/T10: real file databases and production stored-raw loader.
 // No government/server/device access. Only HTTP/signing is deterministic.
 import 'dart:convert';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -37,7 +41,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
     await LocalDbService.closeDb();
     dir = await Directory.systemTemp.createTemp('fresh-capture-');
     await databaseFactory.setDatabasesPath(dir.path);
@@ -47,7 +51,7 @@ void main() {
       factory: databaseFactoryFfi,
     );
     ctx = {
-      'contributor_fingerprint': 'fp1',
+      'contributor_fingerprint': normalContributor(owner),
       'dataset_key': 'a' * 64,
       'connection_id': '55555555-5555-4555-8555-555555555555',
       'consent_grant_id': '66666666-6666-4666-8666-666666666666',
@@ -64,7 +68,11 @@ void main() {
     await store.setMeta(
       'ingest_status',
       jsonEncode({
-        'consent': {'state': 'active', 'policy_version': 'test'},
+        'consent': {
+          'state': 'active',
+          'policy_version': 'test',
+          'grant_id': ctx['consent_grant_id'],
+        },
         'ingest': {
           'contracts': [2],
           'raw_policy_version': 'test',
@@ -73,7 +81,13 @@ void main() {
     );
     queue = V3SourceQueue(
       store.db,
-      '$owner/${ctx['dataset_key']}/$local',
+      v3NormalQueueScope(
+        namespace: legacy.kNs,
+        owner: owner,
+        local: local,
+        context: ctx,
+      ),
+      writeExecutor: store.transaction,
       current: v3QueueFence(store: store, local: local, context: ctx),
     );
     await queue.initialize();
@@ -106,17 +120,50 @@ void main() {
     final batch = personal.batch();
     for (var n = 1; n <= count; n++) {
       batch.insert('reports', {'ID': id(n)});
+      final prepared = prepareRawDetail({
+        'result': {'C_NO': id(n), 'text': 'old'},
+      });
+      batch.insert('report_detail_raw', {
+        'ID': id(n),
+        'raw_zlib': compressRawDetail(prepared.canonical),
+        'raw_sha256': prepared.sha256,
+        'raw_size': prepared.canonical.length,
+        'fetched_at': clock.toIso8601String(),
+        'source': 'crawl',
+      });
     }
     await batch.commit(noResult: true);
-    for (var n = 1; n <= count; n++) {
-      await raw(n);
-    }
   }
 
   V3StoredSource source() =>
       V3StoredSource(db: personal, current: () async => true, now: () => clock);
-  Future<V3OutboxDrain> collect() =>
-      collectV3OutboxInputs(source: source(), queue: queue, now: () => clock);
+  Future<V3OutboxDrain> collect() async {
+    final bridge = NormalCaptureBridge(
+      queue: queue,
+      source: source(),
+      state: state,
+      stateIn: state.inExecutor,
+      scope: ShareUploadScope(
+        projectNamespace: legacy.kNs,
+        ownerId: owner,
+        datasetKey: ctx['dataset_key'] as String,
+        localDatasetId: local,
+        consentGrantId: ctx['consent_grant_id'] as String,
+      ),
+      context: ctx,
+      sharing: SharingStatusService(
+        serverCheck: () async => SharingServerDecision.allowed,
+      ),
+    );
+    await bridge.initialize();
+    await bridge.link(now: clock);
+    return collectV3OutboxInputs(
+      source: source(),
+      queue: queue,
+      now: () => clock,
+    );
+  }
+
   Future<void> fresh(int n) async {
     await raw(n, text: 'new-$n');
     final saved = (await loadStoredRawSnapshot(id(n))).snapshot!;
@@ -242,7 +289,7 @@ void main() {
         await fresh(n);
       }
       await store.setMeta(
-        'v3_status:fp1',
+        'v3_status:${ctx['contributor_fingerprint']}',
         jsonEncode({
           'context': ctx,
           'counts': {
