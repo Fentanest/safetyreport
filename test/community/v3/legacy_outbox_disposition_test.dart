@@ -349,6 +349,73 @@ void main() {
   );
 
   test(
+    'readonly original target checks exact SQLite crosswalk without changing rows, cursor or DB bytes',
+    () async {
+      await seed(1);
+      await target(1, 'E1');
+      final row = (await store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: ['journal1'],
+      )).single;
+      final content = readLegacyContentEvidence(row)!;
+      final original = await state.entries(''),
+          queue = await store.db.query('v3_source_queue');
+      final before = await File(store.path).readAsBytes(),
+          changes = (await store.db.rawQuery(
+            'SELECT total_changes() n',
+          )).single['n'];
+      final result = await store.db.transaction(
+        (tx) => inspectLegacyOriginalTargetReadOnly(
+          tx: tx,
+          scope: scope,
+          state: SqlV3State.readOnly(tx, state.scope),
+          row: row,
+          content: content,
+          id: 'E1',
+        ),
+      );
+      expect(result!['event_id'], 'E1');
+      expect(result['item_id'], 'item-E1');
+      expect(result['stored'], false);
+      expect(result['unknown'], false);
+      expect(await state.entries(''), original);
+      expect(await store.db.query('v3_source_queue'), queue);
+      expect(
+        (await store.db.rawQuery('SELECT total_changes() n')).single['n'],
+        changes,
+      );
+      expect(await File(store.path).readAsBytes(), before);
+      await expectLater(
+        inspectLegacyOriginalTargetReadOnly(
+          tx: store.db,
+          scope: scope,
+          state: SqlV3State.readOnly(store.db, 'foreign-scope'),
+          row: row,
+          content: content,
+          id: 'E1',
+        ),
+        throwsArgumentError,
+      );
+      await state.write('observation:E1', {
+        ...original['observation:E1']!,
+        'journal_revision': 2,
+      });
+      expect(
+        await inspectLegacyOriginalTargetReadOnly(
+          tx: store.db,
+          scope: scope,
+          state: SqlV3State.readOnly(store.db, state.scope),
+          row: row,
+          content: content,
+          id: 'E1',
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'legacy_handoff_has_one_transmission_owner: two initial callers',
     () async {
       final row = await seed(1);

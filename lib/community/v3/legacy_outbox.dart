@@ -140,6 +140,215 @@ class LegacyScope {
   String get queueScope => '$owner/$dataset/$local';
 }
 
+/// Original target/crosswalk/ACK validation using the SAME existing read view.
+/// No initialize, migration, queue adoption, checkpoint, SQL write, or HTTP.
+/// Null means original correlation is not proven; never fabricate a new target.
+Future<Map<String, Object?>?> inspectLegacyOriginalTargetReadOnly({
+  required DatabaseExecutor tx,
+  required LegacyScope scope,
+  required SqlV3State state,
+  required Map row,
+  required Map content,
+  required String id,
+  Map? proof,
+}) async {
+  if (!identical(state.executor, tx) ||
+      state.scope !=
+          v3StateScope(
+            owner: scope.owner,
+            dataset: row['dataset_key'],
+            local: '${row['local_dataset_id']}',
+          )) {
+    throw ArgumentError('legacy_original_read_scope_mismatch');
+  }
+
+  final observation = await state.read('observation:$id');
+  if (observation == null ||
+      observation['journal_event_id'] != row['event_id'] ||
+      observation['journal_revision'] != row['source_revision'] ||
+      observation['source_report_id'] != row['source_report_id'] ||
+      !content.keys.every((k) => observation[k] == content[k]) ||
+      observation['binding'] is! Map ||
+      !scope.binding.keys.every(
+        (k) => (observation['binding'] as Map)[k] == row[k],
+      )) {
+    return null;
+  }
+  final tracking = await state.read('tracking:$id');
+  final body = await state.read('batch:$id') ?? await state.read('qbatch:$id');
+  final origin =
+      body ??
+      tracking ??
+      (proof == null
+          ? null
+          : {
+              'account_id': proof['owner'],
+              'dataset_key': proof['dataset_key'],
+              'binding': {
+                for (final k in [
+                  'connection_id',
+                  'consent_grant_id',
+                  'writer_epoch',
+                ])
+                  k: proof[k],
+              },
+            });
+  if (origin == null ||
+      origin['account_id'] != scope.owner ||
+      origin['dataset_key'] != row['dataset_key']) {
+    return null;
+  }
+  final binding = origin['binding'] is Map ? origin['binding'] as Map : origin;
+  if (!scope.binding.keys.every((k) => binding[k] == row[k])) return null;
+  Map? event;
+  if (body != null &&
+      body['events'] is List &&
+      (body['events'] as List).length == 1) {
+    event = (body['events'] as List).single as Map;
+  }
+  event ??= tracking?['event'] as Map?;
+  if (event == null && proof != null) {
+    final head = await state.read('head:${row['source_report_id']}');
+    if ((head?['event'] as Map?)?['event_id'] == id) {
+      event = head!['event'] as Map;
+    }
+  }
+  if (event == null ||
+      event['event_id'] != id ||
+      event['source_report_id'] != row['source_report_id'] ||
+      (event['raw'] as Map?)?['sha256'] != content['raw_sha256'] ||
+      event['supplement_sha256'] != content['supplement_sha256'] ||
+      event['source_revision'] != observation['source_revision']) {
+    return null;
+  }
+  if (event['raw'] is Map && (event['raw'] as Map)['body'] != null) {
+    final raw = event['raw'] as Map;
+    if (raw['body'] is! String) return null;
+    final bytes = utf8.encode(raw['body'] as String);
+    if (bytes.length != raw['size'] ||
+        sha256.convert(bytes).toString() != raw['sha256']) {
+      return null;
+    }
+  }
+  final queueScope =
+      '${scope.owner}/${row['dataset_key']}/${row['local_dataset_id']}';
+  final identity = v3SourceIdentity(
+    sourceId: '${row['source_report_id']}',
+    state: 'ready',
+    rawSha256: content['raw_sha256'],
+    supplementSha256: content['supplement_sha256'],
+  );
+  final items = await tx.query(
+    'v3_source_queue',
+    where: 'scope=? AND source_id=? AND identity=?',
+    whereArgs: [queueScope, row['source_report_id'], identity],
+  );
+  String? item;
+  for (final q in items) {
+    final link = await state.read(
+      'intent_item:${v3Hash(queueScope)}:${q['item_id']}',
+    );
+    if (link?['event_id'] == id &&
+        link?['identity'] == identity &&
+        link?['scope'] == queueScope &&
+        link?['item_id'] == q['item_id'] &&
+        link?['source_id'] == row['source_report_id'] &&
+        link?['state'] == 'ready') {
+      item = q['item_id'] as String;
+      break;
+    }
+  }
+  if (item == null) {
+    final prefix = 'handoff:$id:';
+    final rows = await tx.rawQuery(
+      "SELECT value FROM v3_client_state WHERE scope=? AND substr(key,1,?)=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.scope') END=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.identity') END=? ORDER BY key LIMIT 20",
+      [state.scope, prefix.length, prefix, queueScope, identity],
+    );
+    for (final row in rows) {
+      final retained = decodeLegacyMetadata(row['value']);
+      final candidate = retained['item_id'];
+      if (candidate is! String ||
+          retained['source_id'] != event['source_report_id'] ||
+          retained['event_id'] != id ||
+          retained['state'] != 'ready') {
+        continue;
+      }
+      final link = await state.read(
+        'intent_item:${v3Hash(queueScope)}:$candidate',
+      );
+      if (link?['event_id'] == id &&
+          link?['identity'] == identity &&
+          link?['item_id'] == candidate &&
+          link?['scope'] == queueScope &&
+          link?['source_id'] == event['source_report_id']) {
+        item = candidate;
+        break;
+      }
+    }
+  }
+  if (item == null) return null; // missing history is never a new queue
+
+  final inactive = await v3IsInactive(state, id);
+  final guard = await state.read(
+    quarantineGuardKey(
+      sourceReportId: '${row['source_report_id']}',
+      rawSha256: content['raw_sha256'],
+      supplementSha256: content['supplement_sha256'],
+      connectionId: row['connection_id'],
+      consentGrantId: row['consent_grant_id'],
+      writerEpoch: row['writer_epoch'],
+    ),
+  );
+  final ack = await state.read('ack:$id') ?? await state.read('qack:$id');
+  bool stored = false, unknown = false;
+  if (ack != null) {
+    try {
+      final request =
+          body ??
+          {
+            'request_id': tracking?['request_id'],
+            'events': [event],
+          };
+      final digest = body != null
+          ? v3HashForRequest(body)
+          : tracking?['request_digest'];
+      if (digest is! String) return null;
+      validateV3Ack(ack, request, digest);
+      if (tracking != null &&
+          (tracking['request_digest'] != ack['request_digest'] ||
+              tracking['request_id'] != ack['request_id'])) {
+        return null;
+      }
+      final result = (ack['results'] as List).single as Map;
+      stored =
+          result['durable'] == true &&
+          result['attested'] == true &&
+          [
+            'stored',
+            'duplicate',
+            'attestation_promoted',
+          ].contains(result['status']);
+    } on FormatException catch (e) {
+      if (e.message == 'ack_unknown') {
+        unknown = true;
+      } else {
+        return null;
+      }
+    }
+  }
+  return {
+    'event_id': id,
+    'item_id': item,
+    'identity': identity,
+    'queue_scope': queueScope,
+    'storage_scope': state.scope,
+    'inactive': inactive || guard != null,
+    'stored': stored,
+    'unknown': unknown,
+    'verification_wait': ack != null && !stored && !unknown,
+  };
+}
+
 class LegacySummary {
   const LegacySummary({
     this.sealed = 0,
@@ -593,194 +802,15 @@ class LegacyOutbox {
         local: '${row['local_dataset_id']}',
       ),
     );
-    final observation = await state.read('observation:$id');
-    if (observation == null ||
-        observation['journal_event_id'] != row['event_id'] ||
-        observation['journal_revision'] != row['source_revision'] ||
-        observation['source_report_id'] != row['source_report_id'] ||
-        !content.keys.every((k) => observation[k] == content[k]) ||
-        observation['binding'] is! Map ||
-        !scope.binding.keys.every(
-          (k) => (observation['binding'] as Map)[k] == row[k],
-        )) {
-      return null;
-    }
-    final tracking = await state.read('tracking:$id');
-    final body =
-        await state.read('batch:$id') ?? await state.read('qbatch:$id');
-    final origin =
-        body ??
-        tracking ??
-        (proof == null
-            ? null
-            : {
-                'account_id': proof['owner'],
-                'dataset_key': proof['dataset_key'],
-                'binding': {
-                  for (final k in [
-                    'connection_id',
-                    'consent_grant_id',
-                    'writer_epoch',
-                  ])
-                    k: proof[k],
-                },
-              });
-    if (origin == null ||
-        origin['account_id'] != scope.owner ||
-        origin['dataset_key'] != row['dataset_key']) {
-      return null;
-    }
-    final binding = origin['binding'] is Map
-        ? origin['binding'] as Map
-        : origin;
-    if (!scope.binding.keys.every((k) => binding[k] == row[k])) return null;
-    Map? event;
-    if (body != null &&
-        body['events'] is List &&
-        (body['events'] as List).length == 1) {
-      event = (body['events'] as List).single as Map;
-    }
-    event ??= tracking?['event'] as Map?;
-    if (event == null && proof != null) {
-      final head = await state.read('head:${row['source_report_id']}');
-      if ((head?['event'] as Map?)?['event_id'] == id) {
-        event = head!['event'] as Map;
-      }
-    }
-    if (event == null ||
-        event['event_id'] != id ||
-        event['source_report_id'] != row['source_report_id'] ||
-        (event['raw'] as Map?)?['sha256'] != content['raw_sha256'] ||
-        event['supplement_sha256'] != content['supplement_sha256'] ||
-        event['source_revision'] != observation['source_revision']) {
-      return null;
-    }
-    if (event['raw'] is Map && (event['raw'] as Map)['body'] != null) {
-      final raw = event['raw'] as Map;
-      if (raw['body'] is! String) return null;
-      final bytes = utf8.encode(raw['body'] as String);
-      if (bytes.length != raw['size'] ||
-          sha256.convert(bytes).toString() != raw['sha256']) {
-        return null;
-      }
-    }
-    final queueScope =
-        '${scope.owner}/${row['dataset_key']}/${row['local_dataset_id']}';
-    final identity = v3SourceIdentity(
-      sourceId: '${row['source_report_id']}',
-      state: 'ready',
-      rawSha256: content['raw_sha256'],
-      supplementSha256: content['supplement_sha256'],
+    return inspectLegacyOriginalTargetReadOnly(
+      tx: tx,
+      scope: scope,
+      state: state,
+      row: row,
+      content: content,
+      id: id,
+      proof: proof,
     );
-    final items = await tx.query(
-      'v3_source_queue',
-      where: 'scope=? AND source_id=? AND identity=?',
-      whereArgs: [queueScope, row['source_report_id'], identity],
-    );
-    String? item;
-    for (final q in items) {
-      final link = await state.read(
-        'intent_item:${v3Hash(queueScope)}:${q['item_id']}',
-      );
-      if (link?['event_id'] == id &&
-          link?['identity'] == identity &&
-          link?['scope'] == queueScope &&
-          link?['item_id'] == q['item_id'] &&
-          link?['source_id'] == row['source_report_id'] &&
-          link?['state'] == 'ready') {
-        item = q['item_id'] as String;
-        break;
-      }
-    }
-    if (item == null) {
-      final prefix = 'handoff:$id:';
-      final rows = await tx.rawQuery(
-        "SELECT value FROM v3_client_state WHERE scope=? AND substr(key,1,?)=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.scope') END=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.identity') END=? ORDER BY key LIMIT 20",
-        [state.scope, prefix.length, prefix, queueScope, identity],
-      );
-      for (final row in rows) {
-        final retained = _decode(row['value']);
-        final candidate = retained['item_id'];
-        if (candidate is! String ||
-            retained['source_id'] != event['source_report_id'] ||
-            retained['event_id'] != id ||
-            retained['state'] != 'ready') {
-          continue;
-        }
-        final link = await state.read(
-          'intent_item:${v3Hash(queueScope)}:$candidate',
-        );
-        if (link?['event_id'] == id &&
-            link?['identity'] == identity &&
-            link?['item_id'] == candidate &&
-            link?['scope'] == queueScope &&
-            link?['source_id'] == event['source_report_id']) {
-          item = candidate;
-          break;
-        }
-      }
-    }
-    if (item == null) return null; // missing history is never a new queue
-
-    final inactive = await v3IsInactive(state, id);
-    final guard = await state.read(
-      quarantineGuardKey(
-        sourceReportId: '${row['source_report_id']}',
-        rawSha256: content['raw_sha256'],
-        supplementSha256: content['supplement_sha256'],
-        connectionId: row['connection_id'],
-        consentGrantId: row['consent_grant_id'],
-        writerEpoch: row['writer_epoch'],
-      ),
-    );
-    final ack = await state.read('ack:$id') ?? await state.read('qack:$id');
-    bool stored = false, unknown = false;
-    if (ack != null) {
-      try {
-        final request =
-            body ??
-            {
-              'request_id': tracking?['request_id'],
-              'events': [event],
-            };
-        final digest = body != null
-            ? v3HashForRequest(body)
-            : tracking?['request_digest'];
-        if (digest is! String) return null;
-        validateV3Ack(ack, request, digest);
-        if (tracking != null &&
-            (tracking['request_digest'] != ack['request_digest'] ||
-                tracking['request_id'] != ack['request_id'])) {
-          return null;
-        }
-        final result = (ack['results'] as List).single as Map;
-        stored =
-            result['durable'] == true &&
-            result['attested'] == true &&
-            [
-              'stored',
-              'duplicate',
-              'attestation_promoted',
-            ].contains(result['status']);
-      } on FormatException catch (e) {
-        if (e.message == 'ack_unknown') {
-          unknown = true;
-        } else {
-          return null;
-        }
-      }
-    }
-    return {
-      'event_id': id,
-      'item_id': item,
-      'identity': identity,
-      'queue_scope': queueScope,
-      'storage_scope': state.scope,
-      'inactive': inactive || guard != null,
-      'stored': stored,
-      'unknown': unknown,
-      'verification_wait': ack != null && !stored && !unknown,
-    };
   }
 
   Future<void> _writeDisposition(

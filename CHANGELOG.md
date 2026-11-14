@@ -1,3 +1,8 @@
+## 2026-11-15 — legacy 원 target/crosswalk 읽기 전용 검사 추출
+
+- 원 journal·owner/binding·event/raw content·queue alias/보존 handoff·ACK를 대조하는 기존 target 검사를 그대로 공개했다. 정상 이관도 같은 함수를 부르며 SQL 쓰기·예약·cursor 변경·HTTP는 하지 않는다.
+- 실제 SQLite snapshot에서 rows/cursor/DB bytes 불변과 다른 read scope 거절·원 관측 revision 불일치를 확인했다. 기존 crosswalk·ACK·pruned queue 재개 포함9건 통과·분석0. 정상 경로의 검사 호출을 빼는 변이는 기존 채택 값으로 실패했다.
+
 ## 2026-11-15 — 복구 source의 전체 key·고립 queue 흔적 열거
 
 - 계약 optlink-4.2 c5ec3cb1을 대조해 모든 scope의 v3 state key를 읽는다. 원 validator에 연결되지 않거나 미지원인 잔존/미래 prefix를 empty·neutral로 숨기지 않고 원 bytes를 보존해 거절한다.
