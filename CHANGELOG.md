@@ -1,3 +1,9 @@
+## 2026-11-15 — 정상 원문 재개 상태 시험의 잔존 요구 보존
+
+- 같은 grant의 binding 교체는 원 요청·receipt 참조로 완료하며 추가 HTTP/가짜 ACK가 없도록 옛 replacement 기대를 교정했다. A 뒤에 B가 관측된 오래된 queue alias는 binding만 바뀌어도 A를 소급해 전송하지 않는다.
+- 폐지된 campaign 세대의 격리 차량을 정상 A→B→A 관측으로 옮겼다. 격리 최대 wire/journal/time·원 evidence·repair·no-replace 요구를 유지하며 48개 seed 전이와14개 lifecycle을 모두 실행한다. 숫자/시간만 올려 guard를 풀지 않고 실제 다른 attested 관측을 요구한다.
+- 원문은 .reference로 보존했다. 재개/기존 경합/원 binding 복구32건 표준 concurrency2 통과·분석0. 제품 코드 변경0.
+
 ## 2026-11-15 — 개별 확인 시작 실패의 안전한 진단·안내
 
 - 자동/알림 개별 확인의 시작 예외를 버리지 않고 원 오류의 안전한 형 분류와 허용된 원인 코드를 RuntimeDiagnostics에 기록한다. 예외 메시지·경로·계정·SQL은 출력하지 않는다.

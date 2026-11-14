@@ -42,3 +42,11 @@ Execution status is reported in the UPLOAD status/logs; names in the additional
 normal files above are requirement counterparts, not an assertion that every
 old normal resume fixture has already been adapted. The broader normal resume
 state-machine migration remains a separately tracked regression task.
+
+## 정상 재개 state machine 대조 (2026-11-15)
+
+`resume_state_machine_test.dart` 원문은 `.reference/resume_state_machine_test.dart.reference`에 보존했다.8개 요구 중 같은 grant epoch변경의 무조건 supersede/new ID 기대는 승인된 C 복구 규칙으로 대체했다: 원 ID·binding_recovery 원 receipt·old batch epoch7·fake ACK0·ingest추가0. lifecycle의 A→B 뒤 오래된 A alias는 binding변경으로 재발급되지 않고 head/observation/floor·원batch보존·unsettled를 단언한다.
+
+두 campaign generation guard 차량은 정상 content A→B→A→B→A의 wire1/3/5와 journal10/21/32로 바꿨다.48 seed의 모든 전이·원 qbatch no-replace·repair·최대 wire/journal/time·raw-free bounded metadata를 유지한다. campaign_generation은 normal의 null이다. 뒤늦은 옛 quarantine가 summary를 낮출 수 없고, 더 큰 journal/시간만으로 guard가 풀리지 않는다. 실제 격리 뒤 다른 내용의 원 ACK/attested receipt가 생긴 경우에만 새 A intent를 허용한다.
+
+원 lifecycle14개 recipe 모두 유지했다. test file8 +기존 resume review14 +normal binding recovery10=32 PASS/concurrency2(`OPTLINK-UPLOAD`의 `/tmp/optlink-normal-resume-contract-checked.txt`), 변경시험 analyze0. 제품 동작을 시험 편의로 바꾸지 않았다.
