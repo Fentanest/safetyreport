@@ -323,21 +323,22 @@ void main() {
         // 새 모델: 개인 사용은 서버 확인과 무관하다(공식 계정·로컬 주인·DB 범위만
         // 본다). 서버가 닿지 않아도 공식 계정·주인 기록이 있으면 앱을 쓴다.
         // 개인 DB는 이 시험 전용 폴더에 둔다(기본 경로는 다른 시험과 함께 쓴다).
-        final defaultDatabasesPath = await databaseFactory.getDatabasesPath();
+        databaseFactory = databaseFactoryFfi;
+        final defaultDatabasesPath = await databaseFactoryFfi
+            .getDatabasesPath();
         final personalDir = await Directory.systemTemp.createTemp(
           'gate-review-personal-',
         );
-        await databaseFactory.setDatabasesPath(personalDir.path);
+        await databaseFactoryFfi.setDatabasesPath(personalDir.path);
         addTearDown(() async {
           await LocalDbService.closeDb();
           await deleteDatabase(await LocalDbService.getDbPath());
           await personalDir.delete(recursive: true);
-          await databaseFactory.setDatabasesPath(defaultDatabasesPath);
+          await databaseFactoryFfi.setDatabasesPath(defaultDatabasesPath);
         });
         // 새 모델: 개인 사용은 서버 확인과 무관하다(공식 계정·로컬 주인·DB 범위만
         // 본다). 서버가 닿지 않아도 공식 로그인·주인 기록이 있으면 앱을 쓴다.
         // 유예 창(grace)은 더 이상 쓰지 않는다.
-        databaseFactory = databaseFactoryFfi;
         final personalPath = await LocalDbService.getDbPath();
         await deleteDatabase(personalPath);
         addTearDown(() async {
