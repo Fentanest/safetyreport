@@ -16,9 +16,86 @@ import '../community_store.dart';
 import '../consent_history.dart';
 import '../gate/gate_state.dart';
 import 'sharing_status.dart';
+import '../upload/share_upload_service.dart';
 
 export '../gate/personal_access.dart';
 export 'sharing_status.dart';
+export '../upload/share_upload_service.dart';
+
+/// "공유 시작/재개" 진입. 전송 갈래의 실제 작업이 들어갈 자리다.
+///
+/// 지도 공유 설정 화면은 최종 동의 뒤 `reason: consentGranted`로 한 번만 부른다.
+/// 13명 안내의 확인 버튼은 `existingConsentRecoveryConfirmed`로 부른다.
+/// 실제 구현이 붙기 전까지는 설치되지 않는다 — 제품 코드에 가짜 성공을 넣지 않는다.
+typedef ShareUploadStarter =
+    Future<ShareUploadProgress?> Function(
+      ShareUploadScope scope, {
+      required ShareUploadStartReason reason,
+    });
+
+/// 진행 값 읽기(신고 확인 N / 전송 완료 M / 전송 대기 K). 로컬 읽기만 한다.
+typedef ShareProgressReader =
+    Future<ShareUploadProgress?> Function(ShareUploadScope scope);
+
+/// 전송 갈래가 실제 작업을 설치한다. 설치 전 읽으면 null(실패로 닫는다).
+class SharingStarter {
+  SharingStarter._();
+
+  static ShareUploadStarter? _starter;
+  static ShareProgressReader? _progressReader;
+
+  static void install({
+    ShareUploadStarter? starter,
+    ShareProgressReader? progressReader,
+  }) {
+    if (starter != null) _starter = starter;
+    if (progressReader != null) _progressReader = progressReader;
+  }
+
+  static ShareUploadStarter? get starter => _starter;
+  static ShareProgressReader? get progressReader => _progressReader;
+
+  @visibleForTesting
+  static void resetForTest() {
+    _starter = null;
+    _progressReader = null;
+  }
+}
+
+/// 공유 시작 범위를 만든다. 하나라도 없으면 null — 호출자는 공유를 시작하지 않는다.
+///
+/// - `ownerId`: 공유 서버 계정 지문(폰 DB의 카카오 회원번호가 아님).
+/// - `datasetKey`: 공식 계정의 데이터셋 키.
+/// - grant: 서버가 확인한 현재 유효 동의의 grant.
+Future<ShareUploadScope?> buildShareUploadScope({
+  required CommunityStore store,
+  required String projectNamespace,
+  required Future<String?> Function() sessionFingerprint,
+  required String datasetKey,
+  required String? Function() consentGrantId,
+
+  /// 시험 주입용. null이면 저장소에서 읽는다(위젯 시험의 FakeAsync와 실제
+  /// SQLite를 섞지 않는다).
+  String? localDatasetId,
+}) async {
+  final ownerId = await sessionFingerprint();
+  final grantId = consentGrantId();
+  if (ownerId == null || ownerId.isEmpty) return null;
+  if (grantId == null || grantId.isEmpty) return null;
+  final local = localDatasetId ?? await store.localDatasetId();
+  if (local.isEmpty) return null;
+  try {
+    return ShareUploadScope(
+      projectNamespace: projectNamespace,
+      ownerId: ownerId,
+      datasetKey: datasetKey,
+      localDatasetId: local,
+      consentGrantId: grantId,
+    );
+  } on ArgumentError {
+    return null;
+  }
+}
 
 /// 이 폰에 남은 실제 과거 동의 기록이 있는가(서버를 물어도 되는지의 한 근거).
 ///
