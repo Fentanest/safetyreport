@@ -16,7 +16,11 @@ jsonschema.Draft202012Validator.check_schema(schema)
 validator = jsonschema.Draft202012Validator(schema)
 for wire in vectors['wireExamples']:
     validator.validate(wire)
+for sample in vectors.get('lifecycleExamples', []):
+    jsonschema.Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/' + sample['definition']}).validate(sample['value'])
 for case in vectors['scenarios']:
+    assert case['executor'] in ['native_only', 'dart_only', 'dart_native']
+    assert case['caseId'] > 0
     for platform in ['android', 'ios']:
         policy = case['platforms'][platform]
         steps = policy.get('steps', case['steps'])
@@ -34,7 +38,8 @@ for case in vectors['codec']:
         assert case['ticket'] == 'ct2.' + base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + mac
     if 'sha256' in case: assert hashlib.sha256(raw).hexdigest() == case['sha256']
 assert len(schema['x-businessMethods']) == 24
-assert len(schema['$defs']['rpc']['oneOf']) == 10
+assert len(schema['$defs']['rpc']['oneOf']) == 11
+assert len({c['caseId'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
 assert len({c['name'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
 # Retired commands and proof/lifecycle endpoints fail the actual strict schema.
 example = vectors['wireExamples'][0]

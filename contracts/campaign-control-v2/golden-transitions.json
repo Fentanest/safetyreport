@@ -140,6 +140,21 @@
         "rootId": "00000000-0000-4000-8000-000000000003",
         "lane": "work"
       }
+    },
+    {
+      "method": "finishOwnedScope",
+      "args": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+        "processEpoch": "00000000-0000-4000-8000-000000000002",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "generation": 1,
+        "producer": "dartRoot",
+        "producerCapability": "synthetic-producer-capability",
+        "sessionId": "00000000-0000-4000-8000-000000000020",
+        "completionId": "00000000-0000-4000-8000-000000000021",
+        "ownerRevision": 1
+      }
     }
   ],
   "projectionKeys": [
@@ -156,19 +171,24 @@
     "bootstrapCount",
     "bootstrapVerifiedCount",
     "campaignOutcomeWrites",
-    "capacityWait",
     "code",
     "completedControlResults",
+    "completionIdChangedOnRetry",
     "controlBootstrapCount",
     "controlGetCount",
     "controlRowsCreated",
+    "controlRpcCount",
     "deadlockCount",
     "disposition",
     "doubleStartCount",
+    "engineDestroyCount",
     "engineRootsAfter",
     "error",
     "evaluationEventCount",
+    "existingRootAdmissionRecovered",
+    "extraBodyCount",
     "falseReleasedCount",
+    "finishOwnedScopeCallCount",
     "fixedCampaignRoots",
     "freshGrantCount",
     "grant",
@@ -198,6 +218,7 @@
     "producerIntentOrdinal",
     "producerRowCount",
     "productBodyCount",
+    "proofAvailable",
     "receiptCount",
     "releaseLogicalRequestCount",
     "replayed",
@@ -206,6 +227,7 @@
     "rootCount",
     "rootGcCount",
     "rootRecreatedCount",
+    "rootRowsCreated",
     "serverCheckRecursion",
     "sessionChanged",
     "sharedBusinessCount",
@@ -213,7 +235,9 @@
     "startedBodyCount",
     "suppressedBodyCount",
     "transactionExecutorIdentityPreserved",
-    "unknownTreatedNotRun"
+    "unknownTreatedNotRun",
+    "voidFinishCalled",
+    "workResultCount"
   ],
   "scenarios": [
     {
@@ -354,7 +378,11 @@
       },
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 1,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "lost_reply_replay_no_grant",
@@ -470,7 +498,11 @@
       },
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 2,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "lost_ack_retry",
@@ -645,7 +677,11 @@
       },
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 3,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "rollback_no_cursor_advance",
@@ -732,7 +768,11 @@
       },
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 4,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "gap_and_other_nonce",
@@ -799,7 +839,11 @@
       },
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 5,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "old_v1_rpc_rejected",
@@ -823,7 +867,11 @@
         "ios": {
           "mode": "runtime"
         }
-      }
+      },
+      "caseId": 6,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "receipt_slots_20000_and_cleanup_reserved",
@@ -876,7 +924,11 @@
         "ios": {
           "mode": "runtime"
         }
-      }
+      },
+      "caseId": 7,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "gc_replay_retired_never_reexecutes",
@@ -1053,7 +1105,11 @@
       },
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 8,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "lane_bound_ticket_cannot_cross_consume",
@@ -1078,7 +1134,11 @@
         "ios": {
           "mode": "runtime"
         }
-      }
+      },
+      "caseId": 9,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "native_producer_advances_before_first_dart_intent",
@@ -1187,7 +1247,11 @@
       ],
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 10,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "other_producer_wins_between_snapshot_and_stage",
@@ -1350,7 +1414,11 @@
       ],
       "seed": {
         "activeDriverOwnedByOtherRoot": true
-      }
+      },
+      "caseId": 11,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "auth_write_100008_controls_bound_to_real_sql",
@@ -1382,10 +1450,17 @@
             "barrierCount": 0,
             "evaluationEventCount": 0,
             "rootCount": 1,
-            "producerRowCount": 2
+            "producerRowCount": 2,
+            "rootCreationCount": 1,
+            "rootGenerationChangedCount": 0,
+            "completionNoticeCount": 0
           }
         }
-      ]
+      ],
+      "caseId": 12,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "normal_short_roots_1000_leave_zero",
@@ -1413,7 +1488,11 @@
             "fixedCampaignRoots": 0
           }
         }
-      ]
+      ],
+      "caseId": 13,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "retired_tasks_and_all_old_tickets_never_initialize_control",
@@ -1423,7 +1502,19 @@
           "mode": "runtime"
         },
         "ios": {
-          "mode": "runtime"
+          "mode": "removed_entry_policy",
+          "steps": [
+            {
+              "action": "reject_removed_ios_entry_before_store_open",
+              "args": {},
+              "expect": {
+                "productBodyCount": 0,
+                "controlGetCount": 0,
+                "controlRowsCreated": 0,
+                "newWorkScheduled": 0
+              }
+            }
+          ]
         }
       },
       "steps": [
@@ -1449,7 +1540,11 @@
             "newWorkScheduled": 0
           }
         }
-      ]
+      ],
+      "caseId": 14,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
     },
     {
       "name": "unselected_phone_all_three_native_gates",
@@ -1482,7 +1577,11 @@
             "personalWorkCompleted": 1
           }
         }
-      ]
+      ],
+      "caseId": 15,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "auth_preparation_does_not_require_active_consent",
@@ -1510,7 +1609,11 @@
             "serverCheckRecursion": 0
           }
         }
-      ]
+      ],
+      "caseId": 16,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "release_stop_reply_loss_retains_original_cleanup",
@@ -1550,7 +1653,11 @@
             "bodyCount": 0
           }
         }
-      ]
+      ],
+      "caseId": 17,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "release_stop_failure_is_pending_not_swallowed",
@@ -1592,7 +1699,11 @@
             "barrierCount": 0
           }
         }
-      ]
+      ],
+      "caseId": 18,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "actual_sql_child_raw_future_and_finalizer_delay_gc",
@@ -1635,7 +1746,11 @@
             "resourceGcCount": 1
           }
         }
-      ]
+      ],
+      "caseId": 19,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "private_gateway_skip_and_start_cancel_race",
@@ -1661,7 +1776,11 @@
             "campaignOutcomeWrites": 0
           }
         }
-      ]
+      ],
+      "caseId": 20,
+      "executor": "dart_only",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual private Dart gateway/local SQLite, contract admission stub allowed"
     },
     {
       "name": "original_revision_normal_writer_and_lock_order",
@@ -1710,7 +1829,11 @@
             "transactionExecutorIdentityPreserved": true
           }
         }
-      ]
+      ],
+      "caseId": 21,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "closed_root_never_reopens_for_late_callback",
@@ -1738,7 +1861,11 @@
             "rootRecreatedCount": 0
           }
         }
-      ]
+      ],
+      "caseId": 22,
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "evidenceBoundary": "actual Dart product source and actual native host; expected values never supplied to native adapter"
     },
     {
       "name": "updated_legacy_capacity_preserves_data",
@@ -1770,6 +1897,265 @@
             "actualSqlCommits": 1
           }
         }
+      ],
+      "caseId": 23,
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "evidenceBoundary": "native actual state only"
+    },
+    {
+      "caseId": 24,
+      "name": "owned_worker_session_then_real_completion_source",
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "engine_completion",
+          "steps": [
+            {
+              "action": "run_owned_engine_auth_write_and_collect_real_completion",
+              "args": {},
+              "expect": {}
+            },
+            {
+              "action": "finish_owned_scope_before_engine_dispose",
+              "args": {},
+              "expect": {
+                "rootGcCount": 1,
+                "engineDestroyCount": 1
+              }
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "action": "native_worker_ready_without_control_get",
+          "args": {},
+          "expect": {
+            "controlGetCount": 0
+          }
+        },
+        {
+          "action": "run_owned_auth_write_and_collect_real_completion",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "finish_owned_scope_then_worker_finish",
+          "args": {},
+          "expect": {
+            "rootGcCount": 1,
+            "engineDestroyCount": 1,
+            "workResultCount": 1,
+            "completionIdChangedOnRetry": 0
+          }
+        }
+      ]
+    },
+    {
+      "caseId": 25,
+      "name": "legacy_boolean_and_cross_session_completion_rejected",
+      "executor": "native_only",
+      "executionOwner": "kotlin_and_swift",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "reject_boolean_completion_payload",
+          "args": {},
+          "expect": {
+            "error": "Invalid",
+            "rootGcCount": 0
+          }
+        },
+        {
+          "action": "attempt_cross_session_finish",
+          "args": {},
+          "expect": {
+            "error": "CompletionMismatch",
+            "rootGcCount": 0
+          }
+        },
+        {
+          "action": "attempt_finish_with_live_native_resources",
+          "args": {},
+          "expect": {
+            "error": "CompletionPending",
+            "rootGcCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "caseId": 26,
+      "name": "related_close_failure_never_mints_completion",
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "throw_real_related_close_and_call_legacy_void_helper",
+          "args": {},
+          "expect": {
+            "voidFinishCalled": true
+          }
+        },
+        {
+          "action": "collect_private_completion",
+          "args": {},
+          "expect": {
+            "proofAvailable": false,
+            "finishOwnedScopeCallCount": 0,
+            "rootGcCount": 0
+          }
+        },
+        {
+          "action": "confirm_actual_related_close_then_complete",
+          "args": {},
+          "expect": {
+            "proofAvailable": true,
+            "rootGcCount": 1
+          }
+        }
+      ]
+    },
+    {
+      "caseId": 27,
+      "name": "owned_completion_reply_loss_is_one_lifecycle",
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "run_owned_work_and_collect_completion",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "drop_finish_owned_scope_reply_after_close",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "retry_original_owned_completion",
+          "args": {},
+          "expect": {
+            "completionIdChangedOnRetry": 0,
+            "rootGcCount": 1,
+            "rootRecreatedCount": 0,
+            "extraBodyCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "caseId": 28,
+      "name": "never_attached_worker_has_zero_control_calls",
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "engine_unused",
+          "executor": "dart_only",
+          "steps": [
+            {
+              "action": "dispose_never_attached_engine",
+              "args": {},
+              "expect": {
+                "controlRpcCount": 0,
+                "controlGetCount": 0,
+                "rootRowsCreated": 0
+              }
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "action": "complete_unselected_worker_without_control",
+          "args": {},
+          "expect": {
+            "controlRpcCount": 0,
+            "controlGetCount": 0,
+            "rootRowsCreated": 0,
+            "engineDestroyCount": 1
+          }
+        }
+      ]
+    },
+    {
+      "caseId": 29,
+      "name": "completion_barrier_orders_late_native_and_finalizer",
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "hold_accepted_native_call_and_related_finalizer",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "attempt_owned_completion",
+          "args": {},
+          "expect": {
+            "rootGcCount": 0
+          }
+        },
+        {
+          "action": "complete_prior_native_and_actual_finalizer",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "retry_original_owned_completion",
+          "args": {},
+          "expect": {
+            "rootGcCount": 1
+          }
+        },
+        {
+          "action": "send_old_completion_from_new_session",
+          "args": {},
+          "expect": {
+            "error": "CompletionMismatch",
+            "rootRecreatedCount": 0
+          }
+        }
       ]
     }
   ],
@@ -1785,5 +2171,35 @@
     "receiptCount": 0,
     "newAllocationCount": 0
   },
-  "contractRevision": "optlink-1"
+  "contractRevision": "optlink-2",
+  "lifecycleExamples": [
+    {
+      "definition": "workerReadyReply",
+      "value": {
+        "task": "community-upload-periodic",
+        "run_id": "00000000-0000-4000-8000-000000000022",
+        "completionSession": {
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "engineId": "00000000-0000-4000-8000-000000000003",
+          "kind": "worker",
+          "runId": "00000000-0000-4000-8000-000000000022"
+        },
+        "controlBinding": null
+      }
+    },
+    {
+      "definition": "workerFinishArgs",
+      "value": {
+        "outcome": "executed",
+        "completion": {
+          "sessionId": "00000000-0000-4000-8000-000000000020",
+          "engineId": "00000000-0000-4000-8000-000000000003",
+          "runId": "00000000-0000-4000-8000-000000000022",
+          "completionId": "00000000-0000-4000-8000-000000000021",
+          "ownerRevision": 1,
+          "control": "closed"
+        }
+      }
+    }
+  ]
 }

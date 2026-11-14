@@ -2912,6 +2912,22 @@
             "args"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "finishOwnedScope"
+            },
+            "args": {
+              "$ref": "#/$defs/args_finishOwnedScope"
+            }
+          },
+          "required": [
+            "method",
+            "args"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -3065,7 +3081,11 @@
             "SequenceExhausted",
             "IntentOwnerMismatch",
             "IntentPayloadChanged",
-            "UnknownDisposition"
+            "UnknownDisposition",
+            "CompletionRequired",
+            "CompletionMismatch",
+            "CompletionPending",
+            "CompletionUnavailable"
           ]
         },
         "accepted": {
@@ -3171,6 +3191,9 @@
             "settle"
           ],
           "additionalProperties": false
+        },
+        "completionSession": {
+          "$ref": "#/$defs/completionSession"
         }
       },
       "required": [
@@ -3187,7 +3210,8 @@
         "capacityWait",
         "producerCapability",
         "nextIntentOrdinal",
-        "lanes"
+        "lanes",
+        "completionSession"
       ],
       "additionalProperties": false
     },
@@ -3303,6 +3327,278 @@
         "lane"
       ],
       "additionalProperties": false
+    },
+    "completionSession": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "engineId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "kind": {
+          "enum": [
+            "worker",
+            "engine"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "engineId",
+        "kind",
+        "runId"
+      ],
+      "additionalProperties": false
+    },
+    "args_finishOwnedScope": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
+        },
+        "producer": {
+          "const": "dartRoot"
+        },
+        "producerCapability": {
+          "$ref": "#/$defs/capability"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "completionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "ownerRevision": {
+          "$ref": "#/$defs/uint"
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "generation",
+        "producer",
+        "producerCapability",
+        "sessionId",
+        "completionId",
+        "ownerRevision"
+      ],
+      "additionalProperties": false
+    },
+    "ownedScopeCompletionReply": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "const": "OwnedScopeClosed"
+        },
+        "grant": {
+          "const": false
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "completionId": {
+          "$ref": "#/$defs/uuid"
+        }
+      },
+      "required": [
+        "disposition",
+        "grant",
+        "sessionId",
+        "completionId"
+      ],
+      "additionalProperties": false
+    },
+    "workerReadyArgs": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "workerReadyReply": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/text"
+        },
+        "run_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "completionSession": {
+          "$ref": "#/$defs/completionSession"
+        },
+        "controlBinding": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ledgerEpoch": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "processEpoch": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "rootId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "generation": {
+                  "$ref": "#/$defs/positive"
+                },
+                "producerCapability": {
+                  "$ref": "#/$defs/capability"
+                }
+              },
+              "required": [
+                "ledgerEpoch",
+                "processEpoch",
+                "rootId",
+                "generation",
+                "producerCapability"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task",
+        "run_id",
+        "completionSession",
+        "controlBinding"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "properties": {
+            "completionSession": {
+              "properties": {
+                "kind": {
+                  "const": "worker"
+                },
+                "runId": {
+                  "$ref": "#/$defs/uuid"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "workerFinishCompletion": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "engineId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "completionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "ownerRevision": {
+          "$ref": "#/$defs/uint"
+        },
+        "control": {
+          "enum": [
+            "unused",
+            "closed"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "engineId",
+        "runId",
+        "completionId",
+        "ownerRevision",
+        "control"
+      ],
+      "additionalProperties": false
+    },
+    "workerFinishArgs": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "enum": [
+            "executed",
+            "deferred",
+            "not_eligible",
+            "bootstrap_required",
+            "unknown_task",
+            "bootstrap_failed"
+          ]
+        },
+        "completion": {
+          "$ref": "#/$defs/workerFinishCompletion"
+        }
+      },
+      "required": [
+        "outcome",
+        "completion"
+      ],
+      "additionalProperties": false
+    },
+    "workerFinishReply": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "completionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "control": {
+          "enum": [
+            "unused",
+            "closed"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "completionId",
+        "control"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -3323,6 +3619,9 @@
     },
     {
       "$ref": "#/$defs/laneSnapshotReply"
+    },
+    {
+      "$ref": "#/$defs/ownedScopeCompletionReply"
     }
   ],
   "x-businessMethods": {
@@ -3596,7 +3895,11 @@
     "SequenceExhausted",
     "IntentOwnerMismatch",
     "IntentPayloadChanged",
-    "UnknownDisposition"
+    "UnknownDisposition",
+    "CompletionRequired",
+    "CompletionMismatch",
+    "CompletionPending",
+    "CompletionUnavailable"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -3641,7 +3944,9 @@
     "sharingGate": "auth preparation uses mayQueryServer; normal shared work uses isSharingActive plus immutable original auth/DB revisions",
     "cleanupRetry": "same typed intent and original owner until confirmed; failure keeps CleanupPending",
     "diagnostics": "local SR_U2 closed vocabulary only; never implicit 206 delivery; no fields added to strict RPC",
-    "legacyV1Fallback": false
+    "legacyV1Fallback": false,
+    "ownedCompletion": "finishOwnedScope is one bounded original-engine lifecycle notification, no receipt/cursor/grant; no root attachment/get from this method; private source proof and native drain/ref checks both required",
+    "completionRetry": "same sessionId/completionId/ownerRevision/payload; native cache until engine teardown; mismatch rejects; lifecycle errors accepted=null"
   },
   "x-platformPolicies": {
     "android": {
@@ -3675,5 +3980,30 @@
     "dbResetObserved"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-1"
+  "contractRevision": "optlink-2",
+  "x-workerLifecycle": {
+    "channel": "com.fentanest.mysafetyreport/community_work",
+    "ready": {
+      "args": {
+        "$ref": "#/$defs/workerReadyArgs"
+      },
+      "reply": {
+        "$ref": "#/$defs/workerReadyReply"
+      }
+    },
+    "finish": {
+      "args": {
+        "$ref": "#/$defs/workerFinishArgs"
+      },
+      "reply": {
+        "$ref": "#/$defs/workerFinishReply"
+      }
+    },
+    "retiredBeforeSession": true
+  },
+  "x-testExecutors": {
+    "native_only": "Kotlin/Swift each, actual native/plugin harness",
+    "dart_only": "CONTROL Dart actual product function/local SQLite",
+    "dart_native": "CONTROL Dart integration runner with actual Kotlin host; Swift supported iMac variant"
+  }
 }

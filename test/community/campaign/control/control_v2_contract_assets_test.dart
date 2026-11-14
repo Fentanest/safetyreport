@@ -50,7 +50,7 @@ void main() {
     () {
       final schema = loadControlV2Asset('schema.json');
       expect(schema['x-businessMethods'], hasLength(24));
-      expect(schema[r'$defs']['rpc']['oneOf'], hasLength(10));
+      expect(schema[r'$defs']['rpc']['oneOf'], hasLength(11));
       for (final name in schema['x-retiredBusinessMethods'] as List) {
         expect((schema['x-businessMethods'] as Map).containsKey(name), isFalse);
         expect((schema[r'$defs'] as Map).containsKey('payload_$name'), isFalse);
@@ -85,6 +85,48 @@ void main() {
           loadControlV2Asset('golden-transitions.json')['scenarios'] as List;
       final names = scenarios.map((s) => s['name']).toSet();
       expect(names, hasLength(scenarios.length));
+      expect(
+        scenarios.where((c) => c['executor'] == 'native_only'),
+        hasLength(14),
+      );
+      expect(
+        scenarios.where((c) => c['executor'] == 'dart_only'),
+        hasLength(1),
+      );
+      expect(
+        scenarios.where((c) => c['executor'] == 'dart_native'),
+        hasLength(14),
+      );
+      expect(
+        (schema[r'$defs']['args_finishOwnedScope']['properties'] as Map)
+            .containsKey('resourcesEnded'),
+        isFalse,
+      );
+      expect(schema[r'$defs']['args_finishOwnedScope'], isNotNull);
+      expect(
+        schema[r'$defs']['workerFinishArgs']['properties'].containsKey(
+          'resourcesEnded',
+        ),
+        isFalse,
+      );
+      expect(
+        scenarios.where(
+          (c) => c['caseId'] <= 23 && c['executor'] == 'native_only',
+        ),
+        hasLength(13),
+      );
+      expect(
+        scenarios.where(
+          (c) => c['caseId'] <= 23 && c['executor'] == 'dart_native',
+        ),
+        hasLength(9),
+      );
+      expect(
+        scenarios.where(
+          (c) => c['caseId'] <= 23 && c['executor'] == 'dart_only',
+        ),
+        hasLength(1),
+      );
       for (final scenario in scenarios) {
         for (final platform in ['android', 'ios']) {
           final policy = scenario['platforms'][platform] as Map;
