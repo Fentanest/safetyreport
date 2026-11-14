@@ -1,4 +1,11 @@
-# Retained control v2 — Optional Link contract
+# Frozen optlink-4 — current release profile
+
+**D221 Android automatic cold recovery; D228 case59 first-binding exception; D227
+iOS execution deferred. Business24 / channel12, old definitions/examples/cases1–45
+unchanged. Android60 actual assignments; iOS47 actual +13 DEFERRED_IOS blockers.**
+No pending user policy/default exists. schema.x-policyDecisions and golden.policyDecisions
+are the same selected source. Implement the frozen inputs, not earlier draft choices.
+
 
 This bundle supersedes the stopped campaign/proof contract. It reuses the existing
 v2 channel, immutable requests, root/lane/producer identity, native sequence fencing,
@@ -10,7 +17,8 @@ already passes. Old feature tables may remain inert; they grant no normal author
 
 Kept: 24 existing common mutations, observations status/processIncarnation plus
 laneSnapshot, and the existing issue/stage/execute/resolve/cancel/consume/ACK framing
-(11 channel methods, including the owned lifecycle notice). Original native resource UUIDs bind to the original consumer.
+(11 retained channel methods including finishOwnedScope; recoverControl below adds
+one lifecycle method, **12 total**). Original native resource UUIDs bind to the original consumer.
 The four unused common safety helpers listed in x-unexpandedCommonHelpers are not
 an excuse to invent new callers; dead wrappers are removed after the caller audit.
 The native DB-incarnation/barrier safety checks themselves must not be weakened.
@@ -124,7 +132,7 @@ this commit rather than resolving its derived contents by hand.
 
 Validation: tool/validate_campaign_control_v2_contract.py checks all refs/wire
 examples/codec/generated parity and negative retired-method examples. Asset tests
-are not B runtime PASS. Platform owners update old method-count assertions to24
+are not runtime PASS. Platform owners update old method-count assertions to24
 and retired-work expectations to0. No broad observation port is a release fallback.
 See PROOF-BOUNDARY.md (narrow source/lifecycle trust) and NORMAL-WRITER.md (§8 API).
 
@@ -204,19 +212,101 @@ Protected destructive/related account work is not permitted without its protecti
 Source/close/rename/fsync/manifest failure must preserve uncertainty and original data.
 An old receipt/process death does not prove a shared HTTP was never received.
 
-**USER DECISION PENDING — NOT IMPLEMENTED:** full automatic cold-start reconstruction
-of a verifiably control-only corrupt store. Do not enable Android's corrupt-open→
-unvalidated-fresh behavior or promise restart fixes sharing. Until a decision,
-corrupt stores remain preserved Fault; individual safe, already supported checked
-backup recovery is not a new automatic reconstruction license. The required safety
-cases pass by explained Fault with preservation; no case requires implementing this
-optional reconstruction. A future approved design must prove real ProcessGone +
-exclusive ownership + every independent authority/target/frozen request, use Recovering,
-allow original recovery-only admission, and test each durable crash cut. Unknown
-obligations stay blocked. A restart is a possible recovery entry, never evidence of
-completed recovery. Do not show a recovery action that has no real implementation.
+D221 requires verified control-only Android cold recovery in this release. Its
+exact lifecycle and selected policies are below. Cases42/45 retain their original
+unprovable-continuity/failure preservation assertions; success is tested separately.
+Unknown/corrupt states remain fail-closed except the narrowly selected D228 case59.
 
 Cases30–45 specify the correction. They are executable transition inputs, not runtime
 results; missing adapters report NOT_IMPLEMENTED. Each platform executes A/B/C and
 its own actual durable/process tests. Dart owns actual DB/gateway/native integration.
 See EXECUTORS for assignments and action evidence, including seven required mutations.
+
+## D221 original-source cold recovery (frozen)
+
+One added `recoverControl` lifecycle on the existing v2 channel handles observe,
+inspectSequence, sourceVerified and pendingResolved. It is receipt-less recovery
+state, not a general work grant. observe returns the actual memory session before
+status could Fault; source steps bind native-issued recovery/check/challenge/candidate
+IDs and a private original-source RecoveryProgram. No public fresh/verified bool.
+Native independently checks OS owner/inode/archive/candidate/phase/queues/refs; it
+cannot inspect Dart heap/all SQL. Actual original validators/leases are mandatory.
+
+Control-only requires supported original continuity from a coherent main+committed
+WAL snapshot AND independent current D/install/auth pending/exchange/frozen/key/counter
+checks. Entire control metadata loss is not fixed by parsing another DB. Preserve
+unknown obligations and bytes, never create a target/UUID/key/sequence/ACK default.
+Read-only UPLOAD validators are extracted from original semantics, not normal loaders
+that migrate/discard/move cursors. Read-existing-key identity never calls ensureKey;
+sequence inspection never increments. No native ledger→attestation lock inversion.
+
+Only a new OS-process exclusive owner before ordinary ledger publication may recover.
+Preserve original family/manifest; planned durably records stage name/epoch/archive
+before create; rebuild only exact unpublished partial stage, not damaged published
+candidate. Native candidate stamp then matching approved journal commit precede normal
+gate open. Applied source notice caches exact checkId/full payload/result/next IDs;
+reply loss replays the result, a new process revalidates current source. Original auth/
+reset pending operation/target/frozen body stay unchanged; HTTP may already be received.
+
+R1 all actual CommunityStore.open creators (including main/runPersonal before choice)
+use ONE OWNER creator. Unselected local personal-coordinator creation provenance is
+allowed; control/recovery source/native-control/206/shared-work journal0. Original
+write-ahead creation intent precedes stage; completed schema with same-tx D/meta receipt
+is closed/checkpointed and no-clobber published. Existing open/attached/migration never
+mints retroactive FreshCreation. SQL activation→external no-backup activation→first
+native binding is monotone. Intact never-bound candidate resumes between activation
+and binding. Backup/imported meta or stale prepared journal alone never proves fresh.
+
+Stable authority A and existing frozen references F are verified from a consistent
+snapshot plus short final check. Personal unsigned draft/witness append P continues
+(D212/D220); total DB hash/next_revision/sourceStamp change alone cannot restart or
+block personal collection. Existing F mutation/new sign remain blocked. SQL tx closes
+before native await. Actual related source ownership/lease remains valid at approval.
+
+RecoveryProgram restricts methods, original parent/resource, permit kind, operation,
+target, generation AND consumer. Read-only preparation units cannot beginWrite;
+auth_pending uses original community_prepare only under reset Ready; InProgress runs
+supported original db_reset first, never community_prepare or bootstrap clearing a
+target. Missing original workflow is unsupported_source. Same consumer is not a bypass.
+
+## D228 case59 — selected, limited precedence exception
+
+This paragraph overrides generic ambiguous-legacy-never-fresh language **only here**.
+Allow first binding for pre-creator-version legacy intake with no creation receipt,
+no valid control row (0B/literal catalog0/business-table0/control row0/supported partial
+schema) and ALL required sources readable with NO positive old-use trace: canonical
+UUID, personal account-change phase/pending, shared journal/receipt/context/auth/access,
+exchange/recovery history. A trace routes to existing verification/recovery/Fault.
+Unreadable/malformed is not absence. Valid control row, any current-generation or
+activation/receipt trace, corrupt/mismatched current receipt, or unknown origin after
+a current creator attempt excludes the exception. Receipt absence alone does not
+reclassify a current creation: original intake/lineage is checked under the owner.
+
+Record source as LegacyEmptyException, not proven FreshCreation. Preserve originals,
+initialize first binding once, persist `legacy_empty_exception_D228` in recovery and
+candidate lineage. Old unknown obligations are NOT declared restored: user accepted
+the uncertainty. Local SR_U2 fixed policy event stages admitted/approved/blocked contain
+only closed event/stage/policy/origin/outcome/reason enums, no account/token/number/UUID/
+path/content/hash. No implicit 206 diagnostics. Existing normal D works without receipt.
+
+## D227 iOS B — selected execution/release profile
+
+iOS46–53/55–59 are13 exact DEFERRED_IOS, NOT_IMPLEMENTED and iOS release blockers.
+They are not PASS/skips/NOT_APPLICABLE. Android PASS is never copied. iOS54 now runs
+healthy→idle, corrupt→deferred/deferred_ios, unselected→control0/personal success;
+non-observe recovery actions reject Unsupported before candidate/approval. Its DTO/
+plugin and simulator SDK/module compile tests are required now. Case60 and original45
+remain actual assignments. iOS counts24 native/3 Dart/20 integration=47 executed plus13
+deferred; iOS release must reject outstanding blockers. No new scheduler/Integrity.
+
+The existing iOS store already fsyncs stage then renames: owner-only/empty/partial
+UNPUBLISHED stage resumes ordinary first creation; canonical0B/partial is corruption
+and remains preserved Fault/deferred. Do not claim Android's initial-create regression
+also exists on iOS. This profile defers corrupted-store reconstruction, not normal
+safe first creation. See EXECUTORS for exact case owners and build evidence.
+
+The implementation assignment report is DESIGN-OPTLINK-CONTROL-barrier-fix-assignments.md:
+OWNER creator/strict source; UPLOAD pure read validation; CONTROL Dart source/program/
+DTO/runner; Kotlin native storage/key read; FLOW factory/UI; iOS minimal DTO/build now
+and13 execution obligations before iOS release. First vertical path is unselected
+personal creation→later choice plus creation crash, then control-only46 and pending.
