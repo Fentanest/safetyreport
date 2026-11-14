@@ -23,7 +23,8 @@ internal object CampaignHostArtifact {
         val sources=facts.getJSONObject("sources")
         requireArtifact(canonical(sources)==canonical(embedded.getJSONObject("sources")),"native host embedded/external input mismatch")
         val inputs=JSONObject(File(root,"test/native/android_campaign_host/host-inputs.json").readText())
-        val expected=listOf("kotlin","metadata").flatMap {key ->inputs.getJSONArray(key).let {list ->(0 until list.length()).map {list.getString(it)}}}.toSet()
+        val expected=listOf("kotlin","metadata").flatMap {key ->inputs.getJSONArray(key).let {list ->(0 until list.length()).map {list.getString(it)}}}.toMutableSet()
+        inputs.optJSONArray("additionalInputRoots")?.let {roots ->for(i in 0 until roots.length())File(root,roots.getString(i)).walkTopDown().filter {it.isFile && it.extension in setOf("kt","java","c","h","xml","pem")}.forEach {expected.add(it.relativeTo(root).invariantSeparatorsPath)}}
         requireArtifact(sources.keys().asSequence().toSet()==expected,"native host compiler input set changed")
         for(name in expected) {
             val source=File(root,name)

@@ -37,7 +37,10 @@ source_prefix = 'packages/community_attestation/android/src/main/kotlin/com/fent
 def input_file(name):
     return native / name[len(source_prefix):] if name.startswith(source_prefix) else ROOT / name
 sources = [input_file(name) for name in inputs['kotlin']]
-fingerprints = {name: hashlib.sha256(input_file(name).read_bytes()).hexdigest() for name in inputs['kotlin'] + inputs['metadata']}
+all_inputs = set(inputs['kotlin'] + inputs['metadata'])
+for directory in inputs.get('additionalInputRoots', []):
+    all_inputs.update(p.relative_to(ROOT).as_posix() for p in (ROOT / directory).rglob('*') if p.is_file() and p.suffix in {'.kt', '.java', '.c', '.h', '.xml', '.pem'})
+fingerprints = {name: hashlib.sha256(input_file(name).read_bytes()).hexdigest() for name in sorted(all_inputs)}
 jar = OUT / 'control-v2-host.jar'
 subprocess.run([java, '-XX:ActiveProcessorCount=2', '-Xmx512m', '-cp', cp, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
     '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', cp, '-d', str(jar), *map(str, sources)], check=True)

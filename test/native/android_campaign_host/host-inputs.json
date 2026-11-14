@@ -20,6 +20,15 @@
     "test/native/android_campaign_host/toolchain.json",
     "test/native/android_campaign_host/host-inputs.json",
     "contracts/campaign-control-v2/schema.json",
-    "contracts/campaign-control-v2/golden-transitions.json"
+    "contracts/campaign-control-v2/golden-transitions.json",
+    "test/native/android_campaign_host/build_recovery_host.py",
+    "packages/community_attestation/android/build.gradle",
+    "packages/app_file_storage/android/build.gradle"
+  ],
+  "additionalInputRoots": [
+    "packages/community_attestation/android/src/main",
+    "packages/community_attestation/android/src/test",
+    "packages/app_file_storage/android/src/main",
+    "packages/app_file_storage/native"
   ]
 }

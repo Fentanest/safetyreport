@@ -207,6 +207,11 @@ internal class CampaignLedger private constructor(
         for(b in candidates)put("barrier",b.text("id"),b.put("state","Released").put("actualReleaseConfirmed",true))
         // Deliberately no writes to resetState, boundDbUuid or resetTargetUuid.
     }
+    @Synchronized internal fun recoveryLiveObservation() {
+        checkOwner();val c=control()
+        if(c.number("schemaVersion") !in 1L..2L || c.text("resetState") !in setOf("Ready","InProgress"))throw ControlError("Fault")
+        requireRecoveryUuid(c.text("ledgerEpoch"))
+    }
     @Synchronized internal fun nativeCollectionFault() {fault=true}
     private fun inc(v:Long):Long { if(v==Long.MAX_VALUE) throw ControlError("Fault"); return v+1 }
     private fun stored(table:String,raw:String):JSONObject {

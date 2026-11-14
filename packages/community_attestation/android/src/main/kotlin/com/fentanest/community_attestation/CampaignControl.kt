@@ -46,7 +46,8 @@ internal object CampaignControl {
     internal fun releaseSession(messenger:BinaryMessenger,session:NativeCompletionSession)=synchronized(sessionBindings) {
         if(sessionBindings[messenger] === session && (session.scopeClosed || !session.rootWasEverAttached) && session.pendingCalls<=1)sessionBindings.remove(messenger)
     }
-    private var instance:CampaignLedger?=null
+    @Volatile private var instance:CampaignLedger?=null
+    private var recovery:ControlRecoveryCoordinator?=null
     private var owner:CampaignOwnerLock?=null
     private var failed:String?=null
     internal var beforeGetForTest:(()->Unit)?=null
@@ -54,15 +55,29 @@ internal object CampaignControl {
     internal var afterOpenForTest:((SQLiteDatabase)->Unit)?=null
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     val runningWorkers=ConcurrentHashMap<String,Any>()
+    fun recover(context:Context,session:NativeCompletionSession,args:JSONObject):JSONObject {
+        val request=ControlRecoveryRequest.parse(args)
+        if(android.os.Build.VERSION.SDK_INT<28 || Application.getProcessName()!=context.applicationContext.packageName)throw ControlError("UnsupportedProcess")
+        val coordinator=synchronized(this) {
+            recovery ?: run {
+                val app=context.applicationContext
+                val held=owner ?: CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")){f ->Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"}}.also {owner=it}
+                held.storageProof().check()
+                ControlRecoveryCoordinator(app,held){instance}.also {recovery=it}
+            }
+        }
+        return coordinator.call(session,request)
+    }
     @Synchronized fun get(context:Context):CampaignLedger {
         beforeGetForTest?.invoke()
         // No directory, SQLite, WM or owner-lock access before this check.
         if(android.os.Build.VERSION.SDK_INT<28 || Application.getProcessName()!=context.applicationContext.packageName) throw ControlError("UnsupportedProcess")
         failed?.let {throw ControlError(it)}
         instance?.let {return it}
+        if(recovery?.blocksOrdinaryGet==true)throw ControlError("BootstrapRequired")
         try {
             val app=context.applicationContext
-            val lock=CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }
+            val lock=owner ?: CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }
             owner=lock
             afterOwnerForTest?.invoke()
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
@@ -140,13 +155,18 @@ internal class CampaignControlChannel(private val app:Context, private val messe
             JSONObject(args).also {validateControlV2Input(call.method,it)}
         }catch(e:Exception) {
             val code=(e as? ControlError)?.code ?: "Invalid"
-            result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method=="finishOwnedScope")));return@setMethodCallHandler
+            result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))));return@setMethodCallHandler
         }
         completionSession.submit {
             var callbackOwner:CampaignAttachment?=null
             var callbackLedger:CampaignLedger?=null
             try {
                 if(detached)throw ControlError("Foreign")
+                if(call.method=="recoverControl") {
+                    val value=CampaignControl.recover(app,completionSession,input)
+                    main.post {result.success(codec(value))}
+                    return@submit
+                }
                 if(call.method=="finishOwnedScope") {
                     val value=completionSession.finishOwnedScope(input)
                     main.post {result.success(codec(value))}
@@ -164,7 +184,7 @@ internal class CampaignControlChannel(private val app:Context, private val messe
                 main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(owner)}}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"
-                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method=="finishOwnedScope")))}finally {callbackOwner?.let {callbackLedger!!.v2.endCallback(it)}}}
+                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))))}finally {callbackOwner?.let {callbackLedger!!.v2.endCallback(it)}}}
             }
         }
     } }
