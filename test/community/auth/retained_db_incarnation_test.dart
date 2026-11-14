@@ -1,6 +1,7 @@
 // db_incarnation retained requirements ported onto the retained contract.
 // Real SQLite only (no host except the Recovering bootstrap creation test).
 // DbResetObserved/DbMismatch notification has no consumer yet: NOT_READY.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,8 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../support/control_v2_native_process.dart';
+
+const _uuid = '30000000-0000-4000-8000-000000000002';
 
 Future<CommunityStore> _openStore(Directory dir) => CommunityStore.open(
   path: '${dir.path}/community.db',
@@ -193,6 +196,130 @@ void main() {
           AuthControlSharing.unbind();
         }
       } finally {
+        await host.close();
+      }
+    },
+  );
+
+  test(
+    'replaced local UUID is refused without minting (mismatch duty kept)',
+    () async {
+      final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+      if (executable == null || !File(executable).existsSync()) {
+        throw StateError(
+          'SR_CONTROL_V2_HOST must name actual retained Kotlin host',
+        );
+      }
+      final host = await ControlV2NativeProcess.start(executable);
+      try {
+        AuthControlSharing.bind(
+          service: Object(),
+          mayQueryServer: () async => true,
+          isSharingActive: () async => true,
+        );
+        AuthControlWiring.invoker = (method, args) =>
+            host.invoke(method, args);
+        try {
+          final store = await _openStore(directory);
+          registerM1fAuthProduct(openStore: () async => store);
+          final resources =
+              await AuthCommitFenceBindings.productBootstrap!();
+          final bound = resources.dbUuid;
+          expect(bound, isNotEmpty);
+          // Replace the local UUID while the host still binds the old one.
+          // Current code reports the mismatch as a kept cleanup duty
+          // (native_cleanup_pending): the v1 db_unverified code no longer
+          // reaches the productBootstrap boundary (teardown masks the
+          // fence-level db_unverified; evidence:
+          // db_unverified-masked-probe.log). Refusal + no minting hold.
+          await store.setMeta('db_incarnation', 'other-local-uuid');
+          OwnershipBroker.resetEngineForTest();
+          registerM1fAuthProduct(openStore: () async => store);
+          await expectLater(
+            AuthCommitFenceBindings.productBootstrap!(),
+            throwsA(
+              isA<AuthFenceWait>().having(
+                (e) => e.code,
+                'code',
+                'native_cleanup_pending',
+              ),
+            ),
+          );
+          expect(
+            await AuthControlWiring.readDbIncarnation(store),
+            'other-local-uuid',
+          );
+          await CommunityStore.closeForTest(store.path);
+        } finally {
+          AuthControlWiring.invoker = null;
+          AuthCommitFenceBindings.productBootstrap = null;
+          AuthControlSharing.unbind();
+        }
+      } finally {
+        await host.close();
+      }
+    },
+  );
+
+  test(
+    'concurrent second bootstrap observes without finishing live original IO',
+    () async {
+      final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+      if (executable == null || !File(executable).existsSync()) {
+        throw StateError(
+          'SR_CONTROL_V2_HOST must name actual retained Kotlin host',
+        );
+      }
+      final host = await ControlV2NativeProcess.start(executable);
+      try {
+        AuthControlSharing.bind(
+          service: Object(),
+          mayQueryServer: () async => true,
+          isSharingActive: () async => true,
+        );
+        final broker = OwnershipBroker();
+        final client = CampaignControlClient(
+          (method, args) => host.invoke(method, args),
+          newRequestId: controlV2NewNonce,
+          broker: broker,
+        );
+        final started = Completer<void>();
+        final release = Completer<void>();
+        var ioFinished = false;
+        final first = AuthControlBootstrap(
+          client: client,
+          broker: broker,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async {
+            started.complete();
+            await release.future;
+            ioFinished = true;
+            return _uuid;
+          },
+        ).run();
+        await started.future;
+        // A concurrent observer bootstrap must not finish, end, or consume
+        // the live original IO. It waits; the live run settles itself.
+        final consumer = controlV2NewNonce();
+        final observed = await client.execute(
+          client.request(
+            method: 'beginBootstrap',
+            payload: {},
+            consumerOwner: consumer,
+            consume: (_, _) => ControlConsumption.observed,
+          ),
+        );
+        expect(observed.code, 'Busy');
+        expect(ioFinished, isFalse);
+        release.complete();
+        final done = await first;
+        expect(done.status, ControlBootstrapStatus.ran);
+        expect(ioFinished, isTrue);
+        final rows = ((await host.command({'op': 'snapshot'}))['rows'] as Map)
+            .cast<String, Object?>();
+        expect(rows['participant'], 0);
+      } finally {
+        AuthControlSharing.unbind();
         await host.close();
       }
     },

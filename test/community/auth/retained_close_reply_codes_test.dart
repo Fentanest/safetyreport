@@ -12,8 +12,14 @@
 // M1fAuthWritePort._close / _closeProtected are unreachable through the
 // typed API (anything non-Closed dies here first), so this gate is the live
 // defense that "non-Closed is never treated as closed". Unit-level, no host.
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+
+import '../../support/control_v2_native_process.dart';
 
 void main() {
   Map<String, Object?> reply(String method, String code) => {
@@ -63,5 +69,55 @@ void main() {
         });
       }
     }
+  });
+
+  group('malformed status preserves already acquired native identity', () {
+    test('forged status is rejected and epochs do not move', () async {
+      final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+      if (executable == null || !File(executable).existsSync()) {
+        throw StateError(
+          'SR_CONTROL_V2_HOST must name actual retained Kotlin host',
+        );
+      }
+      final host = await ControlV2NativeProcess.start(executable);
+      try {
+        var malformed = false;
+        final client = CampaignControlClient(
+          (method, args) async {
+            final reply = await host.invoke(method, args);
+            if (malformed && method == 'status' && reply != null) {
+              // Real reply bytes with a broken grant type and foreign
+              // epochs: the entry must reject before adopting anything.
+              final forged = Map<Object?, Object?>.from(reply);
+              forged['code'] = 'Ready';
+              forged['grant'] = 'false';
+              forged['ledgerEpoch'] = 'foreign';
+              forged['processEpoch'] = 'foreign';
+              forged['engineId'] = 'foreign';
+              return forged;
+            }
+            return reply;
+          },
+          newRequestId: controlV2NewNonce,
+        );
+        await client.status();
+        final epoch = client.ledgerEpoch, engine = client.engineId;
+        expect(epoch, isNotNull);
+        malformed = true;
+        await expectLater(
+          client.status(),
+          throwsA(
+            isA<ControlError>().having((e) => e.code, 'code', 'ProtocolUnknown'),
+          ),
+        );
+        expect(client.ledgerEpoch, epoch);
+        expect(client.engineId, engine);
+        malformed = false;
+        expect((await client.status()).code, isNotEmpty);
+        expect(client.ledgerEpoch, epoch);
+      } finally {
+        await host.close();
+      }
+    });
   });
 }

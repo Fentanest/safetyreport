@@ -788,7 +788,8 @@ void main() {
         expect(stop.code, 'Held');
         // The stop already ended the unentered reservation (never_entered)
         // and the native side collected it: a late enter is unknown, and
-        // there is nothing left to end.
+        // there is nothing left to end. Contrast T04 (entered driver):
+        // the participant row stays until its own end.
         await expectLater(
           raw('enterUnit', {'handle': handle!}, consumer),
           throwsA(
@@ -796,7 +797,13 @@ void main() {
           ),
         );
         expect((await rows())['participant'], 0);
-        expect((await rows())['participant'], 0);
+        // No row to end: the unentered reservation left no endable state.
+        await expectLater(
+          raw('end', {'handle': handle!}, consumer),
+          throwsA(
+            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
+          ),
+        );
       },
     );
 

@@ -187,6 +187,8 @@ void main() {
       final alienProof = foreign.quiescentDriverProof(alien)!;
       expect(broker.validatesDriverProof(alienProof, 'b'), isFalse);
       expect(broker.validatesDriverProof(pb, 'nope'), isFalse);
+      // A proof bound to driver A never validates driver B (same broker).
+      expect(broker.validatesDriverProof(pa, 'b'), isFalse);
       release.complete();
       await phase;
       expect(
