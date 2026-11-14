@@ -369,3 +369,12 @@ ResultReceived confirms original private source acceptance. Until then keep resu
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
 reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+
+## optlink-4.7 engine loss holding the original bootstrap
+
+[ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) is normative. Detach seals admission only; native
+BootstrapIoOwner (ReservedNoIo/ActiveIo/IoDrained) binds the capability to the actual
+storage lease admitted BEFORE first I/O (optional `controlBootstrap` on existing storage
+dbConnect/dbBorrow). Native DetachedBootstrapDrained CAS-removes it after real release;
+B continues in the same process/epochs. Bootstrap-only roots get source-lost disposition
+(L1 resolved there). Business24/channel12/case60 unchanged; no control wire added.

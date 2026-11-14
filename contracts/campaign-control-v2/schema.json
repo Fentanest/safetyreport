@@ -5507,7 +5507,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.6",
+  "contractRevision": "optlink-4.7",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5943,7 +5943,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_P1_P2_L1_PENDING",
+  "x-reviewStatus": "REVIEW_REQUIRED_P1_P2_ENGINE_ORPHAN_L1",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -7718,5 +7718,73 @@
       "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss L1 unresolved",
       "effect": "delivery timer copies ONLY committed result,not cached RPC request/state query/fresh finish/resource release/grant/revision. PureFault/CompletionPending with no committed result remains real-progress wait. Late RPC error cannot overwrite already accepted terminal result;already accepted same RPC result dedupes event result. No new teardown until original result confirmed;normal terminal application once only."
     }
+  },
+  "x-engineOrphan": {
+    "document": "ENGINE-ORPHAN.md",
+    "controlWireChange": false,
+    "bootstrapIoStates": [
+      "ReservedNoIo",
+      "ActiveIo",
+      "IoDrained"
+    ],
+    "terminalTransitions": [
+      "bootstrapDbVerified",
+      "bootstrapActualEnd",
+      "DetachedBootstrapDrained"
+    ],
+    "storageBridge": {
+      "owner": "app_file_storage",
+      "methods": [
+        "dbConnect",
+        "dbBorrow"
+      ],
+      "argument": "controlBootstrap",
+      "argumentType": "uuid",
+      "allowedRoles": [
+        "pending",
+        "activity+scopeReservation"
+      ],
+      "family": "community.db",
+      "rejections": [
+        "database_bootstrap_sealed",
+        "database_bootstrap_foreign",
+        "database_bootstrap_unprovable"
+      ]
+    },
+    "admissibleRelease": [
+      "live_dbRelease_after_raw_join",
+      "dbReclaimFinish_helper_evidence"
+    ],
+    "notRelease": [
+      "engine_detach",
+      "detachAfterQueue",
+      "plugin_detach",
+      "helper_ping_failure",
+      "kill_request",
+      "timeout",
+      "other_engine_beginBootstrap"
+    ],
+    "sourceLostDisposition": {
+      "appliesTo": "bootstrap_only_root",
+      "clears": [
+        "proven_unassigned_current",
+        "pendingCancel",
+        "ackedCancelCache",
+        "terminal_bootstrap_receipts"
+      ],
+      "recordedAs": "source_lost",
+      "neverRecordedAs": "Acked"
+    },
+    "requiredMutations": [
+      "detach_deletes_capability",
+      "skip_storage_registration",
+      "drained_before_actual_close",
+      "remove_original_capability_cas",
+      "restore_pending_false_return",
+      "remove_legacy_stop_handler",
+      "ignore_root_refs",
+      "epoch_rewrite"
+    ],
+    "iosDeferred": false
   }
 }

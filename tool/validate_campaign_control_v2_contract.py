@@ -54,8 +54,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.6'
-    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_P1_P2_L1_PENDING'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.7'
+    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_P1_P2_ENGINE_ORPHAN_L1'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -322,5 +322,24 @@ for name in ['closeRoot','decideBusinessBody','sealResourceScope','resourceSnaps
     assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name
 assert 'outcomeRequired' not in schema['$defs']['payload_reserveUnit']['properties']
 assert not any(p.exists() for p in [folder / 'resource-observation-port.json', folder / 'resource_observation_port.h'])
+# optlink-4.7 ENGINE-ORPHAN: no control wire; storage-lease binding; L1 resolved in the doc.
+orphan = schema['x-engineOrphan']
+assert orphan['controlWireChange'] is False and orphan['iosDeferred'] is False
+assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']
+assert 'DetachedBootstrapDrained' in orphan['terminalTransitions']
+assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['storageBridge']['family'] == 'community.db'
+assert {'engine_detach', 'timeout', 'other_engine_beginBootstrap'} <= set(orphan['notRelease'])
+assert not set(orphan['admissibleRelease']) & set(orphan['notRelease'])
+assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
+assert len(set(orphan['requiredMutations'])) == 8
+doc = (folder / orphan['document']).read_text()
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId']:
+    assert anchor in doc, anchor
+assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
+assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()
+rpc_methods = {o['properties']['method']['const'] for o in schema['$defs']['rpc']['oneOf']}
+assert not rpc_methods & {'bootstrapIoStart', 'bootstrapIoEnd', 'engineGone', 'orphanClaim'}
+for name in ['bootstrapIoStart', 'engineGone']:
+    assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name
 subprocess.run([sys.executable, str(root / 'tool/generate_control_v2_schema.py'), '--check'], check=True)
 print(f"PASS reduced schema/codec/assets: {len(vectors['scenarios'])} normative cases; runtime NOT_RUN")
