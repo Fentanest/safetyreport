@@ -1,3 +1,8 @@
+## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
+
+- 저장소 읽기 실패/재개와 연결 준비 상태의 회복 시험을 실제 Kotlin v2 host·SQLite로 옮겼다. v1 FakeNative와 폐지 slice 조립에 의존하지 않는다.
+- 원 화면 재확인 시험은 별도 위젯 시험으로 보존했다. 이 시험의 실행은 FLOW 호출부 통합 전 로드 차단 상태로 기록하며, 모델 시험 통과와 구분한다.
+
 ## 2026-11-14 — 남는 공통 제어 코드의 제품 잔재 제거
 
 - 실제 호출이 없는 평가 requester와 broker 접근자, 계획·outcome due 값 및 WorkManager 제품 포트를 제거했다. 실제 auth/write/보호·두 lane 전송·원 완료 collector는 보존한다.
