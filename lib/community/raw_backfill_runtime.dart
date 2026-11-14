@@ -68,12 +68,14 @@ const _scopeKeys = [
 ///   never across the official-site requests, so a user's sync is not told `sync_busy` for minutes.
 /// wake() 결과. 호출자가 "아무것도 하지 않음"을 구분할 수 있다.
 enum WakeResult {
-  /// run을 예약했다. 주입 없음이면 예약된 run이 비동기로 SharingUninstalled를
-  /// 낸다(catchError가 삼키지 않는다).
+  /// run을 예약했다.
   scheduled,
 
   /// 보관된 진입(store/verify)이 없어 예약하지 않았다.
   noEntry,
+
+  /// 보관된 공유 판정이 없어 실행하지 않았다(예약 안 함, 예외 없음).
+  noSharing,
 }
 
 class RawBackfillRuntime {
@@ -160,20 +162,15 @@ class RawBackfillRuntime {
   }
 
   /// 중지가 풀렸거나(점검 끝) 잠금이 풀렸을 때 포그라운드 run 을 바로 깨운다.
-  /// typed 결과: 예약했으면 scheduled, 보관된 진입이 없으면 noEntry.
-  /// 주입 없음은 run이 비동기로 SharingUninstalled를 내며 catchError가 삼키지
-  /// 않는다(배선 누락이 흔적 없이 지나가지 않는다).
+  /// typed 결과: 예약했으면 scheduled, 보관된 진입이 없으면 noEntry,
+  /// 보관된 공유 판정이 없으면 noSharing(실행 0, 예외 없음).
   static WakeResult wake({SharingStatusService? sharing}) {
     if (sharing != null) _sharing = sharing;
     final store = _store, verify = _verify;
     if (store == null || verify == null) return WakeResult.noEntry;
+    if ((sharing ?? _sharing) == null) return WakeResult.noSharing;
     _cancelTimer();
-    unawaited(
-      run(store: store, verify: verify).catchError((Object e) {
-        if (e is SharingUninstalled) throw e;
-        return null;
-      }),
-    );
+    unawaited(run(store: store, verify: verify).catchError((_) => null));
     return WakeResult.scheduled;
   }
 

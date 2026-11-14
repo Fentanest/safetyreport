@@ -518,7 +518,7 @@ void main() {
       );
     });
 
-    test('wake after stop reserves nothing and reports uninstalled loudly', () async {
+    test('wake after stop reports noSharing without scheduling or errors', () async {
       SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
       await RawBackfillRuntime.start(
         store,
@@ -537,8 +537,8 @@ void main() {
           caught = e;
         },
       );
-      expect(result, WakeResult.scheduled);
-      expect(caught, isA<SharingUninstalled>());
+      expect(result, WakeResult.noSharing);
+      expect(caught, isNull);
     });
 
     test('wake schedules when an entry is stored', () async {
