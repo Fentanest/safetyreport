@@ -330,6 +330,17 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     required String fileOwner,
     required String currentMemberId,
   }) async {
+    // 슬롯 자체가 없으면 파일 읽기 전에 noTicket/staleTicket으로 닫는다.
+    // 파일 없음과 슬롯 없음이 겹치면 슬롯 없음이 먼저다(대조할 티켓이 없다).
+    final earlyPresented = ticket is _DirectTicket ? ticket : null;
+    final earlySlot = _slot;
+    if (earlySlot == null || earlyPresented == null) {
+      throw ImportTicketRejected(
+        earlySlot == null
+            ? ImportTicketFailure.noTicket
+            : ImportTicketFailure.staleTicket,
+      );
+    }
     final prefs = await SharedPreferences.getInstance();
     final generation = prefs.getInt('native_config_generation') ?? 0;
     late final String entryDigest;
