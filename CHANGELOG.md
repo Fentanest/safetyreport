@@ -1,3 +1,9 @@
+## 2026-11-15 — 재동의 전체 동기화의 중단·재개 전송 1회 시험
+
+- 오프라인/공유 거부 중 개인으로 저장한3건은 공유 journal/outbox0으로 남는다. 재동의 뒤 실제 기본 grant job factory와 SyncEngine 전체 동기화가 새 정부 응답을 받고, 첫 commit checkpoint에서 pause한 뒤 resume한다.
+- 원 saved journal→bridge→영속 queue→정상 JSON HTTP/ACK/receipt 경로에서 신고마다 전송1회, 첫 checkpoint 재조회0, 완료 뒤 wake의 추가조회/HTTP0을 값으로 단언했다. 옛 cached raw를 새 grant로 바꿔 붙이는 시험이 아니다.
+- 두 반례와 기존 개인/전체job/서비스/normal bridge 포함74건 표준 concurrency2 통과·분석0. 제품 코드 변경0.
+
 ## 2026-11-15 — 남는 HTTP lane 18요구·원 SQL lease 요구 실행
 
 - 일반 전송의 시작 거절·JWT 중 caller/grant/epoch/lease 변경·실제 전송 예산·401·취소·head/floor 중단·receipt namespace를 실제 정상 HTTP/SQL 객체로 검증했다. 100건을 총 요청4회 제한·영속 큐·reopen으로 끝내며 중복 ingest/완료 receipt가 없다.
