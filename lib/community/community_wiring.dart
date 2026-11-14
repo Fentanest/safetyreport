@@ -295,7 +295,10 @@ class CommunityWiring {
     };
     CommunityUploadHooks.resendFineEstimate = () async {
       if (!await _mayRunSharingBusiness()) return;
-      await resendFineEstimateIfNeeded(store: store);
+      await resendFineEstimateIfNeeded(
+        store: store,
+        sharing: _sharingService(),
+      );
     };
     CommunityUploadHooks.onContributionsDeleted = () =>
         completed.applyPendingDeletion(store: store); // 남은 표시 없음 = true

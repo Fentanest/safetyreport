@@ -1,7 +1,7 @@
 // OPTLINK-BACKFILL-SCOPE: 옛 원문을 새 동의 grant로 올리는 보충 경로 차단.
 //
-// 주입된 SharingStatusService가 있을 때만 강제 규칙이 동작한다(미주입=기존 동작,
-// 기존 시험·미배선 호출부 보존). 판정·읽기 실패는 실패로 닫는다(보충하지 않음).
+// 공유 판정(SharingStatusService)은 모든 진입의 필수 인자다. 판정·읽기 실패는
+// 실패로 닫는다(보충하지 않음, 연동 안 함으로 바꾸지 않음).
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -16,6 +16,9 @@ import 'package:safetyreport/community/raw_backfill.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/raw_detail.dart';
@@ -27,7 +30,10 @@ import 'uploader_test.dart' as u;
 
 const _kGrant = '22222222-2222-4222-8222-222222222222';
 const _kOtherGrant = '33333333-3333-4333-8333-333333333333';
-const _kFp = 'fp1';
+
+/// 계정 지문은 제품 저장 검증과 같이 owner에서 유도한다(합성 'fp1'이 아니다).
+final _kFp = fingerprintForOwner('owner-1');
+const _kDb = 'optlink-db-1';
 
 Map<String, dynamic> _envelopeFor(String id) => {
   'resultCode': '0000',
@@ -76,11 +82,7 @@ Report _reportFor(String id) => Report(
 );
 
 Future<void> _seedRaw(String id) async {
-  await LocalDbService.upsertReport(
-    _reportFor(id),
-    'traffic',
-    '자동차·교통위반-신호위반',
-  );
+  await LocalDbService.upsertReport(_reportFor(id), 'traffic', '자동차·교통위반-신호위반');
   final prepared = prepareRawDetail(_envelopeFor(id));
   await (await LocalDbService.db).insert('report_detail_raw', {
     'ID': id,
@@ -113,13 +115,14 @@ Future<void> _markIngestReady(CommunityStore store) async {
 Future<LocalCaptureOrigin> _originWithLocal(
   CommunityStore store, {
   String grant = _kGrant,
-  String contributor = _kFp,
+  String? contributor,
 }) async => originFor(
   grant: grant,
   owner: 'owner-1',
-  contributor: contributor,
+  contributor: contributor ?? _kFp,
   dataset: 'ds1',
   local: await store.localDatasetId(),
+  dbIncarnation: _kDb,
 );
 
 /// fine 재전송용: 추정 없는 옛 journal + report_latest (grant·owner 지정 가능).
@@ -130,8 +133,9 @@ Future<void> _seedOldJournal(
   required String fineInfo,
   required String entryValue,
   String grant = _kGrant,
-  String fingerprint = _kFp,
+  String? fingerprint,
 }) async {
+  fingerprint ??= _kFp;
   await LocalDbService.upsertReport(
     Report(
       id: id,
@@ -193,7 +197,8 @@ Future<void> _seedOldJournal(
   final eventId = 'old-$id-$revision';
   await store.db.insert('source_journal', {
     'event_id': eventId,
-    'project_namespace': 'ns1',
+    // 재전송과 같은 이름공간(발급 트랜잭션이 이것까지 대조한다).
+    'project_namespace': 'test',
     'local_dataset_id': await store.localDatasetId(),
     'dataset_key': 'ds1',
     'source_report_id': id,
@@ -224,6 +229,50 @@ Future<void> _seedOldJournal(
   await store.setMeta('next_revision', '${revision + 1}');
 }
 
+/// 고정 때는 같은 grant, 발급 트랜잭션 안의 재대조에서는 철회(none)인 판정.
+class _RevokedOnRecheck extends FakeBackfillSharing {
+  _RevokedOnRecheck({required super.origin})
+    : super(active: true, mayQuery: true);
+  @override
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  }) async => const LocalCaptureOrigin.none();
+}
+
+/// 같은 grant의 기존 관측 근거 한 행.
+Future<void> seedSameGrantEvidence(CommunityStore store, String id) async {
+  await store.db.insert('source_journal', {
+    'event_id': 'seed-$id',
+    'project_namespace': u.kNs,
+    'local_dataset_id': await store.localDatasetId(),
+    'dataset_key': 'ds1',
+    'source_report_id': id,
+    'report_number': 'SPP-2512-$id',
+    'source_revision': 1,
+    'event_type': 'completed_observation',
+    'captured_at': '2026-10-01T00:00:00.000Z',
+    'capture_trigger': 'realtime',
+    'schema_version': 1,
+    'parser_version': 'mobile-parser-5',
+    'payload_json': '{}',
+    'payload_sha256': 'seed',
+    'eligible': 1,
+    'contributor_fingerprint': _kFp,
+    'connection_id': '11111111-1111-4111-8111-111111111111',
+    'writer_epoch': 1,
+    'consent_grant_id': _kGrant,
+    'personal_save_state': 'saved',
+  });
+  await store.setMeta('next_revision', '2');
+}
+
+/// mayQueryServer 읽기가 실패하는 판정.
+class _UnreadableSharing extends SharingStatusService {
+  @override
+  Future<bool> mayQueryServer() async => throw StateError('prefs broken');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dbDir;
@@ -244,6 +293,14 @@ void main() {
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
     store = await u.openStore();
+    // 제품 저장 검증과 맞는 계정 지문·DB incarnation(합성값이 아닌 실제 형태).
+    final seeded = (await store.activeContext())!;
+    await store.setContext({
+      for (final k in contextFields)
+        if (seeded.containsKey(k)) k: seeded[k],
+      'contributor_fingerprint': _kFp,
+    });
+    await store.setMeta('db_incarnation', _kDb);
     await _markIngestReady(store);
     RawBackfillRuntimeBackend.satisfactionForTest = null;
     RawBackfillRuntimeBackend.totalCountForTest = null;
@@ -261,7 +318,7 @@ void main() {
     await deleteDatabase(await LocalDbService.getDbPath());
   });
 
-  RawBackfillRuntimeBackend backend([SharingStatusService? sharing]) =>
+  RawBackfillRuntimeBackend backend(SharingStatusService sharing) =>
       RawBackfillRuntimeBackend(
         store,
         () => true,
@@ -284,7 +341,11 @@ void main() {
       await expectLater(
         b.prepare('R1'),
         throwsA(
-          isA<BackfillBlocked>().having((e) => e.reason, 'reason', 'grant_changed'),
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'grant_changed',
+          ),
         ),
       );
       expect(await store.db.query('source_journal'), isEmpty);
@@ -402,8 +463,154 @@ void main() {
     });
   });
 
-  group('no injection is fail-closed, not legacy', () {
-    test('run without sharing throws and never asks the gate', () async {
+  group('제품 진입 run()이 받은 판정으로 실제로 보충한다', () {
+    // 원인(3X): run()이 백엔드를 만들 때 판정을 넘기지 않아 제품에서는 항목마다
+    // 보충이 막혔다. 백엔드를 직접 만드는 시험은 이를 보지 못했으므로, 여기서는
+    // 제품 진입 run()에서 시작해 실제 발급까지 값으로 본다.
+    Future<void> seedEvidence(String id) async {
+      await store.db.insert('source_journal', {
+        'event_id': 'seed-$id',
+        'project_namespace': u.kNs,
+        'local_dataset_id': await store.localDatasetId(),
+        'dataset_key': 'ds1',
+        'source_report_id': id,
+        'report_number': 'SPP-2512-$id',
+        'source_revision': 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-01T00:00:00.000Z',
+        'capture_trigger': 'realtime',
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-5',
+        'payload_json': '{}',
+        'payload_sha256': 'seed',
+        'eligible': 1,
+        'contributor_fingerprint': _kFp,
+        'connection_id': '11111111-1111-4111-8111-111111111111',
+        'writer_epoch': 1,
+        'consent_grant_id': _kGrant,
+        'personal_save_state': 'saved',
+      });
+      await store.setMeta('next_revision', '2');
+    }
+
+    test('같은 grant의 저장 원문을 run() 한 번으로 원문 보충 이벤트까지 만든다', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await _seedRaw('R1');
+      await seedEvidence('R1');
+      RawBackfillRuntimeBackend.totalCountForTest = () async => 1;
+      // 공식 목록 한 쪽(답변 완료 신고 R1). 네트워크는 쓰지 않는다.
+      StandaloneApiService.listForTest = (_, _) async => {
+        'totalCnt': 1,
+        'result': [
+          {'C_NO': 'R1', 'STTEMNT_NO': 'SPP-2512-R1', 'C_NOW': 10},
+        ],
+      };
+      addTearDown(() => StandaloneApiService.listForTest = null);
+      // 빌드에 설정된 서버 이름공간(시험 빌드에는 없다) — 시드 관측과 같은 값.
+      RawBackfillRuntimeBackend.projectNamespaceForTest = u.kNs;
+      addTearDown(
+        () => RawBackfillRuntimeBackend.projectNamespaceForTest = null,
+      );
+      RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
+          (score: null, cause: '', confirmed: true, exists: false);
+      // DB 최적화는 끝난 폰(보충은 최적화 뒤에만 돈다).
+      await DbOptimize.writeMeta({
+        'target': mobileParserVersion,
+        'cursor': '',
+        'done': true,
+      });
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      var verified = 0;
+      Map<String, dynamic>? marker;
+      // 목록 → 채우기 → 보내기 단계를 제품 진입 run()으로만 넘긴다.
+      for (var i = 0; i < 5; i++) {
+        marker = await RawBackfillRuntime.run(
+          store: store,
+          verify: () async {
+            verified++;
+            return true;
+          },
+          background: true,
+          sharing: sharing,
+        );
+        final queued = await store.db.query(
+          'raw_backfill_items',
+          where: "report_id='R1' AND state='queued'",
+        );
+        if (queued.isNotEmpty) break;
+      }
+      expect(verified, greaterThan(0));
+      expect(marker, isNotNull);
+      final items = await store.db.query('raw_backfill_items');
+      final r1 = items.singleWhere((r) => r['report_id'] == 'R1');
+      final detail = (jsonDecode(r1['detail_json'] as String) as Map)
+          .cast<String, Object?>();
+      expect(detail['error'], isNull, reason: '판정이 백엔드까지 전달돼야 한다');
+      expect(r1['state'], 'queued');
+      expect(r1['event_id'], isNotNull);
+      final issued = await store.db.query(
+        'source_journal',
+        where: "source_report_id='R1' AND capture_trigger LIKE 'raw_backfill%'",
+      );
+      expect(issued, hasLength(1));
+      expect(issued.single['consent_grant_id'], _kGrant);
+      expect(issued.single['raw_event_json'], isNotNull);
+      final box = await store.db.query(
+        'outbox',
+        where: 'event_id=?',
+        whereArgs: [issued.single['event_id']],
+      );
+      expect(box, hasLength(1));
+    });
+
+    test('run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await _seedRaw('R1');
+      await seedEvidence('R1');
+      await store.setMeta('raw_backfill', jsonEncode({'state': 'filling'}));
+      final before = await store.meta('raw_backfill');
+      RawBackfillRuntimeBackend.totalCountForTest = () async => 1;
+      // 진행 표시 저장이 실패하는 상황(디스크·DB 오류).
+      await store.db.execute(
+        "CREATE TRIGGER fail_marker BEFORE UPDATE ON meta WHEN NEW.key='raw_backfill' "
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+      );
+      await store.db.execute(
+        "CREATE TRIGGER fail_marker_insert BEFORE INSERT ON meta WHEN NEW.key='raw_backfill' "
+        "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+      );
+      await expectLater(
+        RawBackfillRuntime.run(
+          store: store,
+          verify: () async => true,
+          background: true,
+          sharing: FakeBackfillSharing(
+            active: true,
+            mayQuery: true,
+            origin: await _originWithLocal(store),
+          ),
+        ),
+        throwsA(isA<DatabaseException>()),
+      );
+      await store.db.execute('DROP TRIGGER fail_marker');
+      await store.db.execute('DROP TRIGGER fail_marker_insert');
+      expect(await store.meta('raw_backfill'), before, reason: '완료로 표시하지 않는다');
+      // lease는 풀려 다음 run이 들어올 수 있다.
+      expect(
+        await store.acquireLease(
+          'raw_backfill',
+          'probe',
+          const Duration(seconds: 5),
+        ),
+        isTrue,
+      );
+    });
+
+    test('판정을 읽지 못하면 비활성으로 바꾸지 않고 예외로 낸다', () async {
       SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
       var verified = 0;
       await expectLater(
@@ -413,42 +620,15 @@ void main() {
             verified++;
             return true;
           },
+          sharing: _UnreadableSharing(),
         ),
-        throwsA(isA<SharingUninstalled>()),
+        throwsA(isA<StateError>()),
       );
       expect(verified, 0);
-      expect(await store.db.query('source_journal'), isEmpty);
       expect(await store.db.query('outbox'), isEmpty);
     });
 
-    test('prepare/enqueue without sharing throw', () async {
-      await _seedRaw('R1');
-      final b = backend();
-      expect(await b.scope(), isNotNull);
-      await expectLater(
-        b.prepare('R1'),
-        throwsA(isA<SharingUninstalled>()),
-      );
-      await expectLater(
-        b.enqueue('R1', 'run-1'),
-        throwsA(isA<SharingUninstalled>()),
-      );
-      expect(await store.db.query('source_journal'), isEmpty);
-      expect(await store.db.query('outbox'), isEmpty);
-    });
-
-    test('start/retry without sharing throw instead of running legacy', () async {
-      await expectLater(
-        RawBackfillRuntime.start(store, () async => true),
-        throwsA(isA<SharingUninstalled>()),
-      );
-      await expectLater(
-        RawBackfillRuntime.retry(),
-        throwsA(isA<SharingUninstalled>()),
-      );
-    });
-
-    test('bulk/single resend without sharing throw', () async {
+    test('동의 근거를 읽지 못하면 재전송 2종은 조용한 0/null이 아니라 예외다(D225)', () async {
       await _seedOldJournal(
         store,
         'R1',
@@ -456,95 +636,87 @@ void main() {
         fineInfo: '과태료',
         entryValue: '불법주정차신고-장애인 전용구역 불법주차',
       );
+      final unreadable = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: const LocalCaptureOrigin.unavailable(),
+      );
       await expectLater(
         resendFineEstimateIfNeeded(
           store: store,
           projectNamespaceOverride: 'test',
+          sharing: unreadable,
         ),
-        throwsA(isA<SharingUninstalled>()),
+        throwsA(isA<SharingOriginUnavailable>()),
       );
       await expectLater(
         refreshFineEstimateFor(
           'R1',
           store: store,
           projectNamespaceOverride: 'test',
+          sharing: unreadable,
         ),
-        throwsA(isA<SharingUninstalled>()),
+        throwsA(isA<SharingOriginUnavailable>()),
       );
       expect((await store.db.query('source_journal')).length, 1);
       expect(await store.db.query('outbox'), isEmpty);
+      expect(await store.meta('fine_estimate_resend_done'), isNull);
     });
   });
 
-  group('wake result and static sharing lifecycle', () {
-    test('fresh isolate: wake has no entry and retry has no sharing', () async {
+  group('wake result and held entry lifecycle', () {
+    test('fresh isolate: wake has no entry', () async {
       expect(
         await Isolate.run(() => RawBackfillRuntime.wake()),
         WakeResult.noEntry,
       );
-      await expectLater(
-        Isolate.run(() => RawBackfillRuntime.retry()),
-        throwsA(isA<SharingUninstalled>()),
-      );
     });
 
-    test('stored entry is replaced by the explicit argument', () async {
-      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
-      var verified = 0;
-      Future<bool> verify() async {
-        verified++;
-        return false;
-      }
+    test(
+      'wake after stop reports noEntry without scheduling or errors',
+      () async {
+        SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+        var verified = 0;
+        await RawBackfillRuntime.start(store, () async {
+          verified++;
+          return false;
+        }, sharing: FakeBackfillSharing(active: true, mayQuery: true));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        final afterStart = verified;
+        RawBackfillRuntime.stop();
+        Object? caught;
+        WakeResult? result;
+        await runZonedGuarded(
+          () async {
+            result = RawBackfillRuntime.wake();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          },
+          (e, _) {
+            caught = e;
+          },
+        );
+        expect(result, WakeResult.noEntry);
+        expect(caught, isNull);
+        expect(verified, afterStart, reason: 'stop 뒤 wake는 run을 띄우지 않는다');
+      },
+    );
 
-      await RawBackfillRuntime.run(
-        store: store,
-        verify: verify,
-        sharing: FakeBackfillSharing(active: true, mayQuery: true),
-      );
-      expect(verified, 1);
-      // 같은 호출에 다른 판정을 넘기면 보관된 것이 아니라 넘긴 것을 쓴다.
-      await RawBackfillRuntime.run(
-        store: store,
-        verify: verify,
-        sharing: FakeBackfillSharing(),
-      );
-      expect(verified, 1, reason: '비활성 판정이 보관된 활성을 덮어쓴다');
-      // 인자 없으면 보관된 것(비활성)을 쓴다.
-      expect(
-        await RawBackfillRuntime.run(store: store, verify: verify),
-        isNull,
-      );
-      expect(verified, 1);
-      // stop 뒤에는 보관도 없어 throw다.
-      RawBackfillRuntime.stop();
-      await expectLater(
-        RawBackfillRuntime.run(store: store, verify: verify),
-        throwsA(isA<SharingUninstalled>()),
-      );
-    });
-
-    test('wake after stop reports noSharing without scheduling or errors', () async {
-      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
-      await RawBackfillRuntime.start(
-        store,
-        () async => false,
-        sharing: FakeBackfillSharing(active: true, mayQuery: true),
-      );
-      RawBackfillRuntime.stop();
-      Object? caught;
-      WakeResult? result;
-      await runZonedGuarded(
-        () async {
-          result = RawBackfillRuntime.wake();
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        },
-        (e, _) {
-          caught = e;
-        },
-      );
-      expect(result, WakeResult.noSharing);
-      expect(caught, isNull);
-    });
+    test(
+      'wake uses the sharing held by start (inactive stays inactive)',
+      () async {
+        SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+        var verified = 0;
+        await RawBackfillRuntime.start(store, () async {
+          verified++;
+          return false;
+        }, sharing: FakeBackfillSharing());
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(RawBackfillRuntime.wake(), WakeResult.scheduled);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(verified, 0, reason: '보관된 비활성 판정이 그대로 쓰여 게이트를 묻지 않는다');
+        RawBackfillRuntime.stop();
+      },
+    );
 
     test('wake schedules when an entry is stored', () async {
       SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
@@ -679,6 +851,7 @@ void main() {
         contributor: contributor ?? _kFp,
         dataset: 'ds1',
         local: await store.localDatasetId(),
+        dbIncarnation: _kDb,
       );
       await store.setMeta(
         localCaptureOriginMetaKey,
@@ -686,9 +859,15 @@ void main() {
       );
     }
 
-    SharingStatusService liveSharing() => SharingStatusService(
-      captureOriginReader: () => readLocalCaptureOriginFrom(store.db),
-    );
+    // 원문 보충은 연동 중인 폰에서만 돈다: 연동을 고른 폰의 실제 판정 서비스.
+    SharingStatusService liveSharing() {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.sharingSelected: true,
+      });
+      return SharingStatusService(
+        captureOriginReader: () => readLocalCaptureOriginFrom(store.db),
+      );
+    }
 
     void armSession() {
       SyncEngine.openCommunityStoreForTest = () async => store;
@@ -730,7 +909,11 @@ void main() {
       await expectLater(
         future,
         throwsA(
-          isA<BackfillBlocked>().having((e) => e.reason, 'reason', 'grant_changed'),
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'grant_changed',
+          ),
         ),
       );
       expect(await store.db.query('source_journal'), isEmpty);
@@ -750,9 +933,65 @@ void main() {
       expect(await b.scope(), isNotNull);
       final prepared = await b.prepare('R9');
       expect(prepared['eligible'], true);
+      // 상세 저장은 개인 저장만 한다 — 공유 이벤트는 enqueue가 고정 grant로 한 번 만든다.
+      expect(await store.db.query('source_journal'), isEmpty);
+      final event = await b.enqueue('R9', 'run-1');
+      expect(event, isNotNull);
       final journals = await store.db.query('source_journal');
       expect(journals.length, 1);
       expect(journals.single['consent_grant_id'], _kGrant);
+      expect(journals.single['event_id'], event);
+    });
+
+    test('같은 grant라도 이번 run에서 새로 받지 않은 저장 원문은 근거가 아니다', () async {
+      // 새 백엔드(다른 run)는 앞 run이 받은 것을 근거로 쓰지 않는다 — 옛 원문 차단과 같은 규칙.
+      await seedPersonalOnly('R9');
+      await writeOrigin(grant: _kGrant);
+      armSession();
+      final envelope = _envelopeFor('R9');
+      RawBackfillRuntimeBackend.fetchDetailForTest = (id) async => (
+        result: (envelope['result'] as Map).cast<String, dynamic>(),
+        envelope: envelope,
+      );
+      final first = backend(liveSharing());
+      await first.scope();
+      await first.prepare('R9');
+      final second = backend(liveSharing());
+      await second.scope();
+      await expectLater(
+        second.enqueue('R9', 'run-2'),
+        throwsA(
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'no_prior_observation',
+          ),
+        ),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+    });
+
+    test('고정 뒤 철회가 기록되면 발급 트랜잭션 안에서 막혀 아무것도 쓰지 않는다', () async {
+      await _seedRaw('R1');
+      await seedSameGrantEvidence(store, 'R1');
+      final journalsBefore = (await store.db.query('source_journal')).length;
+      // 고정할 때는 같은 grant, 발급 트랜잭션 안에서 다시 읽으면 철회(none).
+      final b = backend(
+        _RevokedOnRecheck(origin: await _originWithLocal(store)),
+      );
+      await b.scope();
+      await expectLater(
+        b.enqueue('R1', 'run-1'),
+        throwsA(
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'grant_changed',
+          ),
+        ),
+      );
+      expect((await store.db.query('source_journal')).length, journalsBefore);
+      expect(await store.db.query('outbox'), isEmpty);
     });
 
     test('받는 도중 원본을 읽지 못하면 공유 발급 0(origin_unavailable)', () async {
@@ -779,7 +1018,11 @@ void main() {
       await expectLater(
         future,
         throwsA(
-          isA<BackfillBlocked>().having((e) => e.reason, 'reason', 'origin_unavailable'),
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'origin_unavailable',
+          ),
         ),
       );
       expect(await store.db.query('source_journal'), isEmpty);
@@ -789,9 +1032,7 @@ void main() {
 
   group('real SharingStatusService gate (P3)', () {
     test('no selection and no evidence: run stops before verify', () async {
-      SharedPreferences.setMockInitialValues({
-        'appMode': 'standalone',
-      });
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
       await _markIngestReady(store);
       var verified = 0;
       expect(
@@ -809,9 +1050,7 @@ void main() {
     });
 
     test('evidence plus allowed server check: run reaches verify', () async {
-      SharedPreferences.setMockInitialValues({
-        'appMode': 'standalone',
-      });
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
       await _markIngestReady(store);
       var verified = 0;
       expect(

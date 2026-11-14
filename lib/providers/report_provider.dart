@@ -2094,7 +2094,11 @@ class ReportProvider with ChangeNotifier {
       await fetchWatchlistNumbers();
       // 업데이트 뒤 한 번 훑기: 촬영 시각을 아직 못 읽은 주정차 사진(6개월 이내). 대상이 없으면 바로 끝난다.
       if (!_isStandaloneDemo) {
-        unawaited(MaintenanceService.startPhotoBackfill());
+        unawaited(
+          MaintenanceService.startPhotoBackfill(
+            share: PhotoShareGate.of(SharingScope.service),
+          ),
+        );
       }
     } else {
       await Future.wait([

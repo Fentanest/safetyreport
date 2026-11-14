@@ -395,11 +395,17 @@ Future<bool> runCommunityUploadTask(
     final pause = await UploadPause.read(store);
     if (pause != null) {
       await UploadPause.scheduleResumeWake(pause, now: now);
-      await RawBackfillRuntime.run(
-        store: store,
-        verify: () async => true,
-        background: true,
-      );
+      // 원문 보충은 공유 작업이라 이 isolate의 공유 판정 서비스로만 돈다.
+      // 없으면(연동 안 함·판정 실패) 이번에는 하지 않는다 — 보충 표시는 남아 다음 예약이 다시 본다.
+      final backfillSharing = await _ensureBackgroundSharing(store, prefs);
+      if (backfillSharing != null) {
+        await RawBackfillRuntime.run(
+          store: store,
+          verify: () async => true,
+          background: true,
+          sharing: backfillSharing,
+        );
+      }
       return true;
     }
     if (cachedUpload) {
@@ -438,11 +444,16 @@ Future<bool> runCommunityUploadTask(
     await catchUp('os', store: store, runUpload: run, now: now);
     // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
     // local state first (v2 ready? already done?) and never asks the server again just to find out.
-    await RawBackfillRuntime.run(
-      store: store,
-      verify: () async => true,
-      background: true,
-    );
+    // 원문 보충은 공유 작업이라 이 isolate의 공유 판정 서비스로만 돈다(위와 같음).
+    final backfillSharing = await _ensureBackgroundSharing(store, prefs);
+    if (backfillSharing != null) {
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: () async => true,
+        background: true,
+        sharing: backfillSharing,
+      );
+    }
     // D206: 수집은 D206 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
     // 재개)이 맡는다. 여기서 별도 전체 수집을 돌리면 같은 grant가 두 번
     // 수집된다. 이어가기는 아래 'recovery' 트리거가 맡는다.

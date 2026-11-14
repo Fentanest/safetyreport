@@ -17,6 +17,8 @@ import 'package:safetyreport/services/app_storage_scope.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,7 +81,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = 'd134-fixture';
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     SyncEngine.beginOperation();
     owner = null;
     events = [];

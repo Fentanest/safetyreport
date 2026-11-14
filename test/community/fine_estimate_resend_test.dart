@@ -104,7 +104,9 @@ Future<void> _seedOldJournal(
   final eventId = 'old-$id';
   await store.db.insert('source_journal', {
     'event_id': eventId,
-    'project_namespace': 'ns1',
+    // 재전송(projectNamespaceOverride: 'test')과 같은 이름공간 — 제품에서도 수집과
+    // 재전송은 같은 이름공간을 쓰고, 발급 트랜잭션이 이것까지 대조한다.
+    'project_namespace': 'test',
     'local_dataset_id': await store.localDatasetId(),
     'dataset_key': 'ds1',
     'source_report_id': id,

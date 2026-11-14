@@ -1580,7 +1580,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   /// 올리지 못한 신고 다시 시도(1회 전송 '다시 시도'와 같다) 뒤 상단 안내를 새로 판단한다.
   Future<void> _retryHeldReports() async {
     try {
-      await RawBackfillRuntime.retry();
+      await RawBackfillRuntime.retry(
+        sharing:
+            SharingScope.service ??
+            (throw StateError('sharing_status_unavailable')),
+      );
       await UserActionNotifier.clear();
     } catch (_) {}
   }

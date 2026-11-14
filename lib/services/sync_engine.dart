@@ -1,5 +1,5 @@
 import '../community/sharing/sharing_assembly.dart'
-    show CaptureDatasetMoveResult, moveLocalCaptureDataset;
+    show CaptureDatasetMoveResult, SharingScope, moveLocalCaptureDataset;
 import '../community/capture/local_capture_draft.dart';
 import '../community/sharing/sharing_status.dart';
 import 'safepeople_adapter.dart';
@@ -292,7 +292,7 @@ class SyncEngine {
   @visibleForTesting
   static String? projectNamespaceForTest;
   @visibleForTesting
-  static Future<int> Function()? backfillForTest;
+  static Future<PhotoBackfillResult> Function()? backfillForTest;
 
   /// 중앙 manifest 신선도 확보 (T5 가 refreshServerCompleted 로 연결).
   /// null 이면 scope 검사를 건너뛴다(연결 전 — REQUESTS.md).
@@ -1150,10 +1150,15 @@ class SyncEngine {
       }
 
       if (!_stopping) {
-        // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음)
-        final filled =
-            await (backfillForTest ?? MaintenanceService.backfillMissing)();
-        if (filled > 0) _log('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
+        // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음).
+        // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다(이번 실행이 개인만 돌아도
+        // 사진 갱신의 공유 여부는 서비스 판정이 정한다).
+        final photo =
+            await (backfillForTest ??
+                () => MaintenanceService.backfillMissing(
+                  share: PhotoShareGate.of(SharingScope.service),
+                ))();
+        MaintenanceService.backfillLogLines(photo).forEach(_log);
       }
 
       // 사이트 목록에서 사라진 신고 정리는 중복군 재계산보다 먼저(지운 신고를 가리키는 중복 멤버가 남지 않게).

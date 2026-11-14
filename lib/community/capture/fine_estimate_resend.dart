@@ -20,15 +20,13 @@ import '../upload_hooks.dart';
 import 'community_capture.dart';
 import 'original_observation_scope.dart';
 
-/// 공유 판정 주입이 없을 때 모든 공유 보충 진입이 내는 fail-closed 오류(D213 선례).
-///
-/// "연동 안 함"(미선택·동의 없음·철회 — 조용한 0/null/false)과 다르다.
-/// 배선이 빠졌다는 뜻이며, 호출자는 이 경로를 실행하지 않은 것으로 다룬다.
-/// 개인 저장은 이 오류와 무관하게 확정된다(사진 촬영시각 등 개인 쓰기는 throw 전에 끝낸다).
-class SharingUninstalled implements Exception {
-  const SharingUninstalled();
+/// 폰에 기록된 동의 근거를 읽지 못했다(D225: 확인 못 함은 연동 안 함이 아니다).
+/// 조용한 null/0으로 바꾸지 않고 호출자에게 낸다 — 사진 보충은 재시도 의도를,
+/// 일괄 재전송은 완료 표시를 남기지 않아 다음 실행이 다시 본다.
+class SharingOriginUnavailable implements Exception {
+  const SharingOriginUnavailable();
   @override
-  String toString() => 'SharingUninstalled(SharingStatusService 미주입)';
+  String toString() => 'SharingOriginUnavailable(local_capture_origin_unavailable)';
 }
 
 const String _metaDoneKey = 'fine_estimate_resend_done';
@@ -71,25 +69,16 @@ Future<CaptureResult?> refreshFineEstimateFor(
   String id, {
   CommunityStore? store,
   String? projectNamespaceOverride,
-  SharingStatusService? sharing,
+  required SharingStatusService sharing,
 }) async {
   final s = store ?? await CommunityStore.open();
-  // 미주입은 SharingUninstalled(연동 안 함과 구분). 미선택·근거 없음·현재 grant
-  // 불일치는 조용한 null(연동 안 함)이다.
+  // 미선택·동의 근거 없음(none)·현재 grant 불일치는 null(공유할 것 없음)이다.
+  // 판정·근거를 읽지 못한 것은 null로 바꾸지 않고 예외로 낸다(D225).
   final gate = sharing;
-  if (gate == null) throw const SharingUninstalled();
-  bool mayQuery;
-  try {
-    mayQuery = await gate.mayQueryServer();
-  } catch (_) {
-    return null;
-  }
-  if (!mayQuery) return null;
-  LocalCaptureOrigin origin;
-  try {
-    origin = await gate.readLocalCaptureOrigin();
-  } catch (_) {
-    return null;
+  if (!await gate.mayQueryServer()) return null;
+  final origin = await gate.readLocalCaptureOrigin();
+  if (origin.kind == LocalCaptureOriginKind.unavailable) {
+    throw const SharingOriginUnavailable();
   }
   if (!origin.isKnownGrant) return null;
   final ctx = await s.activeContext();
@@ -151,24 +140,20 @@ Future<CaptureResult?> refreshFineEstimateFor(
 /// 이미 이 (rule_version, parser_version) 로 끝났으면 바로 반환(0). 아니면 ID 오름차순으로
 /// 기존에 한 번이라도 적격 캡처된 신고(`report_latest`)를 훑어 capture() 를 다시 돌린다.
 /// 반환값 = 새 이벤트를 만든(=payload 가 바뀐) 신고 수.
-Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNamespaceOverride, SharingStatusService? sharing}) async {
+Future<int> resendFineEstimateIfNeeded({
+  CommunityStore? store,
+  String? projectNamespaceOverride,
+  required SharingStatusService sharing,
+}) async {
   final s = store ?? await CommunityStore.open();
-  // 미주입은 SharingUninstalled(연동 안 함과 구분). 미선택·근거 없음·로컬 DB
-  // 불일치는 조용한 0(연동 안 함)이다.
+  // 미선택·동의 근거 없음(none)·로컬 DB 불일치는 0(보낼 것 없음)이다.
+  // 판정·근거를 읽지 못한 것은 0으로 바꾸지 않고 예외로 낸다(D225) — 완료
+  // 표시를 남기지 않으므로 다음 실행이 다시 본다.
   final gate = sharing;
-  if (gate == null) throw const SharingUninstalled();
-  bool mayQuery;
-  try {
-    mayQuery = await gate.mayQueryServer();
-  } catch (_) {
-    return 0;
-  }
-  if (!mayQuery) return 0;
-  LocalCaptureOrigin read;
-  try {
-    read = await gate.readLocalCaptureOrigin();
-  } catch (_) {
-    return 0;
+  if (!await gate.mayQueryServer()) return 0;
+  final read = await gate.readLocalCaptureOrigin();
+  if (read.kind == LocalCaptureOriginKind.unavailable) {
+    throw const SharingOriginUnavailable();
   }
   if (!read.isKnownGrant) return 0;
   if (read.localDatasetId != null &&

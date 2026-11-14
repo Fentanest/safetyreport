@@ -1,3 +1,4 @@
+import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/sharing/sharing_status.dart';
 import '../community/capture/local_capture_draft.dart';
 import 'server_error_message.dart';
@@ -629,8 +630,11 @@ class StandaloneAutoSyncService {
           didAnyWork &&
           !didIncremental &&
           !LocalDbService.closeRequested) {
-        final filled = await MaintenanceService.backfillMissing();
-        if (filled > 0) SyncEngine.emitLog('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
+        // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다.
+        final photo = await MaintenanceService.backfillMissing(
+          share: PhotoShareGate.of(SharingScope.service),
+        );
+        MaintenanceService.backfillLogLines(photo).forEach(SyncEngine.emitLog);
       }
 
       if (preflightDone) await SyncEngine.uploadCapturedAfterSync();
