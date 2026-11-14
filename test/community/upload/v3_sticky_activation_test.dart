@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -149,7 +150,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader() => CommunityUploader(
+  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,
@@ -297,7 +298,7 @@ void main() {
       'source_mode': 'standalone',
     };
     fetchScript.addAll([null]);
-    final up = CommunityUploader(
+    final up = CommunityUploader(sharing: AllowedSharing(),
       gate: _SwitchGate(store, afterCtx),
       tokens: _Tokens(),
       appMode: () async => AppMode.standalone,

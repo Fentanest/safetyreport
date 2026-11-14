@@ -39,7 +39,7 @@ import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
-import '../community/capture/community_capture.dart' show CaptureResult;
+import '../community/capture/community_capture.dart' show CaptureResult, PersonalCaptureCommitWitness, personalCaptureCommitKey;
 import '../community/community_store.dart';
 import '../models/report.dart';
 import 'agency_registry.dart';
@@ -1999,6 +1999,7 @@ class LocalDbService {
     String? ssnpcCd,
     String? ssnpcType,
     RawDetailUpsert? rawDetail,
+    PersonalCaptureCommitWitness? captureCommitWitness,
   }) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -2176,6 +2177,17 @@ class LocalDbService {
           'fetched_at': rawDetail.fetchedAt,
           'source': rawDetail.source,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      // D214: same fate as the original report/raw transaction. No witness
+      // argument means the exact existing SQL path, including zero meta writes.
+      final witness=captureCommitWitness;
+      if(witness!=null) {
+        if (witness.localDatasetId.isEmpty || witness.eventId.isEmpty) {
+          throw const FormatException('capture_commit_witness_invalid');
+        }
+        await txn.insert('sync_meta',{'key':personalCaptureCommitKey(r.id),
+          'value':jsonEncode({'local_dataset_id':witness.localDatasetId,'event_id':witness.eventId})},
+          conflictAlgorithm:ConflictAlgorithm.replace);
       }
     });
     _invalidateProjectRowsCache();
@@ -2385,6 +2397,18 @@ class LocalDbService {
           'fetched_at': rawDetail.fetchedAt,
           'source': rawDetail.source,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      // D214 separate reparse hunk: the real capture callback produced this
+      // nonce BEFORE the personal transaction; post-save marking must prove
+      // this transaction too. Null/legacy test callbacks add no SQL.
+      final eventId=capResult?.eventId, local=capResult?.localDatasetId;
+      if(eventId!=null && local!=null) {
+        if (eventId.isEmpty || local.isEmpty) {
+          throw const FormatException('capture_commit_witness_invalid');
+        }
+        await txn.insert('sync_meta',{'key':personalCaptureCommitKey(r.id),
+          'value':jsonEncode({'local_dataset_id':local,'event_id':eventId})},
+          conflictAlgorithm:ConflictAlgorithm.replace);
       }
     });
     if (changedResult) _invalidateProjectRowsCache();

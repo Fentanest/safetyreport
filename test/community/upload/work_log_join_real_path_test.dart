@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // M4c: the W3 `/logs/join` keys are produced by the REAL client paths and then
 // observed, not assembled by the test.
 //
@@ -397,7 +398,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader() => CommunityUploader(
+  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,

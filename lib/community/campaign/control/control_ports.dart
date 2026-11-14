@@ -4,7 +4,6 @@ library;
 import 'dart:io';
 import '../../../services/file_storage.dart';
 
-import 'control_types.dart';
 import 'control_v2_transport.dart';
 
 /// Production v2 calls carry the original typed intent and synchronous consumer.
@@ -42,17 +41,4 @@ class FileProcessLifeLock implements ProcessLifeLock {
     _held = file;
     return true;
   }
-}
-
-/// WorkManager 어댑터 경계. campaign 경로에는 REPLACE/cancel이 존재하지 않는다.
-abstract class CampaignWorkPort {
-  Future<WorkObs> getWorkInfo(String requestUuid);
-
-  /// 고유 이름 + 고정 UUID + KEEP. 실제 완료까지 await.
-  Future<void> enqueueKeep({
-    required String requestUuid,
-    required String uniqueName,
-    required int delayMs,
-    required Map<String, Object?> input,
-  });
 }

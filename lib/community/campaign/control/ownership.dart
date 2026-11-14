@@ -14,12 +14,12 @@ import '../../diagnostics/runtime_diagnostics.dart';
 
 import 'control_types.dart';
 import '../../auth/auth_commit_fence.dart' show AuthDbObservation;
+import '../../auth/shared_scope_types.dart' show SharedOwnedActivity;
 import 'control_v2_codec.dart';
 import '../../../services/file_storage.dart'
     show ControlStorageScope, ControlStorageCloseAck;
 
 import 'control_v2_transport.dart';
-import 'control_evaluation.dart';
 
 part 'owned_completion.dart';
 part 'db_observation.dart';
@@ -281,12 +281,6 @@ class OwnershipBroker {
   Future<OwnedCompletionResult>? _completionFlight;
   OwnedCompletionResult? _ownedCompletion;
   ControlV2Transport? _transport;
-  ControlEvaluationRequester? _evaluationRequester;
-
-  ControlEvaluationRequester evaluationRequester({ControlV2Invoker? invoke}) =>
-      _evaluationRequester ??= ControlEvaluationRequester(
-        controlTransport(invoke: invoke),
-      );
 
   /// Every client in this engine uses the same two lane queues and unresolved
   /// intent registry. NativeDispatcher shares the native arbiter, not this map.
@@ -336,6 +330,33 @@ class OwnershipBroker {
       _ownerRevision++;
       done.complete();
     });
+  }
+
+  int _identitySources = 0;
+  Future<T> runIdentitySource<T>(Future<T> Function() rawStart) {
+    _identitySources++;
+    return runOwnedSource(rawStart).whenComplete(() {
+      _identitySources--;
+    });
+  }
+
+  /// Local original-owner observation only; no status/get/native/file access.
+  SharedOwnedActivity inspectSharedActivity() {
+    if (_identitySources > 0 ||
+        _bootstraps.isNotEmpty ||
+        _byResource.values.any(
+          (op) =>
+              op.isOwner &&
+              (op.kind == OpKind.protected || op.kind == OpKind.barrier),
+        )) {
+      return SharedOwnedActivity.identityTransition;
+    }
+    if (_rootInvocations.isNotEmpty ||
+        _byResource.values.any((op) => op.isOwner) ||
+        (_transport?.pendingCount ?? 0) > 0) {
+      return SharedOwnedActivity.ordinary;
+    }
+    return SharedOwnedActivity.none;
   }
 
   Future<T> runRelatedActual<T>(Future<T> Function() rawStart) =>

@@ -1,3 +1,4 @@
+import '../sharing/sharing_status.dart';
 import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart';
 import '../diagnostics/runtime_diagnostics.dart';
@@ -7,7 +8,6 @@ import '../consent_history.dart';
 import '../soft_reset.dart';
 import '../client_notice.dart';
 import '../client_server_consent.dart';
-import '../consent_catchup.dart';
 import '../../services/local_db_service.dart';
 // 백그라운드 isolate 용 업로드 조립 (background_login_check.dart 에서 호출).
 //
@@ -54,8 +54,10 @@ class _BackgroundTokens implements CommunityTokenSource {
 
 Future<UploadRunResult> uploadFromBackground(
   CommunityStore store,
-  String trigger,
-) async {
+  String trigger, {
+  SharingStatusService? sharing,
+}) async {
+  if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
   final config = CommunityAuthConfig.fromEnvironment;
   var version = '';
   try {
@@ -63,6 +65,7 @@ Future<UploadRunResult> uploadFromBackground(
   } catch (_) {}
   final gate = CacheGateCheck(store: store, background: true);
   final uploader = CommunityUploader(
+    sharing: sharing,
     gate: gate,
     tokens: _BackgroundTokens(),
     appMode: () async => AppMode.standalone,
@@ -79,9 +82,16 @@ Future<UploadRunResult> uploadFromBackground(
 }
 
 /// 재시도 시각이 된 대기 행(또는 cooldown 끝)이 있는가 — 주기 작업의 복구 실행 판단.
-Future<bool> recoveryDue(CommunityStore store, {DateTime? now}) async {
+Future<bool> recoveryDue(
+  CommunityStore store, {
+  DateTime? now,
+  SharingStatusService? sharing,
+}) async {
+  if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
+  if (!await sharing.mayQueryServer()) return false;
   final config = CommunityAuthConfig.fromEnvironment;
   final uploader = CommunityUploader(
+    sharing: sharing,
     gate: CacheGateCheck(store: store, background: true),
     tokens: _BackgroundTokens(),
     appMode: () async => AppMode.standalone,
@@ -128,6 +138,7 @@ class HeadlessObservation {
 /// Client는 폰의 세션·동의를 확인하며, PC의 수집 게이트는 PC가 따로 검사한다.
 Future<HeadlessGate> refreshGateHeadless(
   CommunityStore store, {
+  SharingStatusService? sharing,
   CommunityAuthConfig? config,
   CommunityTokenSource? tokens,
   CommunityAccountClient? client,
@@ -144,6 +155,8 @@ Future<HeadlessGate> refreshGateHeadless(
   Future<void> Function(String identity)? persistIdentity,
   void Function(HeadlessObservation observation)? observe,
 }) async {
+  if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
+  if (!await sharing.mayQueryServer()) return HeadlessGate.blocked;
   final cfg = config ?? CommunityAuthConfig.fromEnvironment;
   final clock = now ?? DateTime.now;
   final p = prefs ?? await SharedPreferences.getInstance();
@@ -269,9 +282,9 @@ Future<HeadlessGate> refreshGateHeadless(
     final raw =
         await (secureStorage ??
                 const FlutterSecureStorage(
-              aOptions: appSecureStorageOptions,
-              iOptions: appIosSecureStorageOptions,
-            ))
+                  aOptions: appSecureStorageOptions,
+                  iOptions: appIosSecureStorageOptions,
+                ))
             .read(key: 'community_connection_v1');
     final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
     stored = decoded is Map ? decoded.cast<String, Object?>() : null;
@@ -500,11 +513,10 @@ Future<HeadlessGate> refreshGateHeadless(
   }
   await guard();
   await ConsentHistory(store).clearCapture();
-  if (await ConsentHistory(
-    store,
-  ).needsCatchup(account, status.consentGrantId!)) {
-    await ConsentCatchup(store).schedule((await store.activeContext())!);
-  }
+  // Sharing validation does not create another collection job. Consent and
+  // update entry points use the one D206 service; the existing pump resumes
+  // its durable jobs. Re-entering that service here would also recurse through
+  // its isSharingActive/serverCheck while this very check is still running.
   await guard();
   final binding =
       await (readBinding?.call() ??

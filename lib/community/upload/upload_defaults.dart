@@ -1,3 +1,5 @@
+import '../sharing/sharing_status.dart';
+import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 // 앱 기본 uploader 조립 (T5 가 CommunityGate 를 넘긴다).
 //
 // Standalone 세션·공개 설정·앱 모드·버전을 읽어 CommunityUploader 를 만든다.
@@ -22,10 +24,13 @@ class _AuthTokenSource implements CommunityTokenSource {
 /// 앱 기본 uploader. [gate] 는 T5 의 CommunityGate 를 어댑터로 넘긴다.
 Future<CommunityUploader> buildDefaultUploader({
   required CommunityGateCheck gate,
+  SharingStatusService? sharing,
+  SyncSqlParticipation? participation,
   http.Client? httpClient,
   Future<CommunityStore> Function()? openStore,
   void Function(String message)? onProgress,
 }) async {
+  if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
   final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
@@ -36,6 +41,8 @@ Future<CommunityUploader> buildDefaultUploader({
     version = (await PackageInfo.fromPlatform()).version;
   } catch (_) {}
   return CommunityUploader(
+    sharing: sharing,
+    participation: participation,
     gate: gate,
     tokens: _AuthTokenSource(),
     appMode: () async => mode,

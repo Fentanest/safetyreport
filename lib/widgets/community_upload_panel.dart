@@ -1,3 +1,4 @@
+import '../community/sharing/sharing_status.dart';
 import 'ownership_upload_card.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
@@ -101,6 +102,7 @@ class CommunityPanelData {
 /// 패널 데이터 로드 (게이트 불필요 — 로컬 개수만 읽는다).
 Future<CommunityPanelData> loadCommunityPanelData({
   CommunityServerUploadClient? serverClient,
+  SharingStatusService? sharing,
 }) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -117,6 +119,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
     }
     final uploader = await buildDefaultUploader(
       gate: CommunityWiring.gateCheck(),
+      sharing:sharing,
     );
     final status = await uploader.uploadStatus();
     return CommunityPanelData(
@@ -152,16 +155,18 @@ Future<CommunityPanelData> loadCommunityPanelData({
 }
 
 /// 수동 업로드 → 사용자 문구(PC 지도 패널과 같은 문구).
-Future<String> runCommunityUploadNow() async {
+Future<String> runCommunityUploadNow({SharingStatusService? sharing}) async {
   final uploader = await buildDefaultUploader(
     gate: CommunityWiring.gateCheck(),
+    sharing:sharing,
   );
   return uploadRunMessage(await uploader.requestCommunityUpload('manual'));
 }
 
-Future<String> runCommunityReshareNow() async {
+Future<String> runCommunityReshareNow({SharingStatusService? sharing}) async {
   final uploader = await buildDefaultUploader(
     gate: CommunityWiring.gateCheck(),
+    sharing:sharing,
   );
   return uploadRunMessage(await uploader.requestReshare());
 }
@@ -225,10 +230,12 @@ class CommunityUploadPanelHost extends StatefulWidget {
   const CommunityUploadPanelHost({
     super.key,
     this.serverClient,
+    this.sharing,
     this.loader = loadCommunityPanelData,
   });
 
   final CommunityServerUploadClient? serverClient;
+  final SharingStatusService? sharing;
   final Future<CommunityPanelData> Function({
     CommunityServerUploadClient? serverClient,
   })
@@ -274,7 +281,9 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   }
 
   Future<void> _reload() async {
-    final data = await widget.loader(serverClient: widget.serverClient);
+    final data = await (widget.loader == loadCommunityPanelData
+          ? loadCommunityPanelData(serverClient:widget.serverClient,sharing:widget.sharing)
+          : widget.loader(serverClient: widget.serverClient));
     if (!mounted) return;
     setState(() => _data = data);
     _refresh?.cancel();
@@ -294,7 +303,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
         await widget.serverClient!.run();
         result = runMessage('requested');
       } else {
-        result = await runCommunityUploadNow();
+        result = await runCommunityUploadNow(sharing:widget.sharing);
       }
       if (!mounted) return;
       setState(() => _notice = result);

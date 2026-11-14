@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 import 'dart:async';
 // uploader 테스트: 가짜 HTTP·게이트·토큰 (네트워크 없음).
 //
@@ -97,7 +98,7 @@ CommunityUploader makeUploader({
   required http.Client httpClient,
   AppMode mode = AppMode.standalone,
   void Function(String)? onProgress,
-}) => CommunityUploader(
+}) => CommunityUploader(sharing: AllowedSharing(),
   gate: gate,
   tokens: tokens,
   appMode: () async => mode,

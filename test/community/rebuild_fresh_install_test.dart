@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 // 2026-09-26 초기화 크롤링 릴리스: 처음 실행(빈 개인 DB)은 안내 없이 평소대로, 이전 버전 DB 를 비운 기존 사용자는 안내한다.
 // 서버 tests/test_community_rebuild.py FreshInstallAndLegacyResetTest 와 같은 규칙. 재시도 백업·일반 동기화 차단도 함께 본다.
@@ -22,7 +23,7 @@ class _FakeEngine extends RebuildEngine {
     if (error != null) throw error!;
     return const RebuildRunOutcome(
       listComplete: true,
-      fetched: 1,
+      fetched: 0,
       permanentFailures: [],
       orphanCount: 0,
     );
@@ -30,6 +31,7 @@ class _FakeEngine extends RebuildEngine {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
   late Directory tmp;
@@ -39,6 +41,8 @@ void main() {
   setUp(() async {
     databaseFactory = databaseFactoryFfi;
     tmp = await Directory.systemTemp.createTemp('rebuild_fresh_install_test');
+    await databaseFactory.setDatabasesPath(tmp.path);
+    SharedPreferences.setMockInitialValues({});
     dbPath = '${tmp.path}/community.db';
     store = await CommunityStore.open(
       path: dbPath,
@@ -49,6 +53,7 @@ void main() {
   tearDown(() async {
     CommunityRebuildGuard.active = false;
     SyncEngine.rebuildBlocks = null;
+    await LocalDbService.closeDb();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
@@ -62,6 +67,7 @@ void main() {
   }) {
     // 개인 DB 경로를 주면 실제 VACUUM INTO 백업을, 아니면 가짜 백업을 쓴다.
     final rebuild = CommunityRebuild(
+      personalCheck: () async => RebuildPersonalAccess.ready,
       store: store,
       localDatasetId: store.localDatasetId,
       sourceNamespace: () async => namespace,
@@ -197,11 +203,9 @@ void main() {
     'retrying preserves the initial backup even after personal data changed',
     () async {
       // 예전: 같은 run 의 재시도가 같은 이름으로 VACUUM INTO 를 다시 해 "output file already exists" 로 실패했다.
-      final personal = '${tmp.path}/personal.db';
-      final db = await databaseFactoryFfi.openDatabase(personal);
-      await db.execute('CREATE TABLE reports (ID TEXT PRIMARY KEY)');
+      final personal = await LocalDbService.getDbPath();
+      final db = await LocalDbService.db;
       await db.insert('reports', {'ID': 'r1'});
-      await db.close();
       final engine = _FakeEngine()..error = StateError('network down');
       final rebuild = makeRebuild(
         facts: (reports: 1, legacyReset: null),
@@ -215,9 +219,8 @@ void main() {
       expect(File(firstBackup!).existsSync(), isTrue);
 
       final originalBytes = await File(firstBackup).readAsBytes();
-      final modified = await databaseFactoryFfi.openDatabase(personal);
+      final modified = await LocalDbService.db;
       await modified.insert('reports', {'ID': 'r2'});
-      await modified.close();
       engine.error = null;
       expect(await rebuild.start(confirmedBy: 'user'), isTrue);
       expect(rebuild.state, RebuildStates.completed);

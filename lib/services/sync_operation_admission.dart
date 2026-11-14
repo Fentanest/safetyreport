@@ -14,7 +14,8 @@ enum SyncAdmissionReason { ownershipBlocked, communityBlocked }
 class SyncAdmissionDenied implements Exception {
   const SyncAdmissionDenied(this.reason);
   final SyncAdmissionReason reason;
-  static const ownershipMessage = '공유 업로드가 보류됐어요. 운영자에게 문의해 주세요.';
+  static const ownershipMessage =
+      '공유만 보류됐어요. 운영자에게 문의해 주세요. 신고 조회·동기화는 그대로 쓸 수 있어요.';
   @override
   String toString() => reason == SyncAdmissionReason.ownershipBlocked
       ? ownershipMessage
@@ -235,8 +236,8 @@ class SyncOperationAdmission {
   @visibleForTesting
   static AuthSessionReader? ownershipSessionsForTest;
 
-  // D83: only a confirmed restriction of this authenticated account blocks
-  // official sync. Unknown upload admission still follows existing local auth.
+  // D220(D83 대체): 확정된 소유권 보류는 공유 입장만 막는다. 개인 입장은
+  // _run에서 거절하지 않고 진행 중에도 중단하지 않는다.
   static Future<bool> _ownershipBlocked(CommunityStore store) async =>
       (await ownershipUploadAdmission(
         store: store,
@@ -244,7 +245,11 @@ class SyncOperationAdmission {
       )).reason ==
       OwnershipAdmissionReason.ownershipBlocked;
 
+  // D220(D83 대체): 소유권 보류는 공유만 막는다. 개인 수집(수동·자동·전체
+  // 다시 불러오기)은 보류 중에도 돈다. 진행 중인 개인 수집도 소유 보류로
+  // 중단되지 않는다.
   static Future<void> _refreshOwnershipStop(_SyncOwner owner) async {
+    if (owner.personalOnly) return;
     if (await _ownershipBlocked(owner.store!)) {
       owner.ownershipStopRequested = true;
     }
@@ -549,7 +554,10 @@ class SyncOperationAdmission {
           await store.meta('access_explicit_denial_v1') != null) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
       }
-      if (await _ownershipBlocked(store)) {
+      // D220: 소유권 보류는 공유 입장(run)만 거절한다. 개인 입장(runPersonal)은
+      // 통과한다(수동·자동·전체 다시 불러오기 허용). 원 queue·ACK·receipt·로컬
+      // 삭제/이관 없음, 운영자 해제 뒤 공유 재개는 그대로.
+      if (!personalOnly && await _ownershipBlocked(store)) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
       }
       owner.generation = await store.meta('work_generation') ?? '0';

@@ -1,3 +1,29 @@
+## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
+
+- 저장소 읽기 실패/재개와 연결 준비 상태의 회복 시험을 실제 Kotlin v2 host·SQLite로 옮겼다. v1 FakeNative와 폐지 slice 조립에 의존하지 않는다.
+- 원 화면 재확인 시험은 별도 위젯 시험으로 보존했다. 이 시험의 실행은 FLOW 호출부 통합 전 로드 차단 상태로 기록하며, 모델 시험 통과와 구분한다.
+
+## 2026-11-14 — 남는 공통 제어 코드의 제품 잔재 제거
+
+- 실제 호출이 없는 평가 requester와 broker 접근자, 계획·outcome due 값 및 WorkManager 제품 포트를 제거했다. 실제 auth/write/보호·두 lane 전송·원 완료 collector는 보존한다.
+- 평가 requester의 옛 전용 시험은 reference로 보존하고 폐지 근거를 이식표에 기록했다. 실제 Kotlin host의 retained 25건과 transport 28건이 통과했다.
+
+## 2026-11-14 — 진단 판정의 자기 재진입 차단과 복구 안전 확인
+
+- 공유 판정이 인증 상태를 알릴 때 WorkLog가 자기 예약 판정을 다시 기다릴 수 있던 경합을 고쳤다. 원 판정에서 생긴 알림만 재진입을 막고 독립적인 후속 알림은 처리한다.
+- 실제 Kotlin 제어 host와 SQLite로 Ready DB의 원 인증 pending 복구, 준비 근거 소실 시 pending 보존, 미선택 control 파일 접근 0과 선택 후 control Fault 중 개인 SQL 보존을 확인했다. 원 DB 교환 target 검증과 실제 Android plugin 통합은 별도 미완료 항목이다.
+
+## 2026-11-14 — 진단 작업의 공유 판정과 예약 경계
+
+- 진단 입장은 같은 공유 서비스의 세 상태 판정을 사용한다. 미선택·공유 판정 불명·예산 거절을 구별하며 불명은 native 호출 없이 이번 작업만 보류한다. native 응답 형식·채널·로컬 판정 오류는 원 오류로 드러낸다.
+- WorkLog.initialize는 관찰자만 등록한다. 실제 공유 서비스 bind 이후 활성일 때만 기존 15분 periodic/wake를 예약하고, 철회는 정확한 진단 예약과 native 진단 tag 취소 확인을 거친다. 일반 작업의 로그 상관관계와 원 오류 보존은 유지한다.
+
+## 2026-11-14 — 공유 작업 단일 조립과 동의 재수집 진입 정리
+
+- 공통 wiring이 FLOW의 같은 공유 서비스 인스턴스를 전송 생성자와 수집 중 참가 uploader에 전달한다. 전체 동기화 작업은 기존 단일 factory에 지연 조립하고, 작업 기록은 짧은 개인 SQL 입장 또는 원 수집자의 SQL 참가권으로 검증한다. manifest 준비는 detached pump에만 둔다.
+- 옛 동의 catchup의 cached 원문 복사·새 grant 재사용 경로를 제거했다. 동의·재개는 정확한 scope와 reason을 단일 전체 동기화 서비스로 전달하며, 옛 raw·outbox·receipt는 바꾸지 않는다.
+- 계정 변경 reader 조립은 엄격한 세션 읽기·FLOW 선택/이력·원 broker의 진행 상태와 OWNER의 필수 로컬 snapshot을 합친다. 일반 HTTP와 identity transition을 구분하며 읽기 실패를 부재로 바꾸지 않는다.
+
 ## 2026-11-14 — 원 worker 완료 소스의 연결 계약
 
 - 현재 Dart/Kotlin 경로에 없던 native 메모리 session binding과 원 private collector의 실제 join/related close 완료 통지를 고정했다. 기존 v2의 lifecycle 알림 finishOwnedScope 1개와 기존 worker ready/finish typed payload를 명시하며 bool/void-close만으로 root를 지우지 않는다. 구현은 각 담당자의 후속 작업이다.
@@ -40,6 +66,122 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+## 2026-11-14 — 백그라운드 공유 확인의 중복 수집 예약 제거
+
+- headless 공유 허용 확인에서 옛 ConsentCatchup.schedule을 호출하지 않는다. 동의·업데이트 진입과 기존 D206 작업 회복이 단일 작업을 소유하며, 공유 확인이 별도 수집을 만들거나 서비스 확인으로 재귀하지 않는다.
+- 실제 headless 확인 뒤 옛/새 동의 job 신규0과 기존 공유 guard/controller22건 통과, 변경 분석0. 새 CONTROL facade를 복제하거나 우회 기본 서비스를 추가하지 않았다.
+
+## 2026-11-14 — 백업 실패를 실제 원인에 맞게 안내
+
+- 확인된 저장공간 부족만 공간 확보를 안내한다. 자료 사용 중, 파일 읽기·쓰기, 백업 검증, 원 자료 확인 실패, 원인 미확인을 구분하고 알 수 없는 오류를 저장공간 문제로 단정하지 않는다.
+- 원인 종류를 job에 보존해 다시 화면을 읽어도 같은 쉬운 안내를 표시한다. 백업 실패는 계속 실패이며 수집을 시작하지 않는다.
+- 실제 core의 원인별 실패·안내 유지·수집0과 기존 백업 보존 묶음18건 통과, 변경 분석0. 화면 파일은 고치지 않았다.
+
+## 2026-11-14 — 역사 미분류 전송 근거를 0건 완료로 숨기지 않음
+
+- 출시본의 grant/namespace 없는 옛 큐가 delivered였다는 이유만으로 새 동의 작업을 완료로 보지 않는다. 원 body/tracking의 다른 grant·폐지 제품은 구분하고, 아직 현재 정상 관측으로 귀속되지 않은 source는 별도 미확인 수에 남긴다.
+- 분류는 SQL의 source/범위 메타만 읽으며 옛 큐·body·receipt는 바꾸지 않는다. N/M/K를 늘리거나 성공표를 만들지 않는다. 원 grant의 새 실제 관측이 생기면 같은 source의 정상 완료 검증으로 집계한다.
+- 실제 옛 큐·개인 loader·SQLite와 정상 전송으로 미확인2→1→0, N2/M0/K2→N2/M2/K0 및 다른 grant 성공 재사용0을 확인했다.
+
+## 2026-11-14 — 새 신고 JSON과 다른 신고의 응답 유실 복구 순서
+
+- 같은 grant의 옛 binding 응답 유실 복구가 관련 없는 새 신고 JSON보다 먼저 receipt HTTP를 보내던 순서를 고쳤다. 같은 신고의 원 요청 결과는 계속 먼저 확인하고, 다른 신고의 원 복구는 새 JSON 뒤 같은 실행에서 처리한다.
+- 원 요청 본문·binding·ACK/receipt 보존과 중복 효과 방지는 유지한다. 실제 다음 HTTP의 source/raw/supplement hash를 단언하는 반례를 먼저 실패시킨 뒤 기존 v3 전송·binding·41건 bridge 묶음58건 통과, 분석0.
+
+## 2026-11-14 — 다시 불러오기의 개인 완료와 공유 결과 분리
+
+- 다시 불러오기 전체 수명을 개인 admission으로 옮기고 공유 gate·manifest 대기를 분리했다. 실제 개인 commit/raw와 원 run checkpoint로 완료를 검증하며 공유 staging/detail_status를 개인 저장 증거로 쓰지 않는다. 소유 보류 중에도 개인 재수집은 가능하고 공유만 보류한다.
+- 출시본에도 있던 live managed source의 backup exchange 충돌을 실제 v2.7.5에서 재현했다. 원 read snapshot과 기존 값·타입·행 수·integrity 검증 복사를 사용하고 백업 목적지만 exchange한다. 원 백업을 재시도 때 덮지 않는다.
+- 공유 staging은 개인 완료 뒤 원 grant normal pump의 원 tx에서 bounded 병합하며, 원 범위 없는 옛 병합은 명시적으로 거절한다. 병합 실패·새 grant가 개인 완료나 원 증거를 바꾸지 않는다. 공유 완료는 공통 원 receipt validator로만 확인한다.
+- 실제 core/개인 수집과 기존 rebuild 회귀120건, 별도 pending merge/호환거절 묶음12건 통과. 개인 admission·개인 증거·백업 잠금·같은grant 검사를 제거한 변이4개를 행동 단언으로 잡았다. FLOW main/background factory 연결과 해당 통합 시험은 다른 갈래 연결 후 확인한다.
+
+## 2026-11-14 — 개인 수집·재파싱과 선택 공유 분리
+
+- 정부 상세 fetch 전에 로컬 최종 동의 출처를 고정하고, 공유 서버 확인·manifest·전송은 detached pump로 옮겼다. 미선택·철회·소유 보류 중 개인 저장은 진행하며 새로운 공유 기록은 만들지 않는다.
+- 실제 전체 동기화 factory가 원 grant job checkpoint/lease와 기존 SyncEngine을 연결한다. 같은 작업 재개·업데이트 1회 표식과 전송 중복 방지를 구분하고 기존 due/timer로 재개한다.
+- D220 개인 admission을 반영하고 재파싱의 원 grant 관측과 수동 full 회전 origin을 검증한다. 미배선 공유는 개인 저장과 구별해 표시하며, 새 grant에 저장 원문을 소급 부여하지 않는다.
+- 실제 동기화/알림/원문/기존 upload·controller·witness/bridge115건, D220·재파싱·수동회전52건 통과. 기기·서버·배포 시험은 하지 않았다.
+
+## 2026-11-14 — 같은 grant의 호환 보충만 허용
+
+- 호환 재공유는 원 local dataset·dataset·owner fingerprint·grant를 값으로 대조한다. 다른 grant의 cached raw/payload를 현재 동의로 복제하지 않고 typed ReshareGrantMismatch를 돌려준다. 전체 후보를 먼저 확인해 혼합 grant의 부분 복제도 막는다.
+- 같은 grant의 payload·관측시각 보존은 유지했다. 실제 raw/완료·Native 권한은 별도 원 검증을 그대로 거친다. 공통 scope 비교 helper를 보충 경로에도 재사용할 수 있게 공개했다.
+- oldG→newG journal/queue0·동일grant 원행불변·혼합grant partial clone0과 기존 capture/uploader49건 통과. 직접 guard와 전체 preflight를 각각 빼는 변이가 실패했다. 화면에는 실제 다시공유 버튼이 없고 호환 API만 남아 있다.
+
+## 2026-11-14 — 정상 raw 대상에 v1 DTO 적격성을 적용하지 않음
+
+- 출시본 v2.7.5의 실시간 raw 경로도 eligible을 보지 않았음을 대조했다. 정상 saved 원문 연결·완료참조·영속잔량에서 v1 DTO eligible 필터를 제거하고 실제 blocked/raw_required/삭제/격리/주인 보호는 유지한다. 서버의 형식·공개 품질 판정은 그대로다.
+- v1 비적격+ready raw가 전송되고 not_public 확정 receipt를 M으로 세며 N/M/K/미확인을 유지하는 시험과 실제 차단7종 전송0, 합계8건 통과. 필터를 되살리는 변이가 값 단언에 걸렸다. v1/v2 호환 재공유 경로의 eligible은 유지한다.
+
+## 2026-11-14 — 개인 commit의 관측 nonce 기록
+
+- 실제 DB 반례에서 원문·보충값·수집시각·출처가 모두 같은 새 pending은 이전 개인 저장과 구별되지 않았다. 기존 개인 upsert와 재파싱 transaction에 원 event UUID/local dataset witness를 함께 기록하고, exact recovery가 이를 대조하도록 고쳤다.
+- 새 표·컬럼·DB version·서버 규약 없이 source별 sync_meta 한 행을 덮어쓴다. witness 인자가 없으면 추가 SQL/기록이 없으며, 기록 실패는 report/raw와 함께 rollback한다. 복원된 옛 nonce/local을 현재 pending의 저장으로 인정하지 않는다.
+- 원 반례 실패 로그 보존, 수리 후 bridge/provenance19건 및 실제 저장/재파싱/rollback/복원/행수17건 통과. nonce 검사를 빼는 변이가 반례 시험에 걸렸다. OWNER의 주인·초기화·백업 hunk는 고치지 않았다.
+
+## 2026-11-14 — 정상 JSON runtime의 원 공통 writer 연결
+
+- 정상 runtime이 NormalProductAuthority의 원 unit/ticket/context로 queue·bridge·legacy 원본 연결·ACK/receipt·소유권·세션 부기 SQL을 수행한다. native unit이나 공유 서비스가 없으면 HTTP 전에 거절한다. upload lease 확인/갱신도 같은 원 writer의 짧은 tx로 옮겼다.
+- SharingStatusService와 실제 collector 참가권은 생성자/팩토리 인자로 주입한다. 별도 공유 상태/service holder는 없다. 미선택 entry는 공유 gate·저장소·실행기·HTTP·예약을 시작하지 않고, headless와 UI의 미배선도 성공으로 처리하지 않는다.
+- 수집중 실제 JSON/ACK와 6종 late-write 경합을 포함한 runtime11건 통과. 넓은 uploader/upload/headless/패널/재연결 묶음220건, Core/legacy/receipt/복구 묶음50건 통과. native port는 host fake이며 기기 시험은 하지 않았다. 실제 local capture origin과 최종 앱 배선은 계속 진행 중이다.
+
+## 2026-11-14 — fresh 원문 준비 실패와 pending 복구 구별
+
+- 새 정부 응답의 원문 준비가 실패하면 이전 저장 원문을 자동으로 채우지 않는다. raw_required와 retry를 남겨 새 응답의 저장을 옛 원문으로 성공 처리하지 않게 했다.
+- 원문 snapshot 보존은 cached ingest_status의 v2-ready 여부와 분리했다. 공유 허가는 별도이며, snapshot을 만들었다고 journal/outbox를 생산하지 않는다.
+- 상태 문자열과 10분 경과만으로 pending을 saved로 바꾸던 미사용 복구 진입을 닫았다. 정상 복구는 원 raw/supplement hash·fetched_at·source를 대조하는 bridge를 사용한다. 기존 capture와 새 절단점 시험33건 통과.
+
+## 2026-11-14 — 수집 owner와 업로드 HTTP 수명 분리
+
+- 실제 FLOW 참가권을 같은 isolate pump에 전달하고 HTTP는 수집 owner zone 밖에서 시작하도록 접점을 연결했다. 수집 중 마지막 배출은 원 admission 안에서 HTTP를 기다리지 않는다. 최종 배출은 밖에서 비동기로 시작한다.
+- 미선택/미배선 pump는 builder·전송·예약0으로 닫는다. headless local 조립 hook 및 typed factory 접점을 추가했다. 기본 성공 pump/가짜 참가권은 없다. 실제 app 조립과 CONTROL optional participation에 따른 JSON 수직시험은 아직 통합 작업이다.
+- 기존 controller/재연결 위젯/수집경계25건과 갱신 FLOW 참가권 및 pump 경계21건 통과. 넓은 full/rebuild/단건/scale 묶음35건 통과(기존 조건부 skip1). 새 분석 지적0.
+
+## 2026-11-14 — binding 복구도 원 요청 형식 보호 유지
+
+- 같은 동의의 옛 binding 복구 전에 기존 원 scope·형식·ACK 분류기를 원 binding으로 먼저 적용한다. malformed writer_epoch/signature 등 옛 요청이 receipt HTTP 권한으로 들어가던 순서 결함을 고쳤다. 정상 C 복구를 포함한 기존 회귀56건 통과.
+
+## 2026-11-14 — 실제 저장 의무로 전송 잔량 집계
+
+- v3 화면 잔량을 마지막 HTTP 실행 건수 대신 현재 동의의 최신 source journal과 원 receipt 증거에서 계산한다. 마지막 실행이 0건이어도 기존 미전송이 없어지지 않는다. 계정 증거가 없으면 완료를 추정하지 않는다.
+- 최초 store 재현 시험의 동의 grant fixture를 실제 계약에 맞추고 정상 bridge를 연결했다. 3,240건 준비는 동일 실제 DB의 batch로 저장해 시험 자체의 건별 DB 호출을 없앴다. T1/T2/T10과 기존 패널 묶음14건 통과. 선별 상세조회는 없다.
+
+## 2026-11-14 — 정상 저장 journal과 binding 큐 연결
+
+- 같은 grant의 최신 saved 원문 관측을 ID 스캔보다 먼저 정상 큐에 연결한다. 큐/link는 주입된 원 writer의 한 transaction에서 게시하고 원 관측 시각·binding을 보존한다.
+- 완료 참조는 원 ACK·요청 digest·원 receipt·현재 revision·journal 계보를 매번 대조한다. 새 grant/계정/namespace/local과 A→B→A에 과거 성공을 재사용하지 않는다. pending 저장은 실제 원문 해시·보충값·수집 시각·출처가 모두 일치할 때만 복구하며 이미 실패한 저장은 복구하지 않는다.
+- 실제 개인/community DB와 production loader·queue·V3Upload를 사용하는 41건·3,240건 최신 우선 및 증거 손상/다른 scope/저장 절단점 14건 통과. 이 helper는 runtime 배선 전 단계다.
+- D206에 따라 선별 상세조회는 구현하지 않았다. 동의 때 기존 전체 동기화를 수행하고 전송 중복만 막는다.
+
+## 2026-11-14 — 기존 동의의 업데이트 이행 시작 사유
+- V3 HTTP의 원 헤더·본문 Future를 native 실행 수명에 등록하고 호출자 timeout에서 실제 취소를 요청한다. 늦은 응답은 원 권한을 다시 검사하며 원 batch를 보존한다.
+
+- D200에 따라 ShareUploadStartReason.existingConsentAfterUpdate를 추가했다. 기존 유효 동의의 이번 원문 JSON 이행을 같은 scope/grant job 하나로 시작하는 계약이며 반복 업데이트/재개가 새 전체조회를 만들지 않도록 명시했다. 실제 job/once 표식 구현은 진행 중이고 신고별 선별 필터는 아직 넣지 않았다.
+
+## 2026-11-14 — 원 HTTP 응답 Future 노출
+
+- OwnershipEgress Submission에 timeout 전 actualResponse를 노출하고 기존 response 30초 view를 lazy getter로 유지했다. publication/ownership/permit/budget/abort 동작과 raw sink 한 곳은 그대로다. 사용하지 않는 timed Future의 오류가 생기지 않고 caller timeout 뒤에도 원 Future가 실제 종료까지 살아 있음을 fake clock으로 확인했다.
+- 신규2건과 기존 egress 구조/adapter/경합 시험 합계24건 통과. 이 단계는 헤더 Future 노출이며 V3Http의 body 포함 runActual 연결은 후속이다.
+
+## 2026-11-14 — 공통 normal writer API 통합
+
+- CONTROL의 공개 NormalProductAuthority를 독립 반입하고 UPLOAD의 NormalV3Writer에서 자체 evidence/fence 구현을 없앴다. 서비스 판정 tear-off와 네 메서드 위임만 남겨 원 보호를 한 곳에서 유지한다.
+- scratch에서 독립 분석/자체13건·양쪽 계약22건을 확인한 뒤 반입했다. 작업 브랜치의 v3 queue/upload/auth 묶음 125건 통과, 분석 지적0. 실제 기기·서버 사용 없음.
+
+## 2026-11-14 — 일반 공유 writer와 큐 선택의 보호
+
+- HTTP 대기 중 개인 수집을 막지 않는 정상 공유 writer 어댑터를 추가했다. 원 auth ticket·scope와 HTTP 전 취소/접근 거절 revision을 유지하며 매 SQL 게시의 새 account fence와 함께 검사한다. 계정 변경의 drain 보호와 busy 종료를 유지한다. 아직 정상 runtime의 새 journal 경로에 연결하기 전 단계다.
+- binding별 큐 scope·priority migration·미완료 cursor reset 거절·고정 선택 창을 추가했다. 같은 내용의 재시도 예약은 승격해도 유지하고, 전송 시 사라진 원본이 실제 복원되면 영속 due 뒤 ready로 회복한다. 원본 상태 fixture를 호출 홀짝 대신 실제 절단점으로 고정했다.
+- 실제 SQLite/fence·HTTP fake 기반 신규/기존 v3 queue·upload·auth 시험 112건 통과, 변경 코드·신규 시험 분석 지적 0건. 실기기 native 검증은 미실행이다.
+
+## 2026-11-14 — 같은 동의의 연결 변경 때 응답 복구
+
+- 같은 동의에서 연결이 바뀌어도 응답을 잃은 원 요청을 바로 폐기하지 않는다. 원 event로 receipt를 발견·검증하고, 필요하면 원 서명/요청을 그대로 조회한다. 로컬 거절·일반 403·세션/키 소실은 미수신 성공으로 바꾸지 않는다.
+- 실제 HTTP의 특정 binding 거절과 원 결과 재조회를 결합한 좁은 전환을 추가했다. 원 ACK·서명 본문·옛 binding을 보존하고 새 ACK를 꾸미지 않는다. store/HTTP fake 복구 및 기존 v3 upload 시험 합계 42건 통과.
+
+## 2026-11-14 — 선택 공유의 시작·재개 인터페이스
+
+- FLOW 연결용 `ShareUploadService`와 grant별 scope·진행 DTO를 추가했다. 수집 완료와 확정 receipt에 따른 전송 완료를 구별하며, 기존 job 재개·사용자 중단·자동 회복의 호출 계약을 분리했다. 이 커밋은 인터페이스만 제공하고 전체 동기화 job·전송 실행은 아직 연결하지 않는다. 새 계약 시험 6건과 기존 upload 디렉터리 시험을 합쳐 53건 통과, 새 파일 분석 지적 0건.
 
 ## 2026-11-13 — 동의 저장 뒤 확인 수리 (fix/consent-confirm)
 

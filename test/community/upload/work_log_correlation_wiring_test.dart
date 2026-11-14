@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // M4c: uploader → work_log begin 배선과 서버 W3 `/logs/join` matched 조건.
 //
 // 결정표·불변식은 .team/status/sonnet-m1f.md 의 "M4c 배선·통합" 절(MW1~MW6).
@@ -169,7 +170,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader({_Gate? gate}) => CommunityUploader(
+  CommunityUploader uploader({_Gate? gate}) => CommunityUploader(sharing: AllowedSharing(),
         gate: gate ?? _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,
