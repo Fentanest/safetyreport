@@ -91,6 +91,7 @@ class SharingRecovery {
     ShareUploadStarter? starter,
     Future<String?> Function()? sessionFingerprint,
     String? localDatasetId,
+    Future<void> Function(ShareUploadScope scope)? recordConsent,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(confirmedKey, true);
@@ -118,11 +119,14 @@ class SharingRecovery {
     );
     if (scope == null) return SharingRecoveryOutcome.failed;
     try {
-      await recordLocalCaptureOrigin(
-        store: store,
-        scope: scope,
-        contributorFingerprint: gate.lastStatus?.fingerprint,
-      );
+      final recorder =
+          recordConsent ??
+          (s) => recordLocalCaptureOrigin(
+            store: store,
+            scope: s,
+            contributorFingerprint: gate.lastStatus?.fingerprint,
+          );
+      await recorder(scope);
     } catch (_) {
       return SharingRecoveryOutcome.failed;
     }

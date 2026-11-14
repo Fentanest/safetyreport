@@ -266,6 +266,10 @@ void main() {
     expect(starts.single.$2, ShareUploadStartReason.consentGranted);
     await tester.pumpWidget(Container());
   });
+
+  testWidgets('without a starter the screen never fakes success', (
+    tester,
+  ) async {
     auth.setPhase(CommunityAccountPhase.connected);
     await tester.pumpWidget(
       app(useStarter: false, useProgressReader: false),

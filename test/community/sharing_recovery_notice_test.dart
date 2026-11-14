@@ -133,6 +133,7 @@ void main() {
             sessionFingerprint: () async => 'fp',
             dbOwner: () async => '12345',
             localDatasetId: 'local-test',
+            recordConsent: (_) async {},
             progressReader: (scope) async => ShareUploadProgress(
               scope: scope,
               phase: complete
@@ -175,7 +176,6 @@ void main() {
     await _settle(tester);
     expect(reasons, [ShareUploadStartReason.existingConsentRecoveryConfirmed]);
     // 확인 뒤에는 안내가 사라진다.
-    expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);
-    await tester.pumpWidget(Container());
+    expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);    await tester.pumpWidget(Container());
   });
 }

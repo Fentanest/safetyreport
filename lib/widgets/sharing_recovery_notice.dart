@@ -24,6 +24,7 @@ class SharingRecoveryNotice extends StatefulWidget {
     this.dbOwner,
     this.store,
     this.localDatasetId,
+    this.recordConsent,
   });
 
   final ShareUploadStarter? starter;
@@ -31,6 +32,9 @@ class SharingRecoveryNotice extends StatefulWidget {
   final Future<String?> Function()? sessionFingerprint;
   final Future<String?> Function()? dbOwner;
   final CommunityStore? store;
+
+  /// 시험 주입용 로컬 관측 기록. null이면 실제 저장소에 쓴다.
+  final Future<void> Function(ShareUploadScope scope)? recordConsent;
 
   /// 시험 주입용 로컬 데이터셋 ID. null이면 저장소에서 읽는다.
   final String? localDatasetId;
@@ -101,6 +105,7 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
         starter: widget.starter,
         sessionFingerprint: widget.sessionFingerprint,
         localDatasetId: widget.localDatasetId,
+        recordConsent: widget.recordConsent,
       );
       if (!mounted) return;
       switch (outcome) {
