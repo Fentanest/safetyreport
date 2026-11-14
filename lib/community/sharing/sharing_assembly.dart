@@ -188,12 +188,33 @@ Future<void> installSharingScope({
   );
 }
 
+/// 백그라운드 예약 진입용 may-query (gate 객체 없이 로컬만 읽는다).
+/// 선택·과거 동의 기록이 없으면 206 요청·진단·상태 확인을 시작하지 않는다.
+Future<bool> mayQuerySharingBackground({
+  Future<CommunityStore?> Function()? openStore,
+}) async {
+  try {
+    final store = await (openStore?.call() ?? CommunityStore.open());
+    if (store == null) return false;
+    final service = SharingStatusService(
+      priorConsentEvidence: () => sharingConsentEvidence(
+        store: store,
+        dbOwner: LocalDbService.dbOwner,
+        sessionFingerprint: () =>
+            CommunityAuthService.instance.sessionFingerprint(),
+      ),
+    );
+    return await service.mayQueryServer();
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 조립된 공유 상태(앱 전역). 설치 전 읽으면 실패로 닫는다(null을 성공으로 보지 않음).
 class SharingScope {
   SharingScope._();
 
   static SharingStatusService? _service;
-
   static void install(SharingStatusService service) {
     _service = service;
   }

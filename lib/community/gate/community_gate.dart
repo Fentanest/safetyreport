@@ -1109,6 +1109,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     return refreshNow();
   }
 
+  /// 공유가 끊겼다(철회·정지): 공유 예약·대기열만 중단한다. 개인 사용은 계속된다.
+  /// 확정 거부(동의 없음·철회·정지)로 바뀌는 순간에만 부른다. 일시 상태·첫 거부는 제외.
+  void _cancelSharingOnDenial(String nextState) {
+    if (_state.canEnter &&
+        const {'consent_required', 'revoke_pending', 'suspended'}.contains(
+          nextState,
+        )) {
+      unawaited(CommunityUploadHooks.cancelBackgroundJobsNow());
+    }
+  }
+
   /// [fromSyntheticCooldown]: 이번 호출의 원인이 로컬 `cloud_cooldown` 합성 503(다른 isolate가
   /// probe lease를 쥐고 있어 실제 서버에 묻지도 못한 응답)이면 true. 그 경우 쿨다운을 새로 쓰지
   /// 않는다 — 결함 1: 마감이 막 지난 순간 포그라운드 재시도 타이머와 WorkManager 복구가 함께
@@ -1545,6 +1556,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               : e.code;
           if (e.httpStatus == 403 || explicitAccessDenial(denied)) {
             _localAllowed = false;
+            _cancelSharingOnDenial(denied);
             if (denied == 'consent_required') {
               await _prepareLocalUse(consentDenied: true);
             }
@@ -1745,6 +1757,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!next.canEnter) {
         _localAllowed = false;
+        _cancelSharingOnDenial(next.state);
         if (next.state == 'consent_required') {
           try {
             await _prepareLocalUse(consentDenied: true);

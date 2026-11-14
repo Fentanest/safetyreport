@@ -62,6 +62,7 @@ import 'community/community_store.dart';
 import 'community/community_wiring.dart';
 import 'community/gate/community_gate.dart';
 import 'community/sharing/sharing_assembly.dart';
+import 'community/sharing/sharing_recovery.dart';
 import 'community/gate/first_run_mode.dart';
 import 'community/update_requirement.dart';
 import 'services/app_version.dart';
@@ -919,7 +920,22 @@ class _PostGateFlowState extends State<_PostGateFlow> {
     await gate.persistForBackground();
     // 개인 접근이면 시작한다(공유 시작은 onGatePassed 안에서 따로 판단).
     if (mounted && gate.canBrowse) {
-      await context.read<ReportProvider>().onGatePassed();
+      final provider = context.read<ReportProvider>();
+      await provider.onGatePassed();
+      // 확인 뒤 죽은 공유 시작을 이어서 한다(멱등). 개인 시작과 무관하게 돈다.
+      unawaited(
+        SharingRecovery.retryIfConfirmed(
+          gate: gate,
+          officialUsername: provider.standaloneUsername,
+        ),
+      );
+      // D200 이행: 유효 동의자의 전체 확인 1회(조용한 이행은 끝난 사용자만).
+      unawaited(
+        SharingRecovery.migrateSilentlyIfNeeded(
+          gate: gate,
+          officialUsername: provider.standaloneUsername,
+        ),
+      );
     }
   }
 

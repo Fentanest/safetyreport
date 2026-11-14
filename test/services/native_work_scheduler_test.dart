@@ -100,6 +100,12 @@ void main() {
   test(
     'status probe can run without upload eligibility and never invokes upload work',
     () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.secureStorageV11Initialized: true,
+        // 연동한 폰이다. 미선택 폰의 차단은 다음 시험이 맡는다.
+        AppPrefsKeys.sharingSelected: true,
+      });
       final store = await fixture.openStore();
       var probes = 0, wakes = 0;
       try {
@@ -135,8 +141,28 @@ void main() {
       }
     },
   );
-  test('storage bootstrap missing is not a reported execution', () async {
-    SharedPreferences.setMockInitialValues({
+  test('unselected phone skips the status probe without any gate check', () async {
+    // 연동 선택·과거 동의·세션 없음: 206 요청 0.
+    final store = await fixture.openStore();
+    var probes = 0;
+    try {
+      expect(
+        await runCommunityStatusTask(
+          openStore: () async => store,
+          verifyGate: (s, p) async {
+            probes++;
+            return HeadlessGate.ok;
+          },
+          wakeUpload: () async {},
+        ),
+        'not_eligible',
+      );
+      expect(probes, 0);
+    } finally {
+      await fixture.closeStore(store);
+    }
+  });
+  test('storage bootstrap missing is not a reported execution', () async {    SharedPreferences.setMockInitialValues({
       AppPrefsKeys.appMode: 'standalone',
     });
     expect(

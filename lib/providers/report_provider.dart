@@ -18,6 +18,7 @@ import '../models/report.dart';
 import '../community/upload_hooks.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/rebuild/community_rebuild.dart' show CommunityRebuildGuard;
+import '../community/gate/community_account_client.dart';
 import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
@@ -1414,8 +1415,17 @@ class ReportProvider with ChangeNotifier {
         targetUsername: candidate,
         allowCompletedRecovery: localReset,
         requestRestart: _accountRestartPending,
-        remoteResetRequired: () async =>
-            await officialAccountNeedsReset?.call(username) ?? false,
+        // 원격(서버 연결) 해제는 개인 변경과 분리한다. 206에 닿지 못해도 개인
+        // 계정 변경은 진행하고, 남는 서버 연결은 공유 설정 때 1:1 규칙으로 다룬다.
+        // 서버가 분명히 "해제 필요"라고 한 때만 여기서 해제한다.
+        remoteResetRequired: () async {
+          try {
+            return await officialAccountNeedsReset?.call(username) ?? false;
+          } on CommunityAccountError catch (e) {
+            if (e.serviceUnavailable) return false;
+            rethrow;
+          }
+        },
         checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,

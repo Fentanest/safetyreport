@@ -13,6 +13,7 @@ import '../community/raw_backfill_runtime.dart';
 import '../community/soft_reset.dart';
 import '../community/cloud_availability.dart';
 import '../community/consent_catchup.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../community/community_wiring.dart';
 import 'sync_engine.dart';
 
@@ -358,6 +359,8 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     await AppVersion.load();
     if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
     if (task == diagnosticsTaskName) {
+      // 연동을 선택하지 않은 폰은 진단 전송을 시작하지 않는다(206 요청 0).
+      if (!await mayQuerySharingBackground()) return 'not_eligible';
       final result = await DiagnosticsDelivery.runForApp();
       return result == 'waiting_auth' ? 'deferred' : result;
     }
@@ -396,6 +399,10 @@ Future<String> runCommunityStatusTask({
     }
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return 'bootstrap_failed';
+    // 연동을 선택하지 않은 폰은 중앙 상태 확인을 시작하지 않는다(206 요청 0).
+    if (!await mayQuerySharingBackground(openStore: () async => store)) {
+      return 'not_eligible';
+    }
     final gate =
         await (verifyGate?.call(store, prefs) ??
             refreshGateHeadless(store, prefs: prefs));
