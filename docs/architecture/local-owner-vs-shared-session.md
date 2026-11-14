@@ -23,7 +23,8 @@ FLOW 갈래 문서를 본다. 사용자 문구는 쉬운 말로 쓴다(내부 �
   "설정되지 않음"으로 명확히 실패한다(조용히 통과하지 않는다).
 - 확인한 번호는 메모리와 SharedPreferences
   (`local_owner_kakao_member_id_v1`)에 함께 둔다. 재시작 뒤에도 가져오기·복원의
-  주인 대조가 206 없이 된다. 앱을 지우면 함께 지워져 null(→ 거절)이 된다.
+  주인 대조가 206 없이 된다. 평문 숫자 문자열이다(DB `sync_meta`에도 같은 값이
+  평문으로 있다 — 문제라기보다 기록이다). 앱을 지우면 함께 지워져 null(→ 거절)이 된다.
 - 코드 접점: `lib/services/local_owner/local_owner_identity.dart`
   (`LocalOwnerIdentity.verify`·`currentKakaoId`, `sameLocalOwner`,
   시험용 `FakeLocalOwnerIdentity`). FLOW는 이 인터페이스만 쓴다.

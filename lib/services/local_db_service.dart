@@ -635,6 +635,30 @@ class LocalDbService {
     }
   }
 
+  /// 공식 계정 변경 진입 전 주인 대조. 시험용으로 분리한 게이트다.
+  /// v2.7.5 조건(identity·kakao 일치)을 그대로 두고 폰 DB 주인 표식 대조만
+  /// 더한다. 좁아질 뿐 넓어지지 않는다. 통과하면 직접 번호와 세션 identity를
+  /// 돌려준다. 거절은 모두 ForeignDatabaseException(카카오 확인 문구).
+  @visibleForTesting
+  static Future<
+    ({
+      String kakao,
+      ({String kakaoId, String fingerprint, String connectedAt}) identity,
+    })
+  >
+  requireLocalOwnerForChange() async {
+    final kakao = await currentKakaoId();
+    final identity = await accountChangeIdentity();
+    final owner = await dbOwner();
+    if (identity == null ||
+        kakao == null ||
+        identity.kakaoId != kakao ||
+        (owner != null && owner != kakao)) {
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+    }
+    return (kakao: kakao, identity: identity);
+  }
+
   /// 가져올 DB 파일의 주인 카카오 회원번호. 서버 DB 는 mysafety_sync_meta, 모바일 DB 는 sync_meta.
   static Future<String?> _fileOwner(Database source, String table) async {
     try {

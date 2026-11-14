@@ -130,13 +130,21 @@ void main() {
       expect(backend.calls, isEmpty);
     });
 
-    test('invalid id → failure, nothing stored', () async {
-      final owner = DirectKakaoOwner(
+    test('invalid id → failure, nothing stored', () async {      final owner = DirectKakaoOwner(
         backend: _FakeBackend(memberId: 0),
         nativeAppKey: 'k',
       );
       final result = await owner.verify();
       expect(result, isA<LocalOwnerFailure>());
+      expect(await owner.currentKakaoId(), isNull);
+    });
+
+    test('program error (Error) is not swallowed as login failure', () async {
+      final owner = DirectKakaoOwner(
+        backend: _FakeBackend(meError: StateError('code defect')),
+        nativeAppKey: 'k',
+      );
+      await expectLater(owner.verify(), throwsStateError);
       expect(await owner.currentKakaoId(), isNull);
     });
 

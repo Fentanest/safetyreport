@@ -16,7 +16,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
-import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart';
+import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart'
+    as kakao;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'local_owner_identity.dart';
@@ -45,7 +46,7 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
       await starting;
       return;
     }
-    final job = KakaoSdk.init(nativeAppKey: nativeAppKey);
+    final job = kakao.KakaoSdk.init(nativeAppKey: nativeAppKey);
     _starting = job;
     try {
       await job;
@@ -56,21 +57,21 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
   }
 
   @override
-  Future<bool> isKakaoTalkInstalled() => isKakaoTalkInstalled();
+  Future<bool> isKakaoTalkInstalled() => kakao.isKakaoTalkInstalled();
 
   @override
   Future<void> loginWithTalk() async {
-    await UserApi.instance.loginWithKakaoTalk();
+    await kakao.UserApi.instance.loginWithKakaoTalk();
   }
 
   @override
   Future<void> loginWithAccount() async {
-    await UserApi.instance.loginWithKakaoAccount();
+    await kakao.UserApi.instance.loginWithKakaoAccount();
   }
 
   @override
   Future<int> myMemberId() async {
-    final user = await UserApi.instance.me();
+    final user = await kakao.UserApi.instance.me();
     return user.id;
   }
 }
@@ -123,7 +124,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     }
     try {
       await _backend.ensureInitialized(_nativeAppKey);
-    } catch (_) {
+    } on Exception catch (_) {
       return const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_init_failed',
@@ -157,7 +158,8 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
-    } catch (_) {
+    } on Exception catch (_) {
+      // 프로그램 오류(Error 계열)는 일부러 잡지 않는다. 진단에 드러나게 둔다.
       return const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_login_failed',
@@ -181,7 +183,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         LocalOwnerFailureKind.network,
         'kakao_network_failed',
       );
-    } catch (_) {
+    } on Exception catch (_) {
       return const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'kakao_me_failed',
