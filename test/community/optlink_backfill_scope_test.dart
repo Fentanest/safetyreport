@@ -17,6 +17,7 @@ import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -250,13 +251,17 @@ void main() {
   tearDown(() async {
     RawBackfillRuntimeBackend.satisfactionForTest = null;
     RawBackfillRuntimeBackend.totalCountForTest = null;
+    RawBackfillRuntimeBackend.fetchDetailForTest = null;
+    SyncEngine.openCommunityStoreForTest = null;
+    SyncEngine.projectNamespaceForTest = null;
+    SyncEngine.retryFileForTest = null;
     RawBackfillRuntime.stop();
     await u.closeStore(store);
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
   });
 
-  RawBackfillRuntimeBackend backend([FakeBackfillSharing? sharing]) =>
+  RawBackfillRuntimeBackend backend([SharingStatusService? sharing]) =>
       RawBackfillRuntimeBackend(
         store,
         () => true,
@@ -613,6 +618,95 @@ void main() {
         sharing: sharing,
       );
       expect(cap?.eventId, isNotNull);
+    });
+  });
+
+  group('B step fixes origin before fetch and rechecks before save (P2)', () {
+    Future<void> writeOrigin({
+      required String grant,
+      String? contributor,
+      int rev = 0,
+    }) async {
+      final origin = originFor(
+        grant: grant,
+        owner: 'owner-1',
+        contributor: contributor ?? _kFp,
+        dataset: 'ds1',
+        local: await store.localDatasetId(),
+      );
+      await store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode(origin.toJson()),
+      );
+    }
+
+    SharingStatusService liveSharing() => SharingStatusService(
+      captureOriginReader: () => readLocalCaptureOriginFrom(store.db),
+    );
+
+    void armSession() {
+      SyncEngine.openCommunityStoreForTest = () async => store;
+      SyncEngine.projectNamespaceForTest = 'test-ns';
+      SyncEngine.retryFileForTest = File(
+        '${Directory.systemTemp.path}/sr-optlink-retry-${DateTime.now().microsecondsSinceEpoch}.json',
+      );
+    }
+
+    Future<void> seedPersonalOnly(String id) async {
+      await LocalDbService.upsertReport(
+        _reportFor(id),
+        'traffic',
+        '자동차·교통위반-신호위반',
+      );
+    }
+
+    test('받는 도중 grant가 바뀌면 공유 journal 0', () async {
+      await seedPersonalOnly('R9');
+      await writeOrigin(grant: _kGrant);
+      armSession();
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      RawBackfillRuntimeBackend.fetchDetailForTest = (id) async {
+        entered.complete();
+        await release.future;
+        final envelope = _envelopeFor(id);
+        return (
+          result: (envelope['result'] as Map).cast<String, dynamic>(),
+          envelope: envelope,
+        );
+      };
+      final b = backend(liveSharing());
+      expect(await b.scope(), isNotNull);
+      final future = b.prepare('R9');
+      await entered.future;
+      await writeOrigin(grant: _kOtherGrant);
+      release.complete();
+      await expectLater(
+        future,
+        throwsA(
+          isA<BackfillBlocked>().having((e) => e.reason, 'reason', 'grant_changed'),
+        ),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('같은 grant면 B단계가 새 관측을 만든다', () async {
+      await seedPersonalOnly('R9');
+      await writeOrigin(grant: _kGrant);
+      armSession();
+      final envelope = _envelopeFor('R9');
+      RawBackfillRuntimeBackend.fetchDetailForTest = (id) async => (
+        result: (envelope['result'] as Map).cast<String, dynamic>(),
+        envelope: envelope,
+      );
+      final b = backend(liveSharing());
+      expect(await b.scope(), isNotNull);
+      final prepared = await b.prepare('R9');
+      expect(prepared['eligible'], true);
+      final journals = await store.db.query('source_journal');
+      expect(journals.length, 1);
+      expect(journals.single['consent_grant_id'], _kGrant);
     });
   });
 

@@ -454,6 +454,11 @@ class RawBackfillRuntimeBackend
   /// Replaced in tests: the first list request (total count).
   static Future<int> Function()? totalCountForTest;
 
+  /// Replaced in tests: one official detail fetch (B step).
+  static Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
+  Function(String id)?
+  fetchDetailForTest;
+
   RawBackfillRuntimeBackend(
     this.store,
     this.allowed, {
@@ -493,7 +498,12 @@ class RawBackfillRuntimeBackend
   /// 값 대조는 전송 담당과 같은 helper(`sameGrantObservationScope`)로 한다.
   /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
   /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
-  Future<void> _requireSameGrant(SharingStatusService gate) async {
+  /// 고정된 origin을 돌려준다 — B단계가 fetch 전 이것을 고정하고 저장 직전에
+  /// 재확인한다(받는 도중 바뀐 grant로 관측을 만들지 않는다, D212).
+  /// 값 대조는 전송 담당과 같은 helper(`sameGrantObservationScope`)로 한다.
+  /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
+  /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
+  Future<LocalCaptureOrigin> _fixedOrigin(SharingStatusService gate) async {
     LocalCaptureOrigin origin;
     try {
       origin = await gate.readLocalCaptureOrigin();
@@ -518,6 +528,7 @@ class RawBackfillRuntimeBackend
           },
         );
     if (!same) throw BackfillBlocked('grant_changed');
+    return origin;
   }
 
   Future<void> pause() async {
@@ -788,7 +799,8 @@ class RawBackfillRuntimeBackend
     await check();
     final gate = sharing;
     if (gate == null) throw const SharingUninstalled();
-    await _requireSameGrant(gate);
+    // 받기 시작할 때의 grant를 고정한다(D212). B단계가 저장 직전에 재확인한다.
+    final fixed = await _fixedOrigin(gate);
     final deleted = await store.db.rawQuery(
       "SELECT 1 FROM source_journal WHERE source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? AND blocked_reason IN ('deleted_by_user','deleted','blocked:deleted') LIMIT 1",
       [
@@ -810,7 +822,8 @@ class RawBackfillRuntimeBackend
         final ({Map<String, dynamic> result, Map<String, dynamic> envelope})
         fetched;
         try {
-          fetched = await StandaloneApiService.fetchReportDetail(id);
+          fetched = await (fetchDetailForTest ??
+              StandaloneApiService.fetchReportDetail)(id);
         } on FormatException {
           // 응답이 JSON 이 아님(점검 화면 등) — 공식 사이트의 일시 문제(D1, 신고별 연속 5번이면 보류).
           throw BackfillTransient('no_result');
@@ -824,6 +837,16 @@ class RawBackfillRuntimeBackend
         await pause();
         final session = await SyncEngine.openCommunitySession();
         final listItem = await _listItem(id, row);
+        // 저장 직전 원 grant 재확인(D212): 받는 도중 바뀌었으면(철회·재동의)
+        // 공유 발급 0. 개인 저장은 B단계 뒤의 기존 경로 그대로.
+        final rechecked = await gate.recheckLocalCaptureOrigin(
+          fixed,
+          executor: store.db,
+        );
+        if (rechecked.kind == LocalCaptureOriginKind.unavailable) {
+          throw BackfillBlocked('origin_unavailable');
+        }
+        if (!rechecked.isKnownGrant) throw BackfillBlocked('grant_changed');
         await local(
           () => SyncEngine.captureAndSaveDetail(
             cNo: id,
@@ -980,7 +1003,7 @@ class RawBackfillRuntimeBackend
     await check();
     final gate = sharing;
     if (gate == null) throw const SharingUninstalled();
-    await _requireSameGrant(gate);
+    await _fixedOrigin(gate);
     final row = await LocalDbService.readReparseBase(id);
     if (row == null) throw StateError('missing_report');
     final loaded = await loadStoredRawSnapshot(id);
