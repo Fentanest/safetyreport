@@ -64,6 +64,11 @@ enum ShareUploadStartReason {
   /// missing original job, without deleting consent or requesting it again.
   existingConsentRecoveryConfirmed,
 
+  /// D200: valid existing consent, this update's raw-JSON migration once.
+  /// Uses the same durable namespace/owner/dataset/local/grant job key; app
+  /// resume or a later build does not create another job for the same scope.
+  existingConsentAfterUpdate,
+
   /// Explicit user continuation, including a job paused by the user.
   resume,
 
@@ -93,6 +98,7 @@ enum ShareUploadWaitReason {
   officialRateLimited,
   networkUnavailable,
   storageUnavailable,
+  historicalEvidenceUnconfirmed,
   userPaused,
 }
 
@@ -108,15 +114,19 @@ class ShareUploadProgress {
     required this.collectionComplete,
     required DateTime updatedAt,
     this.waitReason,
+    this.unconfirmedReports = 0,
     DateTime? nextRetryAt,
   }) : updatedAt = updatedAt.toUtc(),
        nextRetryAt = nextRetryAt?.toUtc() {
-    if (checkedReports < 0 ||
+    if (unconfirmedReports < 0 ||
+        checkedReports < 0 ||
         completedReports < 0 ||
         pendingReports < 0 ||
         completedReports + pendingReports > checkedReports ||
         (phase == ShareUploadPhase.complete &&
-            (!collectionComplete || pendingReports != 0))) {
+            (!collectionComplete ||
+                pendingReports != 0 ||
+                unconfirmedReports != 0))) {
       throw ArgumentError('share_upload_progress_invalid');
     }
   }
@@ -139,6 +149,10 @@ class ShareUploadProgress {
   /// Reports ineligible for sharing can belong to N without belonging to M/K.
   final int pendingReports;
 
+  /// Persisted checkpoint/source evidence could not be attributed or verified.
+  /// Kept outside N/M/K: it blocks completion without inventing a saved report.
+  final int unconfirmedReports;
+
   /// Collection can finish while K remains. It must not imply job completion.
   final bool collectionComplete;
   final ShareUploadWaitReason? waitReason;
@@ -153,7 +167,8 @@ abstract interface class ShareUploadService {
   /// Persist the job/continuation before accepting execution, then return its
   /// snapshot without waiting for the full collection (which can take hours).
   ///
-  /// Only consentGranted/existingConsentRecoveryConfirmed create a missing job.
+  /// Only consentGranted/existingConsentRecoveryConfirmed/existingConsentAfterUpdate
+  /// create a missing job.
   /// resume/recoverPending return null when no job exists; a completed job is
   /// returned unchanged. recoverPending leaves a user-paused job paused.
   /// Single SyncOperationAdmission and scope fences remain implementation duties.

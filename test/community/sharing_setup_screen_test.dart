@@ -131,6 +131,7 @@ void main() {
     bool useStarter = true,
     bool useProgressReader = true,
     bool nullStarter = false,
+    ShareUploadProgress Function(ShareUploadScope)? progressFor,
     Future<String?> Function()? dbOwner,
     String? officialUsername,
     bool useAccountClient = true,
@@ -159,7 +160,7 @@ void main() {
           progressReader: useProgressReader
               ? (scope) async {
                   progressReads++;
-                  return _progress(scope);
+                  return progressFor?.call(scope) ?? _progress(scope);
                 }
               : null,
           dbOwner: dbOwner ?? () async => '12345',
@@ -328,6 +329,32 @@ void main() {
       find.textContaining('이 휴대폰에 기록하지 못했어요'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('historical evidence hold is explained, not faked as done', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(
+        progressFor: (scope) => ShareUploadProgress(
+          scope: scope,
+          phase: ShareUploadPhase.blocked,
+          checkedReports: 10,
+          completedReports: 4,
+          pendingReports: 6,
+          collectionComplete: false,
+          updatedAt: DateTime.utc(2026, 11, 14),
+          waitReason: ShareUploadWaitReason.historicalEvidenceUnconfirmed,
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.textContaining('예전 기록을 확인하지 못해'), findsOneWidget);
+    expect(find.textContaining('신고 확인 10건'), findsOneWidget);
+    expect(find.text('전송 완료'), findsNothing);
   });
 
   testWidgets('already sharing opens progress directly', (tester) async {

@@ -706,9 +706,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           const SizedBox(height: 8),
           if (progress.phase == ShareUploadPhase.blocked)
             Text(
-              progress.waitReason == ShareUploadWaitReason.userPaused
-                  ? '일시 멈춤 중이에요.'
-                  : '잠시 멈췄어요. 앱을 열면 자동으로 이어서 해요.',
+              switch (progress.waitReason) {
+                ShareUploadWaitReason.userPaused => '일시 멈춤 중이에요.',
+                // 예전 전송 기록을 확인하지 못해 완료로 치지 않는 상태(저장소
+                // 오류와 구분). 기록을 정리한 뒤 자동으로 이어서 해요.
+                ShareUploadWaitReason.historicalEvidenceUnconfirmed =>
+                  '예전 기록을 확인하지 못해 완료로 보지 않고 있어요. 저장 기록을 정리한 뒤 자동으로 이어서 해요.',
+                _ => '잠시 멈췄어요. 앱을 열면 자동으로 이어서 해요.',
+              },
               style: const TextStyle(fontSize: 12, height: 1.5),
             ),
         ] else ...[

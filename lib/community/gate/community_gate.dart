@@ -4,7 +4,6 @@ import '../sharing/sharing_assembly.dart';
 import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
 import '../upload/community_schedule.dart' as schedule;
-import '../consent_catchup.dart';
 import '../cloud_availability.dart';
 import '../consent_history.dart';
 import '../soft_reset.dart';
@@ -2715,17 +2714,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _clearConfirmedWriterSuperseded(generation, mode);
         _assertCurrent(generation, mode);
       }
-      if (active != null &&
-          await ConsentHistory(
-            store,
-          ).needsCatchup(status.fingerprint!, status.consentGrantId!)) {
-        await ConsentCatchup(store).schedule(
-          active,
-          lineageChanged: await ConsentHistory(
-            store,
-          ).catchupLineageChanged(status.fingerprint!, status.consentGrantId!),
-        );
-      }
+      // D206: 동의 따라잡기 시작은 공유 설정·복구 확인·마이그레이션·예약 재개가
+      // 맡는다. 게이트 확인은 시작 지점이 아니다 — 여기서 시작하면 같은 grant의
+      // 전체 동기화가 두 번 돈다. 서버에 새 grant이 보여도(needsCatchup) 이
+      // 경로에서는 job을 만들지 않고, 재동의·복구는 각자의 진입에서 시작한다.
     } on _GateScopeChanged {
       rethrow;
     } catch (_) {

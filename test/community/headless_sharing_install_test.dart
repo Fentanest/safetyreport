@@ -86,7 +86,7 @@ void main() {
     expect(await SharingScope.service!.isSharingActive(), isFalse);
   });
 
-  test('server failure is distinguished from inactive', () async {
+  test('server failure at install is distinguished from inactive', () async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppPrefsKeys.sharingSelected, true);
     final store = await openStore();
@@ -97,5 +97,31 @@ void main() {
     );
     expect(outcome, HeadlessSharingOutcome.failed);
     expect(SharingScope.service, isNull);
+  });
+
+  test('installed service reports unknown, not denied, on server failure', () async {
+    // D225: 모름과 비활성은 다르다. 서버 장애 뒤에도 check()는 unknown이다.
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+    var calls = 0;
+    final store = await openStore();
+    addTearDown(() => CommunityStore.closeForTest('${dir.path}/community.db'));
+    final outcome = await installSharingScopeForBackground(
+      store: store,
+      requireFreshSharing: () async {
+        calls++;
+        if (calls == 1) {
+          return const GateState(state: 'ok', canEnter: true);
+        }
+        throw StateError('server down');
+      },
+    );
+    expect(outcome, HeadlessSharingOutcome.installedActive);
+    // 설치 직후 첫 확인은 설치 판정 그대로다.
+    expect((await SharingScope.service!.check()).server, SharingServerDecision.allowed);
+    // 그 뒤 서버 장애: unknown이지 denied가 아니다. 전송 허가는 닫힌다.
+    final status = await SharingScope.service!.check();
+    expect(status.server, SharingServerDecision.unknown);
+    expect(status.isSharingActive, isFalse);
   });
 }

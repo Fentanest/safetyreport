@@ -48,3 +48,17 @@ connection/writer epoch/인증 session은 구현이 현재 공유 상태에서 �
 K가 남거나 수집이 끝나지 않았으면 완료 phase를 만들 수 없다.
 `updatedAt`은 마지막 영속 진행 시각이며 화면이 다시 읽었다고 갱신하지 않는다.
 읽기/집계 오류를 0건이나 완료로 반환하지 않는다.
+
+## 공유 상태 세 값 (D225)
+
+`SharingStatusService.check()`의 `server`는 세 값이다. `allowed` = 서버가 허용을
+확인함. `denied` = 서버가 비활성(동의 없음·철회·정지)을 확인함. `unknown` =
+묻지 않았거나(미선택) 확인할 수 없음(오류·세션 없음·시간 초과).
+
+`denied`와 `unknown`은 다르게 다룬다. 모름을 비활성으로 추정하지 않는다:
+공유 표식·연결의 정리·삭제, 철회로 보기, 사용자에게 "끊겼다"는 안내는 `denied`
+에서만 한다. `unknown`에서는 서버에 묻지 않고 다음 확인에 맡긴다.
+`SharingStatus.isSharingActive`(bool)는 전송 허가 전용 거절 문이다 —
+모름이면 닫힌다("지금 서버로 보내도 되는가"에 대한 답).
+백그라운드 진입(`installSharingScopeForBackground`)도 같은 구분을 쓴다:
+미연동은 묻지 않고, 서버 장애는 `failed`로 다음 기회에 맡긴다.

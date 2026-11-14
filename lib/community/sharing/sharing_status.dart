@@ -12,6 +12,12 @@ import '../community_store.dart';
 /// - `allowed`: 서버가 유효한 동의·연결을 확인함.
 /// - `denied`: 서버가 동의 없음·철회·정지를 확인함.
 /// - `unknown`: 서버에 묻지 않았거나(미선택), 확인할 수 없음(오류·세션 없음).
+///
+/// [denied]와 [unknown]은 다르다. [denied]는 "서버가 비활성이라고 답함"이고,
+/// [unknown]은 "서버 판정 불가(장애·예외·시간 초과·세션 없음)"다. 모름을 비활성으로
+/// 추정하지 않는다: 정리·제거·안내는 [denied]에서만 하고, [unknown]에서는
+/// 다음 확인에 맡긴다(D225). 전송 허가([SharingStatus.isSharingActive])는
+/// 모름이면 닫힌다 — "지금 서버로 보내도 되는가"의 거절 문이다.
 enum SharingServerDecision { allowed, denied, unknown }
 
 /// community.db meta 행 키: 로컬 관측 근거 한 덩어리(JSON).
@@ -224,6 +230,12 @@ typedef SharingServerCheck = Future<SharingServerDecision> Function();
 /// 미선택이면 206 요청·공유 worker 예약·native 제어 bootstrap을 시작하지
 /// 않는다 — 이 서비스의 [mayQueryServer]/[check]가 그 판단의 유일한 입구다.
 ///
+/// 세 값의 뜻(D225): `allowed` = 서버가 허용을 확인함. `denied` = 서버가
+/// 비활성을 확인함(정리·제거·안내는 여기서만). `unknown` = 묻지 않았거나
+/// 확인할 수 없음(다음 확인에 맡김, 비활성으로 추정하지 않음).
+/// [isSharingActive]는 전송 허가 전용 bool이다 — 모름이면 닫힌다.
+///
+
 /// 기존 동의 사용자(업데이트만으로 재동의 없음)는 [priorConsentEvidence]로
 /// 이미 있던 동의 증거(예: ConsentHistory)를 읽는다. 값을 전부 ok로 바꾸는
 /// migration은 하지 않는다.

@@ -12,9 +12,7 @@ import 'package:flutter/services.dart';
 import '../community/raw_backfill_runtime.dart';
 import '../community/soft_reset.dart';
 import '../community/cloud_availability.dart';
-import '../community/consent_catchup.dart';
 import '../community/sharing/sharing_assembly.dart';
-import '../community/community_wiring.dart';
 import 'sync_engine.dart';
 
 import 'dart:ui' show DartPluginRegistrant;
@@ -593,23 +591,9 @@ Future<bool> runCommunityUploadTask(
       verify: () async => true,
       background: true,
     );
-    await ConsentCatchup(store).dispatch(
-      verify: () async =>
-          await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
-      manifest: () async => (await CommunityWiring.refreshManifest(store)).isOk,
-      collectAll: () async {
-        await StandaloneAuthService.reloadStatus();
-        final ctx = await store.activeContext();
-        if (ctx == null) return false;
-        final result = await SyncEngine.start(
-          fullSync: true,
-          preserveDataset: true,
-          catchupKey: ConsentCatchup.jobKey(ctx),
-          backgroundWorker: true,
-        );
-        return !result.failed && !result.busy && !result.cancelled;
-      },
-    );
+    // D206: 수집은 D206 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
+    // 재개)이 맡는다. 여기서 별도 전체 수집을 돌리면 같은 grant가 두 번
+    // 수집된다. 이어가기는 아래 'recovery' 트리거가 맡는다.
     // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
     if ((task == communityPeriodicTaskName ||
             task == communityRecoveryTaskName ||
