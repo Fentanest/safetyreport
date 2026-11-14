@@ -4130,7 +4130,7 @@
     "receiptCount": 0,
     "newAllocationCount": 0
   },
-  "contractRevision": "optlink-4.5",
+  "contractRevision": "optlink-4.6",
   "lifecycleExamples": [
     {
       "definition": "workerReadyReply",
@@ -5099,7 +5099,93 @@
             "workerFinishStillPending": true,
             "wakeSuppressedByScopeClosedCount": 0
           }
+        },
+        {
+          "action": "progress46_arm_pending_race",
+          "args": {
+            "cuts": [
+              "before_arm",
+              "after_arm_before_pending",
+              "pending_decision"
+            ]
+          },
+          "expect": {
+            "missedLastProgressCount": 0,
+            "baselineAfterPendingCount": 0,
+            "syntheticRevisionCount": 0
+          }
+        },
+        {
+          "action": "progress46_revision_ack_and_active_idle",
+          "args": {
+            "races": [
+              "r_inflight_r_plus_1_then_late_r_ack",
+              "event_during_active_to_idle"
+            ]
+          },
+          "expect": {
+            "newerDirtyClearedByOldAckCount": 0,
+            "receivedWithoutSchedulingResponsibilityCount": 0,
+            "lostPendingRevisionCount": 0,
+            "duplicateOrdinaryFinishCount": 0
+          }
+        },
+        {
+          "action": "progress46_terminal_result_delivery",
+          "args": {
+            "completionKinds": [
+              "worker",
+              "foreground"
+            ],
+            "rpcResponseLossCounts": [
+              1,
+              3,
+              7
+            ],
+            "eventReceivedBeforeResultApplied": true,
+            "loseResultReceivedAckOnce": true,
+            "hangOneDeliveryFuture": true
+          },
+          "expect": {
+            "controlRootAlreadyClosed": true,
+            "firstTerminalProgressCountPerCompletion": 1,
+            "terminalReplyConfirmedCountPerCompletion": 1,
+            "sourceTerminationCountPerCompletion": 1,
+            "cachedResultResponseFiniteLossCovered": true,
+            "newRevisionFromDeliveryCount": 0,
+            "newBusinessCount": 0,
+            "newGrantCount": 0,
+            "freshFinishDecisionFromDeliveryCount": 0,
+            "resultResponsibilityDroppedAfterReceivedCount": 0,
+            "sameResultReplayChangedCount": 0,
+            "callbackAwaitFinishCount": 0
+          }
+        },
+        {
+          "action": "progress46_no_terminal_no_timer_finish",
+          "args": {
+            "nativeStates": [
+              "PureFault",
+              "CompletionPending"
+            ],
+            "noCommittedTerminalResult": true
+          },
+          "expect": {
+            "finishTimerCalls": 0,
+            "statePollingCalls": 0,
+            "terminalResultPayloadCount": 0,
+            "revisionFromFailedFinishOrDequeueCount": 0
+          }
         }
+      ],
+      "killsMutations": [
+        "disable_wakeup_on_scope_closed",
+        "discard_terminal_result_after_Received",
+        "ack_old_r_clears_r_plus_1",
+        "arm_after_pending_decision",
+        "ack_seen_before_owning_schedule",
+        "terminal_delivery_reexecutes_finish",
+        "discard_dirty_after_retry_budget"
       ]
     }
   ],
@@ -5198,6 +5284,125 @@
       "runId": null,
       "revision": 1,
       "disposition": "Received"
+    },
+    {
+      "kind": "completionProgress",
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": "00000000-0000-4000-8000-000000000098",
+      "revision": 2,
+      "terminalResult": {
+        "completionKind": "worker",
+        "packetDigest": "05275da79064296a5272a4b1641269218e5632f1c8c500da85468c2e827cf6f0",
+        "reply": {
+          "sessionId": "00000000-0000-4000-8000-000000000003",
+          "completionId": "00000000-0000-4000-8000-000000000099",
+          "control": "closed"
+        }
+      }
+    },
+    {
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": "00000000-0000-4000-8000-000000000098",
+      "revision": 2,
+      "kind": "completionProgressAck",
+      "disposition": "ResultReceived"
+    },
+    {
+      "kind": "completionProgress",
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": null,
+      "revision": 2,
+      "terminalResult": {
+        "completionKind": "foreground",
+        "packetDigest": "8da5ff73c254cbd6613d496858e6486a6c596fdbd3e7b2d7f39eab59a3e62ffa",
+        "reply": {
+          "disposition": "OwnedScopeClosed",
+          "grant": false,
+          "sessionId": "00000000-0000-4000-8000-000000000003",
+          "completionId": "00000000-0000-4000-8000-000000000099"
+        }
+      }
+    },
+    {
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": null,
+      "revision": 2,
+      "kind": "completionProgressAck",
+      "disposition": "ResultReceived"
+    }
+  ],
+  "terminalResultBindings": [
+    {
+      "packetDefinition": "workerFinishArgs",
+      "packet": {
+        "outcome": "executed",
+        "completion": {
+          "sessionId": "00000000-0000-4000-8000-000000000003",
+          "engineId": "00000000-0000-4000-8000-000000000005",
+          "runId": "00000000-0000-4000-8000-000000000098",
+          "completionId": "00000000-0000-4000-8000-000000000099",
+          "ownerRevision": 0,
+          "control": "closed"
+        }
+      },
+      "event": {
+        "kind": "completionProgress",
+        "protocol": 2,
+        "sessionId": "00000000-0000-4000-8000-000000000003",
+        "engineId": "00000000-0000-4000-8000-000000000005",
+        "runId": "00000000-0000-4000-8000-000000000098",
+        "revision": 2,
+        "terminalResult": {
+          "completionKind": "worker",
+          "packetDigest": "05275da79064296a5272a4b1641269218e5632f1c8c500da85468c2e827cf6f0",
+          "reply": {
+            "sessionId": "00000000-0000-4000-8000-000000000003",
+            "completionId": "00000000-0000-4000-8000-000000000099",
+            "control": "closed"
+          }
+        }
+      }
+    },
+    {
+      "packetDefinition": "args_finishOwnedScope",
+      "packet": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000003",
+        "processEpoch": "00000000-0000-4000-8000-000000000003",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "generation": 1,
+        "producer": "dartRoot",
+        "producerCapability": "synthetic",
+        "sessionId": "00000000-0000-4000-8000-000000000003",
+        "completionId": "00000000-0000-4000-8000-000000000099",
+        "ownerRevision": 0
+      },
+      "event": {
+        "kind": "completionProgress",
+        "protocol": 2,
+        "sessionId": "00000000-0000-4000-8000-000000000003",
+        "engineId": "00000000-0000-4000-8000-000000000005",
+        "runId": null,
+        "revision": 2,
+        "terminalResult": {
+          "completionKind": "foreground",
+          "packetDigest": "8da5ff73c254cbd6613d496858e6486a6c596fdbd3e7b2d7f39eab59a3e62ffa",
+          "reply": {
+            "disposition": "OwnedScopeClosed",
+            "grant": false,
+            "sessionId": "00000000-0000-4000-8000-000000000003",
+            "completionId": "00000000-0000-4000-8000-000000000099"
+          }
+        }
+      }
     }
   ]
 }

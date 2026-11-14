@@ -27,6 +27,23 @@ for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + 
 for sample in vectors.get('lifecycleExamples', []):
     jsonschema.Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/' + sample['definition']}).validate(sample['value'])
 
+
+# Wire-only asset checks: bind exact cached result to original canonical packet.
+for binding in vectors['terminalResultBindings']:
+    packet, event = binding['packet'], binding['event']
+    jsonschema.Draft202012Validator({'$defs':schema['$defs'], '$ref':'#/$defs/'+binding['packetDefinition']}).validate(packet)
+    canonical = json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    assert hashlib.sha256(canonical.encode()).hexdigest() == event['terminalResult']['packetDigest']
+    completion = packet.get('completion', packet)
+    assert event['sessionId'] == completion['sessionId'] == event['terminalResult']['reply']['sessionId']
+    assert completion['completionId'] == event['terminalResult']['reply']['completionId']
+    invalid = copy.deepcopy(event)
+    invalid['terminalResult']['reply']['grant'] = True
+    assert not validator.is_valid(invalid), 'terminal copy must not manufacture grant'
+    invalid = copy.deepcopy(event)
+    invalid['terminalResult']['packetDigest'] = 'invalid'
+    assert not validator.is_valid(invalid)
+
 def validate_decisions(s, v):
     decisions = v['policyDecisions']
     assert s['x-policyDecisions'] == decisions, 'schema/golden decisions disagree'
@@ -37,8 +54,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.5'
-    assert s['x-reviewStatus'] == 'FROZEN_L2_L3_PUBLICATION_CLEANUP_PROGRESS_L1_PENDING'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.6'
+    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_P1_P2_L1_PENDING'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)

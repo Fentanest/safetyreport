@@ -45,7 +45,7 @@ void main() {
   test(
     'fixed source catalog covers14/version1 and orphan auth/secure anchors',
     () {
-      expect(schema['contractRevision'], 'optlink-4.5');
+      expect(schema['contractRevision'], 'optlink-4.6');
       expect(keys, hasLength(14));
       expect(
         schema[r'$defs']['intakeReadSet']['properties']['version']['const'],

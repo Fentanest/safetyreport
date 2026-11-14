@@ -1,136 +1,150 @@
-# optlink-4.5 item5 — original completion wakeup
+# optlink-4.6 — original completion progress and terminal-result delivery
 
-Existing v2 MethodChannel native→Dart callback method completionProgress;new strict
-event/transport-ACK definitions only. business24/client→native RPC12 unchanged,+1
-NATIVE CALLBACK. Client invoking completionProgress as a native RPC is Unsupported;
-it is not an admission/query/finish/proof endpoint. Native event grants NOTHING.
+This P1/P2 correction supersedes item5 delivery/termination wording in4.5 only.
+Business24/client→native RPC12/native callback1 unchanged. Existing callback method
+completionProgress gains optional terminalResult;its ACK gains ResultReceived.
+All other old definitions/numbered60/key vectors/catalog68 remain unchanged.
+L1 engine/source-loss disposition remains UNRESOLVED;no new orphan recovery.
 
-## Binding / subscription
+## Binding / first arming / ownership of scheduling
 
-Native session memory owns sessionId/engineId/runId and monotone positive Int64
-revision. Dart installs its private callback/listener BEFORE FIRST sendWorkerFinish/
-owned completion attempt,including source/native pending collection. This installs
-no control DB/root/status request. Native FIRST arming captures the current revision as baseline without an event;
-only genuine POST-ARM progress becomes dirty/caught up if pending. Retries never
-reset that baseline or discard dirty progress. This prevents historical revision
-from causing a no-progress retry.
-Worker unused-control still uses memory binding,no native control bootstrap.
+Native memory owns original sessionId/engineId/runId and positive monotone revision.
+Dart installs its private listener BEFORE FIRST original completion attempt. Native
+serializes first baseline arming BEFORE FIRST pending decision in the same ordered
+boundary. Progress before baseline is seen by that first attempt;progress after
+baseline is dirty,including between arming and pending. Never set baseline after
+observing Pending or reset baseline on retry. Listener registration creates no DB/root.
 
-Event:{kind:completionProgress,protocol:2,sessionId,engineId,runId:null|UUID,revision}.
-Return:{kind:completionProgressAck,same identity+offered revision,
- disposition:Received|Ignored|Closed}. IDs are NEVER source permission/diagnostic fields.
-Foreign session/engine/run is ignored without waking original source. Multiple engines
-are separate native memory contexts,not old-session transfer to a new engine.
+Ordinary event:{kind:completionProgress,protocol:2,sessionId,engineId,
+runId:null|UUID,revision}. ACK:{kind:completionProgressAck,same original identity+
+offered revision,disposition:Received|Ignored|Closed|ResultReceived}.
+Native source binding,not caller IDs,owns this mailbox. Foreign event never wakes
+original completion. Dart atomically records pending max revision AND acquires
+reentry scheduling responsibility BEFORE Received. During active→idle it transfers
+pending to scheduled work atomically;seen+ACK+drop-because-busy is forbidden.
+Handler never awaits sendWorkerFinish or another native round trip before ACK.
 
-## Real producers only
+## P1: exactly one genuine terminal progress transition
 
-Advance revision on actual non-finish task queue completion/decrease,actual native
-ref/resource decrease,first original ACK mutation,or actual stopAdmission transition.
-Real closure dropping native refs can count;cached result retransmission cannot.
-Failed finish/retransmission's own task dequeue,duplicate ACK without mutation,stop
-already applied,timer elapsed do NOT advance revision. FinishPending/errors themselves
-never manufacture progress. Actual Dart raw/source/cleanup completion additionally
-uses its private source listener;native progress never proves that Dart Future ended.
+Actual non-finish queue completion/decrease,native ref/resource decrease,first
+original handle/unassigned ACK mutation,ordinary resource close or real stopAdmission
+may advance revision. Duplicate ACK/cached replay/repeated stop/timer do not.
 
-## Delivery / last-event loss
+The first successful original workerFinish transition storing finishReply (and the
+corresponding foreground final completion transition) is genuine terminal progress
+exactly once,even when no control root/reference remains. Publish its revision after
+the transition;a cached retry,failed finish or its task dequeue never produces
+another revision. finishPayload stored with finishReply absent is NOT this success.
+Worker inner finishOwnedScope is NOT final worker completion;only workerFinish's
+first finishReply qualifies as that worker's terminal result. Foreground uses its
+actual final closureReply. Existing source joins/native checks still decide success.
 
-Native keeps only latest revision,one in-flight event and last acknowledged revision;
-memory only,no persistent history/new worker. Individual IPC notification is best-effort;
-the mailbox is level-triggered and retains DIRTY latest revision until actual matching
-Received ACK. Lost event/ACK is retried with SAME revision using bounded delivery
-backoff250ms→1s→5s cap while original engine/channel is live/available. This is EVENT
-DELIVERY retry,not state polling or a finish timer. A timer cannot advance revision,
-declare readiness,change packet or grant. Coalesce intervening real progress.
+Inside ledger tx record hints only;rollback discards them. After successful commit
+and ledger monitor release,update original memory mailbox and dispatch asynchronously
+OUTSIDE session serial/locks. No ledger→session lock/callback. Native terminal
+reply+original packet binding+result-delivery obligation must be recorded atomically
+with its terminal transition,before the RPC result may escape. Callback/ACK/delivery
+bookkeeping is outside counted owner-work queue and cannot cause queued>1/self-progress.
 
-Dart ACKs duplicate already-seen events too,so lost ACK does not repeat finish. Native
-accepts ACK only for actual original binding/offered revision;foreign Ignored cannot
-clear original mailbox. Closed can disarm only if native's actual terminal condition
-also agrees,never because a caller says resources closed. Actual engine/channel
-unregistration disables delivery without releasing native resources. Permanent
-unavailable transport/engine disappearance belongs to UNRESOLVED L1;no guarantee of
-recovering a dead source is invented. With live available transport and transient
-loss,the final dirty revision cannot vanish merely because no later event occurs.
+## Ordinary delivery / revision ordering
 
-Arming/catch-up never creates revision. Baseline revision is not a progress event;an already
-seen revision never restarts finish. If an event arrives while an attempt is active,
-Dart stores max pending revision and ACKs immediately,then schedules at most one
-single-flight re-entry after that attempt settles. Native posts event dispatch and
-processes ACK without synchronously waiting under session/ledger locks. Dart handler
-MUST NOT await sendWorkerFinish before returning transport ACK (deadlock/busy loop0).
+One latest coalesced revision and one logical in-flight event. Received acknowledges
+DELIVERY AND SCHEDULING RESPONSIBILITY ONLY,not finish-result receipt. ackThrough(r)
+never clears latest r+1 when r+1 arrived while r was in flight. Duplicate ordinary
+event ACKs again without another finish call;unseen revision schedules at most one
+single-flight original operation replay with SAME fixed packet/nonce/proof.
 
-## Original packet / errors / final success
+Dirty event uses SAME revision with delivery intervals250ms→1s→5s maximum. Bounded
+means maximum interval+one logical in-flight,NOT attempt limit:never discard dirty
+after N losses. A lost callback/ACK or permanently pending invocation Future may
+expire that DELIVERY ATTEMPT only;generation fencing ignores stale completions,
+reoffers same immutable event and retains original responsibility. No finish/state
+query/revision/grant comes from this timer. Transport retry cannot become owner work.
 
-Wake means retry SAME original completion operation. Preserve its candidate and
-completionId;once original sealed proof/packet exists,byte-equivalent packet is
-fixed. No new nonce/proof/session or bypassed source join. Before proof exists,the
-same original collector still must finish actual preparation/SQL/children/cleanup.
-Per unseen progress revision,one single-flight retry;no-progress/duplicate/foreign
-revision retries0. After actual final finish ACK success,Dart unsubscribes and marks
-original operation terminal;late event callbacks ACK/ignore without retransmission.
-Native actual ref-drop success may wake a lost closure reply to retrieve the SAME
-cached result. Cached replay itself produces no new revision.
+## P2 chosen mechanism: direct immutable cached terminal-result delivery
 
-Pure Fault/local3-attempt budget exhaustion remains original pending until real
-source/native progress;elapsed time is not recovery evidence. If progress triggers
-another still-Fault result,wait for the next genuine progress,not endless self retry.
-The8min bound/onStopped calls original stopAdmission and can produce real progress;
-it is NOT completion,engine teardown,permission or new WM/Dart run. Its old packet/
-resources stay original. New engine's pendingWorkerFinish=null is not recovery.
-L1 engine-loss/source-lost rundown scope remains pending;this event cannot ACK its
-cancel marker or dispose its participants/permits.
+Use the SAME callback with optional terminalResult:
+{completionKind:worker|foreground,packetDigest:SHA256(UTF8 canonical ORIGINAL
+workerFinishArgs|args_finishOwnedScope),reply:EXACT cached workerFinishReply|
+ownedScopeCompletionReply}. Worker runId is UUID;foreground runId is null. No
+terminalResult until that ORIGINAL result is actually committed. It carries no
+new proof/grant and authorizes no operation. No public cache setter/lookup endpoint.
 
-## Test facade / actual platforms
+Native terminal transition binds terminal revision,original immutable packet digest,
+reply and original session/engine/run BEFORE returning its RPC result. It pins this
+resultDeliveryPending independently of ordinary event ackThrough. First terminal
+event and every delivery retry carry the SAME terminalResult/revision;do not turn
+an already offered ordinary revision into a different payload. Later genuine progress
+may advance ordinary latest without overwriting the pending terminal result binding.
+Maintain its separate memory slot under the same one-logical-in-flight dispatcher:
+send the pinned terminal result until confirmed,then latest ordinary dirty if relevant.
 
-Kotlin host needs actual production-serial task hold/release using latches,actual
-progress sink+ACK/drop observation. Do not inject queued count,revision,Pending or
-completion bool. Release/control facade must be dispatchable without waiting behind
-its own held serial task or blocked synchronous stdin RPC;use asynchronous test
-scheduling/out-of-band latch release. Arrange real tasks around actual finish so
-queued>1 causes genuine Pending,then release actual task and observe actual producer.
-Route native events to Dart listener,not a fake verdict;observe dropped event/ACK
-and retained mailbox. Production Worker callbacks are separately verified.
+Dart private original source checks kind/session/engine/run,canonical packet digest,
+completionId and exact reply semantics against its own fixed packet;never constructs
+a new packet or assumes receipt from callback identity alone. Before Received it
+owns the scheduled terminal-result handoff. The handler enqueues that result to the
+original completion source WITHOUT invoking sendWorkerFinish;application runs after
+handler returns/active attempt settles. Busy cannot discard it. Actual native terminal
+result cannot bypass source join:the original packet was produced only after that join.
 
-completion-progress-wakeup supplement: deferred→real task/ref progress→same packet
-success;no event/no new revision→retry0;duplicate/foreign/after success→retry0;lost
-last event/ACK eventually wakes original once;finish-failure self-progress0;deadline
-not forced complete;handler never awaits native round trip. Actual native mailbox
-AND actual Dart listener/collector required;missing adapter evidence is INCOMPLETE.
-iOS supported original session lifetime is ACTUAL,not D227's13 auto-recovery cases.
-Basic callback decoder/plugin/build support required;no Android WM feature added.
-D229 SR_U2 excludes event identities/payload;fixed kind/outcome/revision counts only.
+After original source accepts/applies the matching result exactly once,it records
+terminal receipt in memory and returns ResultReceived on the next SAME result event
+(or immediately if already applied). Received does NOT clear resultDeliveryPending.
+Closed also does NOT clear it. Only authenticated ResultReceived for the actually
+offered pinned terminal revision clears that responsibility. Ack of r cannot confirm
+a different terminal r+1;ordinary event cannot yield ResultReceived. Native needs
+no synchronous callback into Dart to verify this:it compares its offered result
+binding;Dart receipt is responsibility of the original private source.
 
-## Producer lock/commit boundary and fixed workerFinish packet
+If ResultReceived itself is lost,native redelivers SAME result;Dart terminal dedup
+binding reACKs ResultReceived without reapplying/reterminating/reissuing a finish.
+Retain that minimal source binding/handler until normal original native delivery
+teardown,not merely unsubscribe from ordinary progress. Concurrent/later RPC success
+and event result dedupe to receipt1/termination1;late RPC error cannot change terminal
+back to Pending. No new teardown is justified solely by native finishReply existing.
+External engine loss remains L1 and never synthesizes receipt.
 
-Candidate code sites:NativeCompletionSession.submit finally actual queued decrease;
-CampaignControlV2.releaseCallbackReference actual ref decrease;post-commit original
-handle ACK/unassigned ACK pin reduction;ordinary end/permit actual close;real stopAdmission.
-Inside ledger transaction only record a hint. Offer it AFTER successful commit and
-ledger monitor release;dispatch native→Dart asynchronously OUTSIDE session serial/
-locks. Do not newly acquire session lock or invoke notification under ledger lock.
-Rollback gives no progress. Source callback ACK/delivery retry are small mailbox-only
-bookkeeping OUTSIDE counted owner-work queue,not new queued>1 blockers or producers.
-Finish attempts/retries/notification housekeeping never recursively generate progress.
+Chosen over timer-driven cached RPC requery:the old event has no indication that a
+terminal result exists,and requery could enter fresh finish when it does not. Direct
+copy of a committed reply gives a narrowly checkable delivery-only operation;it
+needs just one optional event field and ACK enum value. A new endpoint/subscription,
+state polling or timed sendWorkerFinish was not selected. This is transmission of
+an already final result,not retrying an unresolved decision to hide its failure.
 
-Kotlin must test workerFinish stores fixed finish value THEN throws CompletionPending
-when queued>1:changed outcome/packet is rejected,stored value unchanged,actual task
-progress wakes SAME original packet to success. This is a required regression,not
-proved by a generic finish retry. Native+actual Dart listener evidence both required.
+## PureFault/Pending and root/worker lifetime
 
-## Worker terminal is NOT control-root closed
+With NO committed terminal result,PureFault/CompletionPending/local attempt exhaustion
+still waits for real source/native progress. No terminal-result timer/lookup/fresh
+finish applies there. Actual Dart source completion uses its private listener.
+Native progress is not proof that Dart Future/SQL ended. Deadline8min/onStopped may
+produce real stop progress;never forces completion or a new run. New engine's null
+pendingWorkerFinish is not recovery.
 
-Actual Kotlin2d62d88e serial test reaches scopeClosed=true/root.closed=true AND
-finishPayload stored/finishReply absent with workerFinish STILL Pending. Never stop
-progress producers,mailbox/delivery or the serial/sink needed for retry merely on
-scopeClosed,root.closed,producer rows0 or never-attached control. Preserve the original
-memory session/engine/run after attachment removal without reopening root/DB.
+scopeClosed/root.closed/producer0/never-attached MUST NOT disable original memory
+sink/needed serial:worker can have root closed+finishPayload stored+finishReply absent.
+It remains progress armed then. finishReply present but source result unconfirmed
+remains RESULT DELIVERY armed until ResultReceived. Foreground final result follows
+same rule. No DB/root reopen. Engine/channel unregistration may stop transmission
+without releasing resources or claiming completion;engine-loss handling stays L1.
 
-Worker subscription terminates on actual original WORKER finish completion and source
-final ACK/engine teardown,not control finishOwnedScope. A Closed transport event ACK
-cannot disarm while actual worker finishReply is absent/pending. Foreground waits its
-original completion ACK/actual disposal too. Source unsubscribe occurs only after
-outer sendWorkerFinish succeeds,not after just control closure. Engine/channel loss
-stops delivery but does not synthesize worker completion;L1 remains undecided.
+## Actual test facade / platforms / mutations
 
-Required saved-finish Pending test explicitly has controlRootAlreadyClosed=true,
-workerFinishStillPending=true,then real queued-tail completion must emit wake and
-same packet retrieves original finish ACK. Suppressing by scopeClosed must fail it.
+Host uses actual production serial task hold/release latches and real event sink/
+ACK/drop control. Release must not wait behind held serial/stdin. Injecting counts,
+Pending/revision/completion bool is forbidden. Test arm before/after actual decrease
+and pending decision;r in-flight+r+1+late r ACK;active→idle handoff. Native and actual
+Dart source evidence both required,not fake verdict/PASS from asset validation.
+
+Test root already closed→finishPayload stored→Pending→changed packet rejects→actual
+queue progress→first finishReply stored→RPC reply lost. Then terminal event Received
+while its source handoff is held;finite series of cached RPC responses lost too;
+release handoff/drop any finite terminal events/ACKs (including a hanging callback
+Future). After loss ends original packet/result receipt1/termination1. Terminal
+transition revision1 only;delivery new revision/business/grant/fresh finish0. Also
+cover original RPC result first,late error after event receipt and ResultReceived loss.
+
+PureFault/Pending absent terminal result:finish timer0/state polling0. Mutations
+scopeClosed-disarms,Received-discards-result,old-ACK-cleans-new,arm-after-pending,
+ACK-before-scheduling,delivery-reexecutes-finish,retry-budget-drops-dirty must fail.
+Existing supported iOS lifetime is ACTUAL,not D227's13 auto-recovery deferrals.
+SR_U2 receives no identities,digests,reply payload or packet;D229 remains unchanged.

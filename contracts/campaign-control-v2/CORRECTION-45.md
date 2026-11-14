@@ -200,3 +200,11 @@ stage producer can reach its cut after original Ended. Auto-Closed permit probes
 retain row until original Closed. Golden scenarios contain only case33 missingHandleError:
 Foreign,which is a genuinely unknown/collected handle path;none fixes early-auto-GC
 Foreign as successful cleanup,so numbered60 need NOT change and remain unchanged.
+
+### item5 subsequent correction4.6 (P1/P2 only)
+
+COMPLETION-PROGRESS.md now governs:terminal first commit counts once;Received alone
+never confirms final result. Direct cached terminalResult+ResultReceived on the same
+callback closes final-result loss without fresh finish/state polling. This overrides
+4.5 item5 statements that describe every event as wake-only or Received as sufficient
+to stop delivery. Items1–4 and L1 unresolved are unchanged.

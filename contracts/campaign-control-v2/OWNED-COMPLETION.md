@@ -357,3 +357,15 @@ one single-flight per new progress revision;no polling/self-failure loop. Memory
 callback is wake ONLY,not proof/grant. Last-event/ACK loss retains dirty revision for
 bounded-rate event delivery retry;no timer finish or source-lost disposition. Source
 success unsubscribes,late/foreign revisions replay0. L1 remains outside this notice.
+
+## optlink-4.6 item5 P1/P2 precedence
+
+COMPLETION-PROGRESS.md supersedes4.5 item5 delivery/termination ONLY. First original
+worker finishReply(or foreground final reply) commit is terminal progress exactly
+once even root closed;cached replay/failure/dequeue revision0. Received acknowledges
+scheduling responsibility,NOT original result receipt. Optional terminalResult carries
+ONLY already committed immutable reply+original packet digest through same callback;
+ResultReceived confirms original private source acceptance. Until then keep result
+delivery armed independently of event Received/Closed/root closure. No timer finish,
+state polling,new decision/grant/release/revision. Fault/Pending without terminal
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.

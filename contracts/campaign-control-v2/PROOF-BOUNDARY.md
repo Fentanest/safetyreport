@@ -233,3 +233,15 @@ confirm end/close;allocation/stop ACK cannot collect them. Authenticated origina
 must still return Ended/Closed and confirm in the same execute tx,not Foreign. Actual
 preparation/SQL/child join/kind checks stay. Native-only confirmation flags,no caller
 bool. Proven ProcessGone separate;source-lost L1 same-process disposition unresolved.
+
+## optlink-4.6 item5 P1/P2 precedence
+
+COMPLETION-PROGRESS.md supersedes4.5 item5 delivery/termination ONLY. First original
+worker finishReply(or foreground final reply) commit is terminal progress exactly
+once even root closed;cached replay/failure/dequeue revision0. Received acknowledges
+scheduling responsibility,NOT original result receipt. Optional terminalResult carries
+ONLY already committed immutable reply+original packet digest through same callback;
+ResultReceived confirms original private source acceptance. Until then keep result
+delivery armed independently of event Received/Closed/root closure. No timer finish,
+state polling,new decision/grant/release/revision. Fault/Pending without terminal
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.

@@ -252,3 +252,26 @@ Actual2d62d88e boundary:control root already closed while workerFinish Pending a
 finishReply absent. Test wake delivered then same packet ACK;scopeClosed/root.closed
 suppression must fail. Keep memory sink/needed serial until original worker final
 ACK/teardown,not merely control closure or never-attached condition. No root reopening.
+
+## optlink-4.6 P1/P2 — existing completion-progress-wakeup supplement
+
+Kotlin+actual Dart integration/iOS existing lifetime each implement original terminal
+reply commit exactly-once revision after root closed. Native keeps immutable terminal
+result+packet binding independently of ordinary Received;Dart applies exactly once
+and returns ResultReceived. Same callback adds optional terminalResult+ACK enum only;
+no new endpoint. PureFault/Pending no terminal payload or timed finish/state query.
+
+Required actual serial cuts:baseline before first pending;real decrease pre-arm and
+post-arm;pending decision race;r in-flight then r+1/late r ACK;active→idle event. Native
+commits reply/result obligation BEFORE RPC response;tx hint only,post-commit serial
+outside dispatch. Limit means max5s interval/one logical in-flight,never retry-count
+discard;one hanging callback Future must not block retained delivery forever.
+
+Terminal loss test:root closed,first finishReply success,response lost;terminal event
+Received while source handoff held;cached RPC responses lost finite1/3/7,then source
+handoff release+finite terminal event/ACK losses settle. Original result receipt1/
+termination1,new revision from delivery0/business0/grant0/fresh finish0. Hold actual
+Dart source delivery task (not fake readiness),read actual cached reply from native.
+Also verify wrong packet reject,ordinary Received/Closed cannot clear result pin,
+ResultReceived loss duplicate dedup,late RPC error never restores Pending. The same
+source/native evidence must kill listed supplement mutations;assets alone NOT_RUN.
