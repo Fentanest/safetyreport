@@ -282,6 +282,11 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
     String unit,
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
+  ) => broker.runOwnedSource(() => _withNamedUnit(unit, dbUuid, body));
+  Future<T> _withNamedUnit<T>(
+    String unit,
+    String dbUuid,
+    Future<T> Function(AuthExecutionContext) body,
   ) async {
     if (_preparation) {
       await AuthControlSharing.requirePreparation();
@@ -362,6 +367,9 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   final Duration drainTimeout, pollEvery;
   final Map<String, _BarrierOwner> _barriers = {};
   final Set<OperationRecord> _entryGrants = {};
+  @override
+  Future<T> runOwnedSource<T>(Future<T> Function() body) =>
+      broker.runOwnedSource(body);
 
   @override
   Future<AuthProtectedGrant> enterProtection(
@@ -371,6 +379,10 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   ) async {
     await AuthControlSharing.requirePreparation();
     await broker.retryPendingCleanups();
+    if (broker.pendingCleanups.isNotEmpty ||
+        client.transport.pendingCount != 0) {
+      throw const AuthFenceWait('control_cleanup_pending');
+    }
     final status = await client.status();
     if (status.data['boundDbUuid'] != dbUuid) {
       throw const AuthFenceWait('db_replaced');

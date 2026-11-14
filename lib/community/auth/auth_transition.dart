@@ -36,6 +36,7 @@ class AuthProtectedGrant {
 }
 
 abstract interface class AuthTransitionProtectionPort {
+  Future<T> runOwnedSource<T>(Future<T> Function() body);
   Future<AuthProtectedGrant> enterProtection(
     String dbUuid,
     AuthProtectionKind kind,
@@ -372,6 +373,28 @@ class AuthTransitionController {
     required Future<void> Function(AuthTransitionCapability) effect,
     required Future<ExternalAuthSession?> Function() readSession,
     Future<bool> Function()? beforeBegin,
+  }) {
+    final source = protection;
+    if (source == null) {
+      return Future.error(
+        const AuthFenceWait('transition_protection_unavailable'),
+      );
+    }
+    return source.runOwnedSource(
+      () => _runOwned(
+        request,
+        effect: effect,
+        readSession: readSession,
+        beforeBegin: beforeBegin,
+      ),
+    );
+  }
+
+  Future<AuthTransitionResult> _runOwned(
+    AuthTransitionRequest request, {
+    required Future<void> Function(AuthTransitionCapability) effect,
+    required Future<ExternalAuthSession?> Function() readSession,
+    Future<bool> Function()? beforeBegin,
   }) async {
     AuthCommitFence.requireOutsideSql();
     if (AuthExecutionContext.current != null ||
@@ -397,6 +420,30 @@ class AuthTransitionController {
   }
 
   Future<AuthTransitionResult> runWithAccountChangeGuard(
+    AccountChangeGuard guard,
+    AuthTransitionRequest request, {
+    required Future<void> Function(AuthTransitionCapability) effect,
+    required Future<ExternalAuthSession?> Function() readSession,
+    Future<bool> Function()? beforeBegin,
+  }) {
+    final source = protection;
+    if (source == null) {
+      return Future.error(
+        const AuthFenceWait('transition_protection_unavailable'),
+      );
+    }
+    return source.runOwnedSource(
+      () => _runOwnedWithAccountChangeGuard(
+        guard,
+        request,
+        effect: effect,
+        readSession: readSession,
+        beforeBegin: beforeBegin,
+      ),
+    );
+  }
+
+  Future<AuthTransitionResult> _runOwnedWithAccountChangeGuard(
     AccountChangeGuard guard,
     AuthTransitionRequest request, {
     required Future<void> Function(AuthTransitionCapability) effect,
@@ -708,6 +755,26 @@ class AuthTransitionController {
   /// Explicit same-op finalization only: caller verifies already-applied
   /// credential/preparation results under the latch; it is not an effect replay.
   Future<AuthTransitionResult> finishObservedPending(
+    AuthTransitionRequest r, {
+    required Future<ExternalAuthSession?> Function() readSession,
+    required Future<void> Function(AuthTransitionCapability) verifyPreparation,
+  }) {
+    final source = protection;
+    if (source == null) {
+      return Future.error(
+        const AuthFenceWait('transition_protection_unavailable'),
+      );
+    }
+    return source.runOwnedSource(
+      () => _finishOwnedObservedPending(
+        r,
+        readSession: readSession,
+        verifyPreparation: verifyPreparation,
+      ),
+    );
+  }
+
+  Future<AuthTransitionResult> _finishOwnedObservedPending(
     AuthTransitionRequest r, {
     required Future<ExternalAuthSession?> Function() readSession,
     required Future<void> Function(AuthTransitionCapability) verifyPreparation,

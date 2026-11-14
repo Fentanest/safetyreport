@@ -1,5 +1,6 @@
 // Explicit actual Kotlin/JDBC host. No skip or test-ledger fallback.
 import 'dart:io';
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
@@ -280,6 +281,164 @@ void main() {
       final rows = (await host.command({'op': 'snapshot'}))['rows'] as Map;
       expect(rows['participant'], 0);
       expect(rows['permit'], 0);
+    },
+  );
+  test(
+    'original manager source closes actual engine root; late ordinary status never reopens it',
+    () async {
+      expect((await bootstrap()).status, ControlBootstrapStatus.ran);
+      await authority();
+      await write();
+      final result = await broker.prepareOwnedCompletion(
+        broker.nativeCompletionBinding,
+      );
+      expect(result.state, OwnedCompletionState.ready, reason: result.reason);
+      expect(store!.db.isOpen, isFalse);
+      final proof = result.proof!;
+      final firstClose = client.transport.finishOwnedScope(proof);
+      final joinedClose = client.transport.finishOwnedScope(proof);
+      expect(identical(firstClose, joinedClose), isTrue);
+      final ack = await firstClose;
+      expect(identical(await joinedClose, ack), isTrue);
+      expect(ack.completionId, proof.completionId);
+      final snapshot = await host.command({'op': 'snapshot'});
+      expect(snapshot['rootCount'], 0);
+      final rows = snapshot['rows'] as Map;
+      expect(rows['request_stream'], 0);
+      expect(rows['request_producer'], 0);
+      await expectLater(client.status(), throwsA(isA<ControlError>()));
+      expect((await host.command({'op': 'snapshot'}))['rootCount'], 0);
+    },
+  );
+  test(
+    'owned lifecycle reply loss retries the same private proof and native cached close',
+    () async {
+      expect((await bootstrap()).status, ControlBootstrapStatus.ran);
+      await authority();
+      await write();
+      final result = await broker.prepareOwnedCompletion(
+        broker.nativeCompletionBinding,
+      );
+      expect(result.state, OwnedCompletionState.ready, reason: result.reason);
+      final proof = result.proof!;
+      host.dropReply = 'finishOwnedScope';
+      await expectLater(
+        client.transport.finishOwnedScope(proof),
+        throwsStateError,
+      );
+      expect((await host.command({'op': 'snapshot'}))['rootCount'], 0);
+      final again = await broker.prepareOwnedCompletion(
+        broker.nativeCompletionBinding,
+      );
+      expect(identical(again.proof, proof), isTrue);
+      final ack = await client.transport.finishOwnedScope(proof);
+      expect(ack.completionId, proof.completionId);
+      final other = OwnershipBroker();
+      var foreignCalls = 0;
+      final foreign = other.controlTransport(
+        invoke: (method, args) async {
+          foreignCalls++;
+          throw StateError('foreign_rpc');
+        },
+      );
+      await expectLater(
+        foreign.finishOwnedScope(proof),
+        throwsA(isA<ControlV2Wait>()),
+      );
+      expect(foreignCalls, 0);
+    },
+  );
+  test(
+    'never-attached worker source proves unused without any v2 ledger call',
+    () async {
+      await host.command({
+        'op': 'new_session',
+        'kind': 'worker',
+        'task': 'community-upload-wake-v3',
+      });
+      final ready = await host.command({'op': 'worker.ready'});
+      broker.observeWorkerReady(ready);
+      final worker = broker.bindWorkerSession(WorkerMode.legacy)!;
+      final result = await broker.prepareOwnedCompletion(
+        broker.nativeCompletionBinding,
+        worker: worker,
+      );
+      expect(
+        result.state,
+        OwnedCompletionState.noControlScope,
+        reason: result.reason,
+      );
+      expect(result.proof!.unused, isTrue);
+      expect(opens, 0);
+      final packet = result.proof!.workerFinishArgs('not_eligible');
+      var reply = await host.command({'op': 'worker.finish', 'args': packet});
+      if (reply['code'] == 'CompletionPending') {
+        await host.command({'op': 'currentSession'});
+        reply = await host.command({'op': 'worker.finish', 'args': packet});
+      }
+      expect(reply, {
+        'sessionId': result.proof!.binding.sessionId,
+        'completionId': result.proof!.completionId,
+        'control': 'unused',
+      });
+      final snapshot = await host.command({'op': 'snapshot'});
+      expect(snapshot['rows'], isNull);
+      expect(
+        host.directory.listSync().whereType<File>().where(
+          (f) => f.path.endsWith('.db'),
+        ),
+        isEmpty,
+      );
+    },
+  );
+  test(
+    'lost original status is resolved against its original engine and never inferred unused',
+    () async {
+      host.dropReply = 'status';
+      await expectLater(client.status(), throwsStateError);
+      expect(broker.nativeCompletionBinding, isNull);
+      final result = await broker.prepareOwnedCompletion(null);
+      expect(result.state, OwnedCompletionState.ready, reason: result.reason);
+      expect(result.proof!.unused, isFalse);
+      expect(opens, 0);
+      await client.transport.finishOwnedScope(result.proof!);
+      expect((await host.command({'op': 'snapshot'}))['rootCount'], 0);
+    },
+  );
+  test(
+    'owned completion joins original raw child before actual participant and root collection',
+    () async {
+      expect((await bootstrap()).status, ControlBootstrapStatus.ran);
+      final entered = Completer<void>(), raw = Completer<void>();
+      final actual =
+          M1fAuthBusinessUnits(
+            client: client,
+            newId: controlV2NewNonce,
+            broker: broker,
+          ).withUnit<void>(_uuid, (execution) async {
+            await execution.runActual(() {
+              entered.complete();
+              return raw.future;
+            });
+          });
+      await entered.future;
+      var completed = false;
+      final finish = broker
+          .prepareOwnedCompletion(broker.nativeCompletionBinding)
+          .then((value) {
+            completed = true;
+            return value;
+          });
+      final before = await host.command({'op': 'snapshot'});
+      expect(completed, isFalse);
+      expect(before['rootCount'], 1);
+      expect((before['rows'] as Map)['participant'], 2);
+      raw.complete();
+      await actual;
+      final ready = await finish;
+      expect(ready.state, OwnedCompletionState.ready, reason: ready.reason);
+      await client.transport.finishOwnedScope(ready.proof!);
+      expect((await host.command({'op': 'snapshot'}))['rootCount'], 0);
     },
   );
 }

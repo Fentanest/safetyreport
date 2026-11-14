@@ -63,6 +63,9 @@ class WritePort implements AuthNativeWritePort {
 }
 
 class ProtectionPort implements AuthTransitionProtectionPort {
+  @override
+  Future<T> runOwnedSource<T>(Future<T> Function() body) =>
+      Future<T>.sync(body);
   int open = 0, enters = 0, ends = 0, releases = 0;
   bool deny = false, strict = true;
   final events = <String>[];
@@ -99,9 +102,7 @@ class ProtectionPort implements AuthTransitionProtectionPort {
   }
 
   @override
-  Future<void> actualProtectedEnd(
-    AuthProtectedGrant grant,
-  ) async {
+  Future<void> actualProtectedEnd(AuthProtectedGrant grant) async {
     AuthCommitFence.requireOutsideSql();
     ends++;
     open--;
@@ -109,9 +110,7 @@ class ProtectionPort implements AuthTransitionProtectionPort {
   }
 
   @override
-  Future<void> releaseBarrier(
-    AuthProtectedGrant grant,
-  ) async {
+  Future<void> releaseBarrier(AuthProtectedGrant grant) async {
     AuthCommitFence.requireOutsideSql();
     releases++;
     events.add('barrier-end');
