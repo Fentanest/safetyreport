@@ -7966,7 +7966,13 @@
         "initialSeconds": 30,
         "factor": 2,
         "capSeconds": 600,
-        "scope": "same_waiterId_generation_only"
+        "scope": "same_waiterId_generation_only",
+        "status": "implementation_operating_default",
+        "obligations": [
+          "finite_cap",
+          "no_discard_after_attempts",
+          "same_waiterId_generation"
+        ]
       }
     },
     "recoverySourceCoverageRows": 6,

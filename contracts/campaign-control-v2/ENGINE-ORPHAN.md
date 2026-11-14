@@ -257,7 +257,9 @@ reclaim released > 0", which misses another claimant's or A's own late release).
      current attempt's outcome, or the session's own end (W2), completes the logical wait.
    - **Transport retry trigger (W3-c):** if the current attempt's reply is lost or its
      Future hangs, the gateway expires only that delivery attempt after a bounded backoff
-     (doubling from 30 s, capped at 10 min) and re-observes the SAME waiterId/generation.
+     and re-observes the SAME waiterId/generation. Obligations: a finite backoff cap, no
+     discarding the wait after a number of attempts, the same ID/generation. (Doubling from
+     30 s capped at 10 min is the implementation's operating default, not an invariant.)
      This joins the same pending waiter; it is not bootstrap-state polling, creates no new
      waiter, re-runs no work and grants nothing by time. Without such a trigger a lost last
      reply would leave B with no basis to wake.
