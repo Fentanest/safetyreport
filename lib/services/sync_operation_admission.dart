@@ -36,6 +36,44 @@ class _SyncOwner {
   /// 개인 수집 입장(runPersonal)으로 들어왔는가. 진행 중 검사에서 공유 전용
   /// 사유(revision·context)를 취소 조건으로 쓰지 않는다.
   bool personalOnly = false;
+
+  /// 정상 수집 zone인가. 계정 변경 가드(runAccountChange)의 owner는 SQL 참가권을
+  /// 발급하지 않는다.
+  bool collectionZone = false;
+
+  /// 수집 종료·취소가 시작됐는가. 신규 SQL 참가는 봉쇄하고 등록된 것만 join한다.
+  bool sealed = false;
+
+  /// 등록된 짧은 SQL 참가. 수집 종료 때 join한다(HTTP 전체는 기다리지 않는다).
+  final List<Future<void>> pendingSql = [];
+}
+
+/// 현재 normal 수집 owner만 발급하는 process-local opaque SQL 참가권.
+///
+/// private 생성자라 외부에서 만들 수 없다. 원 owner·lease token·세대·접근
+/// revision·DB scope에 묶인다. lease 읽기만으로 합류권을 추정하지 않는다.
+/// AccountChangeGuard·다른 isolate·소멸한 owner의 참가권은 발급하지 않는다.
+/// DB·WorkManager 입력에 serialize하지 않는다(메모리 수명).
+final class SyncSqlParticipation {
+  SyncSqlParticipation._(
+    this._owner,
+    this._leaseId,
+    this._generation,
+    this._accessRevision,
+    this._context,
+  );
+
+  final _SyncOwner _owner;
+  final String _leaseId;
+  final String _generation;
+  final String? _accessRevision;
+  final Map<String, Object?>? _context;
+
+  /// 원 owner가 살아 있고 봉쇄되지 않았는가(현재 값 기준, 검사는 실행 때 다시 한다).
+  bool get isLive =>
+      identical(SyncOperationAdmission._owner, _owner) &&
+      !_owner.lost &&
+      !_owner.sealed;
 }
 
 /// 개인 수집도 중단시키는 거부 사유(DB·local·안전신문고 계정·주인·버전 잠금).
@@ -416,7 +454,8 @@ class SyncOperationAdmission {
     final owner = _SyncOwner()
       ..validateScope = validateScope
       ..onProgress = onProgress
-      ..personalOnly = personalOnly;
+      ..personalOnly = personalOnly
+      ..collectionZone = true;
     owner.stopRequested = () =>
         owner.ownershipStopRequested || stopRequested?.call() == true;
     _owner = owner;
@@ -460,6 +499,14 @@ class SyncOperationAdmission {
       return await runZoned(body, zoneValues: {_ownerKey: owner});
     } finally {
       heartbeat?.cancel();
+      // 신규 SQL 참가를 먼저 봉쇄하고, 이미 등록된 짧은 SQL만 join한다.
+      // raw HTTP 전체는 기다리지 않는다.
+      owner.sealed = true;
+      try {
+        await Future.wait(owner.pendingSql.toList());
+      } catch (_) {
+        // 참가 실패는 uploader의 보존/대기 결과로 이미 전달됐다.
+      }
       try {
         if (store != null) {
           await store.releaseLease('personal_sync', owner.leaseId);
@@ -468,6 +515,136 @@ class SyncOperationAdmission {
         if (identical(_owner, owner)) _owner = null;
       }
     }
+  }
+
+  /// 현재 normal 수집 owner만 SQL 참가권을 발급한다. 계정 변경 가드·다른
+  /// isolate·소멸한 owner·봉쇄된 owner에게는 발급하지 않는다.
+  /// lease 읽기만으로 합류권을 추정하지 않는다.
+  static SyncSqlParticipation? issueSqlParticipation() {
+    final owner = Zone.current[_ownerKey] as _SyncOwner?;
+    if (owner == null ||
+        !identical(_owner, owner) ||
+        owner.lost ||
+        owner.sealed ||
+        !owner.collectionZone ||
+        owner.store == null) {
+      return null;
+    }
+    return SyncSqlParticipation._(
+      owner,
+      owner.leaseId,
+      owner.generation,
+      owner.accessRevision,
+      owner.context == null ? null : Map.of(owner.context!),
+    );
+  }
+
+  /// 참가권의 짧은 SQL만 원 owner zone에서 실행한다. HTTP는 참가하지 않는다.
+  ///
+  /// 실행 전에 원 owner·lease·세대·revision·scope가 현재인지 확인하고, 짧은
+  /// 참가 Future를 등록한 뒤 CONTROL의 검증된 SQL만 실행한다. 원 token으로
+  /// lease를 갱신·해제하거나 일반 수집을 시작할 권한은 없다.
+  /// 실패는 그대로 호출자에게 전달한다(공유 서버 거절을 개인 수집 취소로 바꾸지
+  /// 않는다 — owner.lost를 세우지 않는다).
+  /// 참가 callback은 SQL-only 계약이다. 임의 async body를 owner zone에 넣는
+  /// 공개 escape가 아니다 — CONTROL의 preflight/atomic 경로만 소비한다.
+  static Future<T> runSql<T>(
+    SyncSqlParticipation participation,
+    Future<T> Function(Transaction tx) sql,
+  ) async {
+    final owner = participation._owner;
+    final store = owner.store;
+    if (store == null ||
+        !identical(_owner, owner) ||
+        owner.lost ||
+        owner.sealed ||
+        !owner.collectionZone) {
+      throw StateError('sync_participation_ended');
+    }
+    await _requireParticipationScope(owner, participation, null);
+    final execution = runZoned(
+      () => store.transaction((tx) async {
+        await requireInTx(tx, participation);
+        return sql(tx);
+      }),
+      zoneValues: {_ownerKey: owner},
+    );
+    final tracked = execution.then<void>((_) {});
+    // 봉쇄와 등록 사이에는 await이 없다 — 같은 isolate에서 원자적이다.
+    if (owner.sealed || owner.lost || !identical(_owner, owner)) {
+      throw StateError('sync_participation_ended');
+    }
+    owner.pendingSql.add(tracked);
+    try {
+      return await execution;
+    } finally {
+      owner.pendingSql.remove(tracked);
+    }
+  }
+
+  /// 원 DB·원 owner·취소·work_generation·접근거절 revision·공유 scope를 같은
+  /// transaction 안에서 검사한다. 새 owner의 현재값으로 원 evidence를 바꾸지
+  /// 않으며, 실패해도 owner.lost를 세우지 않는다.
+  static Future<void> requireInTx(
+    Transaction tx,
+    SyncSqlParticipation participation,
+  ) async {
+    final owner = participation._owner;
+    if (!identical(_owner, owner) || owner.lost || !owner.collectionZone) {
+      throw StateError('sync_participation_ended');
+    }
+    if (cancelled) throw StateError('sync_cancelled');
+    await _requireParticipationScope(owner, participation, tx);
+  }
+
+  /// 참가권의 원 scope가 현재와 같은지 확인한다(공유 쓰기이므로 엄격 — 공유 전용
+  /// 사유라도 revision이 바뀌면 참가하지 않는다).
+  static Future<void> _requireParticipationScope(
+    _SyncOwner owner,
+    SyncSqlParticipation participation,
+    DatabaseExecutor? executor,
+  ) async {
+    final store = owner.store;
+    if (store == null) throw StateError('sync_participation_ended');
+    final db = executor ?? store.db;
+    final leases = await db.query(
+      'leases',
+      where: 'name=? AND owner=? AND until>?',
+      whereArgs: ['personal_sync', participation._leaseId, isoUtc(DateTime.now())],
+    );
+    if (leases.isEmpty) throw StateError('sync_participation_scope_changed');
+    if ((await store.meta('work_generation', executor) ?? '0') !=
+        participation._generation) {
+      throw StateError('sync_participation_scope_changed');
+    }
+    if ((await store.meta('access_denial_revision_v1', executor) ?? '0') !=
+        (participation._accessRevision ?? '0')) {
+      throw StateError('sync_participation_scope_changed');
+    }
+    if (participation._context != null) {
+      final ctx = await db.query(
+        'context',
+        where: "id=1 AND state='active'",
+      );
+      if (ctx.isEmpty ||
+          ![
+            'contributor_fingerprint',
+            'connection_id',
+            'writer_epoch',
+            'consent_grant_id',
+            'dataset_key',
+          ].every((k) => ctx.first[k] == participation._context![k])) {
+        throw StateError('sync_participation_scope_changed');
+      }
+    }
+  }
+
+  /// HTTP 실행용: private sync-owner zone 값만 분리한다. 원 `_owner` static이나
+  /// DB lease를 지우지 않고, 원 operation의 로그·취소 scope를 잃지 않는다.
+  /// HTTP 실행 중에는 collection owner 재진입권이 없다(`ownsCurrentSync=false`).
+  static Future<T> runDetached<T>(Future<T> Function() body) {
+    if (Zone.current[_ownerKey] == null) return body();
+    return runZoned(body, zoneValues: {_ownerKey: null});
   }
 }
 
