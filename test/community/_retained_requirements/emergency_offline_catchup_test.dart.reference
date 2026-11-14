@@ -1,0 +1,117 @@
+// 원문 보존 (emergency_offline_test.dart 'offline denial collection, restart,
+// reconsent reshare and exactly-once successful catch-up' 전문, 2026-11-14 정리).
+//
+// 요구(재동의 후 미전송분 1건 전송, COMMON D4 전체 크롤링)는 남는다. 그러나 수단(옛
+// ConsentCatchup 엔진의 relabel+reshare 트리거+outbox exactly-once)은 d3ce2091에서
+// 삭제됐고, 새 설계는 옛 grant 행을 relabel하지 않는다("new-grant entry never
+// copies...", consent_collection_entry_test). UPLOAD full-sync exactly-once
+// 커버리지 대기 (Dart 담당의 lane-결함 수정 중 — "거절된 요청이 lane에 남아 다음
+// 요청이 막히는" 증상 영역). 남는 + 대기.
+//
+// 아래는 삭제 시점의 원문 그대로(컴파일되지 않는다 — 옛 ConsentCatchup API 사용).
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+void main() {
+  test(
+    'offline denial collection, restart, reconsent reshare and exactly-once successful catch-up',
+    () async {
+      final ctx = u.ctxA;
+      final history = ConsentHistory(h.store);
+      await history.event(
+        ctx['contributor_fingerprint'] as String,
+        'consent_required',
+        'server',
+        grant: ctx['consent_grant_id'] as String,
+        status: statusJson(consentState: 'revoked'),
+      );
+      await history.pauseCapture(
+        ctx['contributor_fingerprint'] as String,
+        ctx['dataset_key'] as String,
+        consentDenied: true,
+      );
+      await h.store.deactivateContext('consent_required');
+      final event = await capture.capture(
+        u.adapter(),
+        scope: await capture.UploadScope.read(
+          projectNamespace: u.kNs,
+          store: h.store,
+        ),
+        sourceReportId: 'offline',
+        trigger: 'realtime',
+        store: h.store,
+      );
+      await capture.markPersonalSave(event.eventId, true, store: h.store);
+      expect(await h.store.db.query('outbox'), isEmpty);
+      final source = (await h.store.db.query('source_journal')).single;
+      expect(source['contributor_fingerprint'], ctx['contributor_fingerprint']);
+      expect(source['blocked_reason'], 'consent_denied');
+      await h.restart();
+      await h.store.setContext({
+        ...ctx,
+        'consent_grant_id': '33333333-3333-4333-8333-333333333333',
+      });
+      final job = ConsentCatchup(h.store);
+      await job.schedule((await h.store.activeContext())!);
+      var collections = 0;
+      expect(
+        await job.run(
+          verify: () async => true,
+          manifest: () async => false,
+          collectAll: () async {
+            collections++;
+            return true;
+          },
+        ),
+        isFalse,
+      );
+      expect(await h.store.db.query('outbox'), isEmpty);
+      expect(
+        await job.run(
+          verify: () async => true,
+          manifest: () async => true,
+          collectAll: () async {
+            collections++;
+            return false;
+          },
+        ),
+        isFalse,
+      );
+      await h.restart();
+      final resumed = ConsentCatchup(h.store);
+      expect(
+        await resumed.run(
+          verify: () async => true,
+          manifest: () async => true,
+          collectAll: () async {
+            collections++;
+            return true;
+          },
+        ),
+        isTrue,
+      );
+      expect(
+        await resumed.run(
+          verify: () async => true,
+          manifest: () async => true,
+          collectAll: () async {
+            collections++;
+            return true;
+          },
+        ),
+        isFalse,
+      );
+      expect(collections, 2);
+      final queued = await h.store.db.query('outbox');
+      expect(queued.length, 1);
+      final id = queued.single['event_id'];
+      h.now = h.now.add(const Duration(days: 20));
+      expect(await h.upload('recovery'), 'sent');
+      expect(h.requests.single.$2['trigger'], 'reshare');
+      expect((h.requests.single.$2['events'] as List).single['event_id'], id);
+      expect(await h.store.db.query('outbox'), isEmpty);
+      expect(await h.upload('recovery'), 'no_pending');
+    },
+  );
+}

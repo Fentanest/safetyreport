@@ -1,0 +1,50 @@
+// 원문 보존 (final_gate_fixes_test.dart group 7 're-consent on a new lineage
+// resends everything'의 runCatchup 2개 시험 전문, 2026-11-14 정리).
+//
+// 요구(철회 뒤 재동의하면 전체를 다시 전송 — COMMON D4)는 남는다. 그러나 수단(옛
+// ConsentCatchup.schedule(ctx, lineageChanged:)/run + raw_backfill 마커)은
+// d3ce2091에서 삭제됐고, 새 설계는 옛 grant 행을 relabel하지 않는다. UPLOAD
+// full-sync 커버리지 대기. 남는 + 대기.
+// 같은 그룹의 계보 판정 시험(catchupLineageChanged/needsCatchup)은 제품
+// ConsentHistory가 그대로 있어 final_gate_fixes_test.dart에 유지.
+//
+// 아래는 삭제 시점의 원문 그대로(컴파일되지 않는다 — 옛 ConsentCatchup API 사용).
+import 'dart:convert';
+
+void main() {
+  group('7. re-consent on a new lineage resends everything', () {
+    Future<void> runCatchup(CommunityStore s, {required bool lineageChanged}) async {
+      final ctx = (await s.activeContext())!;
+      await s.setMeta(
+        'ingest_status',
+        jsonEncode({
+          'consent': {'state': 'active', 'grant_id': ctx['consent_grant_id'], 'policy_version': ctx['policy_version']},
+          'ingest': {'contracts': [1, 2], 'raw_policy_version': ctx['policy_version']},
+        }),
+      );
+      await s.setMeta('raw_backfill', jsonEncode({'state': 'done', 'run_id': 'old'}));
+      await s.setMeta('raw_backfill_retry', 'true');
+      await ConsentCatchup(s).schedule(ctx, lineageChanged: lineageChanged);
+      await ConsentCatchup(s).run(
+        verify: () async => true,
+        manifest: () async => true,
+        collectAll: () async => true,
+      );
+    }
+
+    test('lineage-changed job drops the finished marker so a new run resends all', () async {
+      final s = await u.openStore();
+      addTearDown(() => u.closeStore(s));
+      await runCatchup(s, lineageChanged: true);
+      expect(await s.meta('raw_backfill'), isNull);
+      expect(await s.meta('raw_backfill_retry'), isNull);
+    });
+
+    test('a same-lineage job keeps the marker', () async {
+      final s = await u.openStore();
+      addTearDown(() => u.closeStore(s));
+      await runCatchup(s, lineageChanged: false);
+      expect(await s.meta('raw_backfill'), isNotNull);
+    });
+  });
+}

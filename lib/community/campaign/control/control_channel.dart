@@ -70,7 +70,7 @@ class CampaignControlClient implements CampaignRequestPort {
   @override
   Future<ControlV2Result> executeRequest(ControlRequestIntent request) async {
     try {
-      return await transport.execute(request);
+      return await transport.executeOwned(request);
     } on ControlV2NativeError catch (error) {
       throw ControlError.native(
         error.code,

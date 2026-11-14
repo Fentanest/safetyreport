@@ -1,3 +1,69 @@
+## 2026-11-15 — 원 worker cleanup 해소 뒤 finish 재진입의 실패 회귀
+
+- 실제 Kotlin worker Session/SQLite에서 원 releaseStop의 before-receipt rollback으로 cleanup을 보류하고, 그 뒤 같은 원 intent의 release를 실제 성공시키는 회귀를 추가했다.
+- 원 cleanup0·native barrier0으로 해소돼도 finish 전송0, Dart finishPending·native root1/scopeClosed=false로 남는 현재 결손을 실패 상태로 고정했다. native 큐 통지와 별개인 Dart 원 진행 사건의 자동 재진입 수리는 후속이다.
+
+## 2026-11-15 — native 원 cleanup 확인 수리의 실제 통합 재검증
+
+- 고정 native 48394ea7에서 앞서 실패하던 execute 승자 경합을 같은 Dart 시험으로 재실행했다. participant는 stop 뒤1, 원 결과 ACK 뒤1로 보존되고 원 cleanup ACK 뒤0으로 회수된다. root·pending도0이다.
+- 실제7경로 모두 통과했고, 재시작14·owned completion·lane/transport를 포함한 관련81건이 기존 기대값 그대로 통과했다. worker pending 뒤 재진입과 engine 소실 처분은 별도 미완료 범위다.
+
+## 2026-11-15 — 실제 live-closing 통합과 실행 승자의 cleanup 실패 재현
+
+- 고정 Kotlin 7ab34e01 host와 실제 Dart 제품 경로로 원 ticket·issue 응답 유실·취소/ACK 유실·stage 승자·변경 replay 거절 여섯 경로의 root·pending·body/SQL0을 확인했다. 원 소비자 callback 반환 뒤 ACK가 실행됨을 관찰했다.
+- execute가 Reserved를 먼저 commit한 경합에서는 native stop 뒤 participant1이 원 결과 ACK 직후0으로 회수돼 원 cleanup이 Foreign을 받고 root1·Dart cleanup1로 남는다. 해당 시험은 성공 기대를 유지해 실패 상태로 보존했으며, native 수리 SHA 뒤 다시 실행한다. Foreign을 성공으로 바꾸거나 원 결과를 버리지 않았다.
+
+## 2026-11-15 — 원 ticket의 live-closing 취소·ACK 연결
+
+- 배정 전 원 ticket은 stage를 다시 시도하지 않고 기존 취소 채널의 cancel/ack 두 phase로 정리한다. 원 소비자가 취소 결과를 등록한 뒤에만 ACK하며, 응답 유실·rollback·다른 ticket 응답은 원 pending을 보존한다.
+- stage/execute가 먼저 이겼다면 원 sequence를 resolve해 기존 handle 취소 또는 committed replay 소비·ACK로 잇는다. ticket 취소를 business grant·결과 폐기로 바꾸지 않는다. 발급 전 입증된 로컬 요청은 native 호출 없이 억제한다.
+- 프로토콜 대역 8건과 관련 회귀를 합쳐 87건 통과, 변경 분석0 및 ACK 전 pending 제거 변이를 검출했다. 새 실제 Kotlin stopAdmission 통합과 engine 소실 후 처분은 미실행·미구현 범위로 구분한다.
+
+## 2026-11-15 — unassigned 취소의 live-closing 프로토콜 실패 회귀
+
+- 기존 요청이 발급됐지만 배정되지 않은 채 native admission이 닫히는 경우의 원 ticket cancel/ack와 응답 유실·stage 승자·다른 ticket 응답 거절을 프로토콜 대역 시험으로 고정했다. 현 구현에서 5건이 실패한다.
+- 실제 Kotlin stopAdmission/SQLite 통합은 새 host 구현 후 실행하며, 이 시험을 native 실행 증거로 세지 않는다. engine 소실 뒤 native 처분은 아직 미확정 범위다.
+
+## 2026-11-15 — 복구 4.3 관찰 DTO와 시험 profile 정렬
+
+- 동결 계약 4.3의 native 원 intake 네 상태와 읽기 전용 공개 JWK를 typed 관찰로 노출한다. 미확인 intake를 absent로 채우거나 키 지문을 서버 UUID로 취급하지 않는다. 옛 필드 누락 응답은 엄격히 거절한다.
+- 시험 profile을 정확한 4.3 revision·review 상태에 맞췄다. D227·D228 선택과 실행/보류 집계는 유지하며 DTO/profile 관련 38건을 확인했다. 실제 승인 source·서명 검증·복구 실행 완료를 뜻하지 않는다.
+
+## 2026-11-15 — 인증 설치 관측과 원 bootstrap 수명 시험
+
+- typed 이행에서 빠진 인증 업무 caller scope를 복원했다. 실제 v2 reserveUnit 호출에서 auth_business·install·양수 run 및 run별 unit 1개를 확인하며 기존 진단 필드를 유지한다.
+- private gateway의 start/suppress 경합과 실제 SQL 효과를 동결 case20 값으로 대조했다. 원 bootstrap intent의 ACK 전후와 실제 I/O 동안 owned 완료 대기를 public API·실제 Kotlin host로 확인했다.
+- 관련 33건 통과, AP21 lazy delegate의 DB 교체 거절과 준비 delegate 실행을 포함했다. caller scope 제거와 start latch guard 제거 변이 두 건을 검출했고 복원했다. 자동 복구 case40과 전체 계약 실행 완료를 뜻하지 않는다.
+
+## 2026-11-15 — 확정 거절 뒤 공통 lane과 인증 준비의 회복
+
+- 원 소비자의 의미 취소를 등록해 재시도 불가로 확정된 assigned 거절을 원 ticket·nonce·handle의 취소/consume/ACK로 끝낸다. 응답 유실과 재시도 가능한 저장소 rollback은 원 intent를 유지하며, 취소를 자원 종료나 새 body grant로 바꾸지 않는다.
+- bootstrap 경합에서 원 요청 취소를 확인한 뒤 현재 Ready와 원 DB 출처를 검증해 같은 프로세스에서 준비를 이어간다. 한 lane 실패에도 다른 lane과 다른 owner의 정리를 시도하며 같은 end를 한 sweep에서 중복 전송하지 않는다.
+- 원 DB mismatch를 native 통지·정리 실패가 가리지 않게 원인과 cleanup 의무를 함께 보존했다. 관련 119건 통과, 재시작 14건의 기존 횟수·single-flight 값 유지 및 replay grant 방어 변이 검출을 확인했다. issued-unassigned+closing 경계는 계약 보정 후속이다.
+
+## 2026-11-15 — 원 lane 거절과 bootstrap 경합의 실패 회귀
+
+- 실제 Kotlin host의 확정 거절 뒤 원 소비자 취소·ACK와 다음 lane 요청 진행을 요구하는 회귀를 추가했다. 두 engine의 실제 bootstrap 경합에서 뒤늦은 인증 준비가 같은 프로세스 안에서 connected로 회복해야 함을 단언한다.
+- 수정 전 두 요구가 실패하는 것을 확인했다. 이 커밋은 fail-first 시험이며 제품 수리는 후속이다. 재시작 시험의 기존 호출 횟수·single-flight 기대값은 바꾸지 않았다.
+
+## 2026-11-14 — 복구 DTO와 선택된 플랫폼 시험 집계
+
+- 동결 optlink-4의 복구 상태·원 program·읽기 전용 sequence/key 응답을 typed 모델로 디코딩한다. 관찰 DTO는 실행 권한이나 source 검증 proof를 발급하지 않으며, 부재를 sequence 0으로 바꾸지 않는다.
+- 시험 profile은 schema/golden의 D227·D228 선택값 일치를 필수로 확인한다. Android 60개, iOS 실행 47개와 미구현 보류 13개를 구분하고, case59는 선택된 예외 분기만 실행한다. 보류를 표현할 수 없는 옛 void runner는 조용히 통과하지 않는다.
+- DTO·profile·자산 시험 37건과 변경 5파일 분석 0건을 확인했다. 실제 source 승인·복구 실행·절단점 시험은 후속 구현 항목이다.
+
+## 2026-11-14 — typed 제어·worker 관측의 상관 기록 복구
+
+- v2 전송에서 빠졌던 call/reply/error의 상관 기록을 복구하고 실제 채널 이름을 구분했다. worker ready/finish도 각 시도마다 같은 call ID로 짝을 남기며 원 codec 검증·completion ACK 조건을 유지한다.
+- bootstrap의 실제 I/O/검증과 unit body/child/실제 End 관측을 분리했다. token·capability·nonce·session/계정/신고 원값은 로그에 싣지 않는다. SR_U2는 기존 로컬 stdout만 사용하며 206 payload는 바꾸지 않는다.
+- 실제 typed/native·SQL·worker와 전송의 관련 85건 통과. 관측 제거 변이가 검출됐고, disabled/실패한 sink에서도 원 SQL과 종료가 유지됨을 확인했다.
+
+## 2026-11-14 — 재시작·복구 시험 13개의 실제 host 이전 (13개 이식·1개 폐지·질의 0)
+
+- `authprod_restart_recovering`의 옛 v1 가짜 대역 의존을 실제 Kotlin v2 host·SQLite로 옮겼다. 재시작은 실제 OS 프로세스 교체 + Dart 엔진/인증 초기화로 만든다. 끝 의무는 원래 ticket(nonce·소비자·capability·seq) 그대로 재시도하고, 알 수 없는 답을 종료로 삼지 않는다. 미확인 end 보류는 Dart 메모리에만 있어 전체 재시작은 새 broker(보류 0)로 시작하고, 끝내지 못한 일은 native가 회수한다.
+- D124 호출자 구분 시험은 폐지했다(슬라이스 실행 경로 제거·channel 줄 방출 호출자 0). 원문은 baseline `.reference`로 보존했다.
+- 외국 engine의 end는 명시 `Foreign` 거절이며 capability를 바꾸지 않는다(실제 두 세션 순차 바인딩으로 확인). malformed status 6종은 실제 응답 수신 뒤 전달 단계에서만 깨뜨려 각각 준비 유지를 확인한다.
+
 ## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
 
 - 저장소 읽기 실패/재개와 연결 준비 상태의 회복 시험을 실제 Kotlin v2 host·SQLite로 옮겼다. v1 FakeNative와 폐지 slice 조립에 의존하지 않는다.
@@ -66,6 +132,68 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+
+## 2026-11-15 — 4.3 사용 흔적과 frozen 검증 집합 분리
+
+- 계약 optlink-4.3 2414d5c8에 맞춰 실제 cursor·scan·queue·classification 행을 서명/ACK 없이도 사용 흔적으로 읽는다. observedUseTraceRows를 노출하고 이를 empty나 과거 native binding 증명으로 오해하지 않게 구분한다.
+- 개인 unsigned 진행값은 frozen digest에서 계속 제외하므로 cursor 증가가 원 frozen 재검증을 흔들지 않는다. 빈 schema/행 없음과 실제 진행 행을 별도 값으로 확인했다.
+- 새 계약 반례3건을 이전 HEAD에서 실패 고정한 뒤 관련56건 통과·분석0. 실제 흔적 읽기를 빼는 변이가 empty 오판으로 실패했다. H/proof/v1 전체 연결과 Native/OWNER의14 source 최종 조립은 계속한다.
+
+## 2026-11-15 — H metadata 세 stage의 원 검증 추출
+
+- reservationsFor의 format·storage scope·item ID·reserved/event_bound/sealed_history 검사를 readLegacyHandoffMetadata로 추출했다. 정상 선택과 읽기 전용 검사가 같은 원 predicate를 사용하며 오류·반환·거절 순서는 유지한다.
+- 실제 원 SQL view의 stage/미래형식/다른scope·item 거절과 allowMigration=false일 때 index 생성0, 기존 2만 행 index 회귀 포함6건 통과·분석0. 정상 호출 제거 변이는 미래형식 수락을 잡았다.
+
+## 2026-11-15 — legacy 원 target/crosswalk 읽기 전용 검사 추출
+
+- 원 journal·owner/binding·event/raw content·queue alias/보존 handoff·ACK를 대조하는 기존 target 검사를 그대로 공개했다. 정상 이관도 같은 함수를 부르며 SQL 쓰기·예약·cursor 변경·HTTP는 하지 않는다.
+- 실제 SQLite snapshot에서 rows/cursor/DB bytes 불변과 다른 read scope 거절·원 관측 revision 불일치를 확인했다. 기존 crosswalk·ACK·pruned queue 재개 포함9건 통과·분석0. 정상 경로의 검사 호출을 빼는 변이는 기존 채택 값으로 실패했다.
+
+## 2026-11-15 — 복구 source의 전체 key·고립 queue 흔적 열거
+
+- 계약 optlink-4.2 c5ec3cb1을 대조해 모든 scope의 v3 state key를 읽는다. 원 validator에 연결되지 않거나 미지원인 잔존/미래 prefix를 empty·neutral로 숨기지 않고 원 bytes를 보존해 거절한다.
+- delivered/superseded queue만 남은 경우도 원 참조가 없으면 미확인이다. 개인 cursor·revision 제외 시험은 실제 표/meta를 사용하고, 미참조 pending queue append만 계속 별도로 허용한다.
+- 고립 prefix10종·고립 queue2종의 기존 false-empty 반례를 고정했다. 원 거절 열거를 빼는 변이는 실패하며, 관련 읽기/순수검증53건 통과·분석0. legacy 지원 확대와 전체14 source 통합은 계속한다.
+
+## 2026-11-15 — legacy 원 owner·grant·관측 identity 검증 추출
+
+- 과거 owner·grant·DB·journal revision·content를 값으로 대조하는 원 proof 검사와 origin hash를 순수 함수로 추출했다. 현재 로그인으로 원 주인을 추정하지 않으며 정상 consumer도 같은 함수를 사용한다.
+- pure proof/identity·실제 다른 원주인 거절·기존 채택·두 원 관측 H 분리4건 통과, 분석0. normal proof 호출 제거와 origin hash 상수 대체 변이는 각각 대기/봉인 값과 H 분리 실패를 잡았다.
+
+## 2026-11-15 — legacy 원 raw content 검증 추출
+
+- full/compact 원문의 raw·supplement hash와 legacy-only 관측 구분을 기존 검증 함수에서 그대로 추출했다. 정상 legacy consumer가 같은 순수 함수를 호출한다.
+- 원 hash/본문 변조·compact 구분과 기존 정상 H 채택 재개2건 통과, 분석0. 정상 content 검증 호출을 빼면 기존 H 채택 시험이 실패한다. H/proof 복구 지원 연결은 후속 작업이다.
+
+## 2026-11-15 — legacy 원 metadata decoder 추출
+
+- H/disposition의 기존 JSON·format1 판독을 읽기 전용 공개 함수로 추출하고 정상 경로도 같은 함수를 호출한다. 원 legacy_format_unavailable 오류·retryable 값과 저장 변화는 유지한다.
+- 실제 H 읽기와 pure decoder의 성공·미래형식·손상 오류/DB bytes 보존 시험1건 통과, 분석0. 정상 H 경로의 format validator 호출을 빼는 변이가 미래형식 수락을 잡았다. 역사 proof 전체 지원은 후속 연결 중이다.
+
+## 2026-11-15 — 역사 원 서명·완료 근거의 읽기 전용 지원
+
+- 온전한 campaign·격리 qbatch·superseded 원 서명 본문을 정상 경로와 같은 순수 validator로 검사한다. 완료된 역사 tracking/ACK/receipt/head도 원 correlation을 검사하며 정상 전송/M으로 재채택하지 않는다.
+- batch가 제거되고 superseded 본문만 남은 실제 형태를 놓쳐 empty가 되던 hook 결함을 반례로 고정해 수리했다. 모든 head·qack·quarantine 원 참조를 읽고, 서명 본문 행 수0을 전체 증거 없음으로 해석하지 않는다.
+- 원 bytes·서명·sequence·SQL 보존과 기존 upload를 포함72건 통과, 분석0. superseded root를 빼는 변이는 empty 오판으로 실패했다. legacy H/proof·v1 역사 ACK 지원 추출은 계속 진행한다.
+
+## 2026-11-14 — inactive 상태와 독립된 원 서명 본문 검증 추출
+
+- 기존 resume의 marker 우선 순서를 유지하면서 body·binding·ACK 판정을 순수 함수로 분리했다. 정상 경로와 역사 원문 읽기 검사가 같은 규칙을 사용하며 전송·저장 변화는 없다.
+- 원 거절 순서/값·역사 campaign 구조와 기존 upload 묶음45건 통과. 정상 resume에서 추출 호출을 빼는 변이는 기존 ACK 분류 시험을 실패시켰다. 형식 지원 확대 배선은 후속 덩어리다.
+
+## 2026-11-14 — 정상 원문 복구·개인 재파싱과 큰 저장 상태 읽기
+
+- 저장된 head/receipt를 한꺼번에 Map으로 읽지 않고 SQL due 조회와 고정 크기 page를 사용한다. 2만·10만 행 규모에서 page20/전체 Map 읽기0/HTTP0/쓰기0을 직접 확인했다.
+- 같은 grant의 원 응답 유실 완료는 원 receipt로 정확한 큐 alias만 닫는다. 다른 신고의 최신 JSON이 먼저 나가며 A→B→A·명시 재전송 의무·원 body/ACK 보존을 유지한다. journal 최신 후보 옆에 가장 오래된 미연결 source 한 자리를 남긴다.
+- 완료 참조의 원 증거가 사라지면 미확인 수로 표시하고, 재파싱의 실제 로컬 기록 실패는 개인 저장 여부와 구분해 재시도한다. private commit witness로 정확한 pending을 회복하고 지연 수동/알림 재개에도 주입된 공유 상태를 전달한다.
+- 표준 concurrency=2의 실제 SQLite/개인 진입/전송·진행 묶음104건 통과, 변경21파일 분석0. 원 tx 밖 읽기를 되살리는 변이가 실패했다. 41건 반례는 같은 묶음에서10.8초, timeout 변경0.
+
+## 2026-11-14 — 업로드 복구 근거의 읽기 전용 검사 API
+
+- 정상 resume·receipt·queue settlement의 원 검증을 읽기 전용으로 공유하고, 기존 SQL과 secure 두 슬롯의 원 bytes를 변경하지 않는 frozen snapshot·재검사·원 서명 payload stream을 추가했다.
+- ACK 없는 원 요청은 remoteUnknown으로 보존한다. 개인 draft·cursor 증가와 원 frozen 변경을 구분하고, 지원하지 못하는 역사 근거·파손·읽기 실패를 빈 상태나 승인으로 바꾸지 않는다.
+- 원 signing bytes·P1363 signature·서버 key UUID·session hash·최대 sequence를 분리해 전달한다. 실제 기존 JWK 서명 검증과 native 복구 승인은 통합 CONTROL source가 맡는다.
+
 ## 2026-11-14 — 백그라운드 공유 확인의 중복 수집 예약 제거
 
 - headless 공유 허용 확인에서 옛 ConsentCatchup.schedule을 호출하지 않는다. 동의·업데이트 진입과 기존 D206 작업 회복이 단일 작업을 소유하며, 공유 확인이 별도 수집을 만들거나 서비스 확인으로 재귀하지 않는다.

@@ -294,4 +294,43 @@ void main() {
       expect(p.isComplete, isFalse);
     },
   );
+  test(
+    'a current completion pointer with lost original receipt stays K and explicit unconfirmed',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'A');
+      await jobs.request(f.scope, ShareUploadStartReason.consentGranted);
+      final attempt = (await jobs.claim(f.scope))!;
+      await f.store.transaction((tx) => jobs.checkedIn(tx, attempt, f.id(1)));
+      await jobs.finish(attempt, collectionComplete: true);
+      await f.drainAll();
+      f.context = {
+        ...f.context,
+        'connection_id': '77777777-7777-4777-8777-777777777777',
+        'writer_epoch': 8,
+      };
+      await f.bind();
+      expect((await f.collect()).inputs, isEmpty);
+      final pointer = (await f.state.read(f.bridge.completionKey(f.id(1))))!;
+      await f.state.remove(pointer['receipt_key'] as String);
+      final p = await readShareJobProgress(
+        db: f.store.db,
+        scope: f.scope,
+        job: (await jobs.read(f.scope))!,
+      );
+      expect(
+        [
+          p.checkedReports,
+          p.completedReports,
+          p.pendingReports,
+          p.unconfirmedReports,
+        ],
+        [1, 0, 1, 1],
+      );
+      expect(p.phase, ShareUploadPhase.blocked);
+      expect(p.waitReason, ShareUploadWaitReason.historicalEvidenceUnconfirmed);
+      expect(f.server.sent, hasLength(1));
+      expect(await f.state.read(f.bridge.completionKey(f.id(1))), pointer);
+    },
+  );
 }

@@ -1,3 +1,6 @@
+import 'package:safetyreport/community/capture/local_capture_draft.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 // 재파싱 공유 캡처 입력의 목록 값은 기존 행 (서버 REPARSE_CAPTURE_TITLE_COLUMNS 회귀).
 //
 // 일반 동기화 저장(`SyncEngine.captureAndSaveDetail`) 때 공유 payload 에 실린 목록 값
@@ -72,6 +75,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late CommunityStore store;
+  late SharingStatusService sharing;
   late Directory rawDir;
   late File retryFile;
 
@@ -81,7 +85,7 @@ void main() {
   });
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
     dir = Directory.systemTemp.createTempSync('sr_reparse_capture_');
     await databaseFactory.setDatabasesPath(dir.path);
     DbOptimize.resetForTest();
@@ -90,6 +94,33 @@ void main() {
     store = await CommunityStore.open(
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
+    );
+    const owner = '33333333-3333-4333-8333-333333333333';
+    await store.setMeta('db_incarnation', 'reparse-fixture-db');
+    final context = {
+      'dataset_key': 'a' * 64,
+      'contributor_fingerprint': normalContributor(owner),
+      'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+      'connection_id': '55555555-5555-4555-8555-555555555555',
+      'writer_epoch': 7,
+    };
+    await store.setContext(context);
+    await recordLocalCaptureOrigin(
+      store: store,
+      scope: ShareUploadScope(
+        projectNamespace: _ns,
+        ownerId: owner,
+        datasetKey: 'a' * 64,
+        localDatasetId: await store.localDatasetId(),
+        consentGrantId: context['consent_grant_id'] as String,
+      ),
+      contributorFingerprint: normalContributor(owner),
+      connectionId: context['connection_id'] as String,
+      writerEpoch: 7,
+    );
+    sharing = SharingStatusService(
+      store: store,
+      serverCheck: () async => SharingServerDecision.allowed,
     );
     DbOptimize.openStoreForTest = () async => store;
     DbOptimize.namespaceForTest = _ns;
@@ -106,7 +137,7 @@ void main() {
 
   /// 일반 동기화 저장 경로로 1건을 저장한다(휴대폰 번호가 없어 만족도 추가 조회 없이
   /// 파서 값(목록 별점)을 그대로 둔다 — 네트워크 금지).
-  Future<SavedDetail> saveCrawled(Map<String, dynamic> result) =>
+  Future<SavedDetail> saveCrawled(Map<String, dynamic> result) async =>
       SyncEngine.captureAndSaveDetail(
         cNo: _rid,
         item: _listItem(),
@@ -120,6 +151,11 @@ void main() {
         retryFile: retryFile,
         projectNamespace: _ns,
         captureActive: true,
+        localDraft: await LocalCaptureDraft.beforeFetch(
+          sharing: sharing,
+          store: store,
+          projectNamespace: _ns,
+        ),
       );
 
   /// 재파싱 1건 — 최적화와 같은 입력(목록 없음)으로 파싱·저장한다.
@@ -129,7 +165,13 @@ void main() {
     final entry = entryValueFromDetail(const {}, result);
     final cat = categoryFromDetail(report!, entry);
     final rawContent = normalizeRawPayloadText(rawContentOf(result));
-    return DbOptimize.saveReparsed(report, entry, cat, rawContent: rawContent);
+    return DbOptimize.saveReparsed(
+      report,
+      entry,
+      cat,
+      rawContent: rawContent,
+      sharing: sharing,
+    );
   }
 
   /// 재파싱 1건 + 실제 journal 캡처. 어댑터 입력(공유 입력 직전)을 기록하면서도
@@ -148,6 +190,7 @@ void main() {
       entry,
       cat,
       rawContent: rawContent,
+      sharing: sharing,
       captureFn: (adapterInput, id) async {
         seen = Map<String, Object?>.from(adapterInput);
         return DbOptimize.captureReal(
@@ -155,6 +198,7 @@ void main() {
           id,
           store: store,
           projectNamespace: _ns,
+          sharing: sharing,
         );
       },
     );

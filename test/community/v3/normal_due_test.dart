@@ -1,3 +1,5 @@
+import 'package:safetyreport/community/capture/community_capture.dart'
+    show personalCaptureCommitKey;
 import 'package:safetyreport/community/capture/rebuild_helpers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/v3/normal_due.dart';
@@ -56,14 +58,19 @@ void main() {
     },
   );
   test(
-    'real block, pending private save and foreign grant do not schedule ready work',
+    'exact pending recovery is durable due; actual blocks and foreign grants schedule zero',
     () async {
       await f.seed(1);
       await f.observe(1, 'new');
       await f.store.db.update('source_journal', {
         'personal_save_state': 'pending',
       });
-      expect(await due(), isNull);
+      expect(
+        await due(),
+        f.now,
+        reason:
+            'recovery is due; saved still requires the exact private commit witness',
+      );
       await f.store.db.update('source_journal', {
         'personal_save_state': 'saved',
         'blocked_reason': 'raw_required',
@@ -156,6 +163,32 @@ void main() {
       expect(await f.store.meta('source_generation'), isNull);
       expect(await f.store.db.query('report_latest_staging'), hasLength(1));
       expect(f.server.sent, hasLength(1));
+    },
+  );
+  test(
+    'pending without private nonce is recoverable work, never assumed saved or sent',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'new');
+      await f.store.db.update('source_journal', {
+        'personal_save_state': 'pending',
+      });
+      await f.personal.delete(
+        'sync_meta',
+        where: 'key=?',
+        whereArgs: [personalCaptureCommitKey(f.id(1))],
+      );
+      expect(await due(), f.now);
+      expect(await f.bridge.recoverPending(now: f.now), 0);
+      expect((await f.collect()).inputs, isEmpty);
+      expect(
+        (await f.store.db.query(
+          'source_journal',
+        )).single['personal_save_state'],
+        'pending',
+      );
+      expect(f.server.sent, isEmpty);
+      expect(await f.state.entries('ack:'), isEmpty);
     },
   );
 }
