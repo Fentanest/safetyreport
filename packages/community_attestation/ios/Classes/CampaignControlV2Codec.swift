@@ -92,7 +92,8 @@ enum CampaignControlV2Codec {
     }
     return true
   }
-  static var defs: [String: Any] { schema["$defs"] as! [String: Any] }
+  static let defs = schema["$defs"] as! [String: Any]
+  static let businessMethods = schema["x-businessMethods"] as! [String: [String: Any]]
   static func validate(_ value: Any, definition: String) throws {
     guard let rule = defs[definition] as? [String: Any], matches(value,rule) else { try ccError("Invalid") }
   }
@@ -100,8 +101,13 @@ enum CampaignControlV2Codec {
     if args.n("protocol") == 1 || args["requestId"] != nil { try ccError("Unsupported") }
     guard defs["args_"+method] != nil else { try ccError("Unsupported") }
     try validate(args,definition:"args_"+method)
-    if method == "stageRequest", let command = args.row("command"), let p = command.row("payload"),
-       p.s("semantic") == "At", p.n("absDueMs") <= p.n("sampleNowMs") { try ccError("Invalid") }
+    if method == "stageRequest" {
+      let command = args["command"] as! [String:Any], payload = command["payload"] as! [String:Any]
+      if payload["semantic"] as? String == "At", integer(payload["absDueMs"]!)! <= integer(payload["sampleNowMs"]!)! { try ccError("Invalid") }
+      guard try canonical(payload).utf8.count <= 8192 else { try ccError("CapacityWait") }
+      let method = command["businessMethod"] as! String, ticket = args["ticket"] as! [String:Any]
+      guard businessMethods[method]?["lane"] as? String == ticket["lane"] as? String else { try ccError("Invalid") }
+    }
     guard try canonical(args).utf8.count <= 16384 else { try ccError("CapacityWait") }
   }
   static func core(_ ticket: Row) -> Row {
@@ -112,7 +118,7 @@ enum CampaignControlV2Codec {
   static func sign(_ core: Row, key: SymmetricKey) throws -> String {
     let data = Data(try canonical(core).utf8)
     let b64 = data.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
-    let mac = HMAC<SHA256>.authenticationCode(for:data,using:key).map { String(format:"%02x",$0) }.joined()
+    let mac = ccHex(HMAC<SHA256>.authenticationCode(for:data,using:key))
     return "ct2." + b64 + "." + mac
   }
   static func authentic(_ ticket: Row, key: SymmetricKey) throws -> Bool {

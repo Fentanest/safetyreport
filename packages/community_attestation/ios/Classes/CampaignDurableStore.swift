@@ -50,12 +50,9 @@ final class CampaignDurableStore {
       row = parsed
     } catch let error as CampaignFailure { throw error }
     catch {
-      // Preserve exact corrupt bytes before any fresh control state. This is a
-      // single-file snapshot, not a SQLite family, so no WAL/SHM may be dropped.
-      try checked(fileClose(current)); current = 0
-      let quarantine = "campaign-corrupt-\(ccUUID()).json"
-      try bytes(ledgerName) { a,an in try bytes(quarantine) { b,bn in try checked(renameFile(root,a,an,b,bn)) } }
-      try checked(syncFile(root)); return nil
+      // Preserve corrupt bytes at the authoritative path. Quarantine+fresh
+      // initialization on the next launch would silently lose pending duties.
+      failed = true; try ccError("Fault")
     }
     // Semantic/future-version errors are Fault, never a fresh ledger.
     try CampaignLedger.validateSaved(row); committed = data; return row
