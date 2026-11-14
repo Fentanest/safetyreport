@@ -101,4 +101,17 @@ class NativeCompletionProgressProducerTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(30))
         assertEquals(rev,w.session.completionProgressSnapshot().number("revision"));assertTrue(w.messenger.events.isEmpty());assertTrue(w.session.completionProgressSnapshot().isNull("terminalRevision"))
     }
+    @Test fun firstPendingAttemptIsArmedBeforeActualOriginalResourceDecrease()=World().use {w ->
+        val a=w.session.root!!;val boot=w.ledger.v2.nativeRequest(a,"beginBootstrap",JSONObject());val d=uuid()
+        w.ledger.v2.nativeRequest(a,"bootstrapDbVerified",obj("capability" to boot.text("capability"),"dbUuid" to d))
+        val parent=w.ledger.v2.nativeRequest(a,"enterOrCoalesceDriver",obj("dbUuid" to d)).text("handle")
+        w.ledger.v2.nativeRequest(a,"enterUnit",obj("handle" to parent))
+        try{w.messenger.invoke("finishOwnedScope",w.notice);fail()}catch(e:FlutterException){assertEquals("CompletionPending",e.code)}
+        assertTrue(w.session.completionProgressSnapshot().flag("armed"));w.bookkeeping();shadowOf(Looper.getMainLooper()).idle();w.messenger.events.clear()
+        val before=w.session.completionProgressSnapshot().number("revision")
+        w.ledger.v2.nativeRequest(a,"end",obj("handle" to parent));shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(w.messenger.events.isNotEmpty());assertTrue(w.session.completionProgressSnapshot().number("revision")>before)
+        assertEquals("OwnedScopeClosed",w.messenger.invoke("finishOwnedScope",JSONObject(w.notice.toString())).text("disposition"))
+        assertEquals(0,w.ledger.v2Count("request_stream"))
+    }
 }

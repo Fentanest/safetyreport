@@ -12,6 +12,7 @@ java=str(Path(os.environ['JAVA_HOME'])/'bin/java');compiler=next((Path.home()/'.
 support=[str(p) for p in (ROOT/'.agent-runs/control-v2-host').glob('*.jar') if p.name not in {'compiler.jar','control-v2-host.jar'}]
 compiler_cp=os.pathsep.join([str(compiler),cp,*support]);prefix=ROOT/'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation'
 variants={
+ 'arm_only_after_pending':('NativeCompletionSession.kt','        completionMailbox.arm()\n',''),
  'received_discards_result':('NativeCompletionMailbox.kt','ackThrough=maxOf(ackThrough,current.revision)\n                    if(!current.terminal)', 'ackThrough=maxOf(ackThrough,current.revision);if(current.terminal)resultPending=false\n                    if(!current.terminal)'),
  'old_ack_clears_new':('NativeCompletionMailbox.kt','ackThrough=maxOf(ackThrough,current.revision)','ackThrough=maxOf(ackThrough,revision)'),
  'retry_resets_baseline':('NativeCompletionMailbox.kt','if(!armed && terminal==null)','if(terminal==null)'),
@@ -21,15 +22,16 @@ variants={
  'stale_attempt_ack_accepted':('NativeCompletionMailbox.kt','current.generation!=token || ','false || '),
 }
 summary=[]
-for label in ['baseline',*variants]:
+selected=os.environ.get('COMPLETION_MUTATION_ONLY')
+for label in ['baseline',*([selected] if selected else variants)]:
  with tempfile.TemporaryDirectory(prefix='completion-mailbox-overlay-') as tmp:
   directory=Path(tmp);files=[]
-  for name in ['NativeCompletionMailbox.kt','CampaignControl.kt']:
+  for name in ['NativeCompletionMailbox.kt','CampaignControl.kt','NativeCompletionSession.kt']:
    source=(prefix/name).read_text()
    if label!='baseline':
     target,before,after=variants[label]
     if name==target:
-     assert source.count(before)==(3 if label=='old_ack_clears_new' else 1),(label,'mutation anchor count')
+     assert source.count(before)==(3 if label=='old_ack_clears_new' else 2 if label=='arm_only_after_pending' else 1),(label,'mutation anchor count')
      source=source.replace(before,after)
    file=directory/name;file.write_text(source);files.append(str(file))
   jar=directory/'native-overlay.jar'
@@ -37,7 +39,7 @@ for label in ['baseline',*variants]:
   with (LOG/(label+'-compile.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
   assert r.returncode==0,(label,'compile failure is not killed')
   tests=['com.fentanest.community_attestation.NativeCompletionMailboxTest']
-  if label in ('baseline','scope_closed_disarms'):tests.append('com.fentanest.community_attestation.NativeCompletionProgressProducerTest')
+  if label in ('baseline','scope_closed_disarms','arm_only_after_pending'):tests.append('com.fentanest.community_attestation.NativeCompletionProgressProducerTest')
   cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore',*tests]
   with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
   failed=r.returncode!=0;entry=dict(variant=label,result='KILLED' if failed else 'PASS',actual_native=True);summary.append(entry);print(json.dumps(entry),flush=True)
