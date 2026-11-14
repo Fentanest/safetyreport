@@ -10,7 +10,11 @@ package com.fentanest.app_file_storage
  * `dbRelease`, or a reclaim `finish` that released the lease on its helper's close evidence. Engine/plugin
  * detach, timeouts and other engines' requests are never reported here. */
 interface ControlBootstrapGate {
-    fun admit(capability: String, storageOwner: String, leaseId: String)
+    /** [engineBinding] is the storage plugin's own engine BinaryMessenger OBJECT (identity, never a string): the
+     * first admission must prove it is the same native engine attachment that owns the capability. */
+    fun admit(capability: String, storageOwner: String, leaseId: String, engineBinding: Any)
+    /** The admitted lease was never recorded (failure before any I/O): remove exactly that registration. */
+    fun abortAdmit(capability: String, leaseId: String)
     fun released(capability: String, leaseId: String)
 }
 

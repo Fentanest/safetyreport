@@ -41,7 +41,11 @@ internal object CampaignControl {
     internal fun sessionFor(messenger:BinaryMessenger):NativeCompletionSession=synchronized(sessionBindings) {
         val injected=completionContext.get()
         sessionBindings[messenger]?.let {if(injected!=null && injected !== it)throw ControlError("CompletionMismatch");return@synchronized it}
-        (injected ?: NativeCompletionSession.engine(engineIdentity.get() ?: uuid())).also {sessionBindings[messenger]=it}
+        (injected ?: NativeCompletionSession.engine(engineIdentity.get() ?: uuid())).also {
+            sessionBindings[messenger]=it
+            // ENGINE-ORPHAN B1: immutable messenger→engine binding for storage's first admission (leaf, no session lock).
+            BootstrapIoGate.bindEngine(messenger,it.engineId)
+        }
     }
     internal fun releaseSession(messenger:BinaryMessenger,session:NativeCompletionSession)=synchronized(sessionBindings) {
         if(sessionBindings[messenger] === session && (session.scopeClosed || !session.rootWasEverAttached) && session.pendingCalls<=1)sessionBindings.remove(messenger)

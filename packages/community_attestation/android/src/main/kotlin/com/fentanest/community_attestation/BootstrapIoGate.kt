@@ -47,12 +47,31 @@ internal class BootstrapIoGate(private val drain:(engineId:String,capability:Str
         return o.engineId==engineId && o.sealed && o.leases.isEmpty()
     }
 
-    @Synchronized override fun admit(capability:String,storageOwner:String,leaseId:String) {
-        val o=owners[capability] ?: throw IllegalStateException("database_bootstrap_foreign")
-        if(o.sealed)throw IllegalStateException("database_bootstrap_sealed")
-        if(o.storageOwner!=null && o.storageOwner!=storageOwner)throw IllegalStateException("database_bootstrap_foreign")
-        o.storageOwner=storageOwner;check(o.leases.add(leaseId))
+    /** Control session engineId of an engine's BinaryMessenger object. Production reads the immutable binding fixed
+     * when the session was created ([bindEngine]); it never takes a session/ledger lock from inside storage. */
+    @Volatile internal var engineOf:(Any)->String?={binding ->engineOfBinding(binding)}
+    companion object {
+        private val engineBindings=java.util.WeakHashMap<Any,String>()
+        /** Set by CampaignControl.sessionFor in the same step that binds the messenger to its CURRENT session (leaf
+         * lock). A messenger re-bound after its old session was released names the new session: still the same engine. */
+        internal fun bindEngine(binding:Any,engineId:String)=synchronized(engineBindings) {engineBindings[binding]=engineId}
+        internal fun engineOfBinding(binding:Any):String?=synchronized(engineBindings) {engineBindings[binding]}
     }
+    override fun admit(capability:String,storageOwner:String,leaseId:String,engineBinding:Any) {
+        val presenting=engineOf(engineBinding)
+        synchronized(this) {
+            val o=owners[capability] ?: throw IllegalStateException("database_bootstrap_foreign")
+            // B1: the same actual native engine attachment, proven by object identity; a copied capability
+            // presented first by another engine can neither claim nor poison this owner.
+            if(presenting==null || presenting!=o.engineId)throw IllegalStateException("database_bootstrap_foreign")
+            if(o.sealed)throw IllegalStateException("database_bootstrap_sealed")
+            if(o.storageOwner!=null && o.storageOwner!=storageOwner)throw IllegalStateException("database_bootstrap_foreign")
+            check(leaseId !in o.leases);o.storageOwner=storageOwner;o.leases.add(leaseId)
+        }
+    }
+    /** Never-recorded lease (no I/O started): remove exactly that registration. Not a release, but a sealed owner
+     * with no registration left is drained (nothing of it ever ran). */
+    override fun abortAdmit(capability:String,leaseId:String)=released(capability,leaseId)
     override fun released(capability:String,leaseId:String) {
         val wakeup=synchronized(this) {
             val o=owners[capability] ?: return
