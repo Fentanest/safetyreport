@@ -31,6 +31,28 @@ Future<V3ResumeInspection> inspectV3ResumeReadOnly({
   if (await state.read('superseded:$id') != null) {
     return const V3ResumeInspection._('skip_superseded');
   }
+  return inspectV3FrozenBodyReadOnly(
+    id: id,
+    body: body,
+    ack: ack,
+    expectedDataset: expectedDataset,
+    binding: binding,
+    expectedOwner: expectedOwner,
+  );
+}
+
+/// Original body/ACK classifier, independent of active/inactive markers.
+/// Normal resume checks markers FIRST, then calls this same pure function.
+/// Readonly recovery can validate retained historical bodies without reviving
+/// their product, posting them, or treating inactive state as native approval.
+V3ResumeInspection inspectV3FrozenBodyReadOnly({
+  required String id,
+  required Map<String, Object?> body,
+  required Map<String, Object?>? ack,
+  required String expectedDataset,
+  required Map<String, Object?>? binding,
+  required String? expectedOwner,
+}) {
   if (body['_v3_decode_error'] is String) {
     return V3ResumeInspection._(
       'quarantine',
