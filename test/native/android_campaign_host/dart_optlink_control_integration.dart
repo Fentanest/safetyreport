@@ -16,27 +16,200 @@
 // Without SR_CONTROL_V2_HOST the host-backed cases report NOT_RUN (skip) instead
 // of failing, so a plain `flutter test` run stays green.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:app_file_storage/app_file_storage.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/v3/product_authority.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/normal_writer.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/worker_finish.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../support/control_v2_int14_harness.dart';
 import '../../support/sharing_fixture.dart';
 
 const _consumer = '30000000-0000-4000-8000-000000000001';
 const _database = '30000000-0000-4000-8000-000000000002';
+
+/// case21 shared kit: real host bootstrap + real file store with the sharing
+/// context UPLOAD's writer requires + real native business units. The held
+/// HTTP legs are gated MockClients (the fake server); everything else —
+/// writer, fence, native control, SQLite — is the real product path.
+final class _Case21Kit {
+  late CommunityStore store;
+  late Directory directory;
+  late CampaignControlClient client;
+  late OwnershipBroker broker;
+  late SharingStatusService sharing;
+  ExternalAuthSession? session = const ExternalAuthSession(
+    ownerId: 'A',
+    loginInstance: 'A-1',
+    usable: true,
+  );
+  Future<ExternalAuthSession?> readSession() async => session;
+  Future<void> put(Transaction tx, String key) =>
+      tx.insert('probe', {'k': key, 'v': '1'});
+  Future<List<String>> get keys async =>
+      (await store.db.query('probe')).map((r) => r['k'] as String).toList();
+
+  Future<void> open(ControlV2Invoker invoke) async {
+    sqfliteFfiInit();
+    bindSelectedSharingFixture();
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    FlutterSecureStorage.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, (call) async {
+      AuthCommitFence.requireOutsideSql();
+      if (call.method == 'authLockSessionAcquire') return true;
+      if (call.method == 'authLockSessionRelease') return null;
+      throw MissingPluginException();
+    });
+    broker = OwnershipBroker();
+    client = CampaignControlClient(
+      invoke,
+      newRequestId: controlV2NewNonce,
+      broker: broker,
+    );
+    directory = await Directory.systemTemp.createTemp('int14-21-');
+    store = await CommunityStore.open(
+      path: '${directory.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    try {
+      final bootstrapped = await AuthControlBootstrap(
+        client: client,
+        broker: broker,
+        newId: controlV2NewNonce,
+        bootstrapDb: () async {
+          await store.setMeta('db_incarnation', _database);
+          return _database;
+        },
+      ).run(endCapabilityOnFailure: true);
+      expect(bootstrapped.status, ControlBootstrapStatus.ran);
+      await store.setMeta('local_dataset_id', 'local');
+      await store.setContext({
+        'dataset_key': 'dataset',
+        'consent_grant_id': 'grant',
+        'connection_id': 'connection',
+        'writer_epoch': 1,
+        'contributor_fingerprint': sha256
+            .convert(utf8.encode('sr-community-account|v1|A'))
+            .toString()
+            .substring(0, 32),
+      });
+      await store.db.execute(AuthCommitFence.schema);
+      await store.db.execute(
+        'CREATE TABLE probe(k TEXT PRIMARY KEY,v TEXT)',
+      );
+      await store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': _database,
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': 'A',
+        'login_instance': 'A-1',
+      });
+      sharing = SharingStatusService(
+        serverCheck: () async => SharingServerDecision.allowed,
+      );
+      AuthCommitFenceBindings.businessUnits = M1fAuthBusinessUnits(
+        client: client,
+        newId: controlV2NewNonce,
+        broker: broker,
+      );
+    } catch (_) {
+      await close();
+      rethrow;
+    }
+  }
+
+  Future<void> close() async {
+    AuthCommitFenceBindings.businessUnits = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    AuthControlSharing.unbind();
+    if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
+    await directory.delete(recursive: true);
+  }
+
+  Future<T> run<T>(Future<T> Function(NormalV3Writer) body) =>
+      NormalV3Writer.run(
+        store: store,
+        sharing: sharing,
+        owner: 'A',
+        readSession: readSession,
+        body: body,
+      );
+
+  Future<void> heldHttp(
+    Completer<void> entered,
+    Completer<void> release,
+  ) async {
+    final client = MockClient((_) async {
+      entered.complete();
+      await release.future;
+      return http.Response('{}', 200);
+    });
+    try {
+      await client.post(Uri.parse('https://example.invalid/held-http'));
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Signals when the real account protection starts, then delegates to it.
+  AuthTransitionProtectionPort drainOf(Completer<void> entered) =>
+      _Case21Drain(
+        M1fAuthProtection(client: client, broker: broker),
+        entered,
+      );
+}
+
+final class _Case21Drain implements AuthTransitionProtectionPort {
+  _Case21Drain(this.inner, this.entered);
+  final M1fAuthProtection inner;
+  final Completer<void> entered;
+  @override
+  Future<T> runOwnedSource<T>(Future<T> Function() body) =>
+      inner.broker.runOwnedSource(body);
+  @override
+  Future<AuthProtectedGrant> enterProtection(
+    String dbUuid,
+    AuthProtectionKind kind,
+    String requestId,
+  ) {
+    if (!entered.isCompleted) entered.complete();
+    return inner.enterProtection(dbUuid, kind, requestId);
+  }
+  @override
+  Future<T> runActual<T>(AuthProtectedGrant grant, Future<T> Function() start) =>
+      inner.runActual(grant, start);
+  @override
+  Future<void> actualProtectedEnd(AuthProtectedGrant grant) =>
+      inner.actualProtectedEnd(grant);
+  @override
+  Future<void> releaseBarrier(AuthProtectedGrant grant) =>
+      inner.releaseBarrier(grant);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -357,7 +530,7 @@ void main() {
           // permit/barrier/evaluation counts 0).
           expect(client.transport.pendingCount, 0);
           expect(broker.pendingCleanups, isEmpty);
-          int14ExpectNoLeftoverWork(await host.counts());
+        int14ExpectNoLeftoverWork(await host.counts());
           final counts = await host.counts();
           expect(counts['evaluation_event'], 0);
           // One root, created once, generation unchanged, two producers
@@ -1537,6 +1710,755 @@ void main() {
       },
     );
   }
+  test(
+    'case21 original writer holds no lease during shared HTTP, personal work proceeds',
+    () async {
+      await withHost(() async {
+        int14GoldenExpects(21);
+        final kit = _Case21Kit();
+        await kit.open(wire.wrap(host.process.invoke));
+        try {
+          final atHttp = Completer<void>(), response = Completer<void>();
+          final upload = kit.run((writer) async {
+            await writer.atomic((tx) async {
+              expect(SyncOperationAdmission.ownsCurrentSync, isTrue);
+              expect(await kit.store.leaseRow('personal_sync', tx), isNotNull);
+              await kit.put(tx, 'before');
+              expect(await writer.currentInTx(tx), isTrue,
+                  reason: 'golden transactionExecutorIdentityPreserved');
+            });
+            expect(await kit.store.leaseRow('personal_sync'), isNull,
+                reason: 'golden personalSyncHeld: false during held HTTP');
+            expect(kit.broker.pendingCleanups, isEmpty);
+            await kit.heldHttp(atHttp, response);
+            await writer.atomic((tx) async {
+              expect(await writer.currentInTx(tx), isTrue);
+              await kit.put(tx, 'after');
+            });
+          });
+          await atHttp.future;
+          final privateWork = await SyncOperationAdmission.run(
+            () async {
+              await kit.store.db.insert(
+                  'probe', {'k': 'private', 'v': '1'});
+              return true;
+            },
+            false,
+            openStore: () async => kit.store,
+          );
+          expect(privateWork, isTrue, reason: 'golden personalSaveCount: 1');
+          response.complete();
+          await upload;
+          expect(await kit.keys, containsAll(['before', 'private', 'after']));
+          int14ExpectNoLeftoverWork(await host.counts());
+        } finally {
+          await kit.close();
+        }
+      });
+    },
+  );
+
+  for (final interrupted in ['cancelAll', 'access_denial_revision_v1']) {
+    test(
+      'case21 fixed original $interrupted rejects late SQL after a fresh admission',
+      () async {
+        await withHost(() async {
+          int14GoldenExpects(21);
+          final kit = _Case21Kit();
+          await kit.open(wire.wrap(host.process.invoke));
+          try {
+            final atHttp = Completer<void>(), response = Completer<void>();
+            final upload = kit.run((writer) async {
+              await writer.atomic((tx) => kit.put(tx, 'before'));
+              await kit.heldHttp(atHttp, response);
+              await expectLater(
+                writer.atomic((tx) => kit.put(tx, 'late-interruption')),
+                throwsA(isA<AuthFenceWait>()),
+              );
+            });
+            await atHttp.future;
+            if (interrupted == 'cancelAll') {
+              await SyncOperationAdmission.cancelAll(kit.store);
+            } else {
+              await kit.store.setMeta('access_denial_revision_v1', '1');
+            }
+            response.complete();
+            await upload;
+            expect(await kit.keys, ['before'],
+                reason: 'golden lateWriteCount: 0');
+          } finally {
+            await kit.close();
+          }
+        });
+      },
+    );
+  }
+
+  test('case21 account transition during HTTP rejects the old writer',
+      () async {
+    await withHost(() async {
+      int14GoldenExpects(21);
+      final kit = _Case21Kit();
+      await kit.open(wire.wrap(host.process.invoke));
+      try {
+        final atHttp = Completer<void>(), response = Completer<void>();
+        final upload = kit.run((writer) async {
+          await writer.atomic((tx) => kit.put(tx, 'before'));
+          await kit.heldHttp(atHttp, response);
+          await expectLater(
+            writer.atomic((tx) => kit.put(tx, 'late-owner')),
+            throwsA(isA<AuthFenceWait>()),
+          );
+        });
+        await atHttp.future;
+        final controller = AuthTransitionController(
+          fence: AuthCommitFence(store: kit.store, dbUuid: _database),
+          protection:
+              M1fAuthProtection(client: kit.client, broker: kit.broker),
+        );
+        await controller.run(
+          await controller.prepare(AuthTransitionTarget.login('B', 'B-1')),
+          effect: (_) async {
+            kit.session = const ExternalAuthSession(
+              ownerId: 'B',
+              loginInstance: 'B-1',
+              usable: true,
+            );
+          },
+          readSession: kit.readSession,
+        );
+        response.complete();
+        await upload;
+        expect(await kit.keys, ['before'],
+            reason: 'golden lateWriteCount: 0');
+        int14ExpectNoLeftoverWork(await host.counts());
+      } finally {
+        await kit.close();
+      }
+    });
+  });
+
+  test('case21 account change holding personal_sync drains without deadlock',
+      () async {
+    await withHost(() async {
+      int14GoldenExpects(21);
+      final kit = _Case21Kit();
+      await kit.open(wire.wrap(host.process.invoke));
+      try {
+        final atHttp = Completer<void>(), response = Completer<void>();
+        final upload = kit.run((writer) async {
+          await writer.atomic((tx) => kit.put(tx, 'before'));
+          await kit.heldHttp(atHttp, response);
+          await writer.atomic((tx) => kit.put(tx, 'late-deadlock'));
+        });
+        final uploadDenied = expectLater(
+          upload,
+          throwsA(
+            isA<V3Failure>().having(
+              (e) => e.code,
+              'code',
+              'normal_admission_busy',
+            ),
+          ),
+        );
+        await atHttp.future;
+        final entered = Completer<void>();
+        final controller = AuthTransitionController(
+          fence: AuthCommitFence(store: kit.store, dbUuid: _database),
+          protection: kit.drainOf(entered),
+        );
+        final request =
+            await controller.prepare(AuthTransitionTarget.login('B', 'B-1'));
+        final changed = SyncOperationAdmission.runAccountChange<
+            AuthTransitionResult?>(
+          (guard) => controller.runWithAccountChangeGuard(
+            guard,
+            request,
+            effect: (_) async {
+              kit.session = const ExternalAuthSession(
+                ownerId: 'B',
+                loginInstance: 'B-1',
+                usable: true,
+              );
+            },
+            readSession: kit.readSession,
+          ),
+          null,
+          refreshScope: () async {},
+          checkMemory: () {},
+          openStore: () async => kit.store,
+        );
+        await entered.future;
+        response.complete();
+        // golden deadlockCount: 0 — a deadlock would time out here.
+        await uploadDenied.timeout(const Duration(seconds: 15));
+        expect(await changed.timeout(const Duration(seconds: 15)), isNotNull);
+        expect(await kit.keys, ['before']);
+        expect(await kit.store.leaseRow('personal_sync'), isNull,
+            reason: 'no guard bypass: the lease is released');
+      } finally {
+        await kit.close();
+      }
+    });
+  });
+
+  Future<(String, int)> case37Acquire(
+    CampaignControlClient client,
+    String owner,
+  ) async {
+    String? barrier;
+    int? generation;
+    await client.transport.execute(
+      client.transport.intent(
+        method: 'acquireStop',
+        payload: {'ownerId': owner, 'ttlMs': 60000},
+        consumerOwner: _consumer,
+        consume: (_, result) {
+          expect(result.code, 'Held');
+          barrier = result.data['barrierId'] as String?;
+          generation = result.data['generation'] as int?;
+          return ControlConsumption.metadataRegistered;
+        },
+      ),
+    );
+    return (barrier!, generation!);
+  }
+
+  ControlRequestIntent case37Release(
+    CampaignControlClient client,
+    String barrier,
+    String owner,
+    int generation,
+  ) =>
+      client.transport.intent(
+        method: 'releaseStop',
+        payload: {'barrierId': barrier, 'ownerId': owner, 'generation': generation},
+        consumerOwner: _consumer,
+        consume: (_, _) => ControlConsumption.cleanupConfirmed,
+      );
+
+  Future<int> case37Settled() async =>
+      Int14Host.laneCursors(await host.snapshot(), 'settle')['acceptedThrough']!;
+
+  test('case37 reply loss keeps one logical intent and grants nothing on replay',
+      () async {
+    await withHost(() async {
+      int14GoldenExpects(37);
+      final setup = await productSetUp();
+      try {
+        const owner = 'int14-case37-v1';
+        final acquired = await case37Acquire(setup.client, owner);
+        final before = await case37Settled();
+        final release = case37Release(
+            setup.client, acquired.$1, owner, acquired.$2);
+        expect(release.requestId, isNull);
+        host.process.dropReply = 'executeRequest';
+        await expectLater(
+            setup.client.transport.execute(release), throwsStateError);
+        expect(host.process.dropReply, isNull);
+        final firstId = release.requestId;
+        expect(firstId, isNotNull);
+        await setup.client.transport.execute(release);
+        expect(release.requestId, firstId,
+            reason: 'golden newIntentOnRetry: 0');
+        // A further replay must not grant or execute anything new.
+        await setup.client.transport.execute(release);
+        expect(await case37Settled(), before + 1,
+            reason:
+                'golden releaseLogicalIntentCountPerVariant: 1, newGrantOnReplay: 0');
+        int14ExpectNoLeftoverWork(await host.counts());
+        expect(setup.client.transport.pendingCount, 0);
+        await case39ClosedRoot(setup.client, setup.broker);
+      } finally {
+        await productTearDown(setup.store, setup.directory);
+      }
+    });
+  });
+
+  test('case37 ack reply loss keeps one logical intent', () async {
+    await withHost(() async {
+      int14GoldenExpects(37);
+      final setup = await productSetUp();
+      try {
+        const owner = 'int14-case37-v2';
+        final acquired = await case37Acquire(setup.client, owner);
+        final before = await case37Settled();
+        final release = case37Release(
+            setup.client, acquired.$1, owner, acquired.$2);
+        host.process.dropReply = 'ackRequest';
+        await expectLater(
+            setup.client.transport.execute(release), throwsStateError);
+        expect(host.process.dropReply, isNull);
+        final firstId = release.requestId;
+        expect(firstId, isNotNull);
+        await setup.client.transport.execute(release);
+        expect(release.requestId, firstId,
+            reason: 'golden newIntentOnRetry: 0');
+        expect(await case37Settled(), before + 1,
+            reason: 'golden releaseLogicalIntentCountPerVariant: 1');
+        int14ExpectNoLeftoverWork(await host.counts());
+        expect(setup.client.transport.pendingCount, 0);
+        await case39ClosedRoot(setup.client, setup.broker);
+      } finally {
+        await productTearDown(setup.store, setup.directory);
+      }
+    });
+  });
+
+  test('case37 rollback stays pending and the retry releases once', () async {
+    await withHost(() async {
+      int14GoldenExpects(37);
+      final setup = await productSetUp();
+      try {
+        const owner = 'int14-case37-v3';
+        final acquired = await case37Acquire(setup.client, owner);
+        final before = await case37Settled();
+        final armed = await host.process.command({
+          'op': 'inject_tx_failure',
+          'businessMethod': 'releaseStop',
+          'point': 'before_receipt',
+        });
+        expect(armed['ok'], true);
+        final release = case37Release(
+            setup.client, acquired.$1, owner, acquired.$2);
+        await expectLater(
+          setup.client.transport.execute(release),
+          throwsA(isA<ControlV2NativeError>()),
+        );
+        final firstId = release.requestId;
+        expect(firstId, isNotNull);
+        expect(release.retired, isFalse);
+        await setup.client.transport.execute(release);
+        expect(release.retired, isTrue);
+        expect(release.requestId, firstId,
+            reason: 'golden newIntentOnRetry: 0');
+        // Exactly one native release execution for this logical request
+        // (golden releaseLogicalIntentCountPerVariant: 1). The retry's wire
+        // reply shape is replay-suppressed, so native lane truth decides.
+        expect(await case37Settled(), before + 1);
+        int14ExpectNoLeftoverWork(await host.counts());
+        expect(setup.client.transport.pendingCount, 0);
+        await case39ClosedRoot(setup.client, setup.broker);
+      } finally {
+        await productTearDown(setup.store, setup.directory);
+      }
+    });
+  });
+
+  test('case37 B acquire versus A release never confuses owners', () async {
+    await withHost(() async {
+      int14GoldenExpects(37);
+      final setup = await productSetUp();
+      try {
+        const ownerA = 'int14-case37-a';
+        const ownerB = 'int14-case37-b';
+        final heldA = await case37Acquire(setup.client, ownerA);
+        expect((await host.counts())['barrier'], 1);
+        // B's concurrent acquire does not mint a parallel barrier and does
+        // not steal A's: it is refused while A holds. (A Busy refusal ends
+        // the attempt, so B's later acquire is a new attempt by design —
+        // the same-intent retry rule covers loss/rollback replays.)
+        final acquireB = setup.client.transport.intent(
+          method: 'acquireStop',
+          payload: {'ownerId': ownerB, 'ttlMs': 60000},
+          consumerOwner: _consumer,
+          consume: (_, result) {
+            expect(result.code, 'Busy');
+            return ControlConsumption.observed;
+          },
+          onCancelled: (_) {},
+        );
+        String? barrierB;
+        int? generationB;
+        await setup.client.transport.execute(acquireB);
+        final bidB = acquireB.requestId;
+        expect(bidB, isNotNull);
+        // Withdraw the refused head so the lane stays usable for B's real
+        // attempt below. (Already-consumed heads resolve without a callback.)
+        await setup.client.transport.cancelUnaccepted(acquireB);
+        expect((await host.counts())['barrier'], 1,
+            reason: 'no second barrier while A holds');
+        // A releases only its own barrier.
+        await setup.client.transport.execute(
+            case37Release(setup.client, heldA.$1, ownerA, heldA.$2));
+        expect((await host.counts())['barrier'], 0);
+        // B's later acquire binds B's own barrier. A cannot release it.
+        await setup.client.transport.execute(
+          setup.client.transport.intent(
+            method: 'acquireStop',
+            payload: {'ownerId': ownerB, 'ttlMs': 60000},
+            consumerOwner: _consumer,
+            consume: (_, result) {
+              expect(result.code, 'Held');
+              barrierB = result.data['barrierId'] as String?;
+              generationB = result.data['generation'] as int?;
+              return ControlConsumption.metadataRegistered;
+            },
+          ),
+        );
+        // A cannot release B's barrier: foreign is an error, never success.
+        final foreign = setup.client.transport.intent(
+          method: 'releaseStop',
+          payload: {
+            'barrierId': barrierB!,
+            'ownerId': ownerA,
+            'generation': generationB!,
+          },
+          consumerOwner: _consumer,
+          consume: (_, _) => ControlConsumption.metadataRegistered,
+          onCancelled: (_) {},
+        );
+        await expectLater(
+          setup.client.transport.execute(foreign),
+          throwsA(isA<ControlV2NativeError>()),
+          reason: 'golden foreignTreatedSuccessCount: 0',
+        );
+        // Withdraw the refused head so the settle lane stays usable.
+        await setup.client.transport.cancelUnaccepted(foreign);
+        // B releases its own barrier; everything is clean.
+        await setup.client.transport.execute(
+            case37Release(setup.client, barrierB!, ownerB, generationB!));
+        int14ExpectNoLeftoverWork(await host.counts());
+        expect(setup.client.transport.pendingCount, 0);
+        await case39ClosedRoot(setup.client, setup.broker);
+      } finally {
+        await productTearDown(setup.store, setup.directory);
+      }
+    });
+  });
+
+  test('case36 fenced future and last native pending delay root close',
+      () async {
+    await withHost(() async {
+      int14GoldenExpects(36);
+      final setup = await productSetUp();
+      try {
+        await writeOnce(setup.client, setup.broker, setup.store, 'c36');
+        // Hold two original related actuals and observe: holding Dart work
+        // creates no native side effects on its own.
+        var firstDone = false;
+        final firstGate = Completer<void>();
+        final first = setup.broker.runRelatedActual(() async {
+          await firstGate.future;
+          firstDone = true;
+        });
+        final holdGate = Completer<void>();
+        final held = setup.broker.runRelatedActual(() => holdGate.future);
+        expect((await host.counts())['barrier'], 0,
+            reason: 'golden internalBarrierCount: 0');
+        expect(firstDone, isFalse,
+            reason: 'golden actualFutureCompleted: false');
+        // Fence with an explicit native barrier of our own (settle-lane
+        // closes stay admissible until a proof is minted).
+        String? barrierId;
+        int? generation;
+        await setup.client.transport.execute(
+          setup.client.transport.intent(
+            method: 'acquireStop',
+            payload: {'ownerId': 'int14-case36', 'ttlMs': 60000},
+            consumerOwner: _consumer,
+            consume: (_, result) {
+              expect(result.code, 'Held');
+              barrierId = result.data['barrierId'] as String?;
+              generation = result.data['generation'] as int?;
+              return ControlConsumption.metadataRegistered;
+            },
+          ),
+        );
+        // Attempt completion while the raw future is pending: the end is
+        // withheld and no native close happens.
+        final blocked = setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        await expectLater(
+          blocked.timeout(const Duration(seconds: 10)),
+          throwsA(isA<TimeoutException>()),
+          reason: 'open raw future blocks completion',
+        );
+        expect(firstDone, isFalse, reason: 'golden actualEndCount: 0');
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1,
+            reason: 'golden rootGcCount: 0');
+        expect(
+          wire.methods.where((m) => m == 'finishOwnedScope'),
+          isEmpty,
+        );
+        // Complete the first raw future. The native barrier still stands:
+        // one native pending remains and the root still stands.
+        firstGate.complete();
+        await first;
+        expect(firstDone, isTrue);
+        expect((await host.counts())['barrier'], 1,
+            reason: 'golden nativePendingCount: 1');
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1,
+            reason: 'golden rootGcCount: 0');
+        // Remove the last native pending and its effect, then finish the
+        // same collection: no other owner is ever required.
+        await setup.client.transport.execute(
+          setup.client.transport.intent(
+            method: 'releaseStop',
+            payload: {
+              'barrierId': barrierId,
+              'ownerId': 'int14-case36',
+              'generation': generation,
+            },
+            consumerOwner: _consumer,
+            consume: (_, result) {
+              expect(result.code, 'Released');
+              return ControlConsumption.cleanupConfirmed;
+            },
+          ),
+        );
+        holdGate.complete();
+        await held;
+        final ready = await setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        expect(ready.state, OwnedCompletionState.ready, reason: ready.reason);
+        await setup.client.transport.finishOwnedScope(ready.proof!);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden engineRootsAfter: 0');
+        int14ExpectNoLeftoverWork(await host.counts());
+        expect(setup.client.transport.pendingCount, 0);
+        expect(setup.broker.pendingCleanups, isEmpty);
+      } finally {
+        await productTearDown(setup.store, setup.directory);
+      }
+    });
+  });
+
+  test('case41 Ready pending recovers without normal admission, then normal resumes',
+      () async {
+    await withHost(() async {
+      int14GoldenExpects(41);
+      sqfliteFfiInit();
+      SharedPreferences.setMockInitialValues({});
+      OwnershipBroker.resetEngineForTest();
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthCommitFenceBindings.productBootstrap = null;
+      AuthControlSharing.unbind();
+      final directory =
+          await Directory.systemTemp.createTemp('int14-41-');
+      final store = await CommunityStore.open(
+        path: '${directory.path}/community.db',
+        factory: databaseFactoryFfi,
+      );
+      var active = false;
+      var activeChecks = 0;
+      var session = const ExternalAuthSession(
+        ownerId: 'A',
+        loginInstance: 'A-1',
+        usable: true,
+      );
+      final sharing = SharingStatusService(
+        serverCheck: () async {
+          activeChecks++;
+          return active
+              ? SharingServerDecision.allowed
+              : SharingServerDecision.unknown;
+        },
+      );
+      AuthControlSharing.bind(
+        service: sharing,
+        mayQueryServer: sharing.mayQueryServer,
+        isSharingActive: sharing.isSharingActive,
+      );
+      await sharing.markSharingSelected();
+      AuthControlWiring.invoker = wire.wrap(host.process.invoke);
+      String? physicalSessionOwner;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+          AuthSessionWriterLatch.channel, (call) async {
+        final id = (call.arguments as Map)['lease_id'] as String;
+        if (call.method == 'authLockSessionAcquire') {
+          if (physicalSessionOwner != null && physicalSessionOwner != id) {
+            return false;
+          }
+          physicalSessionOwner = id;
+          return true;
+        }
+        if (call.method == 'authLockSessionRelease') {
+          physicalSessionOwner = null;
+          return null;
+        }
+        throw MissingPluginException();
+      });
+      final client = CampaignControlClient(
+        AuthControlWiring.invoker!,
+        newRequestId: controlV2NewNonce,
+      );
+      registerM1fAuthProduct(
+        openStore: () async => store,
+      );
+      try {
+        await store.setMeta('db_incarnation', _database);
+        await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY)');
+        await store.db.execute(AuthCommitFence.schema);
+        final boot = await AuthControlBootstrap(
+          client: client,
+          broker: OwnershipBroker.engine,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async => _database,
+        ).run();
+        expect(boot.status, ControlBootstrapStatus.ran);
+        await store.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': _database,
+          'auth_generation': 1,
+          'phase': 'stable',
+          'owner_id': 'A',
+          'login_instance': 'A-1',
+        });
+        await AuthProductLifecycle.ensureInstalled();
+        expect(activeChecks, 0);
+        // A real unfinished account change: the finish is cut, the pending
+        // row stays with the original descriptor.
+        await store.db.execute(
+          "CREATE TRIGGER fail_finish BEFORE UPDATE ON auth_authority WHEN NEW.phase!='transitioning' BEGIN SELECT RAISE(ABORT,'fixture finish cut'); END",
+        );
+        AuthAuthoritySnapshot? pending;
+        await expectLater(
+          AuthCommitFenceBindings.sessionTransitions!.apply(
+            AuthSessionChange(AuthTransitionTarget.login('B', 'B-1')),
+            effect: () async {
+              session = const ExternalAuthSession(
+                ownerId: 'B',
+                loginInstance: 'B-1',
+                usable: true,
+              );
+            },
+            readSession: () async => session,
+          ),
+          throwsA(isA<AuthStorageWait>()),
+        );
+        final row = (await AuthCommitFence(
+          store: store,
+          dbUuid: _database,
+        ).readAuthority())!;
+        expect(row.phase, AuthPhase.transitioning);
+        await store.db.execute('DROP TRIGGER fail_finish');
+        pending = row;
+        // A normal body while the pending is unresolved is refused before
+        // any native admission and starts nothing.
+        final beforeNative = wire.methods.length;
+        active = true;
+        var bodies = 0;
+        await expectLater(
+          NormalProductAuthority.run(
+            store: store,
+            owner: 'B',
+            readSession: () async => session,
+            isSharingActive: sharing.isSharingActive,
+            body: (_) async {
+              bodies++;
+            },
+          ),
+          throwsA(isA<AuthFenceWait>()),
+        );
+        expect(bodies, 0, reason: 'golden normalBodyCount: 0 while pending');
+        expect(wire.methods.length, beforeNative,
+            reason: 'pending normal fails before native admission');
+        // Recovery completes the original pending without server checks and
+        // without inventing anything.
+        active = false;
+        activeChecks = 0;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+        expect(
+          await AuthProductLifecycle.start(readSession: () async => session),
+          AuthStartupRecovery.completed,
+        );
+        final after = (await AuthCommitFence(
+          store: store,
+          dbUuid: _database,
+        ).readAuthority())!;
+        expect(after.phase, AuthPhase.stable);
+        expect(after.generation, pending.generation);
+        expect(after.row['last_completed_op_id'], pending.pendingOpId);
+        expect(after.ownerId, 'B');
+        expect(activeChecks, 0,
+            reason: 'golden recoveryWaitsForActiveConsent: false');
+        expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+        expect(client.transport.pendingCount, 0);
+        // Gap fill beyond the vertical: the first normal body after
+        // recovery runs and commits; nothing frozen, nothing invented.
+        final tablesBefore = (await store.db.query('sqlite_master'))
+            .map((r) => r['name'])
+            .toSet();
+        AuthCommitFenceBindings.businessUnits = M1fAuthBusinessUnits(
+          client: client,
+          newId: controlV2NewNonce,
+          broker: OwnershipBroker.engine,
+        );
+        active = true;
+        // The account change left B's dataset context behind; refresh it the
+        // way the real change path would before normal work resumes.
+        await store.setContext({
+          'dataset_key': 'dataset',
+          'consent_grant_id': 'grant',
+          'connection_id': 'connection',
+          'writer_epoch': 1,
+          'contributor_fingerprint': sha256
+              .convert(utf8.encode('sr-community-account|v1|B'))
+              .toString()
+              .substring(0, 32),
+        });
+        await NormalProductAuthority.run(
+          store: store,
+          owner: 'B',
+          readSession: () async => session,
+          isSharingActive: sharing.isSharingActive,
+          body: (authority) async {
+            await authority.atomic((tx) async {
+              await tx.insert('probe', {'k': 'resumed'});
+            });
+          },
+        );
+        expect(
+          await store.db.query('probe'),
+          hasLength(1),
+          reason: 'golden normalBodyCount: 1',
+        );
+        final tablesAfter = (await store.db.query('sqlite_master'))
+            .map((r) => r['name'])
+            .toSet();
+        expect(tablesAfter, tablesBefore,
+            reason: 'golden newFrozenRequestCount: 0');
+        final still = (await AuthCommitFence(
+          store: store,
+          dbUuid: _database,
+        ).readAuthority())!;
+        expect(still.generation, pending.generation,
+            reason: 'golden unverifiedUuidCreationCount: 0');
+        expect(still.ownerId, 'B');
+        expect(still.stamp, after.stamp,
+            reason: 'the normal body invents no auth state');
+        expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+        int14ExpectNoLeftoverWork(await host.counts());
+        // The DB-reset InProgress original-target variant needs the
+        // OWNER/provenance target SOURCE (next Dart SHA): the Ready variant
+        // and the post-recovery normal write above are fully verified, but
+        // the case stays NOT_IMPLEMENTED until that variant lands.
+        markTestSkipped(
+          'NOT_IMPLEMENTED: db_reset InProgress original target SOURCE 대기 — '
+          'OWNER/provenance 접점',
+        );
+      } finally {
+        messenger.setMockMethodCallHandler(
+            AuthSessionWriterLatch.channel, null);
+        AuthControlWiring.invoker = null;
+        AuthControlSharing.unbind();
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+        AuthCommitFenceBindings.productBootstrap = null;
+        if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
+        await directory.delete(recursive: true);
+      }
+    });
+  });
+
   for (final entry in const [
     (15, 'unselected_phone_all_three_native_gates',
         'NOT_IMPLEMENTED(통합 뒤 실행): 실제 FLOW SharingStatusService의 미선택 판정 + '
@@ -1544,9 +2466,6 @@ void main() {
     (16, 'auth_preparation_does_not_require_active_consent',
         'NOT_IMPLEMENTED(통합 뒤 실행): 실제 FLOW 서비스의 mayQueryServer/isSharingActive '
         '구분 + typed-v2 위 auth 준비 제품 경로 필요 — FLOW 갈래 소유이므로 이 브랜치로 가져오지 않음'),
-    (21, 'original_revision_normal_writer_and_lock_order',
-        'NOT_IMPLEMENTED: UPLOAD normal writer 실제 경로 + HTTP 구간(서버 없음) — '
-        '제품 client typed-v2 이행(c8155631)으로 host 진입은 해소됨, UPLOAD 이행 대기'),
   ]) {
     test('case${entry.$1} ${entry.$2}', () {
       int14GoldenExpects(entry.$1);
@@ -1554,19 +2473,199 @@ void main() {
     });
   }
 
+  test(
+    'case44 normal and db-observed root lifetimes close cleanly',
+    timeout: const Timeout(Duration(minutes: 60)),
+    () async {
+      await withHost(() async {
+        int14GoldenExpects(44);
+        sqfliteFfiInit();
+        bindSelectedSharingFixture();
+        final directory = await Directory.systemTemp.createTemp('int14-44-');
+        final shared = await CommunityStore.open(
+          path: '${directory.path}/community.db',
+          factory: databaseFactoryFfi,
+        );
+        try {
+          await shared.db.execute(AuthCommitFence.schema);
+          await shared.db.execute(
+            'CREATE TABLE IF NOT EXISTS probe(k TEXT PRIMARY KEY)',
+          );
+          await shared.db.insert('auth_authority', {
+            'id': 1,
+            'format_version': 1,
+            'db_incarnation': _database,
+            'auth_generation': 1,
+            'phase': 'stable',
+            'owner_id': 'A',
+            'login_instance': 'A-1',
+          });
+          var bootstrappedOnce = false;
+          Future<(CampaignControlClient, OwnershipBroker)> freshEngine() async {
+            final broker = OwnershipBroker();
+            final client = CampaignControlClient(
+              wire.wrap(host.process.invoke),
+              newRequestId: controlV2NewNonce,
+              broker: broker,
+            );
+            await host.process.command({
+              'op': 'new_session',
+              'kind': 'engine',
+            });
+            if (!bootstrappedOnce) {
+              final bootstrapped = await AuthControlBootstrap(
+                client: client,
+                broker: broker,
+                newId: controlV2NewNonce,
+                bootstrapDb: () async {
+                  await shared.setMeta('db_incarnation', _database);
+                  return _database;
+                },
+              ).run(endCapabilityOnFailure: true);
+              expect(
+                bootstrapped.status,
+                ControlBootstrapStatus.ran,
+                reason: 'bootstrap once',
+              );
+              bootstrappedOnce = true;
+            }
+            return (client, broker);
+          }
+
+          Future<void> writeOnce(
+            CampaignControlClient client,
+            OwnershipBroker broker,
+            String key,
+          ) =>
+              M1fAuthBusinessUnits(
+                client: client,
+                newId: controlV2NewNonce,
+                broker: broker,
+              ).withUnit(_database, (execution) async {
+                final fence =
+                    AuthCommitFence(store: shared, dbUuid: _database);
+                final ticket = await fence.captureTicket(
+                  readSession: () async => const ExternalAuthSession(
+                    ownerId: 'A',
+                    loginInstance: 'A-1',
+                    usable: true,
+                  ),
+                  execution: execution,
+                );
+                await fence.withAuthWrite(
+                  ticket: ticket,
+                  action: (tx, _) async {
+                    await tx.insert('probe', {'k': key});
+                  },
+                );
+              });
+
+          Future<void> closeRoot(
+            CampaignControlClient client,
+            OwnershipBroker broker,
+          ) async {
+            final result = await broker.prepareOwnedCompletion(
+              broker.nativeCompletionBinding,
+            );
+            expect(result.state, OwnedCompletionState.ready,
+                reason: result.reason);
+            await client.transport.finishOwnedScope(result.proof!);
+            expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0);
+          }
+
+          // Phase 1: 1000 normal controlled-disposal root lifetimes.
+          var normalCompleted = 0;
+          for (var i = 0; i < 1000; i++) {
+            final setup = await freshEngine();
+            await writeOnce(setup.$1, setup.$2, 'n$i');
+            await closeRoot(setup.$1, setup.$2);
+            expect(setup.$1.transport.pendingCount, 0);
+            expect(setup.$2.pendingCleanups, isEmpty);
+            normalCompleted++;
+          }
+          expect(normalCompleted, 1000,
+              reason: 'golden normalCompletedCount: 1000');
+          // Phase 2: a db-observed close notifies once and closes cleanly.
+          {
+            final setup = await freshEngine();
+            var notified = false;
+            final client = setup.$1, broker = setup.$2;
+            await M1fAuthBusinessUnits(
+              client: client,
+              newId: controlV2NewNonce,
+              broker: broker,
+            ).withUnit(_database, (execution) async {
+              final fence = AuthCommitFence(store: shared, dbUuid: _database);
+              final ticket = await fence.captureTicket(
+                readSession: () async => const ExternalAuthSession(
+                  ownerId: 'A',
+                  loginInstance: 'A-1',
+                  usable: true,
+                ),
+                execution: execution,
+              );
+              await shared.db.delete(
+                'meta',
+                where: 'key=?',
+                whereArgs: ['db_incarnation'],
+              );
+              try {
+                await fence.withAuthWrite(
+                  ticket: ticket,
+                  action: (tx, _) async {
+                    await tx.insert('probe', {'k': 'observed-0'});
+                  },
+                );
+              } on AuthDbObservedMismatch {
+                notified = true;
+                rethrow;
+              }
+            }).then((_) {}, onError: (_) {});
+            expect(notified, isTrue);
+            expect(wire.stageCountByBusiness['dbResetObserved'], 1);
+            await closeRoot(client, broker);
+            int14ExpectNoLeftoverWork(await host.counts());
+            expect(client.transport.pendingCount, 0);
+            expect(broker.pendingCleanups, isEmpty);
+            // Further db-observed closes need the InProgress fence resolved
+            // (original DB-reset target from OWNER/provenance): a second
+            // mismatch attempt is fenced, not silently passed.
+            var blocked = false;
+            try {
+              final setup2 = await freshEngine();
+              await writeOnce(setup2.$1, setup2.$2, 'blocked-probe');
+            } on ControlError {
+              blocked = true;
+            } on AuthFenceWait {
+              blocked = true;
+            }
+            expect(blocked, isTrue,
+                reason: 'unresolved InProgress fence blocks further normal work');
+          }
+          // The blocked probe above intentionally leaves one unresolved
+          // native head: the fence holds it for the real reset flow instead
+          // of silently dropping it. Cleanliness was asserted before it.
+          markTestSkipped(
+            'NOT_IMPLEMENTED: 1000회 db-관측 soak은 InProgress fence 해소(원 DB-reset '
+            'target SOURCE — OWNER/provenance 접점)가 필요해 1회 실측 + 차단 확인까지만 '
+            '진행. normal 1000회는 PASS 상당으로 완료.',
+          );
+        } finally {
+          if (shared.db.isOpen) {
+            await CommunityStore.closeForTest(shared.path);
+          }
+          await directory.delete(recursive: true);
+          AuthControlSharing.unbind();
+        }
+      });
+    },
+  );
+
   // optlink-3 additions (contract 1a92ac90 merged via dcf1cb38): 39 is
   // implemented above; the rest stay NOT_IMPLEMENTED with the missing piece.
   for (final entry in const [
-    (36, 'barrier_fenced_future_and_last_native_pending_delay_root',
-        'NOT_IMPLEMENTED: Dart raw-Future 보유 + 관련 finalizer 수집기 경로의 barrier variant — Dart 담당 몫'),
-    (37, 'barrier_original_release_faults_and_supersession_race',
-        'NOT_IMPLEMENTED: B-경합 포함 release fault 매트릭스의 Dart 절차 — Dart 담당 몫'),
-    (41, 'limited_original_recovery_never_waits_for_normal_admission',
-        'NOT_IMPLEMENTED: 제한 복구의 auth lifecycle/pending source 절차 — Dart 담당 몫'),
     (43, 'corrupt_control_unselected_zero_and_personal_separation',
         'NOT_IMPLEMENTED: FLOW/OWNER 진입점 + lazy native 경계 필요 — FLOW·OWNER 갈래 몫'),
-    (44, 'barrier_normal_and_db_observed_1000_real_root_closures',
-        'NOT_IMPLEMENTED: 일반 1000 + DB-관측 1000 root 수명 soak — Dart 담당 몫'),
   ]) {
     test('case${entry.$1} ${entry.$2}', () {
       int14GoldenExpects(entry.$1);
