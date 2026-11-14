@@ -28,6 +28,7 @@ Map<String, Object?> _reply({
   'challenge': null,
   'recoveryConsumerOwner': null,
   'sourceCheckId': null,
+  'nativeIntake': null,
 };
 Map<String, Object?> _program(String kind) => {
   'kind': kind,
@@ -228,6 +229,7 @@ void main() {
         'current': null,
         'keyState': 'absent',
         'existingKeyId': null,
+        'existingPublicKeyJwk': null,
       };
       expect(
         ControlRecoverySequenceReply.fromWire(raw),
@@ -240,14 +242,30 @@ void main() {
       });
       expect(present, isA<ExistingRecoverySequence>());
       expect((present as ExistingRecoverySequence).current, 0);
+      final keys =
+          jsonDecode(
+                File(
+                  'contracts/campaign-control-v2/frozen-key-vectors.json',
+                ).readAsStringSync(),
+              )
+              as Map;
       final existingKey = ControlRecoverySequenceReply.fromWire({
         ...raw,
         'keyState': 'present',
-        'existingKeyId': 'original-key',
+        'existingKeyId': keys['canonicalJwkSha256'],
+        'existingPublicKeyJwk': keys['publicKeyJwk'],
       });
       expect(existingKey, isA<MissingRecoverySequence>());
       expect(existingKey.keyState, RecoveryKeyState.present);
-      expect(existingKey.toString(), isNot(contains('original-key')));
+      expect(existingKey.existingPublicKeyJwk, keys['publicKeyJwk']);
+      expect(
+        existingKey.toString(),
+        isNot(contains(keys['canonicalJwkSha256'] as String)),
+      );
+      expect(
+        () => existingKey.existingPublicKeyJwk!['x'] = 'changed',
+        throwsUnsupportedError,
+      );
     },
   );
   test(
@@ -261,6 +279,7 @@ void main() {
         'current': null,
         'keyState': 'absent',
         'existingKeyId': null,
+        'existingPublicKeyJwk': null,
       };
       for (final delta in [
         {'current': 0},
@@ -275,6 +294,43 @@ void main() {
           throwsA(isA<ControlV2ProtocolError>()),
         );
       }
+    },
+  );
+  test(
+    'native intake is four namespace reads, unknown inspection is never absent',
+    () {
+      expect(ControlRecoveryReply.fromWire(_reply()).nativeIntake, isNull);
+      for (final state in RecoveryIntakeReadStatus.values) {
+        final raw = {
+          ..._reply(),
+          'nativeIntake': {
+            'version': 1,
+            'reads': {
+              for (final key in [
+                'nativeValidControlRow',
+                'creatorReceipt',
+                'activationTrace',
+                'currentGenerationTrace',
+              ])
+                key: state.name,
+            },
+          },
+        };
+        final native = ControlRecoveryReply.fromWire(raw).nativeIntake!;
+        expect(native.reads, hasLength(4));
+        expect(native.reads.values, everyElement(state));
+        expect(() => native.reads.clear(), throwsUnsupportedError);
+        final changed = Map.of((raw['nativeIntake'] as Map))..remove('reads');
+        expect(
+          () => NativeRecoveryIntake.fromWire(changed),
+          throwsA(isA<ControlV2ProtocolError>()),
+        );
+      }
+      final old = _reply()..remove('nativeIntake');
+      expect(
+        () => ControlRecoveryReply.fromWire(old),
+        throwsA(isA<ControlV2ProtocolError>()),
+      );
     },
   );
 }

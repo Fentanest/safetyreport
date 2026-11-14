@@ -270,7 +270,22 @@ class OwnershipBroker {
   static OwnershipBroker engine = OwnershipBroker();
   static void resetEngineForTest() => engine = OwnershipBroker();
 
-  final ControlStorageScope _relatedStorage = ControlStorageScope.create();
+  late final ControlStorageScope _relatedStorage = ControlStorageScope.create(
+    onCompletionProgress: _notifyCompletionProgress,
+  );
+  final _completionProgress = StreamController<int>.broadcast(sync: true);
+  int _completionProgressRevision = 0;
+
+  /// Observation-only wakeups from original actual/source/cleanup progress.
+  /// Listening cannot publish progress, mint proof or admit an operation.
+  Stream<int> get completionProgress => _completionProgress.stream;
+  void _notifyCompletionProgress() {
+    _completionProgressRevision++;
+    if (_completionProgress.hasListener) {
+      _completionProgress.add(_completionProgressRevision);
+    }
+  }
+
   late final OriginalRelatedCloseSource relatedCloseSource =
       OriginalRelatedCloseSource._(this, _relatedStorage);
   final Set<Future<void>> _rootInvocations = {}, _finalizers = {};
@@ -295,6 +310,7 @@ class OwnershipBroker {
       invoke ?? controlV2MethodChannelInvoker(),
       newNonce: newNonce ?? controlV2NewNonce,
       onStatus: _observeControlStatus,
+      onRetired: _notifyCompletionProgress,
     );
   }
 
@@ -318,17 +334,32 @@ class OwnershipBroker {
     );
   }
 
-  Future<T> runOwnedSource<T>(Future<T> Function() rawStart) {
+  Future<T> runOwnedSource<T>(Future<T> Function() rawStart) =>
+      _runOwnedSource(rawStart, completionFinalizer: false);
+
+  /// The finish attempt is enrolled normally, but its own success/failure is
+  /// not independent progress that may recursively retry itself.
+  Future<T> runOwnedCompletionFinalizer<T>(Future<T> Function() rawStart) =>
+      _runOwnedSource(rawStart, completionFinalizer: true);
+
+  Future<T> _runOwnedSource<T>(
+    Future<T> Function() rawStart, {
+    required bool completionFinalizer,
+  }) {
     if (_engineSealed) {
       return Future.error(const ControlV2Wait('engine_scope_closed'));
     }
     final done = Completer<void>();
     _rootInvocations.add(done.future);
     _ownerRevision++;
-    return _relatedStorage.run(rawStart).whenComplete(() {
+    final actual = completionFinalizer
+        ? _relatedStorage.runCompletionFinalizer(rawStart)
+        : _relatedStorage.run(rawStart);
+    return actual.whenComplete(() {
       _rootInvocations.remove(done.future);
       _ownerRevision++;
       done.complete();
+      if (!completionFinalizer) _notifyCompletionProgress();
     });
   }
 
@@ -960,6 +991,7 @@ class OwnershipBroker {
     if (op.parent != null) op.parent!.workVersion++;
     _worker?.ownedOps.remove(op);
     if (!op.ownerDone.isCompleted) op.ownerDone.complete();
+    _notifyCompletionProgress();
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.owner,
       RuntimeDiagStage.ended,

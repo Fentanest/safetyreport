@@ -2720,16 +2720,94 @@
       "additionalProperties": false
     },
     "args_cancelUnaccepted": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/requestHandle"
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "handle": {
+              "$ref": "#/$defs/requestHandle"
+            }
+          },
+          "required": [
+            "handle"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "type": "object",
+              "properties": {
+                "protocol": {
+                  "const": 2
+                },
+                "ledgerEpoch": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "processEpoch": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "rootId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "producer": {
+                  "enum": [
+                    "dartRoot",
+                    "nativeDispatcher"
+                  ]
+                },
+                "producerCapability": {
+                  "$ref": "#/$defs/capability"
+                },
+                "intentOrdinal": {
+                  "$ref": "#/$defs/positive"
+                },
+                "intentNonce": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "consumerOwner": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "lane": {
+                  "enum": [
+                    "work",
+                    "settle"
+                  ]
+                },
+                "intentTicket": {
+                  "$ref": "#/$defs/intentTicket"
+                }
+              },
+              "required": [
+                "protocol",
+                "ledgerEpoch",
+                "processEpoch",
+                "rootId",
+                "producer",
+                "producerCapability",
+                "intentOrdinal",
+                "intentNonce",
+                "consumerOwner",
+                "lane",
+                "intentTicket"
+              ],
+              "additionalProperties": false
+            },
+            "unassignedPhase": {
+              "enum": [
+                "cancel",
+                "ack"
+              ]
+            }
+          },
+          "required": [
+            "ticket",
+            "unassignedPhase"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "handle"
-      ],
-      "additionalProperties": false
+      ]
     },
     "args_status": {
       "type": "object",
@@ -5242,7 +5320,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.3",
+  "contractRevision": "optlink-4.4",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5678,7 +5756,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_Q1_SOURCE_COVERAGE",
+  "x-reviewStatus": "FROZEN_UNASSIGNED_TICKET_CANCEL",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6460,7 +6538,13 @@
     ],
     "oldDefinitionsSha256": "5d91c37fe1ad7b57c469910b17e858c5329b6258c0965f51e51d1687485af408",
     "oldWireExamplesSha256": "8756a63a3c324fc6765d6257156777fd00bba2f1f8273aeaef9297721a7e5b4b",
-    "original45Sha256": "fce84b006e44e34c8244925458d3bb0e1d3415b6b0589cd091f45f6b99adf1c1"
+    "original45Sha256": "fce84b006e44e34c8244925458d3bb0e1d3415b6b0589cd091f45f6b99adf1c1",
+    "changedDefinitions": {
+      "args_cancelUnaccepted": {
+        "originalSha256": "7822de53bf6d92ba01e8cbf4d694b1e3ff37c893eb925186b3294f5808646fbe",
+        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase"
+      }
+    }
   },
   "x-sourceEvidenceRules": {
     "authority": "OWNER actual strict local evidence -> CONTROL private verifier/encoder; native does not read OWNER creation journals or inspect Dart heap",
@@ -7117,6 +7201,76 @@
           ]
         }
       }
+    },
+    "ticket44_issue_then_native_stop_admission": {
+      "args": {
+        "const": {
+          "stopCauses": [
+            "worker_deadline",
+            "wm_onStopped"
+          ],
+          "hostAction": "stop_admission"
+        }
+      }
+    },
+    "ticket44_cancel_original_unassigned_then_ack_and_finish": {
+      "args": {
+        "const": {}
+      }
+    },
+    "ticket44_assigned_and_execute_race": {
+      "args": {
+        "const": {
+          "winners": [
+            "stage",
+            "execute",
+            "cancel"
+          ]
+        }
+      }
+    },
+    "ticket44_foreign_and_changed_ticket": {
+      "args": {
+        "const": {
+          "fields": [
+            "session",
+            "root",
+            "producer",
+            "consumer",
+            "nonce",
+            "capability",
+            "extra_payload"
+          ]
+        }
+      }
+    },
+    "ticket44_reply_loss_cancel_ack_replay": {
+      "args": {
+        "const": {
+          "losses": [
+            "cancel_after_commit",
+            "ack_after_commit",
+            "rollback_before_cancel_commit"
+          ]
+        }
+      }
     }
+  },
+  "x-unassignedTicketCancellation": {
+    "method": "cancelUnaccepted",
+    "variant": "{ticket,unassignedPhase:cancel|ack};old {handle} unchanged",
+    "counts": "business24/channel12,new endpoint0",
+    "eligibility": "native authentic original session/attachment/root/producer/capability/signed consumer tuple;exact producer.current ticket and native unassigned proof(no assignedSeq/matching staged head/receipt/committed result)",
+    "cancelCommit": "same tx retire producer ordinal,clear current,create bounded pending-cancel marker in existing producer/lane row;no r2 handle/seq/head/business receipt/grant",
+    "ackCommit": "after original consumer records definitive Cancelled/no reservation/body/native effect for this ticket,ack exact ticket with same endpoint;clear pending pin,keep bounded acked replay cache until next issue or actual root close",
+    "response": "cancel => existing Cancelled,accepted:true,grant:false,ticket, intentState:retired; ack=>existing Acked same fields; retries replay corresponding cached original response",
+    "replayRetention": "one ticket marker per producer/lane;no new issue on that slot until ack. Next issue may collect acked cache;old later calls return Retired (not new cancellation evidence). Normal source cannot advance/finish while cancel/ack unknown",
+    "closing": "live stopped-admission session permits both phases,never stage/issue fresh work;detached/foreign session unchanged reject. Root requires current empty AND no pending unassigned cancellation,ordinary queues/resources/refs closed;private collector waits definite ack and actual join",
+    "race": "stage/execute wins=>InvalidTransition accepted:false/no mutation for ticket variant;resolve original assigned handle then old handle cancel/consume/ACK or committed-result consume/actual cleanup/ACK;cancel wins=>late stage/execute0",
+    "errorCodes": "existing Invalid/Foreign/IntentOwnerMismatch/CompletionMismatch/Stale/Retired/InvalidTransition/Unavailable/Fault/StorageWait only;unknown accepted:null never local success",
+    "digest": "canonical exact ticket+unassignedPhase per phase;phase transition is separate ack operation,same phase changed payload rejects;cancelled ticket/core cache pinned to original identity",
+    "producerState": "retired ordinal advances,issued unchanged,lane acceptedThrough/nextSeq unchanged;other producers heads untouched. At most one unacked or acked cancellation cache per producer/lane,old acked cache collected on next issue/root close,limits unchanged",
+    "nativeCause": "actual worker deadline8min/onStopped calls original stopAdmission same serial while Dart alive;not pending-ignoring collector finish",
+    "ios": "actual existing lifetime fix;not D227 recovery deferred"
   }
 }

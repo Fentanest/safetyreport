@@ -96,15 +96,8 @@ Future<void> runFixedCommunityBackground() async {
   DartPluginRegistrant.ensureInitialized();
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
   final broker = OwnershipBroker.engine;
-  final pending = broker.pendingWorkerFinish;
-  if (pending != null) {
-    await sendWorkerFinish(
-      channel,
-      pending,
-      OwnedDispatchOutcome(pending.finishOutcome!),
-    );
-    return;
-  }
+  // Retries belong to sendWorkerFinish's original session progress listener.
+  // A new engine cannot inherit another isolate's pending memory packet.
   Map<String, Object?> input;
   try {
     input = await readWorkerReady(channel);

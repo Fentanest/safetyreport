@@ -29,6 +29,43 @@
 - worker isolate 진입용 공유 service 단일 접점(`installSharingScopeForBackground`) + D225 세 상태 문서(모름≠비활성).
 - 시험: 진입·분배·게이트·복원·설정·카드·다시불러오기 묶음과 변이 사살(M2·M3·M4·M9) 확인, `flutter analyze` 0.
 
+## 2026-11-15 — 원 worker의 실제 cleanup 진행 뒤 자동 재진입
+
+- 원 session에 listener를 선등록하고 실제 source/manager/cleanup·요청 ACK 진행이 오면 같은 worker finish를 single-flight로 재시도한다. 진행 중 사건은 revision으로 보존하고 다음 시도에 넘기며 타이머·polling·새 작업은 쓰지 않는다.
+- 새 isolate의 메모리 pending 재조회 방어 분기를 제거했다. 실패한 completion finalizer 자체는 재시도 사건으로 세지 않고, 성공한 원 extra-close는 재실행하지 않는다. 실제 manager receipt와 원 proof 검증은 유지한다.
+- 실제 Native rollback 해소·stop 뒤 회복·자기 spin 방지·성공 후 늦은 전송 방지를 포함한 관련71건 통과, 진행 listener 제거 변이2건 검출, 선택 분석0. Native 진행 통지·terminal 결과 전달의 4.6 연결은 별도 후속이다.
+
+## 2026-11-15 — 원 worker cleanup 해소 뒤 finish 재진입의 실패 회귀
+
+- 실제 Kotlin worker Session/SQLite에서 원 releaseStop의 before-receipt rollback으로 cleanup을 보류하고, 그 뒤 같은 원 intent의 release를 실제 성공시키는 회귀를 추가했다.
+- 원 cleanup0·native barrier0으로 해소돼도 finish 전송0, Dart finishPending·native root1/scopeClosed=false로 남는 현재 결손을 실패 상태로 고정했다. native 큐 통지와 별개인 Dart 원 진행 사건의 자동 재진입 수리는 후속이다.
+
+## 2026-11-15 — native 원 cleanup 확인 수리의 실제 통합 재검증
+
+- 고정 native 48394ea7에서 앞서 실패하던 execute 승자 경합을 같은 Dart 시험으로 재실행했다. participant는 stop 뒤1, 원 결과 ACK 뒤1로 보존되고 원 cleanup ACK 뒤0으로 회수된다. root·pending도0이다.
+- 실제7경로 모두 통과했고, 재시작14·owned completion·lane/transport를 포함한 관련81건이 기존 기대값 그대로 통과했다. worker pending 뒤 재진입과 engine 소실 처분은 별도 미완료 범위다.
+
+## 2026-11-15 — 실제 live-closing 통합과 실행 승자의 cleanup 실패 재현
+
+- 고정 Kotlin 7ab34e01 host와 실제 Dart 제품 경로로 원 ticket·issue 응답 유실·취소/ACK 유실·stage 승자·변경 replay 거절 여섯 경로의 root·pending·body/SQL0을 확인했다. 원 소비자 callback 반환 뒤 ACK가 실행됨을 관찰했다.
+- execute가 Reserved를 먼저 commit한 경합에서는 native stop 뒤 participant1이 원 결과 ACK 직후0으로 회수돼 원 cleanup이 Foreign을 받고 root1·Dart cleanup1로 남는다. 해당 시험은 성공 기대를 유지해 실패 상태로 보존했으며, native 수리 SHA 뒤 다시 실행한다. Foreign을 성공으로 바꾸거나 원 결과를 버리지 않았다.
+
+## 2026-11-15 — 원 ticket의 live-closing 취소·ACK 연결
+
+- 배정 전 원 ticket은 stage를 다시 시도하지 않고 기존 취소 채널의 cancel/ack 두 phase로 정리한다. 원 소비자가 취소 결과를 등록한 뒤에만 ACK하며, 응답 유실·rollback·다른 ticket 응답은 원 pending을 보존한다.
+- stage/execute가 먼저 이겼다면 원 sequence를 resolve해 기존 handle 취소 또는 committed replay 소비·ACK로 잇는다. ticket 취소를 business grant·결과 폐기로 바꾸지 않는다. 발급 전 입증된 로컬 요청은 native 호출 없이 억제한다.
+- 프로토콜 대역 8건과 관련 회귀를 합쳐 87건 통과, 변경 분석0 및 ACK 전 pending 제거 변이를 검출했다. 새 실제 Kotlin stopAdmission 통합과 engine 소실 후 처분은 미실행·미구현 범위로 구분한다.
+
+## 2026-11-15 — unassigned 취소의 live-closing 프로토콜 실패 회귀
+
+- 기존 요청이 발급됐지만 배정되지 않은 채 native admission이 닫히는 경우의 원 ticket cancel/ack와 응답 유실·stage 승자·다른 ticket 응답 거절을 프로토콜 대역 시험으로 고정했다. 현 구현에서 5건이 실패한다.
+- 실제 Kotlin stopAdmission/SQLite 통합은 새 host 구현 후 실행하며, 이 시험을 native 실행 증거로 세지 않는다. engine 소실 뒤 native 처분은 아직 미확정 범위다.
+
+## 2026-11-15 — 복구 4.3 관찰 DTO와 시험 profile 정렬
+
+- 동결 계약 4.3의 native 원 intake 네 상태와 읽기 전용 공개 JWK를 typed 관찰로 노출한다. 미확인 intake를 absent로 채우거나 키 지문을 서버 UUID로 취급하지 않는다. 옛 필드 누락 응답은 엄격히 거절한다.
+- 시험 profile을 정확한 4.3 revision·review 상태에 맞췄다. D227·D228 선택과 실행/보류 집계는 유지하며 DTO/profile 관련 38건을 확인했다. 실제 승인 source·서명 검증·복구 실행 완료를 뜻하지 않는다.
+
 ## 2026-11-15 — 인증 설치 관측과 원 bootstrap 수명 시험
 
 - typed 이행에서 빠진 인증 업무 caller scope를 복원했다. 실제 v2 reserveUnit 호출에서 auth_business·install·양수 run 및 run별 unit 1개를 확인하며 기존 진단 필드를 유지한다.
