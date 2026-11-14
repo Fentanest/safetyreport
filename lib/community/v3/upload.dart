@@ -14,6 +14,7 @@ import 'campaign_target.dart';
 import 'legacy_outbox.dart';
 import 'product_authority.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
+import 'binding_recovery.dart';
 import '../ownership/upload_gate.dart';
 export 'settlement.dart';
 
@@ -799,6 +800,48 @@ class V3Upload {
     for (final entry in batches.entries) {
       await fence();
       final id = entry.key.substring('batch:'.length), body = entry.value;
+      final originalEvent = _singleEvent(body);
+      if (purpose == 'upload' &&
+          headNamespace.isEmpty &&
+          binding != null &&
+          body['purpose'] == 'upload' &&
+          body['consent_grant_id'] == binding['consent_grant_id'] &&
+          (body['connection_id'] != binding['connection_id'] ||
+              body['writer_epoch'] != binding['writer_epoch']) &&
+          !await v3IsInactive(state, id) &&
+          eventAllowed(id)) {
+        final recovered = await V3BindingRecovery(
+          state: state,
+          api: api,
+          current: current,
+          now: now,
+        ).resolve(id, dataset: datasetKey, owner: accountId, binding: binding);
+        if (recovered.disposition == V3BindingDisposition.notReceived) {
+          await _transition(id, body, await state.read('ack:$id'), (tx) async {
+            await tx.write('superseded:$id', body);
+            await tx.remove('batch:$id');
+          });
+        } else {
+          final source = originalEvent?['source_report_id'];
+          final changedInput = inputs.any(
+            (input) =>
+                input['source_report_id'] == source &&
+                ((input['raw'] as Map?)?['sha256'] !=
+                        (originalEvent?['raw'] as Map?)?['sha256'] ||
+                    input['supplement_sha256'] !=
+                        originalEvent?['supplement_sha256']),
+          );
+          if (source is String &&
+              (!changedInput ||
+                  recovered.disposition == V3BindingDisposition.unresolved)) {
+            waitingSources.add(source);
+          }
+          if (recovered.disposition != V3BindingDisposition.complete) {
+            result['waiting'] = result['waiting']! + 1;
+          }
+        }
+        continue;
+      }
       final inactive = await v3IsInactive(state, id);
       final cached = inactive ? null : await state.read('ack:$id');
       final decision = await _decide(

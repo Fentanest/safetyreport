@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../attestation/handshake.dart';
 import '../attestation/upload_session_cache.dart';
 import 'persistence.dart' show SecureAttestationPending;
+import 'wire.dart' show v3HashForRequest;
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import '../ownership/upload_gate.dart';
@@ -34,6 +35,27 @@ class V3Failure extends AttestationExchangeFailure {
   final int? httpStatus;
   final bool queueHold;
   final bool definitiveOwnershipRejection;
+}
+
+/// Created only after this transport received an HTTP response. A local gate
+/// throwing the same public error code is not a server disposition.
+final class V3ServerFailure extends V3Failure {
+  const V3ServerFailure._(
+    super.code, {
+    required super.retryable,
+    super.httpStatus,
+    super.queueHold,
+    super.definitiveOwnershipRejection,
+    super.mode,
+    super.reason,
+    super.retryAfter,
+    required this.route,
+    required this.requestId,
+    required this.requestDigest,
+    required this.serverTrace,
+  });
+  final String route;
+  final String? requestId, requestDigest, serverTrace;
 }
 
 abstract class V3Api {
@@ -529,8 +551,16 @@ class V3Http
           // A late denial for S0 cannot clear the newly issued S1.
           await SecureAttestationPending.rejectUploadSession(rejectedSession);
         }
-        throw V3Failure(
+        throw V3ServerFailure._(
           publicCode,
+          route: route,
+          requestId: body['request_id'] as String?,
+          requestDigest: route == 'community-ingest-v3'
+              ? v3HashForRequest(body)
+              : null,
+          serverTrace: e['request_id'] is String
+              ? e['request_id'] as String
+              : null,
           definitiveOwnershipRejection: definitiveOwnership,
           httpStatus: response.statusCode,
           queueHold:
