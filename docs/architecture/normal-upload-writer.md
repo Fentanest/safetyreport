@@ -54,3 +54,27 @@ priority 한 열은 idempotent migration하고 원 행을 덮지 않는다. 동�
 상태를 묶고 있었다. 새 시험은 실제 절단점을 고정(발견 성공→전송 시 missing)하고,
 원본이 없을 때 전송0·retry3/exhausted·영속 due까지 기다림·실제 복원 뒤 재전송을 단언한다.
 기대값만 바꾸지 않았으며 재시도 시각을 강제 reset하는 대안도 넣지 않았다.
+
+## 수집 중 pump와 최종 배출
+
+FLOW의 process-local `SyncSqlParticipation`만 사용한다. `SyncEngine.withCollectionUploadPump`
+는 실제 admission 안에서 참가권을 한 번 발급받고 수집 zone에 보관한다. 저장 완료 후
+`wakeCollectionUpload`가 그 참가권을 같은 isolate controller로 넘긴다. controller는
+`runDetached`로 private owner key만 떼고 HTTP를 시작하며, `buildParticipating`으로
+해당 attempt의 참가권을 명시 전달한다. 살아 있던 참가권이 종료되었다고 다른 owner로
+교체하지 않는다. 다른 isolate로 serialize하거나 DB lease를 보고 참가권을 만들지 않는다.
+
+`prepareCollectionUploadPump`는 headless를 포함한 **그 isolate의 local-only 조립**이다.
+공유 서버 확인/HTTP/native bootstrap을 수집 admission 안에서 await하면 안 된다.
+실제 권한 확인은 detached pump가 주입된 SharingStatusService로 수행한다. 미선택/미배선
+controller는 builder/전송/timer를 실행하지 않는다. typed pump가 없는데 참가권이 있으면
+generic wake에 참가권을 잃은 채 넘기지 않는다. journal은 영속 회복 대상으로 남는다.
+
+수집 안의 마지막 `finishCollectionUpload`는 HTTP를 기다리지 않는다. 최종 배출은
+admission 반환 뒤 시작되며 수집 완료 Future와 join하지 않는다. 단건 알림의 외부 owner가
+아직 있으면 wake만 하고, 그 owner 바깥에서도 최종 배출을 호출하도록 통합 patch가 필요하다.
+controller의 타이머/최소 간격/지속 due backoff는 기존 것을 쓴다.
+
+시험은 FLOW 실제 참가권의 전달·detachment·seal 뒤 SQL 거절과 HTTP 대기 중 개인 저장을
+단언한다. 이 단계는 pump 경계 시험이며 CONTROL normal writer를 통한 JSON/ACK 전체
+수직 시험의 완료를 뜻하지 않는다. 그 시험은 optional participation API 연결 뒤 수행한다.

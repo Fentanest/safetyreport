@@ -368,14 +368,14 @@ class SyncEngine {
     late SyncRunResult result;
     try {
       result = await SyncOperationAdmission.run(
-        () => _startOwned(
+        () => withCollectionUploadPump(() => _startOwned(
           fullSync: fullSync,
           preserveDataset: preserveDataset,
           catchupKey: catchupKey,
           backgroundWorker: backgroundWorker,
           rebuildRunId: rebuildRunId,
           listYears: fullSync || rebuildRunId != null ? null : listYears,
-        ),
+        )),
         const SyncRunResult(
           done: 0,
           errors: 0,
@@ -407,6 +407,12 @@ class SyncEngine {
     // 최적화가 실제로 처리 중이면 계속 보류한다. 성공으로 끝나면 쉬는 최적화를 깨워
     // 재판단한다(명세 7-1·7-3). 재시도 starter 가 다시 이 함수를 부르고
     // 그 종료 훅은 재진입 방지로 그냥 둔다(무한 재귀 없음).
+    // The final HTTP drain belongs to the uploader, after personal admission.
+    // Collection completion never joins its remote wait. A surrounding caller
+    // (notification drain) still owning admission only receives a durable wake.
+    if (rebuildRunId == null && !result.busy) {
+      unawaited(finishCollectionUpload(isRebuild: false));
+    }
     final succeeded = !result.failed && !result.busy && !result.cancelled;
     try {
       if (succeeded) {
@@ -444,6 +450,23 @@ class SyncEngine {
     }
     return true;
   }
+
+  static final _collectionUploadKey = Object();
+
+  /// Used by normal and headless collectors inside THEIR real admission.
+  /// Only FLOW can mint the permit. Keep it process-local and explicit; the
+  /// pump removes only FLOW's private owner zone before starting HTTP.
+  static Future<T> withCollectionUploadPump<T>(Future<T> Function() body) async {
+    final participation = SyncOperationAdmission.issueSqlParticipation();
+    await CommunityUploadHooks.prepareCollectionUploadPump?.call();
+    return runZoned(body, zoneValues: {_collectionUploadKey: participation});
+  }
+
+  static void _wakeCollectionUpload([String trigger = 'realtime']) =>
+      CommunityUploadHooks.wakeCollectionUpload(
+        trigger: trigger,
+        participation: Zone.current[_collectionUploadKey] as SyncSqlParticipation?,
+      );
 
   static Future<SyncRunResult> _startOwned({
     bool fullSync = false,
@@ -1111,11 +1134,12 @@ class SyncEngine {
     }
   }
 
-  /// Rebuild completion depends on durable local capture, not cloud delivery.
+  /// Inside collection this only wakes durable delivery. The final drain is
+  /// started outside the personal admission and never extends its lease.
   @visibleForTesting
   static Future<void> finishCollectionUpload({required bool isRebuild}) async {
     if (isRebuild) {
-      CommunityUploadHooks.wakeUploadNow('recovery');
+      _wakeCollectionUpload('recovery');
     } else {
       await _uploadCaptured();
     }
@@ -1123,13 +1147,17 @@ class SyncEngine {
 
   static Future<void> flushPendingUploadBeforeSync() async {
     // Collection must not wait for cloud delivery. Durable outbox owns retries.
-    CommunityUploadHooks.wakeUploadNow('recovery');
+    _wakeCollectionUpload('recovery');
   }
 
   static Future<void> _uploadCaptured() async {
+    if (SyncOperationAdmission.ownsCurrentSync) {
+      _wakeCollectionUpload('recovery');
+      return;
+    }
     final upload = CommunityUploadHooks.uploadBeforeSync;
     if (upload == null) {
-      CommunityUploadHooks.wakeUploadNow('recovery');
+      _wakeCollectionUpload('recovery');
       return;
     }
     _log('받아 둔 공유 자료를 서버에 올리는 중...');
@@ -1154,7 +1182,7 @@ class SyncEngine {
         }
         if (outcome.run.result == 'more_pending' && _stopping) {
           _log('${outcome.remaining}건은 다음에 이어서 올려요.');
-          CommunityUploadHooks.wakeUploadNow('recovery');
+          _wakeCollectionUpload('recovery');
           return;
         }
         if (outcome.run.result != 'more_pending') {
@@ -1166,7 +1194,7 @@ class SyncEngine {
       }
     } catch (e) {
       _log('공유 자료를 올렸는지 확인하지 못했어요: $e');
-      CommunityUploadHooks.wakeUploadNow('recovery');
+      _wakeCollectionUpload('recovery');
     }
   }
 
@@ -1601,7 +1629,7 @@ class SyncEngine {
       }
     }
     // 개인 저장 완료 뒤에 깨운다. pending 상태에서 먼저 돌면 업로더가 보낼 행을 찾지 못할 수 있다.
-    if (cap.eventId != null) CommunityUploadHooks.wakeUploadNow();
+    _wakeCollectionUpload();
     try {
       await CaptureRetryStore.removeIntent(retryFile, cNo);
     } catch (_) {}

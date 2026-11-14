@@ -1,3 +1,4 @@
+import '../community/sharing_fixture.dart';
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:async';
 import 'dart:convert';
@@ -211,7 +212,7 @@ void main() {
       );
       CommunityUploadHooks.registerBackgroundJobs = () async {
         registrations++;
-        controller.start(() async => uploader());
+        controller.start(() async => uploader(), sharing:AllowedSharing());
         if (!resumed.isCompleted) resumed.complete();
       };
       CommunityUploadHooks.wakeUpload = controller.wake;

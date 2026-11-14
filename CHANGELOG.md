@@ -1,3 +1,9 @@
+## 2026-11-14 — 수집 owner와 업로드 HTTP 수명 분리
+
+- 실제 FLOW 참가권을 같은 isolate pump에 전달하고 HTTP는 수집 owner zone 밖에서 시작하도록 접점을 연결했다. 수집 중 마지막 배출은 원 admission 안에서 HTTP를 기다리지 않는다. 최종 배출은 밖에서 비동기로 시작한다.
+- 미선택/미배선 pump는 builder·전송·예약0으로 닫는다. headless local 조립 hook 및 typed factory 접점을 추가했다. 기본 성공 pump/가짜 참가권은 없다. 실제 app 조립과 CONTROL optional participation에 따른 JSON 수직시험은 아직 통합 작업이다.
+- 기존 controller/재연결 위젯/수집경계25건과 갱신 FLOW 참가권 및 pump 경계21건 통과. 넓은 full/rebuild/단건/scale 묶음35건 통과(기존 조건부 skip1). 새 분석 지적0.
+
 ## 2026-11-14 — binding 복구도 원 요청 형식 보호 유지
 
 - 같은 동의의 옛 binding 복구 전에 기존 원 scope·형식·ACK 분류기를 원 binding으로 먼저 적용한다. malformed writer_epoch/signature 등 옛 요청이 receipt HTTP 권한으로 들어가던 순서 결함을 고쳤다. 정상 C 복구를 포함한 기존 회귀56건 통과.

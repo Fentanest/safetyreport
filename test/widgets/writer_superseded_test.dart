@@ -1,3 +1,4 @@
+import '../community/sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -445,7 +446,7 @@ void main() {
         final controller = CommunityUploadController();
         addTearDown(controller.stop);
         CommunityUploadHooks.registerBackgroundJobs = () async {
-          controller.start(() async => uploader());
+          controller.start(() async => uploader(), sharing:AllowedSharing());
         };
         CommunityUploadHooks.wakeUpload = controller.wake;
         expect(await gate.requestTakeover(), isTrue);

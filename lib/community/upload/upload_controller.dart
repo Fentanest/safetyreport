@@ -8,17 +8,25 @@
 // - 네트워크 복구는 별도 플러그인 없이 cooldown 타이머의 탐색 요청(probing)과 앱 복귀가 맡는다.
 // 백그라운드 isolate(WorkManager)는 이 제어기를 쓰지 않는다 — lease 로 앱 실행과 겹치지 않는다.
 import 'dart:async';
+import 'package:flutter/foundation.dart' show debugPrint;
+import '../../services/sync_operation_admission.dart';
+import '../sharing/sharing_status.dart';
 
 import 'community_uploader.dart';
 
 class CommunityUploadController {
-  CommunityUploadController({DateTime Function()? now})
+  CommunityUploadController({DateTime Function()? now, this.onFailure})
     : _now = now ?? (() => DateTime.now().toUtc());
 
   static CommunityUploadController instance = CommunityUploadController();
 
   final DateTime Function() _now;
+  final void Function(Object error, StackTrace stack)? onFailure;
   Future<CommunityUploader> Function()? _build;
+  Future<CommunityUploader> Function(SyncSqlParticipation?)?
+  _buildParticipating;
+  SharingStatusService? _sharing;
+  SyncSqlParticipation? _pendingParticipation;
   Timer? _timer;
   bool _running = false;
   String? _pending;
@@ -34,7 +42,7 @@ class CommunityUploadController {
     'manual': 2,
   };
 
-  bool get isStarted => _build != null;
+  bool get isStarted => _build != null && _sharing != null;
 
   /// 쿨다운 결과가 이미 지난 시각을 줄 때의 지연.
   static const minCooldownDelay = Duration(seconds: 60);
@@ -43,13 +51,23 @@ class CommunityUploadController {
   DateTime? scheduledAt;
 
   /// Standalone writer 로 게이트를 통과한 뒤 시작한다. Client·데모에서는 시작하지 않는다(호출자 판단).
-  void start(Future<CommunityUploader> Function() build) {
+  void start(
+    Future<CommunityUploader> Function() build, {
+    SharingStatusService? sharing,
+    Future<CommunityUploader> Function(SyncSqlParticipation?)?
+    buildParticipating,
+  }) {
     _build = build;
+    _sharing = sharing;
+    _buildParticipating = buildParticipating;
     wake('recovery');
   }
 
   void stop() {
     _build = null;
+    _sharing = null;
+    _buildParticipating = null;
+    _pendingParticipation = null;
     _timer?.cancel();
     _timer = null;
     scheduledAt = null;
@@ -57,13 +75,23 @@ class CommunityUploadController {
   }
 
   void wake([String trigger = 'realtime']) {
+    wakeWithParticipation(trigger);
+  }
+
+  void wakeWithParticipation(
+    String trigger, {
+    SyncSqlParticipation? participation,
+  }) {
     if (_build == null) return;
+    if (participation != null && participation.isLive) {
+      _pendingParticipation = participation;
+    }
     final current = _pending;
     if (current == null || (_rank[trigger] ?? 0) > (_rank[current] ?? 0)) {
       _pending = trigger;
     }
     if (_running) return;
-    _loop = _drainLoop();
+    _loop = SyncOperationAdmission.runDetached(_drainLoop);
   }
 
   /// 테스트용: 진행 중 루프가 끝날 때까지 기다린다.
@@ -87,9 +115,31 @@ class CommunityUploadController {
         final trigger = _pending!;
         _pending = null; // 실행 시작 때 지운다 — 실행 중 새 wake 는 다음 반복이 처리
         try {
-          uploader = await _build!();
+          final sharing = _sharing;
+          if (sharing == null || !await sharing.isSharingActive()) {
+            _pending = null;
+            _pendingParticipation = null;
+            return;
+          }
+          final participation = _pendingParticipation;
+          _pendingParticipation = null;
+          // Explicitly bound attempts do not silently adopt another owner.
+          // CONTROL rejects a permit that seals after this point.
+          final buildParticipating = _buildParticipating;
+          if (participation != null && buildParticipating == null) {
+            throw StateError('participating_uploader_factory_required');
+          }
+          uploader = buildParticipating == null
+              ? await _build!()
+              : await buildParticipating(participation);
           result = await uploader.requestCommunityUpload(trigger);
-        } catch (_) {
+        } catch (error, stack) {
+          final report = onFailure;
+          if (report != null) {
+            report(error, stack);
+          } else {
+            debugPrint('normal_upload_pump_failed:${error.runtimeType}');
+          }
           result = null;
         }
       }
@@ -104,6 +154,8 @@ class CommunityUploadController {
     CommunityUploader uploader,
     UploadRunResult? result,
   ) async {
+    final sharing = _sharing;
+    if (sharing == null || !await sharing.isSharingActive()) return;
     final outcome = result?.result;
     DateTime? due;
     if (outcome == 'needs_auth' ||
