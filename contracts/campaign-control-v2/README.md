@@ -11,7 +11,7 @@ already passes. Old feature tables may remain inert; they grant no normal author
 Kept: 24 existing common mutations, observations status/processIncarnation plus
 laneSnapshot, and the existing issue/stage/execute/resolve/cancel/consume/ACK framing
 (11 channel methods, including the owned lifecycle notice). Original native resource UUIDs bind to the original consumer.
-The five unused common safety helpers listed in x-unexpandedCommonHelpers are not
+The four unused common safety helpers listed in x-unexpandedCommonHelpers are not
 an excuse to invent new callers; dead wrappers are removed after the caller audit.
 The native DB-incarnation/barrier safety checks themselves must not be weakened.
 
@@ -146,3 +146,77 @@ support requested via the orchestrator; native-only cannot fake SharingStatusSer
 NormalProductAuthority or Dart gateway decisions with scalar seeds. iOS variants
 execute supported engine/policy assertions, not WorkManager. The common Dart driver
 requires an explicit executor and checks complete assigned-case execution.
+
+## Barrier/DB integrity correction (optlink-3, normative)
+
+This revision implements Astra RV-DESIGN-OPTLINK-CONTROL-barrier-corrupt §§2–5.
+The exact rules are in PROOF-BOUNDARY and OWNED-COMPLETION below; they override
+any earlier shorthand that all Released rows are collectible or all grants must
+wait for auth recovery. Public wire stays **24 mutations / 11 channel methods**.
+No barrier ID response extension, new RPC, timer, scheduler or proof ABI is added.
+Origin/actual release confirmation are native storage properties, not caller proof.
+`dbResetObserved` is now required from retained original DB-observing scope adapters;
+its former unexpanded-helper classification no longer excuses a missing caller.
+
+### Bootstrap provenance: existing wire is sufficient, with stricter source
+
+Every bootstrap (ordinary, migrated, after a failed open, or recovery-only) uses
+one original open/verify adapter, with the same strict provenance rules. Native
+boundDbUuid=null is **never** evidence of a fresh installation. The adapter reads
+actual canonical DB incarnation, local installation/creation evidence, auth phase/
+pending operation, existing DB exchange/recovery target and normal frozen request/
+sequence/receipt consistency under existing storage ownership. Control status or a
+parseable candidate ledger cannot supply this evidence. Missing/ambiguous provenance
+is unknown, not fresh. A positively proven first creation may create UUID once;
+an existing installation with missing incarnation creates UUID0 and fails closed.
+This also applies to a perfectly healthy control file with a missing bound value.
+
+The private source API is `inspectBootstrapProvenance` in the original DB open/
+verify adapter, returning sealed local FreshCreation / ExistingVerified /
+RecoveryRequired / Unknown evidence bound to the original storage lease, DB and
+installation/exchange revision. These are local typed states, **not wire fields**
+or caller booleans. OWNER supplies only existing creation/exchange inspection;
+CONTROL Dart owns this adapter and use. Evidence is checked again after awaits and
+a crash re-enters the same verification, never a cached success. `bootstrapDbVerified`
+is sent only from the original capability after actual supported DB verification.
+No native independently-reading-Dart-heap claim is made.
+
+The existing bootstrap/read and original protected pending-recovery admissions
+remain available under their actual capability/permit/drain checks. They do not
+authorize normal upload or a new account intent. Normal work stays0 until canonical
+validation AND required original auth pending recovery finish. Existing auth fence/
+immutable scope checks in the private gateway enforce that distinction: do not add
+a public purpose bool or blanket native admission bypass. Only db_reset protected
+recovery may pass an InProgress DB fence, with the existing original target/drain/
+permit rules; community_prepare/personal_destructive and normal reserve/enter/write
+remain denied by that fence. No recovery may wait for isSharingActive or for the
+normal-work admission that it is itself restoring. mayQueryServer is still required.
+
+### Required corruption safety; automatic recovery decision is separate
+
+Unselected phones access/bootstrap/control-file0, even if a corrupt control file
+exists. Selected-phone control Fault must not become a global personal login/
+collection/notification failure. Preserve the original file family, checked backup/
+manifest and pending facts. No open-family move, hot reset, unknown fresh ledger,
+new incarnation/sequence, fabricated auth Stable or upload ACK. Unknown reset target,
+community/auth damage and unsupported schema remain explained Fault with bytes intact.
+Protected destructive/related account work is not permitted without its protection.
+Source/close/rename/fsync/manifest failure must preserve uncertainty and original data.
+An old receipt/process death does not prove a shared HTTP was never received.
+
+**USER DECISION PENDING — NOT IMPLEMENTED:** full automatic cold-start reconstruction
+of a verifiably control-only corrupt store. Do not enable Android's corrupt-open→
+unvalidated-fresh behavior or promise restart fixes sharing. Until a decision,
+corrupt stores remain preserved Fault; individual safe, already supported checked
+backup recovery is not a new automatic reconstruction license. The required safety
+cases pass by explained Fault with preservation; no case requires implementing this
+optional reconstruction. A future approved design must prove real ProcessGone +
+exclusive ownership + every independent authority/target/frozen request, use Recovering,
+allow original recovery-only admission, and test each durable crash cut. Unknown
+obligations stay blocked. A restart is a possible recovery entry, never evidence of
+completed recovery. Do not show a recovery action that has no real implementation.
+
+Cases30–45 specify the correction. They are executable transition inputs, not runtime
+results; missing adapters report NOT_IMPLEMENTED. Each platform executes A/B/C and
+its own actual durable/process tests. Dart owns actual DB/gateway/native integration.
+See EXECUTORS for assignments and action evidence, including seven required mutations.

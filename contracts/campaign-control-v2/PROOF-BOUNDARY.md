@@ -82,3 +82,55 @@ bypass and swallowing-close authorization in the inspected code. Root state is c
 by native in addition to the original source; source trust is not a claim that native
 can inspect Dart futures. Worker/foreground callbacks, never-attached behavior,
 idempotent lost replies and normal teardown are specified there and schema/goldens.
+
+## Barrier authority and mismatch correction (optlink-3, normative)
+
+Native writes origin at creation: `native_db_reset` only in dbResetObserved's
+internal creation, `ordinary_owner` in every public acquireStop, regardless of the
+ownerId text. Existing rows without origin are `unknown`; never infer/migrate them
+to native from a name, TTL, consumer or row shape. Unknown rows cannot auto-confirm.
+
+Internal stop retirement preserves resetState=InProgress, original boundDbUuid and
+any resetTargetUuid. Inspect **all affected participants across roots** (this stop
+revoked the whole set), not merely its allocating root. Under the same native
+serial/storage boundary require affected states Ended/Fenced, open business AND
+protected permits0, related native uncertain effects0. Then native can actually
+release its own stop and atomically record Released+actualReleaseConfirmed. This
+works whether Held/Stale or already retired Released. Only subsequent no-reference
+GC removes it: original head/result/receipt/permit/cleanup references still pin.
+No blanket confirmed=true assignment. Native pending/effect0 is not Dart HTTP join.
+A Fenced actual Future may remain: DB fence continues to prevent new writes; its
+participant/root still waits for actual join/end and original completion.
+
+Ordinary A's stale stop can be retired by B acquiring a new stop. That only removes
+A's blocking authority; it does not confirm A's actual release. Retain A's row until
+original producer/consumer/engine/owner/generation releaseStop verifies, including
+when A's state is already Released. The original adapter first joins actual related
+children/protection. Native confirms under its existing permit/owner checks. The
+same release intent resolves response loss/rollback; consume/ACK removes its last
+references. Foreign never means successful release. Engine detach/TTL/worker success
+is not actual confirmation. Unknown origin needs original release or ProcessGone.
+
+Real OS ProcessGone plus a new exclusive owner/epoch is a **distinct actual end**:
+existing startup recovery may remove unconfirmed old barriers without ACK. Do not
+apply live-owner confirmed/ACK pin to that path. Old epochs execute0. An engine
+alone disappearing inside the still-live process leaves uncertainty pinned. OS
+lock/process tests cannot be replaced by the host restart convenience command.
+
+A valid mismatch is from the still-owned live participant and original D==current
+bound D, with matching original process/engine/producer/consumer. Check these before
+changing DB fence. Running, Fenced and Revoking must all record a valid null/different
+observation as resetState=InProgress **before** state-specific disposition; keep bound
+and any reset target. A Reserved original participant with the same valid mismatch
+also records the fence, then is revoked/Ended as never_entered; native state does not
+assert a Dart body ran. Already Ended reports Ended without changing DB state; absent
+handle is Foreign. If original D differs from current bound after a legitimate exchange,
+return Stale with DB state unchanged. Same observed UUID changes fence0. No broadening
+to arbitrary handle strings/Ended historical observations. Replayed receipts still
+replay their immutable result; they do not create another observation or grant.
+
+Releasing the internal stop never sets Ready, rebinds the DB, drops a reset target,
+or converts Fenced→Ended. All normal reserve/enter/write paths and non-db_reset
+protected admissions continue checking the reset fence. Only existing db_reset
+recovery uses its limited drain/permit/target checks. See README for private
+bootstrap and original auth-pending recovery versus ordinary business admission.

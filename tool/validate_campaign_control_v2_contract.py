@@ -27,6 +27,12 @@ for case in vectors['scenarios']:
         assert steps, (case['name'], platform)
         for step in steps:
             if step['action'] == 'rpc': validator.validate(step['args']['rpc'])
+            if case['caseId'] >= 30:
+                action = schema['x-barrierFixtureActions'][step['action']]
+                assert action['caseId'] == case['caseId']
+                jsonschema.Draft202012Validator(action['args']).validate(step['args'])
+                assert step['expect'], (case['name'], step['action'])
+                assert 'expect' not in step['args']
 key = bytes.fromhex(vectors['syntheticHmacKeyHex'])
 for case in vectors['codec']:
     value = case.get('core', case.get('value'))
@@ -41,6 +47,26 @@ assert len(schema['x-businessMethods']) == 24
 assert len(schema['$defs']['rpc']['oneOf']) == 11
 assert len({c['caseId'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
 assert len({c['name'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
+assert [c['caseId'] for c in vectors['scenarios']] == list(range(1, 46))
+assert schema['contractRevision'] == vectors['contractRevision'] == 'optlink-3'
+assert vectors['decisionPending']['automaticControlOnlyColdReconstruction']['status'] == 'USER_DECISION_PENDING_NOT_IMPLEMENTED'
+assert schema['x-barrierLifecycle']['legacyMissingOrigin'] == 'unknown'
+mutations = {m for c in vectors['scenarios'] for m in c.get('killsMutations', [])}
+assert mutations == {'remove_internal_collect', 'remove_normal_confirmed_condition',
+    'restore_Fenced_early_return', 'force_reset_Ready', 'classify_internal_by_ownerId',
+    'auto_create_existing_UUID', 'allow_normal_before_recovery'}
+# Internal origin/confirmation is not a new public proof field. Public replies
+# still do not hand an orphan barrier to an arbitrary Dart owner.
+for definition in ['payload_acquireStop', 'payload_dbResetObserved', 'result_dbResetObserved']:
+    fragment = {'$defs': schema['$defs'], '$ref': '#/$defs/' + definition}
+    v = jsonschema.Draft202012Validator(fragment)
+    fields = {'payload_acquireStop': {'ownerId': 'db_reset_observed', 'ttlMs': 1000},
+        'payload_dbResetObserved': {'handle': vectors['ids']['child'], 'observedDbUuid': None},
+        'result_dbResetObserved': {'code': 'Stopped', 'grant': False, 'replayed': False}}[definition]
+    v.validate(fields)
+    for field, value in [('origin','native_db_reset'), ('actualReleaseConfirmed',True)]:
+        assert not v.is_valid({**fields, field: value}), (definition, field)
+assert 'barrierId' not in schema['$defs']['result_dbResetObserved']['properties']
 # Retired commands and proof/lifecycle endpoints fail the actual strict schema.
 example = vectors['wireExamples'][0]
 for name in schema['x-retiredBusinessMethods']:
