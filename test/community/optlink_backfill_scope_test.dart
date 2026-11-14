@@ -11,7 +11,15 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/raw_backfill.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
@@ -265,6 +273,25 @@ Future<void> seedSameGrantEvidence(CommunityStore store, String id) async {
     'personal_save_state': 'saved',
   });
   await store.setMeta('next_revision', '2');
+}
+
+/// 앱 화면 게이트: requireFresh만 답한다(그 밖의 호출은 시험 밖 I/O라 실패로 드러낸다).
+class _FreshGate implements CommunityGate {
+  _FreshGate(this.onFresh);
+  final GateState Function() onFresh;
+  @override
+  Future<GateState> requireFresh({Duration maxAge = Duration.zero}) async =>
+      onFresh();
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('unexpected_gate_call: ${invocation.memberName}');
+}
+
+/// 공유 job 서비스 자리(이 시험은 원문 보충만 본다). 쓰이면 실패로 드러낸다.
+class _NoJobs implements ShareUploadService {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('unexpected_job_call: ${invocation.memberName}');
 }
 
 /// mayQueryServer 읽기가 실패하는 판정.
@@ -1201,6 +1228,140 @@ void main() {
       );
       expect((await store.db.query('source_journal')).length, 1);
       expect(await store.db.query('outbox'), isEmpty);
+    });
+  });
+
+  group('앱 화면 진입(registerBackgroundJobs)이 같은 grant 원문 보충을 실제로 시작한다', () {
+    Future<void> armRun() async {
+      RawBackfillRuntimeBackend.totalCountForTest = () async => 1;
+      StandaloneApiService.listForTest = (_, _) async => {
+        'totalCnt': 1,
+        'result': [
+          {'C_NO': 'R1', 'STTEMNT_NO': 'SPP-2512-R1', 'C_NOW': 10},
+        ],
+      };
+      RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
+          (score: null, cause: '', confirmed: true, exists: false);
+      RawBackfillRuntimeBackend.projectNamespaceForTest = u.kNs;
+      await DbOptimize.writeMeta({
+        'target': mobileParserVersion,
+        'cursor': '',
+        'done': true,
+      });
+    }
+
+    setUp(() {
+      SharingScope.resetForTest();
+    });
+    tearDown(() {
+      RawBackfillRuntime.stop();
+      CommunityUploadController.instance.stop();
+      AuthControlSharing.unbind();
+      SharingScope.resetForTest();
+      StandaloneApiService.listForTest = null;
+      RawBackfillRuntimeBackend.projectNamespaceForTest = null;
+    });
+
+    Future<void> wire(
+      SharingStatusService sharing,
+      void Function() onGate,
+    ) async {
+      CommunityWiring.wire(
+        communityGate: _FreshGate(() {
+          onGate();
+          return const GateState(state: 'ok', canEnter: true);
+        }),
+        store: store,
+        assembledSharingStatus: sharing,
+        shareUploadService: _NoJobs(),
+        recoverPendingSharing: () async {},
+      );
+    }
+
+    Future<List<Map<String, Object?>>> waitQueued() async {
+      for (var i = 0; i < 200; i++) {
+        final rows = await store.db.query(
+          'raw_backfill_items',
+          where: "report_id='R1' AND state='queued'",
+        );
+        if (rows.isNotEmpty) return rows;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      return const [];
+    }
+
+    test('연동 중인 폰: 진입이 같은 실제 서비스로 보충하고, 다시 시도는 등록된 게이트로 돈다', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await _seedRaw('R1');
+      await seedSameGrantEvidence(store, 'R1');
+      await armRun();
+      var gateChecks = 0;
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      await wire(sharing, () => gateChecks++);
+      await CommunityUploadHooks.registerBackgroundJobs!();
+      final queued = await waitQueued();
+      expect(queued, hasLength(1), reason: '앱 화면 진입에서 원문 보충이 실제로 돈다');
+      final issued = await store.db.query(
+        'source_journal',
+        where: "source_report_id='R1' AND capture_trigger LIKE 'raw_backfill%'",
+      );
+      expect(issued, hasLength(1));
+      expect(issued.single['consent_grant_id'], _kGrant);
+      expect(gateChecks, greaterThan(0));
+      // 앞 run이 lease를 놓을 때까지 기다린다(돌고 있는 run과 겹치지 않게).
+      for (var i = 0; i < 200; i++) {
+        if (await store.acquireLease(
+          'raw_backfill',
+          'probe',
+          const Duration(seconds: 1),
+        )) {
+          await store.releaseLease('raw_backfill', 'probe');
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // '다시 시도'는 이 진입이 등록한 게이트 확인으로 돈다(표시만 남지 않는다).
+      final before = gateChecks;
+      await RawBackfillRuntime.retry(sharing: sharing);
+      expect(gateChecks, greaterThan(before));
+      expect(await store.meta('raw_backfill_retry'), isNull);
+    });
+
+    test('같은 서비스가 비활성(판정 불가 포함)이면 진입해도 보충·게이트 확인 0', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await _seedRaw('R1');
+      await seedSameGrantEvidence(store, 'R1');
+      await armRun();
+      var gateChecks = 0;
+      // 선택은 했지만 서버 판정이 활성이 아님(모름 포함) — 활성으로 추정하지 않는다.
+      final sharing = FakeBackfillSharing(
+        active: false,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      await wire(sharing, () => gateChecks++);
+      await CommunityUploadHooks.registerBackgroundJobs!();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(await store.db.query('raw_backfill_items'), isEmpty);
+      expect(gateChecks, 0);
+    });
+
+    test('철회·취소(cancelBackgroundJobs)는 보관된 진입을 비워 깨우기가 실행 0이다', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      await wire(sharing, () {});
+      await CommunityUploadHooks.registerBackgroundJobs!();
+      await CommunityUploadHooks.cancelBackgroundJobs!();
+      expect(RawBackfillRuntime.wake(), WakeResult.noEntry);
     });
   });
 }

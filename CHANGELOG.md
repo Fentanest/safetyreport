@@ -6,6 +6,7 @@
 - 원문 보충 `enqueue`는 고정한 grant와 저장할 scope를 값으로 대조하고, 발급 트랜잭션 안에서 고정 원본을 다시 대조한다(그 사이 철회되면 쓰기 0). B단계는 개인 저장만 하고, 이번 run에서 고정 grant로 새로 받은 사실을 근거로 enqueue가 공유 이벤트를 한 번 만든다.
 - 사진 채움(`startPhotoBackfill`·`backfillMissing`)은 `PhotoShareGate`가 필수 인자다. 호출부는 그 isolate에 설치된 서비스를 넘긴다. 서비스가 없는 isolate에서는 폰의 선택 기록을 직접 읽는다. 연동 안 한 폰은 공유 흔적 0, 연동한 폰은 재시도 의도만 남긴다. 선택 기록을 읽지 못하면 어느 쪽으로도 추정하지 않고, 중립 재시도 의도만 남겨 '판정 못 함'으로 따로 센다(D225). 결과는 정적 값이 아니라 `PhotoBackfillResult`로 돌려준다.
 - 문구: "공유 N건 실패(전체 재동기화에서 다시 시도)"를 "공유 N건은 올리지 못했어요. '전체 재동기화'를 누르면 다시 올려요"로 바꿨다. "공유 N건 확인 안 됨"은 없앴다.
+- 원문 보충의 앱 화면 진입을 되살렸다(auth 정리 때 같이 빠졌던 것). 게이트 통과 뒤 `registerBackgroundJobs`가 화면 흐름과 같은 공유 판정 서비스로 `start`하고, `catchUp`은 이어서 `run`, 점검 끝·잠금 해제는 `wake`, 철회·취소는 `stop`한다. '다시 시도'는 이 진입이 등록한 게이트 확인으로 돈다.
 - 호출부 배선: `background_login_check`(예약 작업 isolate 서비스), `main`·업로드 패널(`retry`), `community_wiring`(재전송), `report_provider`·`sync_engine`·`standalone_auto_sync_service`(사진 채움).
 
 ## 2026-11-14 — 선택 공유 FLOW (개인/공유 분리·관측 근거·검수 1회차 수리)
