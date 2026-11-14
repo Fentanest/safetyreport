@@ -288,7 +288,12 @@ class _NormalOperation {
     AuthTicket ticket,
     DatabaseExecutor executor,
   ) async {
-    if (await fence.readDbUuid(executor) != dbUuid ||
+    if (executor is Transaction) {
+      await fence.verifyExecutionDbInTx(executor, ticket.execution);
+    } else {
+      await fence.verifyExecutionDb(ticket.execution);
+    }
+    if (fence.dbUuid != dbUuid ||
         (await fence.readAuthority(executor))?.stamp != authStamp ||
         !await scope.matches(executor) ||
         !await ticket.scope.matches(executor)) {

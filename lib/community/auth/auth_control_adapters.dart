@@ -46,8 +46,48 @@ class M1fAuthWritePort implements AuthNativeWritePort {
   final OwnershipBroker broker;
   final OperationRecord parent;
   final Set<OperationRecord> _entryGrants = {};
+  AuthDbObservation? _dbObservation;
+  ControlRequestIntent? _dbObservationIntent;
+  bool _dbObservationConfirmed = false;
   @override
   final AuthExecutionIdentity identity;
+
+  @override
+  Future<void> observeDbIdentity(AuthDbObservation observation) async {
+    AuthCommitFence.requireOutsideSql();
+    if (!observation.belongsTo(this)) {
+      throw const AuthFenceWait('foreign_db_observation');
+    }
+    final old = _dbObservation;
+    if (old != null &&
+        (old.expectedDbUuid != observation.expectedDbUuid ||
+            old.observedDbUuid != observation.observedDbUuid)) {
+      throw const AuthFenceWait('db_observation_changed');
+    }
+    if (old == null) {
+      _dbObservation = observation;
+      final previous = parent.beforeClose;
+      parent.beforeClose = () async {
+        await previous?.call();
+        await _notifyOriginalDbObservation();
+      };
+    }
+    await _notifyOriginalDbObservation();
+  }
+
+  Future<void> _notifyOriginalDbObservation() async {
+    if (_dbObservationConfirmed) return;
+    final permit = broker.originalDbObservation(parent, _dbObservation!);
+    _dbObservationIntent ??= client.transport.originalDbObservationIntent(
+      permit,
+      consume: (_, reply) => ControlConsumption.metadataRegistered,
+    );
+    final reply = await _original(client, _dbObservationIntent!);
+    if (!const ['Stopped', 'Fenced', 'Revoking'].contains(reply.code)) {
+      throw const AuthFenceWait('db_observation_unconfirmed');
+    }
+    _dbObservationConfirmed = true;
+  }
 
   @override
   Future<AuthPermitReservation> beginWrite() async {
@@ -719,8 +759,13 @@ void registerM1fAuthProduct({
         newId: newUuidV4,
       );
       final business = M1fAuthBusinessUnits(client: client, newId: newUuidV4);
-      await preparation.withUnit<void>(bound, (_) async {
-        if (await AuthControlWiring.readDbIncarnation(await open()) != bound) {
+      await preparation.withUnit<void>(bound, (execution) async {
+        try {
+          await AuthCommitFence(
+            store: await open(),
+            dbUuid: bound,
+          ).verifyExecutionDb(execution);
+        } on AuthDbObservedMismatch {
           throw const AuthFenceWait('db_unverified');
         }
       });
