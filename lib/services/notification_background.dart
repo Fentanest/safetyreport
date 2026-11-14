@@ -109,20 +109,23 @@ Future<void> runNotificationBackground() async {
         }
         return;
       }
-      if (!await SharingScope.mayQueryServer()) {
-        // 공유를 선택하지 않은 폰: 개인 알림(공식 포털)만 확인한다. 206 요청 0.
-        Future<void> checkPersonalScope() async {
-          await checkNativeScope();
-          await LocalDbService.requireAccountChangeComplete();
-        }
+      // 개인 알림은 항상 개인 경로로 먼저 돈다. 공유를 선택했는지는 관계없다.
+      // 공유 확인(verifyNotificationAccess)은 그 뒤에 별도로 하되, 실패해도
+      // 개인 수집 결과는 바꾸지 않는다(요구 5·B: 철회·세션 끊김·서버 장애 때도
+      // 개인 알림은 돈다).
+      Future<void> checkPersonalScope() async {
+        await checkNativeScope();
+        await LocalDbService.requireAccountChangeComplete();
+      }
 
+      Future<bool> runPersonalNotifications() async {
         SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
         if (await SyncEngine.rebuildBlocks!()) {
           outcome = 'needs_foreground';
           await UserActionNotifier.setAccessAction(
             UserActionNotifier.reasonCommunityBlocked,
           );
-          return;
+          return false;
         }
         SyncEngine.localAccessAllowed = () async {
           await checkPersonalScope();
@@ -148,7 +151,13 @@ Future<void> runNotificationBackground() async {
           );
           if (official.needsManualLogin) outcome = 'official_login_required';
         }
-      } else {
+        return true;
+      }
+
+      if (!await runPersonalNotifications()) return;
+      if (await SharingScope.mayQueryServer()) {
+        // 공유를 선택한 폰: 개인 수집 뒤에 공유 확인을 별도로 한다.
+        // 206 요청은 여기서만 난다. 실패해도 개인 결과는 바꾸지 않고 tail로 간다.
         String? bindingFailure;
         Future<AccessBinding?> readBinding() async {
           bindingFailure = null;
@@ -176,10 +185,12 @@ Future<void> runNotificationBackground() async {
             observe: observe,
           ),
         );
-        outcome = decision.reason;
-        if (!decision.allowed) return;
+        // 공유 확인 결과는 개인 outcome에 덮어쓰지 않는다. 개인 수집은 위에서
+        // 끝났고, 아래 tail에서 개인 drain 결과로 판정한다.
         final binding = await readBinding();
-        if (binding == null) return;
+        // 공유 확인이 안 돼도(거부·세션 끊김·서버 장애) 개인 수집 결과는
+        // 그대로 둔다. 아래 tail에서 개인 drain 결과로 판정한다.
+        if (decision.allowed && binding != null) {
         Future<void> checkDrainScope() async {
           await checkNativeScope();
           final current = await readBinding();
@@ -245,8 +256,10 @@ Future<void> runNotificationBackground() async {
         } catch (_) {
           /* Pending reports and journals remain durable. */
         }
-      }
-    } else {
+        } // if (decision.allowed && binding != null) — 아니면 tail로.
+      } // 공유 확인 블록(if mayQuery). 개인 수집은 위에서 끝났다.
+    }
+    if (!standalone) {
       // Legacy compatibility does not gain a seven-day upload/collection permit.
       final cache = AccessEvidence.decode(
         prefs.getString('community_gate_cache_v1'),
