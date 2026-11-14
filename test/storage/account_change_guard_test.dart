@@ -18,7 +18,6 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import '../community/fake_account.dart';
 import '../support/account_change_storage.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/providers/report_provider.dart';

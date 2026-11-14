@@ -9,8 +9,6 @@ import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
-import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
