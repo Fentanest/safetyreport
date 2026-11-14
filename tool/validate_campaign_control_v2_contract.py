@@ -1,9 +1,11 @@
-"""Validate shared assets/codec only; does not execute the native v2 ledger."""
+"""Reduced shared asset validation only. Does not execute native/common writers."""
 import base64
 import hashlib
 import hmac
 import json
 from pathlib import Path
+import subprocess
+import sys
 import jsonschema
 
 root = Path(__file__).resolve().parents[1]
@@ -12,16 +14,14 @@ schema = json.loads((folder / 'schema.json').read_text())
 vectors = json.loads((folder / 'golden-transitions.json').read_text())
 jsonschema.Draft202012Validator.check_schema(schema)
 validator = jsonschema.Draft202012Validator(schema)
-for value in vectors['wireExamples']:
-    validator.validate(value)
+for wire in vectors['wireExamples']:
+    validator.validate(wire)
 for case in vectors['scenarios']:
-    for step in case['steps']:
-        if step['action'] == 'rpc':
-            validator.validate(step['args']['rpc'])
     for platform in ['android', 'ios']:
         policy = case['platforms'][platform]
-        assert policy.get('steps', case['steps']), (case['name'], platform)
-        for step in policy.get('steps', []):
+        steps = policy.get('steps', case['steps'])
+        assert steps, (case['name'], platform)
+        for step in steps:
             if step['action'] == 'rpc': validator.validate(step['args']['rpc'])
 key = bytes.fromhex(vectors['syntheticHmacKeyHex'])
 for case in vectors['codec']:
@@ -32,17 +32,19 @@ for case in vectors['codec']:
         mac = hmac.new(key, raw, hashlib.sha256).hexdigest()
         assert mac == case['hmacSha256']
         assert case['ticket'] == 'ct2.' + base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + mac
-    if 'sha256' in case:
-        assert hashlib.sha256(raw).hexdigest() == case['sha256']
-assert len(schema['x-businessMethods']) == 32
-assert len({x['name'] for x in vectors['scenarios']}) == len(vectors['scenarios'])
-assert {'work', 'settle'} == {x['core']['lane'] for x in vectors['codec'] if 'core' in x}
-assert vectors['codec'][0]['ticket'] != vectors['codec'][1]['ticket']
-print(f"PASS schema/codec/assets: {len(vectors['scenarios'])} normative scenarios; native runtime NOT_RUN")
-
-for case in vectors.get('proofCodec', []):
-    raw = json.dumps(case['claims'], sort_keys=True, separators=(',', ':')).encode()
-    assert raw.decode() == case['canonical']
-    mac = hmac.new(key, raw, hashlib.sha256).hexdigest()
-    assert mac == case['mac']
-    assert case['token'] == case['prefix'] + '.' + base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + mac
+    if 'sha256' in case: assert hashlib.sha256(raw).hexdigest() == case['sha256']
+assert len(schema['x-businessMethods']) == 24
+assert len(schema['$defs']['rpc']['oneOf']) == 10
+assert len({c['name'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
+# Retired commands and proof/lifecycle endpoints fail the actual strict schema.
+example = vectors['wireExamples'][0]
+for name in schema['x-retiredBusinessMethods']:
+    invalid = json.loads(json.dumps(example))
+    invalid['args']['command']['businessMethod'] = name
+    assert not validator.is_valid(invalid), name
+for name in ['closeRoot','decideBusinessBody','sealResourceScope','resourceSnapshot','unitRetry']:
+    assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name
+assert 'outcomeRequired' not in schema['$defs']['payload_reserveUnit']['properties']
+assert not any(p.exists() for p in [folder / 'resource-observation-port.json', folder / 'resource_observation_port.h'])
+subprocess.run([sys.executable, str(root / 'tool/generate_control_v2_schema.py'), '--check'], check=True)
+print(f"PASS reduced schema/codec/assets: {len(vectors['scenarios'])} normative cases; runtime NOT_RUN")

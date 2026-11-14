@@ -1,3 +1,5 @@
+import '../community/campaign/slice/auth_product_adapters.dart'
+    show registerM1fAuthProduct, registerAuthProductConsumers;
 import 'worker_finish.dart';
 import 'dart:convert';
 import 'package:workmanager/workmanager.dart';
@@ -34,6 +36,10 @@ const _legacyUncertainPrefix = 'crawl_legacy_enqueue_uncertain.';
 /// A separate FlutterEngine owns this entry point; there is no Activity/Provider.
 Future<void> runNotificationBackground() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // This is an independent root isolate: foreground main never installs its
+  // providers here. Wiring opens no DB and grants no work by itself.
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+  registerAuthProductConsumers();
   RuntimeDiagnostics.backgroundCheck('started');
   await AppVersion.load();
   var success = false;

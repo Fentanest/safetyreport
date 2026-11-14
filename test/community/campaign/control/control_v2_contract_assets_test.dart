@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import '../../../support/control_v2_golden_driver.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_schema.g.dart';
+import 'dart:io';
 
 String _canonical(Object? value) {
   if (value is Map) {
@@ -44,48 +46,63 @@ void main() {
     },
   );
   test(
-    'schema fixes business methods, NotRun and both producer/lane slot counts',
+    'reduced schema/generated copy removes product methods and proof fallback',
     () {
       final schema = loadControlV2Asset('schema.json');
-      expect(schema['x-businessMethods'], hasLength(32));
-      expect(
-        schema['x-businessMethods']['endUnitWithOutcome']['lane'],
-        'settle',
-      );
+      expect(schema['x-businessMethods'], hasLength(24));
+      expect(schema[r'$defs']['rpc']['oneOf'], hasLength(10));
+      for (final name in schema['x-retiredBusinessMethods'] as List) {
+        expect((schema['x-businessMethods'] as Map).containsKey(name), isFalse);
+        expect((schema[r'$defs'] as Map).containsKey('payload_$name'), isFalse);
+      }
       expect(schema['x-rules']['producerSlotsPerRoot'], 4);
       expect(schema['x-rules']['laneHeadsPerRoot'], 2);
+      expect(schema['x-rules']['fixedCampaignRoots'], 0);
       expect(schema['x-rules']['ticketSigningTuple'], contains('lane'));
+      expect(
+        schema[r'$defs']['payload_reserveUnit']['properties'].containsKey(
+          'outcomeRequired',
+        ),
+        isFalse,
+      );
+      final bytes = File(
+        'contracts/campaign-control-v2/schema.json',
+      ).readAsBytesSync();
+      expect(sha256.convert(bytes).toString(), controlV2SchemaSha256);
+      expect(jsonDecode(controlV2SchemaJson), schema);
+      final encoded = jsonEncode(schema);
+      for (final retired in [
+        'co2',
+        'ro2',
+        'bd2',
+        'nativeObservationReceipt',
+        'decideBusinessBody',
+        'actualResourcesEndedProof',
+      ]) {
+        expect(encoded, isNot(contains(retired)));
+      }
       final scenarios =
           loadControlV2Asset('golden-transitions.json')['scenarios'] as List;
       final names = scenarios.map((s) => s['name']).toSet();
       expect(names, hasLength(scenarios.length));
-      expect(
-        schema[r'$defs']['observationReply']['properties']['lanes'],
-        isNotNull,
-      );
-      expect(schema[r'$defs']['args_laneSnapshot'], isNotNull);
       for (final scenario in scenarios) {
         for (final platform in ['android', 'ios']) {
           final policy = scenario['platforms'][platform] as Map;
           expect(policy['steps'] ?? scenario['steps'], isNotEmpty);
         }
       }
-      final iosDemand = scenarios.firstWhere(
-        (s) => s['name'] == 'last_settle_demand_crash_recovery',
-      )['platforms']['ios'];
-      expect(iosDemand['mode'], 'foreground_only_assertions');
       expect(
         names,
         containsAll([
-          'not_run_entered_prepared_skip',
-          'outcome_rollback_cancel_parent_end_restart',
-          'lane_bound_ticket_cannot_cross_consume',
-          'old_valid_ticket_runs_once',
-          'receipt_slots_20000_and_cleanup_reserved',
-          'native_producer_advances_before_first_dart_intent',
+          'auth_write_100008_controls_bound_to_real_sql',
+          'retired_tasks_and_all_old_tickets_never_initialize_control',
+          'release_stop_reply_loss_retains_original_cleanup',
+          'original_revision_normal_writer_and_lock_order',
           'other_producer_wins_between_snapshot_and_stage',
         ]),
       );
+      expect(names, isNot(contains('old_valid_ticket_runs_once')));
+      expect(names, isNot(contains('last_settle_demand_crash_recovery')));
     },
   );
 }
