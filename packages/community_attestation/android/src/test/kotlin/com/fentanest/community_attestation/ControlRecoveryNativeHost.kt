@@ -39,6 +39,29 @@ class ControlRecoveryNativeHostFixture {
         val directory=File(requireNotNull(System.getProperty("recovery.host.root"))).also {it.mkdirs()}
         val app=RuntimeEnvironment.getApplication();val context=object:ContextWrapper(app){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=directory}
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        // Explicit host-only JCA store backed by a real public-JWK fixture file.
+        // It emulates certificate retrieval, never Android hardware or a source verdict.
+        val runtime=AttestationRuntime.get(context)
+        runtime.inspectionKeyStoreForTest={
+            val store=java.security.KeyStore.getInstance("JKS").apply {load(null,null)}
+            val file=File(directory,"recovery-host-public-jwk.json")
+            if(file.exists()) {
+                val jwk=ControlRecoveryJson.objectFrom(file.readBytes())
+                require(controlV2Matches(controlV2Schemas.getJSONObject("existingPublicKeyJwk"),jwk))
+                val parameters=java.security.AlgorithmParameters.getInstance("EC").apply {init(java.security.spec.ECGenParameterSpec("secp256r1"))}.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
+                fun coordinate(key:String)=java.math.BigInteger(1,java.util.Base64.getUrlDecoder().decode(jwk.text(key)))
+                val key=java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.ECPublicKeySpec(java.security.spec.ECPoint(coordinate("x"),coordinate("y")),parameters))
+                val cert=object:java.security.cert.Certificate("HOST_PUBLIC_KEY_FIXTURE") {
+                    override fun getEncoded()=key.encoded
+                    override fun getPublicKey()=key
+                    override fun verify(other:java.security.PublicKey){throw UnsupportedOperationException("fixture certificate")}
+                    override fun verify(other:java.security.PublicKey,provider:String){throw UnsupportedOperationException("fixture certificate")}
+                    override fun toString()="host-only existing public key"
+                }
+                store.setCertificateEntry("community_attestation_ec_v1",cert)
+            }
+            store
+        }
         val wire=java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out),true,"UTF-8")
         val sessions=linkedMapOf<String,HostSession>()
         fun published()=CampaignControl::class.java.getDeclaredField("instance").apply {isAccessible=true}.get(null) as? CampaignLedger
@@ -83,6 +106,13 @@ class ControlRecoveryNativeHostFixture {
                             obj("disposition" to "AcceptedMine","accepted" to true,"grant" to false,"reply" to obj("businessMethod" to method,"result" to result))
                             }
                         }
+                        "import_existing_public_key"->{
+                            val value=command.getJSONObject("publicKeyJwk")
+                            require(controlV2Matches(controlV2Schemas.getJSONObject("existingPublicKeyJwk"),value))
+                            java.io.FileOutputStream(File(directory,"recovery-host-public-jwk.json")).use {it.write(canonical(value).toByteArray());it.fd.sync()}
+                            obj("imported" to true)
+                        }
+                        "allocate_sequence"->{obj("current" to runtime.nextSequence(command.text("scopeHash")))}
                         "inject_tx_failure"->{if(command.text("businessMethod")!="releaseStop" || command.text("point")!="before_receipt")throw ControlError("Unsupported");(published() ?: throw ControlError("CompletionUnavailable")).v2.failNextReleaseStopForTest=true;obj("ok" to true)}
                         "restart","golden_reset","golden_action"->throw ControlError("Unsupported") // real restart means a new OS process
                         else->{val method=if(op in setOf("attach","status"))"status" else command.text("method");lifecycle=method in setOf("finishOwnedScope","recoverControl");current.messenger.invoke(method,if(op in setOf("attach","status"))obj("protocol" to 2) else command.getJSONObject("args"))}
@@ -96,7 +126,7 @@ class ControlRecoveryNativeHostFixture {
             }
         }finally {
             sessions.values.forEach {it.channel.detach();it.session.serial.shutdown();it.session.serial.awaitTermination(5,TimeUnit.SECONDS)}
-            published()?.db?.close();clearStorageHostIo()
+            published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
         }
     }
     private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?)

@@ -13,6 +13,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
     private var plan:RecoveryPlan?=null
     private var failure:RecoveryReason?=null
     private var idle=false
+    private var originalAudit:NativeRecoveryAudit?=null
     private val inspectedKeys=linkedMapOf<String,AttestationRuntime.ExistingSequence>()
     @Synchronized fun call(session:NativeCompletionSession,request:ControlRecoveryRequest):JSONObject {
         if(session.closing || session.detached || session.scopeClosed)throw ControlError("CompletionUnavailable")
@@ -37,10 +38,10 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
     }
     private fun reply(session:NativeCompletionSession):JSONObject {
         failure?.let {return ControlRecoveryReply.fault(session,it).json()}
-        if(idle)return ControlRecoveryReply.idle(session).json()
+        if(idle)return ControlRecoveryReply.idle(session).copy(nativeIntake=originalAudit?.intake()).json()
         val b=binding ?: throw ControlError("Fault");val p=plan ?: throw ControlError("Fault")
         return ControlRecoveryReply(session.describe(),RecoveryState.RECOVERING,RecoveryPhase.AWAITING_SOURCE,RecoveryReason.UNSUPPORTED_SOURCE,
-            b.recoveryId,b.candidateEpoch,b.challenge,b.consumer,b.sourceCheckId,p.origin,null).json()
+            b.recoveryId,b.candidateEpoch,b.challenge,b.consumer,b.sourceCheckId,p.origin,originalAudit?.intake()).json()
     }
     private fun observe(session:NativeCompletionSession):JSONObject {
         owner.storageProof().check()
@@ -57,14 +58,17 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
             if(retained!=null) {
                 // Resuming later physical phases requires the approved typed publication entry, not a fresh fallback.
                 if(retained.phase!=RecoveryJournalPhase.PLANNED || io.inventory()!=retained.inventory){failure=RecoveryReason.UNSUPPORTED_SOURCE;return reply(session)}
+                val audit=retained.nativeAudit ?: throw ControlError("Fault")
+                originalAudit=NativeRecoveryAudit(audit).also {it.intake()}
                 plan=retained
             }else {
                 val probe=ControlRecoveryProbe(io).inspect()
+                originalAudit=ControlRecoveryInventory(app,io,probe).capture().also {it.intake()}
                 when(probe.kind) {
                     RecoveryProbeKind.HEALTHY->{idle=true;blocksOrdinaryGet=false;return reply(session)}
                     RecoveryProbeKind.FAULT->{failure=probe.reason;return reply(session)}
                     else->{
-                        plan=RecoveryPlan.planned(probe.inventory,probe.continuity,if(probe.continuity!=null)RecoveryOrigin.CONTROL else RecoveryOrigin.NONE)
+                        plan=RecoveryPlan.planned(probe.inventory,probe.continuity,if(probe.continuity!=null)RecoveryOrigin.CONTROL else RecoveryOrigin.NONE).copy(nativeAudit=originalAudit!!.encoded)
                         journal.write(plan!!)
                     }
                 }

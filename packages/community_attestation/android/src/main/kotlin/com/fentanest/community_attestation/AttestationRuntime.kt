@@ -122,6 +122,44 @@ class AttestationRuntime private constructor(context: Context) {
         val decoded=java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(key.encoded)) as? ECPublicKey ?: throw ControlError("Fault")
         require(decoded.w==point && decoded.params.curve==parameters.curve && decoded.params.order==parameters.order){"existing_key_encoding_invalid"}
     }
+    /** Complete alias/counter inventory for D228; F0 never bypasses these reads. */
+    internal fun inspectRecoveryKeyHistory():String = locked {
+        val store=inspectionKeyStoreForTest?.invoke() ?: keys()
+        val allAliases=store.aliases().toList()
+        require(allAliases.none {it.startsWith("community_attestation") && it!=BASE_ALIAS && !it.startsWith(BASE_ALIAS+"_")})
+        val aliases=allAliases.filter {it==BASE_ALIAS || it.startsWith(BASE_ALIAS+"_")}
+        for(name in aliases) {
+            val key=store.getCertificate(name)?.publicKey as? ECPublicKey ?: throw ControlError("Fault")
+            validateExistingP256(key)
+        }
+        if(aliases.isEmpty())"absent" else "present"
+    }
+    internal fun inspectRecoveryCounterHistory():String = locked {
+        val files=root.listFiles() ?: throw java.io.IOException("counter inventory unavailable")
+        var present=false
+        for(file in files.filter {it.name.startsWith("sequence-")}) {
+            require(file.isFile && file.canonicalFile==file.absoluteFile)
+            val base=Regex("^sequence-[0-9a-f]{64}$").matches(file.name)
+            val value=Regex("^sequence-[0-9a-f]{64}(?:\\.bak|\\.new|\\.unacknowledged-[0-9a-f-]{36})?$").matches(file.name)
+            val witness=Regex("^sequence-[0-9a-f]{64}\\.creation\\.json(?:\\.bak|\\.new)?$").matches(file.name)
+            require(value || witness)
+            if(base || value) {require(file.length() in 1..32);validateSequenceBytes(file.readBytes())}
+            else {
+                require(file.length() in 1..4096);val m=ControlRecoveryJson.objectFrom(file.readBytes())
+                require(m.keys().asSequence().toSet()==setOf("format_version","writer","role","file","operation_id","phase"))
+                require(m.number("format_version")==1L && m.text("writer")=="checked-return-v1" && m.text("role")=="sequence")
+                require(m.text("phase") in setOf("preparing","publish_started"));requireRecoveryUuid(m.text("operation_id"))
+                require(m.text("file")==file.name.substringBefore(".creation.json"))
+            }
+            present=true
+        }
+        if(present)"present" else "absent"
+    }
+    internal fun inspectRecoveryUnclassified():String = locked {
+        val files=root.listFiles() ?: throw java.io.IOException("attestation inventory unavailable")
+        if(files.any {it.name!="runtime.lock" && !it.name.startsWith("sequence-")})throw ControlError("Fault")
+        "absent"
+    }
     private fun validateSequenceBytes(bytes:ByteArray) {
         val text=bytes.toString(Charsets.US_ASCII)
         check(Regex("[0-9]+").matches(text)){"sequence_invalid"}

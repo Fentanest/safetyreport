@@ -7,8 +7,8 @@ import java.nio.charset.CodingErrorAction
 
 /** Strict, bounded recovery metadata. Android JSONObject alone silently accepts duplicate keys. */
 internal object ControlRecoveryJson {
-    fun objectFrom(bytes:ByteArray):JSONObject {
-        require(bytes.isNotEmpty() && bytes.size<=16384)
+    fun objectFrom(bytes:ByteArray,maxBytes:Int=16384):JSONObject {
+        require(bytes.isNotEmpty() && bytes.size<=maxBytes)
         val decoder=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         val parser=Parser(decoder.decode(ByteBuffer.wrap(bytes)).toString())
         val value=parser.value(0);parser.space();require(parser.done())

@@ -5,13 +5,13 @@ import java.io.File
 import java.io.FileOutputStream
 
 internal enum class RecoveryProbeKind{HEALTHY,CONTROL_ONLY,NEEDS_SOURCE,FAULT}
-internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null)
+internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable")
 /** Read a coherent work copy, never checkpoint/migrate/open the original family. No source approval. */
 internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     fun inspect():RecoveryProbeResult {
         val before=io.inventory();val main=before.first();var db:SQLiteDatabase?=null;var closeUnknown=false
-        if(!main.present)return RecoveryProbeResult(if(before.drop(1).any {it.present})RecoveryProbeKind.FAULT else RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,"absent")
+        if(!main.present)return RecoveryProbeResult(if(before.drop(1).any {it.present})RecoveryProbeKind.FAULT else RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,"absent",null,if(before.drop(1).any {it.present})"unreadable" else "absent")
         val basename="campaign_control_probe-${uuid()}.db"
         try {
             io.step("probe_before_read")
@@ -26,7 +26,7 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
                 io.step("probe_after_copy")
             }
             require(io.inventory()==before)
-            if(main.size==0L && before.filter {it.suffix in setOf("-wal","-journal")}.none {it.present && it.size!!>0L})return RecoveryProbeResult(RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,"zero_bytes")
+            if(main.size==0L && before.filter {it.suffix in setOf("-wal","-journal")}.none {it.present && it.size!!>0L})return RecoveryProbeResult(RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,"zero_bytes",null,"absent")
             db=SQLiteDatabase.openDatabase(io.file(basename).path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { })
             val tables=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use {c ->buildSet {while(c.moveToNext())add(c.getString(0))}}
             if("control" !in tables)return emptyOrFault(db,tables,before,if(tables.isEmpty())"literal_catalog_tables_zero" else if(tables==setOf("android_metadata"))"android_metadata_only_business_tables_zero" else "supported_partial_schema_no_valid_control_row")
@@ -42,14 +42,15 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             }
             val facts=RecoveryContinuity(control.number("schemaVersion"),control.text("ledgerEpoch"),optionalUuid("boundDbUuid"),control.text("resetState"),optionalUuid("resetTargetUuid"))
             var auxiliaryInvalid=false
+            var priorRows="absent"
             db.rawQuery("PRAGMA quick_check",null).use {c ->if(!c.moveToFirst())auxiliaryInvalid=true else do {if(c.getString(0)!="ok")auxiliaryInvalid=true}while(c.moveToNext())}
             for(table in CampaignLedger.tables.filter {it!="control" && it in tables}) {
                 try {
-                    db.rawQuery("SELECT body FROM $table",null).use {c ->while(c.moveToNext())CampaignLedger.validateStoredRecord(table,ControlRecoveryJson.objectFrom(c.getString(0).toByteArray(Charsets.UTF_8)))}
-                }catch(_:Exception){auxiliaryInvalid=true}
+                    db.rawQuery("SELECT body FROM $table",null).use {c ->while(c.moveToNext()){if(priorRows=="absent")priorRows="present";CampaignLedger.validateStoredRecord(table,ControlRecoveryJson.objectFrom(c.getString(0).toByteArray(Charsets.UTF_8)))}}
+                }catch(_:Exception){auxiliaryInvalid=true;priorRows="malformed"}
             }
             io.step("probe_after_read")
-            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE)
+            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows)
         }catch(_:Exception) {
             return RecoveryProbeResult(RecoveryProbeKind.FAULT,before,null,RecoveryReason.UNKNOWN_METADATA)
         }finally {
@@ -69,7 +70,11 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             val supported=if(table=="android_metadata")fields.size==1 && fields.single().take(2)==listOf("locale","TEXT") else fields==listOf(listOf("id","TEXT","1","1"),listOf("body","TEXT","1","0"))
             if(!supported)return RecoveryProbeResult(RecoveryProbeKind.FAULT,before,null,RecoveryReason.UNSUPPORTED_SCHEMA)
         }
-        return RecoveryProbeResult(RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,shape)
+        var priorRows="absent"
+        for(table in tables.filter {it!="control" && it!="android_metadata"}) {
+            try {db.rawQuery("SELECT body FROM $table",null).use {c ->while(c.moveToNext()){if(priorRows=="absent")priorRows="present";CampaignLedger.validateStoredRecord(table,ControlRecoveryJson.objectFrom(c.getString(0).toByteArray()))}}}catch(_:Exception){priorRows="malformed"}
+        }
+        return RecoveryProbeResult(RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,shape,null,priorRows)
     }
     private class ProbeCloseFailure(cause:Exception):RuntimeException(cause)
 }
