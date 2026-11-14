@@ -87,6 +87,8 @@ void main() {
     expect(await h.count('delivery', where: "state IN ('pending','applied')"), 1);
     // 부모 driver와 유닛은 모두 실제 종료 뒤 Ended
     expect(await h.count('participant', where: "end_reason='ended'"), 7);
+    expect(native.calls.where((method) => method == 'releasePlanner'), isEmpty,
+        reason: 'terminal plan already released planner; no post-ACK lookup after GC');
   });
 
   test('모든 owner 조회는 같은 sampleNow를 받는다 (한 번의 계획 조회)', () async {

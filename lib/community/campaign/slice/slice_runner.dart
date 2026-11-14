@@ -903,6 +903,7 @@ class CampaignSliceRunner {
     if (plan.code != 'Granted' && plan.code != 'Ready') {
       return SliceResult(SliceStatus.waiting, 'planner:${plan.code}', trace);
     }
+    var plannerReleasedByTerminal = false;
     try {
       for (var attempt = 1; attempt <= maxPlanTries; attempt++) {
         final sample = plan.data['sampleRevision'] as int;
@@ -961,6 +962,9 @@ class CampaignSliceRunner {
         // ScheduleWait·Busy·RetryPlan은 종료 확인이 아니다.
         if (confirmPlanFinish(fin.toRes())) {
           executor.broker.markPlanTerminal(driverHandle);
+          // A terminal plan releases planner in the same native transaction.
+          // A post-ACK release would address a resource already eligible for GC.
+          plannerReleasedByTerminal = true;
           return SliceResult(SliceStatus.ran, 'Ended', trace, plan: goal);
         }
         if (fin.code == 'RetryPlan') {
@@ -973,9 +977,11 @@ class CampaignSliceRunner {
       await _endWithoutPlan(driverHandle, 'yield');
       return SliceResult(SliceStatus.ran, 'plan_exhausted', trace);
     } finally {
-      try {
-        await client.releasePlanner(driverHandle);
-      } catch (_) {}
+      if (!plannerReleasedByTerminal) {
+        try {
+          await client.releasePlanner(driverHandle);
+        } catch (_) {}
+      }
     }
   }
 }
