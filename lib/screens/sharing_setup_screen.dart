@@ -375,11 +375,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
       final starter = widget.starter ?? SharingStarter.starter;
       if (starter == null) {
-        // 전송 작업이 아직 붙지 않았다. 가짜 "시작됨"을 보이지 않는다.
-        setState(() {
-          _scope = scope;
-          _error = '공유 시작을 준비하고 있어요. 다음 업데이트에서 이어서 할 수 있어요. 동의는 저장됐어요.';
-        });
+        // 전송 작업이 아직 붙지 않았다. 진행 화면을 보이지 않고 오류로 둔다.
+        // 가짜 "시작됨"·"공유하고 있어요."를 보이지 않는다.
+        if (mounted && flow == _flowId) {
+          setState(() {
+            _error = '공유 시작을 준비하고 있어요. 다음 업데이트에서 이어서 할 수 있어요. 동의는 저장됐어요.';
+          });
+        }
         return;
       }
       await SharingScope.service?.markSharingSelected();
@@ -388,6 +390,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         reason: ShareUploadStartReason.consentGranted,
       );
       if (!mounted || flow != _flowId) return;
+      if (started == null) {
+        // 전송이 시작되지 않았는데 진행 화면을 보이지 않는다(가짜 성공 금지).
+        // recovery의 failed와 같은 판정이다.
+        setState(() {
+          _error = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
+        });
+        return;
+      }
       setState(() {
         _scope = scope;
         _progress = started;
@@ -496,10 +506,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   @override
   Widget build(BuildContext context) {
     final phase = _auth.state.value.phase;
-    final sharingActive = context.select<CommunityGate, bool>(
-      (g) => g.canEnter,
-    );
-    final showProgress = _scope != null || sharingActive;
+    // 진행값이 실제로 있을 때만 진행 화면을 보인다. scope만 있거나 서버 허용만으로는
+    // "공유하고 있어요."를 보이지 않는다(가짜 성공 금지, P2-1).
+    final showProgress = _progress != null;
     return Scaffold(
       appBar: AppBar(title: const Text('지도에 자료 공유하기')),
       body: SafeArea(

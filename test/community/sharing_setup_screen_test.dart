@@ -123,6 +123,7 @@ void main() {
   Widget app({
     bool useStarter = true,
     bool useProgressReader = true,
+    bool nullStarter = false,
     Future<String?> Function()? dbOwner,
     String? officialUsername,
     bool useAccountClient = true,
@@ -140,7 +141,9 @@ void main() {
           store: store,
           proofBuilder: (_) async => 'test-proof',
           recordConsent: (_) async {},
-          starter: useStarter
+          starter: nullStarter
+              ? (scope, {required reason}) async => null
+              : useStarter
               ? (scope, {required reason}) async {
                   starts.add((scope, reason));
                   return _progress(scope);
@@ -286,6 +289,21 @@ void main() {
     expect(starts, isEmpty);
     expect(find.textContaining('준비하고 있어요'), findsOneWidget);
     expect(find.textContaining('신고 확인'), findsNothing);
+  });
+
+  testWidgets('starter returning null shows an error, not fake progress', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    await tester.pumpWidget(app(nullStarter: true));
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(find.text('공유하고 있어요.'), findsNothing);
+    expect(find.textContaining('신고 확인'), findsNothing);
+    expect(find.textContaining('마치지 못했어요'), findsOneWidget);
   });
 
   testWidgets('already sharing opens progress directly', (tester) async {
