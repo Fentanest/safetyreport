@@ -61,6 +61,25 @@ internal class CampaignLedger private constructor(
             require(plan.phase==RecoveryJournalPhase.ARCHIVED && plan.origin==RecoveryOrigin.CONTROL && plan.continuity!=null)
             return CampaignLedger(db,processEpoch,elapsed,wall,ownerValid,plan)
         }
+        /** Shared value validator; recovery reads the same rules without constructing/migrating a ledger. */
+        internal fun validateStoredRecord(table:String,r:JSONObject):JSONObject {
+            val states=when(table) {
+                "participant"->setOf("Reserved","Running","Revoking","Fenced","Ended")
+                "permit"->setOf("Granted","InUse","Closed")
+                "barrier"->setOf("Held","Stale","Released")
+                else->null
+            }
+            if(states!=null && r.text("state") !in states)throw ControlError("Fault")
+            if(table=="barrier") {
+                if(!r.has("origin"))r.put("origin","unknown")
+                if(r.text("origin") !in setOf("native_db_reset","ordinary_owner","unknown"))throw ControlError("Fault")
+                if(!r.has("actualReleaseConfirmed"))r.put("actualReleaseConfirmed",false)
+                r.flag("actualReleaseConfirmed")
+            }
+            if(table=="participant")r.flag("covered")
+            if(table=="permit" && r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
+            return r
+        }
         /** Null in production. Observation-only crash cuts, never a recovery policy. */
         internal var creationStepForTest:((String)->Unit)?=null
         val tables=listOf("request_stream","request_producer","request_head","pending_outcome","control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
@@ -193,21 +212,7 @@ internal class CampaignLedger private constructor(
     private fun stored(table:String,raw:String):JSONObject {
         try {
             val r=JSONObject(raw)
-            val states=when(table) {
-                "participant"->setOf("Reserved","Running","Revoking","Fenced","Ended")
-                "permit"->setOf("Granted","InUse","Closed")
-                "barrier"->setOf("Held","Stale","Released")
-                else->null
-            }
-            if(states!=null && r.text("state") !in states)throw ControlError("Fault")
-            if(table=="barrier") {
-                if(!r.has("origin"))r.put("origin","unknown")
-                if(r.text("origin") !in setOf("native_db_reset","ordinary_owner","unknown"))throw ControlError("Fault")
-                if(!r.has("actualReleaseConfirmed"))r.put("actualReleaseConfirmed",false)
-                r.flag("actualReleaseConfirmed")
-            }
-            if(table=="participant")r.flag("covered")
-            if(table=="permit" && r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
+            validateStoredRecord(table,r)
             return r
         }catch(e:Exception){fault=true;throw ControlError("Fault")}
     }
