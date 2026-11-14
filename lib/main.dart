@@ -68,6 +68,7 @@ import 'community/update_requirement.dart';
 import 'services/app_version.dart';
 import 'community/upload_pause.dart';
 import 'community/raw_backfill_runtime.dart';
+import 'widgets/sr_snack_bar.dart';
 import 'community/backfill_progress.dart';
 import 'community/notify/user_action_notifier.dart';
 import 'announcements/announcement_presenter.dart';
@@ -1586,7 +1587,15 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
             (throw StateError('sharing_status_unavailable')),
       );
       await UserActionNotifier.clear();
-    } catch (_) {}
+    } catch (error) {
+      // 다시 시도가 실패하면 삼키지 않고 알린다(안내는 남겨 다시 누를 수 있다).
+      if (!mounted) return;
+      showSrSnack(
+        context,
+        '올리지 못한 신고를 다시 시도하지 못했어요. 잠시 뒤 다시 눌러 주세요. (${error.runtimeType})',
+        kind: SrSnackKind.error,
+      );
+    }
   }
 
   @override
