@@ -1086,6 +1086,457 @@ void main() {
     },
   );
 
+  const database2 = '30000000-0000-4000-8000-000000000003';
+
+  /// case39 shared product setup: real bootstrap + real store + authority.
+  /// Each variant boots its own host (via withHost) and engine.
+  Future<({
+    CampaignControlClient client,
+    OwnershipBroker broker,
+    CommunityStore store,
+    Directory directory,
+  })>
+  case39SetUp() async {
+    sqfliteFfiInit();
+    bindSelectedSharingFixture();
+    final broker = OwnershipBroker();
+    final client = CampaignControlClient(
+      wire.wrap(host.process.invoke),
+      newRequestId: controlV2NewNonce,
+      broker: broker,
+    );
+    final directory = await Directory.systemTemp.createTemp('int14-39-');
+    var store = await CommunityStore.open(
+      path: '${directory.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    try {
+      final bootstrapped = await AuthControlBootstrap(
+        client: client,
+        broker: broker,
+        newId: controlV2NewNonce,
+        bootstrapDb: () async {
+          await store.setMeta('db_incarnation', _database);
+          return _database;
+        },
+      ).run(endCapabilityOnFailure: true);
+      expect(bootstrapped.status, ControlBootstrapStatus.ran);
+      await store.db.execute(AuthCommitFence.schema);
+      await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY)');
+      await store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': _database,
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': 'A',
+        'login_instance': 'A-1',
+      });
+    } catch (_) {
+      await CommunityStore.closeForTest(store.path);
+      await directory.delete(recursive: true);
+      AuthControlSharing.unbind();
+      rethrow;
+    }
+    return (client: client, broker: broker, store: store, directory: directory);
+  }
+
+  Future<void> case39TearDown(CommunityStore store, Directory directory) async {
+    if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
+    await directory.delete(recursive: true);
+    AuthControlSharing.unbind();
+  }
+
+  /// Real owned close + zero-leftover projection shared by case39 variants.
+  Future<void> case39ClosedRoot(
+    CampaignControlClient client,
+    OwnershipBroker broker,
+  ) async {
+    final completed = await broker.prepareOwnedCompletion(
+      broker.nativeCompletionBinding,
+    );
+    expect(
+      completed.state,
+      OwnedCompletionState.ready,
+      reason: completed.reason,
+    );
+    await client.transport.finishOwnedScope(completed.proof!);
+    expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0);
+    final rows = (await host.snapshot())['rows'] as Map;
+    for (final table in [
+      'participant',
+      'permit',
+      'barrier',
+      'request_head',
+      'operation_receipt',
+      'request_stream',
+      'request_producer',
+    ]) {
+      expect(rows[table], 0, reason: table);
+    }
+    expect(client.transport.pendingCount, 0);
+    expect(broker.pendingCleanups, isEmpty);
+  }
+
+  Future<Map<String, Object?>> case39PeerHold() async {
+    final held = await host.process.command({
+      'op': 'native_request',
+      'args': {
+        'businessMethod': 'acquireStop',
+        'payload': {'ownerId': 'peer-owner', 'ttlMs': 60000},
+      },
+    });
+    expect(held['disposition'], 'AcceptedMine');
+    return ((held['reply'] as Map)['result'] as Map).cast<String, Object?>();
+  }
+
+  Future<void> case39PeerRelease(Map<String, Object?> held) async {
+    final released = await host.process.command({
+      'op': 'native_request',
+      'args': {
+        'businessMethod': 'releaseStop',
+        'payload': {
+          'barrierId': held['barrierId'],
+          'ownerId': 'peer-owner',
+          'generation': held['generation'],
+        },
+      },
+    });
+    expect(((released['reply'] as Map)['result'] as Map)['code'], 'Released');
+  }
+
+  Future<void> case39RunObservation({
+    required CampaignControlClient client,
+    required OwnershipBroker broker,
+    required CommunityStore store,
+    required String? observedUuid,
+    required String key,
+    bool observeOnly = false,
+  }) async {
+    await M1fAuthBusinessUnits(
+      client: client,
+      newId: controlV2NewNonce,
+      broker: broker,
+    ).withUnit(_database, (execution) async {
+      final fence = AuthCommitFence(store: store, dbUuid: _database);
+      if (observeOnly) {
+        // Fenced scope: the write grant itself is refused under a peer
+        // stop, so the observation goes through the verify-only path,
+        // exactly like the product's fenced observation.
+        final peer = await case39PeerHold();
+        try {
+          if (observedUuid == null) {
+            await store.db.delete(
+              'meta',
+              where: 'key=?',
+              whereArgs: ['db_incarnation'],
+            );
+          } else if (observedUuid != _database) {
+            await store.setMeta('db_incarnation', observedUuid);
+          }
+          await fence.verifyExecutionDb(execution);
+        } finally {
+          await case39PeerRelease(peer);
+        }
+        return;
+      }
+      final ticket = await fence.captureTicket(
+        execution: execution,
+        readSession: () async => const ExternalAuthSession(
+          ownerId: 'A',
+          loginInstance: 'A-1',
+          usable: true,
+        ),
+      );
+      if (observedUuid == null) {
+        await store.db.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: ['db_incarnation'],
+        );
+      } else if (observedUuid != _database) {
+        await store.setMeta('db_incarnation', observedUuid);
+      }
+      await fence.withAuthWrite(
+        ticket: ticket,
+        action: (tx, _) async {
+          await tx.insert('probe', {'k': key});
+        },
+      );
+    });
+  }
+
+  int case39NotifyExecutes() =>
+      wire.executeCountByBusiness['dbResetObserved'] ?? 0;
+
+  int case39NotifyStages() =>
+      wire.stageCountByBusiness['dbResetObserved'] ?? 0;
+
+  Future<void> case39ExpectResetFence(CampaignControlClient client) async {
+    final status = await client.status();
+    expect(status.data['resetState'], 'InProgress');
+    expect(status.data['boundDbUuid'], _database);
+  }
+
+  for (final observed in <String?>[null, database2, _database]) {
+    test(
+      'case39 Running observes ${observed ?? 'null'} '
+      '(${observed == _database ? 'no' : 'one'} original notify intent)',
+      () async {
+        await withHost(() async {
+          int14GoldenExpects(39);
+          final setup = await case39SetUp();
+          try {
+            if (observed == _database) {
+              await case39RunObservation(
+                client: setup.client,
+                broker: setup.broker,
+                store: setup.store,
+                observedUuid: observed,
+                key: 'same',
+              );
+              expect(await setup.store.db.query('probe'), hasLength(1));
+              expect(case39NotifyStages(), 0,
+                  reason: 'same UUID notifies nothing');
+              expect(case39NotifyExecutes(), 0);
+            } else {
+              await expectLater(
+                case39RunObservation(
+                  client: setup.client,
+                  broker: setup.broker,
+                  store: setup.store,
+                  observedUuid: observed,
+                  key: 'mismatch',
+                ),
+                throwsA(isA<AuthDbObservedMismatch>()),
+              );
+              expect(await setup.store.db.query('probe'), isEmpty,
+                  reason: 'rollback settled before notification');
+              expect(case39NotifyStages(), 1);
+              expect(case39NotifyExecutes(), 1,
+                  reason: 'exactly one original notify intent');
+              await case39ExpectResetFence(setup.client);
+            }
+            await case39ClosedRoot(setup.client, setup.broker);
+          } finally {
+            await case39TearDown(setup.store, setup.directory);
+          }
+        });
+      },
+    );
+  }
+
+  test('case39 original notify reply loss keeps one intent and the fence',
+      () async {
+    await withHost(() async {
+      int14GoldenExpects(39);
+      final setup = await case39SetUp();
+      try {
+        var lost = false;
+        wire.beforeInvoke = (method, business) async {
+          if (method == 'executeRequest' && business == 'dbResetObserved') {
+            expect(AuthCommitFence.sqlActive, isFalse);
+            expect(await setup.store.db.query('probe'), isEmpty,
+                reason:
+                    'rollback settled BEFORE original-scope notification');
+          }
+          if (!lost &&
+              method == 'executeRequest' &&
+              business == 'dbResetObserved') {
+            lost = true;
+            host.process.dropReply = 'executeRequest';
+          }
+        };
+        await expectLater(
+          M1fAuthBusinessUnits(
+            client: setup.client,
+            newId: controlV2NewNonce,
+            broker: setup.broker,
+          ).withUnit(_database, (execution) async {
+            final fence =
+                AuthCommitFence(store: setup.store, dbUuid: _database);
+            final ticket = await fence.captureTicket(
+              execution: execution,
+              readSession: () async => const ExternalAuthSession(
+                ownerId: 'A',
+                loginInstance: 'A-1',
+                usable: true,
+              ),
+            );
+            await fence.withAuthWrite(
+              ticket: ticket,
+              action: (tx, _) async {
+                await tx.insert('probe', {'k': 'rollback'});
+                await tx.delete(
+                  'meta',
+                  where: 'key=?',
+                  whereArgs: ['db_incarnation'],
+                );
+              },
+            );
+          }),
+          throwsA(isA<AuthDbObservedMismatch>()),
+        );
+        expect(lost, isTrue);
+        expect(await setup.store.meta('db_incarnation'), _database);
+        expect(await setup.store.db.query('probe'), isEmpty);
+        expect(case39NotifyStages(), 1, reason: 'golden newIntentOnRetry: 0');
+        expect(case39NotifyExecutes(), 1);
+        await case39ExpectResetFence(setup.client);
+        await case39ClosedRoot(setup.client, setup.broker);
+      } finally {
+        wire.beforeInvoke = null;
+        await case39TearDown(setup.store, setup.directory);
+      }
+    });
+  });
+
+  for (final observed in <String?>[null, database2, _database]) {
+    test(
+      'case39 Fenced observes ${observed ?? 'null'} '
+      '(${observed == _database ? 'no' : 'one'} original notify intent)',
+      () async {
+        await withHost(() async {
+          int14GoldenExpects(39);
+          final setup = await case39SetUp();
+          try {
+            if (observed == _database) {
+              await case39RunObservation(
+                client: setup.client,
+                broker: setup.broker,
+                store: setup.store,
+                observedUuid: observed,
+                key: 'fenced-same',
+                observeOnly: true,
+              );
+              // Same UUID under a peer stop: verified clean, nothing to
+              // notify, no write attempted (writes stay refused while
+              // fenced), no reset fence raised.
+              expect(case39NotifyStages(), 0);
+              expect(case39NotifyExecutes(), 0);
+              expect((await setup.client.status()).data['resetState'], 'Ready');
+            } else {
+              await expectLater(
+                case39RunObservation(
+                  client: setup.client,
+                  broker: setup.broker,
+                  store: setup.store,
+                  observedUuid: observed,
+                  key: 'fenced-mismatch',
+                  observeOnly: true,
+                ),
+                throwsA(isA<AuthDbObservedMismatch>()),
+              );
+              expect(case39NotifyStages(), 1);
+              expect(case39NotifyExecutes(), 1,
+                  reason: 'fenced scope still notifies once');
+              await case39ExpectResetFence(setup.client);
+            }
+            await case39ClosedRoot(setup.client, setup.broker);
+          } finally {
+            await case39TearDown(setup.store, setup.directory);
+          }
+        });
+      },
+    );
+  }
+
+  for (final observed in <String?>[null, database2, _database]) {
+    test(
+      'case39 Revoking observes ${observed ?? 'null'} '
+      '(${observed == _database ? 'no' : 'one'} original notify intent)',
+      () async {
+        await withHost(() async {
+          int14GoldenExpects(39);
+          final setup = await case39SetUp();
+          try {
+            // Hold a unit with a truly open permit (granted + entered + tx
+            // open), revoke it while the permit stands, then let the commit
+            // observe the mismatch. All native effects are real.
+            final gate = Completer<void>();
+            final entered = Completer<void>();
+            AuthExecutionContext? heldExecution;
+            final action = M1fAuthBusinessUnits(
+              client: setup.client,
+              newId: controlV2NewNonce,
+              broker: setup.broker,
+            ).withUnit(_database, (execution) async {
+              final fence =
+                  AuthCommitFence(store: setup.store, dbUuid: _database);
+              final ticket = await fence.captureTicket(
+                execution: execution,
+                readSession: () async => const ExternalAuthSession(
+                  ownerId: 'A',
+                  loginInstance: 'A-1',
+                  usable: true,
+                ),
+              );
+              await fence.withAuthWrite(
+                ticket: ticket,
+                action: (tx, _) async {
+                  await tx.insert('probe', {'k': 'revoking'});
+                  if (observed == null) {
+                    await tx.delete(
+                      'meta',
+                      where: 'key=?',
+                      whereArgs: ['db_incarnation'],
+                    );
+                  } else if (observed != _database) {
+                      // NOTE: write through tx, not store: the tx holds the
+                      // connection and a store-level write would deadlock.
+                      await tx.update(
+                        'meta',
+                        {'value': observed},
+                        where: 'key=?',
+                        whereArgs: ['db_incarnation'],
+                      );
+                    }
+                  heldExecution = execution;
+                  if (!entered.isCompleted) entered.complete();
+                  await gate.future;
+                },
+              );
+            });
+            await entered.future.timeout(const Duration(seconds: 20));
+            // Revoke while the write permit stands open: covered + open
+            // permit is the true Revoking state (a bare revoke settles to
+            // Fenced). Handle and consumer come from the real objects.
+            final unitHandle = heldExecution!.identity.handle;
+            final unitOwner = setup.broker.active(unitHandle);
+            await setup.client.transport.execute(
+              setup.client.transport.intent(
+                method: 'revoke',
+                payload: {'handle': unitHandle},
+                consumerOwner: unitOwner?.consumerOwner ?? _consumer,
+                consume: (_, result) {
+                  expect(result.code, 'Revoking');
+                  return ControlConsumption.metadataRegistered;
+                },
+              ),
+            );
+            gate.complete();
+            if (observed == _database) {
+              await action;
+              expect(case39NotifyStages(), 0);
+              expect(case39NotifyExecutes(), 0);
+            } else {
+              await expectLater(
+                action,
+                throwsA(isA<AuthDbObservedMismatch>()),
+              );
+              expect(case39NotifyStages(), 1);
+              expect(case39NotifyExecutes(), 1,
+                  reason: 'revoking scope still notifies once');
+              await case39ExpectResetFence(setup.client);
+            }
+            await case39ClosedRoot(setup.client, setup.broker);
+          } finally {
+            await case39TearDown(setup.store, setup.directory);
+          }
+        });
+      },
+    );
+  }
   for (final entry in const [
     (15, 'unselected_phone_all_three_native_gates',
         'NOT_IMPLEMENTED(통합 뒤 실행): 실제 FLOW SharingStatusService의 미선택 판정 + '
@@ -1103,24 +1554,22 @@ void main() {
     });
   }
 
-  // optlink-3 additions (contract 1a92ac90, not merged into this tree):
-  // listed only, never counted. The golden asset for cases 30-45 is absent
-  // here, so no expects are loaded for these — Dart 담당 병합 뒤 구현.
+  // optlink-3 additions (contract 1a92ac90 merged via dcf1cb38): 39 is
+  // implemented above; the rest stay NOT_IMPLEMENTED with the missing piece.
   for (final entry in const [
-    (36, 'actual_fenced_future_and_last_native_pending_delay_root',
-        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
-    (37, 'original_release_response_ack_loss_rollback_b_race',
-        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
-    (39, 'uuid_observation_outside_sql_before_original_end',
-        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+    (36, 'barrier_fenced_future_and_last_native_pending_delay_root',
+        'NOT_IMPLEMENTED: Dart raw-Future 보유 + 관련 finalizer 수집기 경로의 barrier variant — Dart 담당 몫'),
+    (37, 'barrier_original_release_faults_and_supersession_race',
+        'NOT_IMPLEMENTED: B-경합 포함 release fault 매트릭스의 Dart 절차 — Dart 담당 몫'),
     (41, 'limited_original_recovery_never_waits_for_normal_admission',
-        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
-    (43, 'corrupt_control_with_unselected_selected_personal_use',
-        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 — FLOW/OWNER 진입점 필요 (Dart 담당 몫)'),
-    (44, 'normal1000_db_observed1000_actual_root_lifetimes',
-        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+        'NOT_IMPLEMENTED: 제한 복구의 auth lifecycle/pending source 절차 — Dart 담당 몫'),
+    (43, 'corrupt_control_unselected_zero_and_personal_separation',
+        'NOT_IMPLEMENTED: FLOW/OWNER 진입점 + lazy native 경계 필요 — FLOW·OWNER 갈래 몫'),
+    (44, 'barrier_normal_and_db_observed_1000_real_root_closures',
+        'NOT_IMPLEMENTED: 일반 1000 + DB-관측 1000 root 수명 soak — Dart 담당 몫'),
   ]) {
     test('case${entry.$1} ${entry.$2}', () {
+      int14GoldenExpects(entry.$1);
       markTestSkipped(entry.$3);
     });
   }

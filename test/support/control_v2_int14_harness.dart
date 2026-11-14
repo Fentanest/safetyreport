@@ -60,22 +60,61 @@ final class Int14Host {
       (snap[key] as num?)?.toInt() ?? -1;
 }
 
-/// Wire-call recorder: method names (and, for executeRequest, the lane request
-/// id already issued by Dart) in order. No payloads, no replies, no verdicts.
+/// Wire-call recorder: method names, per-request execution attempts, and
+/// per-business stage/execute counts (decoded from stage tickets, the same
+/// way the product maps nonces to businesses). No payloads, no replies
+/// (beyond granted flags and issued handles, used only for exact-once
+/// evidence), no verdicts, nothing ever sent back to the host.
 final class Int14WireLog {
   final List<String> methods = [];
   final Map<String, int> grantedExecutionsByRequestId = {};
   final Map<String, int> executeAttemptsByRequestId = {};
+  final Map<String, String> businessByNonce = {};
+  final Map<String, int> stageCountByBusiness = {};
+  final Map<String, int> executeCountByBusiness = {};
+  final Map<String, Map<String, Object?>> grantedReplyByRequestId = {};
+  final Map<String, String> businessByRequestId = {};
+
+  /// Optional pre-invocation observation (actual-state reads only, e.g. to
+  /// assert a rollback settled before a notification executes). Never sends
+  /// anything to the host.
+  Future<void> Function(String method, String? business)? beforeInvoke;
+
+  String? _businessOf(Map<String, Object?> args) {
+    final handle = (args['handle'] ?? args['ticket']) as Map?;
+    final nonce = handle?['intentNonce'] as String?;
+    return nonce == null ? null : businessByNonce[nonce];
+  }
 
   ControlV2Invoker wrap(ControlV2Invoker inner) =>
       (method, args) async {
         methods.add(method);
+        if (method == 'stageRequest') {
+          final ticket = args['ticket'] as Map;
+          final command = args['command'] as Map;
+          final business = (command['businessMethod'] as String?) ?? '?';
+          businessByNonce[ticket['intentNonce'] as String] = business;
+          stageCountByBusiness[business] =
+              (stageCountByBusiness[business] ?? 0) + 1;
+        }
         final handle = (args['handle'] as Map?);
         final requestId = handle?['requestId'] as String?;
-        if (method == 'executeRequest' && requestId != null) {
-          executeAttemptsByRequestId[requestId] =
-              (executeAttemptsByRequestId[requestId] ?? 0) + 1;
+        final business = _businessOf(args);
+        if (business != null && requestId != null) {
+          businessByRequestId[requestId] = business;
         }
+        if (method == 'executeRequest') {
+          if (requestId != null) {
+            executeAttemptsByRequestId[requestId] =
+                (executeAttemptsByRequestId[requestId] ?? 0) + 1;
+          }
+          if (business != null) {
+            executeCountByBusiness[business] =
+                (executeCountByBusiness[business] ?? 0) + 1;
+          }
+        }
+        final hook = beforeInvoke;
+        if (hook != null) await hook(method, business);
         final reply = await inner(method, args);
         if (method == 'executeRequest' &&
             requestId != null &&
@@ -84,6 +123,8 @@ final class Int14WireLog {
             grantedExecutionsByRequestId[requestId] =
                 (grantedExecutionsByRequestId[requestId] ?? 0) + 1;
           }
+          grantedReplyByRequestId[requestId] =
+              Map<String, Object?>.from(reply as Map);
         }
         return reply;
       };
