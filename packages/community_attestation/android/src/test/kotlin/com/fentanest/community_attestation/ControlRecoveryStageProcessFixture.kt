@@ -65,7 +65,7 @@ class ControlRecoveryStageProcessFixture {
                 val row=db.rawQuery("SELECT body FROM control WHERE id='1'",null).use {it.moveToFirst();JSONObject(it.getString(0))}
                 gate=row.text("recoveryGatePhase");epoch=row.text("ledgerEpoch")
                 rootCount=db.rawQuery("SELECT count(*) FROM request_stream",null).use {it.moveToFirst();it.getLong(0)}
-                check(row.text("resetState")==original.continuity!!.resetState && row.text("resetTargetUuid")==original.continuity!!.resetTarget)
+                check(row.text("resetState")==original.continuity!!.resetState && row.optString("resetTargetUuid").takeIf {it.isNotEmpty()}==original.continuity!!.resetTarget)
             }
             check(!io.file("campaign_control_v1.db").exists());check(journal.read()==original)
             record(obj("stageSha256" to artifact.sha256,"stageBytes" to artifact.size,"normalGatePhase" to gate,"stageLedgerEpoch" to epoch,"rootCount" to rootCount))
