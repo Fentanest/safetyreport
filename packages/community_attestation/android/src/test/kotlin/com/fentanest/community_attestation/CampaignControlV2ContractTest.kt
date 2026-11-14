@@ -1,0 +1,63 @@
+package com.fentanest.community_attestation
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.security.MessageDigest
+import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/** Asset/codec tests only until a real native v2 adapter is connected. */
+class CampaignControlV2ContractTest {
+    private fun folder():File = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+        .map { File(it,"contracts/campaign-control-v2") }.first { it.isDirectory }
+    private fun asset(name:String)=JSONObject(File(folder(),name).readText())
+    @Test fun commonCodecBindsLaneAndExactUtf8Integer() {
+        val v=asset("golden-transitions.json")
+        val key=v.getString("syntheticHmacKeyHex").chunked(2).map {it.toInt(16).toByte()}.toByteArray()
+        val cases=v.getJSONArray("codec");val tickets=mutableSetOf<String>()
+        for(i in 0 until cases.length()) {
+            val c=cases.getJSONObject(i)
+            // Uses the native canonical encoder; a platform drift fails here.
+            val encoded=canonical(c.opt("core") ?: c.get("value"))
+            assertEquals(c.getString("name"),c.getString("canonical"),encoded)
+            val bytes=encoded.toByteArray(Charsets.UTF_8)
+            if(c.has("hmacSha256")) {
+                val mac=Mac.getInstance("HmacSHA256").apply {init(SecretKeySpec(key,"HmacSHA256"))}
+                    .doFinal(bytes).joinToString("") {"%02x".format(it)}
+                assertEquals(c.getString("hmacSha256"),mac)
+                val token="ct2."+Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)+"."+mac
+                assertEquals(c.getString("ticket"),token);tickets.add(token)
+            }
+            if(c.has("sha256"))assertEquals(c.getString("sha256"),MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {"%02x".format(it)})
+        }
+        assertEquals(2,tickets.size)
+    }
+    @Test fun exactMethodsAndSlots() {
+        val s=asset("schema.json")
+        assertEquals(32,s.getJSONObject("x-businessMethods").length())
+        assertEquals("settle",s.getJSONObject("x-businessMethods").getJSONObject("endUnitWithOutcome").getString("lane"))
+        assertEquals(4,s.getJSONObject("x-rules").getInt("producerSlotsPerRoot"))
+        assertEquals(2,s.getJSONObject("x-rules").getInt("laneHeadsPerRoot"))
+    }
+    interface Driver {
+        fun reset(seed:JSONObject)
+        fun act(action:String,args:JSONObject):JSONObject
+    }
+    /** Called by the v2 native integration test; never provide expected state to Driver. */
+    fun runRuntimeVectors(driver:Driver) {
+        val v=asset("golden-transitions.json");val cases=v.getJSONArray("scenarios")
+        for(i in 0 until cases.length()) {
+            val c=cases.getJSONObject(i);val seed=JSONObject(v.getJSONObject("defaultSeed").toString())
+            c.optJSONObject("seed")?.let {extra -> extra.keys().forEach {seed.put(it,extra.get(it))}}
+            driver.reset(seed);val steps=c.getJSONArray("steps")
+            for(j in 0 until steps.length()) {
+                val st=steps.getJSONObject(j);val actual=driver.act(st.getString("action"),st.getJSONObject("args"))
+                val expected=st.getJSONObject("expect")
+                expected.keys().forEach { k -> assertEquals(c.getString("name")+"/"+k,expected.get(k).toString(),actual.get(k).toString()) }
+            }
+        }
+    }
+}

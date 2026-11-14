@@ -1,3 +1,8 @@
+## 2026-11-14 — 제어 원장 v2 공통 계약
+
+- 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
+- 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+
 ## 2026-11-13 — 동의 저장 뒤 확인 수리 (fix/consent-confirm)
 
 - 원인: 동의 저장 뒤 `gate.refreshNow()`가 저장 전에 시작한 읽기에 합류하거나 서버 지시 대기로 읽기를 건너뛰어, 화면이 옛 상태로 '확인 못 함'이라 안내하고 동의 버튼을 되살렸다(`community_gate.dart` `refreshNow`, `community_onboarding_screen.dart` `_saveConsent`). 온보딩 화면은 `cloud_unavailable`·상태 미확인을 '동의 안 됨'으로 보고 동의 카드를 보였다.
