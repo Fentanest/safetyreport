@@ -9,6 +9,8 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:crypto/crypto.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
@@ -248,6 +250,40 @@ void main() {
     expect(sawActualHttp, isFalse);
   });
 
+  test('selected phone without an installed service: the drain keeps the original grant draft (D235)', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+    final store = await CommunityStore.open();
+    const owner = 'owner-uuid-1';
+    final fingerprint = sha256
+        .convert(utf8.encode('sr-community-account|v1|$owner'))
+        .toString()
+        .substring(0, 32);
+    await store.setMeta('db_incarnation', 'notif-db-1');
+    await store.setMeta(
+      localCaptureOriginMetaKey,
+      jsonEncode({
+        'grant_id': '77777777-7777-4777-8777-777777777777',
+        'owner_id': owner,
+        'dataset_key': 'b' * 64,
+        'local_dataset_id': await store.localDatasetId(),
+        'db_incarnation': 'notif-db-1',
+        'contributor_fingerprint': fingerprint,
+        'revocation_revision': 0,
+      }),
+    );
+    await seedPendingReport();
+    expect(await entry(), 'drained');
+    expect(await personalResult(), '수용');
+    final journal = await store.db.query('source_journal');
+    expect(journal, hasLength(1), reason: '연동한 폰의 알림 수집도 공유 관측을 만든다');
+    expect(
+      journal.single['consent_grant_id'],
+      '77777777-7777-4777-8777-777777777777',
+    );
+    expect(await store.db.query('outbox'), isEmpty, reason: '보내지 않는다');
+    expect(sawActualHttp, isFalse);
+  });
 }
 
 class _Cooling extends CloudAvailability {

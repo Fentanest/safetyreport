@@ -334,6 +334,32 @@ void main() {
       expect(await intents(), isEmpty);
     });
 
+    test('남은 연결값 모순(비활성 context): 공유만 보류, 개인 저장 진행, 의도는 남긴다', () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      await f.store.setContext({...f.context, 'dataset_key': 'foreign-dataset'});
+      await f.store.deactivateContext('gate:needs_foreground');
+      final draft = await origin();
+      expect(draft.hasKnownGrant, isFalse);
+      expect(draft.sharingStopReason, 'context_mismatch');
+      expect(draft.sharingSettled, isFalse, reason: '보류는 원 결정이 아니다');
+      await save(draft);
+      expect(await f.personal.query('reports'), hasLength(1));
+      expect(await f.store.db.query('source_journal'), isEmpty);
+      expect(await intents(), contains('draft-report'));
+    });
+
+    test('저장 중 남은 연결값 모순이 생겨도(발급 tx) 원 결정이 아니라 의도를 남긴다', () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      final fixed = await origin();
+      expect(fixed.hasKnownGrant, isTrue);
+      await f.store.setContext({...f.context, 'dataset_key': 'foreign-dataset'});
+      await f.store.deactivateContext('gate:needs_foreground');
+      final result = await save(fixed);
+      expect(result.capture, isNull);
+      expect(await f.personal.query('reports'), hasLength(1));
+      expect(await intents(), contains('draft-report'));
+    });
+
     test('서비스 없는 isolate의 좁은 판정: SharingStatusService가 아니고 로컬만 읽는다', () async {
       final judge = backgroundCaptureJudge(store: f.store);
       expect(judge, isNot(isA<SharingStatusService>()),

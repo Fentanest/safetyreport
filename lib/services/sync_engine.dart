@@ -1721,11 +1721,11 @@ class SyncEngine {
           beforeWrite: (tx) =>
               SyncOperationAdmission.checkOwnership(executor: tx),
         );
-      } on LocalDraftRevoked {
+      } on LocalDraftRevoked catch (error) {
         // Shared-only transition; the same private response is still saved.
-        // 철회·교체가 원 결정으로 확인됐다 — 공유 쪽은 정해졌다(D235).
+        // 원 근거의 철회·교체만 원 결정(정해짐)이다. 보류(소유·연결값 모순)는 정해지지 않았다(D235).
         cap = null;
-        revokedDuringCapture = true;
+        revokedDuringCapture = revocationSettlesSharing(error);
       } catch (_) {
         if (tracker.recordFailure()) {
           throw CaptureStoreUnavailable(
@@ -1809,8 +1809,11 @@ class SyncEngine {
     // 만들었거나, 연동 안 함·철회가 원 결정으로 정해졌을 때. 판정 서비스가 없거나(개인만
     // 돈 실행 포함) 판정을 읽지 못한 실행은 공유 재시도 의도를 남긴다 — 이미 연동 중인
     // 폰에서 그 신고의 공유 관측을 다시 만드는 길이 이 의도뿐이다(D206 job은 grant당 한 번).
-    final sharingDone =
-        cap != null || revokedDuringCapture || localDraft.sharingSettled;
+    // 알려진 grant로 저장하려 했으면 그 저장의 결과(관측 만듦·철회 확인)로만 정한다 —
+    // 저장 중 보류(소유·연결값 모순)로 끝났으면 정해지지 않았다.
+    final sharingDone = localDraft.hasKnownGrant
+        ? cap != null || revokedDuringCapture
+        : localDraft.sharingSettled;
     if (rawDetail != null && !sharingPending && sharingDone) {
       await CaptureRetryStore.removeIntent(retryFile, cNo);
     }

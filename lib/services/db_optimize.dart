@@ -898,9 +898,10 @@ class DbOptimize {
       if (scope == null) {
         // 연동 안 함이 정해진 경우와 판정을 읽지 못한 경우를 나눠 남긴다(D235).
         pending(
-          draft.sharingSettled
-              ? (draft.sharingStopReason ?? 'not_selected_or_revoked')
-              : 'sharing_undetermined',
+          draft.sharingStopReason ??
+              (draft.sharingSettled
+                  ? 'not_selected_or_revoked'
+                  : 'sharing_undetermined'),
         );
         return null;
       }

@@ -18,15 +18,19 @@ import 'raw_capture_source.dart';
 ///   돌리기로 한 실행 포함, 로컬 선택 기록 읽기 실패). 개인 저장은 하되 공유 재시도 의도를
 ///   남긴다. 연동 여부를 추정하지 않는다(D225).
 /// 동의 근거(origin) 자체를 읽지 못하면 지금처럼 가져오기 전에 오류로 멈춘다.
+/// 저장 범위 검사가 공유를 멈춘 이유가 원 결정(원 근거의 철회·교체)인가(D235).
+/// 소유 보류(`ownership_blocked`)·남은 연결값 모순(`context_mismatch`)은 보류다.
+bool revocationSettlesSharing(LocalDraftRevoked error) =>
+    error.reason == 'sharing_changed';
+
 class LocalCaptureDraft {
   const LocalCaptureDraft.none({this.sharingStopReason})
     : scope = null,
       store = null,
       sharingSettled = true;
-  const LocalCaptureDraft.undetermined()
+  const LocalCaptureDraft.undetermined({this.sharingStopReason})
     : scope = null,
       store = null,
-      sharingStopReason = null,
       sharingSettled = false;
   const LocalCaptureDraft._(this.scope, this.store)
     : sharingStopReason = null,
@@ -75,7 +79,11 @@ class LocalCaptureDraft {
       );
       return LocalCaptureDraft._(scope, store);
     } on LocalDraftRevoked catch (error) {
-      return LocalCaptureDraft.none(sharingStopReason: error.reason);
+      // 원 근거가 철회·교체된 것만 원 결정(정해짐)이다. 소유 보류·남은 연결값 모순은
+      // 공유만 멈춘 보류라 정해지지 않았다 — 개인 저장은 하고 공유 재시도 의도는 남긴다.
+      return revocationSettlesSharing(error)
+          ? LocalCaptureDraft.none(sharingStopReason: error.reason)
+          : LocalCaptureDraft.undetermined(sharingStopReason: error.reason);
     } on UploadScopeChanged {
       throw CaptureStoreUnavailable('local_capture_scope_unavailable');
     }
