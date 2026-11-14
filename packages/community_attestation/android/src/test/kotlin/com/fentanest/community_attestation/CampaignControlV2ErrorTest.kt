@@ -29,6 +29,17 @@ class CampaignControlV2ErrorTest {
             val error=controlV2ErrorEnvelope(code);assertFalse(error.flag("accepted"));assertTrue(error.flag("retryable"))
         }
     }
+    @Test fun channelConstructionAndUnusedDetachNeverOpenSharedControl() {
+        val messenger=object:BinaryMessenger {
+            override fun send(channel:String,message:ByteBuffer?) {fail()}
+            override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {fail()}
+            override fun setMessageHandler(channel:String,h:BinaryMessenger.BinaryMessageHandler?) {}
+        }
+        val channel=CampaignControlChannel(RuntimeEnvironment.getApplication(),messenger)
+        var opens=0;channel.ledgerForTest={opens++;throw AssertionError("unused channel must remain memory-only")}
+        channel.detach()
+        assertEquals(0,opens)
+    }
     @Test fun methodChannelDeliversErrorEnvelopeBeforeOpeningAuthority() {
         var handler:BinaryMessenger.BinaryMessageHandler?=null
         val messenger=object:BinaryMessenger {
