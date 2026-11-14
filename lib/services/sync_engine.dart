@@ -1,3 +1,5 @@
+import '../community/capture/local_capture_draft.dart';
+import '../community/sharing/sharing_status.dart';
 import 'safepeople_adapter.dart';
 import 'server_error_message.dart';
 import 'official_api_error.dart';
@@ -137,12 +139,14 @@ class SyncEngine {
   }
 
   static bool _stopRequested = false;
+  static final _collectionStopKey = Object();
 
   /// 사용자 중지 또는 DB 연결 닫기 요청(백업·복원·로그아웃 — M-25).
   static bool get _stopping =>
       _stopRequested ||
       LocalDbService.closeRequested ||
-      SyncOperationAdmission.cancelled;
+      SyncOperationAdmission.cancelled ||
+      ((Zone.current[_collectionStopKey] as bool Function()?)?.call() ?? false);
   static bool get stopRequested => _stopping;
   static void beginOperation() {
     if (!_running && _fgsRefCount == 0) _stopRequested = false;
@@ -311,6 +315,10 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
+    SharingStatusService? sharing,
+    Future<bool> Function()? continueCollection,
+    Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
+    bool Function()? stopCollection,
   }) => WorkLog.track(
     WorkCategory.sync,
     WorkStage.prepareRaw,
@@ -321,6 +329,10 @@ class SyncEngine {
       backgroundWorker: backgroundWorker,
       rebuildRunId: rebuildRunId,
       listYears: listYears,
+      sharing: sharing,
+      continueCollection: continueCollection,
+      collectionSaved: collectionSaved,
+      stopCollection: stopCollection,
     ),
     result: (r) => r.cancelled
         ? WorkResult.interrupted
@@ -343,6 +355,10 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
+    SharingStatusService? sharing,
+    Future<bool> Function()? continueCollection,
+    Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
+    bool Function()? stopCollection,
   }) async {
     // DB 최적화가 실제로 신고를 처리하는 동안만 수동 동기화를 하나로 합쳐 영속한다(명세 7-3).
     // 쉬는 동안(login_required·outage·partial·대기)에는 바로 실행한다.
@@ -350,6 +366,15 @@ class SyncEngine {
     // 실제로 시작될 때까지 sync_meta 에 남기므로(시작 성공 뒤에 지움) 앱 종료 뒤에도 남는다.
     if (rebuildRunId == null && DbOptimize.blocksSync) {
       _log(DbOptimizeState.deferLogLine);
+      if (collectionSaved != null) {
+        return const SyncRunResult(
+          done: 0,
+          errors: 0,
+          failed: true,
+          busy: true,
+          errorMessage: 'db_optimize_running',
+        );
+      }
       DbOptimize.manualStarter ??= SyncEngine.runDeferredManual;
       await DbOptimize.deferManualSync(
         fullSync: fullSync,
@@ -367,15 +392,21 @@ class SyncEngine {
     }
     late SyncRunResult result;
     try {
-      result = await SyncOperationAdmission.run(
-        () => withCollectionUploadPump(() => _startOwned(
-          fullSync: fullSync,
-          preserveDataset: preserveDataset,
-          catchupKey: catchupKey,
-          backgroundWorker: backgroundWorker,
-          rebuildRunId: rebuildRunId,
-          listYears: fullSync || rebuildRunId != null ? null : listYears,
-        )),
+      result = await SyncOperationAdmission.runPersonal(
+        () => withCollectionUploadPump(
+          () => _startOwned(
+            fullSync: fullSync,
+            preserveDataset: preserveDataset,
+            catchupKey: catchupKey,
+            backgroundWorker: backgroundWorker,
+            rebuildRunId: rebuildRunId,
+            listYears: fullSync || rebuildRunId != null ? null : listYears,
+            sharing: sharing,
+            continueCollection: continueCollection,
+            collectionSaved: collectionSaved,
+            stopCollection: stopCollection,
+          ),
+        ),
         const SyncRunResult(
           done: 0,
           errors: 0,
@@ -410,7 +441,7 @@ class SyncEngine {
     // The final HTTP drain belongs to the uploader, after personal admission.
     // Collection completion never joins its remote wait. A surrounding caller
     // (notification drain) still owning admission only receives a durable wake.
-    if (rebuildRunId == null && !result.busy) {
+    if (sharing != null && rebuildRunId == null && !result.busy) {
       unawaited(finishCollectionUpload(isRebuild: false));
     }
     final succeeded = !result.failed && !result.busy && !result.cancelled;
@@ -456,7 +487,9 @@ class SyncEngine {
   /// Used by normal and headless collectors inside THEIR real admission.
   /// Only FLOW can mint the permit. Keep it process-local and explicit; the
   /// pump removes only FLOW's private owner zone before starting HTTP.
-  static Future<T> withCollectionUploadPump<T>(Future<T> Function() body) async {
+  static Future<T> withCollectionUploadPump<T>(
+    Future<T> Function() body,
+  ) async {
     final participation = SyncOperationAdmission.issueSqlParticipation();
     await CommunityUploadHooks.prepareCollectionUploadPump?.call();
     return runZoned(body, zoneValues: {_collectionUploadKey: participation});
@@ -465,7 +498,8 @@ class SyncEngine {
   static void _wakeCollectionUpload([String trigger = 'realtime']) =>
       CommunityUploadHooks.wakeCollectionUpload(
         trigger: trigger,
-        participation: Zone.current[_collectionUploadKey] as SyncSqlParticipation?,
+        participation:
+            Zone.current[_collectionUploadKey] as SyncSqlParticipation?,
       );
 
   static Future<SyncRunResult> _startOwned({
@@ -475,6 +509,10 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
+    SharingStatusService? sharing,
+    Future<bool> Function()? continueCollection,
+    Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
+    bool Function()? stopCollection,
   }) async {
     if (localAccessAllowed != null && !await localAccessAllowed!()) {
       return const SyncRunResult(
@@ -498,6 +536,15 @@ class SyncEngine {
     // (소유권을 잡기 전 start() 에서 이미 판단했다. 여기서 한 번 더 막아 경합에 대비한다.)
     if (rebuildRunId == null && DbOptimize.blocksSync) {
       _log(DbOptimizeState.deferLogLine);
+      if (collectionSaved != null) {
+        return const SyncRunResult(
+          done: 0,
+          errors: 0,
+          failed: true,
+          busy: true,
+          errorMessage: 'db_optimize_running',
+        );
+      }
       DbOptimize.manualStarter ??= SyncEngine.runDeferredManual;
       await DbOptimize.deferManualSync(
         fullSync: fullSync,
@@ -562,14 +609,21 @@ class SyncEngine {
     final errorStatuses = <int>{};
     try {
       return await LocalDbService.runBackgroundWork(
-        () => _run(
-          fullSync: fullSync,
-          preserveDataset: preserveDataset,
-          catchupKey: catchupKey,
-          backgroundWorker: backgroundWorker,
-          rebuildRunId: rebuildRunId,
-          listYears: listYears,
-          errorStatuses: errorStatuses,
+        () => runZoned(
+          () => _run(
+            fullSync: fullSync,
+            preserveDataset: preserveDataset,
+            catchupKey: catchupKey,
+            backgroundWorker: backgroundWorker,
+            rebuildRunId: rebuildRunId,
+            listYears: listYears,
+            sharing: sharing,
+            continueCollection: continueCollection,
+            collectionSaved: collectionSaved,
+            stopCollection: stopCollection,
+            errorStatuses: errorStatuses,
+          ),
+          zoneValues: {_collectionStopKey: stopCollection},
         ),
       );
     } catch (e) {
@@ -606,9 +660,23 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
+    SharingStatusService? sharing,
+    Future<bool> Function()? continueCollection,
+    Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
+    bool Function()? stopCollection,
     required Set<int> errorStatuses,
   }) async {
-    if (_stopping) {
+    var collectionStopped = false;
+    Future<bool> proceed() async {
+      if (_stopping) return false;
+      if (continueCollection != null && !await continueCollection()) {
+        collectionStopped = true;
+        return false;
+      }
+      return true;
+    }
+
+    if (!await proceed()) {
       return const SyncRunResult(
         done: 0,
         errors: 0,
@@ -658,26 +726,17 @@ class SyncEngine {
     final isRebuild = rebuildRunId != null;
     final trigger = isRebuild ? 'rebuild' : 'realtime';
 
-    // 커뮤니티 capture 준비. 준비가 안 되면 개인 상세도 저장하지 않는다(Sol 통합 검토 H-01):
-    // 개인 DB 가 먼저 앞서 나가면 다음 증분이 그 신고를 다시 읽는다는 보장이 없어 공유 사본이 영구 누락된다.
+    // This common local store also owns personal admission/staging. Shared
+    // server/manifest readiness is not a precondition for private saves.
     final community = await openCommunitySession();
     final captureTracker = CaptureTracker();
-    var communityReady = true;
-    if (community.store != null) {
-      communityReady = await _ensureCommunityScope(
-        store: community.store!,
-        isRebuild: isRebuild,
-      );
+    if (community.store == null) {
+      throw CaptureStoreUnavailable('local_control_store_unavailable');
     }
-    if (community.store == null || !communityReady) {
-      final reason = community.store == null
-          ? 'community_store_unavailable'
-          : 'manifest_unavailable';
-      throw Exception(
-        '$reason: 휴대폰 저장소나 서버 연결을 확인하지 못해 시작하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.',
-      );
+    if (sharing != null &&
+        (await sharing.readLocalCaptureOrigin()).isKnownGrant) {
+      await flushPendingUploadBeforeSync();
     }
-    await flushPendingUploadBeforeSync();
     if (_stopping) {
       return const SyncRunResult(
         done: 0,
@@ -686,12 +745,17 @@ class SyncEngine {
         cancelled: true,
       );
     }
-    final captureActive = community.store != null && communityReady;
 
     if (totalCount == 0) {
       if (fullSync &&
           !isRebuild &&
           !preserveDataset &&
+          sharing != null &&
+          (await LocalCaptureDraft.beforeFetch(
+            sharing: sharing,
+            store: community.store,
+            projectNamespace: community.projectNamespace,
+          )).hasKnownGrant &&
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
@@ -706,7 +770,10 @@ class SyncEngine {
         await markRebuildListComplete(community.store!, rebuildRunId);
       }
       if (listYears == null) await _saveSyncTime();
-      await finishCollectionUpload(isRebuild: isRebuild);
+      if (sharing != null &&
+          (await sharing.readLocalCaptureOrigin()).isKnownGrant) {
+        await finishCollectionUpload(isRebuild: isRebuild);
+      }
       _emit(SyncEvent(type: SyncEventType.done, total: 0));
       return SyncRunResult(
         done: 0,
@@ -729,6 +796,7 @@ class SyncEngine {
       const pageSize = StandaloneApiService.officialListPageLimit;
 
       while (start <= totalCount) {
+        if (!await proceed()) break;
         if (workerDeadline != null && DateTime.now().isAfter(workerDeadline)) {
           _stopRequested = true;
         }
@@ -788,6 +856,12 @@ class SyncEngine {
       if (fullSync &&
           !isRebuild &&
           !preserveDataset &&
+          sharing != null &&
+          (await LocalCaptureDraft.beforeFetch(
+            sharing: sharing,
+            store: community.store,
+            projectNamespace: community.projectNamespace,
+          )).hasKnownGrant &&
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
@@ -799,7 +873,7 @@ class SyncEngine {
         community.retryFile,
       );
       await for (final page in stage.pages()) {
-        if (_stopping) break;
+        if (_stopping || !await proceed()) break;
         await SyncOperationAdmission.checkOwnership();
         final items = page.map((r) => r.item).toList();
         final ids = items.map((i) => i['C_NO'].toString()).toSet();
@@ -829,7 +903,7 @@ class SyncEngine {
             ? <String>{}
             : {
                 for (final row in await community.store!.db.rawQuery(
-                  "SELECT key FROM meta WHERE key IN (${List.filled(ids.length, '?').join(',')})",
+                  "SELECT key FROM meta WHERE key IN (${List.filled(ids.length, '?').join(',')}) AND CASE WHEN json_valid(value) THEN COALESCE(json_extract(value,'\$.raw_ready'),1) ELSE 1 END<>0",
                   [for (final id in ids) '$catchupKey:collected:$id'],
                 ))
                   (row['key'] as String).substring(
@@ -915,6 +989,12 @@ class SyncEngine {
 
           try {
             await SyncOperationAdmission.checkOwnership();
+            if (!await proceed()) break;
+            final localDraft = await LocalCaptureDraft.beforeFetch(
+              sharing: sharing,
+              store: community.store,
+              projectNamespace: community.projectNamespace,
+            );
             final fetched = await StandaloneApiService.fetchReportDetail(cNo);
             final portalReason = StandaloneApiService.lastPortalReason;
             if (portalReason != null) {
@@ -938,7 +1018,8 @@ class SyncEngine {
               communityStore: community.store,
               retryFile: community.retryFile,
               projectNamespace: community.projectNamespace,
-              captureActive: captureActive,
+              captureActive: localDraft.hasKnownGrant,
+              localDraft: localDraft,
               isCancelled: () => _stopping,
             );
             if (isRebuild && cStore != null) {
@@ -953,7 +1034,10 @@ class SyncEngine {
             if (!fullSync && !isRebuild) {
               _trackChange(staged.previous, saved.report, saved.saved);
             }
-            if (catchupKey != null) {
+            done++;
+            if (collectionSaved != null) {
+              await collectionSaved(cNo, saved);
+            } else if (catchupKey != null) {
               await community.store!.setMeta(
                 '$catchupKey:collected:$cNo',
                 isoUtc(DateTime.now()),
@@ -961,7 +1045,6 @@ class SyncEngine {
             }
             final eventId = saved.capture?.eventId;
             if (eventId != null) await stage.recordEvent(eventId);
-            done++;
             consecutivePortalForbidden = 0;
 
             if (done % 10 == 0) {
@@ -1099,7 +1182,10 @@ class SyncEngine {
         null,
         statuses: errorStatuses,
       );
-      await finishCollectionUpload(isRebuild: isRebuild);
+      if (sharing != null &&
+          (await sharing.readLocalCaptureOrigin()).isKnownGrant) {
+        await finishCollectionUpload(isRebuild: isRebuild);
+      }
       await reportProgress();
       _log(msg);
       _emit(
@@ -1116,9 +1202,10 @@ class SyncEngine {
         orphans: orphans,
         rebuildRunId: rebuildRunId,
         listComplete: inventory.listComplete && listPageErrors == 0,
-        cancelled: _stopping,
+        cancelled: _stopping || collectionStopped,
         failed:
             _stopping ||
+            collectionStopped ||
             errors > 0 ||
             !inventory.listComplete ||
             listPageErrors > 0,
@@ -1327,8 +1414,16 @@ class SyncEngine {
 
   /// manifest scope 검사. context 가 없으면(journal-only) true.
   /// scope 가 다르면 [ensureManifestFresh](T5 연결)로 새로 받는다.
-  static Future<bool> communityCaptureReady(CommunityStore store) =>
-      _ensureCommunityScope(store: store, isRebuild: false);
+  static Future<bool> communityCaptureReady(
+    CommunityStore store, {
+    SharingStatusService? sharing,
+  }) async => (await LocalCaptureDraft.beforeFetch(
+    sharing: sharing,
+    store: store,
+    projectNamespace:
+        projectNamespaceForTest ??
+        projectNamespace(CommunityAuthConfig.fromEnvironment.supabaseUrl),
+  )).hasKnownGrant;
 
   static Future<void> _rotateFullResyncDataset(CommunityStore store) async {
     final prefs = await SharedPreferences.getInstance();
@@ -1337,34 +1432,6 @@ class SyncEngine {
       store,
       sourceNamespace: id.isEmpty ? '' : datasetKeyForOfficialId(id),
     );
-  }
-
-  static Future<bool> _ensureCommunityScope({
-    required CommunityStore store,
-    required bool isRebuild,
-  }) async {
-    Map<String, Object?>? context;
-    try {
-      context = await store.activeContext();
-    } catch (_) {
-      return false;
-    }
-    if (context == null) return true;
-    String? scope;
-    try {
-      scope = await store.meta('manifest_scope');
-    } catch (_) {
-      return false;
-    }
-    final current = '${context['dataset_key']}:${context['writer_epoch']}';
-    if (scope == current) return true;
-    // 연결(CommunityWiring)이 없으면 신선도를 확인할 수 없다 → 수집하지 않는다(fail-closed).
-    if (ensureManifestFresh == null) return false;
-    try {
-      return await ensureManifestFresh!();
-    } catch (_) {
-      return false;
-    }
   }
 
   static Future<Map<String, String>> _detailStatusLabels(
@@ -1450,6 +1517,7 @@ class SyncEngine {
     required File retryFile,
     required String projectNamespace,
     required bool captureActive,
+    LocalCaptureDraft localDraft = const LocalCaptureDraft.none(),
     bool Function()? isCancelled,
   }) async {
     void checkCancel() {
@@ -1458,14 +1526,15 @@ class SyncEngine {
 
     checkCancel();
     await SyncOperationAdmission.checkOwnership();
-    if (!captureActive || communityStore == null) {
-      // 공유 사본(journal) 없이 개인 저장을 하지 않는다 — 큐·재조회 대상은 그대로 남는다(H-01).
-      throw CaptureStoreUnavailable('community_capture_unavailable: $cNo');
+    if (localDraft.hasKnownGrant && communityStore == null) {
+      throw CaptureStoreUnavailable('local_capture_store_unavailable');
     }
     var report = parseJsonToReport(
       item,
       detail,
-      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope),
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
+        envelope,
+      ),
       supplementFiles: supplementAttachmentFiles(envelope),
     );
     final ev = entryValueFromDetail(item, detail);
@@ -1552,7 +1621,10 @@ class SyncEngine {
     rawFields['사진_끝촬영'] = photoForEstimate.last;
     if (photo != null) rawFields['사진_촬영수'] = photo.count;
     CaptureResult? cap;
-    {
+    // This file is a PRIVATE fetch/save retry intent, never a grant/proof or a
+    // queue producer. A read/write failure remains an observable local error.
+    await recordCaptureIntent(retryFile, cNo);
+    if (localDraft.hasKnownGrant) {
       final adapterInput = buildReportAdapterInput(
         dtoReport,
         ev,
@@ -1560,16 +1632,12 @@ class SyncEngine {
         photoFirstCapture: photoForEstimate.first,
         photoLastCapture: photoForEstimate.last,
       );
-      // capture 전에 의도를 기록한다. 기록 실패 → 즉시 중단.
-      await recordCaptureIntent(retryFile, cNo);
       checkCancel();
       try {
+        await localDraft.recoverPrior(cNo);
         cap = await capture(
           adapterInput,
-          scope: await UploadScope.read(
-            projectNamespace: projectNamespace,
-            store: communityStore,
-          ),
+          scope: localDraft.scope!,
           sourceReportId: cNo,
           trigger: trigger,
           rebuildRunId: rebuildRunId,
@@ -1582,6 +1650,9 @@ class SyncEngine {
           beforeWrite: (tx) =>
               SyncOperationAdmission.checkOwnership(executor: tx),
         );
+      } on LocalDraftRevoked {
+        // Shared-only transition; the same private response is still saved.
+        cap = null;
       } catch (_) {
         if (tracker.recordFailure()) {
           throw CaptureStoreUnavailable(
@@ -1592,8 +1663,15 @@ class SyncEngine {
       }
     }
 
-    final captureWitness = cap.eventId == null || cap.localDatasetId == null
-        ? null : (localDatasetId: cap.localDatasetId!, eventId: cap.eventId!);
+    final captured = cap;
+    final captureWitness =
+        captured?.eventId == null || captured?.localDatasetId == null
+        ? null
+        : (
+            localDatasetId: captured!.localDatasetId!,
+            eventId: captured.eventId!,
+          );
+    await localDraft.requirePersonalScope();
     try {
       saved = await SyncOperationAdmission.protectWrite(
         () => LocalDbService.upsertReport(
@@ -1611,10 +1689,31 @@ class SyncEngine {
       );
     } catch (e) {
       // 개인 저장 실패: 재조회 의도(retry)는 남겨 다음 실행이 이 신고를 다시 읽게 한다.
-      await markPersonalSave(cap.eventId, false, store: communityStore);
+      await markPersonalSave(cap?.eventId, false, store: communityStore);
       rethrow;
     }
-    await markPersonalSave(cap.eventId, true, store: communityStore);
+    var sharingPending = false;
+    if (cap?.eventId != null) {
+      try {
+        await markPersonalSave(cap!.eventId, true, store: communityStore);
+      } catch (_) {
+        sharingPending = true;
+        emitLog('신고는 휴대폰에 저장했어요. 공유 저장 확인은 다시 시도해야 해요.');
+      }
+    }
+    // This is the REAL observed private status after the personal commit. It
+    // is not a shared journal/receipt or a substitute for rebuild save proof.
+    if (communityStore != null) {
+      await communityStore.transaction((tx) async {
+        await SyncOperationAdmission.checkOwnership(executor: tx);
+        await tx.insert('detail_status', {
+          'local_dataset_id': await communityStore.localDatasetId(tx),
+          'source_report_id': cNo,
+          'c_now_label': report.result,
+          'observed_at': isoUtc(DateTime.now()),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+    }
     // 원본 파일(사람이 보는 사본): DB 저장을 막지 않는다. 실패하면 로그만 남긴다(명세 1-4).
     // 안전하지 않은 ID 면 쓰지 않고 진단만 기록한다(서버 write_raw_file 과 같음).
     if (rawSanitized != null) {
@@ -1632,10 +1731,10 @@ class SyncEngine {
       }
     }
     // 개인 저장 완료 뒤에 깨운다. pending 상태에서 먼저 돌면 업로더가 보낼 행을 찾지 못할 수 있다.
-    _wakeCollectionUpload();
-    try {
+    if (localDraft.hasKnownGrant && cap != null) _wakeCollectionUpload();
+    if (rawDetail != null && !sharingPending) {
       await CaptureRetryStore.removeIntent(retryFile, cNo);
-    } catch (_) {}
+    }
     tracker.recordSuccess();
     // 반환 Report(알림·상세 화면이 DB 를 다시 읽지 않고 쓰는 값)에도 추정·오타 보정 판정 맥락을 채운다 —
     // 통계·업로드와 같은 입력(접수 메뉴·분류·사진 촬영 시각)이어야 같은 금액이 나온다(Astra 재검수 2026-10-12).
@@ -1651,6 +1750,8 @@ class SyncEngine {
       category: cat,
       saved: saved,
       capture: cap,
+      sharingPending: sharingPending,
+      rawReady: rawDetail != null,
     );
   }
 
@@ -1960,6 +2061,8 @@ class SavedDetail {
     required this.category,
     required this.saved,
     this.capture,
+    this.sharingPending = false,
+    this.rawReady = false,
   });
 
   final Report report;
@@ -1967,6 +2070,8 @@ class SavedDetail {
   final String category;
   final ({bool isNew, bool changed, int syncedAt}) saved;
   final CaptureResult? capture;
+  final bool sharingPending;
+  final bool rawReady;
 }
 
 /// 건너뛴 상세 (오류 집계 후 계속). 인증 오류·CaptureStoreUnavailable 은 그대로 던진다.

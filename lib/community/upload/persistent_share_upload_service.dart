@@ -112,6 +112,21 @@ class PersistentShareUploadService implements ShareUploadService {
     _running[key] = future;
   }
 
+  Future<DateTime?> nextDueCurrent() async {
+    final scope = await currentScope();
+    return scope == null ? null : jobs.nextDue(scope);
+  }
+
+  Future<void> recoverDueCurrent() async {
+    final scope = await currentScope();
+    if (scope == null || _running.containsKey(shareFullSyncKey(scope))) return;
+    final due = await jobs.nextDue(scope);
+    if (due != null && !due.isAfter(jobs.now())) wake(scope);
+  }
+
+  bool pausedLocally(ShareUploadScope scope) =>
+      _paused.contains(shareFullSyncKey(scope));
+
   Future<void> idle() async {
     await Future.wait(_running.values.toList());
   }

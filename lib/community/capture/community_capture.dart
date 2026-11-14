@@ -208,9 +208,10 @@ Future<CaptureResult> capture(
   final statusBefore = scope.status;
   // The captured status is checked again in the write transaction. A change
   // parks this attempt; raw events must never silently downgrade to v1.
-  final rawBefore = rawV2Ready(statusBefore);
+  final rawBefore = scope.isLocalDraft || rawV2Ready(statusBefore);
   // Raw preparation failure leaves raw_required evidence; it is not a v1 fallback.
-  if (rawDetailSnapshot == null &&
+  if (!scope.isLocalDraft &&
+      rawDetailSnapshot == null &&
       rawBefore &&
       !{'realtime', 'rebuild', 'sync'}.contains(trigger)) {
     try {
@@ -311,13 +312,17 @@ Future<CaptureResult> capture(
       storedReportNumber = latest['report_number'] as String?;
       codeBlocked = latest['blocked_reason'] == 'blocked:$agencyCodeTooLong';
     }
-    final contextRows = await tx.rawQuery('SELECT * FROM context WHERE id=1');
+    final contextRows = scope.isLocalDraft
+        ? [scope.context]
+        : await tx.rawQuery('SELECT * FROM context WHERE id=1');
     Map<String, Object?>? contextRow = contextRows.isEmpty
         ? null
         : contextRows.first;
-    var contextActive = contextRow != null && contextRow['state'] == 'active';
+    var hasObservationScope =
+        scope.isLocalDraft ||
+        (contextRow != null && contextRow['state'] == 'active');
     String? offlineBlocked;
-    if (!contextActive) {
+    if (!hasObservationScope) {
       final raw = await s.meta('offline_capture', tx);
       final offline = raw == null ? null : jsonDecode(raw) as Map;
       if (offline != null && offline['local_dataset_id'] == localDatasetId) {
@@ -329,11 +334,11 @@ Future<CaptureResult> capture(
                 'contributor_fingerprint': offline['account'],
               };
         offlineBlocked = offline['blocked_reason'] as String?;
-        contextActive =
+        hasObservationScope =
             true; // Capture scope only, NOT an upload authorization.
       }
     }
-    final contextDatasetKey = contextActive
+    final contextDatasetKey = hasObservationScope
         ? contextRow!['dataset_key']?.toString()
         : null;
 
@@ -357,8 +362,10 @@ Future<CaptureResult> capture(
       tx,
       localDatasetId,
       sourceReportId,
-      datasetKey: contextActive ? contextRow!['dataset_key']?.toString() : null,
-      fingerprint: contextActive
+      datasetKey: hasObservationScope
+          ? contextRow!['dataset_key']?.toString()
+          : null,
+      fingerprint: hasObservationScope
           ? contextRow!['contributor_fingerprint']?.toString()
           : null,
     );
@@ -378,18 +385,21 @@ Future<CaptureResult> capture(
     );
 
     Map<String, Object?>? rawEvent;
-    final storedStatus = await s.meta('ingest_status', tx);
+    final storedStatus = scope.isLocalDraft
+        ? null
+        : await s.meta('ingest_status', tx);
     final rawStatus = storedStatus == null
         ? <String, Object?>{}
         : (jsonDecode(storedStatus) as Map).cast<String, Object?>();
     final consent = rawStatus['consent'];
     final ready =
         rawV2Ready(rawStatus) &&
-        contextActive &&
+        hasObservationScope &&
         consent is Map &&
         consent['grant_id'] == contextRow?['consent_grant_id'];
-    final rawMode = contextRow != null && ready;
+    final rawMode = scope.isLocalDraft || (contextRow != null && ready);
     if (rawDetailSnapshot != null && rawMode) {
+      if (contextRow == null) throw const UploadScopeChanged();
       final raw = rawDetailSnapshot['raw'];
       if (raw is! Map || raw['body'] is! String) {
         throw const FormatException('raw_body_required');
@@ -433,6 +443,7 @@ Future<CaptureResult> capture(
       eventType = 'completed_observation';
     }
     final rawMissing = rawMode && rawEvent == null;
+    if (scope.isLocalDraft && rawMissing) eventType = 'completed_observation';
     if (eligible &&
         (force || (rawMissing && prev?['blocked_reason'] != 'raw_required'))) {
       eventType = 'completed_observation';
@@ -514,12 +525,14 @@ Future<CaptureResult> capture(
       'payload_json': canonical,
       'payload_sha256': sha,
       'eligible': eligible ? 1 : 0,
-      'contributor_fingerprint': contextActive
+      'contributor_fingerprint': hasObservationScope
           ? contextRow!['contributor_fingerprint']
           : null,
-      'connection_id': contextActive ? contextRow!['connection_id'] : null,
-      'writer_epoch': contextActive ? contextRow!['writer_epoch'] : null,
-      'consent_grant_id': contextActive
+      'connection_id': hasObservationScope
+          ? contextRow!['connection_id']
+          : null,
+      'writer_epoch': hasObservationScope ? contextRow!['writer_epoch'] : null,
+      'consent_grant_id': hasObservationScope
           ? contextRow!['consent_grant_id']
           : null,
       'personal_save_state': 'pending',
@@ -527,9 +540,9 @@ Future<CaptureResult> capture(
           ? 'raw_required'
           : codeBlocked
           ? 'blocked:$agencyCodeTooLong'
-          : (contextActive ? offlineBlocked : 'no_active_context'),
+          : (hasObservationScope ? offlineBlocked : 'no_active_context'),
     });
-    if (contextActive && offlineBlocked == null) {
+    if (!scope.isLocalDraft && hasObservationScope && offlineBlocked == null) {
       if (codeBlocked || rawMissing) {
         await tx.insert('outbox', {
           'event_id': eventId,

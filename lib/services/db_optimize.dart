@@ -732,7 +732,7 @@ class DbOptimize {
         if (_stopRequested || LocalDbService.closeRequested) {
           throw _OptimizeStop();
         }
-        final outcome = await SyncOperationAdmission.run(
+        final outcome = await SyncOperationAdmission.runPersonal(
           () async {
             // lease 안에서: 재확인 → 캡처(커뮤니티 쓰기) → 개인 DB 저장(트랜잭션).
             final now = await LocalDbService.readReparseBase(report.id);

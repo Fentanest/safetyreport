@@ -1,8 +1,6 @@
-import 'dart:convert';
-import '../capture/community_capture.dart' show personalCaptureCommitKey;
+import 'normal_personal_commit.dart';
 import 'package:sqflite/sqflite.dart';
 import '../capture/raw_capture_source.dart';
-import '../capture/raw_ingest.dart';
 import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import 'client.dart';
@@ -118,56 +116,12 @@ class NormalCaptureBridge {
   Future<bool> _samePersonal(
     NormalObservation observation, {
     bool exactSave = false,
-  }) async {
-    // Body verification/decompression already happened OUTSIDE the writer.
-    // Recheck its small stored hash + supplement source fields before publish.
-    final raw = await source.db.query(
-      'report_detail_raw',
-      columns: ['raw_sha256', 'fetched_at', 'source'],
-      where: 'ID=?',
-      whereArgs: [observation.sourceId],
-    );
-    final report = await source.db.query(
-      'reports',
-      where: 'ID=?',
-      whereArgs: [observation.sourceId],
-    );
-    if (raw.isEmpty ||
-        report.isEmpty ||
-        raw.single['raw_sha256'] != observation.rawSha ||
-        (exactSave &&
-            (raw.single['fetched_at'] != observation.fetchedAt ||
-                raw.single['source'] != observation.rawSource))) {
-      return false;
-    }
-    if (exactSave) {
-      final rows = await source.db.query(
-        'sync_meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: [personalCaptureCommitKey(observation.sourceId)],
-      );
-      if (rows.isEmpty) return false;
-      final Object? witness;
-      try {
-        witness = jsonDecode(rows.single['value'] as String);
-      } on FormatException {
-        return false;
-      }
-      if (witness is! Map ||
-          witness['local_dataset_id'] != scope.localDatasetId ||
-          witness['event_id'] != observation.eventId) {
-        return false;
-      }
-    }
-    return rawSnapshot(
-          '{"result":{}}',
-          '',
-          '',
-          report.single,
-        )['supplement_sha256'] ==
-        observation.supplementSha;
-  }
+  }) => matchesPersonalObservation(
+    source.db,
+    observation,
+    localDatasetId: scope.localDatasetId,
+    exactSave: exactSave,
+  );
 
   Future<int> link({DateTime? now, int pageBudget = 5}) async {
     await _active();
