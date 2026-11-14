@@ -1,8 +1,9 @@
-// 세션 없는 폰의 공식 계정 변경이 206 없이 끝까지 되는지 검증한다.
+// 세션 없는 폰의 공식 계정 변경이 206 없이 끝까지 되는지 검증한다 (D213).
 //
-// 게이트는 로컬 주인(직접 번호 + DB 표식)으로 판정하고, run()의 나머지 단계는
-// 206 세션·원격 해제 없이 로컬로 완결된다. 이 파일에서는 206 세션을 만들지
-// 않고(HTTP도 차단), 공유 의무도 주지 않는다.
+// 게이트는 로컬 주인(직접 번호 + DB 표식)으로 판정하고, 실행 모드는 주입된
+// SharedScopeReader 판정이 정한다. run()의 나머지 단계는 206 세션·원격 해제
+// 없이 로컬 revocation 뒤 완결된다. 이 파일에서는 206 세션을 만들지 않고
+// (HTTP도 차단), 커뮤니티 잔재도 주지 않으므로 provenAbsent가 나온다.
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -16,6 +17,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart' show FakeDirectKakaoBackend;
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/community_store.dart';
+import '../support/scope_reader_fake.dart';
 
 /// 이 파일 안의 직접 HTTP는 전부 막는다. 206 요청 0의 guard.
 class _DenyHttp extends HttpOverrides {
@@ -44,6 +48,18 @@ void main() {
     LocalDbService.currentKakaoId = () async => '910001';
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
+    // 커뮤니티 잔재(이전 시험의 fence 기록)를 치워 시험마다 격리한다.
+    final community = await CommunityStore.open();
+    try {
+      await community.db.execute('DROP TABLE IF EXISTS auth_authority');
+      await community.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: const [sharedScopeChangeRecordKey],
+      );
+    } finally {
+      await CommunityStore.closeForTest(community.path);
+    }
   });
 
   tearDown(() async {
@@ -62,6 +78,7 @@ void main() {
       final done = await LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-local',
+        scopeReader: fakeScopeReader(),
       );
       // 초기화 동기화만 하고 끝나는 변경이라 재시작 요청은 없다.
       expect(done, isFalse);
@@ -80,6 +97,7 @@ void main() {
       LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-local',
+        scopeReader: fakeScopeReader(),
       ),
       throwsA(isA<ForeignDatabaseException>()),
     );
@@ -87,22 +105,31 @@ void main() {
   });
 
   test('도중에 세션이 생기면 경로가 바뀌므로 버린다', () async {
+    // 게이트 판정 때는 세션 없음, 그 다음 판정부터 다른 주인의 usable 세션이
+    // 보인다. 판정 종류가 바뀌었으므로 버린다. assess()가 판정마다 내부를 두 번
+    // 읽으므로 쌍 단위로 같은 값을 낸다(다르면 그 자체로 source_changed다).
+    final sessions = FakeStrictSessionReader();
     var calls = 0;
-    final realIdentity = LocalDbService.accountChangeIdentity;
-    addTearDown(() => LocalDbService.accountChangeIdentity = realIdentity);
-    LocalDbService.accountChangeIdentity = () async {
+    sessions.handler = () async {
       calls++;
-      if (calls == 1) return null;
-      return (
-        kakaoId: '910001',
-        fingerprint: 'appeared',
-        connectedAt: 'appeared',
+      if (calls <= 2) {
+        return SharedSessionInspection(
+          kind: SharedSessionKind.absent,
+          sourceStamp: 'appear-before',
+        );
+      }
+      return usableInspection(
+        sourceStamp: 'appear-after',
+        ownerId: 'legacy-user',
+        loginInstance: 'legacy-instance',
+        kakaoMemberId: '910002',
       );
     };
     await expectLater(
       LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-local',
+        scopeReader: fakeScopeReader(sessions: sessions),
       ),
       throwsA(isA<AccountChangeFailure>()),
     );
@@ -110,20 +137,29 @@ void main() {
   });
 
   test('도중에 세션이 사라지면 경로가 바뀌므로 버린다', () async {
-    const session = (
-      kakaoId: '910001',
-      fingerprint: 'present',
-      connectedAt: 'present',
-    );
+    // 게이트 판정 때는 usable 세션이 있다가 없어진다. 종류가 바뀌었으므로 버린다.
+    // assess()가 판정마다 내부를 두 번 읽으므로 쌍 단위로 같은 값을 낸다.
+    final sessions = FakeStrictSessionReader();
     var calls = 0;
-    final realIdentity = LocalDbService.accountChangeIdentity;
-    addTearDown(() => LocalDbService.accountChangeIdentity = realIdentity);
-    LocalDbService.accountChangeIdentity = () async =>
-        ++calls <= 1 ? session : null;
+    sessions.handler = () async {
+      calls++;
+      if (calls <= 2) {
+        return usableInspection(
+          sourceStamp: 'disappear-before',
+          ownerId: '910001',
+          loginInstance: 'local-instance',
+        );
+      }
+      return SharedSessionInspection(
+        kind: SharedSessionKind.absent,
+        sourceStamp: 'disappear-after',
+      );
+    };
     await expectLater(
       LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-local',
+        scopeReader: fakeScopeReader(sessions: sessions),
       ),
       throwsA(isA<AccountChangeFailure>()),
     );
@@ -132,18 +168,15 @@ void main() {
 
   test('도중에 A→B→A로 다녀와도 버린다(스냅샷 순번)', () async {
     // 읽기 경계를 넘나들며 값이 바뀌는 상황을 스텁 안에서 직접 만든다.
-    // 게이트 호출(1회차) 뒤, refresh 확인 때 A→B→A 전체를 수행한다.
+    // 게이트 스냅샷(A) 뒤, 판정 readLocal 때 B로 재검증(순번 증가)하고 A로
+    // 돌아온다. 번호는 같아도 순번이 달라졌으므로 refresh가 버린다.
     var kakao = '910001';
-    LocalDbService.currentKakaoId = () async => kakao;
-    addTearDown(() => LocalDbService.currentKakaoId = realKakao);
-    final probe = File('${dir.path}/probe.db');
-    await probe.writeAsString('probe');
     var reads = 0;
-    final realIdentity = LocalDbService.accountChangeIdentity;
-    addTearDown(() => LocalDbService.accountChangeIdentity = realIdentity);
-    LocalDbService.accountChangeIdentity = () async {
+    LocalDbService.currentKakaoId = () async {
       if (++reads == 2) {
         kakao = '910002';
+        final probe = File('${dir.path}/probe.db');
+        await probe.writeAsString('probe');
         await DirectKakaoOwner(
           backend: FakeDirectKakaoBackend(memberId: 910002),
           nativeAppKey: 'test-key',
@@ -153,12 +186,14 @@ void main() {
         );
         kakao = '910001';
       }
-      return null;
+      return kakao;
     };
+    addTearDown(() => LocalDbService.currentKakaoId = realKakao);
     await expectLater(
       LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-local',
+        scopeReader: fakeScopeReader(),
       ),
       throwsA(isA<AccountChangeFailure>()),
     );

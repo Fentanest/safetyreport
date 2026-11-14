@@ -62,24 +62,28 @@ class _OfficialAccountChange {
       // Installation must not wait for its own account-change unit to drain.
       await AuthProductLifecycle.ensureInstalled();
     }
-    // 같은 target 재시도는 기록된 changeId를 재사용한다. 그래야 fence가 같은
-    // 변경의 적법한 재개로 보고 receipt를 검증한다(새 changeId면 pending에서 wait).
+    // 미완료 personal의 재개 때만 기록된 changeId를 재사용한다. 그래야 fence가
+    // 같은 변경의 적법한 재개로 보고 receipt를 검증한다. 새로 시작하는 시도는
+    // 항상 새 changeId다. 기록을 재사용하면 그 사이 정상적으로 바뀐 공유 상태
+    // (context 추가 등) 때문에 재개 검증이 영원히 실패해 새 변경이 막힌다.
     // target이 바뀌면 재사용하지 않는다(미완료 변경이 새 변경을 막는 게 맞다).
     var fenceChangeId = newUuidV4();
-    try {
-      final raw = await probeStore.meta(sharedScopeChangeRecordKey);
-      if (raw != null) {
-        final record = jsonDecode(raw) as Map;
-        final changeId = record['change_id'];
-        if (record['v'] == 1 &&
-            record['target_digest'] == target &&
-            changeId is String &&
-            changeId.isNotEmpty) {
-          fenceChangeId = changeId;
+    if (personalResume) {
+      try {
+        final raw = await probeStore.meta(sharedScopeChangeRecordKey);
+        if (raw != null) {
+          final record = jsonDecode(raw) as Map;
+          final changeId = record['change_id'];
+          if (record['v'] == 1 &&
+              record['target_digest'] == target &&
+              changeId is String &&
+              changeId.isNotEmpty) {
+            fenceChangeId = changeId;
+          }
         }
+      } catch (_) {
+        // 손상된 기록은 fence가 wait로 닫는다. 여기서 덮어쓰지 않는다.
       }
-    } catch (_) {
-      // 손상된 기록은 fence가 wait로 닫는다. 여기서 덮어쓰지 않는다.
     }
     final initialPending = await LocalDbService.getMeta(
       LocalDbService.officialChangePendingKey,
@@ -126,7 +130,6 @@ class _OfficialAccountChange {
       final now = await readerFactory(probeStore).assess();
       // 우리 손으로 만든 흔적은 경로 변경이 아니다. 나머지는 버린다.
       // - ownPending: 같은 fence changeId·target의 personal pending(우리 prepare).
-      // - ownFenceStep: 우리 fence 기록으로 provenAbsent가 presentStable이 됨.
       final ownPending =
           now.kind == SharedScopeKind.pending &&
           now.reason == 'personal_change_pending' &&
@@ -143,14 +146,25 @@ class _OfficialAccountChange {
               record['change_id'] == fenceChangeId;
         }
       } catch (_) {}
-      final ownFenceStep =
-          gateAssessment.kind == SharedScopeKind.provenAbsent &&
-          now.kind == SharedScopeKind.presentStable &&
-          ownRecord;
+      // 우리 기록 아래 presentStable이면 경로 변경이 아니다. fence가 만든
+      // 기록(provenAbsent→presentStable)과 우리 F 커밋(pending→presentStable)이
+      // 그 경우다. 기록이 없거나 종류가 다르면 버린다.
+      final stableUnderOwnRecord =
+          ownRecord && now.kind == SharedScopeKind.presentStable;
+      // 세션 자체가 바뀌어도 버린다. 판정 종류가 우연히 같아(presentStable 유지)
+      // 종류 대조를 통과해도 주인·인스턴스가 다르면 다른 공유 상태다.
+      // 우리 revocation은 세션 키를 쓰지 않으므로 이 셋은 바뀌지 않는다.
+      final session0 = gateAssessment.session;
+      final session1 = now.session;
+      final sessionChanged =
+          session0?.kind != session1?.kind ||
+          session0?.ownerId != session1?.ownerId ||
+          session0?.loginInstance != session1?.loginInstance;
       if (now.kind == SharedScopeKind.unavailable ||
           (now.kind == SharedScopeKind.pending && !ownPending) ||
+          sessionChanged ||
           (!ownPending &&
-              !ownFenceStep &&
+              !stableUnderOwnRecord &&
               (now.kind != gateAssessment.kind ||
                   now.authenticatedScopeMatches != sharedMode))) {
         throw const AccountChangeFailure('identity_changed');
@@ -350,16 +364,32 @@ class _OfficialAccountChange {
         (guard) async {
           RemoteBindingDisposition? revocationDisposition;
           if (!sharedMode && useFence) {
-            // 같은 changeId 재개는 fence가 receipt 검증 뒤 no-op으로 돌려준다.
             final attempt = await readerFactory(guard.store).assess();
-            final receipt = await prepareLocalOfficialScopeChange(
-              guard: guard,
-              expectedAssessment: attempt,
-              changeId: fenceChangeId,
-              targetDigest: target,
+            final committed = await _revocationCommitted(
+              guard.store,
+              attempt,
+              fenceChangeId,
+              target,
             );
-            await receipt.requireCurrent(guard);
-            revocationDisposition = receipt.remoteDisposition;
+            if (committed != null) {
+              // 이 변경의 revocation은 이미 commit됐다(앞선 fence·scope A).
+              // 다시 fence하면 우리 회전(rotation) 뒤 sql stamp가 달라져
+              // 재개가 영원히 막힌다. 가벼운 재확인(refresh+guard)으로 간다.
+              // 세션 교체·공유 상태 변경은 refresh가 버린다.
+              await refresh();
+              await guard.check();
+              revocationDisposition = committed;
+            } else {
+              // 같은 changeId 재개는 fence가 receipt 검증 뒤 no-op으로 돌려준다.
+              final receipt = await prepareLocalOfficialScopeChange(
+                guard: guard,
+                expectedAssessment: attempt,
+                changeId: fenceChangeId,
+                targetDigest: target,
+              );
+              await receipt.requireCurrent(guard);
+              revocationDisposition = receipt.remoteDisposition;
+            }
           }
           Future<bool?> runEffect() =>
               LocalDbService._withFileExclusive(() async {
@@ -723,6 +753,43 @@ class _OfficialAccountChange {
         RemoteBindingDisposition.pending => 'pending',
         RemoteBindingDisposition.confirmed => 'confirmed',
       };
+
+  static RemoteBindingDisposition _dispositionFromName(Object? value) =>
+      switch (value) {
+        'not_applicable' => RemoteBindingDisposition.notApplicable,
+        'pending' => RemoteBindingDisposition.pending,
+        'confirmed' => RemoteBindingDisposition.confirmed,
+        _ => throw const FormatException('remote_disposition'),
+      };
+
+  /// 이 변경의 revocation이 이미 commit됐으면 그 처분을 돌려준다.
+  /// 기록(changeId·target)과 personal 증거가 모두 우리 것이어야 한다.
+  /// 하나라도 다르면 null(새로 fence한다). 손상은 null로 돌리고 fence가
+  /// wait로 닫는다.
+  static Future<RemoteBindingDisposition?> _revocationCommitted(
+    CommunityStore store,
+    SharedScopeAssessment attempt,
+    String fenceChangeId,
+    String target,
+  ) async {
+    try {
+      final raw = await store.meta(sharedScopeChangeRecordKey);
+      if (raw == null) return null;
+      final record = jsonDecode(raw) as Map;
+      if (record['v'] != 1 ||
+          record['target_digest'] != target ||
+          record['change_id'] != fenceChangeId) {
+        return null;
+      }
+      if (attempt.local?.personalChangeId != fenceChangeId ||
+          attempt.local?.personalTargetDigest != target) {
+        return null;
+      }
+      return _dispositionFromName(record['remote_disposition']);
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<String?> _readMeta(
     DatabaseExecutor database,
