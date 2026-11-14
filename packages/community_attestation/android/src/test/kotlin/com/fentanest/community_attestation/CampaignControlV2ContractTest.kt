@@ -9,7 +9,9 @@ import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Asset/codec tests only until a real native v2 adapter is connected. */
+/** Common codec/schema integrity. Runtime transitions are separate native tests. */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk=[28],manifest=org.robolectric.annotation.Config.NONE)
 class CampaignControlV2ContractTest {
     private fun folder():File = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
         .map { File(it,"contracts/campaign-control-v2") }.first { it.isDirectory }
@@ -41,6 +43,11 @@ class CampaignControlV2ContractTest {
         assertEquals("settle",s.getJSONObject("x-businessMethods").getJSONObject("endUnitWithOutcome").getString("lane"))
         assertEquals(4,s.getJSONObject("x-rules").getInt("producerSlotsPerRoot"))
         assertEquals(2,s.getJSONObject("x-rules").getInt("laneHeadsPerRoot"))
+    }
+    @Test fun nativeInputProjectionEqualsFrozenSchema() {
+        val defs=asset("schema.json").getJSONObject("\$defs")
+        controlV2Schemas.keys().forEach {name -> assertEquals(name,canonical(defs.getJSONObject(name)),canonical(controlV2Schemas.getJSONObject(name)))}
+        assertEquals(asset("schema.json").getJSONObject("x-businessMethods").keys().asSequence().toSet(),controlV2BusinessLanes.keys)
     }
     interface Driver {
         fun reset(seed:JSONObject)
