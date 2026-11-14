@@ -72,13 +72,8 @@ void main() {
         'lib/community/v3/upload.dart': (2, 'DOMAIN'),
         'lib/community/v3/binding_recovery.dart': (2, 'DOMAIN exact receipt/request recovery'),
         'lib/community/v3/upload_gate.dart': (1, 'DOMAIN'),
-        'lib/community/campaign/reconcile_transport.dart': (1, 'DOMAIN'),
-        'lib/community/campaign/campaign_sender.dart': (6, 'DOMAIN+FACTORY'),
-        'lib/community/campaign/reconcile_lane.dart': (1, 'FACTORY'),
-        'lib/community/campaign/slice/product_slice_units.dart': (1, 'FACTORY'),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
         // status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
-        'lib/community/campaign/slice/campaign_activation.dart': (1, 'FACTORY'),
         'lib/community/upload/community_uploader.dart': (2, 'FACTORY'),
         'lib/community/upload/community_ingest_client.dart': (1, 'FACTORY'),
         'lib/community/gate/community_account_client.dart': (1, 'FACTORY'),
@@ -165,12 +160,10 @@ void main() {
       );
       expect(found, {
         'lib/community/cloud_availability.dart': 1,
-        'lib/community/campaign/campaign_sender.dart': 1,
         'lib/community/diagnostics/diagnostics_delivery.dart': 1,
         'lib/community/attestation/local_spike_harness.dart': 1,
         'lib/community/v3/app_runtime.dart': 1,
         // private `http.Client Function()? _openClient` seam (the regex sees the type name)
-        'lib/community/campaign/slice/campaign_activation.dart': 1,
       });
     },
   );

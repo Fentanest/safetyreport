@@ -28,7 +28,7 @@ Future<ShareUploadProgress> readShareJobProgress({
   final n = counts['verified'] as int;
   final unknownCheckpoints = (counts['total'] as int) - n;
   final historicalUnknown = await unconfirmedHistoricalSources(db, scope);
-  final unknown = unknownCheckpoints + historicalUnknown;
+  final historicalAndCheckpointUnknown = unknownCheckpoints + historicalUnknown;
   // Unknown checkpoint evidence stays visible and cannot create a success.
   final backlog = await readNormalUploadBacklog(
     db: db,
@@ -42,13 +42,14 @@ Future<ShareUploadProgress> readShareJobProgress({
     owner: scope.ownerId,
     collectedJobKey: key,
   );
-  if (backlog.owed > n + unknown) {
+  if (backlog.owed > n + historicalAndCheckpointUnknown) {
     throw const FormatException('share_progress_scope_conflict');
   }
   final k = backlog.owed - backlog.completed;
   if (backlog.owed > n) {
     throw const FormatException('share_progress_checkpoint_conflict');
   }
+  final unknown = historicalAndCheckpointUnknown + backlog.unconfirmed;
   final collected = job['collection_complete'] as bool;
   final phase = unknown > 0
       ? ShareUploadPhase.blocked
@@ -75,7 +76,7 @@ Future<ShareUploadProgress> readShareJobProgress({
         : null,
     waitReason: unknownCheckpoints > 0
         ? ShareUploadWaitReason.storageUnavailable
-        : historicalUnknown > 0
+        : historicalUnknown + backlog.unconfirmed > 0
         ? ShareUploadWaitReason.historicalEvidenceUnconfirmed
         : wait is String
         ? ShareUploadWaitReason.values.byName(wait)

@@ -1,3 +1,8 @@
+import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
+import 'dart:convert';
 import 'package:safetyreport/community/community_store.dart' show newUuidV4;
 import 'dart:typed_data';
 import 'package:safetyreport/community/v3/wire.dart';
@@ -6,6 +11,19 @@ import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'normal_source_fixture.dart';
+
+class _TraceServer extends wire.Api {
+  final calls = <({String route, Map<String, Object?> body})>[];
+  @override
+  Future<Map<String, Object?>> post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) {
+    calls.add((route: route, body: body));
+    return super.post(route, body, compressed: compressed);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -19,11 +37,15 @@ void main() {
   test(
     '41: the changed last report is in the NEXT HTTP with its exact new hashes',
     () async {
+      final phaseClock = Stopwatch()..start();
       await fixture.seed(41);
+      final seedMs = phaseClock.elapsedMilliseconds;
       for (var index = 1; index <= 41; index++) {
         await fixture.observe(index, 'old');
       }
+      final observeMs = phaseClock.elapsedMilliseconds - seedMs;
       await fixture.drainAll();
+      final drainMs = phaseClock.elapsedMilliseconds - seedMs - observeMs;
       expect(fixture.server.sent, hasLength(41));
       await fixture.store.db.insert('v3_source_cursor', {
         'scope': fixture.queue.scope,
@@ -51,6 +73,8 @@ void main() {
       final receipt = await fixture.state.read('receipt:${sent['event_id']}');
       expect(receipt!['_validated'], isTrue);
       expect(receipt['state'], 'published');
+      // ignore: avoid_print
+      print('41 phases seed=$seedMs observe=$observeMs drain=$drainMs changed=${phaseClock.elapsedMilliseconds-seedMs-observeMs-drainMs} total=${phaseClock.elapsedMilliseconds}ms');
     },
   );
 
@@ -408,6 +432,209 @@ void main() {
         tracking,
       );
       expect(await fixture.state.read('receipt:${event['event_id']}'), receipt);
+    },
+  );
+  test(
+    'real bridge: fresh B leads old binding C, and C current alias closes by original receipt only',
+    () async {
+      final server = _TraceServer()..receiptState = 'published';
+      fixture.server = server;
+      await fixture.seed(2);
+      await fixture.observe(1, 'C');
+      server.lose = true;
+      await expectLater(
+        fixture.send(await fixture.collect()),
+        throwsA(isA<Exception>()),
+      );
+      server.lose = false;
+      final original = (await fixture.state.entries('batch:')).values.single;
+      final bytes = jsonEncode(original),
+          oldId =
+              ((original['events'] as List).single as Map)['event_id']
+                  as String;
+      fixture.context = {
+        ...fixture.context,
+        'connection_id': '77777777-7777-4777-8777-777777777777',
+        'writer_epoch': 8,
+      };
+      await fixture.bind();
+      await fixture.observe(2, 'new-B');
+      server.calls.clear();
+      final drain = await fixture.collect();
+      expect(drain.inputs.first['source_report_id'], fixture.id(2));
+      await fixture.send(drain);
+      expect(server.calls.first.route, 'community-ingest-v3');
+      expect(
+        ((server.calls.first.body['events'] as List).single
+            as Map)['source_report_id'],
+        fixture.id(2),
+      );
+      final originalBridge = fixture.bridge;
+      final protected = NormalCaptureBridge(
+        queue: originalBridge.queue,
+        source: originalBridge.source,
+        state: originalBridge.state,
+        stateIn: originalBridge.stateIn,
+        scope: originalBridge.scope,
+        context: originalBridge.context,
+        sharing: originalBridge.sharing,
+        reuploadRequiredSourceKeys: {v3SourceKey(fixture.id(1))},
+      );
+      expect(
+        await protected.recoverCompletionAliases(),
+        0,
+        reason: 'binding recovery cannot clear an owed reupload',
+      );
+      expect(
+        await fixture.queue.pendingActionableCount(
+          fixture.now.millisecondsSinceEpoch,
+        ),
+        1,
+      );
+      final next = await fixture.collect();
+      expect(next.inputs, isEmpty);
+      expect(
+        await fixture.queue.pendingActionableCount(
+          fixture.now.millisecondsSinceEpoch,
+        ),
+        0,
+      );
+      expect(server.sent, hasLength(2));
+      expect(jsonEncode(await fixture.state.read('batch:$oldId')), bytes);
+      expect(await fixture.state.read('ack:$oldId'), isNull);
+      expect(
+        await fixture.state.read(fixture.bridge.completionKey(fixture.id(1))),
+        isNotNull,
+      );
+      expect(
+        (await fixture.state.read('head:${fixture.id(1)}'))!['event'],
+        containsPair('event_id', oldId),
+      );
+    },
+  );
+  for (final cut in ['journal', 'mark']) {
+    test(
+      'real reparse $cut record failure is explicit; private commit witness recovers exact pending without government fetch',
+      () async {
+        DbOptimize.resetForTest();
+        addTearDown(DbOptimize.resetForTest);
+        await fixture.seed(1);
+        await fixture.observe(1, 'original');
+        await fixture.store.setMeta('db_incarnation', 'reparse-pump-db');
+        await fixture.store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode({
+            'owner_id': fixture.scope.ownerId,
+            'grant_id': fixture.scope.consentGrantId,
+            'dataset_key': fixture.scope.datasetKey,
+            'local_dataset_id': fixture.scope.localDatasetId,
+            'db_incarnation': 'reparse-pump-db',
+            'contributor_fingerprint':
+                fixture.context['contributor_fingerprint'],
+            'connection_id': fixture.context['connection_id'],
+            'writer_epoch': 7,
+            'revocation_revision': 0,
+          }),
+        );
+        final sharing = SharingStatusService(
+          store: fixture.store,
+          serverCheck: () async => SharingServerDecision.allowed,
+        );
+        final before = (await fixture.personal.query(
+          'reports',
+          where: 'ID=?',
+          whereArgs: [fixture.id(1)],
+        )).single;
+        final report = Report.fromJson(before);
+        if (cut == 'journal') {
+          await fixture.store.db.execute(
+            "CREATE TRIGGER cut_reparse BEFORE INSERT ON source_journal WHEN NEW.capture_trigger='reparse' BEGIN SELECT RAISE(ABORT,'synthetic journal error'); END",
+          );
+        } else {
+          await fixture.store.db.execute(
+            "CREATE TRIGGER cut_reparse BEFORE UPDATE OF personal_save_state ON source_journal WHEN OLD.capture_trigger='reparse' AND NEW.personal_save_state='saved' BEGIN SELECT RAISE(ABORT,'synthetic mark error'); END",
+          );
+        }
+        Future<bool> save() => DbOptimize.saveReparsed(
+          report,
+          'after-parser-entry',
+          'other',
+          openStore: () async => fixture.store,
+          projectNamespace: fixture.scope.projectNamespace,
+          sharing: sharing,
+        );
+        await expectLater(
+          save(),
+          throwsA(
+            isA<SaveTransient>().having(
+              (e) => e.personalSaved,
+              'actual private commit',
+              cut == 'mark',
+            ),
+          ),
+        );
+        final current = (await fixture.personal.query(
+          'reports',
+          where: 'ID=?',
+          whereArgs: [fixture.id(1)],
+        )).single;
+        expect(
+          current['entry_value'],
+          cut == 'mark' ? 'after-parser-entry' : before['entry_value'],
+        );
+        await fixture.store.db.execute('DROP TRIGGER cut_reparse');
+        if (cut == 'mark') {
+          expect(await fixture.bridge.recoverPending(now: fixture.now), 1);
+        } else {
+          await save();
+        }
+        final latest = (await fixture.store.db.query(
+          'source_journal',
+          orderBy: 'source_revision DESC',
+          limit: 1,
+        )).single;
+        expect(latest['personal_save_state'], 'saved');
+        expect(latest['consent_grant_id'], fixture.scope.consentGrantId);
+        await fixture.send(await fixture.collect());
+        expect(fixture.server.sent, hasLength(1));
+        expect(
+          ((fixture.server.sent.single['events'] as List).single
+              as Map)['supplement_sha256'],
+          (await fixture.source.load(
+            fixture.id(1),
+          )).snapshot!['supplement_sha256'],
+        );
+      },
+    );
+  }
+  test(
+    'bounded journal admission reserves the oldest unlinked source beside newest saved changes',
+    () async {
+      await fixture.seed(60);
+      for (var i = 1; i <= 60; i++) {
+        await fixture.observe(i, 'current-$i');
+      }
+      final page = await fixture.bridge.candidates(
+        limit: 20,
+        nowMs: fixture.now.millisecondsSinceEpoch,
+      );
+      expect(page, hasLength(20));
+      expect(page.first['source_report_id'], fixture.id(60));
+      expect(page.take(19).map((r) => r['source_report_id']), [
+        for (var i = 60; i >= 42; i--) fixture.id(i),
+      ]);
+      expect(
+        page.last['source_report_id'],
+        fixture.id(1),
+        reason: 'continuous new saves cannot starve already owed history',
+      );
+      expect(
+        await fixture.bridge.candidates(
+          limit: 1,
+          nowMs: fixture.now.millisecondsSinceEpoch,
+        ),
+        hasLength(1),
+      );
     },
   );
 }

@@ -177,6 +177,52 @@ class V3StoredSource {
   }
 }
 
+/// Original settlement correlation checks, without acknowledgement, pruning,
+/// schema/cursor work or a caller-supplied success flag. 'ready' is a local
+/// structural result only; it grants no native/recovery/HTTP authority.
+Future<String> inspectV3QueueSettlementReadOnly({
+  required DatabaseExecutor db,
+  required SqlV3State state,
+  required String queueScope,
+  required V3Settlement item,
+}) async {
+  if (item.scope != queueScope || !item.durable) {
+    return 'not_durable';
+  }
+  final saved = await state.read(
+    'settlement:${v3Hash(queueScope)}:${item.itemId}',
+  );
+  if (saved == null || jsonEncode(saved) != jsonEncode(item.toJson())) {
+    return 'not_durable';
+  }
+  if (item.observation.state == 'ready') {
+    final link = await state.read(
+      'intent_item:${v3Hash(queueScope)}:${item.itemId}',
+    );
+    if (link?['event_id'] != item.eventId ||
+        link?['identity'] != item.identity) {
+      return 'not_durable';
+    }
+  }
+  final rows = await db.query(
+    'v3_source_queue',
+    where: 'scope=? AND item_id=?',
+    whereArgs: [queueScope, item.itemId],
+  );
+  if (rows.isEmpty) {
+    return 'missing';
+  }
+  final row = rows.single;
+  if (row['identity'] != item.identity ||
+      row['source_id'] != item.observation.sourceId) {
+    return 'observation_changed';
+  }
+  if (row['delivery'] != 'pending') {
+    return row['delivery'] == 'delivered' ? 'already_settled' : 'superseded';
+  }
+  return 'ready';
+}
+
 /// Durable capture queue. This is local discovery, never a server ACK/certificate.
 /// The caller scopes it to owner/dataset/local identity/binding and holds a lease.
 /// Its transaction fence must read context using the supplied executor —
@@ -502,46 +548,14 @@ class V3SourceQueue {
     final durable = stateIn?.call(tx) ?? state.inExecutor(tx);
     final outcomes = <String, String>{};
     for (final item in settlements) {
-      if (item.scope != scope || !item.durable) {
-        outcomes[item.itemId] = 'not_durable';
-        continue;
-      }
-      final saved = await durable.read(
-        'settlement:${v3Hash(scope)}:${item.itemId}',
+      final inspection = await inspectV3QueueSettlementReadOnly(
+        db: tx,
+        state: durable,
+        queueScope: scope,
+        item: item,
       );
-      if (saved == null || jsonEncode(saved) != jsonEncode(item.toJson())) {
-        outcomes[item.itemId] = 'not_durable';
-        continue;
-      }
-      if (item.observation.state == 'ready') {
-        final link = await durable.read(
-          'intent_item:${v3Hash(scope)}:${item.itemId}',
-        );
-        if (link?['event_id'] != item.eventId ||
-            link?['identity'] != item.identity) {
-          outcomes[item.itemId] = 'not_durable';
-          continue;
-        }
-      }
-      final rows = await tx.query(
-        'v3_source_queue',
-        where: 'scope=? AND item_id=?',
-        whereArgs: [scope, item.itemId],
-      );
-      if (rows.isEmpty) {
-        outcomes[item.itemId] = 'missing';
-        continue;
-      }
-      final row = rows.single;
-      if (row['identity'] != item.identity ||
-          row['source_id'] != item.observation.sourceId) {
-        outcomes[item.itemId] = 'observation_changed';
-        continue;
-      }
-      if (row['delivery'] != 'pending') {
-        outcomes[item.itemId] = row['delivery'] == 'delivered'
-            ? 'already_settled'
-            : 'superseded';
+      if (inspection != 'ready') {
+        outcomes[item.itemId] = inspection;
         continue;
       }
       final changed = await tx.update(

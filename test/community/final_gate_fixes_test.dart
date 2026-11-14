@@ -6,7 +6,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/consent_catchup.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/soft_reset.dart';
@@ -164,39 +163,10 @@ void main() {
       expect(await h.catchupLineageChanged('other', 'a1'), isFalse);
     });
 
-    Future<void> runCatchup(CommunityStore s, {required bool lineageChanged}) async {
-      final ctx = (await s.activeContext())!;
-      await s.setMeta(
-        'ingest_status',
-        jsonEncode({
-          'consent': {'state': 'active', 'grant_id': ctx['consent_grant_id'], 'policy_version': ctx['policy_version']},
-          'ingest': {'contracts': [1, 2], 'raw_policy_version': ctx['policy_version']},
-        }),
-      );
-      await s.setMeta('raw_backfill', jsonEncode({'state': 'done', 'run_id': 'old'}));
-      await s.setMeta('raw_backfill_retry', 'true');
-      await ConsentCatchup(s).schedule(ctx, lineageChanged: lineageChanged);
-      await ConsentCatchup(s).run(
-        verify: () async => true,
-        manifest: () async => true,
-        collectAll: () async => true,
-      );
-    }
-
-    test('lineage-changed job drops the finished marker so a new run resends all', () async {
-      final s = await u.openStore();
-      addTearDown(() => u.closeStore(s));
-      await runCatchup(s, lineageChanged: true);
-      expect(await s.meta('raw_backfill'), isNull);
-      expect(await s.meta('raw_backfill_retry'), isNull);
-    });
-
-    test('a same-lineage job keeps the marker', () async {
-      final s = await u.openStore();
-      addTearDown(() => u.closeStore(s));
-      await runCatchup(s, lineageChanged: false);
-      expect(await s.meta('raw_backfill'), isNotNull);
-    });
+    // 옛 catch-up 엔진(ConsentCatchup.schedule/run + raw_backfill 마커)은 d3ce2091에서
+    // 삭제됐다. 계보 변경 runCatchup 2개 시험은
+    // _retained_requirements/final_gate_lineage_catchup_test.dart.reference로 옮겼다.
+    // 계보 변경 시 전체 재전송 요구(COMMON D4)는 남고 UPLOAD full-sync 커버리지 대기.
   });
 
   group('10. headless reset leaves the remote-reset history; the foreground rereads the stored session', () {

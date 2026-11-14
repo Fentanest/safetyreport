@@ -30,7 +30,7 @@ Future<DateTime?> normalJournalNextDue({
   final journal = await db.rawQuery(
     '''SELECT MIN(${hasState ? "COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)" : '0'}) due
     FROM source_journal j ${hasState ? 'LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id' : ''}
-    WHERE $normalJournalScope AND j.personal_save_state='saved'
+    WHERE $normalJournalScope AND (j.personal_save_state='saved' OR (j.personal_save_state='pending' AND j.capture_trigger IN ('realtime','rebuild','sync','reparse')))
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.project_namespace=j.project_namespace
         AND newer.local_dataset_id=j.local_dataset_id AND newer.dataset_key=j.dataset_key

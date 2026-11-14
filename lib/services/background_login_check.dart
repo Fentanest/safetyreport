@@ -105,30 +105,18 @@ Future<void> runFixedCommunityBackground() async {
     );
     return;
   }
-  Map<String, Object?>? input;
-  final diagnosticCall = RuntimeDiagnostics.nextCall();
+  Map<String, Object?> input;
   try {
-    input = await channel.invokeMapMethod<String, Object?>('ready');
-  } catch (e) {
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'ready',
-      call: diagnosticCall,
-      code: e is PlatformException ? e.code : null,
-      error: e,
-    );
-    input = null;
+    input = await readWorkerReady(channel);
+  } catch (_) {
+    // The sole encoder recorded the exact failed ready call. No finish proof.
+    return;
   }
-  // ready 실패: engine 정체성·mode를 알 수 없다. 종료 증거가 없으므로 finish를 보내지 않는다.
-  if (input == null) return;
   final task = input['task']?.toString() ?? 'unknown';
   // The updated native worker retires these before creating an engine. Keep
   // this Dart compatibility entry equally inert if an old payload is injected.
   if (isRetiredCommunityWork(task)) return;
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  RuntimeDiagnostics.workerReady(diagnosticCall, input);
   broker.observeWorkerReady(input);
   final session = broker.bindWorkerSession(WorkerMode.legacy);
   // 같은 engine의 두 번째 호출은 관찰자다: 별도 finish를 보내지 않는다.

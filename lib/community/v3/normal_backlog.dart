@@ -1,3 +1,4 @@
+import 'wire.dart' show v3SourceKey;
 import 'package:sqflite/sqflite.dart';
 import '../upload/share_upload_service.dart';
 import 'normal_observation.dart';
@@ -11,10 +12,12 @@ class NormalUploadBacklog {
     required this.blocked,
     required this.awaitingPersonalSave,
     this.oldest,
+    this.unconfirmed = 0,
   });
   final int owed, completed, published, blocked, awaitingPersonalSave;
+  final int unconfirmed;
   final String? oldest;
-  int get pending => owed - completed - blocked;
+  int get pending => owed - completed - blocked - unconfirmed;
 }
 
 /// Durable source obligations, not counts from the most recent HTTP run. A
@@ -55,7 +58,8 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       completed = 0,
       published = 0,
       blocked = 0,
-      awaiting = 0;
+      awaiting = 0,
+      unconfirmed = 0;
   String? oldest;
   while (true) {
     final rows = await db.rawQuery(
@@ -123,6 +127,21 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
           if (receipt is Map && receipt['state'] == 'published') published++;
         }
       }
+      if (!complete && state != null && scope != null) {
+        final pointer = await state.read(
+          'completion_ref:${normalObligationScope(scope)}:${v3SourceKey(row['source_report_id'] as String)}',
+        );
+        if (pointer != null &&
+            pointer['journal_event_id'] == row['event_id'] &&
+            pointer['journal_revision'] == row['source_revision'] &&
+            pointer['raw_sha256'] == row['raw_sha256'] &&
+            pointer['supplement_sha256'] == row['supplement_sha256']) {
+          // The exact current observation once referenced evidence which can
+          // no longer be validated. Keep K and expose confirmation required;
+          // an obsolete pointer for a newer observation is just ordinary K.
+          unconfirmed++;
+        }
+      }
       if (complete) {
         completed++;
       } else if (oldest == null || captured.compareTo(oldest) < 0) {
@@ -136,6 +155,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     published: published,
     blocked: blocked,
     awaitingPersonalSave: awaiting,
+    unconfirmed: unconfirmed,
     oldest: oldest,
   );
 }
