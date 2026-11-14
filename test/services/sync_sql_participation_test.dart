@@ -134,6 +134,60 @@ void main() {
     });
   });
 
+  test('requireInTx rejects a foreign transaction with cloned values', () async {
+    final foreignDir = await Directory.systemTemp.createTemp('foreign-tx-');
+    final foreign = await CommunityStore.open(
+      path: '${foreignDir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    try {
+      // 원 DB와 같은 값들을 복제해 넣는다. 값만 같아서는 통과하지 못한다.
+      await collect(() async {
+        final participation = SyncOperationAdmission.issueSqlParticipation()!;
+        final originalLease = await store.db.query(
+          'leases',
+          where: 'name=?',
+          whereArgs: ['personal_sync'],
+        );
+        await foreign.db.delete('leases');
+        for (final row in originalLease) {
+          await foreign.db.insert('leases', Map<String, Object?>.from(row));
+        }
+        for (final key in const [
+          'work_generation',
+          'access_denial_revision_v1',
+        ]) {
+          final value = await store.meta(key);
+          if (value != null) await foreign.setMeta(key, value);
+        }
+        await expectLater(
+          foreign.transaction(
+            (tx) => participation.requireInTx(tx),
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'sync_participation_scope_changed',
+            ),
+          ),
+        );
+        // 원 DB의 tx는 통과한다.
+        await store.transaction((tx) async {
+          await participation.requireInTx(tx);
+        });
+        return 'done';
+      });
+    } finally {
+      try {
+        await CommunityStore.closeForTest('${foreignDir.path}/community.db');
+      } catch (_) {}
+      try {
+        await foreignDir.delete(recursive: true);
+      } catch (_) {}
+    }
+  });
+
   test('ended collection rejects new participation', () async {
     SyncSqlParticipation? held;
     await collect(() async {
