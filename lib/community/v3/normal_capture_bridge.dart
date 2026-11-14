@@ -1,3 +1,5 @@
+import 'dart:convert';
+import '../capture/community_capture.dart' show personalCaptureCommitKey;
 import 'package:sqflite/sqflite.dart';
 import '../capture/raw_capture_source.dart';
 import '../capture/raw_ingest.dart';
@@ -137,6 +139,26 @@ class NormalCaptureBridge {
             (raw.single['fetched_at'] != observation.fetchedAt ||
                 raw.single['source'] != observation.rawSource))) {
       return false;
+    }
+    if (exactSave) {
+      final rows = await source.db.query(
+        'sync_meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [personalCaptureCommitKey(observation.sourceId)],
+      );
+      if (rows.isEmpty) return false;
+      final Object? witness;
+      try {
+        witness = jsonDecode(rows.single['value'] as String);
+      } on FormatException {
+        return false;
+      }
+      if (witness is! Map ||
+          witness['local_dataset_id'] != scope.localDatasetId ||
+          witness['event_id'] != observation.eventId) {
+        return false;
+      }
     }
     return rawSnapshot(
           '{"result":{}}',

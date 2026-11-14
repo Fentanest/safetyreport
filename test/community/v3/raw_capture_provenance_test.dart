@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart';
@@ -102,6 +103,52 @@ void main() {
         reason: 'preservation is no sharing grant',
       );
       expect(await f.store.db.query('outbox'), isEmpty);
+    },
+  );
+  test(
+    'D212 counterexample: equal body and repeated wall-clock timestamp are not a personal commit witness',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'A');
+      // A fresh equal response after a repeated wall-clock millisecond. It is
+      // prepared independently; no stored-raw fallback is used by capture.
+      final row = f.rawRow(f.id(1), 'A');
+      final fresh = await rawSnapshotIfReady(
+        f.store,
+        RawDetailUpsert(
+          zlib: row['raw_zlib'] as Uint8List,
+          sha256: row['raw_sha256'] as String,
+          size: row['raw_size'] as int,
+          fetchedAt: row['fetched_at'] as String,
+          source: 'crawl',
+        ),
+        const {},
+      );
+      final pending = await capture(
+        legacy.adapter('처리완료'),
+        sourceReportId: f.id(1),
+        trigger: 'realtime',
+        scope: await UploadScope.read(
+          projectNamespace: f.scope.projectNamespace,
+          store: f.store,
+        ),
+        store: f.store,
+        rawDetailSnapshot: fresh,
+        now: f.now,
+        force: true,
+      );
+      // Cut before the personal upsert. The older committed body is already
+      // identical in every raw/supplement/time/source field, but has no nonce
+      // for this new pending observation.
+      expect(await f.bridge.recoverPending(now: f.now), 0);
+      expect(
+        (await f.store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [pending.eventId],
+        )).single['personal_save_state'],
+        'pending',
+      );
     },
   );
 }

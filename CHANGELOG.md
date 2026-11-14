@@ -1,3 +1,9 @@
+## 2026-11-14 — 개인 commit의 관측 nonce 기록
+
+- 실제 DB 반례에서 원문·보충값·수집시각·출처가 모두 같은 새 pending은 이전 개인 저장과 구별되지 않았다. 기존 개인 upsert와 재파싱 transaction에 원 event UUID/local dataset witness를 함께 기록하고, exact recovery가 이를 대조하도록 고쳤다.
+- 새 표·컬럼·DB version·서버 규약 없이 source별 sync_meta 한 행을 덮어쓴다. witness 인자가 없으면 추가 SQL/기록이 없으며, 기록 실패는 report/raw와 함께 rollback한다. 복원된 옛 nonce/local을 현재 pending의 저장으로 인정하지 않는다.
+- 원 반례 실패 로그 보존, 수리 후 bridge/provenance19건 및 실제 저장/재파싱/rollback/복원/행수17건 통과. nonce 검사를 빼는 변이가 반례 시험에 걸렸다. OWNER의 주인·초기화·백업 hunk는 고치지 않았다.
+
 ## 2026-11-14 — 정상 JSON runtime의 원 공통 writer 연결
 
 - 정상 runtime이 NormalProductAuthority의 원 unit/ticket/context로 queue·bridge·legacy 원본 연결·ACK/receipt·소유권·세션 부기 SQL을 수행한다. native unit이나 공유 서비스가 없으면 HTTP 전에 거절한다. upload lease 확인/갱신도 같은 원 writer의 짧은 tx로 옮겼다.

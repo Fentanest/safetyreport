@@ -105,6 +105,14 @@ Map<String, Object?> buildAdapterInput(
   };
 }
 
+/// An observation's personal commit witness, not sharing/network authority.
+typedef PersonalCaptureCommitWitness = ({
+  String localDatasetId,
+  String eventId,
+});
+String personalCaptureCommitKey(String sourceId) =>
+    'community_capture_commit_v1:$sourceId';
+
 class CaptureResult {
   const CaptureResult({
     required this.eventId,
@@ -112,6 +120,7 @@ class CaptureResult {
     required this.eligible,
     required this.payloadSha256,
     required this.sourceRevision,
+    this.localDatasetId,
   });
 
   /// 새 이벤트가 없으면 null.
@@ -124,6 +133,7 @@ class CaptureResult {
 
   /// 새 이벤트가 없으면 null.
   final int? sourceRevision;
+  final String? localDatasetId;
 }
 
 class CaptureStoreUnavailable extends StateError {
@@ -200,7 +210,8 @@ Future<CaptureResult> capture(
   // parks this attempt; raw events must never silently downgrade to v1.
   final rawBefore = rawV2Ready(statusBefore);
   // Raw preparation failure leaves raw_required evidence; it is not a v1 fallback.
-  if (rawDetailSnapshot == null && rawBefore &&
+  if (rawDetailSnapshot == null &&
+      rawBefore &&
       !{'realtime', 'rebuild', 'sync'}.contains(trigger)) {
     try {
       rawDetailSnapshot = await rawForAdapter(sourceReportId, adapterInput);
@@ -336,7 +347,7 @@ Future<CaptureResult> capture(
       );
       if (staging.isNotEmpty) {
         final journals = await tx.rawQuery(
-          'SELECT payload_sha256, eligible, report_number, blocked_reason FROM source_journal WHERE event_id=?',
+          'SELECT payload_sha256, eligible, report_number, blocked_reason, personal_save_state FROM source_journal WHERE event_id=?',
           [staging.first['event_id']],
         );
         if (journals.isNotEmpty) prev = journals.first;
@@ -412,6 +423,15 @@ Future<CaptureResult> capture(
       }
     }
 
+    if (eligible &&
+        rawEvent != null &&
+        prev != null &&
+        {'realtime', 'rebuild', 'sync'}.contains(trigger) &&
+        ['pending', 'failed'].contains(prev['personal_save_state'])) {
+      // A new successful fetch must not disappear behind an older uncommitted
+      // equal-content attempt. It gets its own nonce and exact save witness.
+      eventType = 'completed_observation';
+    }
     final rawMissing = rawMode && rawEvent == null;
     if (eligible &&
         (force || (rawMissing && prev?['blocked_reason'] != 'raw_required'))) {
@@ -555,6 +575,7 @@ Future<CaptureResult> capture(
       eligible: eligible,
       payloadSha256: sha,
       sourceRevision: revision,
+      localDatasetId: localDatasetId,
     );
   });
 }
@@ -569,7 +590,7 @@ Future<Map<String, Object?>?> _latestJournal(
   String? fingerprint,
 }) async {
   final journals = await tx.rawQuery(
-    'SELECT payload_sha256, eligible, report_number, blocked_reason, ack_status, '
+    'SELECT payload_sha256, eligible, report_number, blocked_reason, ack_status, personal_save_state, '
     '(CASE WHEN raw_event_json IS NULL THEN NULL ELSE 1 END) AS raw_event_json FROM source_journal '
     'WHERE local_dataset_id=? AND source_report_id=? AND dataset_key IS ? '
     'AND contributor_fingerprint IS ? ORDER BY source_revision DESC LIMIT 1',

@@ -1592,6 +1592,8 @@ class SyncEngine {
       }
     }
 
+    final captureWitness = cap.eventId == null || cap.localDatasetId == null
+        ? null : (localDatasetId: cap.localDatasetId!, eventId: cap.eventId!);
     try {
       saved = await SyncOperationAdmission.protectWrite(
         () => LocalDbService.upsertReport(
@@ -1604,6 +1606,7 @@ class SyncEngine {
           ssnpcCd: report.ssnpcCd,
           ssnpcType: report.ssnpcType,
           rawDetail: rawDetail,
+          captureCommitWitness: captureWitness,
         ),
       );
     } catch (e) {
