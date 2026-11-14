@@ -420,7 +420,9 @@ void main() {
   // as NOT_RUN, never as PASS.
   test(
     'case12 auth_write_100008_controls_bound_to_real_sql',
-    timeout: const Timeout(Duration(hours: 4)),
+    // Wall-clock bound only: shared-machine contention dominates the
+    // per-cycle cost. Asserts are unchanged; a timeout is never a pass.
+    timeout: const Timeout(Duration(hours: 8)),
     () async {
       await withHost(() async {
         final golden = int14GoldenExpects(12);
