@@ -560,6 +560,38 @@ void main() {
   });
 
   test(
+    'an unexpected exception inside the task is raised, not turned into false (OPTLINK-BACKFILL-3X ③)',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: AppMode.standalone.name,
+        AppPrefsKeys.secureStorageV10Migrated: true,
+        AppPrefsKeys.sharingSelected: true,
+        'community_gate_cache_v1': jsonEncode({
+          'state': 'ok',
+          'verified_at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      });
+      // 예전: 바깥 catch가 false를 돌려 디스패처가 'deferred'(WorkManager 성공)로 보고했다.
+      await expectLater(
+        runCommunityUploadTask(
+          communityPeriodicTaskName,
+          openStore: () async => store,
+          verifyGate: (s, p) async => HeadlessGate.ok,
+          upload: (t) async => throw StateError('upload exploded'),
+          recoveryCheck: (s, {now}) async => true,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'upload exploded',
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
     'the hourly task runs recovery even when the midnight key is held by another run',
     () async {
       SharedPreferences.setMockInitialValues({
