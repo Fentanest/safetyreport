@@ -7,6 +7,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -56,6 +59,55 @@ Future<String> _reportName(WidgetTester tester) async =>
       whereArgs: ['s1'],
     )).single['신고명'] as String))!;
 
+/// 앱 지원 폴더(가져오기 준비 사본 자리)만 시험 폴더로 준다.
+class _Paths extends PathProviderPlatform {
+  _Paths(this.path);
+  final String path;
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+}
+
+/// 플랫폼 파일 고르기 시험 구현: 파일 하나를 고른다(제품 코드는 그대로 FilePicker를 부른다).
+class _OnePicker extends FilePickerPlatform {
+  _OnePicker(this.path);
+  final String path;
+  @override
+  Future<List<PlatformFile>> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async => [_PickedFile(path)];
+}
+
+/// 디스크의 실제 파일 하나(화면은 이름·경로만 쓴다).
+final class _PickedFile extends PlatformFile {
+  _PickedFile(this._path);
+  final String _path;
+  @override
+  String get name => _path.split('/').last;
+  @override
+  Uri get uri => Uri.file(_path);
+  @override
+  get xFile => throw UnimplementedError('not used by the restore entry');
+  @override
+  int? lengthSync() => File(_path).lengthSync();
+  @override
+  Future<int?> length() async => File(_path).length();
+  @override
+  Future<Uint8List> readAsBytes() => File(_path).readAsBytes();
+  @override
+  Stream<Uint8List> readAsByteStream() =>
+      File(_path).openRead().map(Uint8List.fromList);
+}
+
 /// 실제 issuer + 가짜 backend의 직접 확인자. 시험마다 새 backend를 쓴다.
 DirectKakaoOwner _owner(FakeDirectKakaoBackend backend) =>
     DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
@@ -85,7 +137,7 @@ void main() {
 
   Finder revertButton() => find.text('직전 DB 로 되돌리기');
 
-  Future<_Provider> pumpRevertScreen(
+  Future<_Provider> pumpScreenOnly(
     WidgetTester tester, {
     LocalOwnerIdentity? identity,
   }) async {
@@ -118,6 +170,14 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 300)),
     );
     await tester.pump();
+    return provider;
+  }
+
+  Future<_Provider> pumpRevertScreen(
+    WidgetTester tester, {
+    LocalOwnerIdentity? identity,
+  }) async {
+    final provider = await pumpScreenOnly(tester, identity: identity);
     expect(revertButton(), findsOneWidget);
     await tester.ensureVisible(revertButton());
     await tester.tap(revertButton());
@@ -141,7 +201,9 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      await tester.pump();
+      // 화면이 띄운 작업의 타이머는 가짜 시간에서 돈다 — 실제 I/O와 함께 가짜 시간도
+      // 보낸다(보내지 않으면 DB 닫기가 그 작업을 영원히 기다려 시험이 멈춘다).
+      await tester.pump(const Duration(milliseconds: 100));
     }
   }
 
@@ -181,5 +243,81 @@ void main() {
     await waitRefreshes(provider, tester);
     expect(provider.refreshes, greaterThan(0));
     expect(await _reportName(tester), 'A', reason: '성공이면 되돌리기 1회');
+  });
+
+  // 3회차 지적(3회째): 복원(_restoreDb)은 파일 고르기로 시작해 값 시험이 없었다
+  // (소스 문자열 시험뿐). 플랫폼 파일 고르기만 시험 구현으로 바꾸고, 화면의 복원
+  // 진입 전체를 탄다: 확인 취소·실패면 가져오기 0(DB 그대로), 성공이면 1회.
+  // 재시도 때는 새로 확인해 새 티켓을 받는다(앞의 실패가 남지 않는다).
+  Future<_Provider> pumpRestore(
+    WidgetTester tester, {
+    required LocalOwnerIdentity identity,
+  }) async {
+    final provider = await pumpScreenOnly(tester, identity: identity);
+    final c = '${dir.path}/c.db';
+    await tester.runAsync(() => _makeServerDb(c, 'C'));
+    final previousPicker = FilePickerPlatform.instance;
+    final previousPaths = PathProviderPlatform.instance;
+    FilePickerPlatform.instance = _OnePicker(c);
+    PathProviderPlatform.instance = _Paths('${dir.path}/support');
+    addTearDown(() {
+      FilePickerPlatform.instance = previousPicker;
+      PathProviderPlatform.instance = previousPaths;
+    });
+    return provider;
+  }
+
+  Future<void> tapRestore(WidgetTester tester) async {
+    await tester.ensureVisible(find.text('DB 복원 (업로드)'));
+    await tester.tap(find.text('DB 복원 (업로드)'));
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.tap(find.widgetWithText(FilledButton, '복원 시작'));
+    for (var i = 0; i < 60; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+  }
+
+  testWidgets('restore: cancelled verify imports nothing', (tester) async {
+    final backend = FakeDirectKakaoBackend()
+      ..loginError = PlatformException(code: 'CANCELED');
+    final provider = await pumpRestore(tester, identity: _owner(backend));
+    await tapRestore(tester);
+    expect(provider.refreshes, 0, reason: '취소면 가져오기를 부르지 않는다');
+    expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
+    expect(find.textContaining('DB를 복원하지 못했어요'), findsNothing);
+  });
+
+  testWidgets('restore: failed verify imports nothing', (tester) async {
+    final backend = FakeDirectKakaoBackend()
+      ..loginError = const SocketException('offline fixture');
+    final provider = await pumpRestore(tester, identity: _owner(backend));
+    await tapRestore(tester);
+    expect(provider.refreshes, 0, reason: '실패면 가져오기를 부르지 않는다');
+    expect(await _reportName(tester), 'B');
+    expect(find.textContaining('DB를 복원하지 못했어요'), findsNothing);
+  });
+
+  testWidgets('restore: retry after a cancel verifies again and imports once', (
+    tester,
+  ) async {
+    final backend = FakeDirectKakaoBackend()
+      ..loginError = PlatformException(code: 'CANCELED');
+    final provider = await pumpRestore(tester, identity: _owner(backend));
+    await tapRestore(tester);
+    expect(await _reportName(tester), 'B');
+    // 두 번째 시도: 확인이 성공하면 새 티켓으로 한 번 들어간다.
+    backend.loginError = null;
+    await tapRestore(tester);
+    await waitRefreshes(provider, tester);
+    expect(provider.refreshes, greaterThan(0));
+    expect(await _reportName(tester), 'C', reason: '성공이면 가져오기 1회');
   });
 }
