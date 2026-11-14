@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/kakao_logout.dart';
@@ -16,6 +17,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../community/fake_account.dart';
+
+/// 게이트 판정과 마지막 서버 상태를 주입하는 가짜(표시값 시험용).
+class _StatusGate extends CommunityGate {
+  _StatusGate(this._label, this._canEnter, this._status)
+    : super(configStatus: () => 'ok');
+
+  final String _label;
+  final bool _canEnter;
+  final CommunityAccountStatus _status;
+
+  @override
+  GateState get state => GateState(state: _label, canEnter: _canEnter);
+
+  @override
+  bool get canEnter => _canEnter;
+
+  @override
+  CommunityAccountStatus? get lastStatus => _status;
+
+  @override
+  Future<GateState> refreshNow({bool silent = false}) async => state;
+}
 
 /// 게이트 판정만 주입하는 가짜. 새 카드가 게이트 상태를 그대로 보이는지 본다.
 class _StateGate extends CommunityGate {
@@ -87,8 +110,8 @@ void main() {
     platformName: () => 'android',
   );
 
-  // D219: 카드는 게이트 판정을 따라간다 — 연동 중이면 공유 중 표시+철회만,
-  // 아니면 안내만. 옛 동의 상태 라벨('동의함' 등)은 카드에 없다.
+  // D219: 카드는 게이트 판정을 따라간다 — 연동 중이면 공유 상태 표시+철회만,
+  // 아니면 안내만. 공유 상태 표시('동의 상태' 값)는 아래 시험이 값으로 본다.
   for (final (state, canEnter) in [
     ('ok', true),
     ('consent_required', false),
@@ -132,6 +155,48 @@ void main() {
         expect(find.text('카카오 로그아웃'), findsNothing);
         expect(find.text('공유 동의 확인'), findsNothing);
       }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  // P1-5′(D219 "연동한 폰 — 공유 상태 표시"): 공유 섹션이 보이는 상태에서 '동의 상태'
+  // 값이 서버 상태를 사용자 말로 옮긴다(원 상태 코드를 그대로 보이지 않는다).
+  for (final (gateState, canEnter, consent, policy, label) in [
+    ('ok', true, 'active', '2026-09-28.1', '동의함'),
+    ('ok', true, 'active', 'old-policy', '다시 동의 필요'),
+    ('ok', true, 'outdated', '2026-09-28.1', '다시 동의 필요'),
+    ('ok', true, 'unknown_future_state', '2026-09-28.1', '확인 필요'),
+    ('revoke_pending', false, 'revoked', '2026-09-28.1', '동의 안 함'),
+  ]) {
+    testWidgets('share status shows "$label" for $consent ($policy, $gateState)', (
+      tester,
+    ) async {
+      server = FakeAccountServer(status: () => statusJson());
+      final g = _StatusGate(
+        gateState,
+        canEnter,
+        CommunityAccountStatus.parse(
+          statusJson(consentState: consent, consentPolicy: policy),
+        ),
+      );
+      addTearDown(g.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CommunityAccountCard(
+                service: auth,
+                gate: g,
+                accountClient: server.accountClient(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('동의 상태'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
+      expect(find.text(consent), findsNothing, reason: '원 상태 코드를 보이지 않는다');
       await tester.pumpWidget(const SizedBox());
     });
   }
