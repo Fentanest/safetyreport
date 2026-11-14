@@ -28,7 +28,7 @@ class NotificationSourcesTest {
         }
     }
 
-    @Test fun smsRequiresSenderAndSafetyReportBodyAndReportNumber() {
+    @Test fun smsRequiresVerifiedSenderAndReportNumber() {
         val policy = NotificationSources(true, "sms")
         for (sender in listOf("안전신문고", "1600-7395", "16007395", "안전신문고 (1600 7395)")) {
             assertEquals(setOf(number), policy.reports(sms, sms, listOf(sender, parts[1])))
@@ -36,7 +36,7 @@ class NotificationSourcesTest {
         for (sender in listOf("친구", "010-1234-5678", "11600-7395", "1600-73950", "", null)) {
             assertTrue(policy.reports(sms, sms, listOf(sender, parts[1])).isEmpty())
         }
-        assertTrue(policy.reports(sms, sms, listOf("1600-7395", "개인 대화 $number")).isEmpty())
+        assertEquals(setOf(number), policy.reports(sms, sms, listOf("1600-7395", "처리결과 $number")))
         assertTrue(policy.reports(sms, sms, listOf("1600-7395", "안전신문고 일반 안내")).isEmpty())
         // A body mention cannot stand in for the sender field.
         assertTrue(policy.reports(sms, sms, listOf("친구", "1600-7395 안전신문고 $number")).isEmpty())

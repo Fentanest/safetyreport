@@ -17,17 +17,14 @@ data class NotificationSources(val official: Boolean = true, val message: String
         if (packageName != "kr.go.safepeople" && packageName != "com.kakao.talk") {
             // EXTRA_TITLE is the sender/conversation label. Body mentions alone
             // must not turn a private conversation into a SafetyReport message.
-            val sender = parts.firstOrNull()?.trim().orEmpty()
-            val body = parts.drop(1).filterNotNull().joinToString(" ")
-            val senderMatches = sender == "안전신문고" || senderNumber.containsMatchIn(sender)
-            if (!senderMatches || !body.contains("안전신문고")) return emptySet()
+            val sender = SmsNotification.sender(listOf(parts.firstOrNull()))
+            if (sender !in setOf(SmsNotification.Sender.NUMBER, SmsNotification.Sender.EXACT_NAME)) return emptySet()
         }
         return NotificationReports.extract(parts)
     }
 
     companion object {
         const val KEY = "flutter.notificationSourcesV1"
-        private val senderNumber = Regex("(?<![0-9])1600[- ]?7395(?![0-9])")
         fun read(prefs: SharedPreferences): NotificationSources = decode(prefs.getString(KEY, null))
         fun decode(raw: String?): NotificationSources {
             if (raw == null) return NotificationSources()

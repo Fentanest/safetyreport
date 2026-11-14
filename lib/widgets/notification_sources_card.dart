@@ -17,6 +17,7 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
     with WidgetsBindingObserver {
   NotificationSources? _sources;
   bool? _access;
+  DateTime? _lastSmsAt;
   NotificationSources? _confirmedSources;
   Future<void> _saveTail = Future<void>.value();
   int _changeRevision = 0;
@@ -44,7 +45,13 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
 
   Future<void> _checkAccess() async {
     final access = await PermissionService.isNotificationListenerEnabled();
-    if (mounted) setState(() => _access = access);
+    final lastSmsAt = await NotificationSources.lastRecognizedSmsAt();
+    if (mounted) {
+      setState(() {
+        _access = access;
+        _lastSmsAt = lastSmsAt;
+      });
+    }
   }
 
   Future<void> _load() async {
@@ -182,6 +189,13 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
                 const Text(
                   '카카오톡에서 안전신문고 채널을 차단하면 문자로 옵니다. 문자 앱의 알림에 발신자와 내용이 보이도록 설정해 주세요.',
                   style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _lastSmsAt == null
+                      ? '아직 신고번호가 있는 문자 알림을 인식한 기록이 없어요.'
+                      : '마지막 문자 인식: ${_lastSmsAt!.toLocal().toString().substring(0, 16)}',
+                  style: const TextStyle(fontSize: 12),
                 ),
               ],
             ],

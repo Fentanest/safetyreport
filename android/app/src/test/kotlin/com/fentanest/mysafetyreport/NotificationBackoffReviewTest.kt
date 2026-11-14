@@ -106,4 +106,23 @@ class NotificationBackoffReviewTest {
   assertEquals(0L,wm.workDatabase.workSpecDao().getWorkSpec(id)!!.initialDelay)
  }
 
+ @Test fun smsAnswerSchedulesImmediateCheckAndDurablePeriodicRecovery(){
+  org.robolectric.shadows.ShadowTelephony.ShadowSms.setDefaultSmsPackage("fixture.sms")
+  prefs.edit().putString(NotificationSources.KEY,"1:sms").commit()
+  val n=Notification.Builder(context).setSmallIcon(R.drawable.ic_stat_logo)
+   .setContentTitle("1600-7395").setContentText("안전신문고 SPP-2026-0000001").build()
+  val service=Robolectric.buildService(NotificationService::class.java).create().get()
+  service.onNotificationPosted(StatusBarNotification("fixture.sms","fixture.sms",1,"synthetic",12345,0,0,n,android.os.Process.myUserHandle(),System.currentTimeMillis()))
+  settle()
+  val id=live()
+  assertNotEquals(oldId,id)
+  val spec=wm.workDatabase.workSpecDao().getWorkSpec(id)!!
+  assertEquals(0L,spec.initialDelay)
+  assertEquals(30_000L,spec.backoffDelayDuration)
+  assertEquals(BackoffPolicy.EXPONENTIAL,spec.backoffPolicy)
+  val recovery=await(wm.getWorkInfosForUniqueWork("notification-processing-recovery")).single{!it.state.isFinished}
+  assertEquals(15*60_000L,wm.workDatabase.workSpecDao().getWorkSpec(recovery.id.toString())!!.intervalDuration)
+  assertEquals(2,ProcessingInboxStore.get(context).pendingCount(prefs,PrefsInbox.QUEUE))
+ }
+
 }

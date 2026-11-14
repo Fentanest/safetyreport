@@ -6,6 +6,16 @@ enum NotificationSource { official, kakao, sms }
 
 /// One preference write keeps Kakao and SMS mutually exclusive for the listener.
 class NotificationSources {
+  // Kotlin SmsRecognitionDiagnostics.LAST_AT uses the Flutter prefix.
+  static const smsRecognitionLastAtKey = 'smsRecognitionLastAt';
+
+  static Future<DateTime?> lastRecognizedSmsAt() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final at = prefs.getInt(smsRecognitionLastAtKey);
+    return at == null ? null : DateTime.fromMillisecondsSinceEpoch(at);
+  }
+
   final bool official;
   final NotificationSource? message;
 
