@@ -19,6 +19,14 @@ class WritePort implements AuthNativeWritePort {
     handle: 'unit',
     dbUuid: uuid,
   );
+  final List<AuthDbObservation> dbObservations = [];
+  @override
+  Future<void> observeDbIdentity(AuthDbObservation observation) async {
+    expect(AuthCommitFence.sqlActive, isFalse);
+    expect(observation.belongsTo(this), isTrue);
+    dbObservations.add(observation);
+  }
+
   @override
   Future<AuthPermitReservation> beginWrite() async {
     AuthCommitFence.requireOutsideSql();

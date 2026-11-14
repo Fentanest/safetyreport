@@ -214,3 +214,44 @@ an unrelated shared connection. A missing/failed related close leaves Pending.
 Native does not independently inspect that Dart Future; it checks the trusted bound
 source notification plus its independent native closure invariants. These sources
 must be implemented and tested, not filled with stub confirmations to unblock GC.
+
+## Barrier completion and recheck ordering (optlink-3, normative)
+
+Native stop release is not root completion. After safe internal stop retirement,
+Fenced actual work/related raw Futures still join/end before original completion.
+Normal stop owner release confirmation and ACK must be resolved, never turned into
+successful cleanup from Foreign. Old unknown-origin rows stay conservative until
+original release or independently proven ProcessGone.
+
+Recheck native internal stop release/terminal collection after mismatch recording,
+participant end, actual permit close, receipt ACK, actual native callback/effect
+completion, nativePending removal, and the guaranteed original finish drain. In
+particular native_request currently ACKs/collects **before** nativePending.remove:
+if that pending blocked release, removal must schedule/run the safe final recheck
+in the existing serial boundary. Do not wait for another owner, status poll, TTL or
+new work to happen. Keep session→ledger lock order; never newly acquire a session
+lock from inside ledger lock. Pass a stable existing-serial view or recheck after
+leaving ledger lock within the original serial executor. Final ref check and GC
+remain fenced against fresh admission/finalizer enrollment.
+
+Dart DB mismatch order is mandatory:
+
+1. Read actual UUID under the original SQL/storage scope. Carry typed null/different
+   evidence associated with its original participant and consumer; no UUID fallback.
+2. Roll back/finish the SQL transaction. Do not await native from inside a SQL tx.
+3. Before ending/GCing that original participant/scope, preserve **one** typed
+   dbResetObserved intent on it and notify using original handle/consumer. A native
+   Fenced/Revoking state does not suppress the notification. Null/different/same
+   actual UUID produces 1/1/0 notification intents respectively.
+4. Resolve original reply loss, consume/ACK, then perform original cleanup/end.
+   Failed/unresolved notification keeps the original obligation; do not create a
+   new success intent or close the handle first. No dead slice caller counts as
+   retained production coverage. A bootstrap without a participant uses its actual
+   verification failure/Recovering path, not an invented observation handle.
+
+Every bootstrap uses README's strict provenance source. Missing native bound is
+not permission to create a UUID. Restricted original bootstrap/read/auth-pending
+recovery may proceed through its existing protection while ordinary upload/new
+account work is blocked. Never make recovery wait on its own normal admission.
+Automatic corruption reconstruction remains USER DECISION PENDING/NOT IMPLEMENTED;
+required preservation/Fault/individual-personal separation tests do not depend on it.

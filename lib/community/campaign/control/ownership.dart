@@ -13,6 +13,7 @@ import 'dart:convert';
 import '../../diagnostics/runtime_diagnostics.dart';
 
 import 'control_types.dart';
+import '../../auth/auth_commit_fence.dart' show AuthDbObservation;
 import 'control_v2_codec.dart';
 import '../../../services/file_storage.dart'
     show ControlStorageScope, ControlStorageCloseAck;
@@ -21,6 +22,7 @@ import 'control_v2_transport.dart';
 import 'control_evaluation.dart';
 
 part 'owned_completion.dart';
+part 'db_observation.dart';
 
 enum OpKind { unit, driver, write, protected, bootstrap, barrier }
 
@@ -169,6 +171,7 @@ class OperationRecord {
 
   /// 종료를 확인하지 못했을 때 같은 소유자가 다시 시도하는 정리(exact method 확인 포함).
   Future<bool> Function()? cleanup;
+  Future<void> Function()? beforeClose;
 
   /// Bootstrap only: the fixed native end request (set before the first await of the end).
   BootstrapEnd? bootstrapEnd;

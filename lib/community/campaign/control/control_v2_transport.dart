@@ -4,7 +4,8 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 
 import 'control_v2_codec.dart';
-import 'ownership.dart' show OwnedScopeCompletionProof;
+import 'ownership.dart'
+    show OwnedScopeCompletionProof, OriginalDbObservationPermit;
 
 const campaignControlV2ChannelName =
     'com.fentanest.mysafetyreport/campaign_control_v2';
@@ -98,6 +99,7 @@ final class ControlRequestIntent {
     this.lane,
     this._reduce,
     this._cancel,
+    this._dbObservation,
   );
   final ControlV2Transport _transport;
   final String nonce;
@@ -106,6 +108,7 @@ final class ControlRequestIntent {
   final String lane;
   final ControlV2Reducer _reduce;
   final void Function(ControlRequestIntent)? _cancel;
+  final OriginalDbObservationPermit? _dbObservation;
   Map<String, Object?>? _issueArgs;
   Map<String, Object?>? _ticket;
   Map<String, Object?>? _handle;
@@ -244,6 +247,34 @@ final class ControlV2Transport {
     required ControlV2Reducer consume,
     void Function(ControlRequestIntent)? onCancelled,
   }) {
+    return _intent(
+      method: method,
+      payload: payload,
+      consumerOwner: consumerOwner,
+      consume: consume,
+      onCancelled: onCancelled,
+    );
+  }
+
+  ControlRequestIntent originalDbObservationIntent(
+    OriginalDbObservationPermit permit, {
+    required ControlV2Reducer consume,
+  }) => _intent(
+    method: 'dbResetObserved',
+    payload: permit.payloadFor(this),
+    consumerOwner: permit.consumerOwner,
+    consume: consume,
+    dbObservation: permit,
+  );
+
+  ControlRequestIntent _intent({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+    OriginalDbObservationPermit? dbObservation,
+  }) {
     if (_completionSealed) throw const ControlV2Wait('engine_scope_closed');
     final command = {'businessMethod': method, 'payload': payload};
     _contract.validate('businessCommand', command);
@@ -251,7 +282,7 @@ final class ControlV2Transport {
     final nonce = newNonce();
     _contract.validate('uuid', nonce);
     final lane = (_contract.businessMethods[method] as Map)['lane'] as String;
-    if (_admissionSealed && lane == 'work') {
+    if (_admissionSealed && lane == 'work' && dbObservation == null) {
       throw const ControlV2Wait('admission_sealed');
     }
     return ControlRequestIntent._(
@@ -262,6 +293,7 @@ final class ControlV2Transport {
       lane,
       consume,
       onCancelled,
+      dbObservation,
     );
   }
 
@@ -387,9 +419,11 @@ final class ControlV2Transport {
     }
     if (_admissionSealed &&
         intent.lane == 'work' &&
-        intent._issueArgs == null) {
+        intent._issueArgs == null &&
+        intent._dbObservation == null) {
       throw const ControlV2Wait('admission_sealed');
     }
+    intent._dbObservation?.payloadFor(this);
     final current = _pending[intent.lane];
     if (current != null && !identical(current, intent)) {
       throw const ControlV2Wait('unresolved_lane_head');

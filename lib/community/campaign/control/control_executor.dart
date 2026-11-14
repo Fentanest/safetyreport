@@ -312,6 +312,12 @@ class ControlExecutor {
         await control.execute(original);
       }
     }
+    try {
+      await op.beforeClose?.call();
+    } catch (error) {
+      broker.markCleanupPending(op, error);
+      throw UnitCleanupPending(op.resourceId!, error);
+    }
     final driver = op.kind == OpKind.driver;
     final proof = op.startLatch == StartLatch.suppressed
         ? broker.neverStartedProof(op)
