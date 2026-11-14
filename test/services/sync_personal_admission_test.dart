@@ -3,7 +3,10 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -192,8 +195,6 @@ void main() {
         await SyncOperationAdmission.checkOwnership();
         return 'unreached';
       }),
-      // cancelAll은 lost 표식과 work_generation을 함께 올린다 — 기존 순서대로
-      // sync_cancelled가 먼저 나온다. 공유·개인 모두 중단된다.
       throwsA(
         isA<StateError>().having(
           (e) => e.message,
@@ -203,4 +204,45 @@ void main() {
       ),
     );
   });
+
+  test('D220: ownership hold blocks shared run, not personal run', () async {
+    await store.setMeta('db_incarnation', 'db-1');
+    await store.db.execute(AuthCommitFence.schema);
+    await store.db.insert('auth_authority', {
+      'id': 1,
+      'format_version': 1,
+      'db_incarnation': 'db-1',
+      'auth_generation': 1,
+      'phase': 'stable',
+      'owner_id': 'B',
+      'login_instance': 'B-login',
+    });
+    SyncOperationAdmission.ownershipSessionsForTest = _OwnerReader();
+    addTearDown(
+      () => SyncOperationAdmission.ownershipSessionsForTest = null,
+    );
+    await store.setMeta(
+      ownershipUploadKey('db-1', 'B'),
+      '{"state":"blocked","reason":"ownership_conflict","inquiry_id":"OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ","revision":"7","blocked_at":"2026-11-03T08:00:00Z"}',
+    );
+    // 개인 수집은 보류 중에도 돈다.
+    expect(await personal(() async => 'p-ok'), 'p-ok');
+    // 공유는 막힌다.
+    await expectLater(
+      shared(() async => 'x'),
+      throwsA(
+        isA<SyncAdmissionDenied>().having(
+          (e) => e.reason,
+          'reason',
+          SyncAdmissionReason.ownershipBlocked,
+        ),
+      ),
+    );
+  });
+}
+
+class _OwnerReader implements auth.AuthSessionReader {
+  @override
+  Future<auth.AuthSessionIdentity?> readIdentity() async =>
+      auth.AuthSessionIdentity(owner: 'B', loginInstance: 'B-login');
 }

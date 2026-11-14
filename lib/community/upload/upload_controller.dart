@@ -1,3 +1,4 @@
+import '../manifest_result.dart';
 // 앱 isolate 의 업로드 제어기(UC-1 §2 모바일). PC `community_uploader.start_background` 의 대응.
 //
 // - wake(trigger): 수집 완료·앱 복귀가 부른다. 실행 중이면 "다시 실행" 표시만 남기고(가장 넓은 트리거 하나), 끝난 뒤 한 번 더 돈다
@@ -26,6 +27,9 @@ class CommunityUploadController {
   Future<CommunityUploader> Function(SyncSqlParticipation?)?
   _buildParticipating;
   SharingStatusService? _sharing;
+  Future<ManifestResult> Function()? _prepareSharing;
+  Future<void> Function()? _recoverSharingJobs;
+  Future<DateTime?> Function()? _nextSharingJobDue;
   SyncSqlParticipation? _pendingParticipation;
   Timer? _timer;
   bool _running = false;
@@ -54,11 +58,17 @@ class CommunityUploadController {
   void start(
     Future<CommunityUploader> Function() build, {
     SharingStatusService? sharing,
+    Future<ManifestResult> Function()? prepareSharing,
+    Future<void> Function()? recoverSharingJobs,
+    Future<DateTime?> Function()? nextSharingJobDue,
     Future<CommunityUploader> Function(SyncSqlParticipation?)?
     buildParticipating,
   }) {
     _build = build;
     _sharing = sharing;
+    _prepareSharing = prepareSharing;
+    _recoverSharingJobs = recoverSharingJobs;
+    _nextSharingJobDue = nextSharingJobDue;
     _buildParticipating = buildParticipating;
     wake('recovery');
   }
@@ -66,6 +76,9 @@ class CommunityUploadController {
   void stop() {
     _build = null;
     _sharing = null;
+    _prepareSharing = null;
+    _recoverSharingJobs = null;
+    _nextSharingJobDue = null;
     _buildParticipating = null;
     _pendingParticipation = null;
     _timer?.cancel();
@@ -121,6 +134,9 @@ class CommunityUploadController {
             _pendingParticipation = null;
             return;
           }
+          if (_build == null) {
+            return; // stop/rewire may have happened during permission wait
+          }
           final participation = _pendingParticipation;
           _pendingParticipation = null;
           // Explicitly bound attempts do not silently adopt another owner.
@@ -132,6 +148,26 @@ class CommunityUploadController {
           uploader = buildParticipating == null
               ? await _build!()
               : await buildParticipating(participation);
+          await _recoverSharingJobs
+              ?.call(); // must return without awaiting Government collection
+          final prepare = _prepareSharing;
+          if (prepare != null) {
+            final prepared = await prepare();
+            if (!prepared.isOk) {
+              result = UploadRunResult(
+                runId: '',
+                result: prepared.retryable ? 'cooldown' : 'blocked_gate',
+                errorCode: prepared.jobError,
+                runIdKeyed: false,
+                nextAttemptAt: prepared.retryable
+                    ? _now().add(minCooldownDelay).toIso8601String()
+                    : null,
+              );
+              _pending = null;
+              break;
+            }
+          }
+          if (_build == null) return;
           result = await uploader.requestCommunityUpload(trigger);
         } catch (error, stack) {
           final report = onFailure;
@@ -148,6 +184,21 @@ class CommunityUploadController {
     }
     if (_build == null || uploader == null) return;
     await _schedule(uploader, result);
+  }
+
+  /// Merge a durable job's due into the EXISTING single timer. A null job due
+  /// never cancels a timer that may belong to ordinary saved-data delivery.
+  void requestWakeAt(DateTime? due) {
+    if (due == null || _build == null) return;
+    if (scheduledAt != null && !due.isBefore(scheduledAt!)) return;
+    _timer?.cancel();
+    final delay = due.difference(_now());
+    scheduledAt = due;
+    _timer = Timer(delay.isNegative ? Duration.zero : delay, () {
+      _timer = null;
+      scheduledAt = null;
+      wake('recovery');
+    });
   }
 
   Future<void> _schedule(
@@ -183,6 +234,8 @@ class CommunityUploadController {
         if (due == null || due.isBefore(fallback)) due = fallback;
       }
     }
+    final jobDue = await _nextSharingJobDue?.call();
+    if (jobDue != null && (due == null || jobDue.isBefore(due))) due = jobDue;
     if (due == null || _build == null || _running) return;
     var delay = due.difference(_now());
     if (outcome == 'busy_other_run' || outcome == 'more_pending') {

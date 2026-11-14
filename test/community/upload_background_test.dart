@@ -266,6 +266,7 @@ void main() {
         expect(await run(), HeadlessGate.ok);
         final expected = datasetKeyForOfficialId('User@Example.com');
         var history = await ConsentHistory(store).latest('fp1');
+        expect(await store.db.rawQuery("SELECT key FROM meta WHERE key GLOB 'consent_catchup:*' OR key GLOB 'share_full_sync:v1:*'"),isEmpty,reason:'a sharing check must not create a second consent collector or recurse into its service');
         expect((history!['last_g1'] as Map)['dataset'], expected);
         expect((history['last_g1'] as Map)['member'], '910001');
         // The id is gone (e.g. prefs cleared): the known dataset is kept, never overwritten with null.
@@ -565,6 +566,8 @@ void main() {
         AppPrefsKeys.appMode: AppMode.standalone.name,
         AppPrefsKeys.secureStorageV10Migrated:
             true, // 포그라운드 앱이 보안 저장소 이관을 끝낸 설치본
+        // 공유 선택 폰으로 둔다(분배 문 통과 — gate·전송은 주입).
+        AppPrefsKeys.sharingSelected: true,
         'community_gate_cache_v1': jsonEncode({
           'state': 'ok',
           'verified_at': DateTime.now().millisecondsSinceEpoch,

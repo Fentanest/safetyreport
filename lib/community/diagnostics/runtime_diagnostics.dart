@@ -1,3 +1,4 @@
+import 'control_capacity_snapshot.dart';
 // U2 observation only. No authority, persistence, retry, timer or platform call.
 import 'dart:async';
 import '../../services/app_platform_capabilities.dart';
@@ -302,6 +303,7 @@ class RuntimeDiagnostics {
     int? participants,
     int? permits,
     int? barriers,
+    ControlCapacitySnapshot? capacity,
     Object? error,
   }) {
     if (!enabled) return;
@@ -314,6 +316,7 @@ class RuntimeDiagnostics {
         'event': event.name,
         'stage': stage == RuntimeDiagStage.tBegin ? 'T_begin' : stage.name,
       };
+      if (capacity != null) record['control_capacity'] = capacity.toJson();
       void value(String key, String? text, Set<String> allowed) {
         if (text == null) return;
         record[key] = allowed.contains(text) ? text : 'other';
@@ -615,6 +618,9 @@ class RuntimeDiagnostics {
     if (!enabled) return;
     try {
       final recovery = data['lastRecovery'];
+      final capacity = ControlCapacitySnapshot.tryParse(
+        data['controlCapacity'],
+      );
       emit(
         RuntimeDiagEvent.nativeState,
         RuntimeDiagStage.observed,
@@ -623,6 +629,7 @@ class RuntimeDiagnostics {
         ledger: _text(data['ledgerEpoch']),
         process: _text(data['processEpoch']),
         engine: _text(data['engineId']),
+        capacity: capacity,
         participants: recovery is Map
             ? _integer(recovery['participants'])
             : null,

@@ -1,5 +1,5 @@
 import 'community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
+    show registerM1fAuthProduct;
 import 'community/upload/upload_background.dart'
     show openCommunityStoreForBackground;
 
@@ -42,7 +42,6 @@ import 'screens/rebuild_prepare_failure_screen.dart';
 import 'screens/official_account_start_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/permission_screen.dart';
-import 'screens/community_onboarding_screen.dart';
 import 'screens/community_rebuild_screen.dart';
 import 'models/app_mode.dart';
 import 'models/app_theme_mode.dart';
@@ -62,6 +61,8 @@ import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
 import 'community/community_wiring.dart';
 import 'community/gate/community_gate.dart';
+import 'community/sharing/sharing_assembly.dart';
+import 'community/sharing/sharing_recovery.dart';
 import 'community/gate/first_run_mode.dart';
 import 'community/update_requirement.dart';
 import 'services/app_version.dart';
@@ -108,7 +109,6 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 인증 보호 설치는 campaign scheduling flag와 별개다. load/초기화보다 먼저 등록한다.
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   _bootstrapLogResult = WorkResult.completed;
   await WorkLog.track<void>(
     WorkCategory.bootstrap,
@@ -255,7 +255,19 @@ Future<void> _mainWithoutWorkLog() async {
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
-    CommunityWiring.wire(communityGate: gate, store: communityStore);
+    // 공유 상태 조립(FLOW 단일 입구): gate의 새 판정을 서버 확인으로 잇는다.
+    // 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
+    await installSharingScope(
+      store: communityStore,
+      requireFreshSharing: () => gate.requireFresh(),
+    );
+    // 조립된 서비스를 wire에 넘긴다 — wire가 설치·bind·starter를 붙인다.
+    // (먼저 wire하면 service가 없어 bind·starter가 빠진다.)
+    CommunityWiring.wire(
+      communityGate: gate,
+      store: communityStore,
+      assembledSharingStatus: SharingScope.service,
+    );
     // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(communityStore, start: true));
   }
@@ -599,21 +611,15 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         initialNotice: gate.notice ?? LocalDbService.officialResetMessage,
       );
     }
-    if (!gate.canBrowse) {
-      return CommunityOnboardingScreen(
-        gate: gate,
-        // 없으면 동의를 저장하지 못한다("커뮤니티 서버 설정이 없어 동의를 저장할 수 없습니다", 2026-09-27 dev 빌드에서 발견)
-        accountClient: gate.accountClient,
-        onReportsWiped: provider.refreshAll,
-        clientServer:
-            provider.appMode == AppMode.server && serverVersion?.isOk == true
-            ? (baseUrl: provider.baseUrl, apiKey: provider.apiKey)
-            : null,
-        onNext: () async {
-          await gate.requireFresh();
-        },
-        onBackToModeSelection: !provider.isConfigured
-            ? () => setState(() => _initialModeChoice = null)
+    if (!gate.canBrowse && provider.isConfigured) {
+      // 개인 접근이 막혔다(공식 계정·주인·DB 범위). 공유 동의 화면으로 가두지 않고
+      // 공식 로그인·주인 확인부터 다시 한다. 서버 동의·세션 문제는 공유만 제한한다.
+      return SetupScreen(
+        key: const ValueKey('personal-access-recovery'),
+        initialMode: AppMode.standalone,
+        accountRecovery: true,
+        initialNotice: gate.personalMessage.isNotEmpty
+            ? gate.personalMessage
             : null,
       );
     }
@@ -917,8 +923,24 @@ class _PostGateFlowState extends State<_PostGateFlow> {
   Future<void> _startVerifiedServices() async {
     final gate = context.read<CommunityGate>();
     await gate.persistForBackground();
-    if (mounted && gate.canEnter) {
-      await context.read<ReportProvider>().onGatePassed();
+    // 개인 접근이면 시작한다(공유 시작은 onGatePassed 안에서 따로 판단).
+    if (mounted && gate.canBrowse) {
+      final provider = context.read<ReportProvider>();
+      await provider.onGatePassed();
+      // 확인 뒤 죽은 공유 시작을 이어서 한다(멱등). 개인 시작과 무관하게 돈다.
+      unawaited(
+        SharingRecovery.retryIfConfirmed(
+          gate: gate,
+          officialUsername: provider.standaloneUsername,
+        ),
+      );
+      // D200 이행: 유효 동의자의 전체 확인 1회(조용한 이행은 끝난 사용자만).
+      unawaited(
+        SharingRecovery.migrateSilentlyIfNeeded(
+          gate: gate,
+          officialUsername: provider.standaloneUsername,
+        ),
+      );
     }
   }
 
@@ -1078,13 +1100,11 @@ bool rebuildAppliesOnDevice(ReportProvider provider) =>
 /// Standalone 초기화 판정·실행 객체. 새 설치 판정에 개인 DB 사실(신고 수·이전 DB 를 비운 기록)을 쓴다.
 /// 시작 버튼이 있는 화면만 [gateFresh] 를 넘긴다(판정만 할 때는 게이트를 확인하지 않는다).
 ///
-/// [scopeGeneration] 은 [ReportProvider.accountConfigEpoch] 를 본다 — 모드 전환(Client↔Standalone)·
-/// 계정 변경(아이디·데모 전환)·로그아웃만 올라간다. [ReportProvider.datasetEpoch] 는 쓰지 않는다 —
-/// 거기엔 표시 필터('취하 데이터 숨기기'·'중복 신고 대표건만 반영') 변경도 섞여 있어서, 진행 중 다시 불러오기가
-/// 그 세대만 보면 필터만 바꿔도 계정이 바뀐 것으로 오판해 `rebuild_generation_changed` 로 중단한다
-/// (Astra 재검수2 #4). DB 복원·서버 DB 가져오기는 [CommunityStore.rotateDataset] 이 돌리는
-/// `local_dataset_id` 로 이미 따로 걸린다(CommunityRebuild 의 scope 비교) — 이 세대엔 얹지 않는다.
-/// [engine]·[backup]·[manifestCheck] 는 시험 주입용(없으면 실제 수집·백업·공유 목록 확인).
+/// D217: [personalCheck]는 로컬 개인 확인만(서버 요청 0 — [checkPersonalAccess]
+/// 계열), [sharing]은 조립된 공유 상태, [onSharingPending]은 기존 업로드 wake다.
+/// 셋 다 주입 가능하고, 없으면 로컬 기본값·전역 조립·업로드 wake를 쓴다.
+/// [scopeGeneration] 은 [ReportProvider.accountConfigEpoch] 를 본다 — 모드 전환
+/// (Client↔Standalone)·계정 변경(아이디·데모 전환)·로그아웃만 올라간다.
 @visibleForTesting
 CommunityRebuild standaloneRebuild(
   CommunityStore store,
@@ -1093,6 +1113,9 @@ CommunityRebuild standaloneRebuild(
   RebuildEngine? engine,
   Future<RebuildBackupResult> Function(String runId)? backup,
   Future<ManifestResult> Function()? manifestCheck,
+  RebuildPersonalCheck? personalCheck,
+  SharingStatusService? sharing,
+  RebuildSharingWake? onSharingPending,
 }) => CommunityRebuild(
   store: store,
   localDatasetId: store.localDatasetId,
@@ -1103,12 +1126,50 @@ CommunityRebuild standaloneRebuild(
     return datasetKeyForOfficialId(id);
   },
   gateFresh: gateFresh ?? () async => false,
+  personalCheck: personalCheck ?? () => _standalonePersonalCheck(provider),
+  sharing: sharing ?? SharingScope.service,
+  onSharingPending: onSharingPending ?? _wakeUploadForRebuild,
   personalDbPath: LocalDbService.getDbPath,
   personalDbFacts: LocalDbService.personalDbFacts,
   engine: engine ?? const RebuildEngine(),
   backup: backup,
   manifestCheck: manifestCheck,
 );
+
+/// D217 로컬 개인 확인: 공식 계정·로컬 주인·DB 범위만 본다(서버 요청 0).
+/// [checkPersonalAccess] 결과를 공유 계약의 enum으로 옮긴다.
+Future<RebuildPersonalAccess> _standalonePersonalCheck(
+  ReportProvider provider,
+) async {
+  try {
+    final result = await checkPersonalAccess(
+      officialAccountId: () async {
+        final id = provider.standaloneUsername;
+        return id.isEmpty ? null : id;
+      },
+    );
+    return switch (result.status) {
+      PersonalAccessStatus.ok => RebuildPersonalAccess.ready,
+      PersonalAccessStatus.noOfficialAccount =>
+        RebuildPersonalAccess.loginRequired,
+      PersonalAccessStatus.ownerEmpty => RebuildPersonalAccess.ownerRequired,
+      PersonalAccessStatus.locked || PersonalAccessStatus.ownerQuarantined =>
+        RebuildPersonalAccess.locked,
+      PersonalAccessStatus.accountChangePending =>
+        RebuildPersonalAccess.scopeChanged,
+    };
+  } catch (_) {
+    return RebuildPersonalAccess.storageUnavailable;
+  }
+}
+
+/// D217 공유 대기 wake: 기존 업로드 깨우기에 맡긴다(기다리지 않음).
+/// 공유 성공으로 보지 않고 grant를 만들지 않는다.
+void _wakeUploadForRebuild(String originalRunId) {
+  try {
+    CommunityUploadHooks.wakeUploadNow('rebuild:$originalRunId');
+  } catch (_) {}
+}
 
 /// [StandaloneRebuildGate._prepare] 가 [StandaloneRebuildRunner.attach] 에 넘기는 범위 키.
 /// 계정·데이터셋이 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·로그아웃만 본다.

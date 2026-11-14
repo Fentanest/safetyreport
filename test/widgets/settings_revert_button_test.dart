@@ -11,6 +11,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/kakao_owner.dart';
@@ -119,6 +120,11 @@ void main() {
     await tester.ensureVisible(revertButton());
     await tester.tap(revertButton());
     await tester.pumpAndSettle();
+    // 되돌리기는 직전의 fresh 주인 확인을 요구한다(가짜 확인).
+    SettingsScreen.localOwnerOverride = FakeLocalOwnerIdentity(
+      memberId: testKakaoId,
+    );
+    addTearDown(() => SettingsScreen.localOwnerOverride = null);
     await tester.tap(find.widgetWithText(FilledButton, '되돌리기'));
     for (var i = 0; i < 1000 && provider.refreshes == 0; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));

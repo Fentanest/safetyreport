@@ -371,6 +371,8 @@ void main() {
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.appMode: AppMode.standalone.name,
         AppPrefsKeys.secureStorageV10Migrated: true,
+        // 일시정지 동작을 본다 — 공유 선택 폰으로 둔다(분배 문 통과).
+        AppPrefsKeys.sharingSelected: true,
       });
       final triggers = <String>[];
       final ok = await runCommunityUploadTask(
@@ -411,6 +413,8 @@ void main() {
       final triggers = <String>[];
       await prefs.setString(AppPrefsKeys.appMode, AppMode.standalone.name);
       await prefs.setBool(AppPrefsKeys.secureStorageV10Migrated, true);
+      // 잠금 동작을 본다 — 공유 선택 폰으로 둔다(분배 문 통과).
+      await prefs.setBool(AppPrefsKeys.sharingSelected, true);
       final ok = await runCommunityUploadTask(
         'community-upload-periodic',
         now: now,

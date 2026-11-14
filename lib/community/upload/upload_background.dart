@@ -8,7 +8,6 @@ import '../consent_history.dart';
 import '../soft_reset.dart';
 import '../client_notice.dart';
 import '../client_server_consent.dart';
-import '../consent_catchup.dart';
 import '../../services/local_db_service.dart';
 // 백그라운드 isolate 용 업로드 조립 (background_login_check.dart 에서 호출).
 //
@@ -514,11 +513,10 @@ Future<HeadlessGate> refreshGateHeadless(
   }
   await guard();
   await ConsentHistory(store).clearCapture();
-  if (await ConsentHistory(
-    store,
-  ).needsCatchup(account, status.consentGrantId!)) {
-    await ConsentCatchup(store).schedule((await store.activeContext())!);
-  }
+  // Sharing validation does not create another collection job. Consent and
+  // update entry points use the one D206 service; the existing pump resumes
+  // its durable jobs. Re-entering that service here would also recurse through
+  // its isSharingActive/serverCheck while this very check is still running.
   await guard();
   final binding =
       await (readBinding?.call() ??

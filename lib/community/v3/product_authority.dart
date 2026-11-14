@@ -5,6 +5,7 @@ import '../../services/community_auth_service.dart';
 import '../../services/sync_operation_admission.dart';
 import '../auth/auth_commit_fence.dart';
 import '../community_store.dart';
+import '../ownership/admission.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import 'client.dart';
 import 'run_identity.dart';
@@ -239,9 +240,33 @@ class _NormalOperation {
     this.accessRevision,
     this.authStamp,
     this.scope,
+    this.ownershipValue,
   );
   final String dbUuid, workGeneration, accessRevision, authStamp;
   final AuthScopeSnapshot scope;
+  final String? ownershipValue;
+
+  static Future<String?> readSharingOwnership(
+    CommunityStore store,
+    String dbUuid,
+    String owner,
+    DatabaseExecutor executor,
+  ) async {
+    final value = await store.meta(ownershipUploadKey(dbUuid, owner), executor);
+    if (value == null) {
+      return null; // no additional local hold; never upload authority
+    }
+    final AccountUploadControl control;
+    try {
+      control = AccountUploadControl.parse(jsonDecode(value));
+    } on FormatException {
+      throw const AuthFenceWait('ownership_control_invalid');
+    }
+    if (control.blocked) {
+      throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
+    }
+    return value;
+  }
 
   static Future<_NormalOperation> capture(
     CommunityStore store,
@@ -280,6 +305,7 @@ class _NormalOperation {
       await store.meta('access_denial_revision_v1', tx) ?? '0',
       auth.stamp,
       scope,
+      await readSharingOwnership(store, uuid, owner, tx),
     );
   }
 
@@ -288,11 +314,25 @@ class _NormalOperation {
     AuthTicket ticket,
     DatabaseExecutor executor,
   ) async {
-    if (await fence.readDbUuid(executor) != dbUuid ||
+    if (executor is Transaction) {
+      await fence.verifyExecutionDbInTx(executor, ticket.execution);
+    } else {
+      await fence.verifyExecutionDb(ticket.execution);
+    }
+    if (fence.dbUuid != dbUuid ||
         (await fence.readAuthority(executor))?.stamp != authStamp ||
         !await scope.matches(executor) ||
         !await ticket.scope.matches(executor)) {
       throw const AuthFenceWait('original_operation_changed');
+    }
+    if (await readSharingOwnership(
+          fence.store,
+          dbUuid,
+          ticket.ownerId,
+          executor,
+        ) !=
+        ownershipValue) {
+      throw const AuthFenceWait('ownership_control_changed');
     }
     if ((await fence.store.meta('work_generation', executor) ?? '0') !=
         workGeneration) {

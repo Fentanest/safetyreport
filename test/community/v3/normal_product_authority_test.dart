@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/community/v3/product_authority.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 
@@ -488,6 +489,68 @@ void main() {
       expect(bodies, 0);
       expect(f.native.begin, 0);
       expect(units.ended, 1);
+    },
+  );
+  test(
+    'D220 personal collector continues but its SQL participant cannot bypass a sharing ownership hold',
+    () async {
+      units.collectorOwner = true;
+      await f.store.setMeta(
+        ownershipUploadKey('db-1', 'A'),
+        jsonEncode({
+          'state': 'blocked',
+          'reason': 'ownership_conflict',
+          'inquiry_id': 'OB1-${'A' * 26}',
+          'revision': '1',
+          'blocked_at': '2026-11-14T00:00:00Z',
+        }),
+      );
+      var personal = 0, bodies = 0;
+      await collect(() async {
+        personal++;
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        await expectLater(
+          participate(cap, (writer) async {
+            bodies++;
+          }),
+          throwsA(isA<SyncAdmissionDenied>()),
+        );
+        expect(cap.isLive, isTrue);
+        await SyncOperationAdmission.checkOwnership();
+        personal++;
+      });
+      expect(personal, 2);
+      expect(bodies, 0);
+      expect(units.entered, 0);
+    },
+  );
+  test(
+    'D220 sharing hold that arrives during HTTP blocks only the late shared transaction',
+    () async {
+      units.collectorOwner = true;
+      await collect(() async {
+        final cap = SyncOperationAdmission.issueSqlParticipation()!;
+        await participate(cap, (writer) async {
+          await f.store.setMeta(
+            ownershipUploadKey('db-1', 'A'),
+            jsonEncode({
+              'state': 'blocked',
+              'reason': 'ownership_conflict',
+              'inquiry_id': 'OB1-${'A' * 26}',
+              'revision': '2',
+              'blocked_at': '2026-11-14T00:00:00Z',
+            }),
+          );
+          await expectLater(
+            writer.atomic((tx) => f.put(tx, 'late-shared')),
+            throwsA(isA<SyncAdmissionDenied>()),
+          );
+        });
+        await SyncOperationAdmission.checkOwnership();
+        await f.store.db.insert('probe', {'k': 'personal-continues', 'v': '1'});
+      });
+      expect(await f.keys, ['personal-continues']);
+      expect(f.native.begin, 0);
     },
   );
 }

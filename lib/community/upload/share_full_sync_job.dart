@@ -210,12 +210,12 @@ class ShareFullSyncJobs {
     final job = await requireInTx(tx, attempt);
     await heartbeatIn(tx, attempt);
     final rows = await tx.rawQuery(
-      'SELECT j.event_id,j.source_revision,j.eligible,j.personal_save_state,$normalObservationColumns FROM source_journal j WHERE $normalJournalScope AND j.source_report_id=? ORDER BY j.source_revision DESC LIMIT 1',
+      'SELECT j.event_id,j.source_revision,j.eligible,j.personal_save_state,j.blocked_reason,$normalObservationColumns FROM source_journal j WHERE $normalJournalScope AND j.source_report_id=? ORDER BY j.source_revision DESC LIMIT 1',
       [...normalJournalArgs(attempt.scope), sourceId],
     );
     if (rows.isEmpty ||
         rows.single['personal_save_state'] != 'saved' ||
-        (rows.single['eligible'] == 1 &&
+        (rows.single['blocked_reason'] != 'raw_required' &&
             (rows.single['raw_sha256'] == null ||
                 rows.single['supplement_sha256'] == null))) {
       throw const FormatException('share_checked_observation_missing');
@@ -228,6 +228,8 @@ class ShareFullSyncJobs {
         'journal_event_id': row['event_id'],
         'journal_revision': row['source_revision'],
         'eligible': row['eligible'] == 1,
+        'raw_ready':
+            row['raw_sha256'] != null && row['supplement_sha256'] != null,
         'raw_sha256': row['raw_sha256'],
         'supplement_sha256': row['supplement_sha256'],
         'saved_at': isoUtc(now()),

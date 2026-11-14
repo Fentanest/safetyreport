@@ -1,3 +1,4 @@
+import 'historical_upload_evidence.dart';
 import 'package:sqflite/sqflite.dart';
 import '../v3/normal_backlog.dart';
 import '../v3/normal_observation.dart';
@@ -24,7 +25,10 @@ Future<ShareUploadProgress> readShareJobProgress({
       '$key:collected:*',
     ],
   )).single;
-  final n = counts['verified'] as int, unknown = (counts['total'] as int) - n;
+  final n = counts['verified'] as int;
+  final unknownCheckpoints = (counts['total'] as int) - n;
+  final historicalUnknown = await unconfirmedHistoricalSources(db, scope);
+  final unknown = unknownCheckpoints + historicalUnknown;
   // Unknown checkpoint evidence stays visible and cannot create a success.
   final backlog = await readNormalUploadBacklog(
     db: db,
@@ -69,8 +73,10 @@ Future<ShareUploadProgress> readShareJobProgress({
             isUtc: true,
           )
         : null,
-    waitReason: unknown > 0
+    waitReason: unknownCheckpoints > 0
         ? ShareUploadWaitReason.storageUnavailable
+        : historicalUnknown > 0
+        ? ShareUploadWaitReason.historicalEvidenceUnconfirmed
         : wait is String
         ? ShareUploadWaitReason.values.byName(wait)
         : null,

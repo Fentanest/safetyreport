@@ -165,18 +165,30 @@ class NormalSourceFixture {
     int index,
     String text, {
     bool saved = true,
+    Map<String, Object?>? adapterInput,
   }) async {
     final sourceId = id(index);
     now = now.add(const Duration(seconds: 3));
-    await personal.insert(
-      'report_detail_raw',
-      rawRow(sourceId, text),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+    final raw = rawRow(sourceId, text);
+    final fields = (await personal.query(
+      'reports',
+      where: 'ID=?',
+      whereArgs: [sourceId],
+    )).single;
+    final prepared = await rawSnapshotIfReady(
+      store,
+      RawDetailUpsert(
+        zlib: raw['raw_zlib'] as Uint8List,
+        sha256: raw['raw_sha256'] as String,
+        size: raw['raw_size'] as int,
+        fetchedAt: raw['fetched_at'] as String,
+        source: raw['source'] as String,
+      ),
+      fields,
     );
-    final loaded = await loadStoredRawSnapshot(sourceId);
-    expect(loaded.state, RawSnapshotState.ready);
+    expect(prepared, isNotNull);
     final result = await capture(
-      legacy.adapter('처리완료'),
+      adapterInput ?? legacy.adapter('처리완료'),
       sourceReportId: sourceId,
       trigger: 'realtime',
       store: store,
@@ -184,9 +196,25 @@ class NormalSourceFixture {
         projectNamespace: scope.projectNamespace,
         store: store,
       ),
-      rawDetailSnapshot: loaded.snapshot,
+      rawDetailSnapshot: prepared,
       now: now,
     );
+    await personal.transaction((tx) async {
+      await tx.insert(
+        'report_detail_raw',
+        raw,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      if (result.eventId != null) {
+        await tx.insert('sync_meta', {
+          'key': personalCaptureCommitKey(sourceId),
+          'value': jsonEncode({
+            'local_dataset_id': scope.localDatasetId,
+            'event_id': result.eventId,
+          }),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
     if (saved) await markPersonalSave(result.eventId, true, store: store);
     expect(result.eventId, isNotNull);
     expect(

@@ -1,4 +1,5 @@
 import '../services/app_storage_scope.dart';
+import '../services/local_owner/local_owner_identity.dart';
 import '../community/community_store.dart';
 import '../services/db_export_location.dart';
 import '../services/file_storage.dart';
@@ -61,11 +62,21 @@ class SettingsScreen extends StatefulWidget {
   /// 공지의 "지금 바꾸기"(`open_mode_switch`)로 열 때 true — 화면이 뜨면 바로 모드 변경 흐름을 연다.
   final bool openModeSwitchOnStart;
 
+  /// 직접 카카오 주인 확인. 복원·가져오기 진입 직전에 `verify()`로 새 결과를 받는다
+  /// (저장해 둔 번호로 대신하지 않는다). OWNER 갈래의 인자가 나오면 그 결과를
+  /// 넘긴다. 시험에서는 가짜를 넣는다.
+  final LocalOwnerIdentity? localOwnerIdentity;
+
   const SettingsScreen({
     super.key,
     this.openReloginOnStart = false,
     this.openModeSwitchOnStart = false,
+    this.localOwnerIdentity,
   });
+
+  /// 테스트에서 실제 직접 확인 대신 쓰는 가짜. null 이면 [localOwnerIdentity].
+  @visibleForTesting
+  static LocalOwnerIdentity? localOwnerOverride;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -833,6 +844,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    // 되돌리기도 복원이라 바로 직전의 fresh 주인 확인이 필요하다.
+    final freshOwner = await confirmFreshOwnerForImport(
+      identity: widget.localOwnerIdentity ?? SettingsScreen.localOwnerOverride,
+      notify: (message) {
+        if (mounted) showSrSnack(context, message);
+      },
+    );
+    if (!freshOwner) return;
     setState(() => _isRestoringDb = true);
     try {
       final done = await LocalDbService.revertToPreviousImport();
@@ -914,6 +933,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
 
     if (confirmed != true || !mounted) {
+      await IosFileTransfer.releaseSelection(result);
+      return;
+    }
+
+    // 복원·가져오기는 그 자리에서 새로 한 직접 카카오 확인의 결과를 받는다.
+    // 인자 모양은 OWNER 갈래가 정하는 중이라, 그 전에는 호출 순서만 맞춘다:
+    // 확인 없이·예전 번호로는 진입하지 않는다(취소·실패도 진입하지 않는다).
+    final freshOwner = await confirmFreshOwnerForImport(
+      identity:
+          widget.localOwnerIdentity ?? SettingsScreen.localOwnerOverride,
+      notify: (message) {
+        if (mounted) showSrSnack(context, message);
+      },
+    );
+    if (!freshOwner) {
       await IosFileTransfer.releaseSelection(result);
       return;
     }
@@ -2672,5 +2706,34 @@ class DbDownloadProgressView extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// 복원·가져오기 진입 직전의 fresh 주인 확인. 확인됨일 때만 true — 호출자는
+/// OWNER 갈래의 인자 모양이 나오면 그 결과를 진입에 넘긴다.
+/// 취소·실패·미배선은 진입하지 않는다(건너뛰기 없음).
+@visibleForTesting
+Future<bool> confirmFreshOwnerForImport({
+  required LocalOwnerIdentity? identity,
+  required void Function(String message) notify,
+}) async {
+  if (identity == null) {
+    notify('카카오 확인 기능을 준비하고 있어요. 잠시 뒤 다시 시도해 주세요.');
+    return false;
+  }
+  final result = await identity.verify();
+  switch (result) {
+    case LocalOwnerVerified():
+      return true;
+    case LocalOwnerCancelled():
+      notify('카카오 로그인을 취소했어요. 자료 주인을 확인해야 복원할 수 있어요.');
+      return false;
+    case LocalOwnerFailure(:final kind):
+      notify(
+        kind == LocalOwnerFailureKind.network
+            ? '카카오에 연결하지 못했어요. 다시 시도해 주세요.'
+            : '자료 주인을 확인하지 못했어요. 다시 시도해 주세요.',
+      );
+      return false;
   }
 }

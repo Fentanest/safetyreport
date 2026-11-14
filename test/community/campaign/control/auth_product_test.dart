@@ -1,3 +1,4 @@
+import '../../../support/sharing_fixture.dart';
 // AuthCommitFence 반입 게이트 ②·⑤: M1f의 실제 제품 어댑터(registerM1fAuthProduct → productBootstrap →
 // AuthProductResources)로 T04/T10/T33/T37/T38/T42를 실제 경로로 확인한다. 공통 SQL fixture로 제품 검증을
 // 대체하지 않는다: native는 FakeNative + 실제 SQLite 참조 원장이고, 업무 쓰기는 실제 AuthCommitFence다.
@@ -40,6 +41,7 @@ void main() {
   }
 
   setUp(() async {
+    bindSelectedSharingFixture();
     OwnershipBroker.resetEngineForTest();
     f = FenceFixture();
     await f.open();

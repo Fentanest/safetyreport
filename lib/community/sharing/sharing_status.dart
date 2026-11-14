@@ -12,6 +12,12 @@ import '../community_store.dart';
 /// - `allowed`: 서버가 유효한 동의·연결을 확인함.
 /// - `denied`: 서버가 동의 없음·철회·정지를 확인함.
 /// - `unknown`: 서버에 묻지 않았거나(미선택), 확인할 수 없음(오류·세션 없음).
+///
+/// [denied]와 [unknown]은 다르다. [denied]는 "서버가 비활성이라고 답함"이고,
+/// [unknown]은 "서버 판정 불가(장애·예외·시간 초과·세션 없음)"다. 모름을 비활성으로
+/// 추정하지 않는다: 정리·제거·안내는 [denied]에서만 하고, [unknown]에서는
+/// 다음 확인에 맡긴다(D225). 전송 허가([SharingStatus.isSharingActive])는
+/// 모름이면 닫힌다 — "지금 서버로 보내도 되는가"의 거절 문이다.
 enum SharingServerDecision { allowed, denied, unknown }
 
 /// community.db meta 행 키: 로컬 관측 근거 한 덩어리(JSON).
@@ -98,6 +104,10 @@ final class LocalCaptureOrigin {
     'revocation_revision': revocationRevision,
   };
 
+  /// 저장 행 한 덩어리를 판정한다. 읽기와 옮기기가 같이 쓰는 유일한 검증기다.
+  /// - 정상 grant 행 → knownGrant.
+  /// - 정상 툼스톤(grant 없음 + revision 있음, 여분 키 없음) → none.
+  /// - 그 밖(파손·형식 위반) → null. 호출자는 unavailable로 둔다.
   static LocalCaptureOrigin? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final m = raw.cast<String, Object?>();
@@ -106,7 +116,16 @@ final class LocalCaptureOrigin {
     final dataset = m['dataset_key'];
     final local = m['local_dataset_id'];
     final rev = m['revocation_revision'];
-    if (grant == null) return const LocalCaptureOrigin.none();
+    if (grant == null) {
+      // 정상 툼스톤: revision만 있고 여분 키가 없다. grant 없음 + revision
+      // 없음·형식 위반(여분 키 포함)은 파손이다 — 정상과 구분한다.
+      if (rev is! int) return null;
+      const allowedTombstoneKeys = {'revocation_revision', 'revoked_at'};
+      if (m.keys.any((k) => !allowedTombstoneKeys.contains(k))) return null;
+      final revokedAt = m['revoked_at'];
+      if (revokedAt != null && revokedAt is! String) return null;
+      return const LocalCaptureOrigin.none();
+    }
     if (grant is! String ||
         grant.isEmpty ||
         owner is! String ||
@@ -122,6 +141,13 @@ final class LocalCaptureOrigin {
     final contributor = m['contributor_fingerprint'];
     final connection = m['connection_id'];
     final epoch = m['writer_epoch'];
+    // 있는 선택값은 형식이 맞아야 한다. 형식 위반은 파손이다(추정하지 않음).
+    if (!_optionalTextOk(db) ||
+        !_optionalTextOk(contributor) ||
+        !_optionalTextOk(connection) ||
+        (epoch != null && epoch is! int)) {
+      return null;
+    }
     return LocalCaptureOrigin._(
       kind: LocalCaptureOriginKind.knownGrant,
       consentGrantId: grant,
@@ -139,10 +165,27 @@ final class LocalCaptureOrigin {
       revocationRevision: rev,
     );
   }
+
+  /// 선택 기록값: 없음·null이면 없음, 비어 있지 않은 문자열이면 둔다.
+  /// 그 밖(형식 위반)은 파손이다.
+  static bool _optionalTextOk(Object? value) =>
+      value == null || (value is String && value.isNotEmpty);
+
+  /// 저장 값 하나를 판정한다. null(파손)은 호출자가 unavailable로 둔다.
+  static LocalCaptureOrigin parseStored(Object? rawValue) {
+    if (rawValue is! String) return const LocalCaptureOrigin.unavailable();
+    try {
+      return tryParse(jsonDecode(rawValue)) ??
+          const LocalCaptureOrigin.unavailable();
+    } catch (_) {
+      return const LocalCaptureOrigin.unavailable();
+    }
+  }
 }
 
 /// community DB meta 행에서 로컬 관측 근거를 읽는다. 네트워크 0.
-/// 행 없음·grant 없음 → none. JSON 파손·필드 손상·읽기 실패 → unavailable.
+/// 행 없음·정상 툼스톤 → none. JSON 파손·필드 손상·읽기 실패 → unavailable.
+/// 판정은 옮기기와 같은 검증기([LocalCaptureOrigin.tryParse]) 하나만 쓴다.
 Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
   DatabaseExecutor db,
 ) async {
@@ -153,20 +196,8 @@ Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
     whereArgs: [localCaptureOriginMetaKey],
   );
   if (rows.isEmpty) return const LocalCaptureOrigin.none();
-  final value = rows.single['value'];
-  if (value is! String) return const LocalCaptureOrigin.unavailable();
-  try {
-    final parsed = LocalCaptureOrigin.tryParse(jsonDecode(value));
-    return parsed ?? const LocalCaptureOrigin.unavailable();
-  } catch (_) {
-    return const LocalCaptureOrigin.unavailable();
-  }
+  return LocalCaptureOrigin.parseStored(rows.single['value']);
 }
-///
-/// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
-/// 206 요청·공유 worker 예약·native 제어 시작을 막는 유일한 문이다.
-/// 로컬 표시만으로 업로드를 허용하지 않는다. [isSharingActive]는 서버 허용이
-/// 함께 있어야 true다.
 /// 공유 상태 판정 결과.
 ///
 /// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
@@ -199,6 +230,12 @@ typedef SharingServerCheck = Future<SharingServerDecision> Function();
 /// 미선택이면 206 요청·공유 worker 예약·native 제어 bootstrap을 시작하지
 /// 않는다 — 이 서비스의 [mayQueryServer]/[check]가 그 판단의 유일한 입구다.
 ///
+/// 세 값의 뜻(D225): `allowed` = 서버가 허용을 확인함. `denied` = 서버가
+/// 비활성을 확인함(정리·제거·안내는 여기서만). `unknown` = 묻지 않았거나
+/// 확인할 수 없음(다음 확인에 맡김, 비활성으로 추정하지 않음).
+/// [isSharingActive]는 전송 허가 전용 bool이다 — 모름이면 닫힌다.
+///
+
 /// 기존 동의 사용자(업데이트만으로 재동의 없음)는 [priorConsentEvidence]로
 /// 이미 있던 동의 증거(예: ConsentHistory)를 읽는다. 값을 전부 ok로 바꾸는
 /// migration은 하지 않는다.

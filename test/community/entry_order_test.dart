@@ -14,6 +14,7 @@ import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/community_onboarding_screen.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/screens/client_retirement_screen.dart';
@@ -90,6 +91,30 @@ Widget _app(
         (_, _) async => ServerConnectionResult.ok(normalizedUrl: 'http://test'),
   ),
 );
+
+/// 직접 주인 확인·기록을 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
+String? _entryOwner;
+
+void _installOwnerSeams({String memberId = 'k1'}) {
+  _entryOwner = null;
+  SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(
+    memberId: memberId,
+  );
+  SetupScreen.ownerCheckOverride = (m) async =>
+      _entryOwner == null ? 'empty' : (_entryOwner == m ? 'ok' : 'mismatch');
+  SetupScreen.ownerAdoptOverride = (m) async {
+    if (_entryOwner == null) {
+      _entryOwner = m;
+      return 'ok';
+    }
+    return _entryOwner == m ? 'ok' : 'mismatch';
+  };
+  addTearDown(() {
+    SetupScreen.localOwnerOverride = null;
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
+  });
+}
 
 final class _WritablePublicFixture extends IOOverrides {
   _WritablePublicFixture(this.root, {this.preparedDelay = Duration.zero});
@@ -238,18 +263,21 @@ void main() {
   );
 
   testWidgets(
-    'pending import and live login wait for Kakao after demo credential check',
+    'pending import waits while first screen logs in and verifies owner',
     (tester) async {
       final provider = await _providerWith({
         AppPrefsKeys.pendingDbImport: 'copy:/synthetic/backup.db',
       });
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
+      SetupScreen.standaloneLoginOverride = (_, _) async {};
+      addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+      _installOwnerSeams();
       await tester.pumpWidget(_app(provider, gate));
       await tester.pumpAndSettle();
       // 모바일 일원화(2026-10-24): 첫 화면이 곧 로그인 화면이다.
       // Play 심사 자격을 게이트 전에 입력할 수 있어야 한다. 일반 자격은
-      // 로그인 API·대기 가져오기를 시작하기 전에 기존 온보딩으로 이동한다.
+      // 첫 버튼에서 실제 로그인과 주인 확인을 마친 뒤 권한 화면으로 이동한다.
       expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
       await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
       await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw');
@@ -259,7 +287,7 @@ void main() {
       );
       await tester.tap(find.text('로그인'));
       await tester.pumpAndSettle();
-      expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+      expect(find.byType(PermissionScreen), findsOneWidget);
       expect(find.widgetWithText(TextField, '아이디'), findsNothing);
       expect(
         (await SharedPreferences.getInstance()).getString(
@@ -271,11 +299,14 @@ void main() {
   );
 
   testWidgets(
-    'F01: fresh install opens login (no mode selection) before onboarding, zero permission calls',
+    'F01: fresh install opens login (no mode selection); login leads to permissions, not to an onboarding gate',
     (tester) async {
       final provider = await _providerWith({});
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
+      SetupScreen.standaloneLoginOverride = (_, _) async {};
+      addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+      _installOwnerSeams();
       await tester.pumpWidget(_app(provider, gate));
       await tester.pumpAndSettle();
       expect(find.byType(SetupScreen), findsOneWidget);
@@ -297,18 +328,8 @@ void main() {
       );
       await tester.tap(find.text('로그인'));
       await tester.pumpAndSettle();
-      expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-      expect(find.byType(PermissionScreen), findsNothing);
-      tester
-          .widget<IconButton>(
-            find.ancestor(
-              of: find.byTooltip('로그인으로 돌아가기'),
-              matching: find.byType(IconButton),
-            ),
-          )
-          .onPressed!();
-      await tester.pumpAndSettle();
-      expect(find.text('Demo 보기'), findsOneWidget);
+      expect(find.byType(PermissionScreen), findsOneWidget);
+      expect(find.byType(CommunityOnboardingScreen), findsNothing);
     },
   );
 
@@ -322,8 +343,13 @@ void main() {
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    // 개인 접근이 막히면 공유 동의 화면이 아니라 공식 로그인·주인 확인부터 다시 한다.
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(MainNavigationScreen), findsNothing);
+    expect(
+      tester.widget<SetupScreen>(find.byType(SetupScreen)).accountRecovery,
+      isTrue,
+    );
   });
 
   testWidgets('F12: legacy completion flags do not bypass gate', (
@@ -339,7 +365,8 @@ void main() {
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
+    expect(find.byType(MainNavigationScreen), findsNothing);
   });
 
   testWidgets('S-21: login entry precedes common permissions', (tester) async {
@@ -348,6 +375,7 @@ void main() {
     addTearDown(gate.dispose);
     SetupScreen.standaloneLoginOverride = (_, _) async {};
     addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+    _installOwnerSeams();
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     expect(find.byType(SetupScreen), findsOneWidget);

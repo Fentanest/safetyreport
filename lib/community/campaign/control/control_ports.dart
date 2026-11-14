@@ -4,7 +4,21 @@ library;
 import 'dart:io';
 import '../../../services/file_storage.dart';
 
-import 'control_types.dart';
+import 'control_v2_transport.dart';
+
+/// Production v2 calls carry the original typed intent and synchronous consumer.
+/// Resource UUIDs, work tickets and business outcome IDs remain separate types
+/// of identity; no string request ID can be remapped into a fresh sequence.
+abstract interface class CampaignRequestPort {
+  ControlRequestIntent request({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+  });
+  Future<ControlV2Result> executeRequest(ControlRequestIntent request);
+}
 
 /// 프로세스 수명 전체 exclusive lock (원문 §1.1). 해제는 프로세스 종료뿐이다.
 abstract class ProcessLifeLock {
@@ -27,17 +41,4 @@ class FileProcessLifeLock implements ProcessLifeLock {
     _held = file;
     return true;
   }
-}
-
-/// WorkManager 어댑터 경계. campaign 경로에는 REPLACE/cancel이 존재하지 않는다.
-abstract class CampaignWorkPort {
-  Future<WorkObs> getWorkInfo(String requestUuid);
-
-  /// 고유 이름 + 고정 UUID + KEEP. 실제 완료까지 await.
-  Future<void> enqueueKeep({
-    required String requestUuid,
-    required String uniqueName,
-    required int delayMs,
-    required Map<String, Object?> input,
-  });
 }

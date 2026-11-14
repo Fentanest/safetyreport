@@ -9,19 +9,38 @@ class AuthProductResources {
     required this.dbUuid,
     required this.protection,
     required this.businessUnits,
-  });
+    AuthBusinessUnitProvider? preparationUnits,
+  }) : _preparationUnits = preparationUnits;
   final CommunityStore store;
   final String dbUuid;
   final AuthTransitionProtectionPort protection;
   final AuthBusinessUnitProvider businessUnits;
+  final AuthBusinessUnitProvider? _preparationUnits;
 }
 
 enum AuthStartupRecovery { none, unavailable, pending, completed }
+
+/// Presentation notification after the real DB verification and adapter install.
+/// It is never a credential, execution grant or substitute for startup recovery.
+class AuthProductInstallation {
+  AuthProductInstallation._(this.dbUuid, this.revision, this.producer);
+  final String dbUuid;
+  final int revision;
+  final AuthSessionTransitions producer;
+  bool get isCurrent =>
+      revision == AuthProductLifecycle._revision &&
+      identical(AuthCommitFenceBindings.sessionTransitions, producer);
+}
 
 /// The real service load/reset entry points call this lifecycle. A release must
 /// include the M1f bootstrap registration; absence is an explicit integration
 /// gate, not permission to mutate an active credential without protection.
 class AuthProductLifecycle {
+  static final _installed =
+      StreamController<AuthProductInstallation>.broadcast();
+  static Stream<AuthProductInstallation> get installations => _installed.stream;
+  static int _revision = 0;
+
   static Future<void>? _installing;
   static Future<void> ensureInstalled() async {
     AuthCommitFence.requireOutsideSql();
@@ -62,12 +81,13 @@ class AuthProductLifecycle {
         dbUuid: resources.dbUuid,
       );
       await RuntimeDiagnostics.scope(
-        () => resources.businessUnits.withUnit<void>(resources.dbUuid, (_) async {
-          _require(
-            await fence.readDbUuid(resources.store.db) == resources.dbUuid,
-            'db_replaced',
-          );
-        }),
+        () => (resources._preparationUnits ?? resources.businessUnits)
+            .withUnit<void>(resources.dbUuid, (_) async {
+              _require(
+                await fence.readDbUuid(resources.store.db) == resources.dbUuid,
+                'db_replaced',
+              );
+            }),
         trigger: 'install',
       );
       final producer = ControllerSessionTransitions(
@@ -78,6 +98,11 @@ class AuthProductLifecycle {
       );
       AuthCommitFenceBindings.businessUnits = resources.businessUnits;
       AuthCommitFenceBindings.sessionTransitions = producer;
+      // Broadcast asynchronously and only on the actual transition. Already-
+      // installed observations must not cause install -> load -> install loops.
+      _installed.add(
+        AuthProductInstallation._(resources.dbUuid, ++_revision, producer),
+      );
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.authInstall,
         RuntimeDiagStage.result,

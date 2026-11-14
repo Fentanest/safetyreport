@@ -18,12 +18,26 @@ internal fun JSONObject.number(k: String): Long {
 internal fun JSONObject.flag(k: String): Boolean = opt(k) as? Boolean ?: invalid()
 internal fun uuid(): String = UUID.randomUUID().toString()
 internal fun digest(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+private fun canonicalString(s:String):String=buildString {
+    append('"')
+    for(c in s)when(c) {
+        '"'->append("\\\"");'\\'->append("\\\\")
+        '\b'->append("\\b");'\t'->append("\\t");'\n'->append("\\n");'\u000c'->append("\\f");'\r'->append("\\r")
+        else->if(c.code<32)append("\\u%04x".format(c.code)) else append(c)
+    }
+    append('"')
+}
 internal fun canonical(v: Any?): String = when(v) {
-    is JSONObject -> v.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { JSONObject.quote(it)+":"+canonical(v.get(it)) }
+    is JSONObject -> v.keys().asSequence().toList().sortedWith { a,b ->
+        val ac=a.codePoints().toArray();val bc=b.codePoints().toArray()
+        var cmp=0;var i=0
+        while(cmp==0 && i<minOf(ac.size,bc.size)) {cmp=ac[i].compareTo(bc[i]);i++}
+        if(cmp==0)ac.size.compareTo(bc.size) else cmp
+    }.joinToString(",", "{", "}") { canonicalString(it)+":"+canonical(v.get(it)) }
     is JSONArray -> (0 until v.length()).joinToString(",","[","]") { canonical(v.get(it)) }
     null,JSONObject.NULL -> "null"
-    is String -> JSONObject.quote(v)
-    is Boolean,is Number -> v.toString()
+    is String -> canonicalString(v)
+    is Boolean,is Int,is Long -> v.toString()
     else -> invalid()
 }
 
@@ -41,7 +55,7 @@ internal class CampaignLedger(
     private val cleanupMethods=setOf("end","revoke","actualTxnEnd","abandonWrite","closeProtected","releaseStop","releasePlanner","finishDriverWithoutPlan","dbResetComplete","bootstrapDbVerified","bootstrapActualEnd")
     private val actualEndsDuringFault=mutableSetOf<String>()
     companion object {
-        val tables=listOf("control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
+        val tables=listOf("request_stream","request_producer","request_head","pending_outcome","control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
         val methods=setOf("status","processIncarnation","beginBootstrap","bootstrapDbVerified","bootstrapActualEnd","enterOrCoalesceDriver","reserveUnit","enterUnit","heartbeat","revoke","end","beginWrite","enterWrite","abandonWrite","actualTxnEnd","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","closeProtected","dbResetBegin","dbResetComplete","dbResetObserved","requestEvaluation","acquirePlanner","releasePlanner","publishPlan","finishDriverWithPlan","finishDriverWithoutPlan","repairPendingDeliveries","recordUnitOutcome","unitRetry")
         private val units=setOf("U-M2","U-N","U-R","U-C.recv","U-C.local","U-G")
     }
@@ -63,11 +77,36 @@ internal class CampaignLedger(
             c.put("lastRecovery",obj("participants" to count("participant"),"permits" to count("permit"),"barriers" to count("barrier")))
             // Only boot under the newly-held process-life lock reaches here.
             // Old identities are fenced by processEpoch before any row lookup.
-            for(table in listOf("participant","permit","barrier","operation_receipt","evaluation_event")) db.delete(table,null,null)
+            for(table in listOf("participant","permit","barrier","operation_receipt","evaluation_event","request_stream","request_producer","request_head")) db.delete(table,null,null)
             collectTerminalHistory(c)
             c.put("evaluationReqSeq",inc(c.number("evaluationReqSeq")))
             put("control","1",c)
         }
+    }
+    internal val v2 by lazy {CampaignControlV2(this)}
+    internal fun v2Read(table:String,id:String)=get(table,id)
+    internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
+    internal fun v2Delete(table:String,id:String) {db.delete(table,"id=?",arrayOf(id))}
+    internal fun v2Count(table:String)=count(table)
+    @Synchronized internal fun <T> v2Transaction(body:()->T):T {checkOwner();return tx {expire();body()}}
+    /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
+    internal fun v2Execute(method:String,payload:JSONObject,engine:String,handle:JSONObject):JSONObject {
+        val c=control()
+        val a=JSONObject(payload.toString()).put("requestId",handle.text("requestId"))
+        val r=when(method) {
+            "requestEvaluation" -> {
+                ready(c);bound(a,c);evaluation(c,handle.text("requestId"),record=false)
+                result("Ready",false,"evaluationReqSeq" to c.number("evaluationReqSeq"),"evaluationDueMs" to c.opt("evaluationDueMs"))
+            }
+            "beginBootstrap","bootstrapActualEnd" -> execute(method,a,engine,c)
+            "bootstrapDbVerified" -> {
+                execute(method,a,engine,c)
+                result("Ready",false,"boundDbUuid" to c.text("boundDbUuid"),"health" to c.text("health"))
+            }
+            else -> throw ControlError("Unsupported") // other business migrations follow the first vertical integration
+        }.put("replayed",false)
+        if(!controlV2Matches(controlV2Schemas.getJSONObject("result_$method"),r))throw ControlError("Fault")
+        return r
     }
     private fun inc(v:Long):Long { if(v==Long.MAX_VALUE) throw ControlError("Fault"); return v+1 }
     private fun stored(table:String,raw:String):JSONObject {

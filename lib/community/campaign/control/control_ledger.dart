@@ -10,7 +10,6 @@ import '../../../services/file_storage.dart';
 
 import 'package:sqflite/sqflite.dart';
 
-import 'control_plan.dart';
 import 'control_ports.dart';
 import 'control_types.dart';
 
@@ -192,7 +191,7 @@ class CampaignControlLedger implements CampaignControlPort {
           'process_epoch': epoch,
           'health': 'ready',
           'reset_state': 'Ready',
-          'evaluation_req_seq': 1,
+          'evaluation_req_seq': 0,
           'evaluation_done_seq': 0,
           'control_retry_count': 0,
           'next_barrier_gen': 1,
@@ -214,8 +213,7 @@ class CampaignControlLedger implements CampaignControlPort {
         "UPDATE delivery SET state='finished', finish_reason='process_gone' WHERE state='claimed'",
       );
       await tx.rawUpdate(
-        'UPDATE control SET process_epoch=?, active_driver_handle=NULL, planner_handle=NULL, '
-        'evaluation_req_seq=evaluation_req_seq+1',
+        'UPDATE control SET process_epoch=?, active_driver_handle=NULL, planner_handle=NULL',
         [epoch],
       );
     });
@@ -370,7 +368,6 @@ class CampaignControlLedger implements CampaignControlPort {
         final bound = ctl['bound_db_uuid'];
         if (bound == null) {
           await _setCtl(tx, {'bound_db_uuid': uuid});
-          await _requestEval(tx, ctl);
           return const Res('Ok', {'bound': true});
         }
         if (bound == uuid) return const Res('Ok');
@@ -379,7 +376,6 @@ class CampaignControlLedger implements CampaignControlPort {
           return const Res('ResetInProgress');
         }
         await _internalStop(tx, requestId);
-        await _obsoleteCurrent(tx, ctl, 'db_changed');
         await _setCtl(tx, {'reset_state': 'InProgress'});
         return const Res('Mismatch');
       });
@@ -477,7 +473,6 @@ class CampaignControlLedger implements CampaignControlPort {
           return const Res('InvalidTransition');
         }
         await _setCtl(tx, {'reset_state': 'InProgress', 'reset_target_uuid': newUuid});
-        await _obsoleteCurrent(tx, ctl, 'db_reset');
         return const Res('Ok');
       });
 
@@ -492,7 +487,6 @@ class CampaignControlLedger implements CampaignControlPort {
           'reset_state': 'Ready',
           'reset_target_uuid': null,
         });
-        await _requestEval(tx, await _ctl(tx));
         return const Res('Ok');
       });
 
@@ -557,7 +551,6 @@ class CampaignControlLedger implements CampaignControlPort {
         if (state == 'released') return const Res('Ok', {'noop': true});
         if (await _openPermits(tx, barrier: barrierId) > 0) return const Res('Busy');
         await tx.update('barrier', {'state': 'released'}, where: 'id=?', whereArgs: [barrierId]);
-        await _requestEval(tx, await _ctl(tx));
         return const Res('Ok');
       });
 
@@ -847,193 +840,19 @@ class CampaignControlLedger implements CampaignControlPort {
 
   // ---------------------------------------------------------------- 재평가 / 의도 (§6.3, §6.8)
 
-  Future<void> _requestEval(DatabaseExecutor tx, Map<String, Object?> ctl) async {
-    final now = env.wallMs();
-    final fresh = await _ctl(tx);
-    final cand = now + config.evaluationDelayMs;
-    final due = fresh['evaluation_due_ms'] as int?;
-    await _setCtl(tx, {
-      'evaluation_req_seq': (fresh['evaluation_req_seq'] as int) + 1,
-      'evaluation_due_ms': due == null || cand < due ? cand : due,
-    });
-  }
-
-  /// RequestEvaluation(eventId): 같은 event 재생은 receipt로 불변.
-  Future<Res> requestEvaluation(String eventId, {required String dbUuid}) =>
-      _op(eventId, 'requestEvaluation', (tx, ctl) async {
-        await _requestEval(tx, ctl);
-        final c = await _ctl(tx);
-        // active driver가 있으면 coalesce. 없고 입장 허용이면 고정 due로 의도/delivery 생성.
-        if (c['active_driver_handle'] == null &&
-            await _admission(tx, c, dbUuid) == null) {
-          final due = c['evaluation_due_ms'] as int;
-          final cur = await _currentLive(tx, c);
-          if (cur == null ||
-              cur['semantic'] == 'none' ||
-              (cur['state'] == 'current' && (cur['abs_due_ms'] as int?) != null && (cur['abs_due_ms'] as int) > due)) {
-            if (cur != null && cur['state'] == 'current') {
-              await _obsolete(tx, cur['id'] as String);
-            }
-            await _newIntent(tx, c, dbUuid, IntentSemantic.at, due, 'evaluation', 'c0');
-          }
-        }
-        return Res('Ok', {'req_seq': (await _ctl(tx))['evaluation_req_seq']});
-      });
-
-  Future<Map<String, Object?>?> _currentLive(
-    DatabaseExecutor tx,
-    Map<String, Object?> ctl,
-  ) async {
-    final id = ctl['current_intent_id'];
-    if (id == null) return null;
-    final r = await tx.query('intent', where: 'id=?', whereArgs: [id]);
-    if (r.isEmpty) return null;
-    return r.single['state'] == 'obsolete' ? null : r.single;
-  }
-
-  Future<void> _obsolete(DatabaseExecutor tx, String intentId) async {
-    await tx.update('intent', {'state': 'obsolete'}, where: 'id=?', whereArgs: [intentId]);
-    await tx.rawUpdate(
-      "UPDATE delivery SET state='retired', finish_reason='superseded' "
-      "WHERE intent_id=? AND state IN ('pending','applying')",
-      [intentId],
-    );
-  }
-
-  Future<void> _obsoleteCurrent(
-    DatabaseExecutor tx,
-    Map<String, Object?> ctl,
-    String reason,
-  ) async {
-    final cur = await _currentLive(tx, await _ctl(tx));
-    if (cur != null && cur['state'] == 'current') {
-      await _obsolete(tx, cur['id'] as String);
-    }
-    await _requestEval(tx, ctl);
-  }
-
-  /// seq 발급 + Pending delivery를 한 tx에서 만든다 (공개 번호 발급 없음).
-  Future<String?> _newIntent(
-    DatabaseExecutor tx,
-    Map<String, Object?> ctl,
-    String dbUuid,
-    IntentSemantic sem,
-    int? due,
-    String reason,
-    String constraints,
-  ) async {
-    final id = env.newId();
-    await tx.insert('intent', {
-      'id': id,
-      'semantic': sem.name,
-      'abs_due_ms': due,
-      'constraints_digest': constraints,
-      'db_uuid': dbUuid,
-      'state': 'current',
-      'creation_reason': reason,
-      'canonical_payload_digest': intentDigest(
-        dbUuid: dbUuid,
-        semantic: sem,
-        absDueMs: due,
-        constraints: constraints,
-      ),
-    });
-    await _setCtl(tx, {'current_intent_id': id});
-    if (sem != IntentSemantic.none) {
-      await _newDelivery(tx, id);
-    }
-    return id;
-  }
-
-  Future<int?> _newDelivery(DatabaseExecutor tx, String intentId) async {
-    final c = await _ctl(tx);
-    final seq = c['next_seq'] as int;
-    if (seq >= config.maxSeq) {
-      _faulted = true; // overflow는 Fault, 0으로 감지 않는다
-      throw const _LedgerFailure('seq_overflow');
-    }
-    final epoch = c['ledger_epoch'] as String;
-    await _setCtl(tx, {'next_seq': seq + 1});
-    await tx.insert('delivery', {
-      'seq': seq,
-      'epoch': epoch,
-      'intent_id': intentId,
-      'request_uuid': env.newId(),
-      'unique_name': 'ccw:${epoch.replaceAll('-', '').padRight(32, '0').substring(0, 32)}:${seq.toRadixString(16)}',
-      'state': 'pending',
-    });
-    return seq;
-  }
-
-  /// 계획 게시 규칙 (§6.3 표). 호출자는 같은 tx 안이다.
-  Future<void> _publish(
-    DatabaseExecutor tx,
-    Map<String, Object?> ctl,
-    PlanGoal goal,
-    int sampleNowMs,
-    String dbUuid, {
-    bool afterRun = false,
-  }) async {
-    final c = await _ctl(tx);
-    var cur = await _currentLive(tx, c);
-    if (cur != null && cur['state'] == 'consumed') {
-      if (!afterRun) return; // 실행 중이면 재게시하지 않는다
-      cur = null; // 실행 뒤 새 계획은 새 의도
-    }
-    final sem = goal.semantic;
-    if (cur == null) {
-      await _newIntent(tx, c, dbUuid, sem, goal.absDueMs, 'plan', goal.constraintsDigest);
-      return;
-    }
-    final curSem = cur['semantic'];
-    if (curSem == 'none') {
-      if (sem == IntentSemantic.none) return;
-      await _newIntent(tx, c, dbUuid, sem, goal.absDueMs, 'plan', goal.constraintsDigest);
-      return;
-    }
-    // Current(예약)
-    if (sem == IntentSemantic.none) {
-      await _obsolete(tx, cur['id'] as String);
-      await _newIntent(tx, c, dbUuid, IntentSemantic.none, null, 'plan', goal.constraintsDigest);
-      return;
-    }
-    final sameConstraints =
-        cur['constraints_digest'] == goal.constraintsDigest && cur['db_uuid'] == dbUuid;
-    final curDue = cur['abs_due_ms'] as int?;
-    final reached = curDue != null && curDue <= sampleNowMs;
-    final same = sameConstraints &&
-        ((sem == IntentSemantic.ready && reached) ||
-            (sem == IntentSemantic.at && curDue == goal.absDueMs));
-    if (same) return; // 기존 abs_due 유지 (repair만)
-    await _obsolete(tx, cur['id'] as String);
-    await _newIntent(tx, c, dbUuid, sem, goal.absDueMs, 'plan', goal.constraintsDigest);
-  }
-
-  /// 읽기 전용 관찰 (시험/진단).
   Future<Map<String, Object?>> snapshotControl() async => _ctl(_db!);
 
   Future<List<Map<String, Object?>>> rows(String table, {String? where, List<Object?>? args}) =>
       _db!.query(table, where: where, whereArgs: args);
 
   /// pendingEffects 파생 조회 (별도 unresolved 집합 없음).
-  Future<List<Map<String, Object?>>> pendingEffects() => _db!.query(
-    'delivery',
-    where: "state IN ('pending','applying')",
-    orderBy: 'seq',
-  );
-
-  // ---------------------------------------------------------------- driver / planner (§6.7, §6.8)
-
-  /// foreground/기존 주기 trigger의 driver 입장. 이미 active driver가 있으면 coalesce.
   Future<Res> enterOrCoalesceDriver(String requestId, String dbUuid) =>
       _op(requestId, 'enterDriver', (tx, ctl) async {
         final why = await _admission(tx, ctl, dbUuid);
         if (why != null) {
-          await _requestEval(tx, ctl);
           return Res('Denied', {'why': why});
         }
         if (ctl['active_driver_handle'] != null) {
-          await _requestEval(tx, ctl);
           return const Res('Coalesced');
         }
         final h = await _insertParticipant(tx, ctl, requestId, 'driver', dbUuid, null, true, true);
@@ -1041,442 +860,16 @@ class CampaignControlLedger implements CampaignControlPort {
         return Res('Granted', {'handle': h});
       });
 
-  /// WorkManager worker 입구, Flutter engine 생성 **전** (§6.7).
-  Future<Res> claimDelivery({
-    required String epoch,
-    required int seq,
-    required String requestUuid,
-    required String dbUuid,
-    required String requestId,
-  }) => _op(requestId, 'claimDelivery', (tx, ctl) async {
-    if (epoch != ctl['ledger_epoch']) return const Res('RejectedObsolete', {'why': 'epoch'});
-    final rows = await tx.query('delivery',
-        where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-    if (rows.isEmpty) return const Res('RejectedObsolete', {'why': 'unknown'});
-    final d = rows.single;
-    if (d['request_uuid'] != requestUuid) return const Res('RejectedObsolete', {'why': 'uuid'});
-    switch (d['state']) {
-      case 'claimed':
-        return const Res('AlreadyClaimed');
-      case 'finished':
-        return const Res('AlreadyFinished');
-      case 'retired':
-        return const Res('RejectedObsolete');
-    }
-    final it = await tx.query('intent', where: 'id=?', whereArgs: [d['intent_id']]);
-    if (it.isEmpty || it.single['state'] != 'current' || it.single['semantic'] == 'none') {
-      await tx.update('delivery', {'state': 'retired', 'finish_reason': 'obsolete'},
-          where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-      return const Res('RejectedObsolete', {'why': 'intent'});
-    }
-    final why = await _admission(tx, ctl, dbUuid);
-    if (why != null) {
-      await tx.update('delivery', {'state': 'finished', 'finish_reason': 'blocked'},
-          where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-      await tx.update('intent', {'state': 'consumed'}, where: 'id=?', whereArgs: [d['intent_id']]);
-      await _requestEval(tx, ctl);
-      return Res('Blocked', {'why': why});
-    }
-    if (ctl['active_driver_handle'] != null) {
-      await tx.update('delivery', {'state': 'finished', 'finish_reason': 'coalesced'},
-          where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-      await tx.update('intent', {'state': 'consumed'}, where: 'id=?', whereArgs: [d['intent_id']]);
-      await _requestEval(tx, ctl);
-      return const Res('Coalesced');
-    }
-    final h = await _insertParticipant(tx, ctl, requestId, 'driver', dbUuid, null, true, true);
-    await tx.update('delivery', {'state': 'claimed', 'driver_handle': h},
-        where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-    await tx.update('intent', {'state': 'consumed'}, where: 'id=?', whereArgs: [d['intent_id']]);
-    await _setCtl(tx, {'active_driver_handle': h});
-    return Res('Claimed', {'handle': h});
-  });
-
-  /// engine 생성 실패(실행권 발급 전) → Reserved Ended(never_entered), delivery Finished, 재평가.
-  Future<Res> claimFailedBeforeEnter(String handle, String requestId) =>
-      _op(requestId, 'claimFailed', (tx, ctl) async {
-        final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
-        if (r.isEmpty || r.single['state'] != 'reserved') return const Res('InvalidTransition');
-        await _endRow(tx, handle, 'never_entered');
-        await tx.update('delivery', {'state': 'finished', 'finish_reason': 'engine_failed'},
-            where: 'driver_handle=? AND state=?', whereArgs: [handle, 'claimed']);
-        await _requestEval(tx, ctl);
-        return const Res('Ok');
-      });
-
-  /// 단독 게시(driver 종료 없이). 같은 handle의 planner만.
-  Future<Res> publishPlan({
-    required String handle,
-    required PlanGoal goal,
-    required int sampleNowMs,
-    required String requestId,
-  }) => _op(requestId, 'publishPlan', (tx, ctl) async {
-    final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
-    if (r.isEmpty) return const Res('Foreign');
-    if (r.single['state'] != 'running' || ctl['planner_handle'] != handle) {
-      return const Res('Revoked');
-    }
-    final before = ctl['next_seq'] as int;
-    await _publish(tx, ctl, goal, sampleNowMs, r.single['db_uuid'] as String);
-    final c = await _ctl(tx);
-    final intent = c['current_intent_id'];
-    Map<String, Object?>? d;
-    if ((c['next_seq'] as int) > before) {
-      d = (await tx.query('delivery',
-              where: 'epoch=? AND seq=?', whereArgs: [c['ledger_epoch'], before]))
-          .single;
-    }
-    return Res('Published', {
-      'intent': intent,
-      if (d != null) ...{
-        'seq': d['seq'],
-        'epoch': d['epoch'],
-        'request_uuid': d['request_uuid'],
-        'unique_name': d['unique_name'],
-      },
-    });
-  });
-
-  Future<Res> releasePlanner(String handle, String requestId) =>
-      _op(requestId, 'releasePlanner', (tx, ctl) async {
-        if (ctl['planner_handle'] == handle) {
-          await _setCtl(tx, {'planner_handle': null});
-        }
-        return const Res('Ok');
-      });
-
-  Future<Res> acquirePlanner(String handle, String requestId) =>
-      _op(requestId, 'acquirePlanner', (tx, ctl) async {
-        final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
-        if (r.isEmpty || r.single['state'] != 'running') return const Res('Revoked');
-        final cur = ctl['planner_handle'];
-        if (cur != null && cur != handle) {
-          final o = await tx.query('participant', where: 'handle=?', whereArgs: [cur]);
-          final alive = o.isNotEmpty && o.single['state'] != 'ended';
-          if (alive && o.single['state'] != 'fenced') return const Res('Busy');
-        }
-        await _setCtl(tx, {'planner_handle': handle});
-        return Res('Ok', {'req_seq': ctl['evaluation_req_seq']});
-      });
-
-  /// 최종 계획 확정 + 현재 delivery Finished + driver Ended + 슬롯 해제를 한 tx에서 (§6.8).
-  Future<Res> finishDriverWithPlan({
-    required String handle,
-    required int sampleReqSeq,
-    required PlanGoal goal,
-    required int sampleNowMs,
-    required String requestId,
-    required int attempt,
-    bool resourcesDone = true,
-  }) => _op(requestId, 'finishPlan', (tx, ctl) async {
-    final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
-    if (r.isEmpty) return const Res('Foreign');
-    final p = r.single;
-    if (p['state'] == 'ended') return const Res('Ok', {'noop': true});
-    if (p['state'] != 'running') return const Res('Revoked');
-    if (ctl['planner_handle'] != handle) return const Res('Revoked', {'why': 'planner'});
-    final children = await tx.rawQuery(
-      "SELECT COUNT(*) c FROM participant WHERE parent_handle=? AND state!='ended'",
-      [handle],
-    );
-    if (!resourcesDone ||
-        (children.first['c'] as int) > 0 ||
-        await _openPermits(tx, holder: handle, business: true) > 0) {
-      return const Res('Busy');
-    }
-    final dbUuid = p['db_uuid'] as String;
-    final req = ctl['evaluation_req_seq'] as int;
-    if (req != sampleReqSeq) {
-      if (attempt < config.maxPlanRetries) return const Res('RetryPlan');
-      // 3회 소진: req_seq 미소비, 고정 evaluation_due로 후속 예약
-      final cand = env.wallMs() + config.evaluationDelayMs;
-      final due = ctl['evaluation_due_ms'] as int?;
-      final fixed = due ?? cand;
-      await _setCtl(tx, {'evaluation_due_ms': fixed});
-      await _finishDriverRows(tx, handle);
-      final c2 = await _ctl(tx);
-      final cur = await _currentLive(tx, c2);
-      if (cur == null || cur['state'] == 'consumed' || cur['semantic'] == 'none') {
-        await _newIntent(tx, c2, dbUuid, IntentSemantic.at, fixed, 'evaluation', 'c0');
-      }
-      return const Res('Finished', {'exhausted': true});
-    }
-    await _finishDriverRows(tx, handle);
-    await _publish(tx, ctl, goal, sampleNowMs, dbUuid, afterRun: true);
-    await _setCtl(tx, {
-      'evaluation_done_seq': req,
-      'evaluation_due_ms': null,
-      'control_retry_count': 0,
-    });
-    return const Res('Finished');
-  });
-
-  Future<void> _finishDriverRows(DatabaseExecutor tx, String handle) async {
-    await tx.update('delivery', {'state': 'finished', 'finish_reason': 'driver_done'},
-        where: 'driver_handle=? AND state=?', whereArgs: [handle, 'claimed']);
-    await _endRow(tx, handle, 'ended');
-  }
-
-  /// body/storage 실패 뒤 (자원은 실제 종료): retry_count+1, 고정 retry due로 재평가.
-  Future<Res> finishDriverFailure(String handle, String eventId, String dbUuid,
-      {bool resourcesDone = true}) =>
-      _op(eventId, 'finishFailure', (tx, ctl) async {
-        if (!resourcesDone) return const Res('Busy');
-        final k = (ctl['control_retry_count'] as int) + 1;
-        final due = backoffAt(env.wallMs(), k, config);
-        final oldDue = ctl['evaluation_due_ms'] as int?;
-        await _setCtl(tx, {
-          'control_retry_count': k,
-          'evaluation_req_seq': (ctl['evaluation_req_seq'] as int) + 1,
-          'evaluation_due_ms': oldDue == null || due < oldDue ? due : oldDue,
-        });
-        await _finishDriverRows(tx, handle);
-        final c = await _ctl(tx);
-        final cur = await _currentLive(tx, c);
-        if (cur == null || cur['state'] == 'consumed' || cur['semantic'] == 'none') {
-          await _newIntent(tx, c, dbUuid, IntentSemantic.at, c['evaluation_due_ms'] as int, 'retry', 'c0');
-        }
-        return Res('Finished', {'retry_count': k});
-      });
-
-  /// withReservedUnit finally의 driver 종료 (§4.4): 계획으로 이미 끝났으면 no-op,
-  /// 아니면 outcome에 따라 §6.8 해당 행. outcome: completed | failure | stopped | incomplete.
   @override
   Future<Res> finishDriverWithoutPlanIfStillLive(
-    String handle,
-    String outcome,
-    String eventId,
-    String dbUuid, {
-    bool resourcesDone = true,
-    Object? proof,
+    String handle, String outcome, String requestId, String dbUuid, {
+    bool resourcesDone = true, Object? proof,
   }) async {
-    if (_db == null) return const Res('Unavailable');
-    final r = await _db!.query('participant', where: 'handle=?', whereArgs: [handle]);
-    if (r.isEmpty) return const Res('Foreign');
-    if (r.single['state'] == 'ended') return const Res('Ok', {'noop': true});
-    if (outcome == 'failure') {
-      return finishDriverFailure(handle, eventId, dbUuid, resourcesDone: resourcesDone);
-    }
+    // Reference-only identity surface. Production uses the typed native port.
     if (!resourcesDone) return const Res('Busy');
-    return finishDriverStopped(handle, eventId);
+    return end(handle, requestId, resourcesDone: resourcesDone);
   }
 
-  /// Stop/LostScope로 종료: 재평가 의무 보존, Held/Stale/reset 동안 새 Apply 0.
-  Future<Res> finishDriverStopped(String handle, String eventId) =>
-      _op(eventId, 'finishStopped', (tx, ctl) async {
-        await _requestEval(tx, ctl);
-        await _finishDriverRows(tx, handle);
-        return const Res('Finished');
-      });
-
-  // ---------------------------------------------------------------- 적용 / WM 관측 (§6.5, §6.6)
-
-  Future<Res> beginApply(String epoch, int seq, String requestId) =>
-      _op(requestId, 'beginApply', (tx, ctl) async {
-        final rows = await tx.query('delivery',
-            where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-        if (epoch != ctl['ledger_epoch'] || rows.isEmpty) {
-          return const Res('RejectedObsolete');
-        }
-        final d = rows.single;
-        if (await _liveBarrier(tx) != null || ctl['reset_state'] != 'Ready') {
-          return const Res('Suspended');
-        }
-        final st = d['state'];
-        if (st != 'pending' && st != 'applying' && st != 'applied') {
-          return Res('NotEligible', {'state': st});
-        }
-        final gate = d['retry_at_ms'] as int?;
-        if (gate != null && gate > env.wallMs()) {
-          return Res('GateWait', {'at': gate});
-        }
-        final it = await tx.query('intent', where: 'id=?', whereArgs: [d['intent_id']]);
-        if (it.isEmpty || it.single['state'] != 'current') {
-          await tx.update('delivery', {'state': 'retired', 'finish_reason': 'obsolete'},
-              where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-          return const Res('RejectedObsolete');
-        }
-        if (st == 'pending') {
-          await tx.update('delivery', {'state': 'applying'},
-              where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-        }
-        return Res('ApplyGrant', {
-          'epoch': epoch,
-          'seq': seq,
-          'request_uuid': d['request_uuid'],
-          'unique_name': d['unique_name'],
-          'abs_due_ms': it.single['abs_due_ms'],
-          'intent_id': d['intent_id'],
-        });
-      });
-
-  /// enqueue가 실제로 끝난 뒤. Claimed/Finished/Retired는 후퇴시키지 않는다 (I13).
-  Future<Res> recordApplied(String epoch, int seq, String requestId) =>
-      _op(requestId, 'recordApplied', (tx, ctl) async {
-        final n = await tx.rawUpdate(
-          "UPDATE delivery SET state='applied', wm_completed_ms=? WHERE epoch=? AND seq=? "
-          "AND state IN ('pending','applying')",
-          [env.wallMs(), epoch, seq],
-        );
-        return Res(n == 1 ? 'Applied' : 'NoEffect');
-      });
-
-  /// 실패 사건 때 gate를 한 번만 기록한다 (조기 조회로 연장하지 않음).
-  Future<Res> recordApplyFailure(String epoch, int seq, String requestId) =>
-      _op(requestId, 'applyFailure', (tx, ctl) async {
-        final rows = await tx.query('delivery',
-            where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-        if (rows.isEmpty) return const Res('Foreign');
-        final gate = rows.single['retry_at_ms'] as int?;
-        final now = env.wallMs();
-        if (gate == null || gate <= now) {
-          await tx.update('delivery', {'retry_at_ms': now + config.applyBackoffMs},
-              where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-        }
-        return const Res('ScheduleWait');
-      });
-
-  /// §6.6 하위 표. 반환 'EnqueueNeeded'면 호출자가 같은 UUID로 KEEP enqueue 한다.
-  Future<Res> reconcileObserved(String epoch, int seq, WorkObs obs, String requestId) =>
-      _op(requestId, 'reconcile', (tx, ctl) async {
-        final rows = await tx.query('delivery',
-            where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-        if (epoch != ctl['ledger_epoch'] || rows.isEmpty) return const Res('RejectedObsolete');
-        final d = rows.single;
-        final st = d['state'];
-        if (st == 'claimed' || st == 'finished' || st == 'retired') {
-          return const Res('NoEffect'); // 이미 Claim된 요청은 OS 존재 여부로 재생하지 않음
-        }
-        switch (obs) {
-          case WorkObs.absent:
-            return const Res('EnqueueNeeded');
-          case WorkObs.enqueued:
-          case WorkObs.blocked:
-          case WorkObs.running:
-            await tx.update('delivery', {'state': 'applied', 'wm_completed_ms': env.wallMs()},
-                where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-            return const Res('Applied');
-          case WorkObs.succeeded:
-          case WorkObs.failed:
-          case WorkObs.cancelled:
-            await tx.update('delivery', {'state': 'finished', 'finish_reason': 'not_delivered'},
-                where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-            final it = await tx.query('intent', where: 'id=?', whereArgs: [d['intent_id']]);
-            if (it.isNotEmpty && it.single['state'] == 'current' && it.single['semantic'] != 'none') {
-              final ns = await _newDelivery(tx, d['intent_id'] as String);
-              return Res('NewDelivery', {'seq': ns});
-            }
-            return const Res('Ok');
-          case WorkObs.queryFailed:
-            final gate = d['retry_at_ms'] as int?;
-            final now = env.wallMs();
-            if (gate == null || gate <= now) {
-              await tx.update('delivery', {'retry_at_ms': now + config.applyBackoffMs},
-                  where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-            }
-            return const Res('ScheduleWait');
-          case WorkObs.corrupt:
-            await tx.update('delivery', {'state': 'retired', 'finish_reason': 'corrupt'},
-                where: 'epoch=? AND seq=?', whereArgs: [epoch, seq]);
-            await _requestEval(tx, ctl);
-            return const Res('Corrupt');
-        }
-      });
-
-  // ---------------------------------------------------------------- unit_retry (§6.1)
-
-  /// 실제 결과 하나당 outcome ID 하나. 같은 ID 재생은 카운터/시각을 다시 올리지 않는다.
-  Future<Res> recordUnitOutcome({
-    required String dbUuid,
-    required String unit,
-    required String workIdentity,
-    required String outcomeId,
-    required String kind, // progress | yield | noProgress
-    required String requestId,
-  }) => _op(requestId, 'unitOutcome', (tx, ctl) async {
-    return _recordOutcomeIn(tx, dbUuid, unit, workIdentity, outcomeId, kind);
-  });
-
-  Future<Res> _recordOutcomeIn(
-    DatabaseExecutor tx,
-    String dbUuid,
-    String unit,
-    String workIdentity,
-    String outcomeId,
-    String kind,
-  ) async {
-    final r = await tx.query('unit_retry',
-        where: 'db_uuid=? AND unit=? AND work_identity=?',
-        whereArgs: [dbUuid, unit, workIdentity]);
-    if (r.isNotEmpty && r.single['last_outcome_id'] == outcomeId) {
-      return Res('Ok', {'retry_at': r.single['retry_at_ms'], 'dup': true});
-    }
-    final now = env.wallMs();
-    var count = r.isEmpty ? 0 : r.single['no_progress_count'] as int;
-    int? retryAt;
-    switch (kind) {
-      case 'progress':
-        count = 0;
-        retryAt = null;
-      case 'yield':
-        count = 0;
-        retryAt = now + config.evaluationDelayMs; // 결과 시점+30초 고정
-      default:
-        count += 1;
-        retryAt = backoffAt(now, count, config);
-    }
-    await tx.insert('unit_retry', {
-      'db_uuid': dbUuid,
-      'unit': unit,
-      'work_identity': workIdentity,
-      'no_progress_count': count,
-      'retry_at_ms': retryAt,
-      'last_outcome_id': outcomeId,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    return Res('Ok', {'retry_at': retryAt});
-  }
-
-  /// 계약 r1 `recordUnitOutcome(handle, …)`. [handle]은 **원 자식 유닛의 handle**이며
-  /// 실제 End 완료(Ended, end_reason=ended) 뒤에만 받는다. Reserved/Running/Revoking/Fenced,
-  /// driver handle 대체, 옛 process/DB/부모 결과는 거절한다. 새 body/쓰기 권한은 발급하지
-  /// 않는다. 키의 unit은 원 자식의 값으로 고정되고 실제 결과 ID별 1회만 갱신한다.
-  /// kind: progress | yield | noProgress | waitExternal | blocked
-  /// (WaitExternal/Blocked는 새 retry를 만들지 않고 이미 고정된 하한을 줄이지 않는다).
-  Future<Res> recordUnitOutcomeForHandle({
-    required String handle,
-    required String workIdentity,
-    required String outcomeId,
-    required String kind,
-    required String requestId,
-  }) => _op(requestId, 'unitOutcomeH', (tx, ctl) async {
-    final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
-    if (r.isEmpty) return const Res('Foreign');
-    final p = r.single;
-    if (p['is_driver'] == 1) return const Res('Invalid', {'why': 'driver_handle'});
-    if (p['process_epoch'] != ctl['process_epoch']) return const Res('Stale');
-    if (p['db_uuid'] != ctl['bound_db_uuid']) return const Res('Stale', {'why': 'db'});
-    if (p['state'] != 'ended' || p['end_reason'] != 'ended') {
-      return const Res('InvalidTransition', {'why': 'child_not_actually_ended'});
-    }
-    final parent = p['parent_handle'];
-    if (parent == null) return const Res('InvalidTransition', {'why': 'no_parent'});
-    final pr = await tx.query('participant', where: 'handle=?', whereArgs: [parent]);
-    if (pr.isEmpty || pr.single['state'] != 'running') {
-      return const Res('InvalidTransition', {'why': 'parent_not_running'});
-    }
-    final db = p['db_uuid'] as String;
-    final unit = p['unit'] as String;
-    if (kind == 'waitExternal' || kind == 'blocked') {
-      final cur = await tx.query('unit_retry',
-          where: 'db_uuid=? AND unit=? AND work_identity=?',
-          whereArgs: [db, unit, workIdentity]);
-      return Res('Ok', {'retry_at': cur.isEmpty ? null : cur.single['retry_at_ms']});
-    }
-    return _recordOutcomeIn(tx, db, unit, workIdentity, outcomeId, kind);
-  });
-
-  /// 계약 r1 `dbResetObserved(handle, observedDbUuid|null)`: 현재 Running handle의 원 binding만
-  /// 자동 내부 stop/revoke/reset 대기로 보낸다. terminal/old handle은 현재 상태를 바꾸지 않는다.
   Future<Res> dbResetObservedBy(String requestId, String handle, String? observedUuid) =>
       _op(requestId, 'dbResetObserved', (tx, ctl) async {
         final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
@@ -1490,23 +883,9 @@ class CampaignControlLedger implements CampaignControlPort {
         }
         if (ctl['reset_state'] == 'InProgress') return const Res('ResetInProgress');
         await _internalStop(tx, requestId);
-        await _obsoleteCurrent(tx, ctl, 'db_changed');
         await _setCtl(tx, {'reset_state': 'InProgress'});
         return const Res('Mismatch');
       });
-
-  Future<int?> unitLowerBound(String dbUuid, String unit, String workIdentity) async {
-    final r = await _db!.query('unit_retry',
-        where: 'db_uuid=? AND unit=? AND work_identity=?',
-        whereArgs: [dbUuid, unit, workIdentity]);
-    return r.isEmpty ? null : r.single['retry_at_ms'] as int?;
-  }
-
-  // ---------------------------------------------------------------- 폐기된 공개 API (T13)
-
-  Future<Res> wakeIssue() async => const Res('Unsupported');
-  Future<Res> wakeSubmit() async => const Res('Unsupported');
-  Future<Res> wakeAck() async => const Res('Unsupported');
 
   Future<void> close() async {
     await _db?.close();

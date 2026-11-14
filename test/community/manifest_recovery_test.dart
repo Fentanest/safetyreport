@@ -1,3 +1,4 @@
+import '../support/sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,6 +19,7 @@ void main() {
   late CommunityStore store;
   late String path;
   setUp(() async {
+    bindSelectedSharingFixture();
     tmp = await Directory.systemTemp.createTemp('manifest-recovery-');
     path = '${tmp.path}/community.db';
     store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);

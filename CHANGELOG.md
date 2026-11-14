@@ -1,3 +1,135 @@
+## 2026-11-14 — 선택 공유 FLOW (개인/공유 분리·관측 근거·검수 1회차 수리)
+
+- 개인/공유 분리: 개인 수집 진입은 서버 동의·세션과 무관하게 돈다. 알림 백그라운드는 개인 수집을 항상 먼저 끝내고 공유 확인 실패가 개인 결과를 바꾸지 않는다. 공유 범위(`ownerId`)는 서버 사용자 UUID(세션 지문 아님)이며 읽지 못하면 범위를 만들지 않는다.
+- 로컬 관측 근거: community.db meta 한 행(`sharing_capture_origin_v1`, HTTP 0). 철회 revision은 툼스톤에서도 단조 증가하고 읽기 실패는 0으로 추정하지 않는다. 앱 안 철회는 revision을 먼저 올리고, 묵은 세션이 서버 "동의 없음"을 받으면 세션 정리 + 선택 표시 삭제로 그 뒤 206 요청 0.
+- 동의 전 206 요청 0: 공식 로그인 단계 보고·예약 작업 분배(주기·자정·복구·재개·원본 보충·철회 재시도)를 공유 판정 문 뒤에 두었다. 판정 읽기 실패는 "확인 못 함"으로 다음 확인에 맡긴다.
+- 공유 설정 화면은 실제 진행값을 받았을 때만 진행을 보이고, 전송 미설치·시작 실패는 오류로 둔다(가짜 성공 금지). 휴대폰 기록 실패도 화면에 알린다.
+- 설정 카드는 연동 진입을 없애고 안내·"동의 철회"만 둔다(연동은 지도 탭 버튼 하나뿐). 철회하면 서버 자료만 지우고 앱은 계속 쓴다. 소유권 보류 중에도 개인 동기화는 돈다(공유만 보류).
+- 다시 불러오기는 개인 완료와 공유 진행을 따로 보인다(공유 줄은 연동한 폰에만). 수동 전체 동기화의 dataset 회전 때 관측 근거의 local id만 같은 tx 안에서 옮긴다(grant·revision 불변).
+- worker isolate 진입용 공유 service 단일 접점(`installSharingScopeForBackground`) + D225 세 상태 문서(모름≠비활성).
+- 시험: 진입·분배·게이트·복원·설정·카드·다시불러오기 묶음과 변이 사살(M2·M3·M4·M9) 확인, `flutter analyze` 0.
+
+## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
+
+- 저장소 읽기 실패/재개와 연결 준비 상태의 회복 시험을 실제 Kotlin v2 host·SQLite로 옮겼다. v1 FakeNative와 폐지 slice 조립에 의존하지 않는다.
+- 원 화면 재확인 시험은 별도 위젯 시험으로 보존했다. 이 시험의 실행은 FLOW 호출부 통합 전 로드 차단 상태로 기록하며, 모델 시험 통과와 구분한다.
+
+## 2026-11-14 — 남는 공통 제어 코드의 제품 잔재 제거
+
+- 실제 호출이 없는 평가 requester와 broker 접근자, 계획·outcome due 값 및 WorkManager 제품 포트를 제거했다. 실제 auth/write/보호·두 lane 전송·원 완료 collector는 보존한다.
+- 평가 requester의 옛 전용 시험은 reference로 보존하고 폐지 근거를 이식표에 기록했다. 실제 Kotlin host의 retained 25건과 transport 28건이 통과했다.
+
+## 2026-11-14 — 진단 판정의 자기 재진입 차단과 복구 안전 확인
+
+- 공유 판정이 인증 상태를 알릴 때 WorkLog가 자기 예약 판정을 다시 기다릴 수 있던 경합을 고쳤다. 원 판정에서 생긴 알림만 재진입을 막고 독립적인 후속 알림은 처리한다.
+- 실제 Kotlin 제어 host와 SQLite로 Ready DB의 원 인증 pending 복구, 준비 근거 소실 시 pending 보존, 미선택 control 파일 접근 0과 선택 후 control Fault 중 개인 SQL 보존을 확인했다. 원 DB 교환 target 검증과 실제 Android plugin 통합은 별도 미완료 항목이다.
+
+## 2026-11-14 — 진단 작업의 공유 판정과 예약 경계
+
+- 진단 입장은 같은 공유 서비스의 세 상태 판정을 사용한다. 미선택·공유 판정 불명·예산 거절을 구별하며 불명은 native 호출 없이 이번 작업만 보류한다. native 응답 형식·채널·로컬 판정 오류는 원 오류로 드러낸다.
+- WorkLog.initialize는 관찰자만 등록한다. 실제 공유 서비스 bind 이후 활성일 때만 기존 15분 periodic/wake를 예약하고, 철회는 정확한 진단 예약과 native 진단 tag 취소 확인을 거친다. 일반 작업의 로그 상관관계와 원 오류 보존은 유지한다.
+
+## 2026-11-14 — 공유 작업 단일 조립과 동의 재수집 진입 정리
+
+- 공통 wiring이 FLOW의 같은 공유 서비스 인스턴스를 전송 생성자와 수집 중 참가 uploader에 전달한다. 전체 동기화 작업은 기존 단일 factory에 지연 조립하고, 작업 기록은 짧은 개인 SQL 입장 또는 원 수집자의 SQL 참가권으로 검증한다. manifest 준비는 detached pump에만 둔다.
+- 옛 동의 catchup의 cached 원문 복사·새 grant 재사용 경로를 제거했다. 동의·재개는 정확한 scope와 reason을 단일 전체 동기화 서비스로 전달하며, 옛 raw·outbox·receipt는 바꾸지 않는다.
+- 계정 변경 reader 조립은 엄격한 세션 읽기·FLOW 선택/이력·원 broker의 진행 상태와 OWNER의 필수 로컬 snapshot을 합친다. 일반 HTTP와 identity transition을 구분하며 읽기 실패를 부재로 바꾸지 않는다.
+
+## 2026-11-14 — 원 worker 완료 소스의 연결 계약
+
+- 현재 Dart/Kotlin 경로에 없던 native 메모리 session binding과 원 private collector의 실제 join/related close 완료 통지를 고정했다. 기존 v2의 lifecycle 알림 finishOwnedScope 1개와 기존 worker ready/finish typed payload를 명시하며 bool/void-close만으로 root를 지우지 않는다. 구현은 각 담당자의 후속 작업이다.
+- 기존23 fixture를 native-only13/Dart-only1/실제 통합9로 분담하고 lifecycle6개를 추가했다. Native 단독 seed로 Dart 판정을 PASS 만들지 않고 통합은 Dart 담당이 실제 host를 상대로 실행한다.
+
+## 2026-11-14 — 선택 공유용 공통 제어 계약 축소
+
+- Astra 조건부 GO에 맞춰 기존 v2를 공통 auth/write용 24개 mutation·10개 채널 메서드로 축소했다. 캠페인 계획/평가/repair/outcome·NotRun RPC와 넓은 proof port/ABI를 제거하고 generated Dart schema도 같은 원본에서 다시 만든다. 새 protocol/server API는 만들지 않았다.
+- 공통 fixture는 Coalesced·auth/write·원 cleanup intent·실제 종료·미선택0·폐지 task0과 normal writer 원 세대/잠금 경계로 정리했다. private gateway·기존 manager 종료 확인·native admission/참조검사는 유지하며 실제 runtime 통과와 자산 검증을 구분한다.
+
+## 2026-11-14 — 독립 알림 진입점의 인증 보호 등록
+
+- 원인: notificationBackgroundMain이 실행하는 독립 isolate에는 foreground main의 M1f/consumer 등록이 없었다. invalid_grant·foreign issuer 때문에 저장 세션을 보호된 전환으로 정리해야 할 때 provider 없음으로 중단됐다.
+- notification_background.dart 진입 초반에 callback만 등록했다. 등록 자체는 DB/HTTP/작업 허가를 실행하지 않는다. 실제 세션 전환에서 기존 보호 설치·권한을 확인하며, fresh token/정상 rotation에는 불필요한 전환을 만들지 않는다. main 라우팅·문자 source/parser·inbox 코드는 고치지 않았다.
+- 시험: foreground main 없이 실제 entry를 실행한 fixture에서 두 실패 경로의 수정 전 재현과 등록 후 실제 protected retirement, 정상 token/rotation의 불필요한 native 호출0을 검증했다. 알림·인증·UI 등 관련 회귀 186건 통과. B 회수 후 쌓인 알림 재처리의 native 수직 통합은 별도 검증 항목이다.
+
+## 2026-11-14 — 연결 준비 화면의 실제 상태 복구
+
+- 원인: 인증 보호 설치가 나중에 성공해도 서비스가 그 완료를 다시 읽지 않아 설정 카드가 준비 중에 남았다. 카드에는 재확인 버튼도 없었다.
+- 실제 설치 완료 전이 이벤트를 scope별 single-flight 재확인에 연결했다. startup recovery·현재 세션 확인이 끝난 결과만 표시하며 계정/DB 범위 변경의 늦은 결과·로그인 후보/브라우저 흐름 덮어쓰기를 막는다. 재확인 버튼은 같은 경로를 쓰고 계속 실패하면 안내와 준비 상태를 유지한다.
+- 시험: 입장 CapacityWait 동안 세션 보존·준비 화면, 후속 설치 성공 뒤 자동 갱신, 버튼 실패/성공, scope 무효화·single-flight·로그인 진행 보존. 기존 인증·알림·UI·진단을 합친 관련 회귀 186건 통과. 사용자 단말/운영 서버 시험은 실행하지 않았다.
+
+## 2026-11-14 — 제어 v2 proof 신뢰 경계 계약
+
+- native 발급 operation UUID/consumer 결합, 별도 product-body start/suppress CAS, scope seal·authoritative 관측 receipt를 계약에 고정했다. caller의 NotRun bool/closeRoot 상태 문자열만으로 종료를 승인하지 않는다.
+- Android/iOS storage manager 읽기 hook·관측 bridge 소유를 Dart/storage 담당으로 고정하고 native 소비 API·등록 순서·proof 위조/경합/정상 root 회수 golden 20~26을 추가했다. 실제 bridge/CAS 구현은 각 담당자의 후속 작업이다.
+
+## 2026-11-14 — 원장 용량 로컬 진단 DTO
+
+- 원장 표·live/terminal/pinned/reclaimable·엔진 종류별 누적 수·한도 원인·최초 관측 시각의 고정 타입/허용 필드를 추가했다. 없는 native 값은 0으로 채우지 않는다.
+- SR_U2 snapshot은 검증된 DTO만 출력한다. 임의 계정·토큰·신고번호·표 이름/오류 문자열은 내보내지 않고 원 process/engine 참조는 기존 hash만 쓴다. native 카운터 생성이나 서버 진단 계약은 바꾸지 않았다.
+- 시험: DTO의 누락/0 구분·원문 가림·불변성 및 기존 runtime/control 진단 회귀를 검증했다.
+
+## 2026-11-14 — 제어 v2 계약 보완
+
+- status/laneSnapshot에 native의 lane acceptedThrough·nextSeq·head 상태를 명시하고 다른 생산자 선행/조회 경합 벡터를 추가했다. 생산자 ordinal로 공유 순번을 대신하지 않는다.
+- 공통 벡터에 플랫폼별 실행 경로를 넣었다. iOS old ticket·마지막 종료 후 crash는 예약 미지원/업무 미실행/평가 수요 보존·foreground 재진입을 실제로 단언하며 skip하지 않는다. iOS 백그라운드 기능은 늘리지 않았다.
+
+## 2026-11-14 — 제어 원장 v2 공통 계약
+
+- 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
+- 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+## 2026-11-14 — 백그라운드 공유 확인의 중복 수집 예약 제거
+
+- headless 공유 허용 확인에서 옛 ConsentCatchup.schedule을 호출하지 않는다. 동의·업데이트 진입과 기존 D206 작업 회복이 단일 작업을 소유하며, 공유 확인이 별도 수집을 만들거나 서비스 확인으로 재귀하지 않는다.
+- 실제 headless 확인 뒤 옛/새 동의 job 신규0과 기존 공유 guard/controller22건 통과, 변경 분석0. 새 CONTROL facade를 복제하거나 우회 기본 서비스를 추가하지 않았다.
+
+## 2026-11-14 — 백업 실패를 실제 원인에 맞게 안내
+
+- 확인된 저장공간 부족만 공간 확보를 안내한다. 자료 사용 중, 파일 읽기·쓰기, 백업 검증, 원 자료 확인 실패, 원인 미확인을 구분하고 알 수 없는 오류를 저장공간 문제로 단정하지 않는다.
+- 원인 종류를 job에 보존해 다시 화면을 읽어도 같은 쉬운 안내를 표시한다. 백업 실패는 계속 실패이며 수집을 시작하지 않는다.
+- 실제 core의 원인별 실패·안내 유지·수집0과 기존 백업 보존 묶음18건 통과, 변경 분석0. 화면 파일은 고치지 않았다.
+
+## 2026-11-14 — 역사 미분류 전송 근거를 0건 완료로 숨기지 않음
+
+- 출시본의 grant/namespace 없는 옛 큐가 delivered였다는 이유만으로 새 동의 작업을 완료로 보지 않는다. 원 body/tracking의 다른 grant·폐지 제품은 구분하고, 아직 현재 정상 관측으로 귀속되지 않은 source는 별도 미확인 수에 남긴다.
+- 분류는 SQL의 source/범위 메타만 읽으며 옛 큐·body·receipt는 바꾸지 않는다. N/M/K를 늘리거나 성공표를 만들지 않는다. 원 grant의 새 실제 관측이 생기면 같은 source의 정상 완료 검증으로 집계한다.
+- 실제 옛 큐·개인 loader·SQLite와 정상 전송으로 미확인2→1→0, N2/M0/K2→N2/M2/K0 및 다른 grant 성공 재사용0을 확인했다.
+
+## 2026-11-14 — 새 신고 JSON과 다른 신고의 응답 유실 복구 순서
+
+- 같은 grant의 옛 binding 응답 유실 복구가 관련 없는 새 신고 JSON보다 먼저 receipt HTTP를 보내던 순서를 고쳤다. 같은 신고의 원 요청 결과는 계속 먼저 확인하고, 다른 신고의 원 복구는 새 JSON 뒤 같은 실행에서 처리한다.
+- 원 요청 본문·binding·ACK/receipt 보존과 중복 효과 방지는 유지한다. 실제 다음 HTTP의 source/raw/supplement hash를 단언하는 반례를 먼저 실패시킨 뒤 기존 v3 전송·binding·41건 bridge 묶음58건 통과, 분석0.
+
+## 2026-11-14 — 다시 불러오기의 개인 완료와 공유 결과 분리
+
+- 다시 불러오기 전체 수명을 개인 admission으로 옮기고 공유 gate·manifest 대기를 분리했다. 실제 개인 commit/raw와 원 run checkpoint로 완료를 검증하며 공유 staging/detail_status를 개인 저장 증거로 쓰지 않는다. 소유 보류 중에도 개인 재수집은 가능하고 공유만 보류한다.
+- 출시본에도 있던 live managed source의 backup exchange 충돌을 실제 v2.7.5에서 재현했다. 원 read snapshot과 기존 값·타입·행 수·integrity 검증 복사를 사용하고 백업 목적지만 exchange한다. 원 백업을 재시도 때 덮지 않는다.
+- 공유 staging은 개인 완료 뒤 원 grant normal pump의 원 tx에서 bounded 병합하며, 원 범위 없는 옛 병합은 명시적으로 거절한다. 병합 실패·새 grant가 개인 완료나 원 증거를 바꾸지 않는다. 공유 완료는 공통 원 receipt validator로만 확인한다.
+- 실제 core/개인 수집과 기존 rebuild 회귀120건, 별도 pending merge/호환거절 묶음12건 통과. 개인 admission·개인 증거·백업 잠금·같은grant 검사를 제거한 변이4개를 행동 단언으로 잡았다. FLOW main/background factory 연결과 해당 통합 시험은 다른 갈래 연결 후 확인한다.
+
+## 2026-11-14 — 개인 수집·재파싱과 선택 공유 분리
+
+- 정부 상세 fetch 전에 로컬 최종 동의 출처를 고정하고, 공유 서버 확인·manifest·전송은 detached pump로 옮겼다. 미선택·철회·소유 보류 중 개인 저장은 진행하며 새로운 공유 기록은 만들지 않는다.
+- 실제 전체 동기화 factory가 원 grant job checkpoint/lease와 기존 SyncEngine을 연결한다. 같은 작업 재개·업데이트 1회 표식과 전송 중복 방지를 구분하고 기존 due/timer로 재개한다.
+- D220 개인 admission을 반영하고 재파싱의 원 grant 관측과 수동 full 회전 origin을 검증한다. 미배선 공유는 개인 저장과 구별해 표시하며, 새 grant에 저장 원문을 소급 부여하지 않는다.
+- 실제 동기화/알림/원문/기존 upload·controller·witness/bridge115건, D220·재파싱·수동회전52건 통과. 기기·서버·배포 시험은 하지 않았다.
+
+## 2026-11-14 — 같은 grant의 호환 보충만 허용
+
+- 호환 재공유는 원 local dataset·dataset·owner fingerprint·grant를 값으로 대조한다. 다른 grant의 cached raw/payload를 현재 동의로 복제하지 않고 typed ReshareGrantMismatch를 돌려준다. 전체 후보를 먼저 확인해 혼합 grant의 부분 복제도 막는다.
+- 같은 grant의 payload·관측시각 보존은 유지했다. 실제 raw/완료·Native 권한은 별도 원 검증을 그대로 거친다. 공통 scope 비교 helper를 보충 경로에도 재사용할 수 있게 공개했다.
+- oldG→newG journal/queue0·동일grant 원행불변·혼합grant partial clone0과 기존 capture/uploader49건 통과. 직접 guard와 전체 preflight를 각각 빼는 변이가 실패했다. 화면에는 실제 다시공유 버튼이 없고 호환 API만 남아 있다.
+
+## 2026-11-14 — 정상 raw 대상에 v1 DTO 적격성을 적용하지 않음
+
+- 출시본 v2.7.5의 실시간 raw 경로도 eligible을 보지 않았음을 대조했다. 정상 saved 원문 연결·완료참조·영속잔량에서 v1 DTO eligible 필터를 제거하고 실제 blocked/raw_required/삭제/격리/주인 보호는 유지한다. 서버의 형식·공개 품질 판정은 그대로다.
+- v1 비적격+ready raw가 전송되고 not_public 확정 receipt를 M으로 세며 N/M/K/미확인을 유지하는 시험과 실제 차단7종 전송0, 합계8건 통과. 필터를 되살리는 변이가 값 단언에 걸렸다. v1/v2 호환 재공유 경로의 eligible은 유지한다.
+
+## 2026-11-14 — 개인 commit의 관측 nonce 기록
+
+- 실제 DB 반례에서 원문·보충값·수집시각·출처가 모두 같은 새 pending은 이전 개인 저장과 구별되지 않았다. 기존 개인 upsert와 재파싱 transaction에 원 event UUID/local dataset witness를 함께 기록하고, exact recovery가 이를 대조하도록 고쳤다.
+- 새 표·컬럼·DB version·서버 규약 없이 source별 sync_meta 한 행을 덮어쓴다. witness 인자가 없으면 추가 SQL/기록이 없으며, 기록 실패는 report/raw와 함께 rollback한다. 복원된 옛 nonce/local을 현재 pending의 저장으로 인정하지 않는다.
+- 원 반례 실패 로그 보존, 수리 후 bridge/provenance19건 및 실제 저장/재파싱/rollback/복원/행수17건 통과. nonce 검사를 빼는 변이가 반례 시험에 걸렸다. OWNER의 주인·초기화·백업 hunk는 고치지 않았다.
+
 ## 2026-11-14 — 정상 JSON runtime의 원 공통 writer 연결
 
 - 정상 runtime이 NormalProductAuthority의 원 unit/ticket/context로 queue·bridge·legacy 원본 연결·ACK/receipt·소유권·세션 부기 SQL을 수행한다. native unit이나 공유 서비스가 없으면 HTTP 전에 거절한다. upload lease 확인/갱신도 같은 원 writer의 짧은 tx로 옮겼다.

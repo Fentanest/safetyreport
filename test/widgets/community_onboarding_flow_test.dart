@@ -32,6 +32,8 @@ Widget _wrap({
 }
 
 CommunityGate _makeGate(StubAuthService auth, FakeAccountServer server, {String appMode = 'standalone'}) {
+  // 시험의 연결은 새 로그인으로 둔다(D216 묵은 세션 정리에서 제외).
+  auth.connectedAt = DateTime.now().toUtc().toIso8601String();
   final gate = CommunityGate(
     checkDataOwner: ownerOk,
     config: testAuthConfig(),
@@ -385,12 +387,11 @@ void main() {
     expect(find.textContaining('시험용 동의문 본문'), findsOneWidget, reason: '펼치지 않고 동의하지 않게 처음부터 보인다');
   });
 
-  test('main.dart passes the account client to the onboarding screen', () {
-    // 화면 조립부 회귀 방지: 온보딩 생성자에 accountClient 가 빠지면 실제 앱에서 동의를 저장할 수 없다.
-    final src = File('lib/main.dart').readAsStringSync();
-    final start = src.indexOf('return CommunityOnboardingScreen(');
-    expect(start, greaterThan(0));
-    expect(src.substring(start, src.indexOf(');', start)), contains('accountClient: gate.accountClient'));
+  test('sharing setup falls back to the gate account client', () {
+    // 화면 조립부 회귀 방지: 공유 설정 화면이 client를 못 받으면 게이트의
+    // accountClient로 동의를 저장한다(없으면 저장할 수 없다).
+    final src = File('lib/screens/sharing_setup_screen.dart').readAsStringSync();
+    expect(src, contains('accountClient ?? gate.accountClient'));
   });
 
   test('F07: OAuth callback drain works with no native handler (gate irrelevant)', () async {

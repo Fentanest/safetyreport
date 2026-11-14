@@ -18,6 +18,7 @@ import '../models/report.dart';
 import '../models/report_coordinates.dart';
 import '../models/report_map.dart';
 import '../providers/report_provider.dart';
+import '../community/gate/community_gate.dart';
 import '../server_palette.dart';
 import '../services/api_service.dart';
 import '../services/local_db_service.dart';
@@ -29,6 +30,8 @@ import '../widgets/community_upload_panel.dart';
 import '../widgets/report_map_overlays.dart';
 import 'report_list_screen.dart';
 import 'settings_screen.dart';
+import 'sharing_setup_screen.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/external_link.dart';
@@ -548,6 +551,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                             child: CommunityUploadPanelHost(
+                              sharing: SharingScope.service,
                               loader:
                                   widget.communityPanelLoader ??
                                   loadCommunityPanelData,
@@ -1222,10 +1226,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                       overflowSpacing: 8,
                       children: [
                         const MapFineRateLegend(),
-                        MapCommunityMapButton(
-                          compact: compactCommunityButton,
-                          onPressed: _openCommunityMap,
-                        ),
+                        _buildCommunityEntry(compactCommunityButton),
                       ],
                     ),
                   ),
@@ -1258,6 +1259,43 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           ),
         ],
       ),
+    );
+  }
+
+  /// 공유 중이면 커뮤니티 지도(외부 브라우저). 공유를 선택하지 않았으면
+  /// "지도에 자료 공유하기" 버튼 + "공유하지 않아도 앱을 계속 쓸 수 있어요."
+  /// 버튼을 누르기 전에는 서버 패널 fetch·자동 브라우저·206 요청이 없다.
+  Widget _buildCommunityEntry(bool compact) {
+    final sharingActive =
+        Provider.of<CommunityGate?>(context, listen: false)?.canEnter ??
+        false;
+    if (sharingActive) {
+      return MapCommunityMapButton(
+        compact: compact,
+        onPressed: _openCommunityMap,
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        MapShareSetupButton(compact: compact, onPressed: _openSharingSetup),
+        const SizedBox(height: 4),
+        Text(
+          '공유하지 않아도 앱을 계속 쓸 수 있어요.',
+          style: TextStyle(
+            fontSize: 12,
+            color: context.sr.textSecondary,
+            height: 1.3,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openSharingSetup() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const SharingSetupScreen()),
     );
   }
 

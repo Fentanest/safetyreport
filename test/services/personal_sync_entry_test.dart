@@ -1,0 +1,875 @@
+import 'dart:async';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/services/db_optimize_state.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
+import 'package:safetyreport/community/ownership/admission.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'package:safetyreport/community/upload/share_upload_defaults.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
+import 'dart:convert';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/manifest_result.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/standalone_auto_sync_service.dart';
+import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import '../support/kakao_owner.dart';
+
+class _HeldSession implements auth.AuthSessionReader {
+  @override
+  Future<auth.AuthSessionIdentity?> readIdentity() async =>
+      const auth.AuthSessionIdentity(
+        owner: '33333333-3333-4333-8333-333333333333',
+        loginInstance: 'hold-login',
+      );
+}
+
+class _Paths extends PathProviderPlatform {
+  _Paths(this.path);
+  final String path;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+}
+
+class _ProbeUploader implements CommunityUploader {
+  @override
+  Future<UploadRunResult> requestCommunityUpload(String trigger) async =>
+      const UploadRunResult(runId: 'test', result: 'sent');
+  @override
+  Future<DateTime?> nextDueAt() async => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  useTestKakaoAccount();
+  late Directory dir;
+  late CommunityStore store;
+  late PathProviderPlatform paths;
+  int details = 0, manifests = 0, sharedWakes = 0;
+  final ids = ['personal-1', 'personal-2', 'personal-3'];
+  String number(String id) => 'SPP-2611-${id.split('-').last.padLeft(8, '0')}';
+  Map<String, dynamic> detail(String id) => {
+    'C_NO': id,
+    'STTEMNT_NO': number(id),
+    'C_TITLE': '합성 신고',
+    'C_NOW': 10,
+    'C_DATE': '2026-11-01',
+    'C_A_TITLE': '자동차·교통위반',
+    'C_A_CONTENTS': '합성 내용',
+    'answers': [
+      {
+        'C_MANAGER_TYPE_NM': '수용',
+        'C_MANAGE_CONTENTS': '합성 답변',
+        'C_MANAGE_ORG_NAME': '시험기관',
+        'C_DATE': '2026-11-02',
+      },
+    ],
+  };
+  setUp(() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    await LocalDbService.closeDb();
+    dir = await Directory.systemTemp.createTemp('personal-entry-');
+    await databaseFactory.setDatabasesPath(dir.path);
+    paths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Paths(dir.path);
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+    });
+    store = await CommunityStore.open(
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    await store.setContext({
+      'dataset_key': 'a' * 64,
+      'contributor_fingerprint': 'synthetic-fingerprint',
+      'connection_id': 'connection-before',
+      'consent_grant_id': 'grant-before',
+      'writer_epoch': 7,
+    });
+    await store.setMeta('access_explicit_denial_v1', 'consent_revoked');
+    await store.setMeta('access_denial_revision_v1', '1');
+    await stampOwner(await LocalDbService.db);
+    SyncEngine.openCommunityStoreForTest = () async => store;
+    SyncEngine.projectNamespaceForTest = 'synthetic-namespace';
+    SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
+    SyncEngine.backfillForTest = () async => 0;
+    details = manifests = sharedWakes = 0;
+    SyncEngine.ensureManifestFresh = () async {
+      manifests++;
+      throw StateError('shared server is unavailable');
+    };
+    CommunityUploadHooks.wakeUpload = (_) {
+      sharedWakes++;
+    };
+    StandaloneApiService.listForTest = (_, _) async => {
+      'totalCnt': ids.length,
+      'result': [
+        for (final id in ids)
+          {
+            'C_NO': id,
+            'STTEMNT_NO': number(id),
+            'C_NOW': 10,
+            'C_TITLE': '합성 신고',
+          },
+      ],
+    };
+    StandaloneApiService.detailForTest = (id) async {
+      details++;
+      if (details == 1) {
+        await store.setContext({
+          'dataset_key': 'a' * 64,
+          'contributor_fingerprint': 'new-shared-fingerprint',
+          'connection_id': 'connection-after',
+          'consent_grant_id': 'grant-after',
+          'writer_epoch': 8,
+        });
+        await store.setMeta('access_explicit_denial_v1', 'suspended');
+        await store.setMeta('access_denial_revision_v1', '2');
+      }
+      final response = detail(id);
+      return (result: response, envelope: {'result': response});
+    };
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('com.fentanest.mysafetyreport/permissions'),
+          (_) async => null,
+        );
+  });
+  tearDown(() async {
+    DbOptimize.resetForTest();
+    SyncOperationAdmission.ownershipSessionsForTest = null;
+    StandaloneApiService.listForTest = null;
+    StandaloneApiService.detailForTest = null;
+    SyncEngine.openCommunityStoreForTest = null;
+    SyncEngine.projectNamespaceForTest = null;
+    SyncEngine.retryFileForTest = null;
+    SyncEngine.backfillForTest = null;
+    SyncEngine.ensureManifestFresh = null;
+    CommunityUploadHooks.wakeUpload = null;
+    PathProviderPlatform.instance = paths;
+    await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(store.path);
+    await dir.delete(recursive: true);
+  });
+  Future<void> assertPrivate() async {
+    expect(details, 3);
+    expect(manifests, 0);
+    expect(sharedWakes, 0);
+    final db = await LocalDbService.db;
+    expect(await db.query('reports'), hasLength(3));
+    expect(await db.query('report_detail_raw'), hasLength(3));
+    expect(await store.db.query('source_journal'), isEmpty);
+    expect(await store.db.query('outbox'), isEmpty);
+    final tables = await store.db.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE name='v3_source_queue'",
+    );
+    if (tables.isNotEmpty) {
+      expect(await store.db.query('v3_source_queue'), isEmpty);
+    }
+    expect(
+      await db.rawQuery(
+        "SELECT key FROM sync_meta WHERE key GLOB 'community_capture_commit_v1:*'",
+      ),
+      isEmpty,
+    );
+  }
+
+  test(
+    'actual SyncEngine.start completes private rows despite shared denial and mid-run sharing churn',
+    () async {
+      final result = await SyncEngine.start(
+        fullSync: true,
+        preserveDataset: true,
+        backgroundWorker: true,
+      );
+      expect(result.failed, isFalse);
+      expect(result.done, 3);
+      expect(result.errors, 0);
+      expect(result.cancelled, isFalse);
+      await assertPrivate();
+    },
+  );
+  test(
+    'actual notification drain saves private rows despite shared denial and mid-run sharing churn',
+    () async {
+      for (final id in ids) {
+        await LocalDbService.upsertReport(
+          Report.fromJson({'ID': id, '신고번호': number(id)}),
+          'other',
+          '',
+        );
+      }
+      await StandalonePendingQueueStore.append([
+        for (final id in ids) number(id),
+      ]);
+      expect(
+        await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+        isTrue,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+      await assertPrivate();
+    },
+  );
+  Future<Map<String, Object?>> knownGrant() async {
+    const owner = '33333333-3333-4333-8333-333333333333';
+    final ctx = {
+      'dataset_key': 'a' * 64,
+      'contributor_fingerprint': normalContributor(owner),
+      'connection_id': 'connection-before',
+      'consent_grant_id': 'grant-before',
+      'writer_epoch': 7,
+    };
+    await store.setContext(ctx);
+    await store.setMeta('db_incarnation', 'draft-db');
+    await store.db.delete(
+      'meta',
+      where: 'key=?',
+      whereArgs: ['access_explicit_denial_v1'],
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('sharing_selected_v1', true);
+    return {
+      'owner_id': owner,
+      'dataset_key': ctx['dataset_key'],
+      'contributor_fingerprint': ctx['contributor_fingerprint'],
+      'grant_id': ctx['consent_grant_id'],
+      'local_dataset_id': await store.localDatasetId(),
+      'db_incarnation': 'draft-db',
+      'connection_id': ctx['connection_id'],
+      'writer_epoch': 7,
+      'revocation_revision': 0,
+    };
+  }
+
+  test(
+    'actual collection pins no-grant before the first response; mid-response consent only affects later requests',
+    () async {
+      final row = await knownGrant();
+      var server = 0;
+      final sharing = SharingStatusService(
+        store: store,
+        serverCheck: () async {
+          server++;
+          return SharingServerDecision.allowed;
+        },
+      );
+      StandaloneApiService.detailForTest = (id) async {
+        details++;
+        if (details == 1) {
+          await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        }
+        final response = detail(id);
+        return (result: response, envelope: {'result': response});
+      };
+      final result = await SyncEngine.start(
+        fullSync: true,
+        preserveDataset: true,
+        backgroundWorker: true,
+        sharing: sharing,
+      );
+      expect(result.failed, isFalse);
+      expect(result.done, 3);
+      expect(server, 0);
+      final rows = await store.db.query(
+        'source_journal',
+        orderBy: 'source_report_id',
+      );
+      expect(rows.map((r) => r['source_report_id']), ids.skip(1));
+      expect(rows.every((r) => r['personal_save_state'] == 'saved'), isTrue);
+      expect(await store.db.query('outbox'), isEmpty);
+    },
+  );
+  for (final held in ['server', 'manifest']) {
+    test(
+      'actual collection finishes three private saves while detached $held preparation is latched',
+      () async {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        final latch = Completer<void>(), entered = Completer<void>();
+        final sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async {
+            if (held == 'server') {
+              if (!entered.isCompleted) entered.complete();
+              await latch.future;
+            }
+            return SharingServerDecision.allowed;
+          },
+        );
+        final controller = CommunityUploadController();
+        addTearDown(controller.stop);
+        controller.start(
+          () async => _ProbeUploader(),
+          sharing: sharing,
+          buildParticipating: (_) async => _ProbeUploader(),
+          prepareSharing: () async {
+            if (held == 'manifest') {
+              if (!entered.isCompleted) entered.complete();
+              await latch.future;
+            }
+            return const ManifestResult(ManifestStatus.ok);
+          },
+        );
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+        addTearDown(() => CommunityUploadHooks.wakeParticipatingUpload = null);
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final response = detail(id);
+          return (result: response, envelope: {'result': response});
+        };
+        await entered.future;
+        final result = await SyncEngine.start(
+          fullSync: true,
+          preserveDataset: true,
+          backgroundWorker: true,
+          sharing: sharing,
+        );
+        expect(result.failed, isFalse);
+        expect(result.done, 3);
+        expect(details, 3);
+        expect(latch.isCompleted, isFalse);
+        expect(
+          await (await LocalDbService.db).query('report_detail_raw'),
+          hasLength(3),
+        );
+        expect(
+          (await store.db.query(
+            'source_journal',
+          )).every((r) => r['personal_save_state'] == 'saved'),
+          isTrue,
+        );
+        expect(await store.db.query('outbox'), isEmpty);
+        controller.stop();
+        latch.complete();
+        await controller.idle();
+      },
+    );
+  }
+  test(
+    'actual default grant factory collects once with original checkpoint and resumes without refetch',
+    () async {
+      final row = await knownGrant();
+      await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+      final sharing = SharingStatusService(
+        store: store,
+        serverCheck: () async => SharingServerDecision.allowed,
+      );
+      StandaloneApiService.detailForTest = (id) async {
+        details++;
+        final response = detail(id);
+        return (result: response, envelope: {'result': response});
+      };
+      final failures = <Object>[];
+      final due = <DateTime?>[];
+      final service = buildDefaultShareUploadService(
+        store: store,
+        sharing: sharing,
+        projectNamespace: 'synthetic-namespace',
+        jobWrite: store.transaction,
+        collectorWrite: store.transaction,
+        scheduleExistingWake: (scope, at) async {
+          due.add(at);
+        },
+        reportFailure: (error, stack) {
+          failures.add(error);
+        },
+        backgroundWorker: true,
+      );
+      final scope = (await service.currentScope())!;
+      await service.startOrResume(
+        scope,
+        reason: ShareUploadStartReason.existingConsentAfterUpdate,
+      );
+      await service.idle();
+      expect(failures, isEmpty);
+      expect(details, 3);
+      final progress = (await service.readProgress(scope))!;
+      expect(progress.collectionComplete, isTrue);
+      expect(progress.checkedReports, 3);
+      expect(progress.pendingReports, 3);
+      expect(progress.completedReports, 0);
+      expect(progress.unconfirmedReports, 0);
+      final cp = await store.db.rawQuery(
+        'SELECT key,value FROM meta WHERE key GLOB ?',
+        ['${shareFullSyncKey(scope)}:collected:*'],
+      );
+      expect(cp, hasLength(3));
+      expect(
+        cp.every((r) => jsonDecode(r['value'] as String)['raw_ready'] == true),
+        isTrue,
+      );
+      await service.startOrResume(
+        scope,
+        reason: ShareUploadStartReason.existingConsentAfterUpdate,
+      );
+      await service.recoverDueCurrent();
+      await service.idle();
+      expect(details, 3);
+      expect(await service.nextDueCurrent(), isNull);
+      expect(
+        await (await LocalDbService.db).query('report_detail_raw'),
+        hasLength(3),
+      );
+    },
+  );
+  for (final automatic in [false, true]) {
+    test(
+      'D220 actual ${automatic ? "notification drain" : "SyncEngine.start"} completes private rows under confirmed ownership hold',
+      () async {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        await store.db.execute(AuthCommitFence.schema);
+        await store.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': 'draft-db',
+          'auth_generation': 1,
+          'phase': 'stable',
+          'owner_id': row['owner_id'],
+          'login_instance': 'hold-login',
+        });
+        SyncOperationAdmission.ownershipSessionsForTest = _HeldSession();
+        await store.setMeta(
+          ownershipUploadKey('draft-db', row['owner_id'] as String),
+          jsonEncode({
+            'state': 'blocked',
+            'reason': 'ownership_conflict',
+            'inquiry_id': 'OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+            'revision': '7',
+            'blocked_at': '2026-11-03T08:00:00Z',
+          }),
+        );
+        var checks = 0;
+        final sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async {
+            checks++;
+            return SharingServerDecision.denied;
+          },
+        );
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final response = detail(id);
+          return (result: response, envelope: {'result': response});
+        };
+        if (automatic) {
+          for (final id in ids) {
+            await LocalDbService.upsertReport(
+              Report.fromJson({'ID': id, '신고번호': number(id)}),
+              'other',
+              '',
+            );
+          }
+          await StandalonePendingQueueStore.append([
+            for (final id in ids) number(id),
+          ]);
+          expect(
+            await StandaloneAutoSyncService.drainIfPending(
+              backgroundWorker: true,
+              sharing: sharing,
+            ),
+            isTrue,
+          );
+        } else {
+          final result = await SyncEngine.start(
+            fullSync: true,
+            preserveDataset: true,
+            backgroundWorker: true,
+            sharing: sharing,
+          );
+          expect(result.failed, isFalse);
+          expect(result.done, 3);
+        }
+        expect(checks, 0);
+        await assertPrivate();
+      },
+    );
+  }
+  for (final state in [
+    'unwired',
+    'unselected',
+    'hold',
+    'revoked',
+    'oldGrant',
+    'sameGrant',
+  ]) {
+    test(
+      'actual reparse personal commit and original grant scope ($state)',
+      () async {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        final sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async => SharingServerDecision.allowed,
+        );
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final response = detail(id);
+          return (result: response, envelope: {'result': response});
+        };
+        expect(
+          (await SyncEngine.start(
+            fullSync: true,
+            preserveDataset: true,
+            backgroundWorker: true,
+            sharing: sharing,
+          )).done,
+          3,
+        );
+        final before = (await store.db.query('source_journal')).length;
+        if (state == 'unselected') {
+          await (await SharedPreferences.getInstance()).setBool(
+            'sharing_selected_v1',
+            false,
+          );
+        }
+        if (state == 'revoked') {
+          await store.setMeta(
+            localCaptureOriginMetaKey,
+            jsonEncode({'revocation_revision': 1}),
+          );
+        }
+        if (state == 'oldGrant') {
+          row['grant_id'] = 'new-grant';
+          await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+          final ctx = (await store.activeContext())!;
+          await store.setContext({
+            for (final k in [
+              'dataset_key',
+              'contributor_fingerprint',
+              'connection_id',
+              'consent_grant_id',
+              'writer_epoch',
+              'policy_version',
+            ])
+              if (ctx[k] != null) k: ctx[k],
+            'consent_grant_id': 'new-grant',
+          });
+        }
+        if (state == 'hold') {
+          await store.setMeta(
+            ownershipUploadKey('draft-db', row['owner_id'] as String),
+            jsonEncode({
+              'state': 'blocked',
+              'reason': 'ownership_conflict',
+              'inquiry_id': 'OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+              'revision': '7',
+              'blocked_at': '2026-11-03T08:00:00Z',
+            }),
+          );
+        }
+        final base = (await LocalDbService.readReparseBase(ids.first))!;
+        final parsed = Report.fromJson({
+          ...base,
+          '처리내용': '재파싱 후 개인 내용',
+          'ssnpc_cd': 'new-parser-code',
+        });
+        final tally = <String, int>{};
+        await DbOptimize.saveReparsed(
+          parsed,
+          'new-parser-entry',
+          'other',
+          openStore: () async => store,
+          projectNamespace: 'synthetic-namespace',
+          sharing: state == 'unwired' ? null : sharing,
+          tallyEvents: tally,
+        );
+        final saved = (await (await LocalDbService.db).query(
+          'reports',
+          where: 'ID=?',
+          whereArgs: [ids.first],
+        )).single;
+        expect(saved['처리내용'], '재파싱 후 개인 내용');
+        final after = (await store.db.query('source_journal')).length;
+        expect(after - before, state == 'sameGrant' ? 1 : 0);
+        expect(await store.db.query('outbox'), isEmpty);
+        final queueTable = await store.db.rawQuery(
+          "SELECT 1 FROM sqlite_master WHERE name='v3_source_queue'",
+        );
+        if (queueTable.isNotEmpty) {
+          expect(await store.db.query('v3_source_queue'), isEmpty);
+        }
+        expect(tally['events'] ?? 0, state == 'sameGrant' ? 1 : 0);
+        if (state != 'sameGrant') {
+          expect(DbOptimizeState.jobForStatus()!['log'], isNotEmpty);
+        }
+      },
+    );
+  }
+  for (final selected in [false, true]) {
+    test(
+      'manual full rotation preserves original grant before detail; selected=$selected',
+      () async {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        if (!selected) {
+          await (await SharedPreferences.getInstance()).setBool(
+            'sharing_selected_v1',
+            false,
+          );
+        }
+        final old = await store.localDatasetId();
+        final sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async => SharingServerDecision.allowed,
+        );
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final origin = await sharing.readLocalCaptureOrigin();
+          expect(origin.localDatasetId, await store.localDatasetId());
+          expect(origin.consentGrantId, row['grant_id']);
+          expect(origin.revocationRevision, 0);
+          final response = detail(id);
+          return (result: response, envelope: {'result': response});
+        };
+        final result = await SyncEngine.start(
+          fullSync: true,
+          backgroundWorker: true,
+          sharing: sharing,
+        );
+        expect(result.failed, isFalse);
+        expect(result.done, 3);
+        expect(await store.localDatasetId(), selected ? isNot(old) : old);
+        final rows = await store.db.query('source_journal');
+        expect(rows, hasLength(selected ? 3 : 0));
+        expect(rows.every((r) => r['local_dataset_id'] != old), isTrue);
+        expect(await store.db.query('outbox'), isEmpty);
+      },
+    );
+  }
+  test(
+    'D217 actual rebuild backup and private raw finish without shared gate or manifest',
+    () async {
+      StandaloneApiService.detailForTest = (id) async {
+        details++;
+        final response = detail(id);
+        return (result: response, envelope: {'result': response});
+      };
+      var gates = 0;
+      final rebuild = CommunityRebuild(
+        store: store,
+        sharing: SharingStatusService(store: store),
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => 'official-synthetic',
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        gateFresh: () async {
+          gates++;
+          return false;
+        },
+        gateCheck: () async {
+          gates++;
+          return const ManifestResult(ManifestStatus.auth);
+        },
+        manifestCheck: () async {
+          manifests++;
+          return const ManifestResult(ManifestStatus.network);
+        },
+        personalDbPath: LocalDbService.getDbPath,
+      );
+      addTearDown(rebuild.dispose);
+      final result = await rebuild.start(confirmedBy: 'test');
+      expect(
+        result,
+        isTrue,
+        reason: '${rebuild.state} ${rebuild.job?["last_error"]}',
+      );
+      expect(rebuild.result.personalComplete, isTrue);
+      expect(rebuild.sharingProgress.phase, RebuildSharingPhase.notSelected);
+      expect(gates, 0);
+      expect(details, 3);
+      expect(manifests, 0);
+      expect(
+        await (await LocalDbService.db).query('report_detail_raw'),
+        hasLength(3),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('report_latest_staging'), isEmpty);
+      expect(await store.meta('source_generation'), isNull);
+      final backup = File(rebuild.job!['backup_ref'] as String);
+      expect(await backup.exists(), isTrue);
+      final first = await backup.readAsBytes();
+      await rebuild.resume();
+      expect(details, 3);
+      expect(await backup.readAsBytes(), first);
+    },
+  );
+
+  for (final mode in [
+    'selected-only',
+    'revoked',
+    'held',
+    'server-pending',
+    'missing-proof',
+    'checkpoint-crash',
+  ]) {
+    test('D217 actual private rebuild boundary $mode', () async {
+      SharingStatusService? sharing;
+      if (['revoked', 'held', 'server-pending'].contains(mode)) {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        if (mode == 'revoked') {
+          await store.setMeta(
+            localCaptureOriginMetaKey,
+            jsonEncode({'revocation_revision': 1}),
+          );
+        }
+        if (mode == 'held') {
+          await store.setMeta(
+            ownershipUploadKey('draft-db', row['owner_id'] as String),
+            jsonEncode({
+              'state': 'blocked',
+              'reason': 'ownership_conflict',
+              'inquiry_id': 'OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+              'revision': '7',
+              'blocked_at': '2026-11-03T08:00:00Z',
+            }),
+          );
+        }
+      }
+      if (mode == 'selected-only') {
+        await (await SharedPreferences.getInstance()).setBool(
+          'sharing_selected_v1',
+          true,
+        );
+      }
+      var checks = 0, gates = 0;
+      final never = Completer<SharingServerDecision>();
+      sharing = SharingStatusService(
+        store: store,
+        serverCheck: () {
+          checks++;
+          return never.future;
+        },
+      );
+      StandaloneApiService.detailForTest = (id) async {
+        details++;
+        final response = detail(id);
+        return (result: response, envelope: {'result': response});
+      };
+      if (mode == 'checkpoint-crash') {
+        await store.db.execute(
+          "CREATE TRIGGER fail_rebuild_cp BEFORE INSERT ON meta WHEN NEW.key GLOB 'rebuild_personal_commit_v1:*:personal-2' BEGIN SELECT RAISE(ABORT,'fixture checkpoint crash'); END",
+        );
+      }
+      final rebuild = CommunityRebuild(
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => 'official-synthetic',
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        sharing: sharing,
+        gateFresh: () {
+          gates++;
+          return Completer<bool>().future;
+        },
+        manifestCheck: () {
+          manifests++;
+          return Completer<ManifestResult>().future;
+        },
+        personalDbPath: LocalDbService.getDbPath,
+      );
+      addTearDown(rebuild.dispose);
+      final success = await rebuild
+          .start(confirmedBy: 'test')
+          .timeout(const Duration(seconds: 10));
+      final backup = File(rebuild.job!['backup_ref'] as String);
+      final original = await backup.readAsBytes();
+      expect(details, 3);
+      expect(checks, 0);
+      expect(gates, 0);
+      expect(manifests, 0);
+      expect(
+        await (await LocalDbService.db).query('report_detail_raw'),
+        hasLength(3),
+      );
+      if (mode == 'checkpoint-crash') {
+        expect(success, isFalse);
+        expect(rebuild.result.personalComplete, isFalse);
+        expect(
+          (await store.db.query(
+            'rebuild_items',
+            where: "state='failed_retryable'",
+          )).single['source_report_id'],
+          ids[1],
+        );
+        await store.db.execute('DROP TRIGGER fail_rebuild_cp');
+        await rebuild.resume();
+        expect(rebuild.result.personalComplete, isTrue);
+        expect(details, 4);
+        expect(await backup.readAsBytes(), original);
+      } else {
+        expect(
+          success,
+          isTrue,
+          reason: '${rebuild.state} ${rebuild.job?["last_error"]}',
+        );
+      }
+      if (mode == 'missing-proof') {
+        final run = rebuild.job!['run_id'] as String;
+        await store.db.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: ['rebuild_personal_commit_v1:$run:${ids.first}'],
+        );
+        await store.db.update(
+          'rebuild_jobs',
+          {'state': RebuildStates.validating, 'phase': 'validate'},
+          where: 'run_id=?',
+          whereArgs: [run],
+        );
+        await rebuild.resume();
+        expect(rebuild.result.personalComplete, isFalse);
+        expect(details, 3);
+        expect(
+          rebuild.job!['last_error'],
+          contains('rebuild_personal_commit_missing'),
+        );
+        expect(await backup.readAsBytes(), original);
+      }
+      if (mode == 'held') {
+        expect(rebuild.sharingProgress.phase, RebuildSharingPhase.blocked);
+        expect(rebuild.sharingProgress.reasonCode, 'ownership_blocked');
+      }
+      expect(
+        await store.db.query('source_journal'),
+        hasLength(mode == 'server-pending' ? 3 : 0),
+      );
+      expect(await store.db.query('outbox'), isEmpty);
+      expect(await store.meta('source_generation'), isNull);
+      if (mode == 'server-pending') {
+        expect(rebuild.sharingProgress.phase, RebuildSharingPhase.pending);
+        expect(
+          await store.meta(
+            'rebuild_shared_pending_v1:${rebuild.job!["run_id"]}',
+          ),
+          isNotNull,
+        );
+      }
+    });
+  }
+}

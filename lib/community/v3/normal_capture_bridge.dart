@@ -1,6 +1,7 @@
+import '../capture/rebuild_helpers.dart' show mergeNormalRebuildStaging;
+import 'normal_personal_commit.dart';
 import 'package:sqflite/sqflite.dart';
 import '../capture/raw_capture_source.dart';
-import '../capture/raw_ingest.dart';
 import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import 'client.dart';
@@ -79,6 +80,7 @@ class NormalCaptureBridge {
       await tx.execute(
         'CREATE INDEX IF NOT EXISTS normal_journal_recent ON source_journal(project_namespace,local_dataset_id,dataset_key,contributor_fingerprint,consent_grant_id,personal_save_state,source_revision DESC)',
       );
+      await mergeNormalRebuildStaging(tx,scope);
     });
   }
 
@@ -91,7 +93,7 @@ class NormalCaptureBridge {
       '''SELECT $normalObservationColumns,
       COALESCE(json_extract(r.value,'\$.retries'),0) retries
       FROM source_journal j LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id
-      WHERE $normalJournalScope AND j.personal_save_state='saved' AND j.eligible=1
+      WHERE $normalJournalScope AND j.personal_save_state='saved'
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
@@ -116,36 +118,12 @@ class NormalCaptureBridge {
   Future<bool> _samePersonal(
     NormalObservation observation, {
     bool exactSave = false,
-  }) async {
-    // Body verification/decompression already happened OUTSIDE the writer.
-    // Recheck its small stored hash + supplement source fields before publish.
-    final raw = await source.db.query(
-      'report_detail_raw',
-      columns: ['raw_sha256', 'fetched_at', 'source'],
-      where: 'ID=?',
-      whereArgs: [observation.sourceId],
-    );
-    final report = await source.db.query(
-      'reports',
-      where: 'ID=?',
-      whereArgs: [observation.sourceId],
-    );
-    if (raw.isEmpty ||
-        report.isEmpty ||
-        raw.single['raw_sha256'] != observation.rawSha ||
-        (exactSave &&
-            (raw.single['fetched_at'] != observation.fetchedAt ||
-                raw.single['source'] != observation.rawSource))) {
-      return false;
-    }
-    return rawSnapshot(
-          '{"result":{}}',
-          '',
-          '',
-          report.single,
-        )['supplement_sha256'] ==
-        observation.supplementSha;
-  }
+  }) => matchesPersonalObservation(
+    source.db,
+    observation,
+    localDatasetId: scope.localDatasetId,
+    exactSave: exactSave,
+  );
 
   Future<int> link({DateTime? now, int pageBudget = 5}) async {
     await _active();
@@ -270,7 +248,7 @@ class NormalCaptureBridge {
     await _active();
     final rows = await queue.db.rawQuery('''SELECT $normalObservationColumns
       FROM source_journal j WHERE $normalJournalScope
-      AND j.personal_save_state='pending' AND j.eligible=1
+      AND j.personal_save_state='pending'
       AND j.capture_trigger IN ('realtime','rebuild')
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE

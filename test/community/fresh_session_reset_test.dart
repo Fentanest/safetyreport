@@ -33,6 +33,8 @@ void main() {
       factory: databaseFactoryFfi,
     );
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    // S1 세션으로 둔다(묵은 세션). 새 로그인은 시험 안에서 s2·현재 시각으로 둔다.
+    auth.connectedAt = '2026-10-21T01:00:00.000Z';
   });
   tearDown(() async {
     CommunityReset.pauseForegroundRetry();

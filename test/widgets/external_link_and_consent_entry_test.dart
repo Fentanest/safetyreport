@@ -1,26 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:safetyreport/widgets/external_link.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  group('동의 버튼 종류(설정 > 신고내용 공유)', () {
-    test('정상이면 동의 내용 보기만 항상 보인다', () {
-      expect(consentEntryKind('ok', false), ConsentEntryKind.view);
-    });
-    test('다시 동의가 필요하면 공유 동의 확인을 강조한다', () {
-      expect(consentEntryKind('consent_required', false), ConsentEntryKind.needsConsent);
-      expect(consentEntryKind('server_consent_required', false), ConsentEntryKind.needsConsent);
-      expect(consentEntryKind('kakao_required', false), ConsentEntryKind.needsConsent);
-    });
-    test('서버 연결 대기·확인 전이면 동의가 아니라 다시 확인으로 안내한다', () {
-      expect(consentEntryKind('verification_required', false), ConsentEntryKind.waiting);
-      expect(consentEntryKind('ok', true), ConsentEntryKind.waiting);
-    });
-  });
 
   group('외부 링크 열기 실패', () {
     Future<BuildContext> pump(WidgetTester t) async {

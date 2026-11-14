@@ -16,7 +16,9 @@ import '../models/app_theme_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
 import '../community/upload_hooks.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../community/rebuild/community_rebuild.dart' show CommunityRebuildGuard;
+import '../community/gate/community_account_client.dart';
 import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
@@ -1205,8 +1207,9 @@ class ReportProvider with ChangeNotifier {
           unawaited(PermissionService.startWsService());
         }
       }
-      // 업로드·자정 작업은 Standalone writer(데모 제외)만. Client·데모는 등록된 작업을 해제한다.
-      if (_appMode == AppMode.standalone && !_isStandaloneDemo) {
+      // 업로드·자정 작업은 공유가 실제로 동작할 때만 시작한다(선택 + 서버 허용).
+      // 미선택·철회 뒤에는 예약하지 않는다. 개인 시작은 공유와 무관하게 돈다.
+      if (await SharingScope.isSharingActive()) {
         await CommunityUploadHooks.registerBackgroundJobsNow();
         await CommunityUploadHooks.catchUpNow('gate-passed');
         // fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만.
@@ -1412,8 +1415,17 @@ class ReportProvider with ChangeNotifier {
         targetUsername: candidate,
         allowCompletedRecovery: localReset,
         requestRestart: _accountRestartPending,
-        remoteResetRequired: () async =>
-            await officialAccountNeedsReset?.call(username) ?? false,
+        // 원격(서버 연결) 해제는 개인 변경과 분리한다. 206에 닿지 못해도 개인
+        // 계정 변경은 진행하고, 남는 서버 연결은 공유 설정 때 1:1 규칙으로 다룬다.
+        // 서버가 분명히 "해제 필요"라고 한 때만 여기서 해제한다.
+        remoteResetRequired: () async {
+          try {
+            return await officialAccountNeedsReset?.call(username) ?? false;
+          } on CommunityAccountError catch (e) {
+            if (e.serviceUnavailable) return false;
+            rethrow;
+          }
+        },
         checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,

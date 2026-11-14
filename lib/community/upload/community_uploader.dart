@@ -1,3 +1,5 @@
+import '../v3/normal_due.dart';
+import 'share_upload_service.dart';
 import '../sharing/sharing_status.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import '../v3/normal_backlog.dart';
@@ -854,7 +856,10 @@ class CommunityUploader {
           local: await store.localDatasetId(),
         ),
       );
-      return v3NextDue(state, now: DateTime.now().toUtc());
+      final now=DateTime.now().toUtc();
+      final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
+      final requestDue=await v3NextDue(state,now:now);
+      return journalDue==null ? requestDue : requestDue==null || journalDue.isBefore(requestDue) ? journalDue : requestDue;
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
@@ -1101,7 +1106,9 @@ class CommunityUploader {
 SELECT rl.source_report_id AS id FROM report_latest rl
 JOIN source_journal j ON j.event_id = rl.event_id
 WHERE j.eligible = 1 AND j.blocked_reason IS NULL
+ORDER BY rl.source_report_id
 ''');
+    await verifyReshareSourceGrants(store, latest.map((row) => row['id'] as String));
     var issued = 0;
     for (final row in latest) {
       final id = await issueReshare(row['id'] as String, store: store);

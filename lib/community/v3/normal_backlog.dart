@@ -61,7 +61,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     final rows = await db.rawQuery(
       '''SELECT $normalObservationColumns,j.personal_save_state,j.blocked_reason
       FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
-      AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=? AND j.eligible=1
+      AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
       AND (? IS NULL OR EXISTS(SELECT 1 FROM meta cp JOIN source_journal witness
         ON json_valid(cp.value) AND witness.event_id=json_extract(CASE WHEN json_valid(cp.value) THEN cp.value ELSE '{}' END,'\$.journal_event_id')
         AND witness.source_revision=json_extract(CASE WHEN json_valid(cp.value) THEN cp.value ELSE '{}' END,'\$.journal_revision')
