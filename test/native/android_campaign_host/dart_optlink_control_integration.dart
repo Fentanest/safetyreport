@@ -15,9 +15,11 @@
 //
 // Without SR_CONTROL_V2_HOST the host-backed cases report NOT_RUN (skip) instead
 // of failing, so a plain `flutter test` run stays green.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:app_file_storage/app_file_storage.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
@@ -26,6 +28,7 @@ import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/services/worker_finish.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../support/control_v2_int14_harness.dart';
@@ -392,14 +395,18 @@ void main() {
   /// Product-level selected-engine setup shared by the owned-lifecycle
   /// skeletons: real AuthControlBootstrap + real file SQLite store + real
   /// authority row. Returns the open resources; the caller closes them.
-  /// This is preparation only — no case verdict is claimed from it.
+  /// preparation only — no case verdict is claimed from it.
+  ///
+  /// With [enrollStore], the store file is opened inside the broker's related
+  /// scope so the owned collector's related close actually governs it (case
+  /// 26). Otherwise the store stays unenrolled and survives collection.
   Future<({
     CampaignControlClient client,
     OwnershipBroker broker,
     CommunityStore store,
     Directory directory,
   })>
-  productSetUp() async {
+  productSetUp({bool enrollStore = false}) async {
     sqfliteFfiInit();
     bindSelectedSharingFixture();
     final broker = OwnershipBroker();
@@ -408,11 +415,14 @@ void main() {
       newRequestId: controlV2NewNonce,
       broker: broker,
     );
-    final directory = await Directory.systemTemp.createTemp('int14-skel-');
-    var store = await CommunityStore.open(
+    final directory = await Directory.systemTemp.createTemp('int14-rt-');
+    Future<CommunityStore> openStore() => CommunityStore.open(
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
     );
+    var store = enrollStore
+        ? await broker.runRelatedActual(openStore)
+        : await openStore();
     try {
       final bootstrapped = await AuthControlBootstrap(
         client: client,
@@ -436,7 +446,7 @@ void main() {
         'login_instance': 'A-1',
       });
     } catch (_) {
-      await CommunityStore.closeForTest(store.path);
+      if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
       await directory.delete(recursive: true);
       AuthControlSharing.unbind();
       rethrow;
@@ -445,137 +455,451 @@ void main() {
   }
 
   Future<void> productTearDown(CommunityStore store, Directory directory) async {
-    await CommunityStore.closeForTest(store.path);
+    if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
     await directory.delete(recursive: true);
     AuthControlSharing.unbind();
   }
 
-  test('case22 closed_root_never_reopens_for_late_callback :: skeleton',
-      () async {
+  /// One real retained auth-write cycle on the given product client/broker.
+  Future<void> writeOnce(
+    CampaignControlClient client,
+    OwnershipBroker broker,
+    CommunityStore store,
+    String key,
+  ) async {
+    await M1fAuthBusinessUnits(
+      client: client,
+      newId: controlV2NewNonce,
+      broker: broker,
+    ).withUnit(_database, (execution) async {
+      final fence = AuthCommitFence(store: store, dbUuid: _database);
+      final ticket = await fence.captureTicket(
+        readSession: () async => const ExternalAuthSession(
+          ownerId: 'A',
+          loginInstance: 'A-1',
+          usable: true,
+        ),
+        execution: execution,
+      );
+      await fence.withAuthWrite(
+        ticket: ticket,
+        action: (tx, _) async {
+          await tx.insert('probe', {'k': key});
+        },
+      );
+    });
+  }
+
+  test('case22 closed_root_never_reopens_for_late_callback', () async {
     await withHost(() async {
       int14GoldenExpects(22);
       final setup = await productSetUp();
       try {
-        // Pre-condition the real root exists before the (missing) close.
-        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
-        markTestSkipped(
-          'NOT_IMPLEMENTED: SLOT — Dart prepareOwnedCompletion + '
-          'transport.finishOwnedScope로 scope를 닫은 뒤 late start/enter가 '
-          'freshGrant 0/body 0/root 재생성 0임을 관측 (Dart 담당 대기)',
+        await writeOnce(setup.client, setup.broker, setup.store, 'c22');
+        final binding = setup.broker.nativeCompletionBinding;
+        expect(binding, isNotNull);
+        final result = await setup.broker.prepareOwnedCompletion(binding);
+        expect(result.state, OwnedCompletionState.ready, reason: result.reason);
+        final proof = result.proof!;
+        await setup.client.transport.finishOwnedScope(proof);
+        // The owned scope is closed and the root is gone (rootGc).
+        var snap = await host.snapshot();
+        expect(snap['scopeClosed'], isTrue);
+        expect(Int14Host.intField(snap, 'rootCount'), 0);
+        // A late ordinary start is rejected before any grant (freshGrant 0):
+        // the sealed transport admits no new work-lane intent.
+        expect(
+          () => setup.client.transport.intent(
+            method: 'enterOrCoalesceDriver',
+            payload: {'dbUuid': _database},
+            consumerOwner: _consumer,
+            consume: (_, _) => ControlConsumption.metadataRegistered,
+          ),
+          throwsA(isA<ControlV2Wait>()),
         );
+        // A late ordinary observation is rejected too — and re-observing the
+        // native state cannot recreate the closed root (rootRecreated 0,
+        // body 0: no successful business ran after close).
+        await expectLater(
+          setup.client.status(),
+          throwsA(isA<ControlError>()),
+        );
+        snap = await host.snapshot();
+        expect(Int14Host.intField(snap, 'rootCount'), 0,
+            reason: 'golden rootRecreatedCount: 0');
+        int14ExpectNoLeftoverWork(await host.counts());
       } finally {
         await productTearDown(setup.store, setup.directory);
       }
     });
   });
 
-  test('case24 owned_worker_session_then_real_completion_source :: skeleton',
-      () async {
+  test('case24 owned_worker_session_then_real_completion_source', () async {
     await withHost(() async {
       int14GoldenExpects(24);
-      // Host-side worker session binding through the real facade. This
-      // exercises the native session, not the Dart collector.
-      final created = await host.process.command({
-        'op': 'new_session',
-        'kind': 'worker',
-        'task': 'community-upload-wake-v3',
-      });
-      final current = (created['currentSession'] as Map).cast<String, Object?>();
-      expect(current['kind'], 'worker');
-      final ready = await host.process.command({'op': 'worker.ready'});
-      final bound = (ready['completionSession'] as Map).cast<String, Object?>();
-      expect(
-        bound['sessionId'],
-        current['sessionId'],
-        reason: 'ready re-observes the same native session, no new session',
+      sqfliteFfiInit();
+      bindSelectedSharingFixture();
+      final broker = OwnershipBroker();
+      final client = CampaignControlClient(
+        wire.wrap(host.process.invoke),
+        newRequestId: controlV2NewNonce,
+        broker: broker,
       );
-      expect(bound['kind'], 'worker');
-      expect(bound['runId'], isNotNull);
-      // No SQLite attachment from ready (native get0).
-      final snap = await host.snapshot();
-      expect(snap['rows'], isNull);
-      expect(Int14Host.intField(snap, 'rootCount'), -1);
-      markTestSkipped(
-        'NOT_IMPLEMENTED: SLOT — Dart bindWorkerSession/collector로 실제 소유 '
-        '작업을 수행하고 sendWorkerFinish→finishOwnedScope→community_work.finish '
-        '연쇄로 rootGc 1/engineDestroy 1/workResult 1을 관측 (Dart 담당 대기)',
+      final directory = await Directory.systemTemp.createTemp('int14-w-');
+      var store = await CommunityStore.open(
+        path: '${directory.path}/community.db',
+        factory: databaseFactoryFfi,
       );
+      try {
+        await store.db.execute(AuthCommitFence.schema);
+        await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY)');
+        await store.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': _database,
+          'auth_generation': 1,
+          'phase': 'stable',
+          'owner_id': 'A',
+          'login_instance': 'A-1',
+        });
+        // The worker session binds in native memory without any DB get.
+        final created = await host.process.command({
+          'op': 'new_session',
+          'kind': 'worker',
+          'task': 'community-upload-wake-v3',
+        });
+        final current =
+            (created['currentSession'] as Map).cast<String, Object?>();
+        expect(current['kind'], 'worker');
+        final ready = await host.process.command({'op': 'worker.ready'});
+        broker.observeWorkerReady(ready.cast<String, Object?>());
+        expect(broker.nativeCompletionBinding, isNotNull);
+        expect((await host.snapshot())['rows'], isNull,
+            reason: 'controlGetCount 0: ready initialized no SQLite');
+        final worker = broker.bindWorkerSession(WorkerMode.legacy);
+        expect(worker, isNotNull);
+        // The worker engine bootstraps and runs its own owned auth write
+        // through the real product path.
+        final bootstrapped = await AuthControlBootstrap(
+          client: client,
+          broker: broker,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async {
+            await store.setMeta('db_incarnation', _database);
+            return _database;
+          },
+        ).run(endCapabilityOnFailure: true);
+        expect(bootstrapped.status, ControlBootstrapStatus.ran);
+        await writeOnce(client, broker, store, 'w24');
+        final result = await broker.prepareOwnedCompletion(
+          broker.nativeCompletionBinding,
+          worker: worker,
+        );
+        expect(result.state, OwnedCompletionState.ready, reason: result.reason);
+        final proof = result.proof!;
+        expect(proof.unused, isFalse);
+        // Same proof retried: the transport singleflight/cache keeps one
+        // lifecycle (completionIdChangedOnRetry 0).
+        final firstClose = client.transport.finishOwnedScope(proof);
+        final joinedClose = client.transport.finishOwnedScope(proof);
+        expect(identical(firstClose, joinedClose), isTrue);
+        final ack = await firstClose;
+        expect(ack.completionId, proof.completionId);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden rootGcCount: 1');
+        // The sealed proof encodes the real worker.finish packet; the actual
+        // host worker facade closes the worker session with it.
+        final packet = proof.workerFinishArgs('executed');
+        final reply = await host.process.command({
+          'op': 'worker.finish',
+          'args': packet,
+        });
+        expect(reply['control'], 'closed');
+        expect(reply['sessionId'], proof.binding.sessionId);
+        expect(reply['completionId'], proof.completionId);
+        // The production sole encoder (sendWorkerFinish) and the real engine
+        // destroy / WM result are the next Dart SHA — the tail of this case
+        // (engineDestroyCount, workResultCount) cannot be completed here.
+        markTestSkipped(
+          'NOT_IMPLEMENTED: production sendWorkerFinish/worker disposal 연결 대기 — '
+          'engineDestroyCount/workResultCount 미관측 (rootGc·동일 ID 재시도·reply tuple은 실측)',
+        );
+      } finally {
+        if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
+        await directory.delete(recursive: true);
+        AuthControlSharing.unbind();
+      }
     });
   });
 
-  test('case26 related_close_failure_never_mints_completion :: skeleton',
-      () async {
+  test('case26 related_close_failure_never_mints_completion', () async {
     await withHost(() async {
       int14GoldenExpects(26);
-      final setup = await productSetUp();
+      // The store is opened inside the broker's related scope so the owned
+      // collector's related close genuinely governs it.
+      final setup = await productSetUp(enrollStore: true);
       try {
-        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
-        markTestSkipped(
-          'NOT_IMPLEMENTED: SLOT — 수집기 sealed RelatedCloseResult 경로: '
-          '실패한 related close 뒤 collect는 proof 없음/finishOwnedScope 호출 0/'
-          'rootGc 0, 실제 close 확인 뒤 collect는 proof 있음/rootGc 1 (Dart 담당 대기)',
+        await writeOnce(setup.client, setup.broker, setup.store, 'c26');
+        // Hold a live independent transaction: the related close really
+        // throws (busy original manager resource) instead of minting.
+        final gate = Completer<void>();
+        var entered = false;
+        final held = setup.store.db.transaction((txn) async {
+          entered = true;
+          await txn.rawInsert('INSERT INTO probe(k) VALUES(?)', ['held']);
+          await gate.future;
+        });
+        while (!entered) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        // The legacy void helper really runs (and really swallows its own
+        // close failure by design); it mints no proof.
+        var voidCalled = false;
+        var closeThrew = false;
+        await finishWorkerAfterDbClose(
+          () async {
+            voidCalled = true;
+          },
+          closeDatabase: () async {
+            closeThrew = true;
+            throw StateError('int14-real-related-close-failure');
+          },
         );
+        expect(voidCalled, isTrue, reason: 'golden voidFinishCalled: true');
+        expect(closeThrew, isTrue);
+        // Collecting now finds the related close unconfirmed: no proof, no
+        // finish call, no GC (golden mid-step expects).
+        final pending = await setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        expect(pending.state, OwnedCompletionState.pending);
+        expect(pending.proof, isNull,
+            reason: 'golden proofAvailable: false');
+        expect(pending.reason, 'related_close_pending');
+        expect(
+          wire.methods.where((m) => m == 'finishOwnedScope'),
+          isEmpty,
+          reason: 'golden finishOwnedScopeCallCount: 0',
+        );
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1,
+            reason: 'golden rootGcCount: 0');
+        // Confirm the actual related close, then collection mints the proof
+        // and the owned scope closes (golden final step).
+        gate.complete();
+        await held;
+        final ready = await setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        expect(ready.state, OwnedCompletionState.ready, reason: ready.reason);
+        expect(ready.proof, isNotNull,
+            reason: 'golden proofAvailable: true');
+        await setup.client.transport.finishOwnedScope(ready.proof!);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden rootGcCount: 1');
       } finally {
         await productTearDown(setup.store, setup.directory);
       }
     });
   });
 
-  test('case27 owned_completion_reply_loss_is_one_lifecycle :: skeleton',
-      () async {
+  test('case27 owned_completion_reply_loss_is_one_lifecycle', () async {
     await withHost(() async {
       int14GoldenExpects(27);
       final setup = await productSetUp();
       try {
-        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
-        markTestSkipped(
-          'NOT_IMPLEMENTED: SLOT — 수집기 + transport.finishOwnedScope: '
-          'finish reply loss 뒤 같은 completion ID 재시도로 rootGc 1/재생성 0/'
-          '추가 body 0 (Dart 담당 대기)',
+        await writeOnce(setup.client, setup.broker, setup.store, 'c27');
+        final binding = setup.broker.nativeCompletionBinding;
+        expect(binding, isNotNull);
+        final result = await setup.broker.prepareOwnedCompletion(binding);
+        expect(result.state, OwnedCompletionState.ready, reason: result.reason);
+        final proof = result.proof!;
+        // The first finish reply is really lost after the native commit.
+        host.process.dropReply = 'finishOwnedScope';
+        await expectLater(
+          setup.client.transport.finishOwnedScope(proof),
+          throwsStateError,
         );
+        expect(host.process.dropReply, isNull,
+            reason: 'one-shot drop must be consumed');
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'native committed the close before the reply was lost');
+        // Retrying the same sealed proof reuses the one lifecycle: the
+        // native cache returns the identical completion (no new GC, no
+        // recreated root, no extra body).
+        final again = await setup.broker.prepareOwnedCompletion(binding);
+        expect(identical(again.proof, proof), isTrue);
+        final ack = await setup.client.transport.finishOwnedScope(proof);
+        expect(ack.completionId, proof.completionId,
+            reason: 'golden completionIdChangedOnRetry: 0');
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden rootGcCount: 1, rootRecreatedCount: 0');
+        int14ExpectNoLeftoverWork(await host.counts());
       } finally {
         await productTearDown(setup.store, setup.directory);
       }
     });
   });
 
-  test('case28 never_attached_worker_has_zero_control_calls :: skeleton',
-      () async {
+  test('case28 never_attached_worker_has_zero_control_calls', () async {
     await withHost(() async {
       int14GoldenExpects(28);
-      // Never-attached worker through the real host facade: ready performs
-      // no get/attach and creates no control rows or roots.
-      final created = await host.process.command({
-        'op': 'new_session',
-        'kind': 'worker',
-        'task': 'community-upload-wake-v3',
-      });
-      expect((created['currentSession'] as Map)['kind'], 'worker');
-      await host.process.command({'op': 'worker.ready'});
-      final snap = await host.snapshot();
-      expect(snap['rows'], isNull,
-          reason: 'controlGetCount 0: ready initializes no SQLite');
-      expect(Int14Host.intField(snap, 'rootCount'), -1,
-          reason: 'rootRowsCreated 0: no root attached');
-      markTestSkipped(
-        'NOT_IMPLEMENTED: SLOT — Dart worker 완료 배선의 NoControlScope 경로: '
-        'v2 호출 없이 private proof로 완료하고 engine을 destroy '
-        '(controlRpc 0 포함, Dart 담당 대기)',
-      );
+      sqfliteFfiInit();
+      bindSelectedSharingFixture();
+      // No broker transport is created on purpose: the unused path must
+      // prove non-use without any v2 ledger call at all.
+      final broker = OwnershipBroker();
+      try {
+        // A worker that never attaches: ready binds the native session in
+        // memory, and the Dart collector proves non-use without any v2 call.
+        final created = await host.process.command({
+          'op': 'new_session',
+          'kind': 'worker',
+          'task': 'community-upload-wake-v3',
+        });
+        expect((created['currentSession'] as Map)['kind'], 'worker');
+        final ready = await host.process.command({'op': 'worker.ready'});
+        broker.observeWorkerReady(ready.cast<String, Object?>());
+        final worker = broker.bindWorkerSession(WorkerMode.legacy);
+        expect(worker, isNotNull);
+        final result = await broker.prepareOwnedCompletion(
+          broker.nativeCompletionBinding,
+          worker: worker,
+        );
+        expect(result.state, OwnedCompletionState.noControlScope);
+        expect(result.proof, isNotNull);
+        expect(result.proof!.unused, isTrue);
+        // No v2 finish call for the unused scope (golden controlRpc 0).
+        expect(
+          wire.methods.where((m) => m == 'finishOwnedScope'),
+          isEmpty,
+        );
+        expect(wire.methods, isEmpty, reason: 'golden controlRpcCount: 0');
+        // The private proof encodes the real worker.finish packet; the
+        // actual host worker facade accepts the unused completion.
+        var reply = await host.process.command({
+          'op': 'worker.finish',
+          'args': result.proof!.workerFinishArgs('not_eligible'),
+        });
+        if (reply['code'] == 'CompletionPending') {
+          await host.process.command({'op': 'currentSession'});
+          reply = await host.process.command({
+            'op': 'worker.finish',
+            'args': result.proof!.workerFinishArgs('not_eligible'),
+          });
+        }
+        expect(reply['control'], 'unused');
+        expect(reply['sessionId'], result.proof!.binding.sessionId);
+        expect(reply['completionId'], result.proof!.completionId);
+        // Ready performed no get/attach and created no control rows, no
+        // roots, no database file (golden controlGet/rootRows 0).
+        final snap = await host.snapshot();
+        expect(snap['rows'], isNull,
+            reason: 'golden controlGetCount: 0');
+        expect(Int14Host.intField(snap, 'rootCount'), -1,
+            reason: 'golden rootRowsCreated: 0');
+        expect(
+          host.process.directory.listSync().whereType<File>().where(
+                (f) => f.path.endsWith('.db'),
+              ),
+          isEmpty,
+          reason: 'no SQLite file was ever created',
+        );
+        // Engine destroy belongs to the production worker disposal wiring
+        // (next Dart SHA) — no real engine exists in this harness.
+        markTestSkipped(
+          'NOT_IMPLEMENTED: production worker disposal 연결 대기 — '
+          'engineDestroyCount 미관측 (control 0 계열·unused reply tuple은 실측)',
+        );
+      } finally {
+        AuthControlSharing.unbind();
+      }
     });
   });
 
-  test('case29 completion_barrier_orders_late_native_and_finalizer :: skeleton',
-      () async {
+  test('case29 completion_barrier_orders_late_native_and_finalizer', () async {
     await withHost(() async {
       int14GoldenExpects(29);
       final setup = await productSetUp();
       try {
-        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
+        await writeOnce(setup.client, setup.broker, setup.store, 'c29');
+        // Hold accepted native work and its related actual: a second real
+        // unit whose body stays open behind a gate (reserved driver, running
+        // unit, granted permit all live). Collection must wait (rootGc 0).
+        final gate = Completer<void>();
+        var bodyRan = false;
+        final held = M1fAuthBusinessUnits(
+          client: setup.client,
+          newId: controlV2NewNonce,
+          broker: setup.broker,
+        ).withUnit(_database, (execution) async {
+          final fence = AuthCommitFence(store: setup.store, dbUuid: _database);
+          final ticket = await fence.captureTicket(
+            readSession: () async => const ExternalAuthSession(
+              ownerId: 'A',
+              loginInstance: 'A-1',
+              usable: true,
+            ),
+            execution: execution,
+          );
+          await fence.withAuthWrite(
+            ticket: ticket,
+            action: (tx, _) async {
+              await tx.insert('probe', {'k': 'c29-held'});
+              // Hold the commit (and the open unit/permit/driver) while the
+              // collection attempt runs. Settle-lane closes stay admissible
+              // after the attempt seals work-lane admission.
+              await gate.future;
+            },
+          );
+          bodyRan = true;
+        });
+        // Let the unit reach its open transaction.
+        await Future<void>.delayed(const Duration(seconds: 2));
+        final blocked = setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        await expectLater(
+          blocked.timeout(const Duration(seconds: 10)),
+          throwsA(isA<TimeoutException>()),
+          reason: 'open related finalizer blocks completion',
+        );
+        expect(bodyRan, isFalse);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1,
+            reason: 'golden rootGcCount: 0 while blocked');
+        expect(
+          wire.methods.where((m) => m == 'finishOwnedScope'),
+          isEmpty,
+        );
+        // Complete the prior native work and the actual finalizer through
+        // the real product path, then the same collection closes the
+        // root (rootGc 1).
+        gate.complete();
+        await held;
+        expect(bodyRan, isTrue);
+        final ready = await setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        expect(ready.state, OwnedCompletionState.ready, reason: ready.reason);
+        final proof = ready.proof!;
+        final ack = await setup.client.transport.finishOwnedScope(proof);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden rootGcCount: 1');
+        // A stale completion from a new session cannot pass the sealed
+        // product API: the transport cache returns the already-acked close
+        // without putting any stale wire on native, and no new root is
+        // created. The native CompletionMismatch itself is native-kernel
+        // territory (not reachable through the sealed public path by
+        // design), so this case stays NOT_IMPLEMENTED below.
+        await host.process.command({'op': 'new_session', 'kind': 'engine'});
+        final stale = await setup.client.transport.finishOwnedScope(proof);
+        expect(identical(stale, ack), isTrue);
+        expect(stale.completionId, proof.completionId);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden rootRecreatedCount: 0');
         markTestSkipped(
-          'NOT_IMPLEMENTED: SLOT — 수집기 + finishOwnedScope + barrier 순서: '
-          '선행 native/관련 종료가 끝난 뒤 재시도 rootGc 1, '
-          '옛 session completion은 CompletionMismatch/재생성 0 (Dart 담당 대기)',
+          'NOT_IMPLEMENTED: golden step-5의 native CompletionMismatch wire는 '
+          'sealed public API로 도달 불가(transport cache + proof 봉인) — native는 '
+          'case 25 등 kernel에서 검증. steps 1-4 + stale 거부 실측',
         );
       } finally {
         await productTearDown(setup.store, setup.directory);
@@ -583,40 +907,153 @@ void main() {
     });
   });
 
-  test('case19 actual_sql_child_raw_future_and_finalizer_delay_gc :: skeleton',
-      () async {
+  test('case19 actual_sql_child_raw_future_and_finalizer_delay_gc', () async {
     await withHost(() async {
       int14GoldenExpects(19);
       final setup = await productSetUp();
       try {
-        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
-        markTestSkipped(
-          'NOT_IMPLEMENTED: SLOT — runActual 보유 + finish_transport인 '
-          'finishOwnedScope: 관련 future가 살아있는 동안 종료 보류, 완료 뒤 '
-          'actualEnd 1/resourceGc 1 (Dart 수집기 담당 대기)',
+        await writeOnce(setup.client, setup.broker, setup.store, 'c19');
+        // Hold a related actual future: the end cannot be collected while
+        // it is open (actualEnd 0, resourceGc 0).
+        final gate = Completer<void>();
+        var actualDone = false;
+        final actual = setup.broker.runRelatedActual(() async {
+          await gate.future;
+          actualDone = true;
+        });
+        final blocked = setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
         );
+        await expectLater(
+          blocked.timeout(const Duration(seconds: 10)),
+          throwsA(isA<TimeoutException>()),
+          reason: 'open related actual blocks the end',
+        );
+        expect(actualDone, isFalse, reason: 'golden actualEndCount: 0');
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1,
+            reason: 'golden resourceGcCount: 0');
+        expect(
+          wire.methods.where((m) => m == 'finishOwnedScope'),
+          isEmpty,
+        );
+        // A new related finalizer cannot enroll after the seal
+        // (newActivityUnregistered 0) and the root still stands.
+        expect(
+          () => setup.broker.runRelatedActual(() async {}),
+          throwsA(isA<DatabaseStorageBusy>()),
+        );
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
+        // Complete the related future and close: the end is collected once
+        // (actualEnd 1) and the root is gone (resourceGc 1).
+        gate.complete();
+        await actual;
+        expect(actualDone, isTrue, reason: 'golden actualEndCount: 1');
+        final ready = await setup.broker.prepareOwnedCompletion(
+          setup.broker.nativeCompletionBinding,
+        );
+        expect(ready.state, OwnedCompletionState.ready, reason: ready.reason);
+        await setup.client.transport.finishOwnedScope(ready.proof!);
+        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+            reason: 'golden resourceGcCount: 1');
       } finally {
         await productTearDown(setup.store, setup.directory);
       }
     });
   });
 
-  test('case13 normal_short_roots_1000_leave_zero :: skeleton', () async {
-    await withHost(() async {
-      int14GoldenExpects(13);
-      final setup = await productSetUp();
-      try {
-        expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 1);
-        markTestSkipped(
-          'NOT_IMPLEMENTED: SLOT — 수집기 engine-dispose 경로의 정상 root 1000회 '
-          '수명(원시 end()가 아닌 실제 폐기 경로)으로 engineRoots 0/pending 0/'
-          '고정 root 0 (Dart 담당 대기)',
+  test(
+    'case13 normal_short_roots_1000_leave_zero',
+    timeout: const Timeout(Duration(minutes: 40)),
+    () async {
+      await withHost(() async {
+        int14GoldenExpects(13);
+        sqfliteFfiInit();
+        bindSelectedSharingFixture();
+        final directory = await Directory.systemTemp.createTemp('int14-13-');
+        final shared = await CommunityStore.open(
+          path: '${directory.path}/community.db',
+          factory: databaseFactoryFfi,
         );
-      } finally {
-        await productTearDown(setup.store, setup.directory);
-      }
-    });
-  });
+        try {
+          await shared.db.execute(AuthCommitFence.schema);
+          await shared.db.execute(
+            'CREATE TABLE IF NOT EXISTS probe(k TEXT PRIMARY KEY)',
+          );
+          await shared.db.insert('auth_authority', {
+            'id': 1,
+            'format_version': 1,
+            'db_incarnation': _database,
+            'auth_generation': 1,
+            'phase': 'stable',
+            'owner_id': 'A',
+            'login_instance': 'A-1',
+          });
+          // One engine lifetime per iteration: a fresh broker on a fresh
+          // native session bootstraps, runs one normal write, collects the
+          // owned end and closes it. The ledger binding persists across
+          // sessions, so only the first iteration bootstraps.
+          var bootstrappedOnce = false;
+          for (var i = 0; i < 1000; i++) {
+            final broker = OwnershipBroker();
+            final client = CampaignControlClient(
+              wire.wrap(host.process.invoke),
+              newRequestId: controlV2NewNonce,
+              broker: broker,
+            );
+            await host.process.command({
+              'op': 'new_session',
+              'kind': 'engine',
+            });
+            if (!bootstrappedOnce) {
+              final bootstrapped = await AuthControlBootstrap(
+                client: client,
+                broker: broker,
+                newId: controlV2NewNonce,
+                bootstrapDb: () async {
+                  await shared.setMeta('db_incarnation', _database);
+                  return _database;
+                },
+              ).run(endCapabilityOnFailure: true);
+              expect(
+                bootstrapped.status,
+                ControlBootstrapStatus.ran,
+                reason: 'iteration $i bootstrap',
+              );
+              bootstrappedOnce = true;
+            }
+            await writeOnce(client, broker, shared, 'r$i');
+            final result = await broker.prepareOwnedCompletion(
+              broker.nativeCompletionBinding,
+            );
+            expect(
+              result.state,
+              OwnedCompletionState.ready,
+              reason: 'iteration $i: ${result.reason}',
+            );
+            await client.transport.finishOwnedScope(result.proof!);
+            expect(
+              Int14Host.intField(await host.snapshot(), 'rootCount'),
+              0,
+              reason: 'iteration $i leaves no engine root',
+            );
+            expect(client.transport.pendingCount, 0);
+            expect(broker.pendingCleanups, isEmpty);
+          }
+          final rows = await shared.db.query('probe');
+          expect(rows.length, 1000);
+          expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
+              reason: 'golden engineRootsAfter: 0');
+          int14ExpectNoLeftoverWork(await host.counts());
+        } finally {
+          if (shared.db.isOpen) {
+            await CommunityStore.closeForTest(shared.path);
+          }
+          await directory.delete(recursive: true);
+          AuthControlSharing.unbind();
+        }
+      });
+    },
+  );
 
   for (final entry in const [
     (15, 'unselected_phone_all_three_native_gates',
@@ -631,6 +1068,28 @@ void main() {
   ]) {
     test('case${entry.$1} ${entry.$2}', () {
       int14GoldenExpects(entry.$1);
+      markTestSkipped(entry.$3);
+    });
+  }
+
+  // optlink-3 additions (contract 1a92ac90, not merged into this tree):
+  // listed only, never counted. The golden asset for cases 30-45 is absent
+  // here, so no expects are loaded for these — Dart 담당 병합 뒤 구현.
+  for (final entry in const [
+    (36, 'actual_fenced_future_and_last_native_pending_delay_root',
+        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+    (37, 'original_release_response_ack_loss_rollback_b_race',
+        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+    (39, 'uuid_observation_outside_sql_before_original_end',
+        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+    (41, 'limited_original_recovery_never_waits_for_normal_admission',
+        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+    (43, 'corrupt_control_with_unselected_selected_personal_use',
+        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 — FLOW/OWNER 진입점 필요 (Dart 담당 몫)'),
+    (44, 'normal1000_db_observed1000_actual_root_lifetimes',
+        'NOT_IMPLEMENTED(계약 미반입): optlink-3 계약 병합 뒤 구현 (Dart 담당 몫)'),
+  ]) {
+    test('case${entry.$1} ${entry.$2}', () {
       markTestSkipped(entry.$3);
     });
   }
