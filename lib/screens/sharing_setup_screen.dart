@@ -446,7 +446,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       ok = false;
     }
     if (!ok && mounted) {
-      showSrSnack(context, '브라우저를 열지 못했습니다. 다시 시도해 주세요.');
+      showSrSnack(context, '브라우저를 열지 못했어요. 다시 시도해 주세요.');
     }
   }
 
