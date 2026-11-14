@@ -16,10 +16,10 @@ void main() {
     transport = ControlV2Transport(native.invoke, newNonce: native.nonce);
   });
 
-  ControlRequestIntent evaluation({ControlV2Reducer? consume}) =>
+  ControlRequestIntent metadata({ControlV2Reducer? consume}) =>
       transport.intent(
-        method: 'requestEvaluation',
-        payload: {'dbUuid': v2Db},
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
         consumerOwner: v2Consumer,
         consume: consume ?? (_, _) => ControlConsumption.metadataRegistered,
       );
@@ -54,26 +54,26 @@ void main() {
         v2Invoke: native.invoke,
       );
       final request = first.request(
-        method: 'requestEvaluation',
-        payload: {'dbUuid': v2Db},
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
         consumerOwner: v2Consumer,
         consume: (_, _) => ControlConsumption.metadataRegistered,
       );
       expect(identical(first.transport, second.transport), isTrue);
       await second.executeRequest(request);
       expect(request.sequence, 1);
-      expect(native.evaluations, 1);
+      expect(native.heartbeats, 1);
     },
   );
 
   test(
     'root attachment -> issue -> snapshot -> stage -> execute -> reduce -> consume -> ACK',
     () async {
-      final intent = evaluation(
+      final intent = metadata(
         consume: (_, result) {
           expect(native.calls.last, 'executeRequest');
           expect(native.receipts, hasLength(1));
-          expect(result.code, 'Ready');
+          expect(result.code, 'Running');
           native.calls.add('local_consumer_registered');
           return ControlConsumption.metadataRegistered;
         },
@@ -93,7 +93,7 @@ void main() {
       expect(intent.retired, isTrue);
       expect(transport.pendingCount, 0);
       expect(native.receipts, isEmpty);
-      expect(native.evaluations, 1);
+      expect(native.heartbeats, 1);
     },
   );
 
@@ -115,7 +115,7 @@ void main() {
         controlV2MethodChannelInvoker(channel),
         newNonce: native.nonce,
       );
-      await transport.execute(evaluation());
+      await transport.execute(metadata());
       expect(native.accepted['work'], 1);
       expect(native.receipts, isEmpty);
     },
@@ -131,7 +131,7 @@ void main() {
     test('$dropped reply lost keeps exact intent and applies once', () async {
       native.dropReply = dropped;
       var reductions = 0;
-      final intent = evaluation(
+      final intent = metadata(
         consume: (_, _) {
           reductions++;
           return ControlConsumption.metadataRegistered;
@@ -144,7 +144,7 @@ void main() {
       expect(result.grant, isFalse);
       expect(intent.sequence, 1);
       if (assigned != null) expect(intent.requestId, assigned);
-      expect(native.evaluations, 1);
+      expect(native.heartbeats, 1);
       expect(reductions, 1);
       expect(native.receipts, isEmpty);
       expect(transport.pendingCount, 0);
@@ -159,7 +159,7 @@ void main() {
     'native seq1 completed before Dart ordinal1 uses authoritative seq2',
     () async {
       native.accepted['work'] = 1;
-      final intent = evaluation();
+      final intent = metadata();
       await transport.execute(intent);
       expect(intent.sequence, 2);
       expect(native.accepted['work'], 2);
@@ -171,7 +171,7 @@ void main() {
     'snapshot-stage race re-observes only after native unassigned proof',
     () async {
       native.competeAtStage = true;
-      final intent = evaluation();
+      final intent = metadata();
       await expectLater(
         transport.execute(intent),
         throwsA(isA<ControlV2Wait>()),
@@ -184,7 +184,7 @@ void main() {
       expect(ticket['intentOrdinal'], 1);
       expect(native.calls.where((m) => m == 'issueIntentTicket'), hasLength(1));
       expect(native.calls.where((m) => m == 'laneSnapshot'), hasLength(2));
-      expect(native.evaluations, 1);
+      expect(native.heartbeats, 1);
     },
   );
 
@@ -192,7 +192,7 @@ void main() {
     'confirmed rollback retries the same staged handle without cursor skip',
     () async {
       native.rollbackMethod = 'executeRequest';
-      final intent = evaluation();
+      final intent = metadata();
       await expectLater(
         transport.execute(intent),
         throwsA(
@@ -217,7 +217,7 @@ void main() {
     var actualBodies = 0;
     final intent = transport.intent(
       method: 'enterUnit',
-      payload: {'handle': v2Consumer},
+      payload: {'handle': v2Participant},
       consumerOwner: v2Consumer,
       consume: (_, result) {
         if (result.grant) actualBodies++;
@@ -244,7 +244,7 @@ void main() {
       final grants = <bool>[];
       final intent = transport.intent(
         method: 'enterUnit',
-        payload: {'handle': v2Consumer},
+        payload: {'handle': v2Participant},
         consumerOwner: v2Consumer,
         consume: (_, result) {
           grants.add(result.grant);
@@ -268,7 +268,7 @@ void main() {
       var reductions = 0;
       final intent = transport.intent(
         method: 'enterUnit',
-        payload: {'handle': v2Consumer},
+        payload: {'handle': v2Participant},
         consumerOwner: v2Consumer,
         consume: (_, _) {
           reductions++;
@@ -289,12 +289,12 @@ void main() {
   );
 
   test('same payload different nonce stays a separate intent', () async {
-    final first = evaluation(), second = evaluation();
+    final first = metadata(), second = metadata();
     expect(first.nonce, isNot(second.nonce));
     await Future.wait([transport.execute(first), transport.execute(second)]);
     expect(first.sequence, 1);
     expect(second.sequence, 2);
-    expect(native.evaluations, 2);
+    expect(native.heartbeats, 2);
   });
 
   test(
@@ -303,8 +303,8 @@ void main() {
       native.rollbackMethod = 'executeRequest';
       var semanticDuty = false;
       final intent = transport.intent(
-        method: 'requestEvaluation',
-        payload: {'dbUuid': v2Db},
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
         consumerOwner: v2Consumer,
         consume: (_, _) => ControlConsumption.metadataRegistered,
         onCancelled: (_) {
@@ -321,7 +321,7 @@ void main() {
       expect(intent.requestId, id);
       expect(semanticDuty, isTrue);
       expect(intent.retired, isTrue);
-      expect(native.evaluations, 0);
+      expect(native.heartbeats, 0);
       expect(native.accepted['work'], 1);
       expect(transport.pendingCount, 0);
       await expectLater(
@@ -337,8 +337,8 @@ void main() {
       native.rollbackMethod = 'executeRequest';
       var cancellations = 0;
       final intent = transport.intent(
-        method: 'requestEvaluation',
-        payload: {'dbUuid': v2Db},
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
         consumerOwner: v2Consumer,
         consume: (_, _) => ControlConsumption.metadataRegistered,
         onCancelled: (_) => cancellations++,
@@ -351,7 +351,7 @@ void main() {
       await expectLater(transport.cancelUnaccepted(intent), throwsStateError);
       await transport.cancelUnaccepted(intent);
       expect(cancellations, 1);
-      expect(native.evaluations, 0);
+      expect(native.heartbeats, 0);
       expect(native.calls.where((m) => m == 'cancelUnaccepted'), hasLength(1));
       expect(intent.retired, isTrue);
     },
@@ -362,8 +362,8 @@ void main() {
     var semanticDuty = false;
     var consumedResult = false;
     final intent = transport.intent(
-      method: 'requestEvaluation',
-      payload: {'dbUuid': v2Db},
+      method: 'heartbeat',
+      payload: {'handle': v2Participant},
       consumerOwner: v2Consumer,
       consume: (_, result) {
         expect(result.replayed, isTrue);
@@ -376,7 +376,7 @@ void main() {
     await transport.cancelUnaccepted(intent);
     expect(semanticDuty, isFalse);
     expect(consumedResult, isTrue);
-    expect(native.evaluations, 1);
+    expect(native.heartbeats, 1);
     expect(intent.retired, isTrue);
   });
 
@@ -384,7 +384,7 @@ void main() {
     'unknown disposition cannot rewrite assigned request or clear pending head',
     () async {
       native.dropReply = 'executeRequest';
-      final intent = evaluation();
+      final intent = metadata();
       await expectLater(transport.execute(intent), throwsStateError);
       final id = intent.requestId;
       native.resolveDisposition = 'UnknownDisposition';
@@ -404,10 +404,10 @@ void main() {
     'unknown work head blocks other work but independent settle still ACKs',
     () async {
       native.dropReply = 'executeRequest';
-      final first = evaluation();
+      final first = metadata();
       await expectLater(transport.execute(first), throwsStateError);
       await expectLater(
-        transport.execute(evaluation()),
+        transport.execute(metadata()),
         throwsA(isA<ControlV2Wait>()),
       );
       final settle = transport.intent(
@@ -425,13 +425,20 @@ void main() {
     },
   );
 
-  test('repair pin retains consumed receipt and retries only ACK', () async {
-    native.repairPinned = true;
-    final intent = evaluation();
-    await expectLater(transport.execute(intent), throwsA(isA<ControlV2Wait>()));
+  test('ACK rollback retains consumed receipt and retries only ACK', () async {
+    native.ackRollback = true;
+    final intent = metadata();
+    await expectLater(
+      transport.execute(intent),
+      throwsA(
+        isA<ControlV2NativeError>()
+            .having((error) => error.code, 'code', 'StorageWait')
+            .having((error) => error.accepted, 'accepted', false),
+      ),
+    );
     expect(intent.retired, isFalse);
     expect(transport.pendingCount, 1);
-    native.repairPinned = false;
+    native.ackRollback = false;
     await transport.execute(intent);
     expect(native.calls.where((m) => m == 'executeRequest'), hasLength(1));
     expect(native.calls.where((m) => m == 'consumeRequest'), hasLength(1));
@@ -440,7 +447,7 @@ void main() {
 
   test('malformed result is never consumed or ACKed', () async {
     native.malformedResult = true;
-    final intent = evaluation();
+    final intent = metadata();
     await expectLater(
       transport.execute(intent),
       throwsA(isA<ControlV2ProtocolError>()),
@@ -450,12 +457,12 @@ void main() {
     expect(transport.pendingCount, 1);
     // The real stored receipt can subsequently resolve the uncertain delivery.
     await transport.execute(intent);
-    expect(native.evaluations, 1);
+    expect(native.heartbeats, 1);
   });
 
   test('wrong handle digest or owner never executes or ACKs', () async {
     native.wrongHandle = true;
-    final intent = evaluation();
+    final intent = metadata();
     await expectLater(
       transport.execute(intent),
       throwsA(isA<ControlV2ProtocolError>()),
@@ -468,7 +475,7 @@ void main() {
   test('different signed core is rejected before staging', () async {
     native.wrongTicket = true;
     await expectLater(
-      transport.execute(evaluation()),
+      transport.execute(metadata()),
       throwsA(isA<ControlV2ProtocolError>()),
     );
     expect(native.calls, isNot(contains('stageRequest')));
@@ -478,7 +485,7 @@ void main() {
   test('another transport cannot adopt local intent', () async {
     final other = ControlV2Transport(native.invoke, newNonce: native.nonce);
     expect(
-      () => other.execute(evaluation()),
+      () => other.execute(metadata()),
       throwsA(isA<ControlV2ProtocolError>()),
     );
     expect(native.calls, isEmpty);
@@ -487,14 +494,17 @@ void main() {
   test(
     'seal forbids new work and still permits original settle obligation',
     () async {
-      transport.sealAdmission();
-      expect(() => evaluation(), throwsA(isA<ControlV2Wait>()));
+      // Closing preserves the already attached original scope; it cannot
+      // attach a new root merely to construct a cleanup obligation.
+      await transport.status();
       final settle = transport.intent(
         method: 'bootstrapActualEnd',
         payload: {'capability': v2Consumer},
         consumerOwner: v2Consumer,
         consume: (_, _) => ControlConsumption.cleanupConfirmed,
       );
+      transport.sealAdmission();
+      expect(() => metadata(), throwsA(isA<ControlV2Wait>()));
       await transport.execute(settle);
       expect(settle.retired, isTrue);
     },
@@ -504,12 +514,12 @@ void main() {
     'historical intent count does not grow engine transport registry',
     () async {
       for (var i = 0; i < 250; i++) {
-        await transport.execute(evaluation());
+        await transport.execute(metadata());
         expect(transport.pendingCount, 0);
         expect(native.receipts, isEmpty);
         expect(native.issued, isEmpty);
       }
-      expect(native.evaluations, 250);
+      expect(native.heartbeats, 250);
       // Fast double test only; real SQLite 20k/100k remains an integration gate.
     },
   );

@@ -235,6 +235,13 @@ class OwnedTerminal extends DispatchResult {
 }
 
 /// 소유한 의무가 아직 남았다(원 owner가 계속 추적). finish 전송 0.
+/// Actual dispatch completed; the sole encoder still obtains fresh original
+/// source/native completion evidence. This outcome carries no End authority.
+final class OwnedDispatchOutcome extends DispatchResult {
+  const OwnedDispatchOutcome(this.outcome);
+  final String outcome;
+}
+
 class OwnedPending extends DispatchResult {
   const OwnedPending(this.reason);
   final String reason;
@@ -355,6 +362,14 @@ class OwnershipBroker {
         OwnedCompletionResult._(
           OwnedCompletionState.pending,
           reason: 'foreign_completion_binding',
+        ),
+      );
+    }
+    if (worker != null && worker.unownedClaimRefs > 0) {
+      return Future.value(
+        OwnedCompletionResult._(
+          OwnedCompletionState.pending,
+          reason: 'unowned_worker_reference',
         ),
       );
     }
@@ -980,6 +995,8 @@ class OwnershipBroker {
   void releaseWorkerSession(WorkerSession s) {
     if (identical(_worker, s)) _worker = null;
   }
+
+  bool ownsWorkerBinding(WorkerSession s) => identical(_worker, s);
 
   bool ownsWorkerSession(WorkerSession s) =>
       identical(_worker, s) && !s.finishSent;
