@@ -139,4 +139,80 @@ void main() {
     origin = await SharingStatusService(store: store).readLocalCaptureOrigin();
     expect(origin.kind, LocalCaptureOriginKind.unavailable);
   });
+
+  test('fields unreadable to reads are never moved', () async {
+    // (가) owner/dataset_key/db_incarnation/지문 파손 → mismatch·쓰기 0.
+    // 읽기가 unavailable으로 보는 행을 옮기기가 moved로 보지 않는다.
+    final brokenRows = <String, String>{
+      'owner': '{"grant_id":"grant-1","owner_id":"","dataset_key":"dataset-1","local_dataset_id":"local-1","revocation_revision":0}',
+      'dataset': '{"grant_id":"grant-1","owner_id":"user-uuid-1","dataset_key":"","local_dataset_id":"local-1","revocation_revision":0}',
+      'incarnation': '{"grant_id":"grant-1","owner_id":"user-uuid-1","dataset_key":"dataset-1","local_dataset_id":"local-1","db_incarnation":7,"revocation_revision":0}',
+      'fingerprint': '{"grant_id":"grant-1","owner_id":"user-uuid-1","dataset_key":"dataset-1","local_dataset_id":"local-1","contributor_fingerprint":9,"revocation_revision":0}',
+    };
+    for (final entry in brokenRows.entries) {
+      await store.db.insert('meta', {
+        'key': localCaptureOriginMetaKey,
+        'value': entry.value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      expect(
+        await SharingStatusService(store: store).readLocalCaptureOrigin(),
+        const LocalCaptureOrigin.unavailable(),
+        reason: '읽기: ${entry.key} 파손',
+      );
+      expect(
+        await moveLocalCaptureDataset(db: store.db, from: 'local-1', to: 'x'),
+        CaptureDatasetMoveResult.mismatch,
+        reason: '옮기기: ${entry.key} 파손',
+      );
+      final raw = await store.meta(localCaptureOriginMetaKey);
+      expect(raw, entry.value, reason: '쓰기 0: ${entry.key}');
+    }
+  });
+
+  test('null grant with broken fields is mismatch, not absent', () async {
+    // (나) grant 없음 + 다른 필드 형식 위반 → mismatch.
+    await store.db.insert('meta', {
+      'key': localCaptureOriginMetaKey,
+      'value': '{"revocation_revision":"x"}',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    expect(
+      await SharingStatusService(store: store).readLocalCaptureOrigin(),
+      const LocalCaptureOrigin.unavailable(),
+    );
+    expect(
+      await moveLocalCaptureDataset(db: store.db, from: 'local-1', to: 'x'),
+      CaptureDatasetMoveResult.mismatch,
+    );
+  });
+
+  test('every unreadable fixture reads unavailable and moves mismatch', () async {
+    // (마) 두 판정이 갈라지지 않음.
+    const fixtures = [
+      '{broken',
+      '123',
+      '{}',
+      '{"grant_id":null}',
+      '{"grant_id":"grant-1"}',
+      '{"grant_id":"","owner_id":"o","dataset_key":"d","local_dataset_id":"l","revocation_revision":0}',
+      '{"owner_id":"o","dataset_key":"d","local_dataset_id":"l","revocation_revision":0}',
+      '{"grant_id":"grant-1","owner_id":"o","dataset_key":"d","local_dataset_id":"l","revocation_revision":"0"}',
+    ];
+    for (final raw in fixtures) {
+      await store.db.insert('meta', {
+        'key': localCaptureOriginMetaKey,
+        'value': raw,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      expect(
+        await SharingStatusService(store: store).readLocalCaptureOrigin(),
+        const LocalCaptureOrigin.unavailable(),
+        reason: '읽기: $raw',
+      );
+      expect(
+        await moveLocalCaptureDataset(db: store.db, from: 'l', to: 'x'),
+        CaptureDatasetMoveResult.mismatch,
+        reason: '옮기기: $raw',
+      );
+      expect(await store.meta(localCaptureOriginMetaKey), raw);
+    }
+  });
 }

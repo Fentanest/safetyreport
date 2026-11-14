@@ -284,6 +284,7 @@ Future<int> readStoredRevocationRevision(DatabaseExecutor db) async {
 /// absent/mismatch여도 회전 자체는 이어갈 수 있으나, 옮기지 않은 origin은
 /// 이후 `recheck`에서 새 dataset과 맞지 않아 공유 생성이 막힌다(fail-closed).
 /// 새 정부 fetch보다 먼저 고정되는 순서는 호출자(전송 갈래)가 지킨다.
+/// 판정은 읽기와 같은 검증기([LocalCaptureOrigin.tryParse]) 하나만 쓴다.
 /// HTTP·native 호출 0.
 enum CaptureDatasetMoveResult { moved, absent, mismatch }
 
@@ -293,6 +294,7 @@ Future<CaptureDatasetMoveResult> moveLocalCaptureDataset({
   required String to,
 }) async {
   Map<String, Object?> row;
+  LocalCaptureOrigin origin;
   try {
     final rows = await db.query(
       'meta',
@@ -306,17 +308,21 @@ Future<CaptureDatasetMoveResult> moveLocalCaptureDataset({
     final decoded = jsonDecode(value);
     if (decoded is! Map) return CaptureDatasetMoveResult.mismatch;
     row = decoded.cast<String, Object?>();
-    final grant = row['grant_id'];
-    if (grant == null) return CaptureDatasetMoveResult.absent;
-    if (grant is! String ||
-        grant.isEmpty ||
-        row['local_dataset_id'] != from) {
-      return CaptureDatasetMoveResult.mismatch;
-    }
-    if (row['revocation_revision'] is! int) {
-      return CaptureDatasetMoveResult.mismatch;
-    }
+    // 읽기와 같은 검증기: knownGrant일 때만 옮긴다.
+    origin =
+        LocalCaptureOrigin.tryParse(decoded) ??
+        const LocalCaptureOrigin.unavailable();
   } catch (_) {
+    // 읽기·디코드 실패는 쓰지 않고 실패로 드러낸다.
+    return CaptureDatasetMoveResult.mismatch;
+  }
+  if (origin.kind == LocalCaptureOriginKind.unavailable) {
+    return CaptureDatasetMoveResult.mismatch;
+  }
+  if (origin.kind != LocalCaptureOriginKind.knownGrant) {
+    return CaptureDatasetMoveResult.absent;
+  }
+  if (origin.localDatasetId != from) {
     return CaptureDatasetMoveResult.mismatch;
   }
   row['local_dataset_id'] = to;
