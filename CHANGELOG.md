@@ -1,3 +1,9 @@
+## 2026-11-15 — 남는 HTTP lane 18요구·원 SQL lease 요구 실행
+
+- 일반 전송의 시작 거절·JWT 중 caller/grant/epoch/lease 변경·실제 전송 예산·401·취소·head/floor 중단·receipt namespace를 실제 정상 HTTP/SQL 객체로 검증했다. 100건을 총 요청4회 제한·영속 큐·reopen으로 끝내며 중복 ingest/완료 receipt가 없다.
+- published/pending/failed/unknown 각25건의 결과를 바꾸지 않고 새5건이 전진한다. 과거 campaign signed body·namespace·원 ACK/receipt는 소비하지 않고 보존하며 새 normal revision은 정확히 원 floor+1이다.
+- 원 campaign 표의 중복 caller-current2행을 한 요구로 대조해18행 +store_sql lease1 대응표를 남겼다. 새 계약11+기존candidate/joint/uploader 포함83건, namespace/floor 강화 뒤42건 통과·분석0. 제품 코드 변경0.
+
 ## 2026-11-15 — 정상 원문 재개 상태 시험의 잔존 요구 보존
 
 - 같은 grant의 binding 교체는 원 요청·receipt 참조로 완료하며 추가 HTTP/가짜 ACK가 없도록 옛 replacement 기대를 교정했다. A 뒤에 B가 관측된 오래된 queue alias는 binding만 바뀌어도 A를 소급해 전송하지 않는다.

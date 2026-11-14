@@ -249,8 +249,16 @@ class RetiredCampaignFixture {
   }
 
   Future<void> verify({bool sameSource = false}) async {
+    final originalFloor =
+        (await state.read('rev:legacy-source'))?['max'] as int?;
     await normal(sameSource: sameSource);
     expect(api.sent, hasLength(1));
+    expect(
+      api.receiptCalls,
+      1,
+      reason:
+          'only the normal original is polled; retired receipts are not consumed',
+    );
     expect(api.sent.single['purpose'], 'upload');
     expect(api.sent.single['run_id'], currentRun);
     expect(
@@ -275,7 +283,7 @@ class RetiredCampaignFixture {
     expect(signs, 1);
     expect(sequences, 1);
     expect(sessions, 1);
-    if (sameSource) expect(event['source_revision'], greaterThan(20));
+    if (sameSource) expect(event['source_revision'], originalFloor! + 1);
     for (final original in originals.entries) {
       expect(
         await state.read(original.key),
@@ -292,6 +300,11 @@ class RetiredCampaignFixture {
     await reopen();
     await normal(sameSource: sameSource);
     expect(api.sent, hasLength(1));
+    expect(
+      api.receiptCalls,
+      1,
+      reason: 'reopen cannot poll retired or already completed normal evidence',
+    );
     expect(signs, 1);
     expect(sequences, 1);
     expect(sessions, 1);
