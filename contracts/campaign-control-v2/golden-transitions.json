@@ -1,6 +1,6 @@
 {
   "contractVersion": 2,
-  "fixtureKind": "normative-transition-plan-not-runtime-results",
+  "fixtureKind": "normative-retained-control-transition-plan-not-runtime-results",
   "syntheticHmacKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "ids": {
     "ledger": "00000000-0000-4000-8000-000000000001",
@@ -66,14 +66,14 @@
         },
         "seq": 1,
         "command": {
-          "businessMethod": "requestEvaluation",
+          "businessMethod": "enterOrCoalesceDriver",
           "payload": {
             "dbUuid": "00000000-0000-4000-8000-000000000007"
           }
         }
       },
-      "canonical": "{\"command\":{\"businessMethod\":\"requestEvaluation\",\"payload\":{\"dbUuid\":\"00000000-0000-4000-8000-000000000007\"}},\"seq\":1,\"ticketCore\":{\"consumerOwner\":\"00000000-0000-4000-8000-000000000005\",\"intentNonce\":\"00000000-0000-4000-8000-000000000004\",\"intentOrdinal\":1,\"lane\":\"work\",\"ledgerEpoch\":\"00000000-0000-4000-8000-000000000001\",\"processEpoch\":\"00000000-0000-4000-8000-000000000002\",\"producer\":\"dartRoot\",\"protocol\":2,\"rootId\":\"00000000-0000-4000-8000-000000000003\"}}",
-      "sha256": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+      "canonical": "{\"command\":{\"businessMethod\":\"enterOrCoalesceDriver\",\"payload\":{\"dbUuid\":\"00000000-0000-4000-8000-000000000007\"}},\"seq\":1,\"ticketCore\":{\"consumerOwner\":\"00000000-0000-4000-8000-000000000005\",\"intentNonce\":\"00000000-0000-4000-8000-000000000004\",\"intentOrdinal\":1,\"lane\":\"work\",\"ledgerEpoch\":\"00000000-0000-4000-8000-000000000001\",\"processEpoch\":\"00000000-0000-4000-8000-000000000002\",\"producer\":\"dartRoot\",\"protocol\":2,\"rootId\":\"00000000-0000-4000-8000-000000000003\"}}",
+      "sha256": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
     },
     {
       "name": "utf8_and_int64",
@@ -103,7 +103,7 @@
         },
         "expectedNext": 1,
         "command": {
-          "businessMethod": "requestEvaluation",
+          "businessMethod": "enterOrCoalesceDriver",
           "payload": {
             "dbUuid": "00000000-0000-4000-8000-000000000007"
           }
@@ -127,47 +127,7 @@
           "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
           "seq": 1,
           "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-          "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
-        }
-      }
-    },
-    {
-      "method": "stageRequest",
-      "args": {
-        "ticket": {
-          "protocol": 2,
-          "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-          "processEpoch": "00000000-0000-4000-8000-000000000002",
-          "rootId": "00000000-0000-4000-8000-000000000003",
-          "producer": "dartRoot",
-          "intentOrdinal": 1,
-          "intentNonce": "00000000-0000-4000-8000-000000000004",
-          "consumerOwner": "00000000-0000-4000-8000-000000000005",
-          "lane": "settle",
-          "producerCapability": "synthetic-producer-capability",
-          "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoic2V0dGxlIiwibGVkZ2VyRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJwcm9jZXNzRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJwcm9kdWNlciI6ImRhcnRSb290IiwicHJvdG9jb2wiOjIsInJvb3RJZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMyJ9.57fb1ec7ab1caf93847da4b5f7df6ef70cff44c14df44a1396b3fce5b3b712a1"
-        },
-        "expectedNext": 1,
-        "command": {
-          "businessMethod": "endUnitWithOutcome",
-          "payload": {
-            "handle": "00000000-0000-4000-8000-000000000006",
-            "disposition": {
-              "kind": "NotRun",
-              "reason": "prepared_skip",
-              "proof": {
-                "operationId": "00000000-0000-4000-8000-000000000006",
-                "consumerOwner": "00000000-0000-4000-8000-000000000005",
-                "nativeAdmission": "entered",
-                "businessBodyLatch": "suppressed",
-                "preparationEnded": true,
-                "childrenEnded": true,
-                "operationCapability": "co2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZ2VuZXJhdGlvbiI6MSwia2luZCI6InVuaXQiLCJsZWRnZXJFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbklkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyZXNvdXJjZUlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2Iiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd",
-                "bodyDecisionReceipt": "bd2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZGVjaXNpb24iOiJzdXBwcmVzcyIsImRlY2lzaW9uTm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJnZW5lcmF0aW9uIjoxLCJsYW5lIjoic2V0dGxlIiwibGVkZ2VyRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJvcGVyYXRpb25JZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNiIsInByb2Nlc3NFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMiIsInByb3RvY29sIjoyLCJyZXZpc2lvbiI6MSwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.bbb24635705076f3aab6674972b8ab3a5b66d8bb6808c834512bc69fc67c454d",
-                "nativeObservationReceipt": "ro2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZG9tYWluRGlnZXN0IjoiMTA4MzZjZDA2Y2Q2OTRhNWI3MmI3ZDZhZDY1NzIxNTBlN2I5YWE3OThlNGE0OWQ5NWY5OTFkMjE1MjQzMmZiNyIsImdlbmVyYXRpb24iOjEsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwib3BlcmF0aW9uSWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDYiLCJwcm9jZXNzRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJwcm90b2NvbCI6Miwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwic2NvcGVLaW5kIjoib3BlcmF0aW9uIiwic2NvcGVSZXZpc2lvbiI6MX0.68f0e4cb2b0b089642b71da7922f715071d3779e1d17313fb7fe247f3265854a"
-              }
-            }
-          }
+          "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
         }
       }
     },
@@ -180,102 +140,80 @@
         "rootId": "00000000-0000-4000-8000-000000000003",
         "lane": "work"
       }
-    },
-    {
-      "method": "decideBusinessBody",
-      "args": {
-        "protocol": 2,
-        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-        "processEpoch": "00000000-0000-4000-8000-000000000002",
-        "rootId": "00000000-0000-4000-8000-000000000003",
-        "operationId": "00000000-0000-4000-8000-000000000006",
-        "operationCapability": "co2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZ2VuZXJhdGlvbiI6MSwia2luZCI6InVuaXQiLCJsZWRnZXJFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbklkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyZXNvdXJjZUlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2Iiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd",
-        "consumerOwner": "00000000-0000-4000-8000-000000000005",
-        "decisionNonce": "00000000-0000-4000-8000-000000000004",
-        "lane": "settle",
-        "decision": "suppress"
-      }
-    },
-    {
-      "method": "sealResourceScope",
-      "args": {
-        "protocol": 2,
-        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-        "processEpoch": "00000000-0000-4000-8000-000000000002",
-        "rootId": "00000000-0000-4000-8000-000000000003",
-        "scope": {
-          "kind": "operation",
-          "operationId": "00000000-0000-4000-8000-000000000006",
-          "operationCapability": "co2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZ2VuZXJhdGlvbiI6MSwia2luZCI6InVuaXQiLCJsZWRnZXJFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbklkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyZXNvdXJjZUlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2Iiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd"
-        },
-        "brokerDisposition": "actual_futures_settled"
-      }
-    },
-    {
-      "method": "resourceSnapshot",
-      "args": {
-        "protocol": 2,
-        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-        "processEpoch": "00000000-0000-4000-8000-000000000002",
-        "rootId": "00000000-0000-4000-8000-000000000003",
-        "scope": {
-          "kind": "operation",
-          "operationId": "00000000-0000-4000-8000-000000000006",
-          "operationCapability": "co2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZ2VuZXJhdGlvbiI6MSwia2luZCI6InVuaXQiLCJsZWRnZXJFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbklkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyZXNvdXJjZUlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2Iiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd"
-        }
-      }
     }
   ],
   "projectionKeys": [
     "accepted",
     "acceptedThrough.work",
-    "actualActivities",
     "actualClosed",
+    "actualEndCount",
+    "actualSqlCommits",
+    "appWorkLogRowsCreated",
     "assignedSeq",
-    "backgroundRegistrationCount",
-    "backoffWrites",
-    "bodyLatch",
-    "bodyStartGrantCount",
+    "authPreparationCount",
+    "barrierCount",
+    "bodyCount",
+    "bootstrapCount",
+    "bootstrapVerifiedCount",
+    "campaignOutcomeWrites",
     "capacityWait",
-    "child",
     "code",
-    "delivery",
+    "completedControlResults",
+    "controlBootstrapCount",
+    "controlGetCount",
+    "controlRowsCreated",
+    "deadlockCount",
     "disposition",
-    "durableTicketCount",
-    "endAllowed",
+    "doubleStartCount",
+    "engineRootsAfter",
     "error",
-    "evaluationDemandPreserved",
-    "evaluationDoneSeq",
-    "evaluationReqSeq",
-    "evaluationScheduledThrough",
-    "finishSent",
-    "freshBodyCount",
-    "gcCount",
+    "evaluationEventCount",
+    "falseReleasedCount",
+    "fixedCampaignRoots",
+    "freshGrantCount",
     "grant",
-    "inboxAckCount",
+    "guardBypassCount",
+    "headCount",
+    "http206Count",
     "intentState",
-    "localOpLabel",
+    "lateWriteCount",
+    "legacyControlHistoryCleared",
+    "nativeAttachDbRows",
+    "newActivityUnregistered",
     "newAllocationCount",
+    "newIntentOnRetry",
+    "newWorkScheduled",
     "nextSeq.work",
-    "notRunAllowed",
-    "oldTicketTerminalOrCollected",
-    "outcomeState",
-    "parent",
-    "pendingOutcomeCount",
-    "pendingPreserved",
-    "platformSupport",
+    "normalJsonCount",
+    "normalOutboxChanged",
+    "participantCount",
+    "pendingAfterNormalSkip",
+    "pendingCleanupCount",
+    "pendingOwnerCount",
+    "permitCount",
+    "personalDataChanged",
+    "personalSaveCount",
+    "personalSyncHeld",
+    "personalWorkCompleted",
     "producerIntentOrdinal",
-    "proofReady",
+    "producerRowCount",
+    "productBodyCount",
     "receiptCount",
+    "releaseLogicalRequestCount",
     "replayed",
-    "retryAtMs",
+    "resourceGcCount",
     "retryCount",
-    "root",
-    "rootCountAfter",
-    "schedulerResult",
-    "schemaVersion",
-    "unresolvedNormalRoots",
-    "wireOperationIdIsUuid"
+    "rootCount",
+    "rootGcCount",
+    "rootRecreatedCount",
+    "serverCheckRecursion",
+    "sessionChanged",
+    "sharedBusinessCount",
+    "sharedWorkScheduled",
+    "startedBodyCount",
+    "suppressedBodyCount",
+    "transactionExecutorIdentityPreserved",
+    "unknownTreatedNotRun"
   ],
   "scenarios": [
     {
@@ -302,7 +240,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -334,16 +272,15 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
+            "code": "Coalesced",
             "grant": false,
-            "acceptedThrough.work": 1,
-            "evaluationReqSeq": 1
+            "acceptedThrough.work": 1
           }
         },
         {
@@ -366,9 +303,9 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 },
-                "consumption": "metadata_registered"
+                "consumption": "observed"
               }
             }
           },
@@ -396,7 +333,7 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
@@ -414,6 +351,9 @@
         "ios": {
           "mode": "runtime"
         }
+      },
+      "seed": {
+        "activeDriverOwnedByOtherRoot": true
       }
     },
     {
@@ -440,7 +380,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -477,16 +417,15 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
+            "code": "Coalesced",
             "grant": false,
-            "acceptedThrough.work": 1,
-            "evaluationReqSeq": 1
+            "acceptedThrough.work": 1
           }
         },
         {
@@ -509,16 +448,15 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
+            "code": "Coalesced",
             "grant": false,
-            "replayed": true,
-            "evaluationReqSeq": 1
+            "replayed": true
           }
         }
       ],
@@ -529,6 +467,9 @@
         "ios": {
           "mode": "runtime"
         }
+      },
+      "seed": {
+        "activeDriverOwnedByOtherRoot": true
       }
     },
     {
@@ -555,7 +496,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -587,16 +528,15 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
+            "code": "Coalesced",
             "grant": false,
-            "acceptedThrough.work": 1,
-            "evaluationReqSeq": 1
+            "acceptedThrough.work": 1
           }
         },
         {
@@ -619,9 +559,9 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 },
-                "consumption": "metadata_registered"
+                "consumption": "observed"
               }
             }
           },
@@ -654,7 +594,7 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
@@ -684,7 +624,7 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
@@ -702,6 +642,9 @@
         "ios": {
           "mode": "runtime"
         }
+      },
+      "seed": {
+        "activeDriverOwnedByOtherRoot": true
       }
     },
     {
@@ -728,7 +671,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -767,7 +710,7 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
@@ -775,8 +718,7 @@
           "expect": {
             "error": "StorageWait",
             "accepted": false,
-            "acceptedThrough.work": 0,
-            "evaluationReqSeq": 0
+            "acceptedThrough.work": 0
           }
         }
       ],
@@ -787,6 +729,9 @@
         "ios": {
           "mode": "runtime"
         }
+      },
+      "seed": {
+        "activeDriverOwnedByOtherRoot": true
       }
     },
     {
@@ -813,7 +758,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -851,159 +796,9 @@
         "ios": {
           "mode": "runtime"
         }
-      }
-    },
-    {
-      "name": "not_run_unused_reservation",
-      "seed": {
-        "child": "Reserved",
-        "outcomeRequired": true,
-        "bodyLatch": "suppressed",
-        "preparationEnded": true,
-        "childrenEnded": true,
-        "retryCount": 2,
-        "retryAtMs": 1234567
       },
-      "steps": [
-        {
-          "action": "register_original_operation",
-          "args": {},
-          "expect": {
-            "wireOperationIdIsUuid": true
-          }
-        },
-        {
-          "action": "native_suppress_business_body",
-          "args": {},
-          "expect": {
-            "bodyLatch": "suppressed"
-          }
-        },
-        {
-          "action": "seal_and_observe_operation",
-          "args": {},
-          "expect": {
-            "proofReady": true
-          }
-        },
-        {
-          "action": "end_unit_not_run",
-          "args": {
-            "reason": "reservation_unused"
-          },
-          "expect": {
-            "child": "Ended",
-            "outcomeState": "not_run",
-            "pendingOutcomeCount": 0,
-            "retryCount": 2,
-            "retryAtMs": 1234567
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      }
-    },
-    {
-      "name": "not_run_entered_prepared_skip",
       "seed": {
-        "child": "Running",
-        "nativeEntered": true,
-        "outcomeRequired": true,
-        "bodyLatch": "suppressed",
-        "preparationEnded": true,
-        "childrenEnded": true,
-        "retryCount": 2,
-        "retryAtMs": 1234567
-      },
-      "steps": [
-        {
-          "action": "register_original_operation",
-          "args": {},
-          "expect": {
-            "wireOperationIdIsUuid": true
-          }
-        },
-        {
-          "action": "native_suppress_business_body",
-          "args": {},
-          "expect": {
-            "bodyLatch": "suppressed"
-          }
-        },
-        {
-          "action": "seal_and_observe_operation",
-          "args": {},
-          "expect": {
-            "proofReady": true
-          }
-        },
-        {
-          "action": "end_unit_not_run",
-          "args": {
-            "reason": "prepared_skip"
-          },
-          "expect": {
-            "child": "Ended",
-            "outcomeState": "not_run",
-            "pendingOutcomeCount": 0,
-            "retryCount": 2,
-            "retryAtMs": 1234567
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      }
-    },
-    {
-      "name": "not_run_start_cancel_race_and_open_preparation",
-      "seed": {
-        "child": "Running",
-        "outcomeRequired": true
-      },
-      "steps": [
-        {
-          "action": "body_start_wins",
-          "args": {},
-          "expect": {
-            "notRunAllowed": false
-          }
-        },
-        {
-          "action": "attempt_not_run",
-          "args": {},
-          "expect": {
-            "error": "InvalidTransition",
-            "backoffWrites": 0
-          }
-        },
-        {
-          "action": "preparation_still_running",
-          "args": {},
-          "expect": {
-            "endAllowed": false,
-            "pendingPreserved": true
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
+        "activeDriverOwnedByOtherRoot": true
       }
     },
     {
@@ -1031,151 +826,13 @@
       }
     },
     {
-      "name": "old_valid_ticket_runs_once",
-      "seed": {
-        "schemaVersion": 1,
-        "delivery": "Pending",
-        "intent": "Current"
-      },
-      "steps": [
-        {
-          "action": "process_restart_migrate",
-          "args": {},
-          "expect": {
-            "schemaVersion": 2
-          }
-        },
-        {
-          "action": "claim_old_ticket",
-          "args": {},
-          "expect": {
-            "code": "Reserved",
-            "freshBodyCount": 0
-          }
-        },
-        {
-          "action": "enter_new_v2_and_start_body",
-          "args": {},
-          "expect": {
-            "freshBodyCount": 1
-          }
-        },
-        {
-          "action": "claim_old_ticket",
-          "args": {},
-          "expect": {
-            "code": "AlreadyClaimed",
-            "freshBodyCount": 1
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "unsupported_assertions",
-          "seed": {
-            "recoveryRegistered": false
-          },
-          "steps": [
-            {
-              "action": "process_restart_migrate",
-              "args": {},
-              "expect": {
-                "schemaVersion": 2
-              }
-            },
-            {
-              "action": "repair_old_ticket_without_wake",
-              "args": {},
-              "expect": {
-                "freshBodyCount": 0,
-                "durableTicketCount": 1,
-                "delivery": "Pending",
-                "schedulerResult": "ScheduleWait",
-                "platformSupport": "unsupported",
-                "backgroundRegistrationCount": 0
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "old_claimed_or_obsolete_ticket_does_not_run",
-      "seed": {
-        "schemaVersion": 1,
-        "delivery": "Claimed"
-      },
-      "steps": [
-        {
-          "action": "process_restart_migrate",
-          "args": {},
-          "expect": {
-            "oldTicketTerminalOrCollected": true
-          }
-        },
-        {
-          "action": "claim_old_ticket",
-          "args": {},
-          "expect": {
-            "freshBodyCount": 0
-          }
-        },
-        {
-          "action": "claim_obsolete_ticket",
-          "args": {},
-          "expect": {
-            "freshBodyCount": 0
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "unsupported_assertions",
-          "seed": {
-            "recoveryRegistered": false
-          },
-          "steps": [
-            {
-              "action": "process_restart_migrate",
-              "args": {},
-              "expect": {
-                "oldTicketTerminalOrCollected": true
-              }
-            },
-            {
-              "action": "repair_old_ticket_without_wake",
-              "args": {},
-              "expect": {
-                "freshBodyCount": 0,
-                "schedulerResult": "Ready",
-                "platformSupport": "unsupported",
-                "backgroundRegistrationCount": 0
-              }
-            },
-            {
-              "action": "observe_obsolete_ticket_without_wake",
-              "args": {},
-              "expect": {
-                "freshBodyCount": 0,
-                "backgroundRegistrationCount": 0
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
       "name": "receipt_slots_20000_and_cleanup_reserved",
       "seed": {
         "rootCount": 10000,
         "reservedReceiptSlots": 20000,
-        "receiptCount": 19999
+        "receiptCount": 19999,
+        "ownedInUsePermit": true,
+        "ownSettleHeadConsumedAckPending": true
       },
       "steps": [
         {
@@ -1195,7 +852,10 @@
         },
         {
           "action": "settle_existing_root",
-          "args": {},
+          "args": {
+            "resolveAndAckOriginalOwnHeadFirst": true,
+            "actualSqlJoined": true
+          },
           "expect": {
             "actualClosed": true,
             "receiptCount": 20000
@@ -1205,7 +865,7 @@
           "action": "ack_gc",
           "args": {},
           "expect": {
-            "capacityWait": false
+            "existingRootAdmissionRecovered": true
           }
         }
       ],
@@ -1242,7 +902,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -1274,16 +934,15 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
+            "code": "Coalesced",
             "grant": false,
-            "acceptedThrough.work": 1,
-            "evaluationReqSeq": 1
+            "acceptedThrough.work": 1
           }
         },
         {
@@ -1306,9 +965,9 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 },
-                "consumption": "metadata_registered"
+                "consumption": "observed"
               }
             }
           },
@@ -1336,7 +995,7 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
@@ -1373,15 +1032,14 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 1,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:1",
-                  "digest": "1d62427402dbd9758fd77d71fe1beebec272741f21fa6d0227f7aa7432565a11"
+                  "digest": "1b51bb3b579ae10cce3ef9b9bb7cbf582d1c64876beb35415da649b1cfd02cf4"
                 }
               }
             }
           },
           "expect": {
             "error": "Retired",
-            "newAllocationCount": 0,
-            "evaluationReqSeq": 1
+            "newAllocationCount": 0
           }
         }
       ],
@@ -1392,180 +1050,9 @@
         "ios": {
           "mode": "runtime"
         }
-      }
-    },
-    {
-      "name": "outcome_rollback_cancel_parent_end_restart",
-      "seed": {
-        "outcomeState": "unreported",
-        "outcome": "NoProgress",
-        "nowMs": 1000000,
-        "retryCount": 0
       },
-      "steps": [
-        {
-          "action": "outcome_rollback",
-          "args": {},
-          "expect": {
-            "outcomeState": "unreported",
-            "retryCount": 0
-          }
-        },
-        {
-          "action": "cancel_request",
-          "args": {},
-          "expect": {
-            "outcomeState": "unreported"
-          }
-        },
-        {
-          "action": "parent_actual_end",
-          "args": {},
-          "expect": {
-            "parent": "Ended",
-            "outcomeState": "unreported"
-          }
-        },
-        {
-          "action": "process_restart_migrate",
-          "args": {},
-          "expect": {
-            "outcomeState": "unreported"
-          }
-        },
-        {
-          "action": "scheduler_apply_outcome",
-          "args": {},
-          "expect": {
-            "outcomeState": "applied",
-            "retryCount": 1,
-            "retryAtMs": 1030000
-          }
-        },
-        {
-          "action": "scheduler_apply_outcome",
-          "args": {},
-          "expect": {
-            "retryCount": 1,
-            "retryAtMs": 1030000
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      }
-    },
-    {
-      "name": "last_settle_demand_crash_recovery",
       "seed": {
-        "uiCount": 0,
-        "workerCount": 0,
-        "intent": "None",
-        "recoveryRegistered": true
-      },
-      "steps": [
-        {
-          "action": "settle_creates_demand",
-          "args": {},
-          "expect": {
-            "evaluationReqSeq": 1
-          }
-        },
-        {
-          "action": "crash_before_kick",
-          "args": {},
-          "expect": {}
-        },
-        {
-          "action": "periodic_recovery",
-          "args": {},
-          "expect": {
-            "durableTicketCount": 1,
-            "evaluationScheduledThrough": 1,
-            "evaluationDoneSeq": 0
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "foreground_only_assertions",
-          "seed": {
-            "recoveryRegistered": false
-          },
-          "steps": [
-            {
-              "action": "settle_creates_demand",
-              "args": {},
-              "expect": {
-                "evaluationReqSeq": 1
-              }
-            },
-            {
-              "action": "crash_before_kick",
-              "args": {},
-              "expect": {}
-            },
-            {
-              "action": "observe_no_background_launch",
-              "args": {},
-              "expect": {
-                "durableTicketCount": 0,
-                "evaluationScheduledThrough": 0,
-                "evaluationDoneSeq": 0,
-                "evaluationDemandPreserved": true,
-                "backgroundRegistrationCount": 0,
-                "freshBodyCount": 0
-              }
-            },
-            {
-              "action": "foreground_resume_bootstrap_and_drain",
-              "args": {},
-              "expect": {
-                "durableTicketCount": 1,
-                "evaluationScheduledThrough": 0,
-                "evaluationDoneSeq": 0,
-                "evaluationDemandPreserved": true,
-                "schedulerResult": "ScheduleWait",
-                "backgroundRegistrationCount": 0
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "close_failure_is_not_resources_ended",
-      "seed": {
-        "storageLease": "unacknowledged",
-        "actualSqlRunning": true
-      },
-      "steps": [
-        {
-          "action": "finish_transport_after_close_failure",
-          "args": {},
-          "expect": {
-            "finishSent": true,
-            "root": "cleanupOnly",
-            "gcCount": 0,
-            "inboxAckCount": 0
-          }
-        }
-      ],
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
+        "activeDriverOwnedByOtherRoot": true
       }
     },
     {
@@ -1605,12 +1092,11 @@
       },
       "steps": [
         {
-          "action": "native_complete_evaluation",
+          "action": "native_complete_coalesced_request",
           "args": {},
           "expect": {
             "acceptedThrough.work": 1,
-            "receiptCount": 0,
-            "evaluationReqSeq": 1
+            "receiptCount": 0
           }
         },
         {
@@ -1654,7 +1140,7 @@
                 },
                 "expectedNext": 2,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -1688,18 +1174,20 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 2,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:2",
-                  "digest": "53b584839927c4054253e6698f2f65dc428f0a08a451238435e2c2d89f847578"
+                  "digest": "629561f41f47e4f088c5a544ba02a3732a0bcfce3d16c381765237f6fcf13cdf"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
-            "acceptedThrough.work": 2,
-            "evaluationReqSeq": 2
+            "code": "Coalesced",
+            "acceptedThrough.work": 2
           }
         }
-      ]
+      ],
+      "seed": {
+        "activeDriverOwnedByOtherRoot": true
+      }
     },
     {
       "name": "other_producer_wins_between_snapshot_and_stage",
@@ -1732,7 +1220,7 @@
           }
         },
         {
-          "action": "native_complete_evaluation",
+          "action": "native_complete_coalesced_request",
           "args": {},
           "expect": {
             "acceptedThrough.work": 1,
@@ -1760,7 +1248,7 @@
                 },
                 "expectedNext": 1,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -1815,7 +1303,7 @@
                 },
                 "expectedNext": 2,
                 "command": {
-                  "businessMethod": "requestEvaluation",
+                  "businessMethod": "enterOrCoalesceDriver",
                   "payload": {
                     "dbUuid": "00000000-0000-4000-8000-000000000007"
                   }
@@ -1849,23 +1337,25 @@
                   "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
                   "seq": 2,
                   "requestId": "r2:00000000-0000-4000-8000-000000000003:w:2",
-                  "digest": "53b584839927c4054253e6698f2f65dc428f0a08a451238435e2c2d89f847578"
+                  "digest": "629561f41f47e4f088c5a544ba02a3732a0bcfce3d16c381765237f6fcf13cdf"
                 }
               }
             }
           },
           "expect": {
-            "code": "Ready",
-            "acceptedThrough.work": 2,
-            "evaluationReqSeq": 2
+            "code": "Coalesced",
+            "acceptedThrough.work": 2
           }
         }
-      ]
+      ],
+      "seed": {
+        "activeDriverOwnedByOtherRoot": true
+      }
     },
     {
-      "name": "native_suppress_receipt_and_owner_observation_required",
+      "name": "auth_write_100008_controls_bound_to_real_sql",
       "seed": {
-        "bodyLatch": "neverStarted"
+        "activeDriverOwnedByOtherRoot": false
       },
       "platforms": {
         "android": {
@@ -1877,45 +1367,30 @@
       },
       "steps": [
         {
-          "action": "register_original_operation",
-          "args": {},
-          "expect": {
-            "wireOperationIdIsUuid": true
-          }
-        },
-        {
-          "action": "native_suppress_business_body",
-          "args": {},
-          "expect": {
-            "bodyLatch": "suppressed",
-            "bodyStartGrantCount": 0
-          }
-        },
-        {
-          "action": "seal_and_observe_operation",
-          "args": {},
-          "expect": {
-            "actualActivities": 0,
-            "proofReady": true
-          }
-        },
-        {
-          "action": "end_unit_not_run",
+          "action": "run_retained_auth_write_cycles",
           "args": {
-            "reason": "prepared_skip"
+            "cycles": 11112,
+            "bootstrapCountExcluded": true
           },
           "expect": {
-            "outcomeState": "not_run",
-            "backoffWrites": 0,
-            "pendingOutcomeCount": 0
+            "completedControlResults": 100008,
+            "actualSqlCommits": 11112,
+            "receiptCount": 0,
+            "headCount": 0,
+            "participantCount": 0,
+            "permitCount": 0,
+            "barrierCount": 0,
+            "evaluationEventCount": 0,
+            "rootCount": 1,
+            "producerRowCount": 2
           }
         }
       ]
     },
     {
-      "name": "body_start_suppress_cas_race",
+      "name": "normal_short_roots_1000_leave_zero",
       "seed": {
-        "bodyLatch": "neverStarted"
+        "activeDriverOwnedByOtherRoot": false
       },
       "platforms": {
         "android": {
@@ -1927,183 +1402,21 @@
       },
       "steps": [
         {
-          "action": "native_start_business_body",
-          "args": {},
-          "expect": {
-            "bodyLatch": "started",
-            "bodyStartGrantCount": 1
-          }
-        },
-        {
-          "action": "native_suppress_business_body",
-          "args": {},
-          "expect": {
-            "code": "AlreadyStarted",
-            "bodyStartGrantCount": 1
-          }
-        },
-        {
-          "action": "attempt_not_run",
-          "args": {},
-          "expect": {
-            "error": "BodyDecisionConflict",
-            "backoffWrites": 0
-          }
-        }
-      ]
-    },
-    {
-      "name": "spoofed_closed_strings_cannot_close_live_storage",
-      "seed": {
-        "storageLease": "active",
-        "actualSqlRunning": true
-      },
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      },
-      "steps": [
-        {
-          "action": "submit_caller_closed_only",
-          "args": {},
-          "expect": {
-            "error": "ProofUnavailable",
-            "root": "cleanupOnly",
-            "gcCount": 0
-          }
-        },
-        {
-          "action": "query_authoritative_resource_snapshot",
-          "args": {},
-          "expect": {
-            "proofReady": false,
-            "actualActivities": 1
-          }
-        },
-        {
-          "action": "actual_storage_owner_finishes",
-          "args": {},
-          "expect": {
-            "actualActivities": 0
-          }
-        },
-        {
-          "action": "seal_observe_and_close_root",
-          "args": {},
-          "expect": {
-            "root": "Closed",
-            "gcCount": 1
-          }
-        }
-      ]
-    },
-    {
-      "name": "stale_or_foreign_observation_receipt_rejected",
-      "seed": {},
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      },
-      "steps": [
-        {
-          "action": "seal_and_observe_operation",
-          "args": {},
-          "expect": {
-            "proofReady": true
-          }
-        },
-        {
-          "action": "replace_observation_scope_revision",
-          "args": {},
-          "expect": {
-            "proofReady": false
-          }
-        },
-        {
-          "action": "close_with_old_receipt",
-          "args": {},
-          "expect": {
-            "error": "ProofStale",
-            "gcCount": 0
-          }
-        },
-        {
-          "action": "close_with_other_consumer_receipt",
-          "args": {},
-          "expect": {
-            "error": "IntentOwnerMismatch",
-            "gcCount": 0
-          }
-        }
-      ]
-    },
-    {
-      "name": "normal_supported_resource_roots_do_not_accumulate",
-      "seed": {},
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      },
-      "steps": [
-        {
-          "action": "repeat_supported_root_lifetimes",
+          "action": "run_retained_normal_root_lifetimes",
           "args": {
             "count": 1000
           },
           "expect": {
             "engineRootsAfter": 0,
-            "unresolvedNormalRoots": 0,
-            "actualActivities": 0
+            "pendingOwnerCount": 0,
+            "pendingCleanupCount": 0,
+            "fixedCampaignRoots": 0
           }
         }
       ]
     },
     {
-      "name": "missing_coverage_does_not_fake_idle",
-      "seed": {
-        "coverage": "not_ready"
-      },
-      "platforms": {
-        "android": {
-          "mode": "runtime"
-        },
-        "ios": {
-          "mode": "runtime"
-        }
-      },
-      "steps": [
-        {
-          "action": "attempt_new_operation_grant",
-          "args": {},
-          "expect": {
-            "error": "ProofUnavailable",
-            "freshBodyCount": 0
-          }
-        },
-        {
-          "action": "submit_caller_closed_only",
-          "args": {},
-          "expect": {
-            "proofReady": false,
-            "gcCount": 0
-          }
-        }
-      ]
-    },
-    {
-      "name": "local_op_label_never_used_as_native_operation_id",
+      "name": "retired_tasks_and_all_old_tickets_never_initialize_control",
       "seed": {},
       "platforms": {
         "android": {
@@ -2115,19 +1428,346 @@
       },
       "steps": [
         {
-          "action": "register_original_operation",
+          "action": "deliver_removed_task_variants",
+          "args": {
+            "variants": [
+              "valid_pending",
+              "claimed",
+              "obsolete",
+              "duplicate",
+              "corrupt",
+              "missing_input"
+            ]
+          },
+          "expect": {
+            "productBodyCount": 0,
+            "controlGetCount": 0,
+            "controlBootstrapCount": 0,
+            "controlRowsCreated": 0,
+            "appWorkLogRowsCreated": 0,
+            "retryCount": 0,
+            "newWorkScheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "unselected_phone_all_three_native_gates",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "run_unselected_lifecycle",
+          "args": {
+            "entrances": [
+              "startup",
+              "resume",
+              "personal_notification",
+              "old_shared_work",
+              "personal_secure_reset"
+            ]
+          },
+          "expect": {
+            "http206Count": 0,
+            "bootstrapCount": 0,
+            "nativeAttachDbRows": 0,
+            "sharedWorkScheduled": 0,
+            "personalWorkCompleted": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "auth_preparation_does_not_require_active_consent",
+      "seed": {
+        "mayQueryServer": true,
+        "isSharingActive": false
+      },
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "prepare_selected_auth_then_check_server",
           "args": {},
           "expect": {
-            "localOpLabel": "op-1",
-            "wireOperationIdIsUuid": true
+            "authPreparationCount": 1,
+            "normalJsonCount": 0,
+            "sharedBusinessCount": 0,
+            "sharedWorkScheduled": 0,
+            "serverCheckRecursion": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_stop_reply_loss_retains_original_cleanup",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "acquire_protected_barrier",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "fail_protected_entry",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "drop_release_reply_after_real_commit",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "retry_original_release_intent",
+          "args": {},
+          "expect": {
+            "releaseLogicalRequestCount": 1,
+            "newIntentOnRetry": 0,
+            "pendingCleanupCount": 0,
+            "barrierCount": 0,
+            "bodyCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_stop_failure_is_pending_not_swallowed",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "acquire_protected_barrier",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "inject_release_rollback",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "finish_owner",
+          "args": {},
+          "expect": {
+            "pendingCleanupCount": 1,
+            "rootGcCount": 0,
+            "falseReleasedCount": 0
           }
         },
         {
-          "action": "submit_local_label_as_operation_id",
+          "action": "retry_original_release_intent",
           "args": {},
           "expect": {
-            "error": "Invalid",
-            "gcCount": 0
+            "releaseLogicalRequestCount": 1,
+            "pendingCleanupCount": 0,
+            "barrierCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "actual_sql_child_raw_future_and_finalizer_delay_gc",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "hold_related_actual_futures",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "timeout_outer_and_finish_transport",
+          "args": {},
+          "expect": {
+            "resourceGcCount": 0,
+            "actualEndCount": 0
+          }
+        },
+        {
+          "action": "try_final_gc_with_new_related_finalizer",
+          "args": {},
+          "expect": {
+            "resourceGcCount": 0,
+            "newActivityUnregistered": 0
+          }
+        },
+        {
+          "action": "complete_related_raw_futures_then_close",
+          "args": {},
+          "expect": {
+            "actualEndCount": 1,
+            "resourceGcCount": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "private_gateway_skip_and_start_cancel_race",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "run_private_gateway_races",
+          "args": {},
+          "expect": {
+            "suppressedBodyCount": 0,
+            "startedBodyCount": 1,
+            "doubleStartCount": 0,
+            "unknownTreatedNotRun": 0,
+            "pendingAfterNormalSkip": 0,
+            "campaignOutcomeWrites": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "original_revision_normal_writer_and_lock_order",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "hold_shared_http",
+          "args": {},
+          "expect": {
+            "personalSyncHeld": false
+          }
+        },
+        {
+          "action": "personal_read_save",
+          "args": {},
+          "expect": {
+            "personalSaveCount": 1
+          }
+        },
+        {
+          "action": "change_cancel_revision_only",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "attempt_late_db_publish",
+          "args": {},
+          "expect": {
+            "lateWriteCount": 0
+          }
+        },
+        {
+          "action": "exercise_account_change_native_drain_race",
+          "args": {},
+          "expect": {
+            "deadlockCount": 0,
+            "guardBypassCount": 0,
+            "transactionExecutorIdentityPreserved": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "closed_root_never_reopens_for_late_callback",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "finish_owned_scope_and_close_admission",
+          "args": {},
+          "expect": {}
+        },
+        {
+          "action": "late_scope_start_and_enter",
+          "args": {},
+          "expect": {
+            "freshGrantCount": 0,
+            "bodyCount": 0,
+            "rootRecreatedCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "updated_legacy_capacity_preserves_data",
+      "seed": {},
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "open_old_full_control_db_after_real_process_gone",
+          "args": {},
+          "expect": {
+            "legacyControlHistoryCleared": true,
+            "personalDataChanged": false,
+            "normalOutboxChanged": false,
+            "sessionChanged": false
+          }
+        },
+        {
+          "action": "verified_shared_bootstrap_and_write",
+          "args": {},
+          "expect": {
+            "bootstrapVerifiedCount": 1,
+            "actualSqlCommits": 1
           }
         }
       ]
@@ -2137,77 +1777,13 @@
     "schemaVersion": 2,
     "health": "Ready",
     "rootAttached": true,
-    "fixedNativeRootsReserved": 2,
-    "issuedTickets": "codec work/settle synthetic fixtures",
+    "activeDriverOwnedByOtherRoot": false,
+    "fixedCampaignRoots": 0,
+    "issuedTickets": "synthetic work/settle fixture tickets",
     "acceptedThrough.work": 0,
     "acceptedThrough.settle": 0,
-    "evaluationReqSeq": 0,
-    "receiptCount": 0
+    "receiptCount": 0,
+    "newAllocationCount": 0
   },
-  "contractRevision": 5,
-  "proofCapabilities": {
-    "operationId": "00000000-0000-4000-8000-000000000006",
-    "operationCapability": "co2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZ2VuZXJhdGlvbiI6MSwia2luZCI6InVuaXQiLCJsZWRnZXJFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbklkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyZXNvdXJjZUlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2Iiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd",
-    "bodyDecisionReceipt": "bd2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZGVjaXNpb24iOiJzdXBwcmVzcyIsImRlY2lzaW9uTm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJnZW5lcmF0aW9uIjoxLCJsYW5lIjoic2V0dGxlIiwibGVkZ2VyRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJvcGVyYXRpb25JZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNiIsInByb2Nlc3NFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMiIsInByb3RvY29sIjoyLCJyZXZpc2lvbiI6MSwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.bbb24635705076f3aab6674972b8ab3a5b66d8bb6808c834512bc69fc67c454d",
-    "nativeObservationReceipt": "ro2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZG9tYWluRGlnZXN0IjoiMTA4MzZjZDA2Y2Q2OTRhNWI3MmI3ZDZhZDY1NzIxNTBlN2I5YWE3OThlNGE0OWQ5NWY5OTFkMjE1MjQzMmZiNyIsImdlbmVyYXRpb24iOjEsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwib3BlcmF0aW9uSWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDYiLCJwcm9jZXNzRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJwcm90b2NvbCI6Miwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwic2NvcGVLaW5kIjoib3BlcmF0aW9uIiwic2NvcGVSZXZpc2lvbiI6MX0.68f0e4cb2b0b089642b71da7922f715071d3779e1d17313fb7fe247f3265854a",
-    "syntheticOnly": true
-  },
-  "schemaRevision": 5,
-  "proofCodec": [
-    {
-      "prefix": "co2",
-      "claims": {
-        "protocol": 2,
-        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-        "processEpoch": "00000000-0000-4000-8000-000000000002",
-        "rootId": "00000000-0000-4000-8000-000000000003",
-        "generation": 1,
-        "operationId": "00000000-0000-4000-8000-000000000006",
-        "consumerOwner": "00000000-0000-4000-8000-000000000005",
-        "resourceId": "00000000-0000-4000-8000-000000000006",
-        "kind": "unit",
-        "producer": "dartRoot"
-      },
-      "canonical": "{\"consumerOwner\":\"00000000-0000-4000-8000-000000000005\",\"generation\":1,\"kind\":\"unit\",\"ledgerEpoch\":\"00000000-0000-4000-8000-000000000001\",\"operationId\":\"00000000-0000-4000-8000-000000000006\",\"processEpoch\":\"00000000-0000-4000-8000-000000000002\",\"producer\":\"dartRoot\",\"protocol\":2,\"resourceId\":\"00000000-0000-4000-8000-000000000006\",\"rootId\":\"00000000-0000-4000-8000-000000000003\"}",
-      "mac": "771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd",
-      "token": "co2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZ2VuZXJhdGlvbiI6MSwia2luZCI6InVuaXQiLCJsZWRnZXJFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbklkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyZXNvdXJjZUlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2Iiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.771735c959db4f34f6241266da29384aba90aeb0a15ad9f1a3696a4a7a2494dd"
-    },
-    {
-      "prefix": "bd2",
-      "claims": {
-        "protocol": 2,
-        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-        "processEpoch": "00000000-0000-4000-8000-000000000002",
-        "rootId": "00000000-0000-4000-8000-000000000003",
-        "generation": 1,
-        "operationId": "00000000-0000-4000-8000-000000000006",
-        "consumerOwner": "00000000-0000-4000-8000-000000000005",
-        "lane": "settle",
-        "decision": "suppress",
-        "decisionNonce": "00000000-0000-4000-8000-000000000004",
-        "revision": 1
-      },
-      "canonical": "{\"consumerOwner\":\"00000000-0000-4000-8000-000000000005\",\"decision\":\"suppress\",\"decisionNonce\":\"00000000-0000-4000-8000-000000000004\",\"generation\":1,\"lane\":\"settle\",\"ledgerEpoch\":\"00000000-0000-4000-8000-000000000001\",\"operationId\":\"00000000-0000-4000-8000-000000000006\",\"processEpoch\":\"00000000-0000-4000-8000-000000000002\",\"protocol\":2,\"revision\":1,\"rootId\":\"00000000-0000-4000-8000-000000000003\"}",
-      "mac": "bbb24635705076f3aab6674972b8ab3a5b66d8bb6808c834512bc69fc67c454d",
-      "token": "bd2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZGVjaXNpb24iOiJzdXBwcmVzcyIsImRlY2lzaW9uTm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJnZW5lcmF0aW9uIjoxLCJsYW5lIjoic2V0dGxlIiwibGVkZ2VyRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJvcGVyYXRpb25JZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNiIsInByb2Nlc3NFcG9jaCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMiIsInByb3RvY29sIjoyLCJyZXZpc2lvbiI6MSwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.bbb24635705076f3aab6674972b8ab3a5b66d8bb6808c834512bc69fc67c454d"
-    },
-    {
-      "prefix": "ro2",
-      "claims": {
-        "protocol": 2,
-        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
-        "processEpoch": "00000000-0000-4000-8000-000000000002",
-        "rootId": "00000000-0000-4000-8000-000000000003",
-        "generation": 1,
-        "operationId": "00000000-0000-4000-8000-000000000006",
-        "consumerOwner": "00000000-0000-4000-8000-000000000005",
-        "scopeKind": "operation",
-        "scopeRevision": 1,
-        "domainDigest": "10836cd06cd694a5b72b7d6ad6572150e7b9aa798e4a49d95f991d2152432fb7"
-      },
-      "canonical": "{\"consumerOwner\":\"00000000-0000-4000-8000-000000000005\",\"domainDigest\":\"10836cd06cd694a5b72b7d6ad6572150e7b9aa798e4a49d95f991d2152432fb7\",\"generation\":1,\"ledgerEpoch\":\"00000000-0000-4000-8000-000000000001\",\"operationId\":\"00000000-0000-4000-8000-000000000006\",\"processEpoch\":\"00000000-0000-4000-8000-000000000002\",\"protocol\":2,\"rootId\":\"00000000-0000-4000-8000-000000000003\",\"scopeKind\":\"operation\",\"scopeRevision\":1}",
-      "mac": "68f0e4cb2b0b089642b71da7922f715071d3779e1d17313fb7fe247f3265854a",
-      "token": "ro2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiZG9tYWluRGlnZXN0IjoiMTA4MzZjZDA2Y2Q2OTRhNWI3MmI3ZDZhZDY1NzIxNTBlN2I5YWE3OThlNGE0OWQ5NWY5OTFkMjE1MjQzMmZiNyIsImdlbmVyYXRpb24iOjEsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwib3BlcmF0aW9uSWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDYiLCJwcm9jZXNzRXBvY2giOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJwcm90b2NvbCI6Miwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwic2NvcGVLaW5kIjoib3BlcmF0aW9uIiwic2NvcGVSZXZpc2lvbiI6MX0.68f0e4cb2b0b089642b71da7922f715071d3779e1d17313fb7fe247f3265854a"
-    }
-  ]
+  "contractRevision": "optlink-1"
 }

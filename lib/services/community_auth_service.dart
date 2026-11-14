@@ -1,3 +1,4 @@
+import '../community/diagnostics/runtime_diagnostics.dart';
 import 'app_platform_capabilities.dart';
 import '../community/gate/status_read_cache.dart';
 import 'app_storage_scope.dart';
@@ -88,6 +89,13 @@ class CommunityAuthState {
     this.notice,
     this.noticeSerial = 0,
   });
+}
+
+// Keep the public ValueNotifier API; only its own subclass inspects listener
+// ownership, avoiding protected ChangeNotifier state outside the notifier.
+class _PresentationStateNotifier extends ValueNotifier<CommunityAuthState> {
+  _PresentationStateNotifier(super.value);
+  bool get observed => hasListeners;
 }
 
 /// 복귀 링크 처리 결과(테스트·로그용).
@@ -218,7 +226,7 @@ class CommunityAuthService {
        _now = now ?? DateTime.now,
        _random = random,
        _timeout = timeout,
-       state = ValueNotifier(
+       state = _PresentationStateNotifier(
          CommunityAuthState(
            (config ?? CommunityAuthConfig.fromEnvironment).isConfigured
                ? CommunityAccountPhase.disconnected
@@ -240,33 +248,45 @@ class CommunityAuthService {
     Future<void> Function() effect, {
     Future<void> Function()? whenNoSession,
   }) async {
-    if (sessionTransitions == null &&
-        change.target.phase == AuthPhase.loggedOut) {
-      final String? raw;
-      try {
-        raw = await _storage.read(key: sessionKey);
-      } catch (_) {
-        throw const AuthStorageWait();
-      }
-      if (raw == null) {
-        await whenNoSession?.call();
-        return;
-      }
-    }
-    await AuthProductLifecycle.ensureInstalled();
-    final transitions = sessionTransitions;
-    if (transitions == null) {
-      throw const AuthFenceWait('transition_provider_unavailable');
-    }
-    StatusReadCache.shared.invalidate();
+    _sessionChanges++;
     try {
-      await transitions.apply(
-        change,
-        effect: effect,
-        readSession: externalAuthSession,
-      );
-    } finally {
+      if (sessionTransitions == null &&
+          change.target.phase == AuthPhase.loggedOut) {
+        final String? raw;
+        try {
+          raw = await _storage.read(key: sessionKey);
+        } catch (_) {
+          throw const AuthStorageWait();
+        }
+        if (raw == null) {
+          await whenNoSession?.call();
+          return;
+        }
+      }
+      await AuthProductLifecycle.ensureInstalled();
+      final transitions = sessionTransitions;
+      if (transitions == null) {
+        throw const AuthFenceWait('transition_provider_unavailable');
+      }
       StatusReadCache.shared.invalidate();
+      try {
+        await transitions.apply(
+          change,
+          effect: effect,
+          readSession: externalAuthSession,
+        );
+      } finally {
+        StatusReadCache.shared.invalidate();
+      }
+    } finally {
+      _sessionChanges--;
+      if (_sessionChanges == 0 && _installationRecheckPending) {
+        _installationRecheckPending = false;
+        if (state.value.phase == CommunityAccountPhase.preparing &&
+            _presentationObserved) {
+          unawaited(recheckPreparation());
+        }
+      }
     }
   }
 
@@ -322,19 +342,159 @@ class CommunityAuthService {
 
   // ── 상태 ──────────────────────────────────────────────────
 
-  /// 저장소에서 상태를 다시 읽는다(앱 시작·설정 화면 진입).
-  Future<void> load() async {
+  Future<void>? _preparationFlight;
+  int? _flightIdentityRevision;
+  int? _flightScopeRevision;
+  AuthSessionTransitions? _flightProducer;
+  int _preparationScopeRevision = 0;
+  int _sessionChanges = 0;
+  bool _installationRecheckPending = false;
+  StreamSubscription<AuthProductInstallation>? _installationWatch;
+  int? _watchIdentityRevision;
+  int? _watchScopeRevision;
+
+  /// DB/mode owner calls this before replacing its scope. A late preparation
+  /// result cannot publish into the new scope; no credential is changed here.
+  void invalidatePreparation() {
+    _preparationScopeRevision++;
+    final watch = _installationWatch;
+    _installationWatch = null;
+    if (watch != null) unawaited(watch.cancel());
+  }
+
+  bool get _presentationObserved {
+    final notifier = state;
+    return notifier is _PresentationStateNotifier && notifier.observed;
+  }
+
+  bool get _interactiveLogin =>
+      _candidate != null ||
+      const {
+        CommunityAccountPhase.awaitingBrowser,
+        CommunityAccountPhase.exchanging,
+        CommunityAccountPhase.confirmRequired,
+      }.contains(state.value.phase);
+
+  void _watchInstallation() {
+    if (_installationWatch != null &&
+        _watchIdentityRevision == _accountIdentityRevision &&
+        _watchScopeRevision == _preparationScopeRevision) {
+      return;
+    }
+    final old = _installationWatch;
+    if (old != null) unawaited(old.cancel());
+    final identityRevision = _accountIdentityRevision;
+    final scopeRevision = _preparationScopeRevision;
+    _watchIdentityRevision = identityRevision;
+    _watchScopeRevision = scopeRevision;
+    final weak = WeakReference(this);
+    late final StreamSubscription<AuthProductInstallation> watch;
+    watch = AuthProductLifecycle.installations.listen((installation) {
+      final service = weak.target;
+      // This subscription repairs observable presentation, not background auth
+      // authority. Detached/disposed views need no retained service or I/O.
+      if (service == null ||
+          !service._presentationObserved ||
+          service._accountIdentityRevision != identityRevision ||
+          service._preparationScopeRevision != scopeRevision) {
+        unawaited(watch.cancel());
+        if (service != null && identical(service._installationWatch, watch)) {
+          service._installationWatch = null;
+        }
+        return;
+      }
+      if (!installation.isCurrent ||
+          service.state.value.phase != CommunityAccountPhase.preparing) {
+        return;
+      }
+      if (service._sessionChanges != 0) {
+        service._installationRecheckPending = true;
+        return;
+      }
+      // An ongoing load already joins that installation and startup recovery.
+      if (service._preparationFlight != null) return;
+      unawaited(service.recheckPreparation());
+    });
+    _installationWatch = watch;
+  }
+
+  /// All UI/load/install-success entrances share the actual recovery flight.
+  Future<void> load() => recheckPreparation();
+
+  Future<void> recheckPreparation() {
+    final running = _preparationFlight;
+    final revision = _accountIdentityRevision;
+    final scopeRevision = _preparationScopeRevision;
+    final producer = sessionTransitions;
+    if (running != null &&
+        _flightIdentityRevision == revision &&
+        _flightScopeRevision == scopeRevision &&
+        (_flightProducer == null || identical(_flightProducer, producer))) {
+      return running;
+    }
+    _flightIdentityRevision = revision;
+    _flightScopeRevision = scopeRevision;
+    _flightProducer = producer;
+    late final Future<void> flight;
+    flight = () async {
+      try {
+        await _loadPreparation(revision, scopeRevision, producer);
+      } finally {
+        if (identical(_preparationFlight, flight)) _preparationFlight = null;
+      }
+    }();
+    _preparationFlight = flight;
+    return flight;
+  }
+
+  bool _sameSession(_StoredSession? a, _StoredSession? b) =>
+      a?.userId == b?.userId &&
+      a?.loginInstance == b?.loginInstance &&
+      a?.isActive == b?.isActive;
+
+  Future<void> _loadPreparation(
+    int revision,
+    int scopeRevision,
+    AuthSessionTransitions? originalProducer,
+  ) async {
+    bool current() =>
+        _sessionChanges == 0 &&
+        revision == _accountIdentityRevision &&
+        scopeRevision == _preparationScopeRevision &&
+        !_interactiveLogin;
+    _StoredSession? original;
+    var readIdentity = false;
     try {
+      try {
+        original = await _readSession();
+      } on AuthFenceWait {
+        rethrow;
+      } catch (_) {
+        throw const AuthStorageWait();
+      }
+      readIdentity = true;
+      if (!current()) return;
       final recovery = await AuthProductLifecycle.start(
         readSession: externalAuthSession,
         transitions: _sessionTransitions,
       );
+      final verifiedProducer = sessionTransitions;
+      if (!current() ||
+          (originalProducer != null &&
+              !identical(originalProducer, verifiedProducer))) {
+        return;
+      }
       if (recovery == AuthStartupRecovery.unavailable) {
-        await _emitStartupWait();
+        await _emitStartupWait(current, original, readIdentity);
         return;
       }
       if (recovery == AuthStartupRecovery.pending) {
         final session = await _readSession();
+        if (!current() ||
+            !_sameSession(original, session) ||
+            !identical(verifiedProducer, sessionTransitions)) {
+          return;
+        }
         _emit(
           CommunityAccountPhase.reauthRequired,
           account: session?.info,
@@ -343,10 +503,14 @@ class CommunityAuthService {
         return;
       }
       await _retireForeignSession();
-      if (_candidate != null) return; // 확인 대기 중이면 그대로 둔다.
-      if (state.value.phase == CommunityAccountPhase.exchanging) return;
+      if (!current()) return;
       final pending = await _readPending();
       final session = await _readSession();
+      if (!current() ||
+          !_sameSession(original, session) ||
+          !identical(verifiedProducer, sessionTransitions)) {
+        return;
+      }
       if (config.isConfigured &&
           pending != null &&
           !_isPendingExpired(pending) &&
@@ -354,24 +518,40 @@ class CommunityAuthService {
         _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
         return;
       }
-      await _emitBase();
-    } on AuthFenceWait {
-      // Startup observes unavailable/pending protection; it must not abort the
-      // app's Future.wait or mutate credentials to make installation succeed.
-      // Identity-changing entrances still call ensureInstalled and propagate
-      // their typed Wait, so a later explicit operation can retry safely.
-      await _emitStartupWait();
+      _emitBaseSession(session);
+    } on AuthFenceWait catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authRecovery,
+        RuntimeDiagStage.observed,
+        code: error.code,
+      );
+      await _emitStartupWait(current, original, readIdentity);
     }
   }
 
-  Future<void> _emitStartupWait() async {
-    // Preserve an explicit login/candidate already in progress, as load does on
-    // the normal path. Its eventual credential commit still retries installation.
-    if (_candidate != null ||
-        state.value.phase == CommunityAccountPhase.exchanging) {
+  Future<void> _emitStartupWait(
+    bool Function() current,
+    _StoredSession? original,
+    bool readIdentity,
+  ) async {
+    if (!current()) return;
+    _StoredSession? session;
+    try {
+      session = await _readSession(); // presentation only; never cleanup/write
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authRecovery,
+        RuntimeDiagStage.error,
+        code: 'StorageWait',
+        error: error,
+      );
+      // Unreadable is neither logged out nor connected. Keep a retryable wait
+      // without fabricating an identity or cleaning up credentials.
+      if (!current()) return;
+    }
+    if (!current() || (readIdentity && !_sameSession(original, session))) {
       return;
     }
-    final session = await _readSession(); // presentation only; no cleanup/write
     _emit(
       config.isConfigured
           ? CommunityAccountPhase.preparing
@@ -379,8 +559,9 @@ class CommunityAuthService {
       account: config.isConfigured ? session?.info : null,
       notice: isIosApp
           ? iosCommunityUnavailableMessage
-          : '계정 연결 준비가 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.',
+          : '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
     );
+    if (config.isConfigured) _watchInstallation();
   }
 
   void _emit(
@@ -389,6 +570,11 @@ class CommunityAuthService {
     CommunityCandidate? candidate,
     String? notice,
   }) {
+    if (phase != CommunityAccountPhase.preparing) {
+      final watch = _installationWatch;
+      _installationWatch = null;
+      if (watch != null) unawaited(watch.cancel());
+    }
     if (notice != null) _noticeSerial++;
     state.value = CommunityAuthState(
       phase,
@@ -417,6 +603,14 @@ class CommunityAuthService {
       return;
     }
     final session = await _readSession();
+    _emitBaseSession(session, notice: notice);
+  }
+
+  void _emitBaseSession(_StoredSession? session, {String? notice}) {
+    if (!config.isConfigured) {
+      _emit(CommunityAccountPhase.unconfigured, notice: notice);
+      return;
+    }
     if (session == null) {
       _emit(CommunityAccountPhase.disconnected, notice: notice);
     } else if (session.reauthRequired || _hasForeignIssuer(session)) {
