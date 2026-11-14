@@ -222,6 +222,12 @@ void main() {
         final healed = await snapshotRows();
         expect(healed['participant'], 0);
         expect(healed['permit'], 0);
+        var next = 0;
+        await M1fAuthBusinessUnits(client: client, broker: broker, newId: controlV2NewNonce)
+            .withUnit<void>(_uuid, (_) async { next++; });
+        expect(next, 1);
+        expect(await store!.db.query('probe'), hasLength(1));
+        expect(client.transport.pendingCount, 0);
       });
     }
   });
@@ -276,11 +282,15 @@ void main() {
           hasLength(1),
         );
         expect(bodies, 1);
+        await protection.releaseBarrier(grant); // fresh settle request also progresses
+        expect(client.transport.pendingCount, 0);
+        expect((await snapshotRows())['barrier'], 0);
       });
     }
   });
 
-  group('forged abandonWrite replies are rejected at the transport entry', () {    for (final code in ['Busy', 'Ended', 'Granted']) {
+  group('forged abandonWrite replies are rejected at the transport entry', () {
+    for (final code in ['Busy', 'Ended', 'Granted']) {
       test('abandonWrite forged as $code throws, nothing is marked closed', () async {
         await bootstrap();
         final consumer = controlV2NewNonce();
@@ -408,6 +418,14 @@ void main() {
       invoke.forgeBusiness = null;
       invoke.forgeGrant = null;
       expect(bodies, 0);
+      await client.transport.retryPendingRequests();
+      expect(client.transport.pendingCount, 0);
+      expect((await raw('heartbeat', {'handle': handle!})).code, 'Running',
+        reason: 'next fresh request in the same work lane must progress');
+      expect(client.transport.pendingCount, 0);
+      expect(await executor.closeParticipant(op!, 'yield'), true);
+      expect((await raw('end', {'handle': handle!})).code, 'Ended');
+      expect((await snapshotRows())['participant'], 0);
       // Retries reuse the same intent: exactly one enterUnit was staged.
       expect(
         invoke.businessByNonce.values.where((m) => m == 'enterUnit'),

@@ -1,3 +1,9 @@
+## 2026-11-15 — 이식 시험의 원 cleanup·다음 lane 요청 보강
+
+- native483 pin에서 자동 Ended와 원 cleanup 확인을 구분하도록 예약 관측3곳을 바꿨다. 원 row를 남긴 뒤 같은 소비자의 end·ACK로0이 되는 전이를 추가했다. 계약 CORRECTION-45 item4에 따른 변경 전후표를 보존했다.
+- malformed/위조 해소 뒤 같은 lane의 새 요청이 실제 진행함을 단언하고, D1에 남은 원 예약도 최종 cleanup0까지 확인했다. 원 SQL/body를 재실행하지 않는다.
+- GC 후보 선별11건과 P3 추가8건이 통과했고 변경4파일 분석0을 확인했다. 전체 PORT 전수·아직 미수리인 permit 확인 flag·기기 시험의 완료로 세지 않는다.
+
 ## 2026-11-15 — 보존 원 서명의 F 부분 연속성 검사
 
 - UPLOAD readonly snapshot/원 signing stream을 소비해 기존 공개 JWK로 P-256/SHA256/P1363 서명을 실제 검증한다. canonical JWK 지문·원 session scope·counter를 따로 확인하고 키와 원 A/F를 다시 대조한다. 키 생성·순번 할당·재서명·HTTP는 하지 않는다.

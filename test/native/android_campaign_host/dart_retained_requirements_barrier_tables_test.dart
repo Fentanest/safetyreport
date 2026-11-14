@@ -677,10 +677,13 @@ void main() {
       expect(stop.code, 'Held');
       // The held stop revokes the open reservation: entering it is refused
       // and no body can run under it.
-      await expectLater(
-        raw('enterUnit', {'handle': child.data['handle']}, consumer),
-        throwsA(isA<ControlError>()),
-      );
+      final late = await raw('enterUnit', {'handle': child.data['handle']}, consumer);
+      expect(late.code, 'Ended');
+      expect(late.grant, false);
+      expect((await rows())['participant'], 2);
+      // Confirm the original unused child before the parent's terminal GC.
+      expect((await raw('end', {'handle': child.data['handle']}, consumer)).code, 'Ended');
+      expect((await rows())['participant'], 1);
       await raw('releaseStop', {
         'barrierId': stop.data['barrierId'],
         'ownerId': 'o1',

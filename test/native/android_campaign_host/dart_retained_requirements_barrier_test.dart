@@ -789,24 +789,14 @@ void main() {
           'ttlMs': 5000,
         }, stopper);
         expect(stop.code, 'Held');
-        // The stop already ended the unentered reservation (never_entered)
-        // and the native side collected it: a late enter is unknown, and
-        // there is nothing left to end. Contrast T04 (entered driver):
-        // the participant row stays until its own end.
-        await expectLater(
-          raw('enterUnit', {'handle': handle!}, consumer),
-          throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
-          ),
-        );
+        // CORRECTION-45 item4: automatic never_entered is not original
+        // cleanup confirmation. Original end must still confirm its own row.
+        final late = await raw('enterUnit', {'handle': handle!}, consumer);
+        expect(late.code, 'Ended');
+        expect(late.grant, false);
+        expect((await rows())['participant'], 1);
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
         expect((await rows())['participant'], 0);
-        // No row to end: the unentered reservation left no endable state.
-        await expectLater(
-          raw('end', {'handle': handle!}, consumer),
-          throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
-          ),
-        );
       },
     );
 
@@ -856,6 +846,9 @@ void main() {
           (await raw('end', {'handle': second!}, consumer)).code,
           'Ended',
         );
+        expect((await rows())['participant'], 1,
+          reason: 'first auto-Ended reservation still owns cleanup');
+        expect((await raw('end', {'handle': first!}, consumer)).code, 'Ended');
         expect((await rows())['participant'], 0);
       },
     );
