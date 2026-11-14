@@ -102,19 +102,46 @@ void main() {
   });
 
   test(
-    'D83 manual and automatic deny before body/API, preserve both DBs/queue/cursor; local viewing works',
+    'D220 hold blocks shared start but personal runs; engine still refuses shared entry',
     () async {
+      // D220(D83 대체): 보류 중에도 개인 동기화는 돈다. 공유 run만 거절한다.
+      // 엔진 층(SyncEngine.start·자동 drain)의 "보류 중 개인 수집 3건"은 전송
+      // 갈래의 personal_sync_entry 시험이 실제 진입으로 지킨다. 여기서는
+      // admission 층과 화면 안내 문구, 공유 진입 거부를 단언한다.
       await control('B', true);
+      expect(
+        await SyncOperationAdmission.runPersonal(
+          () async => 'personal-ok',
+          'busy',
+          openStore: () async => store,
+        ),
+        'personal-ok',
+      );
+      await expectLater(
+        SyncOperationAdmission.run(
+          () async => 'x',
+          'busy',
+          openStore: () async => store,
+        ),
+        throwsA(
+          isA<SyncAdmissionDenied>().having(
+            (e) => e.reason,
+            'reason',
+            SyncAdmissionReason.ownershipBlocked,
+          ),
+        ),
+      );
+      expect(
+        SyncAdmissionDenied.ownershipMessage,
+        '공유만 보류됐어요. 운영자에게 문의해 주세요. 신고 조회·동기화는 그대로 쓸 수 있어요.',
+      );
       final personal = await LocalDbService.db;
       final before = await personal.rawQuery('SELECT * FROM reports');
       final metadata = await personal.query('sync_meta');
       final shared = await store.db.rawQuery('SELECT total_changes() n');
       final result = await SyncEngine.start();
       expect(result.admissionReason, SyncAdmissionReason.ownershipBlocked);
-      expect(
-        result.errorMessage,
-        '공유만 보류됐어요. 운영자에게 문의해 주세요. 신고 조회·동기화는 그대로 쓸 수 있어요.',
-      );
+      expect(result.errorMessage, SyncAdmissionDenied.ownershipMessage);
       final events = <SyncEvent>[];
       final sub = SyncEngine.events.listen(events.add);
       expect(
@@ -141,6 +168,41 @@ void main() {
         StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
         ['SPP-synthetic'],
       );
+    },
+  );
+
+  test(
+    'D220 in-flight personal run is not stopped by a hold; shared run stops at a safe point',
+    () async {
+      // 진행 중이던 개인 owner가 소유 보류로 중단되지 않는다(공유 run은 중단).
+      await control('B', false);
+      Future<String> personalRun() => SyncOperationAdmission.runPersonal(
+        () async {
+          await SyncOperationAdmission.checkOwnership();
+          await control('B', true);
+          await SyncOperationAdmission.checkOwnership();
+          await control('B', false);
+          await SyncOperationAdmission.checkOwnership();
+          return 'personal-done';
+        },
+        'busy',
+        openStore: () async => store,
+      );
+      expect(await personalRun(), 'personal-done');
+      await expectLater(
+        SyncOperationAdmission.run(
+          () async {
+            await SyncOperationAdmission.checkOwnership();
+            await control('B', true);
+            await SyncOperationAdmission.checkOwnership();
+            return 'unreached';
+          },
+          'busy',
+          openStore: () async => store,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      await control('B', false);
     },
   );
 
