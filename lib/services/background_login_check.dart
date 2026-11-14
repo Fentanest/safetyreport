@@ -360,13 +360,37 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
     if (task == diagnosticsTaskName) {
       // 연동을 선택하지 않은 폰은 진단 전송을 시작하지 않는다(206 요청 0).
-      if (!await mayQuerySharingBackground()) return 'not_eligible';
+      // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
+      final bool mayQuery;
+      try {
+        mayQuery = await mayQuerySharingBackground();
+      } catch (_) {
+        return 'deferred';
+      }
+      if (!mayQuery) return 'not_eligible';
       final result = await DiagnosticsDelivery.runForApp();
       return result == 'waiting_auth' ? 'deferred' : result;
     }
     if (task == communityStatusTaskName) return await runCommunityStatusTask();
     if (task == CommunityReset.retryTask) {
       final store = await CommunityStore.open();
+      // 철회 재시도도 공유 판정 문 뒤에 둔다(P2-4b). 진행 중인 철회는 표시가
+      // 남아 있어 문을 통과한다. 판정을 읽지 못하면 다음 기회에 다시 본다.
+      bool mayQuery = false;
+      try {
+        mayQuery = await mayQuerySharingBackground();
+      } catch (_) {
+        return 'deferred';
+      }
+      if (!mayQuery) {
+        bool hasPendingRevoke = false;
+        try {
+          hasPendingRevoke = await CommunityReset.pending(store) != null;
+        } catch (_) {
+          return 'deferred';
+        }
+        if (!hasPendingRevoke) return 'executed';
+      }
       await CommunityReset.attempt(store, fromWorker: true);
       return 'executed';
     }
@@ -400,7 +424,15 @@ Future<String> runCommunityStatusTask({
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return 'bootstrap_failed';
     // 연동을 선택하지 않은 폰은 중앙 상태 확인을 시작하지 않는다(206 요청 0).
-    if (!await mayQuerySharingBackground(openStore: () async => store)) {
+    // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
+    final bool mayQuery;
+    try {
+      mayQuery =
+          await mayQuerySharingBackground(openStore: () async => store);
+    } catch (_) {
+      return 'deferred';
+    }
+    if (!mayQuery) {
       return 'not_eligible';
     }
     final gate =

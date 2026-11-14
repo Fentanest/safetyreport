@@ -197,24 +197,22 @@ Future<void> installSharingScope({
 
 /// 백그라운드 예약 진입용 may-query (gate 객체 없이 로컬만 읽는다).
 /// 선택·과거 동의 기록이 없으면 206 요청·진단·상태 확인을 시작하지 않는다.
+/// 읽기에 실패하면 false로 덮지 않고 예외를 그대로 낸다 — 호출자는 "확인 못 함"을
+/// 재시도 쪽으로 닫는다(P2-5). 조용히 연동 안 함으로 바꾸지 않는다.
 Future<bool> mayQuerySharingBackground({
   Future<CommunityStore?> Function()? openStore,
 }) async {
-  try {
-    final store = await (openStore?.call() ?? CommunityStore.open());
-    if (store == null) return false;
-    final service = SharingStatusService(
-      priorConsentEvidence: () => sharingConsentEvidence(
-        store: store,
-        dbOwner: LocalDbService.dbOwner,
-        sessionFingerprint: () =>
-            CommunityAuthService.instance.sessionFingerprint(),
-      ),
-    );
-    return await service.mayQueryServer();
-  } catch (_) {
-    return false;
-  }
+  final store = await (openStore?.call() ?? CommunityStore.open());
+  if (store == null) throw StateError('공유 판정을 읽지 못했어요.');
+  final service = SharingStatusService(
+    priorConsentEvidence: () => sharingConsentEvidence(
+      store: store,
+      dbOwner: LocalDbService.dbOwner,
+      sessionFingerprint: () =>
+          CommunityAuthService.instance.sessionFingerprint(),
+    ),
+  );
+  return service.mayQueryServer();
 }
 
 /// 조립된 공유 상태(앱 전역). 설치 전 읽으면 실패로 닫는다(null을 성공으로 보지 않음).

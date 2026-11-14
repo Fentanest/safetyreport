@@ -73,17 +73,18 @@ class SharingRecovery {
           await (sessionOwnerId ??
               CommunityAuthService.instance.sessionUserId)();
       // 공유 계정 UUID를 읽지 못하면 scope를 만들지 않고 숨긴다.
-      // 다음 기회에 다시 본다.
+      // 다음 기회에 다시 본다. NPE를 false로 바꾸지 않고 명시적으로 둔다.
       if (ownerId == null || ownerId.isEmpty) return false;
-      final progress = await effectiveReader(
-        (await _scopeForGrant(
-          store: resolvedStore,
-          ownerId: ownerId,
-          grantId: grantId,
-          officialUsername: officialUsername,
-          localDatasetId: localDatasetId,
-        ))!,
+      final scope = await _scopeForGrant(
+        store: resolvedStore,
+        ownerId: ownerId,
+        grantId: grantId,
+        officialUsername: officialUsername,
+        localDatasetId: localDatasetId,
       );
+      // 범위를 못 만들면(예: 저장소 읽기 실패) 안내를 숨기고 다음 기회에 본다.
+      if (scope == null) return false;
+      final progress = await effectiveReader(scope);
       return !(progress?.collectionComplete ?? true);
     } catch (_) {
       return false;

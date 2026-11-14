@@ -111,6 +111,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   bool _consentChecked = false;
   bool _busy = false;
   String? _error;
+
+  /// 서버는 동의 저장을 받았지만 이 휴대폰의 동의 기록을 남기지 못했다(P3-1).
+  /// 조용히 삼키지 않고 화면에 알린다. 다음 확인 때 게이트가 다시 남긴다.
+  bool _localRecordFailed = false;
   CommunityPolicy? _policy;
   String? _policyError;
   bool _policyLoading = false;
@@ -333,14 +337,24 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         via: 'mobile_standalone',
       );
       if (!mounted || flow != _flowId) return;
-      // 이 휴대폰의 동의 기록을 남긴다. 실패해도 저장 실패로 알리지 않는다.
+      // 이 휴대폰의 동의 기록을 남긴다. 실패해도 삼키지 않고 표시한다(P3-1).
+      // 다음 확인 때 게이트가 다시 남긴다.
+      var recordOk = true;
       try {
         await gate.recordConsentAccepted();
-      } catch (_) {}
+      } catch (_) {
+        recordOk = false;
+      }
+      if (mounted && flow == _flowId) {
+        setState(() => _localRecordFailed = !recordOk);
+      }
       gate.claimForThisDevice();
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
       await gate.refreshAfterChange();
       if (!mounted || flow != _flowId) return;
+      if (mounted) {
+        setState(() => _localRecordFailed = gate.consentRecordOutstanding);
+      }
       final grantId = gate.lastStatus?.consentGrantId;
       if (grantId == null || grantId.isEmpty) {
         setState(() => _error = '서버에서 동의가 확인되지 않았어요. 다시 확인해 주세요.');
@@ -525,6 +539,17 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                 _buildIntro()
               else
                 _buildConsent(),
+              if (_localRecordFailed) ...[
+                const SizedBox(height: 16),
+                Text(
+                  '동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요. 다음 확인 때 다시 남겨요.',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Text(

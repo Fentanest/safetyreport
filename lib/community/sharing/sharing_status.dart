@@ -106,7 +106,11 @@ final class LocalCaptureOrigin {
     final dataset = m['dataset_key'];
     final local = m['local_dataset_id'];
     final rev = m['revocation_revision'];
-    if (grant == null) return const LocalCaptureOrigin.none();
+    // grant 없음 + revision 있음 = 철회 툼스톤(none). 키 자체 없음(빈 맵 등
+    // 파손)은 unavailable이다 — 읽기 실패가 none으로 떨어지지 않는다(P3-2).
+    if (grant == null) {
+      return rev is int ? const LocalCaptureOrigin.none() : null;
+    }
     if (grant is! String ||
         grant.isEmpty ||
         owner is! String ||
@@ -162,11 +166,6 @@ Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
     return const LocalCaptureOrigin.unavailable();
   }
 }
-///
-/// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
-/// 206 요청·공유 worker 예약·native 제어 시작을 막는 유일한 문이다.
-/// 로컬 표시만으로 업로드를 허용하지 않는다. [isSharingActive]는 서버 허용이
-/// 함께 있어야 true다.
 /// 공유 상태 판정 결과.
 ///
 /// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
