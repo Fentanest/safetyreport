@@ -1,3 +1,15 @@
+## 2026-11-14 — 독립 알림 진입점의 인증 보호 등록
+
+- 원인: notificationBackgroundMain이 실행하는 독립 isolate에는 foreground main의 M1f/consumer 등록이 없었다. invalid_grant·foreign issuer 때문에 저장 세션을 보호된 전환으로 정리해야 할 때 provider 없음으로 중단됐다.
+- notification_background.dart 진입 초반에 callback만 등록했다. 등록 자체는 DB/HTTP/작업 허가를 실행하지 않는다. 실제 세션 전환에서 기존 보호 설치·권한을 확인하며, fresh token/정상 rotation에는 불필요한 전환을 만들지 않는다. main 라우팅·문자 source/parser·inbox 코드는 고치지 않았다.
+- 시험: foreground main 없이 실제 entry를 실행한 fixture에서 두 실패 경로의 수정 전 재현과 등록 후 실제 protected retirement, 정상 token/rotation의 불필요한 native 호출0을 검증했다. 알림·인증·UI 등 관련 회귀 186건 통과. B 회수 후 쌓인 알림 재처리의 native 수직 통합은 별도 검증 항목이다.
+
+## 2026-11-14 — 연결 준비 화면의 실제 상태 복구
+
+- 원인: 인증 보호 설치가 나중에 성공해도 서비스가 그 완료를 다시 읽지 않아 설정 카드가 준비 중에 남았다. 카드에는 재확인 버튼도 없었다.
+- 실제 설치 완료 전이 이벤트를 scope별 single-flight 재확인에 연결했다. startup recovery·현재 세션 확인이 끝난 결과만 표시하며 계정/DB 범위 변경의 늦은 결과·로그인 후보/브라우저 흐름 덮어쓰기를 막는다. 재확인 버튼은 같은 경로를 쓰고 계속 실패하면 안내와 준비 상태를 유지한다.
+- 시험: 입장 CapacityWait 동안 세션 보존·준비 화면, 후속 설치 성공 뒤 자동 갱신, 버튼 실패/성공, scope 무효화·single-flight·로그인 진행 보존. 기존 인증·알림·UI·진단을 합친 관련 회귀 186건 통과. 사용자 단말/운영 서버 시험은 실행하지 않았다.
+
 ## 2026-11-14 — 제어 v2 proof 신뢰 경계 계약
 
 - native 발급 operation UUID/consumer 결합, 별도 product-body start/suppress CAS, scope seal·authoritative 관측 receipt를 계약에 고정했다. caller의 NotRun bool/closeRoot 상태 문자열만으로 종료를 승인하지 않는다.
