@@ -78,6 +78,23 @@ class MaintenanceJob {
 /// 주입된 공유 판정의 세 갈래(OPTLINK-BACKFILL-SCOPE).
 enum _ShareVerdict { active, inactive, unavailable }
 
+/// 사진 1건의 처리 결과. 개인 저장과 공유 후처리를 따로 돌려준다.
+///
+/// - 개인 저장이 실패하면 `personalFailed`(다음 훑기에서 다시 시도한다).
+/// - 개인 저장이 끝나면 성공으로 센다. 공유 쪽은 `sharedOk`(갱신됨)/
+///   `sharedPending`(재시도 의도 기록 — 다음 동기화가 실제로 다시 시도한다)/
+///   `sharedFailed`(갱신·의도 기록 모두 실패 — 스스로 다시 시도하지 않는다)/
+///   `sharedUnknown`(판정을 읽지 못함 — 시도하지 않았다)/
+///   `sharedSkipped`(비활성·미주입 — 시도하지 않았다)로 구분된다.
+enum _PhotoFillOutcome {
+  personalFailed,
+  sharedOk,
+  sharedPending,
+  sharedFailed,
+  sharedUnknown,
+  sharedSkipped,
+}
+
 class MaintenanceService {
   static bool _accountStopped = false;
   static int _accountGeneration = 0;
@@ -151,10 +168,8 @@ class MaintenanceService {
             syncing ?? () => _syncing,
             sharing: sharing,
           ),
-        ).catchError((Object e) {
-          // DB를 닫는 중(백업·복원)이면 다음에 다시. 주입 누락은 삼키지 않는다.
-          if (e is SharingUninstalled) throw e;
-          photoJob.value = null; // DB 를 닫는 중이면 다음 새로고침 때 다시
+        ).catchError((Object _) {
+          photoJob.value = null; // DB 를 닫는 중(백업·복원) 등 — 다음 새로고침 때 다시
         });
     _running = future;
     unawaited(future.whenComplete(() => _running = null));
@@ -172,7 +187,8 @@ class MaintenanceService {
   }) async {
     final generation = _accountGeneration;
     var filled = 0;
-    var failed = 0;
+    var personalFailed = 0;
+    var shareFailed = 0;
     var done = 0;
     String? cursor;
     while (true) {
@@ -209,10 +225,19 @@ class MaintenanceService {
           done: done,
           current: row.reportNumber.isEmpty ? row.id : row.reportNumber,
         );
-        if (await _fillOne(row.id, row.photos, fetch, sharing: sharing)) {
-          filled++;
-        } else {
-          failed++;
+        switch (await _fillOne(row.id, row.photos, fetch, sharing: sharing)) {
+          case _PhotoFillOutcome.personalFailed:
+            personalFailed++;
+          case _PhotoFillOutcome.sharedFailed:
+          case _PhotoFillOutcome.sharedUnknown:
+            // 개인 저장은 끝났다. 공유만 실패 — 스스로 다시 시도하지 않으므로
+            // "다음에 다시"로 표시하지 않는다.
+            filled++;
+            shareFailed++;
+          case _PhotoFillOutcome.sharedOk:
+          case _PhotoFillOutcome.sharedPending:
+          case _PhotoFillOutcome.sharedSkipped:
+            filled++;
         }
         done++;
         if (interval > Duration.zero) await Future<void>.delayed(interval);
@@ -225,10 +250,21 @@ class MaintenanceService {
       state: 'completed',
       total: total,
       done: done,
-      message: '$filled건 채움${failed > 0 ? ', $failed건은 다음에 다시' : ''}',
+      message:
+          '$filled건 채움${personalFailed > 0 ? ', $personalFailed건은 다음에 다시' : ''}${shareFailed > 0 ? ', 공유 $shareFailed건 실패' : ''}',
       finishedAt: DateTime.now().toUtc().toIso8601String(),
     );
   }
+
+  /// 사진 1건의 처리 결과. 개인 저장과 공유 후처리를 따로 돌려준다.
+  ///
+  /// - 개인 저장이 실패하면 `personalFailed`(다음 훑기에서 다시 시도한다).
+  /// - 개인 저장이 끝나면 성공으로 센다. 공유 쪽은 `sharedOk`(갱신됨)/
+  ///   `sharedPending`(재시도 의도 기록 — 다음 동기화가 실제로 다시 시도한다)/
+  ///   `sharedFailed`(갱신·의도 기록 모두 실패 — 스스로 다시 시도하지 않는다)/
+  ///   `sharedUnknown`(판정을 읽지 못함 — 시도하지 않았다)/
+  ///   `sharedSkipped`(비활성·미주입 — 시도하지 않았다)로 구분된다.
+  // (선언은 파일 최상위 `_PhotoFillOutcome` — 클래스 안에는 둘 수 없다.)
 
   /// 사진 보충 뒤 공유 캡처가 실패했을 때 남기는 재시도 의도 사유(PC `PHOTO_BACKFILL_RETRY_REASON`).
   static const photoBackfillRetryReason = 'photo_backfill_capture_failed';
@@ -241,29 +277,27 @@ class MaintenanceService {
   @visibleForTesting
   static Future<void> Function(String id, String reason)? queueRetryForTest;
 
-  /// 한 신고의 촬영 시각을 읽어 저장한다. 네트워크 오류면 false — 다음에 다시(서버 `photo_capture_time.fill_one`).
+  /// 한 신고의 촬영 시각을 읽어 저장한다. 네트워크 오류면 `personalFailed` — 다음에 다시(서버 `photo_capture_time.fill_one`).
   ///
   /// 저장한 뒤 그 신고의 공유 추정(fine_estimate)만 다시 계산한다(서버와 같은 자리, 재전송 완료 표시와 무관).
   /// 촬영 시각 저장은 공유 캡처 성공과 묶지 않는다: 캡처가 실패해도 촬영 시각은 남기고(같은 사진을 다시 받지
   /// 않음) 재시도 의도(S-03)에 넣어 다음 증분 동기화가 공식 상세를 다시 읽어 전체 캡처하게 한다.
-  /// 공유 판정 주입이 없으면 공유 후처리를 실행하지 않고 SharingUninstalled를
-  /// 던진다(개인 사진 저장은 그 전에 확정된다). 비활성에서는 공유 갱신을 시도하지
-  /// 않고(사진 저장 확정), 갱신·재시도 의도 기록이 모두 실패해도 촬영 시각을
-  /// 되돌리지 않는다(공유 실패는 공유 pending으로만 남는다).
-  /// 개인 저장 자체의 실패는 지금처럼 false다(삼키지 않는다).
-  static Future<bool> _fillOne(
+  /// 미주입·비활성이면 공유를 시도하지 않고 사진을 확정한 채 `sharedSkipped`로 끝낸다.
+  /// 갱신·재시도 의도 기록이 모두 실패해도 촬영 시각을 되돌리지 않는다(공유 실패로만 남긴다).
+  /// 개인 저장 자체의 실패는 `personalFailed`다(삼키지 않는다).
+  static Future<_PhotoFillOutcome> _fillOne(
     String id,
     String photos,
     Future<String?> Function(String url)? fetch, {
     required SharingStatusService? sharing,
   }) async {
     final generation = _accountGeneration;
-    if (_accountStopped) return false;
+    if (_accountStopped) return _PhotoFillOutcome.personalFailed;
     final PhotoCapture capture;
     try {
       final read = await collectPhotoCapture(photos, fetch: fetch);
       if (read == null || generation != _accountGeneration || _accountStopped) {
-        return false;
+        return _PhotoFillOutcome.personalFailed;
       }
       capture = read;
       if (!await LocalDbService.setPhotoCapture(
@@ -271,20 +305,22 @@ class MaintenanceService {
         capture,
         attachedPhotos: photos,
       )) {
-        return false;
+        return _PhotoFillOutcome.personalFailed;
       }
     } catch (_) {
-      return false;
+      return _PhotoFillOutcome.personalFailed;
     }
-    if (sharing == null) {
-      // 공유 후처리는 실행하지 않는다. 개인 사진 저장은 위에서 확정됐다.
-      throw const SharingUninstalled();
+    // 개인 저장은 확정됐다. 공유 후처리만 가른다.
+    final gate = sharing;
+    if (gate == null) return _PhotoFillOutcome.sharedSkipped;
+    final verdict = await _sharingVerdict(gate);
+    if (verdict == _ShareVerdict.inactive) {
+      return _PhotoFillOutcome.sharedSkipped;
     }
-    // 새 동작: 개인 저장은 확정. 비활성이면 공유 실행 0, 판정 실패면 실패로 닫는다.
-    final verdict = await _sharingVerdict(sharing);
-    if (verdict == _ShareVerdict.inactive) return true;
-    if (verdict == _ShareVerdict.unavailable) return false;
-    return _refreshSharedEstimate(id, sharing: sharing);
+    if (verdict == _ShareVerdict.unavailable) {
+      return _PhotoFillOutcome.sharedUnknown;
+    }
+    return _refreshSharedEstimate(id, sharing: gate);
   }
 
   /// 주입된 공유 판정의 세 갈래. 판정 읽기 실패는 비활성으로 추정하지 않는다.
@@ -299,8 +335,8 @@ class MaintenanceService {
     return _ShareVerdict.active;
   }
 
-  /// 공유 추정을 갱신했거나 재시도 의도를 남겼으면 true, 둘 다 실패하면 false.
-  static Future<bool> _refreshSharedEstimate(
+  /// 공유 추정 갱신 결과를 돌려준다: 갱신됨 / 재시도 의도 기록됨(다음 동기화가 다시 시도) / 둘 다 실패.
+  static Future<_PhotoFillOutcome> _refreshSharedEstimate(
     String id, {
     required SharingStatusService sharing,
   }) async {
@@ -311,16 +347,16 @@ class MaintenanceService {
       } else {
         await refreshFineEstimateFor(id, sharing: sharing);
       }
-      return true;
+      return _PhotoFillOutcome.sharedOk;
     } catch (_) {
       try {
         await (queueRetryForTest ?? SyncEngine.queueCaptureRetry)(
           id,
           photoBackfillRetryReason,
         );
-        return true;
+        return _PhotoFillOutcome.sharedPending;
       } catch (_) {
-        return false;
+        return _PhotoFillOutcome.sharedFailed;
       }
     }
   }
@@ -353,7 +389,8 @@ class MaintenanceService {
     var filled = 0;
     for (final row in await LocalDbService.pendingPhotoRows(limit: limit)) {
       if (LocalDbService.closeRequested) break;
-      if (await _fillOne(row.id, row.photos, fetch, sharing: sharing)) filled++;
+      final outcome = await _fillOne(row.id, row.photos, fetch, sharing: sharing);
+      if (outcome != _PhotoFillOutcome.personalFailed) filled++;
     }
     return filled;
   }

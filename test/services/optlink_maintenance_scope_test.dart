@@ -5,8 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/community/capture/fine_estimate_resend.dart'
-    show SharingUninstalled;
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
@@ -14,6 +13,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../community/optlink_sharing_fake.dart';
+
+/// mayQueryServer 읽기가 실패하는 판정 — unavailable 경로용.
+class _UnreadableSharing extends SharingStatusService {
+  @override
+  Future<bool> mayQueryServer() async => throw StateError('prefs broken');
+}
 
 String _daysAgo(int days) {
   final d = DateTime.now().subtract(Duration(days: days));
@@ -103,12 +108,13 @@ void main() {
         throw StateError('journal unavailable');
     MaintenanceService.queueRetryForTest = (_, _) async =>
         throw const FileSystemException('disk full');
+    // 개인 저장은 끝났으므로 채움으로 센다(공유 실패는 별도).
     expect(
       await MaintenanceService.backfillMissing(
         fetch: _fetch,
         sharing: FakeBackfillSharing(active: true, mayQuery: true),
       ),
-      0,
+      2,
     );
     for (final id in ['1', '2']) {
       final row = await _row(id);
@@ -156,14 +162,41 @@ void main() {
     expect((await _row('1'))['사진_촬영수'], isNotNull);
   });
 
-  test('주입 없음: 공유 후처리는 던지고 개인 사진은 확정된다', () async {
+  test('주입 없음: 공유를 건너뛰고 개인 사진은 확정한다', () async {
     await _seed();
-    await expectLater(
-      MaintenanceService.backfillMissing(fetch: _fetch),
-      throwsA(isA<SharingUninstalled>()),
-    );
-    // 첫 신고의 개인 저장은 throw 전에 확정된다. 나머지는 다음 호출 몫이다.
-    expect((await _row('2'))['사진_첫촬영'], isNotNull);
+    final refreshed = <String>[];
+    MaintenanceService.refreshSharedEstimateForTest = (id) async {
+      refreshed.add(id);
+    };
+    MaintenanceService.queueRetryForTest = (id, _) async {
+      refreshed.add('queue:$id');
+    };
+    // 개인 저장은 끝나므로 채움으로 센다. 공유 후크는 호출하지 않는다.
+    expect(await MaintenanceService.backfillMissing(fetch: _fetch), 2);
+    expect(refreshed, isEmpty);
+    expect((await _row('1'))['사진_촬영수'], isNotNull);
     expect((await _row('2'))['사진_촬영수'], isNotNull);
+    expect(await LocalDbService.pendingPhotoRows(), isEmpty);
+  });
+
+  test('판정 읽기 실패: 사진은 확정하고 공유 실패로 구분한다', () async {
+    await _seed();
+    final refreshed = <String>[];
+    MaintenanceService.refreshSharedEstimateForTest = (id) async {
+      refreshed.add(id);
+    };
+    MaintenanceService.queueRetryForTest = (id, _) async {
+      refreshed.add('queue:$id');
+    };
+    expect(
+      await MaintenanceService.backfillMissing(
+        fetch: _fetch,
+        sharing: _UnreadableSharing(),
+      ),
+      2,
+    );
+    // 공유를 시도하지 않았으므로 후크 호출 0. 사진은 확정.
+    expect(refreshed, isEmpty);
+    expect((await _row('1'))['사진_촬영수'], isNotNull);
   });
 }

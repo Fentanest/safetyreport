@@ -497,11 +497,12 @@ void main() {
         expect((await _row('1'))['사진_촬영수'], isNotNull);
         expect((await _row('1'))['사진_첫촬영'], isNotNull);
         expect((await _row('2'))['사진_촬영수'], isNotNull);
-        // 공유 실패는 실패로 구분된다(채움 0, 다음에 다시).
+        // 공유 실패는 실패로 구분된다("다음에 다시"가 아니다 — 스스로 다시 시도하지 않음).
         final job = MaintenanceService.photoJob.value!;
-        expect(job.done, 2, reason: '둘 다 처리했고 둘 다 실패다');
-        expect(job.message, contains('0건 채움'));
-        expect(job.message, contains('다음에 다시'));
+        expect(job.done, 2, reason: '둘 다 처리했고 둘 다 공유 실패다');
+        expect(job.message, contains('2건 채움'));
+        expect(job.message, contains('공유 2건 실패'));
+        expect(job.message, isNot(contains('다음에 다시')));
         // 저장됐으므로 다음 훑기 대상이 아니다.
         expect(await LocalDbService.pendingPhotoRows(), isEmpty);
         expect(
