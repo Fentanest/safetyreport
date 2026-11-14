@@ -147,6 +147,7 @@ void main() {
     gate: gate,
     store: store,
     sessionFingerprint: () async => 'fp-32hex',
+    sessionOwnerId: () async => 'user-uuid-1',
     dbOwner: () async => '12345',
     officialUsername: 'user1',
   );
@@ -160,6 +161,7 @@ void main() {
     officialUsername: 'user1',
     starter: starter,
     sessionFingerprint: () async => member,
+    sessionOwnerId: () async => 'user-uuid-1',
   );
 
   Future<void> seedConsentHistory() async {
@@ -264,7 +266,7 @@ void main() {
       jobs['grant-1'] = _progress(
         ShareUploadScope(
           projectNamespace: 'ns',
-          ownerId: 'fp-32hex',
+          ownerId: 'user-uuid-1',
           datasetKey: 'd',
           localDatasetId: 'local',
           consentGrantId: 'grant-1',
@@ -275,6 +277,7 @@ void main() {
         store: store,
         officialUsername: 'user1',
         sessionFingerprint: () async => 'fp-32hex',
+        sessionOwnerId: () async => 'user-uuid-1',
       );
       expect(starts, hasLength(1));
       expect(prefs.getString(SharingRecovery.grantKey), 'grant-1');
@@ -287,6 +290,7 @@ void main() {
         store: store,
         officialUsername: 'user1',
         sessionFingerprint: () async => 'fp-32hex',
+        sessionOwnerId: () async => 'user-uuid-1',
       );
       expect(starts, isEmpty);
     });
@@ -328,6 +332,7 @@ void main() {
           store: store,
           officialUsername: 'user1',
           sessionFingerprint: () async => 'fp-32hex',
+          sessionOwnerId: () async => 'user-uuid-1',
           progressReader: reader,
         );
     }

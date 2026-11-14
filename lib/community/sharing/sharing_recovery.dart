@@ -31,6 +31,7 @@ class SharingRecovery {
     required CommunityGate gate,
     CommunityStore? store,
     Future<String?> Function()? sessionFingerprint,
+    Future<String?> Function()? sessionOwnerId,
     Future<String?> Function()? dbOwner,
     ShareUploadStarter? starter,
     ShareProgressReader? progressReader,
@@ -68,10 +69,16 @@ class SharingRecovery {
       return false;
     }
     try {
+      final ownerId =
+          await (sessionOwnerId ??
+              CommunityAuthService.instance.sessionUserId)();
+      // 공유 계정 UUID를 읽지 못하면 scope를 만들지 않고 숨긴다.
+      // 다음 기회에 다시 본다.
+      if (ownerId == null || ownerId.isEmpty) return false;
       final progress = await effectiveReader(
         (await _scopeForGrant(
           store: resolvedStore,
-          fingerprint: fingerprint,
+          ownerId: ownerId,
           grantId: grantId,
           officialUsername: officialUsername,
           localDatasetId: localDatasetId,
@@ -90,6 +97,7 @@ class SharingRecovery {
     required String officialUsername,
     ShareUploadStarter? starter,
     Future<String?> Function()? sessionFingerprint,
+    Future<String?> Function()? sessionOwnerId,
     String? localDatasetId,
     Future<void> Function(ShareUploadScope scope)? recordConsent,
   }) async {
@@ -107,12 +115,20 @@ class SharingRecovery {
         await (sessionFingerprint ??
             CommunityAuthService.instance.sessionFingerprint)();
     if (fingerprint == null) return SharingRecoveryOutcome.failed;
+    final ownerId =
+        await (sessionOwnerId ??
+            CommunityAuthService.instance.sessionUserId)();
+    // 공유 계정 UUID를 읽지 못하면 시작하지 않는다. needsConsent(동의 없음)와
+    // 구별되는 failed(읽기 실패)로 보여 다음 기회에 다시 시도한다.
+    if (ownerId == null || ownerId.isEmpty) {
+      return SharingRecoveryOutcome.failed;
+    }
     final scope = await buildShareUploadScope(
       store: store,
       projectNamespace: projectNamespace(
         CommunityAuthConfig.fromEnvironment.supabaseUrl,
       ),
-      sessionFingerprint: () async => fingerprint,
+      sessionOwnerId: () async => ownerId,
       datasetKey: datasetKeyForOfficialId(officialUsername),
       consentGrantId: () => grantId,
       localDatasetId: localDatasetId,
@@ -148,6 +164,7 @@ class SharingRecovery {
     required String officialUsername,
     ShareUploadStarter? starter,
     Future<String?> Function()? sessionFingerprint,
+    Future<String?> Function()? sessionOwnerId,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -161,6 +178,7 @@ class SharingRecovery {
         officialUsername: officialUsername,
         starter: starter,
         sessionFingerprint: sessionFingerprint,
+        sessionOwnerId: sessionOwnerId,
       );
       if (outcome == SharingRecoveryOutcome.needsConsent) {
         // 동의가 사라졌다. 확인 표시는 남기고 사용자가 공유 설정에서 다시 동의한다.
@@ -172,17 +190,18 @@ class SharingRecovery {
 
   static Future<ShareUploadScope?> _scopeForGrant({
     required CommunityStore store,
-    required String fingerprint,
+    required String ownerId,
     required String grantId,
     required String officialUsername,
     String? localDatasetId,
   }) async {
+    if (ownerId.isEmpty) return null;
     return buildShareUploadScope(
       store: store,
       projectNamespace: projectNamespace(
         CommunityAuthConfig.fromEnvironment.supabaseUrl,
       ),
-      sessionFingerprint: () async => fingerprint,
+      sessionOwnerId: () async => ownerId,
       datasetKey: datasetKeyForOfficialId(officialUsername),
       consentGrantId: () => grantId,
       localDatasetId: localDatasetId,
@@ -203,6 +222,7 @@ class SharingRecovery {
     ShareUploadStarter? starter,
     ShareProgressReader? progressReader,
     Future<String?> Function()? sessionFingerprint,
+    Future<String?> Function()? sessionOwnerId,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -217,6 +237,11 @@ class SharingRecovery {
           await (sessionFingerprint ??
               CommunityAuthService.instance.sessionFingerprint)();
       if (fingerprint == null || fingerprint.isEmpty) return;
+      final ownerId =
+          await (sessionOwnerId ??
+              CommunityAuthService.instance.sessionUserId)();
+      // 공유 계정 UUID를 읽지 못하면 시작하지 않는다. 다음 기회에 다시 본다.
+      if (ownerId == null || ownerId.isEmpty) return;
       final hasEvidence = await sharingConsentEvidence(
         store: resolvedStore,
         dbOwner: LocalDbService.dbOwner,
@@ -229,7 +254,7 @@ class SharingRecovery {
       if (grantId == null || grantId.isEmpty) return;
       final scope = await _scopeForGrant(
         store: resolvedStore,
-        fingerprint: fingerprint,
+        ownerId: ownerId,
         grantId: grantId,
         officialUsername: officialUsername,
       );

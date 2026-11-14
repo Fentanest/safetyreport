@@ -25,11 +25,15 @@ class SharingRecoveryNotice extends StatefulWidget {
     this.store,
     this.localDatasetId,
     this.recordConsent,
+    this.sessionOwnerId,
   });
 
   final ShareUploadStarter? starter;
   final ShareProgressReader? progressReader;
   final Future<String?> Function()? sessionFingerprint;
+
+  /// 시험 주입용 공유 서버 사용자 UUID. null이면 실제 세션에서 읽는다.
+  final Future<String?> Function()? sessionOwnerId;
   final Future<String?> Function()? dbOwner;
   final CommunityStore? store;
 
@@ -78,6 +82,7 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
         gate: gate,
         store: widget.store,
         sessionFingerprint: widget.sessionFingerprint,
+        sessionOwnerId: widget.sessionOwnerId,
         dbOwner: widget.dbOwner,
         starter: widget.starter,
         progressReader: widget.progressReader,
@@ -104,6 +109,7 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
         officialUsername: username,
         starter: widget.starter,
         sessionFingerprint: widget.sessionFingerprint,
+        sessionOwnerId: widget.sessionOwnerId,
         localDatasetId: widget.localDatasetId,
         recordConsent: widget.recordConsent,
       );

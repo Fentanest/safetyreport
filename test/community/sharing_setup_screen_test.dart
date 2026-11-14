@@ -155,6 +155,7 @@ void main() {
           dbOwner: dbOwner ?? () async => '12345',
           officialUsername: officialUsername ?? 'user1',
           localDatasetId: () async => 'local-test',
+          sessionOwnerId: () async => 'user-uuid-1',
         ),
       ),
     );
@@ -237,7 +238,9 @@ void main() {
     expect(starts, hasLength(1), reason: 'AFTER: $after');
     expect(starts.single.$2, ShareUploadStartReason.consentGranted);
     final scope = starts.single.$1;
-    expect(scope.ownerId, 'fp-32hex');
+    // 계약: ownerId는 서버 사용자 UUID다. 세션 지문과 다른 값이다.
+    expect(scope.ownerId, 'user-uuid-1');
+    expect(scope.ownerId, isNot('fp-32hex'));
     expect(scope.consentGrantId, isNotEmpty);
     expect(scope.datasetKey, isNotEmpty);
     expect(scope.localDatasetId, isNotEmpty);

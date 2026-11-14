@@ -9,6 +9,7 @@
 library;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import 'dart:convert';
 
@@ -66,13 +67,16 @@ class SharingStarter {
 
 /// 공유 시작 범위를 만든다. 하나라도 없으면 null — 호출자는 공유를 시작하지 않는다.
 ///
-/// - `ownerId`: 공유 서버 계정 지문(폰 DB의 카카오 회원번호가 아님).
+/// - `ownerId`: 공유 서버의 사용자 UUID(`sessionUserId()` — 검증된 세션 값).
+///   세션 지문(hash)·폰 DB의 카카오 회원번호가 아니다. UUID를 읽지 못하면
+///   scope를 만들지 않는다(추정·대입 금지). 호출자는 읽기 실패를 "연동 안 함"과
+///   구별해 보여야 한다.
 /// - `datasetKey`: 공식 계정의 데이터셋 키.
 /// - grant: 서버가 확인한 현재 유효 동의의 grant.
 Future<ShareUploadScope?> buildShareUploadScope({
   required CommunityStore store,
   required String projectNamespace,
-  required Future<String?> Function() sessionFingerprint,
+  required Future<String?> Function() sessionOwnerId,
   required String datasetKey,
   required String? Function() consentGrantId,
 
@@ -80,7 +84,7 @@ Future<ShareUploadScope?> buildShareUploadScope({
   /// SQLite를 섞지 않는다).
   String? localDatasetId,
 }) async {
-  final ownerId = await sessionFingerprint();
+  final ownerId = await sessionOwnerId();
   final grantId = consentGrantId();
   if (ownerId == null || ownerId.isEmpty) return null;
   if (grantId == null || grantId.isEmpty) return null;
@@ -238,12 +242,39 @@ class SharingScope {
   }
 }
 
+/// 저장 행의 철회 revision을 있는 그대로 읽는다. 행 없음 → 0(아직 기록 없음).
+/// 툼스톤(none)도 revision은 보존한다(종류와 무관하게 단조 증가).
+/// 행 파손·형식 깨짐·읽기 실패는 0으로 추정하지 않고 예외로 드러낸다.
+/// jsonDecode는 FormatException을 던질 수 있어 StateError로 감싼다.
+Future<int> readStoredRevocationRevision(DatabaseExecutor db) async {
+  final rows = await db.query(
+    'meta',
+    columns: ['value'],
+    where: 'key=?',
+    whereArgs: [localCaptureOriginMetaKey],
+  );
+  if (rows.isEmpty) return 0;
+  final value = rows.single['value'];
+  try {
+    final decoded = value is String ? jsonDecode(value) : null;
+    final rev = decoded is Map
+        ? decoded.cast<String, Object?>()['revocation_revision']
+        : null;
+    if (rev is! int) throw const FormatException('no revocation_revision');
+    return rev;
+  } on FormatException {
+    throw StateError('공유 관측 기록을 읽지 못했어요.');
+  }
+}
+
 /// 최종 동의가 서버에서 확인된 순간에 원 grant·owner·DB scope를 영속으로 기록한다.
 ///
-/// 버튼만 누른 상태·미확정 세션에서는 부르지 않는다. revision은 그대로 둔다.
-/// community.db meta 행 하나에 통째로 쓴다(정본은 여기 하나 — tx 안에서
+/// 버튼만 누른 상태·미확정 세션에서는 부르지 않는다. revision은 저장 행에서
+/// 그대로 잇는다(툼스톤 위의 재기록도 단조 증가 — 옛 origin과 다시 일치하지
+/// 않게). community.db meta 행 하나에 통째로 쓴다(정본은 여기 하나 — tx 안에서
 /// 읽을 수 있게 prefs·secure storage에 같은 값을 따로 두지 않는다).
 /// 스키마 없는 키-값 행이라 마이그레이션이 필요 없다.
+/// 읽기 실패는 예외로 드러낸다(0으로 추정하지 않음).
 Future<void> recordLocalCaptureOrigin({
   required CommunityStore store,
   required ShareUploadScope scope,
@@ -251,10 +282,7 @@ Future<void> recordLocalCaptureOrigin({
   String? connectionId,
   int? writerEpoch,
 }) async {
-  final previous = await readLocalCaptureOriginFrom(store.db);
-  final previousRev = previous.kind == LocalCaptureOriginKind.knownGrant
-      ? previous.revocationRevision
-      : 0;
+  final previousRev = await readStoredRevocationRevision(store.db);
   final db = await store.meta('db_incarnation');
   final row = <String, Object?>{
     'grant_id': scope.consentGrantId,
@@ -273,14 +301,12 @@ Future<void> recordLocalCaptureOrigin({
   await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
 }
 
-/// 철회·공유 중단을 알았을 때: grant를 지우고 revision만 올린다(툼스톤).
-/// 이후 읽기는 none이다. 관측 시작 시점에 고정했던 값과 달라지면 그 관측의
-/// 공유 journal 생성을 막는다.
+/// 철회·공유 중단을 알았을 때: grant를 지우고 revision을 1 올린다(툼스톤).
+/// 이후 읽기는 none이지만 revision은 보존된다. 관측 시작 시점에 고정했던 값과
+/// 달라지면 그 관측의 공유 journal 생성을 막는다.
+/// 읽기 실패는 예외로 드러낸다(0으로 추정하지 않음).
 Future<void> bumpSharingRevocation({required CommunityStore store}) async {
-  final previous = await readLocalCaptureOriginFrom(store.db);
-  final previousRev = previous.kind == LocalCaptureOriginKind.knownGrant
-      ? previous.revocationRevision
-      : 0;
+  final previousRev = await readStoredRevocationRevision(store.db);
   await store.setMeta(localCaptureOriginMetaKey, jsonEncode({
     'revocation_revision': previousRev + 1,
     'revoked_at': DateTime.now().toUtc().toIso8601String(),

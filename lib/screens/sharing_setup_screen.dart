@@ -66,6 +66,7 @@ class SharingSetupScreen extends StatefulWidget {
     this.localDatasetId,
     this.officialUsername,
     this.recordConsent,
+    this.sessionOwnerId,
   });
 
   final CommunityGate? gate;
@@ -85,6 +86,11 @@ class SharingSetupScreen extends StatefulWidget {
 
   /// 시험 주입용 로컬 데이터셋 ID. null이면 저장소에서 읽는다.
   final Future<String> Function()? localDatasetId;
+
+  /// 시험 주입용 공유 서버 사용자 UUID. null이면 실제 세션에서 읽는다.
+  /// 위젯 시험의 FakeAsync 영역에서는 실제 세션 읽기가 멈출 수 있어 시험에서
+  /// 주입한다. 읽지 못하면 공유를 시작하지 않는다(연동 안 함으로 바꾸지 않음).
+  final Future<String?> Function()? sessionOwnerId;
 
   /// 시험 주입용 관측 기록. null이면 실제 저장소에 쓴다(위젯 시험의 FakeAsync
   /// 영역에서는 실제 SQLite I/O가 멈출 수 있어 시험에서 주입한다).
@@ -342,7 +348,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
       final scope = await _buildScope(grantId);
       if (scope == null) {
-        setState(() => _error = '공유 시작 정보를 모으지 못했어요. 다시 시도해 주세요.');
+        // _buildScope가 이미 구분된 이유(예: 공유 계정 읽기 실패)를 남겼으면
+        // 덮지 않는다.
+        if (mounted && flow == _flowId && _error == null) {
+          setState(() => _error = '공유 시작 정보를 모으지 못했어요. 다시 시도해 주세요.');
+        }
         return;
       }
       // 최종 동의가 서버에서 확인된 순간: 원 grant·owner·DB scope를 영속으로
@@ -406,6 +416,16 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         widget.officialUsername ??
         context.read<ReportProvider>().standaloneUsername;
     final store = widget.store ?? await CommunityStore.open();
+    final ownerId =
+        await (widget.sessionOwnerId ?? _auth.sessionUserId)();
+    if (ownerId == null || ownerId.isEmpty) {
+      // 공유 계정을 읽지 못했으니 시작하지 않는다. "연동 안 함"이 아니라
+      // 읽기 실패로 보여 다음 기회에 다시 시도한다.
+      if (mounted) {
+        setState(() => _error = '공유 계정을 확인하지 못했어요. 다시 시도해 주세요.');
+      }
+      return null;
+    }
     final fingerprint = await _auth.sessionFingerprint();
     if (fingerprint == null || official.isEmpty) return null;
     final localDatasetId =
@@ -415,7 +435,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       projectNamespace: projectNamespace(
         CommunityAuthConfig.fromEnvironment.supabaseUrl,
       ),
-      sessionFingerprint: () async => fingerprint,
+      sessionOwnerId: () async => ownerId,
       datasetKey: datasetKeyForOfficialId(official),
       consentGrantId: () => grantId,
       localDatasetId: localDatasetId,

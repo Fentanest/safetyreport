@@ -131,6 +131,7 @@ void main() {
           body: SharingRecoveryNotice(
             store: store,
             sessionFingerprint: () async => 'fp',
+            sessionOwnerId: () async => 'user-uuid-1',
             dbOwner: () async => '12345',
             localDatasetId: 'local-test',
             recordConsent: (_) async {},
