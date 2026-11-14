@@ -31,10 +31,16 @@ class PublishNoReplaceTest {
 
     private class CrashSim : RuntimeException("simulated_process_kill")
 
-    private inner class FakeSyscalls(val scope: File) : PublishSyscalls {
+    private inner class FakeSyscalls(val scope: File, val events: MutableList<String>? = null) : PublishSyscalls {
         val syncedDirs = mutableListOf<String>()
         var linkError: Int? = null
         var linkHook: ((stage: String, target: String) -> Unit)? = null
+        /** Simulated replacement: report a different inode for these paths. */
+        var inoOverride = mapOf<String, Long>()
+        private fun inoOf(p: java.nio.file.Path): Long {
+            inoOverride[p.toString()]?.let { return it }
+            return Files.getAttribute(p, "unix:ino", LinkOption.NOFOLLOW_LINKS) as Long
+        }
         override fun stat(path: String): PublishSyscalls.Identity? {
             val p = File(path).toPath()
             if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return null
@@ -42,11 +48,11 @@ class PublishNoReplaceTest {
             if (attrs.isSymbolicLink || attrs.isDirectory) {
                 return PublishSyscalls.Identity(1, -1, 1, false)
             }
-            val ino = (Files.getAttribute(p, "unix:ino", LinkOption.NOFOLLOW_LINKS) as Number).toLong()
+            val ino = inoOf(p)
             var nlink = 0
             scope.walkTopDown().filter { it.isFile }.forEach {
                 try {
-                    if ((Files.getAttribute(it.toPath(), "unix:ino", LinkOption.NOFOLLOW_LINKS) as Number).toLong() == ino) nlink++
+                    if (inoOf(it.toPath()) == ino) nlink++
                 } catch (_: Exception) { }
             }
             return PublishSyscalls.Identity(1, ino, nlink.toLong(), true)
@@ -64,6 +70,7 @@ class PublishNoReplaceTest {
             Files.deleteIfExists(File(path).toPath())
         }
         override fun syncDir(dir: String) {
+            events?.add("syncDir:${File(dir).path}")
             syncedDirs.add(dir)
         }
         override fun sha256(path: String): String {
@@ -458,6 +465,119 @@ class PublishNoReplaceTest {
         assertEquals(record, writer.read())
     }
 
+    private class RecordingFileOps(val events: MutableList<String>) : PublishFileOps {
+        override fun exists(path: String) = File(path).isFile
+        override fun readBytes(path: String) = File(path).readBytes()
+        override fun writeBytesSynced(path: String, bytes: ByteArray) {
+            events.add("write")
+            val out = java.io.FileOutputStream(path)
+            try {
+                out.write(bytes)
+                events.add("fileSync")
+                out.fd.sync()
+            } finally {
+                out.close()
+            }
+        }
+        override fun rename(from: String, to: String) {
+            events.add("rename")
+            check(File(from).renameTo(File(to)))
+        }
+        override fun deleteIfExists(path: String) {
+            events.add("delete")
+            File(path).delete()
+        }
+    }
+
+    @Test fun journalCommitSyncsFileBeforeRename() {
+        val events = mutableListOf<String>()
+        val journal = File(dir, "target.db.publish-journal")
+        val writer = FilePublishPhaseWriter(journal, FakeSyscalls(dir, events), RecordingFileOps(events))
+        writer.commit(PublishRecord("op-1", "s", "t", 1, 2, "ab".repeat(32), 9, "link_then_unlink", PublishPhase.PLANNED))
+        assertEquals(
+            listOf("write", "fileSync", "syncDir:${dir.path}", "rename", "syncDir:${dir.path}"),
+            events,
+        )
+        assertEquals(PublishPhase.PLANNED, writer.read()!!.phase)
+    }
+
+    @Test fun journalCommitWriteFailure_refusesCorruptPreserved() {        val stage = stageWith("v")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val failing = object : PublishPhaseWriter {
+            override fun read(): PublishRecord? = null
+            override fun commit(record: PublishRecord) { throw java.io.IOException("injected") }
+        }
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED),
+            publishNoReplaceInternal(entry, failing, owner, listOf(dir), io, null),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+        assertFalse(File(target.path + ".publish-journal").exists())
+    }
+
+    @Test fun realWriterCommitFailure_mapsToCorruptPreserved() {
+        val stage = stageWith("v")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val failingFiles = object : PublishFileOps by RealPublishFileOps {
+            override fun writeBytesSynced(path: String, bytes: ByteArray) {
+                throw java.io.IOException("injected")
+            }
+        }
+        val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), io, failingFiles)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED),
+            publishNoReplaceInternal(entry, writer, owner, listOf(dir), io, null),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
+    @Test fun publishedTargetReplaced_refuses() {
+        val stage = stageWith("v1")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val writer = writerFor(target)
+        assertEquals(PublishOutcome.Published, publish(entry, writer))
+        // A different file now lives at the target path (same bytes, other
+        // inode): not our publication. The override simulates the swap
+        // deterministically (host inode reuse would hide it).
+        io.inoOverride = mapOf(target.path to (io.stat(target.path)!!.ino + 1000000L))
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(entry, writer))
+        assertEquals("v1", target.readText())
+    }
+
+    @Test fun publishedTargetExtraAlias_refuses() {
+        val stage = stageWith("v1")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val writer = writerFor(target)
+        assertEquals(PublishOutcome.Published, publish(entry, writer))
+        Files.createLink(File(dir, "alias.db").toPath(), target.toPath())
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(entry, writer))
+        assertEquals("v1", target.readText())
+        assertTrue(File(dir, "alias.db").exists())
+    }
+
+    @Test fun targetDurableExtraAlias_refuses() {
+        val stage = stageWith("v1")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val writer = writerFor(target)
+        writer.commit(
+            PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.TARGET_DURABLE),
+        )
+        // Simulate the post-unlink state, then an unexpected second alias.
+        Files.createLink(target.toPath(), stage.toPath())
+        assertTrue(stage.delete())
+        Files.createLink(File(dir, "alias.db").toPath(), target.toPath())
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(entry, writer))
+        assertEquals("v1", target.readText())
+        assertEquals(PublishPhase.TARGET_DURABLE, writer.read()!!.phase)
+    }
+
     // ---- Channel dispatch (DatabaseBridge): routing, owner binding, mapping.
 
     private fun dispatchArgs(stage: File, target: File, journal: File, hash: String, op: String = "op-dispatch"): Map<String, Any> =
@@ -521,15 +641,19 @@ class PublishNoReplaceTest {
     @Test fun dispatch_confirmsPublishedTargetWithoutRehashing() {
         val home = File(app.filesDir, "pub-confirm").apply { mkdirs() }
         val stage = File(home, "stage.db").apply { writeText("done") }
-        val target = File(home, "target.db").apply { writeText("later-ordinary-use") }
+        val target = File(home, "target.db")
         val journal = File(home, "target.db.publish-journal")
-        val lstat = android.system.Os.lstat(stage.path)
-        FilePublishPhaseWriter(journal, FakeSyscalls(home)).commit(
-            PublishRecord("op-dispatch", stage.path, target.path, lstat.st_dev, lstat.st_ino,
-                MessageDigest.getInstance("SHA-256").digest("done".toByteArray()).joinToString("") { "%02x".format(it) },
-                1, "link_then_unlink", PublishPhase.PUBLISHED),
+        // Faithful post-publish state: the pair was linked, then the stage
+        // alias was unlinked, so the lone target keeps the pair identity.
+        val seamForHome = FakeSyscalls(home)
+        val stageId = seamForHome.stat(stage.path)!!
+        val doneHash = MessageDigest.getInstance("SHA-256").digest("done".toByteArray()).joinToString("") { "%02x".format(it) }
+        FilePublishPhaseWriter(journal, seamForHome).commit(
+            PublishRecord("op-dispatch", stage.path, target.path, stageId.dev, stageId.ino,
+                doneHash, 1, "link_then_unlink", PublishPhase.PUBLISHED),
         )
-        val hash = MessageDigest.getInstance("SHA-256").digest("done".toByteArray()).joinToString("") { "%02x".format(it) }
+        Files.createLink(target.toPath(), stage.toPath())
+        assertTrue(stage.delete())
         // Entry content differs from the stored one: re-entry with changed
         // evidence is refused before the published-confirm path.
         withSeam(home) {
@@ -540,19 +664,19 @@ class PublishNoReplaceTest {
                 assertEquals(PublishRefusal.CONFLICT, e.code)
             }
         }
-        // The published pair already collapsed: the stage alias is gone, so a
-        // later ordinary change of the target is confirmed, not rejected.
-        assertTrue(stage.delete())
+        // Ordinary later use changes the content (same inode): confirmed,
+        // not rejected by the old stage hash.
+        target.writeText("later-ordinary-use")
         withSeam(home) {
             assertEquals(
                 "published",
-                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, hash), owner),
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, doneHash), owner),
             )
             assertEquals("later-ordinary-use", target.readText())
             // Confirming again stays idempotent.
             assertEquals(
                 "published",
-                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, hash), owner),
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, doneHash), owner),
             )
             assertEquals("later-ordinary-use", target.readText())
         }

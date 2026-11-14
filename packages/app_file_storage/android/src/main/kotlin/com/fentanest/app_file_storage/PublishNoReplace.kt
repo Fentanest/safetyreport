@@ -117,19 +117,71 @@ internal object AndroidPublishSyscalls : PublishSyscalls {
     }
 }
 
-/** File-backed phase writer: `<target>.publish-journal` (tmp + fsync + rename). */
-class FilePublishPhaseWriter(private val journal: File, private val io: PublishSyscalls = AndroidPublishSyscalls) : PublishPhaseWriter {
+/** File byte-ops seam for the phase journal. Production fsyncs the file
+ * descriptor itself before any rename; tests inject ordering and failure.
+ * Failures surface as [java.io.IOException] and are never swallowed. */
+interface PublishFileOps {
+    fun exists(path: String): Boolean
+    fun readBytes(path: String): ByteArray
+    fun writeBytesSynced(path: String, bytes: ByteArray)
+    fun rename(from: String, to: String)
+    fun deleteIfExists(path: String)
+}
+
+internal object RealPublishFileOps : PublishFileOps {
+    override fun exists(path: String): Boolean = File(path).isFile
+    override fun readBytes(path: String): ByteArray = File(path).readBytes()
+    override fun writeBytesSynced(path: String, bytes: ByteArray) {
+        val out = java.io.FileOutputStream(path)
+        try {
+            out.write(bytes)
+            out.fd.sync()
+        } finally {
+            out.close()
+        }
+    }
+    override fun rename(from: String, to: String) {
+        check(File(from).renameTo(File(to))) { "publish_journal_commit" }
+    }
+    override fun deleteIfExists(path: String) {
+        File(path).delete()
+    }
+}
+
+/** File-backed phase writer: `<target>.publish-journal`.
+ * Order: file bytes + file fsync, directory fsync, rename, directory fsync.
+ * A commit failure throws (typed refusal at the call site); a leftover tmp
+ * is removed best-effort without masking the original error. */
+class FilePublishPhaseWriter(
+    private val journal: File,
+    private val io: PublishSyscalls = AndroidPublishSyscalls,
+    private val files: PublishFileOps = RealPublishFileOps,
+) : PublishPhaseWriter {
     override fun read(): PublishRecord? {
-        if (!journal.isFile) return null
-        val raw = try { journal.readText(Charsets.UTF_8) } catch (_: Exception) { throw PublishJournalCorrupt() }
+        if (!files.exists(journal.path)) return null
+        val raw = try {
+            files.readBytes(journal.path).toString(Charsets.UTF_8)
+        } catch (_: Exception) {
+            throw PublishJournalCorrupt()
+        }
         return try { parse(raw) } catch (_: Exception) { throw PublishJournalCorrupt() }
     }
     override fun commit(record: PublishRecord) {
         val bytes = serialize(record).toByteArray(Charsets.UTF_8)
         val tmp = File(journal.path + ".tmp")
-        tmp.writeBytes(bytes)
+        try {
+            files.writeBytesSynced(tmp.path, bytes)
+        } catch (e: Exception) {
+            runCatching { files.deleteIfExists(tmp.path) }
+            throw e
+        }
         io.syncDir(journal.parentFile!!.path)
-        check(tmp.renameTo(journal)) { "publish_journal_commit" }
+        try {
+            files.rename(tmp.path, journal.path)
+        } catch (e: Exception) {
+            runCatching { files.deleteIfExists(tmp.path) }
+            throw e
+        }
         io.syncDir(journal.parentFile!!.path)
     }
     internal fun serialize(r: PublishRecord): String = buildString {
@@ -270,8 +322,20 @@ private fun freshPublish(
         dev = stageId.dev, ino = stageId.ino, hash = entry.expectedHash,
         epoch = entry.epoch, strategy = entry.strategy, phase = PublishPhase.PLANNED,
     )
-    writer.commit(record)
+    commitPhase(writer, record)?.let { return it }
     return linkThenUnlink(entry, writer, record, stage, target, io, fault)
+}
+
+/** Journal commit with a typed refusal: an I/O failure preserves every byte
+ * and stays retryable (the phase did not advance), so it refuses as
+ * corrupt-preserved instead of throwing. Programming errors propagate. */
+private fun commitPhase(writer: PublishPhaseWriter, record: PublishRecord): PublishOutcome? {
+    return try {
+        writer.commit(record)
+        null
+    } catch (e: java.io.IOException) {
+        PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED)
+    }
 }
 
 /** Shared tail: link (no-clobber) -> target fsync -> TARGET_DURABLE -> unlink stage -> PUBLISHED. */
@@ -350,7 +414,7 @@ private fun afterLink(
     }
     io.syncDir(target.parentFile!!.path)
     fault?.invoke("target_sync")
-    writer.commit(planned.copy(phase = PublishPhase.TARGET_DURABLE))
+    commitPhase(writer, planned.copy(phase = PublishPhase.TARGET_DURABLE))?.let { return it }
     fault?.invoke("commit_target_durable")
     return afterTargetDurable(entry, writer, planned, stage, target, io, fault)
 }
@@ -377,7 +441,7 @@ private fun afterTargetDurable(
     fault?.invoke("unlink")
     io.syncDir(stage.parentFile!!.path)
     fault?.invoke("stage_sync")
-    writer.commit(planned.copy(phase = PublishPhase.PUBLISHED))
+    commitPhase(writer, planned.copy(phase = PublishPhase.PUBLISHED))?.let { return it }
     fault?.invoke("commit_published")
     return PublishOutcome.Published
 }
@@ -430,12 +494,15 @@ private fun reenter(
                 stageId.nlink == 2L && targetId.nlink == 2L &&
                 io.sha256(stage.path) == journal.hash ->
                 afterTargetDurable(entry, writer, journal, stage, target, io, fault)
-            // Verified target_durable/published + target only: confirm.
+            // Verified target_durable + target only: confirm the original
+            // identity with a single alias. Content is not re-hashed: ordinary
+            // use after publication may change it. Anything else is refused.
             stageId == null && targetId != null &&
                 targetId.dev == journal.dev && targetId.ino == journal.ino &&
+                targetId.nlink == 1L &&
                 io.sha256(target.path) == journal.hash -> {
                 io.syncDir(target.parentFile!!.path)
-                writer.commit(journal.copy(phase = PublishPhase.PUBLISHED))
+                commitPhase(writer, journal.copy(phase = PublishPhase.PUBLISHED))?.let { return it }
                 PublishOutcome.Published
             }
             // Durable target lost while stage remains: no re-publication.
@@ -444,8 +511,13 @@ private fun reenter(
             else -> PublishOutcome.Refused(PublishRefusal.CONFLICT)
         }
         PublishPhase.PUBLISHED -> when {
-            // Confirm, without rejecting legitimate later changes by old hash.
-            stageId == null && targetId != null -> {
+            // Confirm the original single-alias target. Content is not
+            // re-hashed: ordinary later use may change it — but the identity
+            // (device/inode) and the collapsed alias count must match the
+            // journal, or this is not our publication.
+            stageId == null && targetId != null &&
+                targetId.dev == journal.dev && targetId.ino == journal.ino &&
+                targetId.nlink == 1L -> {
                 io.syncDir(target.parentFile!!.path)
                 PublishOutcome.Published
             }
