@@ -118,7 +118,7 @@ All use existing Cancelled/Acked/RetiredMine/error envelopes. Missing/unknown ph
 both handle+ticket is Invalid,no fallback. D229 diagnostics never dump ticket/capability/
 nonce/session/consumer IDs;method/phase/outcome fixed enums only.
 
-## optlink-4.5 L2; L1 explicitly unresolved
+## optlink-4.5 L2; L1 explicitly unresolved [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 L1 is resolved by ENGINE-ORPHAN.md section 5 (optlink-4.9): after production detach and
 actual rundown, a bootstrap-only root's pendingCancel/acked cache/proven-unassigned current

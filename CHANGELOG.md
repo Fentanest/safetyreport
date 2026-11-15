@@ -1,3 +1,8 @@
+## 2026-11-15 — 계약 optlink-4.9.1(E2) 반입
+
+- 계약 `5af291ce`(4.9.1 전송 경계 D247~D257, 정정 E1·E2)를 병합했다. 충돌은 없었다. 생성 schema parity와 검사 도구 2종이 PASS다. T1 생성기·생성물은 아직 통합에 없어(engine-orphan 갈래와 함께 들어옴) 재생성할 것이 없다.
+- 시험 프로필이 검토 상태 문자열을 정확히 박아 두어 4.9.1에서 실패했다. 이제 schema에서 읽어 "optlink-4.9이고 동결(FROZEN_OPTLINK_4_9…)"인 계약에서만 실행한다. 검토 중 상태는 계속 거절한다. control 시험 271건이 통과했다(c520a4d9 host).
+
 ## 2026-11-15 — 남은 실패 7건 수리(통합)
 
 - `notification_auth_entry_test`·`staging_auth_product_test`: 지워진 v1 가짜 native와 campaign·catch-up harness 기호를 쓰던 시험을 실제 typed host(`AuthProductHostFixture`)로 옮겼다. 요구는 값으로 그대로 확인한다. 등록만으로는 native 요청 0, 보호된 retirement는 `enterProtected`·`closeProtected`, staging 지연 설치·실패 뒤 재시도·native 장애 대기가 있다. v1의 "end Busy"는 v2에서 "원 bootstrap 확인이 native에 커밋된 뒤 응답 유실"로 옮겼다(native는 bind됐지만 Dart는 기다리고, 재시도는 같은 결과를 다시 관찰하며 bootstrap을 새로 하지 않음). staging 시험은 `--flavor staging`에서 5건 통과했다. 폐지된 campaign activation 정책 단언 1개는 대응(`retained_ap21`)을 밝혀 뺐다. 등록 누락 변이를 검출했다.

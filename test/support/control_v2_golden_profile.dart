@@ -5,6 +5,7 @@ part of 'control_v2_golden_driver.dart';
 // (x-originalCleanupConfirmation.L1) and CREATION-SCOPE.md §7 keeps every
 // unexecuted adapter/cut INCOMPLETE and release-blocking.
 const _contractReviewApproved = false;
+const _contractRevision = 'optlink-4.9';
 const _deferredIos = <int>{46, 47, 48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 59};
 Never _invalid() => throw const ControlV2ProtocolError('selected_profile');
 Map _map(Object? value) => value is Map ? value : _invalid();
@@ -20,10 +21,14 @@ final class ControlV2SelectedProfile {
     required Map schema,
     required Map vectors,
   }) {
-    if (schema['contractRevision'] != 'optlink-4.9' ||
-        vectors['contractRevision'] != 'optlink-4.9' ||
-        schema['x-reviewStatus'] !=
-            'FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE') {
+    // Executes only against a FROZEN optlink-4.9 contract read from the
+    // assets themselves (4.9, 4.9.1 E2, ...). A review-required or other
+    // revision is refused; the exact frozen label is not duplicated here.
+    final status = schema['x-reviewStatus'];
+    if (schema['contractRevision'] != _contractRevision ||
+        vectors['contractRevision'] != _contractRevision ||
+        status is! String ||
+        !status.startsWith('FROZEN_OPTLINK_4_9')) {
       _invalid();
     }
     final a = _map(schema['x-policyDecisions']),
@@ -238,7 +243,7 @@ final class ControlV2GoldenReport {
   }
 
   Map<String, Object?> toJson() => {
-    'contractRevision': 'optlink-4.9',
+    'contractRevision': _contractRevision,
     'contractReviewApproved': _contractReviewApproved,
     'platform': assignment.platform,
     'executor': assignment.executor,

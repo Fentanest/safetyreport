@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E2'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -423,6 +423,14 @@ for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'R
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()
+# optlink-4.9.1: L1 is resolved by ENGINE-ORPHAN §5 (D236/D240); no machine-read marker may still call it open.
+for _section in ['x-unassignedTicketCancellation','x-originalCleanupConfirmation']:
+    assert schema[_section]['L1'].startswith('RESOLVED by ENGINE-ORPHAN.md §5'), _section
+_schema_text=json.dumps(schema,ensure_ascii=False)
+assert 'L1 unresolved' not in _schema_text and 'L1 stays unresolved' not in _schema_text
+# L1 resolution covers ONLY bootstrap-only roots; completion/result-delivery roots keep their obligation.
+for _text in [schema['x-completionProgress']['termination'], schema['x-completionProgress']['terminalResultDelivery']['retention']]:
+    assert 'ONLY positively covered bootstrap-only roots' in _text and 'keeps its pending obligation' in _text
 rpc_methods = {o['properties']['method']['const'] for o in schema['$defs']['rpc']['oneOf']}
 assert not rpc_methods & {'bootstrapIoStart', 'bootstrapIoEnd', 'engineGone', 'orphanClaim'}
 for name in ['bootstrapIoStart', 'engineGone']:

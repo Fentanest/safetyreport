@@ -5,7 +5,7 @@ Add ONLY completionProgressEvent/completionProgressAck definitions for one nativ
 callback. Business24/client-RPC12/numbered60/key vectors stay. Source catalog changes
 ONLY by the capture
 retry reader/exclusion and related hash/count. L1 is UNRESOLVED: engine-loss recovery
-scope is a user decision pending; no source-lost pin disposition is defined here.
+scope is a user decision pending; no source-lost pin disposition is defined here. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## L2 closing original issue re-observation (no wire change)
 
@@ -138,7 +138,7 @@ ACK loss resolves SAME intent and cannot create a new cleanup identity. Native-o
 flags are never public caller proof fields. Old absent flags stay unknown/unconfirmed.
 ProcessGone is a separate actual OS-termination startup basis;TTL/detach/WM success is
 not. DB reset fence/bound/target stay unchanged. L1 source-lost internal same-process
-recovery remains UNRESOLVED;this item does not invent it.
+recovery remains UNRESOLVED;this item does not invent it. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 | Existing case/harness path | Correct contract expectation / needed runtime change |
 |---|---|
@@ -167,7 +167,7 @@ this never polls state or retries finish by time. Original private Dart listener
 installed before first attempt,single-flight per new revision,same packet,success
 unsubscribe,foreign/late/duplicate retry0. PureFault stays pending until real progress.
 Actual serial hold/release host facade required,no fake queue/Pending/completion bool.
-8min/onStopped is real stop progress,not finish;L1 engine loss stays unresolved. iOS
+8min/onStopped is real stop progress,not finish;L1 engine loss stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)] iOS
 existing lifetime actual,not D227-deferred. New event needs Astra fixed-commit review.
 
 ### Item4 row-kind adjudication (Kotlin handoff18 rows)
@@ -188,7 +188,7 @@ existing lifetime actual,not D227-deferred. New event needs Astra fixed-commit r
 | request_head | Native execute/assigned cancellation atomically moves to outcome receipt;not participant/permit confirmation. |
 | operation_receipt | Original consume/ACK disposes that transport history only;resource original cleanup remains separate. |
 | producer.current unassigned | 4.4 cancel retires/clears with pending marker;not actual unrelated work end. |
-| pendingCancel/acked cache | Original ACK releases pin,bounded cache next issue/root close;L1 source-lost disposal unresolved. |
+| pendingCancel/acked cache | Original ACK releases pin,bounded cache next issue/root close;L1 source-lost disposal unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)] |
 | root stream/producer | Original source actual join and native rows/heads/receipts/current/pendingCancel0 under closure boundary;late closed ordinary Foreign legitimate. |
 | bootstrap capability | Original verified/ActualEnd capability+consumer cleanup;engineId/helper/destroy not proof. |
 | retired campaign tables | No live producer/cleanup grant;old data stays native intake history,not a new Foreign-as-success path. |
@@ -207,4 +207,4 @@ COMPLETION-PROGRESS.md now governs:terminal first commit counts once;Received al
 never confirms final result. Direct cached terminalResult+ResultReceived on the same
 callback closes final-result loss without fresh finish/state polling. This overrides
 4.5 item5 statements that describe every event as wake-only or Received as sufficient
-to stop delivery. Items1–4 and L1 unresolved are unchanged.
+to stop delivery. Items1–4 and L1 unresolved are unchanged. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]

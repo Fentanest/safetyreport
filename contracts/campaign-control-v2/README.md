@@ -1,4 +1,17 @@
-> **Current: optlink-4.9 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE).
+> **Current: optlink-4.9.1 FROZEN, corrections E1–E2** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E2):
+> E1 (after freeze): the CREATION-SCOPE §6 secure-storage readiness sentence now matches the D256 review P1 fix —
+> "undecryptable" only on deterministic evidence, otherwise retry-only.
+> E2: the user-chosen escape after a persisting not-established failure (re-checked at the moment of the choice; counter in noBackup), and the prefs classification of the F6/D256 call sites.
+> D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
+> native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
+> (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog
+> prefs keys carried by the transferred FlutterSharedPreferences as shared content (keys only; personal keys untouched).
+> D249 classifies every app SharedPreferences key by full code scan (`prefs-key-classification.json`,
+> `tool/prefs_key_inventory.py`) and reads the shared-use prefs traces in intake; D250 judges gate markers by VALUE
+> (CREATION-SCOPE §5.0) so a never-linked setup-screen visit is not a trace; D251 does the same for the native
+> work v2.7.5 app start registers, and classifies the user-action keys as shared. D252 also accepts a v2.7.5 user who
+> consented but never linked or uploaded, strictly (CREATION-SCOPE §5.0). Everything else is optlink-4.9 as frozen at
+> `b70174132653acf6f3789832ae2d5de5af207808`.
 > [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
 > (design review re-check 4) are confirmed and normative together with the corrections below.
 
@@ -374,7 +387,7 @@ ONLY already committed immutable reply+original packet digest through same callb
 ResultReceived confirms original private source acceptance. Until then keep result
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
-reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## optlink-4.9 engine loss holding the original bootstrap
 

@@ -1,0 +1,1529 @@
+{
+  "revision": "optlink-4.9.1",
+  "decision": "D248+D249",
+  "document": "CREATION-SCOPE.md §6 T2/T3 (D248), catalog prefs.shared_access (D249)",
+  "scan": {
+    "tool": "tool/prefs_key_inventory.py",
+    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD, and the in-flight release branches feat/optlink-owner 37f51008, feat/optlink-flow 89ff131d, hotfix/2.7.6-upload f50b7a1c, feat/optlink-backfill-scope 3497c85c, fix/engine-orphan-dart ef7a4bbb and 073f7afc and a9c1c80f (E2)",
+    "rule": "every key/pattern the scan finds in ANY scanned revision is listed here; the validator re-scans the working tree and fails on any unlisted key, pattern, unresolved call site or native prefs file"
+  },
+  "classes": {
+    "shared": "지도 공유(커뮤니티) 쪽 상태. D248: 옮겨 오면(결정 묶음 모두 absent) 원값 격리 뒤 초기화",
+    "personal": "안전신문고 개인 계정·신고·알림 상태. D245: 옮겨진 그대로, 세지도·격리하지도·지우지도 않음",
+    "app": "공유와 무관한 앱 설정. 옮겨진 그대로",
+    "secure_storage": "flutter_secure_storage 파일(개인·공유 값이 함께 있음, 값은 기기 Keystore로 암호화). T1이 파일째 제외(새 출처), 옛 출처에서 오면 T-c(공유 catalog secure 키 원값 기록·읽을 수 없으면 unreadable 기록 뒤 초기화). 개인 secure 키는 D245대로 그대로 둠",
+    "decision_needed": "개인·공유가 섞여 있어 총괄 결정 전. 결정 전에는 D248 목록에 넣지 않고(지우지 않음), 출고 차단 결정 항목으로 남김"
+  },
+  "intakeTraceValues": {
+    "value": "D250: 값까지 보고 나눔 — catalog creationScope49.intakeValueRules의 중립 값(v2.7.5가 실제로 쓰는 값, 파일:줄)만 중립, 그 밖의 값·모르는 값·읽기 실패는 흔적",
+    "positive": "D249: intake prefs.shared_access가 읽는 공유 사용 흔적(있으면 D228/D244/D246 거절)",
+    "positive_owner": "키의 owner 칸이 공유 계정이면 흔적, 'unbound'면 중립",
+    "neutral": "공유 키이지만 연동 없이 이 기기의 앱 시작·이번 선택이 쓸 수 있어 흔적이 아님(옮겨 오면 D248 격리는 함)"
+  },
+  "flutterKeys": [
+    {
+      "key": "apiKey",
+      "match": "exact",
+      "class": "app",
+      "reason": "PC 서버 키(Client, 이전 기능)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:31@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:768@30ad44d6"
+      ]
+    },
+    {
+      "key": "appMode",
+      "match": "exact",
+      "class": "app",
+      "reason": "실행 모드",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:29@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:753@30ad44d6"
+      ]
+    },
+    {
+      "key": "app_announcement_attempt",
+      "match": "exact",
+      "class": "app",
+      "reason": "앱 공지 조회",
+      "sites": [
+        "lib/announcements/announcement_presenter.dart:154@30ad44d6",
+        "lib/announcements/announcement_presenter.dart:162@30ad44d6"
+      ]
+    },
+    {
+      "key": "app_announcement_cache",
+      "match": "exact",
+      "class": "app",
+      "reason": "앱 공지 캐시",
+      "sites": [
+        "lib/announcements/announcement_presenter.dart:163@30ad44d6",
+        "lib/announcements/announcement_presenter.dart:166@30ad44d6"
+      ]
+    },
+    {
+      "key": "auto_enqueue_count",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 알림 자동 대기 수",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:279@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:354@30ad44d6"
+      ]
+    },
+    {
+      "key": "auto_enqueue_last_at",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 알림 자동 대기 시각",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:280@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:355@30ad44d6"
+      ]
+    },
+    {
+      "key": "baseUrl",
+      "match": "exact",
+      "class": "app",
+      "reason": "PC 서버 주소(Client, 이전 기능)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:30@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:767@30ad44d6"
+      ]
+    },
+    {
+      "key": "communityOwnerQuarantined",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 소유자 격리 표식",
+      "sites": [
+        "lib/community/gate/personal_access.dart:74@30ad44d6",
+        "lib/services/local_db_service.dart:677@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "community_access_revision_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 접근 개정 번호. D250: meta 거절 개정과 짝인 정수면 중립(intakeValueRules.accessRevision)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:43@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:213@30ad44d6"
+      ],
+      "intakeTrace": "value"
+    },
+    {
+      "key": "community_bootstrap_failure",
+      "match": "exact",
+      "class": "shared",
+      "reason": "v2.7.5 자기 bootstrap 실패 표식(앱 시작이 씀). D246 사용자 대부분이 가짐 — 흔적으로 세면 D246을 막음. 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:329@30ad44d6",
+        "lib/main.dart:153@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "community_client_account_lock_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 계정 잠금",
+      "sites": [
+        "lib/community/gate/community_gate.dart:2066@30ad44d6",
+        "lib/community/gate/community_gate.dart:2112@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "community_gate_cache_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 접근 판정 캐시. D250: 값으로 나눔(intakeValueRules.gateCache)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:233@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:220@30ad44d6"
+      ],
+      "intakeTrace": "value"
+    },
+    {
+      "key": "community_midnight_offset_seconds_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "설치마다 한 번 뽑는 자정 분산 값(연동 없이도 생김). 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/upload/community_schedule.dart:142@30ad44d6",
+        "lib/community/upload/community_schedule.dart:147@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "community_processing_identity_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 처리 식별값(서버가 정한 설치 처리 신원)",
+      "sites": [
+        "lib/community/gate/access_evidence.dart:361@30ad44d6",
+        "lib/community/gate/access_evidence.dart:362@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "community_schedule_failure",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 작업 예약 실패 표식(연동 없이 앱 시작이 예약함 — S20 실측 workdb 공유 작업 3건). 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/services/native_work_scheduler.dart:71@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "community_server_consent_lock",
+      "match": "exact",
+      "class": "shared",
+      "reason": "서버 동의 필요 잠금 시각",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:226@30ad44d6",
+        "lib/community/client_server_consent.dart:51@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "community_update_requirement_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "서버 상태가 정한 업데이트 요구 캐시(연동 전에도 생길 수 있음, 동의·업로드·연결 아님). 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/update_requirement.dart:111@30ad44d6",
+        "lib/community/update_requirement.dart:114@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "crawl_legacy_enqueue_sent_keys",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 알림 옛 대기 전송 기록",
+      "sites": [
+        "lib/services/notification_background.dart:308@30ad44d6",
+        "lib/services/notification_background.dart:317@30ad44d6"
+      ]
+    },
+    {
+      "key": "crawl_notification_unsupported_at",
+      "match": "exact",
+      "class": "app",
+      "reason": "PC 서버 알림 미지원 기록",
+      "sites": [
+        "lib/services/notification_background.dart:275@30ad44d6",
+        "lib/services/notification_background.dart:289@30ad44d6"
+      ]
+    },
+    {
+      "key": "crawl_notification_unsupported_base_url",
+      "match": "exact",
+      "class": "app",
+      "reason": "PC 서버 알림 미지원 주소",
+      "sites": [
+        "lib/services/notification_background.dart:271@30ad44d6",
+        "lib/services/notification_background.dart:285@30ad44d6"
+      ]
+    },
+    {
+      "key": "deviceInstallId",
+      "match": "exact",
+      "class": "personal",
+      "reason": "PC 연결(Client) 기기별 읽은 위치 ID — 개인 신고 결과 조회",
+      "sites": [
+        "lib/services/api_service.dart:1316@30ad44d6",
+        "lib/services/api_service.dart:1323@30ad44d6"
+      ]
+    },
+    {
+      "key": "fileManager.ascending",
+      "match": "exact",
+      "class": "app",
+      "reason": "파일 화면 정렬 방향",
+      "sites": [
+        "lib/screens/file_manager_screen.dart:191@30ad44d6",
+        "lib/screens/file_manager_screen.dart:98@30ad44d6"
+      ]
+    },
+    {
+      "key": "fileManager.sort",
+      "match": "exact",
+      "class": "app",
+      "reason": "파일 화면 정렬",
+      "sites": [
+        "lib/screens/file_manager_screen.dart:190@30ad44d6",
+        "lib/screens/file_manager_screen.dart:95@30ad44d6"
+      ]
+    },
+    {
+      "key": "foreground_event",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 알림 탭 이동 이벤트",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:571@30ad44d6",
+        "lib/services/pending_changes_store.dart:87@30ad44d6"
+      ]
+    },
+    {
+      "key": "iosSmsRecognitionEnabledV1",
+      "match": "exact",
+      "class": "app",
+      "reason": "iOS 문자 인식 설정",
+      "sites": [
+        "lib/services/notification_sources.dart:58@30ad44d6",
+        "lib/services/notification_sources.dart:72@30ad44d6"
+      ]
+    },
+    {
+      "key": "local_owner_kakao_member_id_v1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 DB 소유자(직접 카카오 로그인) 회원 번호(direct_kakao_owner.dart:123@feat/optlink-owner). catalog exclusions \"kakao_member_id alone\" = 개인",
+      "sites": [
+        "lib/services/local_owner/direct_kakao_owner.dart:150@feat/optlink-flow",
+        "lib/services/local_owner/direct_kakao_owner.dart:150@feat/optlink-backfill-scope"
+      ]
+    },
+    {
+      "key": "nativeAgencyCodeCacheV1",
+      "match": "exact",
+      "class": "app",
+      "reason": "기관 코드 캐시",
+      "sites": [
+        "lib/services/safepeople_api_service.dart:590@30ad44d6",
+        "lib/services/safepeople_api_service.dart:666@30ad44d6"
+      ]
+    },
+    {
+      "key": "nativeAgencyLearnedCodesV1",
+      "match": "exact",
+      "class": "app",
+      "reason": "기관 코드 학습",
+      "sites": [
+        "lib/services/safepeople_api_service.dart:685@30ad44d6",
+        "lib/services/safepeople_api_service.dart:719@30ad44d6"
+      ]
+    },
+    {
+      "key": "native_config_generation",
+      "match": "exact",
+      "class": "app",
+      "reason": "앱 설정 세대(설정이 바뀔 때 +1). catalog owner.creation: 영수증·native 세대와 연결하지 않음",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:208@30ad44d6",
+        "lib/community/gate/access_evidence.dart:174@30ad44d6"
+      ]
+    },
+    {
+      "key": "notificationSourcesV1",
+      "match": "exact",
+      "class": "app",
+      "reason": "알림 출처 설정",
+      "sites": [
+        "lib/services/notification_sources.dart:63@30ad44d6",
+        "lib/services/notification_sources.dart:76@30ad44d6"
+      ]
+    },
+    {
+      "key": "notifications_history",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 알림 기록",
+      "sites": [
+        "lib/providers/notification_history_provider.dart:193@30ad44d6",
+        "lib/providers/notification_history_provider.dart:352@30ad44d6"
+      ]
+    },
+    {
+      "key": "official_session_epoch",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 세션 세대",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:233@30ad44d6",
+        "lib/services/standalone_auth_service.dart:638@30ad44d6"
+      ]
+    },
+    {
+      "key": "pcRestoreHintPending",
+      "match": "exact",
+      "class": "app",
+      "reason": "PC DB 복원 안내",
+      "sites": [
+        "lib/main.dart:1442@30ad44d6",
+        "lib/main.dart:1446@30ad44d6"
+      ]
+    },
+    {
+      "key": "pending_crawl_changes",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 동기화 변경 대기",
+      "sites": [
+        "lib/services/pending_changes_store.dart:64@30ad44d6",
+        "lib/services/pending_changes_store.dart:65@30ad44d6"
+      ]
+    },
+    {
+      "key": "pending_db_import",
+      "match": "exact",
+      "class": "app",
+      "reason": "DB 가져오기 대기(개인 DB 교환 진행 — 개인 DB와 함께 옮겨짐)",
+      "sites": [
+        "lib/screens/setup_screen.dart:196@30ad44d6",
+        "lib/services/pending_db_import_action.dart:121@30ad44d6"
+      ]
+    },
+    {
+      "key": "review_active_days",
+      "match": "exact",
+      "class": "app",
+      "reason": "리뷰 요청",
+      "sites": [
+        "lib/services/review_prompt_service.dart:49@30ad44d6",
+        "lib/services/review_prompt_service.dart:51@30ad44d6"
+      ]
+    },
+    {
+      "key": "review_first_open_at",
+      "match": "exact",
+      "class": "app",
+      "reason": "리뷰 요청",
+      "sites": [
+        "lib/services/review_prompt_service.dart:40@30ad44d6",
+        "lib/services/review_prompt_service.dart:41@30ad44d6"
+      ]
+    },
+    {
+      "key": "review_last_active_day",
+      "match": "exact",
+      "class": "app",
+      "reason": "리뷰 요청",
+      "sites": [
+        "lib/services/review_prompt_service.dart:47@30ad44d6",
+        "lib/services/review_prompt_service.dart:48@30ad44d6"
+      ]
+    },
+    {
+      "key": "review_last_request_at",
+      "match": "exact",
+      "class": "app",
+      "reason": "리뷰 요청",
+      "sites": [
+        "lib/services/review_prompt_service.dart:103@30ad44d6",
+        "lib/services/review_prompt_service.dart:90@30ad44d6"
+      ]
+    },
+    {
+      "key": "review_request_count",
+      "match": "exact",
+      "class": "app",
+      "reason": "리뷰 요청",
+      "sites": [
+        "lib/services/review_prompt_service.dart:102@30ad44d6",
+        "lib/services/review_prompt_service.dart:88@30ad44d6"
+      ]
+    },
+    {
+      "key": "secureStorageV10Migrated",
+      "match": "exact",
+      "class": "app",
+      "reason": "보안 저장소 이전 표식",
+      "sites": [
+        "lib/services/secure_storage_migration.dart:30@30ad44d6"
+      ]
+    },
+    {
+      "key": "secureStorageV11Initialized",
+      "match": "exact",
+      "class": "app",
+      "reason": "보안 저장소 초기화 표식",
+      "sites": [
+        "lib/services/secure_storage_migration.dart:124@30ad44d6",
+        "lib/services/secure_storage_migration.dart:31@30ad44d6"
+      ]
+    },
+    {
+      "key": "setup_progress.done",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 연동 단계 보고 완료 표식(D249 흔적)",
+      "sites": [
+        "lib/community/report/setup_progress_reporter.dart:143@30ad44d6",
+        "lib/community/report/setup_progress_reporter.dart:144@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "setup_progress.last",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 연동 단계 보고(kakao_ok~connection_registered) 마지막 내용 — 어떤 단계든 공유 계정 로그인 이후(D249 흔적)",
+      "sites": [
+        "lib/community/report/setup_progress_reporter.dart:167@30ad44d6",
+        "lib/community/report/setup_progress_reporter.dart:191@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "setup_progress.rejected",
+      "match": "exact",
+      "class": "shared",
+      "reason": "공유 연동 단계 보고가 옛 서버에 거절된 내용 — 보낸 적 있음(D249 흔적)",
+      "sites": [
+        "lib/community/report/setup_progress_reporter.dart:192@30ad44d6",
+        "lib/community/report/setup_progress_reporter.dart:198@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "sharing_had_valid_consent_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "서버가 유효 동의를 확인한 이력(D249 흔적)",
+      "sites": [
+        "lib/community/sharing/sharing_status.dart:257@30ad44d6",
+        "lib/community/sharing/sharing_status.dart:266@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "sharing_recovery_confirmed_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "FLOW \"동의는 했는데 막혔던 사용자\" 안내 확인 의도(sharing_recovery.dart:24@feat/optlink-flow). 이 설치가 첫 선택 뒤 스스로 쓰는 adoption 전이(Q3)라 흔적 아님. 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/sharing/sharing_recovery.dart:106@feat/optlink-flow",
+        "lib/community/sharing/sharing_recovery.dart:106@feat/optlink-backfill-scope"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "sharing_recovery_grant_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "FLOW 회복 시작 grant 기록(sharing_recovery.dart:25@feat/optlink-flow). 이 설치의 adoption 뒤 전이(Q3). 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/sharing/sharing_recovery.dart:157@feat/optlink-flow",
+        "lib/community/sharing/sharing_recovery.dart:157@feat/optlink-backfill-scope"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "sharing_selected_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "지도 탭 공유 선택 표식. 이번 첫 선택이 스스로 쓰므로 흔적 아님(v2.7.5에 없음). 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/sharing/sharing_status.dart:251@30ad44d6",
+        "lib/community/sharing/sharing_status.dart:265@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "showMapAddressLabels",
+      "match": "exact",
+      "class": "app",
+      "reason": "지도 주소 표시",
+      "sites": [
+        "lib/providers/report_provider.dart:1024@30ad44d6",
+        "lib/providers/report_provider.dart:1513@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneDemoMode",
+      "match": "exact",
+      "class": "app",
+      "reason": "체험 모드",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:33@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationService.kt:34@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneExcludeWithdraw",
+      "match": "exact",
+      "class": "app",
+      "reason": "취하 제외 보기 설정",
+      "sites": [
+        "lib/providers/report_provider.dart:901@30ad44d6",
+        "lib/providers/report_provider.dart:970@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneKakaoRestApiKey",
+      "match": "exact",
+      "class": "personal",
+      "reason": "사용자가 넣은 지도 주소 변환 키(개인 설정)",
+      "sites": [
+        "lib/providers/report_provider.dart:1033@30ad44d6",
+        "lib/providers/report_provider.dart:1571@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneNormalizePolice",
+      "match": "exact",
+      "class": "app",
+      "reason": "옛 보기 설정(v1.x)",
+      "sites": [
+        "lib/providers/report_provider.dart:259@v1.1.0",
+        "lib/providers/report_provider.dart:280@v1.1.0"
+      ]
+    },
+    {
+      "key": "standalonePhoneNumber",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 계정 전화번호",
+      "sites": [
+        "lib/providers/report_provider.dart:1028@30ad44d6",
+        "lib/providers/report_provider.dart:1490@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneSyncTime",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 동기화 시각(v1.x)",
+      "sites": [
+        "lib/services/sync_engine.dart:429@v1.1.0",
+        "lib/services/sync_engine.dart:429@v1.1.1"
+      ]
+    },
+    {
+      "key": "standaloneToken",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 토큰",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:660@30ad44d6",
+        "lib/services/standalone_auth_service.dart:893@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneTokenExpiresAt",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 토큰 만료",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:662@30ad44d6",
+        "lib/services/standalone_auth_service.dart:894@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneTokenUsername",
+      "match": "exact",
+      "class": "personal",
+      "reason": "토큰 소유 계정",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:661@30ad44d6",
+        "lib/services/standalone_auth_service.dart:895@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneUseRepresentativeRecords",
+      "match": "exact",
+      "class": "app",
+      "reason": "대표건 보기 설정",
+      "sites": [
+        "lib/providers/report_provider.dart:903@30ad44d6",
+        "lib/providers/report_provider.dart:975@30ad44d6"
+      ]
+    },
+    {
+      "key": "standaloneUsername",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 계정 ID",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:32@30ad44d6",
+        "lib/community/gate/access_evidence.dart:128@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_auth_action_last_at",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 조치 알림 기록",
+      "sites": [
+        "lib/services/background_login_check.dart:440@30ad44d6",
+        "lib/services/background_login_check.dart:451@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_auth_action_last_scope",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 조치 알림 범위",
+      "sites": [
+        "lib/services/background_login_check.dart:443@30ad44d6",
+        "lib/services/background_login_check.dart:455@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_auth_alert",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 알림 전달 칸",
+      "sites": [
+        "lib/services/background_login_check.dart:438@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_auth_last_at",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 확인 기록",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:1064@30ad44d6",
+        "lib/services/standalone_auth_service.dart:1087@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_auth_last_message",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 확인 문구",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:1072@30ad44d6",
+        "lib/services/standalone_auth_service.dart:1097@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_auth_last_outcome",
+      "match": "exact",
+      "class": "personal",
+      "reason": "안전신문고 로그인 확인 결과",
+      "sites": [
+        "lib/services/standalone_auth_service.dart:1068@30ad44d6",
+        "lib/services/standalone_auth_service.dart:1088@30ad44d6"
+      ]
+    },
+    {
+      "key": "standalone_last_detected_at",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 신고 감지 시각(v1.1~v2.1)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationService.kt:121@v1.1.0",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationService.kt:121@v1.1.1"
+      ]
+    },
+    {
+      "key": "standalone_pending_reports",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 신고 갱신 대기열(옛 단일 값)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:146@30ad44d6",
+        "lib/services/standalone_auto_sync_service.dart:887@30ad44d6"
+      ]
+    },
+    {
+      "key": "themeMode",
+      "match": "exact",
+      "class": "app",
+      "reason": "화면 테마",
+      "sites": [
+        "lib/providers/report_provider.dart:1021@30ad44d6",
+        "lib/providers/report_provider.dart:1522@30ad44d6"
+      ]
+    },
+    {
+      "key": "user_action.gate_action",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 공유 gate 조치(사유+scope). community_gate.dart:1877·notification_background.dart:138/227@30ad44d6이 gate 판정마다 다시 씀",
+      "sites": [
+        "lib/community/notify/user_action_notifier.dart:178@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:180@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "user_action.items",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사용자 조치 알림 목록(개인·공유 사유가 섞임)은 저장값이 아니라 그때 상태로 다시 계산됨: _evaluate(user_action_notifier.dart:289-323@30ad44d6)를 backfill_progress.dart:227(앱 시작·포그라운드, 개인 DB·갱신 잠금에서)·background_login_check.dart:456·notification_background.dart:138/161/227·community_gate.dart:830/1877이 다시 부름. 흔적 축: 파생 알림 상태라 흔적 아님(원래 쓰임은 각 원천이 읽음)",
+      "sites": [
+        "lib/community/notify/user_action_notifier.dart:319@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:364@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "user_action.items_scope",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 위 목록의 범위 값(_scope = 공유 처리 식별·게이트 owner, user_action_notifier.dart:156@30ad44d6). _evaluate가 다시 씀(:323)",
+      "sites": [
+        "lib/community/notify/user_action_notifier.dart:323@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:362@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "user_action.official_action",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 개인 사유(안전신문고 로그인 필요)지만 scope가 공유 처리 범위(_scope)에 묶여 격리 뒤에는 어차피 맞지 않음. 새 폰의 실제 로그인 확인이 다시 만듦: background_login_check.dart:456·notification_background.dart:161 실패 시 설정, standalone_auth_service.dart:1077 성공 시 지움(@30ad44d6). 영향: 새 폰에서 다음 로그인 확인 전까지 옛 로그인 안내가 보이지 않음(원값은 격리본에 남음)",
+      "sites": [
+        "lib/community/notify/user_action_notifier.dart:223@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:228@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "user_action.writer_superseded",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 다른 기기가 업로드를 넘겨받음 표식. community_gate.dart:830/850/1886·community_uploader.dart:1319/1462/2124@30ad44d6이 공유 판정·업로드 때 다시 씀",
+      "sites": [
+        "lib/community/gate/access_evidence.dart:113@30ad44d6",
+        "lib/community/gate/access_evidence.dart:462@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "user_action_alert",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 백그라운드 엔진→Kotlin 알림 전달 칸(일시 값, SafetyReportApplication.kt:13). 잃는 안내 없음",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SafetyReportApplication.kt:13@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:113@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "work_log_writer_failure",
+      "match": "exact",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 이 기기 no_backup 작업 기록 쓰기 실패 표식(work_log.dart:171@30ad44d6). 옮겨 오면 틀린 값. 새 폰에서 실패가 다시 나면 다시 씀",
+      "sites": [
+        "lib/services/work_log.dart:170@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "app_announcement_snooze.",
+      "match": "prefix",
+      "class": "app",
+      "reason": "앱 공지 미루기",
+      "sites": [
+        "lib/announcements/announcement_presenter.dart:133@30ad44d6",
+        "lib/announcements/announcement_presenter.dart:136@30ad44d6"
+      ]
+    },
+    {
+      "key": "attestation_issue_v3:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 계정별 기기 확인 실패 기록(D249 흔적)",
+      "sites": [
+        "lib/community/attestation/attestation_issue.dart:40@30ad44d6",
+        "lib/community/attestation/attestation_issue.dart:42@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "crawl_legacy_enqueue_uncertain.",
+      "match": "prefix",
+      "class": "personal",
+      "reason": "개인 알림 옛 대기 불확실 표식",
+      "sites": [
+        "lib/services/notification_background.dart:388@30ad44d6",
+        "lib/services/notification_background.dart:466@30ad44d6"
+      ]
+    },
+    {
+      "key": "diagnostics_health_override:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 진단 덮어쓰기 표식(계정별). owner 규칙 같음",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:344@30ad44d6",
+        "lib/community/diagnostics/diagnostics_delivery.dart:403@30ad44d6"
+      ],
+      "intakeTrace": "positive_owner"
+    },
+    {
+      "key": "diagnostics_health_pending:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 진단 전송 대기 본문(계정별). owner 규칙 같음",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:314@30ad44d6",
+        "lib/community/diagnostics/diagnostics_delivery.dart:387@30ad44d6"
+      ],
+      "intakeTrace": "positive_owner"
+    },
+    {
+      "key": "diagnostics_last_attempt:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 진단 전송 시도(계정별). owner 칸이 공유 계정일 때 흔적, unbound면 중립",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:171@30ad44d6",
+        "lib/community/diagnostics/diagnostics_delivery.dart:314@30ad44d6"
+      ],
+      "intakeTrace": "positive_owner"
+    },
+    {
+      "key": "diagnostics_quota:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 진단 전송 한도(계정별). owner 규칙 같음",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:189@30ad44d6",
+        "lib/community/diagnostics/diagnostics_delivery.dart:195@30ad44d6"
+      ],
+      "intakeTrace": "positive_owner"
+    },
+    {
+      "key": "diagnostics_retry:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 진단 재전송 기한(계정별). owner 규칙 같음",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:204@30ad44d6",
+        "lib/community/diagnostics/diagnostics_delivery.dart:437@30ad44d6"
+      ],
+      "intakeTrace": "positive_owner"
+    },
+    {
+      "key": "inbox.enqueue.",
+      "match": "prefix",
+      "class": "personal",
+      "reason": "개인 알림 수신 대기 항목",
+      "sites": [
+        "lib/services/notification_background.dart:452@30ad44d6"
+      ]
+    },
+    {
+      "key": "inbox.queue.",
+      "match": "prefix",
+      "class": "personal",
+      "reason": "개인 신고 갱신 대기열 항목",
+      "sites": [
+        "lib/services/standalone_pending_queue_store.dart:110@30ad44d6"
+      ]
+    },
+    {
+      "key": "report_sort:",
+      "match": "prefix",
+      "class": "app",
+      "reason": "신고 목록 정렬",
+      "sites": [
+        "lib/screens/report_list_screen.dart:105@30ad44d6",
+        "lib/screens/report_list_screen.dart:89@30ad44d6"
+      ]
+    },
+    {
+      "key": "user_action.last_day.",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사유별 오늘 알림 여부(user_action_notifier.dart:72·330·349@30ad44d6). 영향: 새 폰에서 같은 날 같은 안내가 한 번 더 뜰 수 있음",
+      "sites": [
+        "lib/community/notify/user_action_notifier.dart:330@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:349@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "user_action.last_scope.",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사유별 알림 범위(user_action_notifier.dart:71·331·350@30ad44d6). 영향: 새 폰에서 같은 날 같은 안내가 한 번 더 뜰 수 있음",
+      "sites": [
+        "lib/community/notify/user_action_notifier.dart:331@30ad44d6",
+        "lib/community/notify/user_action_notifier.dart:350@30ad44d6"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "v3_corr:",
+      "match": "prefix",
+      "class": "shared",
+      "reason": "공유 v3 업로드 실행 상관 값(계정별)(D249 흔적)",
+      "sites": [
+        "lib/community/diagnostics/diagnostics_delivery.dart:373@30ad44d6",
+        "lib/community/v3/run_identity.dart:438@30ad44d6"
+      ],
+      "intakeTrace": "positive"
+    },
+    {
+      "key": "ws_terminal_cursor_",
+      "match": "prefix",
+      "class": "personal",
+      "reason": "PC 연결(Client) 알림 읽은 위치 — 개인 신고 알림",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:267@30ad44d6"
+      ]
+    },
+    {
+      "key": "secureStorageUnreadableStarts",
+      "match": "exact",
+      "class": "app",
+      "reason": "073f7afc에만 있던 앱 prefs 위치(기기 이전 때 따라가는 문제로 E2에서 noBackup 파일 secure_storage_unreadable_starts로 옮김). 그 판의 분류로만 남김",
+      "sites": [
+        "lib/services/app_prefs_keys.dart:29@073f7afc",
+        "lib/services/secure_storage_migration.dart:238@073f7afc"
+      ]
+    }
+  ],
+  "unresolvedSites": [
+    {
+      "site": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt|getSharedPreferences|name",
+      "class": "secure_storage",
+      "carries": [
+        "file:FlutterSecureStorage",
+        "file:FlutterSecureKeyStorage",
+        "file:FlutterSecureStorageConfiguration",
+        "file:FlutterSecureStorageConfiguration:FlutterSecureStorage"
+      ],
+      "reason": "flutter_secure_storage 11.2.0 기본 prefs 파일 4개(사용자가 확인한 보안 저장소 초기화). staging 빌드는 storageNamespace staging 이름",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:18@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/providers/notification_history_provider.dart|remove|prefs",
+      "class": "personal",
+      "carries": [],
+      "reason": "스캐너 오탐: remove의 인자가 prefs 객체(목록 함수 인자). 키 아님 — notifications_history·inbox.history. 처리부",
+      "sites": [
+        "lib/providers/notification_history_provider.dart:354@30ad44d6",
+        "lib/providers/notification_history_provider.dart:651@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/control_bootstrap_inspection.dart|get|key",
+      "class": "shared",
+      "carries": [
+        "exact:community_gate_cache_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_access_revision_v1",
+        "exact:community_server_consent_lock",
+        "exact:community_client_account_lock_v1",
+        "exact:communityOwnerQuarantined"
+      ],
+      "reason": "OWNER intake reader가 catalog prefs 키를 읽기만 함(control_bootstrap_inspection.dart:1325@feat/optlink-owner). 쓰는 곳 아님",
+      "sites": [
+        "lib/services/control_bootstrap_inspection.dart:1241@fix/engine-orphan-dart",
+        "lib/services/control_bootstrap_inspection.dart:1325@feat/optlink-owner"
+      ]
+    },
+    {
+      "site": "lib/services/notification_background.dart|containsKey|uncertainKey",
+      "class": "personal",
+      "carries": [
+        "prefix:crawl_legacy_enqueue_uncertain."
+      ],
+      "reason": "개인 알림 옛 대기 불확실 표식",
+      "sites": [
+        "lib/services/notification_background.dart:352@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/notification_background.dart|getString|key",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "개인 알림 대기 항목 읽기",
+      "sites": [
+        "lib/services/notification_background.dart:472@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/notification_background.dart|remove|prefs",
+      "class": "personal",
+      "carries": [],
+      "reason": "스캐너 오탐(인자가 prefs 객체)",
+      "sites": [
+        "lib/services/notification_background.dart:493@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/notification_background.dart|remove|uncertainKey",
+      "class": "personal",
+      "carries": [
+        "prefix:crawl_legacy_enqueue_uncertain."
+      ],
+      "reason": "같음",
+      "sites": [
+        "lib/services/notification_background.dart:372@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/notification_background.dart|setBool|uncertainKey",
+      "class": "personal",
+      "carries": [
+        "prefix:crawl_legacy_enqueue_uncertain."
+      ],
+      "reason": "같음",
+      "sites": [
+        "lib/services/notification_background.dart:355@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/pending_changes_store.dart|remove|prefs",
+      "class": "personal",
+      "carries": [],
+      "reason": "스캐너 오탐(PrefsInbox.remove(prefs, keys)) — inbox.pending.",
+      "sites": [
+        "lib/services/pending_changes_store.dart:61@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|getKeys.startsWith|'${prefix}native.'",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.native.",
+        "prefix:inbox.pending.native.",
+        "prefix:inbox.queue.native.",
+        "prefix:inbox.enqueue.native."
+      ],
+      "reason": "개인 알림 함 native 사본",
+      "sites": [
+        "lib/services/prefs_inbox.dart:48@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|getKeys.startsWith|prefix",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.",
+        "prefix:inbox.pending.",
+        "prefix:inbox.queue.",
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "개인 알림 함(PrefsInbox history/pending/queue/enqueue)",
+      "sites": [
+        "lib/services/prefs_inbox.dart:116@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|getString|key",
+      "class": "personal",
+      "carries": [
+        "exact:standalone_pending_reports",
+        "exact:pending_crawl_changes"
+      ],
+      "reason": "옛 단일 값 읽기(readLegacyScalar)",
+      "sites": [
+        "lib/services/prefs_inbox.dart:33@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|get|k",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.",
+        "prefix:inbox.pending.",
+        "prefix:inbox.queue.",
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "개인 알림 함 항목",
+      "sites": [
+        "lib/services/prefs_inbox.dart:122@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|remove|k",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.",
+        "prefix:inbox.pending.",
+        "prefix:inbox.queue.",
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "같음",
+      "sites": [
+        "lib/services/prefs_inbox.dart:151@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|remove|key",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.",
+        "prefix:inbox.pending.",
+        "prefix:inbox.queue.",
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "같음",
+      "sites": [
+        "lib/services/prefs_inbox.dart:65@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|setString|_newKey(prefix)",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.",
+        "prefix:inbox.pending.",
+        "prefix:inbox.queue.",
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "같음",
+      "sites": [
+        "lib/services/prefs_inbox.dart:163@30ad44d6",
+        "lib/services/prefs_inbox.dart:175@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/prefs_inbox.dart|setString|entry['key'] as String",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.history.",
+        "prefix:inbox.pending.",
+        "prefix:inbox.queue.",
+        "prefix:inbox.enqueue."
+      ],
+      "reason": "같음",
+      "sites": [
+        "lib/services/prefs_inbox.dart:71@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/standalone_pending_queue_store.dart|get|k",
+      "class": "personal",
+      "carries": [
+        "prefix:inbox.queue."
+      ],
+      "reason": "개인 신고 갱신 대기열",
+      "sites": [
+        "lib/services/standalone_pending_queue_store.dart:120@30ad44d6",
+        "lib/services/standalone_pending_queue_store.dart:121@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/standalone_pending_queue_store.dart|remove|prefs",
+      "class": "personal",
+      "carries": [],
+      "reason": "스캐너 오탐(PrefsInbox.remove(prefs, keys))",
+      "sites": [
+        "lib/services/standalone_pending_queue_store.dart:64@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|getBool|automaticPendingKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:77@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|getBool|automaticSeenKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:50@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|getBool|pendingKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:80@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|getString|_iosSavedKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:76@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|remove|automatic ? automaticPendingKey : pendingKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:75@v2.7.0",
+        "packages/app_file_storage/lib/src/public_files.dart:75@v2.7.1"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|remove|automaticSeenKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:55@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|remove|iosSaved != null ? _iosSavedKey : automatic ? automaticPendingKey : pendingKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:98@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|setBool|automaticPendingKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:54@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|setBool|automaticSeenKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:53@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|setBool|pendingKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:41@30ad44d6"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/lib/src/public_files.dart|setString|_iosSavedKey",
+      "class": "app",
+      "carries": [
+        "prefix:export_storage_notice"
+      ],
+      "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:64@30ad44d6"
+      ]
+    },
+    {
+      "site": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt|getSharedPreferences|keyFile",
+      "class": "secure_storage",
+      "carries": [
+        "file:FlutterSecureKeyStorage",
+        "file:FlutterSecureKeyStorage:FlutterSecureStorage",
+        "file:FlutterSecureKeyStorage:staging"
+      ],
+      "reason": "D256 검수 P1 열쇠 확인: 이 저장 공간·플러그인 대체 위치의 감싼 AES 키 항목이 있는지만 읽음(값 복호화 0)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:59@073f7afc"
+      ]
+    },
+    {
+      "site": "lib/services/transfer_intake_runner.dart|get|k",
+      "class": "shared",
+      "carries": [
+        "exact:communityOwnerQuarantined",
+        "exact:community_access_revision_v1",
+        "exact:community_bootstrap_failure",
+        "exact:community_client_account_lock_v1",
+        "exact:community_gate_cache_v1",
+        "exact:community_midnight_offset_seconds_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_schedule_failure",
+        "exact:community_server_consent_lock",
+        "exact:community_update_requirement_v1",
+        "exact:setup_progress.done",
+        "exact:setup_progress.last",
+        "exact:setup_progress.rejected",
+        "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_recovery_confirmed_v1",
+        "exact:sharing_recovery_grant_v1",
+        "exact:sharing_selected_v1",
+        "exact:user_action.gate_action",
+        "exact:user_action.items",
+        "exact:user_action.items_scope",
+        "exact:user_action.official_action",
+        "exact:user_action.writer_superseded",
+        "exact:user_action_alert",
+        "exact:work_log_writer_failure",
+        "prefix:attestation_issue_v3:",
+        "prefix:diagnostics_health_override:",
+        "prefix:diagnostics_health_pending:",
+        "prefix:diagnostics_last_attempt:",
+        "prefix:diagnostics_quota:",
+        "prefix:diagnostics_retry:",
+        "prefix:user_action.last_day.",
+        "prefix:user_action.last_scope.",
+        "prefix:v3_corr:"
+      ],
+      "reason": "F6 T-c: 생성된 transferSharedPrefsKeys(공유 catalog 키)만 원값 기록",
+      "sites": [
+        "lib/services/transfer_intake_runner.dart:185@073f7afc"
+      ]
+    },
+    {
+      "site": "lib/services/transfer_intake_runner.dart|remove|k",
+      "class": "shared",
+      "carries": [
+        "exact:communityOwnerQuarantined",
+        "exact:community_access_revision_v1",
+        "exact:community_bootstrap_failure",
+        "exact:community_client_account_lock_v1",
+        "exact:community_gate_cache_v1",
+        "exact:community_midnight_offset_seconds_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_schedule_failure",
+        "exact:community_server_consent_lock",
+        "exact:community_update_requirement_v1",
+        "exact:setup_progress.done",
+        "exact:setup_progress.last",
+        "exact:setup_progress.rejected",
+        "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_recovery_confirmed_v1",
+        "exact:sharing_recovery_grant_v1",
+        "exact:sharing_selected_v1",
+        "exact:user_action.gate_action",
+        "exact:user_action.items",
+        "exact:user_action.items_scope",
+        "exact:user_action.official_action",
+        "exact:user_action.writer_superseded",
+        "exact:user_action_alert",
+        "exact:work_log_writer_failure",
+        "prefix:attestation_issue_v3:",
+        "prefix:diagnostics_health_override:",
+        "prefix:diagnostics_health_pending:",
+        "prefix:diagnostics_last_attempt:",
+        "prefix:diagnostics_quota:",
+        "prefix:diagnostics_retry:",
+        "prefix:user_action.last_day.",
+        "prefix:user_action.last_scope.",
+        "prefix:v3_corr:"
+      ],
+      "reason": "F6 T-c: 기록 뒤 같은 공유 catalog 키만 초기화(개인 키 무접촉, D245)",
+      "sites": [
+        "lib/services/transfer_intake_runner.dart:217@073f7afc"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt|getSharedPreferences|it",
+      "class": "shared",
+      "carries": [
+        "file:UserActionPublication",
+        "file:attestation_spike",
+        "file:community_native_work"
+      ],
+      "reason": "F6 T3: 격리로 옮긴 공유 prefs 파일의 메모리 캐시 비우기",
+      "sites": [
+        "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt:307@073f7afc"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt|getSharedPreferences|name",
+      "class": "shared",
+      "carries": [
+        "file:UserActionPublication",
+        "file:attestation_spike",
+        "file:community_native_work"
+      ],
+      "reason": "F6 T3 재개: 초기화 뒤 다시 생긴 같은 이름의 공유 prefs 파일이 비었는지 확인(충돌 판정)",
+      "sites": [
+        "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt:295@073f7afc"
+      ]
+    }
+  ],
+  "nativePrefsFiles": [
+    {
+      "file": "FlutterSecureStorage",
+      "class": "secure_storage",
+      "reason": "flutter_secure_storage 데이터 파일(값은 Keystore 키로 암호화 — 다른 기기에서는 복호화 불가). T1 제외·T-c 처리 대상",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:426@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:498@30ad44d6"
+      ]
+    },
+    {
+      "file": "FlutterSharedPreferences",
+      "class": null,
+      "reason": "키 단위 분류(flutterKeys)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:145@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:379@30ad44d6"
+      ]
+    },
+    {
+      "file": "NativeProcessingRecovery",
+      "class": "personal",
+      "reason": "개인 알림 처리 목록 복구 필요 표식(알림 내용 원본 격리와 짝)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt:12@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt:15@30ad44d6"
+      ]
+    },
+    {
+      "file": "NotificationWork",
+      "class": "app",
+      "reason": "개인 알림 작업 renew_gate",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:112@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationWork.kt:127@30ad44d6"
+      ]
+    },
+    {
+      "file": "UserActionPublication",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사용자 조치 알림의 (scope·사유·날짜) 게시 기록(NativeUserAction.kt:40·47@30ad44d6, 32일 지나면 지움). scope가 공유 처리 범위라 새 폰에서 맞지 않음. 영향: 같은 날 같은 안내가 한 번 더 뜰 수 있음",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeUserAction.kt:40@30ad44d6"
+      ]
+    },
+    {
+      "file": "attestation_spike",
+      "class": "shared",
+      "reason": "D247 옮겨지는 기기 확인 시험 상태",
+      "sites": [
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationSpikeWorker.kt:33@30ad44d6",
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt:127@30ad44d6"
+      ]
+    },
+    {
+      "file": "community_native_work",
+      "class": "shared",
+      "reason": "D247 옮겨지는 native 공유 작업 상태",
+      "sites": [
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37@30ad44d6",
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:49@30ad44d6"
+      ]
+    }
+  ]
+}

@@ -4,7 +4,7 @@ This P1/P2 correction supersedes item5 delivery/termination wording in4.5 only.
 Business24/client→native RPC12/native callback1 unchanged. Existing callback method
 completionProgress gains optional terminalResult;its ACK gains ResultReceived.
 All other old definitions/numbered60/key vectors/catalog68 remain unchanged.
-L1 engine/source-loss disposition remains UNRESOLVED;no new orphan recovery.
+L1 engine/source-loss disposition remains UNRESOLVED;no new orphan recovery. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## Binding / first arming / ownership of scheduling
 
@@ -102,7 +102,7 @@ Retain that minimal source binding/handler until normal original native delivery
 teardown,not merely unsubscribe from ordinary progress. Concurrent/later RPC success
 and event result dedupe to receipt1/termination1;late RPC error cannot change terminal
 back to Pending. No new teardown is justified solely by native finishReply existing.
-External engine loss remains L1 and never synthesizes receipt.
+External engine loss remains L1 and never synthesizes receipt. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 Chosen over timer-driven cached RPC requery:the old event has no indication that a
 terminal result exists,and requery could enter fresh finish when it does not. Direct
@@ -125,7 +125,7 @@ sink/needed serial:worker can have root closed+finishPayload stored+finishReply 
 It remains progress armed then. finishReply present but source result unconfirmed
 remains RESULT DELIVERY armed until ResultReceived. Foreground final result follows
 same rule. No DB/root reopen. Engine/channel unregistration may stop transmission
-without releasing resources or claiming completion;engine-loss handling stays L1.
+without releasing resources or claiming completion;engine-loss handling stays L1. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## Actual test facade / platforms / mutations
 
