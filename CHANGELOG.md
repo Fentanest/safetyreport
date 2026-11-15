@@ -1,3 +1,9 @@
+## 2026-11-15 — barrier 시험의 permit 기대값을 계약 4.5 Item4에 맞춤
+
+- 원인: Kotlin 5b227df4(닫힌 permit을 원 정리 확인 전까지 유지)가 계약 CORRECTION-45 Item4를 구현한 뒤에도, barrier 시험 5건(T04, T34/R8 만료, T42 일반·보호, R7)은 자동 Closed 직후 행 0·Foreign을 기대하는 옛 값이었다. 7ab34e01 host에서 다른 3건(T03, T03b, reserved then stopped)이 실패한 것은 그 host에 참가자 수리 48394ea7과 permit 수리가 없어서다(둘 다 7ab34e01 이후 커밋).
+- 고친 기대: 늦은 enter는 `Closed`·grant false(SQL 없음), 행은 원 `abandonWrite`/`closeProtected`가 `Closed`를 받을 때까지 1로 남고 그 뒤 0, T04는 그 뒤 Foreign을 확인한다. "수거된다"는 요구는 값으로 그대로 단언한다.
+- c520a4d9·c5ccbd25 host에서 49건 통과, 수리 전 7ab34e01 host에서는 고친 5건이 모두 실패해 이른 GC를 잡는다.
+
 ## 2026-11-15 — 4.8 Dart 몫: bootstrap 깨움 전송과 D240 purpose
 
 - `ControlV2Transport.awaitBootstrapAvailability(waiterId, generation)`: 한 번의 전달 시도만 보내고 `{disposition:BootstrapAvailable, grant:false}`의 waiterId·generation이 요청과 같을 때만 깨움 값을 돌려준다. 시간 상한·재전송·status 추정이 없고, 응답을 기다리는 동안 소유 작업으로 세지 않아 소유 정리를 막지 않는다(계약 W1). 시도 만료와 같은 ID 재관찰은 gateway 몫이다.

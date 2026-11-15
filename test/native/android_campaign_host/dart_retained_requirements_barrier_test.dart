@@ -128,71 +128,68 @@ void main() {
       },
     );
 
-    test(
-      'T01 normal lifecycle: write, close, end, drain in order',
-      () async {
-        final consumer = controlV2NewNonce();
-        String? handle;
-        await raw(
-          'enterOrCoalesceDriver',
-          {'dbUuid': _uuid},
-          consumer,
-          onReply: (reply) {
-            if (reply.code == 'Reserved') {
-              handle = reply.data['handle'] as String;
-            }
-          },
-        );
-        expect(
-          (await raw('enterUnit', {'handle': handle!}, consumer)).code,
-          'Running',
-        );
-        final begin = await raw('beginWrite', {
-          'handle': handle!,
-          'dbUuid': _uuid,
-        }, consumer);
-        expect(begin.code, 'Granted');
-        expect(
-          (await raw('enterWrite', {
-            'permitId': begin.data['permitId'],
-          }, consumer)).code,
-          'InUse',
-        );
-        expect(
-          (await raw('actualTxnEnd', {
-            'permitId': begin.data['permitId'],
-          }, consumer)).code,
-          'Closed',
-        );
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
-        );
-        final a = controlV2NewNonce();
-        final held = await raw('acquireStop', {
-          'ownerId': 'o1',
-          'ttlMs': 5000,
-        }, a);
-        expect(held.code, 'Held');
-        expect(
-          (await raw('drain', {
-            'barrierId': held.data['barrierId'],
-            'ownerId': 'o1',
-            'generation': held.data['generation'],
-          }, a)).code,
-          'Drained',
-        );
-        expect((await raw('releaseStop', {
+    test('T01 normal lifecycle: write, close, end, drain in order', () async {
+      final consumer = controlV2NewNonce();
+      String? handle;
+      await raw(
+        'enterOrCoalesceDriver',
+        {'dbUuid': _uuid},
+        consumer,
+        onReply: (reply) {
+          if (reply.code == 'Reserved') {
+            handle = reply.data['handle'] as String;
+          }
+        },
+      );
+      expect(
+        (await raw('enterUnit', {'handle': handle!}, consumer)).code,
+        'Running',
+      );
+      final begin = await raw('beginWrite', {
+        'handle': handle!,
+        'dbUuid': _uuid,
+      }, consumer);
+      expect(begin.code, 'Granted');
+      expect(
+        (await raw('enterWrite', {
+          'permitId': begin.data['permitId'],
+        }, consumer)).code,
+        'InUse',
+      );
+      expect(
+        (await raw('actualTxnEnd', {
+          'permitId': begin.data['permitId'],
+        }, consumer)).code,
+        'Closed',
+      );
+      expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
+      final a = controlV2NewNonce();
+      final held = await raw('acquireStop', {
+        'ownerId': 'o1',
+        'ttlMs': 5000,
+      }, a);
+      expect(held.code, 'Held');
+      expect(
+        (await raw('drain', {
           'barrierId': held.data['barrierId'],
           'ownerId': 'o1',
           'generation': held.data['generation'],
-        }, a)).code, 'Released');
-        final snap = await rows();
-        expect(snap['participant'], 0);
-        expect(snap['permit'], 0);
-        expect(snap['barrier'], 0);
-      },
-    );
+        }, a)).code,
+        'Drained',
+      );
+      expect(
+        (await raw('releaseStop', {
+          'barrierId': held.data['barrierId'],
+          'ownerId': 'o1',
+          'generation': held.data['generation'],
+        }, a)).code,
+        'Released',
+      );
+      final snap = await rows();
+      expect(snap['participant'], 0);
+      expect(snap['permit'], 0);
+      expect(snap['barrier'], 0);
+    });
 
     test(
       'T09 renew keeps Held, release closes, renew after release is unknown',
@@ -226,9 +223,7 @@ void main() {
             'generation': held.data['generation'],
             'ttlMs': 60000,
           }, a),
-          throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
-          ),
+          throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Foreign')),
         );
         expect((await rows())['barrier'], 0);
       },
@@ -330,7 +325,11 @@ void main() {
             'kind': 'personal_destructive',
           }, a),
           throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'InvalidTransition'),
+            isA<ControlError>().having(
+              (e) => e.code,
+              'code',
+              'InvalidTransition',
+            ),
           ),
         );
         await raw('releaseStop', {
@@ -365,10 +364,7 @@ void main() {
         );
         final b = controlV2NewNonce();
         expect(
-          (await raw('acquireStop', {
-            'ownerId': 'o2',
-            'ttlMs': 5000,
-          }, b)).code,
+          (await raw('acquireStop', {'ownerId': 'o2', 'ttlMs': 5000}, b)).code,
           'Busy',
         );
         expect(
@@ -392,10 +388,7 @@ void main() {
         // Expiry does not free a live permit: takeover stays blocked and the
         // old release stays unconfirmed until the actual close.
         expect(
-          (await raw('acquireStop', {
-            'ownerId': 'o2',
-            'ttlMs': 5000,
-          }, b)).code,
+          (await raw('acquireStop', {'ownerId': 'o2', 'ttlMs': 5000}, b)).code,
           'Busy',
         );
         expect(
@@ -512,9 +505,7 @@ void main() {
             'ownerId': 'intruder',
             'generation': other.data['generation'],
           }, b),
-          throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
-          ),
+          throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Foreign')),
         );
       },
     );
@@ -554,75 +545,76 @@ void main() {
           'ownerId': 'o1',
           'generation': held.data['generation'],
         }, a);
+        // CORRECTION-45 Item4 (protected Granted expiry): the expired permit
+        // row and the barrier it references are retained until the original
+        // closeProtected→Closed; then both are collected.
+        expect((await rows())['permit'], 1);
+        expect(
+          (await raw('closeProtected', {
+            'permitId': begun.data['permitId'],
+          }, a)).code,
+          'Closed',
+        );
+        expect((await rows())['permit'], 0);
         expect((await rows())['barrier'], 0);
       },
     );
 
-    test(
-      'Fenced participant admits community_prepare only',
-      () async {
-        final consumer = controlV2NewNonce();
-        String? handle;
-        await raw(
-          'enterOrCoalesceDriver',
-          {'dbUuid': _uuid},
-          consumer,
-          onReply: (reply) {
-            if (reply.code == 'Reserved') {
-              handle = reply.data['handle'] as String;
-            }
-          },
-        );
-        expect(
-          (await raw('enterUnit', {'handle': handle!}, consumer)).code,
-          'Running',
-        );
-        expect(
-          (await raw('revoke', {'handle': handle!}, consumer)).code,
-          'Fenced',
-        );
-        final a = controlV2NewNonce();
-        final held = await raw('acquireStop', {
-          'ownerId': 'o1',
-          'ttlMs': 5000,
-        }, a);
-        Map<String, Object?> argsFor(String kind) => {
-          'barrierId': held.data['barrierId'],
-          'ownerId': 'o1',
-          'generation': held.data['generation'],
-          'dbUuid': _uuid,
-          'kind': kind,
-        };
-        final community = await raw(
-          'beginProtected',
-          argsFor('community_prepare'),
-          a,
-        );
-        expect(community.code, 'Granted');
-        final destructive = await raw(
-          'beginProtected',
-          argsFor('personal_destructive'),
-          a,
-        );
-        expect(destructive.code, isNot('Granted'));
-        final reset = await raw(
-          'beginProtected',
-          argsFor('db_reset'),
-          a,
-        );
-        expect(reset.code, isNot('Granted'));
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
-        );
-        await raw('releaseStop', {
-          'barrierId': held.data['barrierId'],
-          'ownerId': 'o1',
-          'generation': held.data['generation'],
-        }, a);
-        expect((await rows())['participant'], 0);
-      },
-    );
+    test('Fenced participant admits community_prepare only', () async {
+      final consumer = controlV2NewNonce();
+      String? handle;
+      await raw(
+        'enterOrCoalesceDriver',
+        {'dbUuid': _uuid},
+        consumer,
+        onReply: (reply) {
+          if (reply.code == 'Reserved') {
+            handle = reply.data['handle'] as String;
+          }
+        },
+      );
+      expect(
+        (await raw('enterUnit', {'handle': handle!}, consumer)).code,
+        'Running',
+      );
+      expect(
+        (await raw('revoke', {'handle': handle!}, consumer)).code,
+        'Fenced',
+      );
+      final a = controlV2NewNonce();
+      final held = await raw('acquireStop', {
+        'ownerId': 'o1',
+        'ttlMs': 5000,
+      }, a);
+      Map<String, Object?> argsFor(String kind) => {
+        'barrierId': held.data['barrierId'],
+        'ownerId': 'o1',
+        'generation': held.data['generation'],
+        'dbUuid': _uuid,
+        'kind': kind,
+      };
+      final community = await raw(
+        'beginProtected',
+        argsFor('community_prepare'),
+        a,
+      );
+      expect(community.code, 'Granted');
+      final destructive = await raw(
+        'beginProtected',
+        argsFor('personal_destructive'),
+        a,
+      );
+      expect(destructive.code, isNot('Granted'));
+      final reset = await raw('beginProtected', argsFor('db_reset'), a);
+      expect(reset.code, isNot('Granted'));
+      expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
+      await raw('releaseStop', {
+        'barrierId': held.data['barrierId'],
+        'ownerId': 'o1',
+        'generation': held.data['generation'],
+      }, a);
+      expect((await rows())['participant'], 0);
+    });
   });
 
   group('permit state cells (permit table)', () {
@@ -660,14 +652,9 @@ void main() {
         // work lane in this test; settle-lane close still works.)
         await expectLater(
           raw('enterWrite', {'permitId': permit}, consumer),
-          throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
-          ),
+          throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Foreign')),
         );
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
-        );
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
         final snap = await rows();
         expect(snap['participant'], 0);
         expect(snap['permit'], 0);
@@ -704,17 +691,18 @@ void main() {
           'InUse',
         );
         // An open permit blocks the driver end.
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Busy',
-        );
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Busy');
         // Abandoning an entered permit is refused with a native error.
         // The failed intent stays unconfirmed, so this is the last
         // transport call of the test.
         await expectLater(
           raw('abandonWrite', {'permitId': permit}, consumer),
           throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'InvalidTransition'),
+            isA<ControlError>().having(
+              (e) => e.code,
+              'code',
+              'InvalidTransition',
+            ),
           ),
         );
         final snap = await rows();
@@ -756,10 +744,7 @@ void main() {
           (await raw('actualTxnEnd', {'permitId': permit}, consumer)).code,
           'Closed',
         );
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
-        );
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
         final snap = await rows();
         expect(snap['participant'], 0);
         expect(snap['permit'], 0);
@@ -800,58 +785,55 @@ void main() {
       },
     );
 
-    test(
-      'T03b a dead reservation does not trap the next entry',
-      () async {
-        final consumer = controlV2NewNonce();
-        String? first;
-        await raw(
-          'enterOrCoalesceDriver',
-          {'dbUuid': _uuid},
-          consumer,
-          onReply: (reply) {
-            if (reply.code == 'Reserved') {
-              first = reply.data['handle'] as String;
-            }
-          },
-        );
-        final stopper = controlV2NewNonce();
-        final stop = await raw('acquireStop', {
-          'ownerId': 'o1',
-          'ttlMs': 5000,
-        }, stopper);
-        expect(stop.code, 'Held');
-        // The stop ended the unentered reservation; once the stop itself is
-        // gone the next entry reserves anew instead of coalescing into it.
-        await raw('releaseStop', {
-          'barrierId': stop.data['barrierId'],
-          'ownerId': 'o1',
-          'generation': stop.data['generation'],
-        }, stopper);
-        String? second;
-        final again = await raw(
-          'enterOrCoalesceDriver',
-          {'dbUuid': _uuid},
-          consumer,
-          onReply: (reply) {
-            if (reply.code == 'Reserved') {
-              second = reply.data['handle'] as String;
-            }
-          },
-        );
-        expect(again.code, 'Reserved');
-        expect(second, isNotNull);
-        expect(second, isNot(first));
-        expect(
-          (await raw('end', {'handle': second!}, consumer)).code,
-          'Ended',
-        );
-        expect((await rows())['participant'], 1,
-          reason: 'first auto-Ended reservation still owns cleanup');
-        expect((await raw('end', {'handle': first!}, consumer)).code, 'Ended');
-        expect((await rows())['participant'], 0);
-      },
-    );
+    test('T03b a dead reservation does not trap the next entry', () async {
+      final consumer = controlV2NewNonce();
+      String? first;
+      await raw(
+        'enterOrCoalesceDriver',
+        {'dbUuid': _uuid},
+        consumer,
+        onReply: (reply) {
+          if (reply.code == 'Reserved') {
+            first = reply.data['handle'] as String;
+          }
+        },
+      );
+      final stopper = controlV2NewNonce();
+      final stop = await raw('acquireStop', {
+        'ownerId': 'o1',
+        'ttlMs': 5000,
+      }, stopper);
+      expect(stop.code, 'Held');
+      // The stop ended the unentered reservation; once the stop itself is
+      // gone the next entry reserves anew instead of coalescing into it.
+      await raw('releaseStop', {
+        'barrierId': stop.data['barrierId'],
+        'ownerId': 'o1',
+        'generation': stop.data['generation'],
+      }, stopper);
+      String? second;
+      final again = await raw(
+        'enterOrCoalesceDriver',
+        {'dbUuid': _uuid},
+        consumer,
+        onReply: (reply) {
+          if (reply.code == 'Reserved') {
+            second = reply.data['handle'] as String;
+          }
+        },
+      );
+      expect(again.code, 'Reserved');
+      expect(second, isNotNull);
+      expect(second, isNot(first));
+      expect((await raw('end', {'handle': second!}, consumer)).code, 'Ended');
+      expect(
+        (await rows())['participant'],
+        1,
+        reason: 'first auto-Ended reservation still owns cleanup',
+      );
+      expect((await raw('end', {'handle': first!}, consumer)).code, 'Ended');
+      expect((await rows())['participant'], 0);
+    });
 
     test(
       'T04 Granted permit cancelled by stop: enter denied, no SQL side effects',
@@ -883,23 +865,29 @@ void main() {
           'ttlMs': 5000,
         }, stopper);
         expect(stop.code, 'Held');
-        // The stop revoked the unused Granted permit and the native side
-        // collected it: a late enter is unknown, not a grant, and no SQL
-        // could have run for it.
-        await expectLater(
-          raw('enterWrite', {
+        // The stop closed the unused Granted permit: a late enter observes
+        // Closed, is not a grant, and no SQL could have run for it.
+        // CORRECTION-45 Item4: that automatic Closed is not original cleanup,
+        // so the row stays until the original abandonWrite→Closed (Foreign is
+        // valid only after that required cleanup).
+        final late = await raw('enterWrite', {
+          'permitId': begin.data['permitId'],
+        }, consumer);
+        expect((late.code, late.grant), ('Closed', false));
+        expect((await rows())['permit'], 1);
+        expect(
+          (await raw('abandonWrite', {
             'permitId': begin.data['permitId'],
-          }, consumer),
-          throwsA(
-            isA<ControlError>().having((e) => e.code, 'code', 'Foreign'),
-          ),
+          }, consumer)).code,
+          'Closed',
         );
         expect((await rows())['permit'], 0);
-        expect((await rows())['participant'], 1);
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
+        await expectLater(
+          raw('enterWrite', {'permitId': begin.data['permitId']}, consumer),
+          throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Foreign')),
         );
+        expect((await rows())['participant'], 1);
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
         await raw('releaseStop', {
           'barrierId': stop.data['barrierId'],
           'ownerId': 'o1',
@@ -958,10 +946,7 @@ void main() {
           }, consumer)).code,
           'Closed',
         );
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
-        );
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
         await raw('releaseStop', {
           'barrierId': stop.data['barrierId'],
           'ownerId': 'o1',
@@ -1000,10 +985,7 @@ void main() {
         final beat = await raw('heartbeat', {'handle': handle!}, consumer);
         expect(beat.code, 'Fenced');
         expect((await rows())['participant'], 1);
-        expect(
-          (await raw('end', {'handle': handle!}, consumer)).code,
-          'Ended',
-        );
+        expect((await raw('end', {'handle': handle!}, consumer)).code, 'Ended');
         expect((await rows())['participant'], 0);
       },
     );
@@ -1040,10 +1022,7 @@ void main() {
           'Running',
         );
         // Open child keeps the driver end Busy.
-        expect(
-          (await raw('end', {'handle': driver!}, consumer)).code,
-          'Busy',
-        );
+        expect((await raw('end', {'handle': driver!}, consumer)).code, 'Busy');
         // The typed contract only allows a finished finish: resourcesEnded
         // must be true, so an unfinished finish is rejected before native.
         await expectLater(
