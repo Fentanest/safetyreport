@@ -80,6 +80,9 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_bootstrap_insp_');
     await databaseFactory.setDatabasesPath(dir.path);
+    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    final scope = await Directory('${dir.path}/iso-scope').create();
+    CreationScopeRoots.debugRootOverride = scope.path;
   });
 
   setUp(() async {
@@ -95,6 +98,8 @@ void main() {
   });
 
   tearDownAll(() async {
+    CreationScopeRoots.debugRootOverride = null;
+    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -681,7 +686,7 @@ void main() {
     String? installId,
   }) async {
     final resolved = await CreationScopeRecord.canonicalize(target);
-    final file = CreationScopeRecord.fileFor(resolved);
+    final file = await CreationScopeRecord.fileFor(resolved);
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
@@ -761,9 +766,10 @@ void main() {
     await db.insert('meta', {'key': 'local_dataset_id', 'value': 'local-1'});
     await db.insert('meta', {'key': 'creation_receipt', 'value': v2Receipt(path)});
     await db.close();
-    final root = CreationScopeRecord.rootFor(
+    final root = (await CreationScopeRecord.fileFor(
       await CreationScopeRecord.canonicalize(path),
-    );
+    ))
+        .parent;
     await root.create(recursive: true);
     await Process.run('chmod', ['000', root.path]);
     try {

@@ -15,14 +15,21 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
 
+  late Directory scopeRoot;
+
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_identity_');
     await databaseFactory.setDatabasesPath(dir.path);
+    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    scopeRoot = await Directory('${dir.path}/iso-scope').create();
+    CreationScopeRoots.debugRootOverride = scopeRoot.path;
   });
 
   tearDownAll(() async {
+    CreationScopeRoots.debugRootOverride = null;
+    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -104,7 +111,7 @@ void main() {
   test('record를 읽지 못하면 unreadable이다', () async {
     final path = await freshTarget('unreadable');
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final root = CreationScopeRecord.rootFor(canonical);
+    final root = (await CreationScopeRecord.fileFor(canonical)).parent;
     await root.create(recursive: true);
     await Process.run('chmod', ['000', root.path]);
     try {
@@ -121,7 +128,7 @@ void main() {
     final broken = await freshTarget('broken');
     {
       final canonical = await CreationScopeRecord.canonicalize(broken);
-      final file = CreationScopeRecord.fileFor(canonical);
+      final file = await CreationScopeRecord.fileFor(canonical);
       await file.parent.create(recursive: true);
       await file.writeAsString('{broken', flush: true);
     }
@@ -133,7 +140,7 @@ void main() {
     final foreign = await freshTarget('foreign');
     {
       final canonical = await CreationScopeRecord.canonicalize(foreign);
-      final file = CreationScopeRecord.fileFor(canonical);
+      final file = await CreationScopeRecord.fileFor(canonical);
       await file.parent.create(recursive: true);
       await file.writeAsString(
         CreationScopeRecord.encode(

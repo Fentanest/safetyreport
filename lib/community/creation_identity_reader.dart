@@ -30,7 +30,7 @@ final class FileCreationIdentityReader implements CreationIdentityReader {
     } catch (e) {
       return CreationIdentityUnreadable(e);
     }
-    final recordFile = CreationScopeRecord.fileFor(canonical);
+    final recordFile = await CreationScopeRecord.fileFor(canonical);
     try {
       await recordFile.parent.list().toList();
     } on PathNotFoundException {

@@ -18,13 +18,20 @@ void main() {
   sqfliteFfiInit();
   late Directory dir;
 
+  late Directory scopeRoot;
+
   setUpAll(() async {
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_creation_');
     await databaseFactoryFfi.setDatabasesPath(dir.path);
+    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    scopeRoot = await Directory('${dir.path}/iso-scope').create();
+    CreationScopeRoots.debugRootOverride = scopeRoot.path;
   });
 
   tearDownAll(() async {
+    CreationScopeRoots.debugRootOverride = null;
+    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -282,17 +289,16 @@ void main() {
     expect((jsonDecode(raw!) as Map)['v'], 2);
   });
 
-  test('SQL_PREPARED 전진이 실패하면 열기를 실패한다', () async {
-    // advance 실패를 삼키면 열기가 성공한다 — 실패가 위로 올라와야 한다.
+  test('SQL_PREPARED 전진이 실패하면 열기를 실패한다', () async {    // advance 실패를 삼키면 열기가 성공한다 — 실패가 위로 올라와야 한다.
     // 시험 전용 격리 루트 아래에서만 chmod한다(공유 경로 금지).
     final path =
         '${dir.path}/iso-${DateTime.now().microsecondsSinceEpoch}/databases/nowrite.db';
     await Directory(path).parent.create(recursive: true);
     final binding = await CreationScope.ensureForOpen(path);
     expect(binding, isNotNull);
-    final root = CreationScopeRecord.rootFor(
+    final root = (await CreationScopeRecord.fileFor(
       await CreationScopeRecord.canonicalize(path),
-    );
+    )).parent;
     await Process.run('chmod', ['555', root.path]);
     try {
       await expectLater(
@@ -310,6 +316,58 @@ void main() {
       await Process.run('chmod', ['755', root.path]);
     }
   });
+
+  group('advanceRecordToSqlPrepared 실패 3칸 (P2)', () {
+    Future<String> freshTarget(String name) async {
+      final path =
+          '${dir.path}/iso-adv-${DateTime.now().microsecondsSinceEpoch}/databases/$name.db';
+      await Directory(path).parent.create(recursive: true);
+      return path;
+    }
+
+    test('record 없음 → typed 실패 (조용한 통과 0)', () async {
+      final path = await freshTarget('absent');
+      await expectLater(
+        CreationScope.advanceRecordToSqlPrepared(path),
+        throwsA(isA<CreationScopeException>()),
+      );
+    });
+
+    test('파손된 record → typed 실패 (조용한 통과 0)', () async {
+      final path = await freshTarget('malformed');
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final file = await CreationScopeRecord.fileFor(canonical);
+      await file.parent.create(recursive: true);
+      await file.writeAsString('{broken', flush: true);
+      await expectLater(
+        CreationScope.advanceRecordToSqlPrepared(path),
+        throwsA(isA<CreationScopeException>()),
+      );
+    });
+
+    test('다른 저장소 record → typed 실패 (조용한 통과 0)', () async {
+      final path = await freshTarget('foreign');
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final file = await CreationScopeRecord.fileFor(canonical);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        CreationScopeRecord.encode(
+          creationOperationId: '00000000-0000-4000-8000-000000000001',
+          logicalStore: '/elsewhere.db',
+          stage: '/elsewhere.db.publish-stage',
+          dbUuid: 'db-x',
+          creator: 't',
+          operation: 'o',
+        ),
+        flush: true,
+      );
+      await expectLater(
+        CreationScope.advanceRecordToSqlPrepared(path),
+        throwsA(isA<CreationScopeException>()),
+      );
+    });
+  });
+
 
   test('있는 파일의 format2 저널도 record 없이 이어하지 않는다', () async {
     // 있던 파일 + format2 저널 + record 없음 → recovery 진입에서 거절한다
@@ -403,7 +461,7 @@ void main() {
       } catch (_) {}
     });
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final file = CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(canonical);
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     expect(decoded, isNotNull);
     expect(decoded!['phase'], 'SQL_PREPARED');

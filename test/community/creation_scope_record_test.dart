@@ -2,7 +2,9 @@
 //
 // 키 벡터는 하드코딩(구현 미러링이 아니라 고정 결정을 값으로 둔다).
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -44,16 +46,53 @@ void main() {
     );
   });
 
-  test('root는 target 부모의 형제 no_backup 아래 creation-scope다', () {
-    // 전역 팩토리에 의존하지 않는다 — 같은 target이면 어디서든 같은 루트다.
-    expect(
-      CreationScopeRecord.rootFor('/data/data/pkg/databases/community.db').path,
-      '/data/data/pkg/no_backup/creation-scope',
+  test('루트는 플랫폼 확정 값을 쓰고 시험에서는 주입한다', () async {
+    // 추정 규칙 없음: resolve()는 네이티브 확정값(또는 테스트 주입)만 쓴다.
+    CreationScopeRoots.debugRootOverride = '/tmp/creation-scope-test-root';
+    try {
+      expect(await CreationScopeRoots.resolve(), '/tmp/creation-scope-test-root');
+      final f = await CreationScopeRecord.fileFor('/any/target.db');
+      expect(f.path, startsWith('/tmp/creation-scope-test-root/'));
+      expect(f.path, endsWith('.creation-record.json'));
+    } finally {
+      CreationScopeRoots.debugRootOverride = null;
+      CreationScopeRoots.debugReset();
+    }
+    // 주입이 없을 때 데스크탑 호스트는 isolate별 테스트 전용 폴백을 쓴다
+    // (공유 /tmp/no_backup이 아니다).
+    final fallback = await CreationScopeRoots.resolve();
+    expect(fallback, contains('creation-scope'));
+    expect(fallback.contains('/tmp/no_backup/'), isFalse);
+    CreationScopeRoots.debugReset();
+  });
+
+  test('채널 값이 없거나 깨지면 typed 실패한다 (조용한 추정 0)', () async {
+    await expectLater(
+      CreationScopeRoots.resolveWith(() async => null),
+      throwsA(isA<CreationScopeException>()),
     );
-    expect(
-      CreationScopeRecord.rootFor('/tmp/x.db').path,
-      '/no_backup/creation-scope',
+    await expectLater(
+      CreationScopeRoots.resolveWith(() async => ''),
+      throwsA(isA<CreationScopeException>()),
     );
+    await expectLater(
+      CreationScopeRoots.resolveWith(
+        () async => throw MissingPluginException(),
+      ),
+      throwsA(isA<CreationScopeException>()),
+    );
+    final dir =
+        await Directory('${await getDatabasesPath()}/resolveWith-ok')
+            .create(recursive: true);
+    try {
+      final family = await CreationScopeRoots.resolveWith(
+        () async => dir.path,
+      );
+      expect(family, endsWith('creation-scope'));
+      expect(Directory(family).existsSync(), isTrue);
+    } finally {
+      await dir.delete(recursive: true);
+    }
   });
 
   test('format1 라운드트립 + 엄격 거절', () {

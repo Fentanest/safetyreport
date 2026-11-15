@@ -799,7 +799,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       try {
         final canonical =
             await CreationScopeRecord.canonicalize(communityPath);
-        final recordFile = CreationScopeRecord.fileFor(canonical);
+        final recordFile = await CreationScopeRecord.fileFor(canonical);
         // namespace 자체가 읽히는지 먼저 확인한다: exists()는 권한 실패를
         // 없음으로 뭉개므로, 디렉터리 목록화로 가독성을 증명한다.
         await recordFile.parent.list().toList();

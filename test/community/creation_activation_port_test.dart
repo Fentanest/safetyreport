@@ -21,14 +21,21 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
 
+  late Directory scopeRoot;
+
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_activation_');
     await databaseFactory.setDatabasesPath(dir.path);
+    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    scopeRoot = await Directory('${dir.path}/iso-scope').create();
+    CreationScopeRoots.debugRootOverride = scopeRoot.path;
   });
 
   tearDownAll(() async {
+    CreationScopeRoots.debugRootOverride = null;
+    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -85,7 +92,7 @@ void main() {
 
   Future<void> writeScopeRecord(String path, {bool published = false}) async {
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final file = CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(canonical);
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
@@ -256,7 +263,7 @@ void main() {
       controlBootstrap: 'bootstrap-1',
     );
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final recordFile = CreationScopeRecord.fileFor(canonical);
+    final recordFile = await CreationScopeRecord.fileFor(canonical);
     final lockFile = creationScopeLockFile(recordFile);
     try {
       expect(await tryExternalLock(lockFile.path), 'BLOCKED');
@@ -276,7 +283,7 @@ void main() {
       controlBootstrap: 'bootstrap-1',
     );
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final recordFile = CreationScopeRecord.fileFor(canonical);
+    final recordFile = await CreationScopeRecord.fileFor(canonical);
     final lockFile = creationScopeLockFile(recordFile);
     try {
       expect(await lockFile.exists(), isTrue);

@@ -241,7 +241,7 @@ final class FileCreationActivationPort implements CreationActivationPort {
     required String controlBootstrap,
   }) async {
     final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(canonical);
     if (!await file.exists()) {
       throw const CreationActivationRefused('creation_absent');
     }

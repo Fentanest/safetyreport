@@ -40,18 +40,76 @@ abstract final class CreationScope {
     return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
   }
 
+  /// SQL_PREPARED로 전진시킨다. v2를 민팅한 열기에서만 부른다.
+  ///
+  /// - record 부재: 방금 확보한 record가 사라진 이상 사태 → typed 실패.
+  /// - 파손·다른 저장소: typed 실패. 이미 SQL_PREPARED 이후면 조용히 둔다
+  ///   (멱등 — 실패 은폐가 아니라 전진 불필요).
+  /// - 쓰기 실패: 그대로 던진다(열기가 실패하고 다음 open에서 재시도).
+  static Future<void> advanceRecordToSqlPrepared(String target) async {
+    final canonical = await CreationScopeRecord.canonicalize(target);
+    final file = await CreationScopeRecord.fileFor(canonical);
+    final bool exists;
+    try {
+      exists = await file.exists();
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+    }
+    if (!exists) {
+      throw CreationScopeException(
+        CreationScopeFailure.recordUnreadable,
+        'SQL_PREPARED로 올릴 record가 없어요: $canonical',
+      );
+    }
+    final Map<String, Object?>? decoded;
+    try {
+      decoded = CreationScopeRecord.decode(await file.readAsString());
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+    }
+    if (decoded == null) {
+      throw CreationScopeException(CreationScopeFailure.recordMalformed);
+    }
+    if (decoded['logicalStore'] != canonical) {
+      throw CreationScopeException(CreationScopeFailure.recordForeign);
+    }
+    if (decoded['phase'] != 'PREPARED') return;
+    final tmp = File('${file.path}.tmp');
+    try {
+      await tmp.writeAsString(
+        CreationScopeRecord.encode(
+          creationOperationId: decoded['creationOperationId'] as String,
+          logicalStore: decoded['logicalStore'] as String,
+          stage: decoded['stage'] as String,
+          dbUuid: decoded['dbUuid'] as String,
+          creator: decoded['creator'] as String,
+          operation: decoded['operation'] as String,
+          installationId: decoded['installationId'] as String?,
+          origin: decoded['origin'] as String,
+          revision: decoded['revision'] as int,
+          phase: 'SQL_PREPARED',
+          activation: decoded['activation'] as String?,
+        ),
+        flush: true,
+      );
+      await tmp.rename(file.path);
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.writeFailed, e);
+    }
+  }
+
   /// open 경로용 record 확보 port. 자세한 규칙은 위 문서 참조.
   /// [target]은 정식 경로가 아니어도 된다 — 안에서 정규화한다(부모 부재는
   /// typed 거절, 추정 키 0). 실패는 모두 typed로 던진다(null 합침 0).
   static Future<CreationGenesisBinding> ensureForOpen(String target) async {
     final canonical = await CreationScopeRecord.canonicalize(target);
-    final root = CreationScopeRecord.rootFor(canonical);
+    final root = Directory(await CreationScopeRoots.resolve());
     try {
       await root.create(recursive: true);
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
     }
-    final file = CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(canonical);
     final bool exists;
     try {
       exists = await file.exists();

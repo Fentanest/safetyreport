@@ -214,7 +214,7 @@ class CommunityStore {
           }
         }
         // 원 생성 record 확보 (optlink-4.9 §3: PREPARED persist 뒤에 첫 파일).
-        // 실패는 typed 그대로 던진다(추정 생성 0). Opus open-path hunk에서
+        // 실패하면 typed로 그대로 던진다(추정 생성 0). Opus open-path hunk에서
         // 부르기로 한 호출을 OWNER 파일에서 이행한다(총괄 재배정).
         await CreationScope.ensureForOpen(resolved);
       }
@@ -298,7 +298,7 @@ class CommunityStore {
   static Future<String?> _creationOpFor(String resolved) async {
     try {
       final canonical = await CreationScopeRecord.canonicalize(resolved);
-      final file = CreationScopeRecord.fileFor(canonical);
+      final file = await CreationScopeRecord.fileFor(canonical);
       if (!await file.exists()) return null;
       final decoded = CreationScopeRecord.decode(await file.readAsString());
       if (decoded == null) return null;
@@ -360,7 +360,7 @@ class CommunityStore {
     if (version == 1 && mintedV2) {
       // 이 열기에서 v2를 민팅했을 때만 record를 SQL_PREPARED로 전진시킨다.
       // legacy(바인딩 없음)는 건드리지 않는다. 실패는 그대로 던진다(P2-3).
-      await _advanceRecordToSqlPrepared(resolved);
+      await CreationScope.advanceRecordToSqlPrepared(resolved);
     }
     for (var step = version + 1; step <= communityStoreSchemaVersion; step++) {
       await transaction((tx) async {

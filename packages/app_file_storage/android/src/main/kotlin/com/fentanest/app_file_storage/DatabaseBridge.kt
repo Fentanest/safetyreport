@@ -246,6 +246,9 @@ internal object DatabaseBridge {
                 // or — without a helper identity — an unprovable record that only its live owner can release.
                 val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
+            // Fixed no-backup root for the Dart creation-scope resolver
+            // (optlink-4.9 P2): Dart never estimates this path itself.
+            "dbNoBackupRoot" -> context.applicationContext.noBackupFilesDir.absolutePath
             "dbPublishNoReplace" -> {
                 // journal은 target에서 파생된 고정 경로만 받는다. 임의 sibling
                 // journal 경로는 존재할 수 없으므로(계약 4.7 namespace),
