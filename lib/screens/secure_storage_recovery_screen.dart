@@ -217,7 +217,7 @@ class _SecureStorageRecoveryScreenState
                       Text(
                         undecryptable
                             ? '로그인 정보 가운데 이 폰에서 풀 수 없는 것이 있어요. '
-                                  '다른 폰에서 앱 자료를 옮겨 왔을 때 주로 생기고, 다시 확인해도 풀리지 않아요. '
+                                  '다른 폰에서 앱 자료를 옮겨 왔을 때 주로 생기고, 시간이 지나도 저절로 풀리지 않아요. '
                                   '읽을 수 없는 로그인 정보만 지우면 앱을 계속 쓸 수 있어요. '
                                   '신고 내용, 앱 설정, 휴대폰에 저장된 커뮤니티 자료는 그대로 남아요.'
                             : _readiness ==
@@ -251,6 +251,15 @@ class _SecureStorageRecoveryScreenState
               ],
               if (_readiness == SecureStorageReadiness.unavailable) ...[
                 FilledButton(
+                  key: const Key('secureStorageRecheck'),
+                  onPressed: _busy ? null : _recheck,
+                  child: Text(_busy ? '확인 중…' : '다시 확인'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              // D256 review P3-1: a way out if the "can never be read" judgment was wrong; deleting stays a choice.
+              if (undecryptable) ...[
+                OutlinedButton(
                   key: const Key('secureStorageRecheck'),
                   onPressed: _busy ? null : _recheck,
                   child: Text(_busy ? '확인 중…' : '다시 확인'),

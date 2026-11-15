@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,6 +55,38 @@ class SecureStorageRecoveryTest {
         assertEquals(0, size("FlutterSecureStorageConfiguration:staging"))
         assertEquals("another namespace is never touched", 1, size("FlutterSecureStorage"))
         assertEquals("app settings are never touched", 1, size("FlutterSharedPreferences"))
+    }
+
+    @After
+    fun tearDown() {
+        SecureStorageRecovery.aliasProbeForTest = null
+    }
+
+    private val wrapped = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"
+    private fun alias(suffix: String) = "${context.packageName}.FlutterSecureStoragePluginKeyOAEP$suffix"
+
+    /** D256 review P1: "gone" only from a KeyStore read without an exception (the plugin inspector maps any
+     * KeyStore exception to missingKeyMaterial, so that alone proves nothing). */
+    @Test
+    fun keyMaterialIsGoneOnlyWhenTheKeyStoreWasReadAndNeitherLocationHoldsTheKey() {
+        assertEquals("the real AndroidKeyStore is unavailable here: unknown, never gone", "unknown", SecureStorageRecovery.keyMaterial(context, null))
+        SecureStorageRecovery.aliasProbeForTest = { throw java.security.KeyStoreException("busy") }
+        put("FlutterSecureKeyStorage", wrapped, "w")
+        assertEquals("a KeyStore exception is unknown", "unknown", SecureStorageRecovery.keyMaterial(context, null))
+        SecureStorageRecovery.aliasProbeForTest = { it == alias("") }
+        assertEquals("alias + wrapped key here", "present", SecureStorageRecovery.keyMaterial(context, null))
+        SecureStorageRecovery.aliasProbeForTest = { false }
+        assertEquals("no alias anywhere", "gone", SecureStorageRecovery.keyMaterial(context, null))
+        context.getSharedPreferences("FlutterSecureKeyStorage", Context.MODE_PRIVATE).edit().clear().commit()
+        SecureStorageRecovery.aliasProbeForTest = { it == alias("") }
+        assertEquals("alias without its wrapped AES key", "gone", SecureStorageRecovery.keyMaterial(context, null))
+        // The plugin's alternate (pre-namespace-switch) location still holds the key: not gone.
+        put("FlutterSecureKeyStorage:FlutterSecureStorage", wrapped, "w")
+        SecureStorageRecovery.aliasProbeForTest = { it == alias(".FlutterSecureStorage") }
+        assertEquals("alternate location", "present", SecureStorageRecovery.keyMaterial(context, null))
+        put("FlutterSecureKeyStorage:staging", wrapped, "w")
+        SecureStorageRecovery.aliasProbeForTest = { it == alias(".staging") }
+        assertEquals("staging namespace", "present", SecureStorageRecovery.keyMaterial(context, "staging"))
     }
 
     @Test

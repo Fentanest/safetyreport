@@ -1,9 +1,13 @@
 // D256: a secure store this phone can never decrypt is offered the user-confirmed minimum reset instead of the
-// retry-only dead end. The plugin is driven through its REAL method channel (`plugins.it_nomads.com/
-// flutter_secure_storage`) with its actual answer shapes: `checkUpgradeStatus` maps as UpgradeInspector.java builds
-// them and failures as `PlatformException(code: 'Exception encountered', message, details: stack)` from
-// FlutterSecureStoragePlugin.handleException. The fake models the plugin's state (values that decrypt, values that
-// do not, whether initialize succeeds); it never stores real credentials.
+// retry-only dead end — and ONLY then (review P1): the plugin's "unreadable" inspection mixes permanent states with
+// transient KeyStore faults, so it counts only with deterministic evidence.
+//
+// The plugin is driven through its REAL method channel (`plugins.it_nomads.com/flutter_secure_storage`) with its
+// actual answer shapes: `checkUpgradeStatus` maps as UpgradeInspector.java builds them (state + reason) and failures
+// as `PlatformException(code: 'Exception encountered', message, details: stack)` from
+// FlutterSecureStoragePlugin.handleException. The fake models the plugin's state (values that decrypt, values that do
+// not, whether initialize succeeds); it never stores real credentials. `keyMaterial` stands for the native
+// `secureStorageKeyMaterial` answer (gone / present / unknown).
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,17 +27,16 @@ class _Plugin {
     this.inspection = 'ok',
     this.inspectionReason = 'none',
     this.initializes = true,
-    this.transient = false,
+    this.keyMaterial = 'present',
   }) : readable = readable ?? {},
        undecryptable = undecryptable ?? {};
 
   final Map<String, String> readable;
   final Set<String> undecryptable;
-  String inspection, inspectionReason;
-  bool initializes;
+  String inspection, inspectionReason, keyMaterial;
 
-  /// Every decrypting call fails although the key is fine (e.g. a Keystore hiccup).
-  bool transient;
+  /// false = initialize fails (a KeyStore fault, transient or not): every call errors before touching a value.
+  bool initializes;
   final calls = <String>[];
   var cleared = 0;
 
@@ -44,16 +47,12 @@ class _Plugin {
     code: 'Exception encountered',
     message: message,
     details:
-        '$cause: $message\n\tat com.it_nomads.fluttersecurestorage.FlutterSecureStorage.decodeRawValue',
+        '$cause: $message\n\tat com.it_nomads.fluttersecurestorage.FlutterSecureStorage',
   );
 
   void _init() {
     if (!initializes) {
-      _fail(
-        'Migration failed after algorithm change (Bad padding, wrong key for cipher algorithm). '
-            'Enable resetOnError=true or call deleteAll().',
-        'java.lang.Exception',
-      );
+      _fail('Keystore operation failed', 'android.security.KeyStoreException');
     }
   }
 
@@ -73,13 +72,13 @@ class _Plugin {
         };
       case 'readAll':
         _init();
-        if (transient || undecryptable.isNotEmpty) {
+        if (undecryptable.isNotEmpty) {
           _fail('Tag mismatch', 'javax.crypto.AEADBadTagException');
         }
         return Map<String, String>.of(readable);
       case 'read':
         _init();
-        if (transient || undecryptable.contains(key)) {
+        if (undecryptable.contains(key)) {
           _fail('Tag mismatch', 'javax.crypto.AEADBadTagException');
         }
         return readable[key];
@@ -90,10 +89,6 @@ class _Plugin {
         _init();
         readable.remove(key);
         undecryptable.remove(key);
-        return null;
-      case 'write':
-        _init();
-        readable[key!] = (call.arguments as Map)['value'] as String;
         return null;
     }
     throw MissingPluginException(call.method);
@@ -109,6 +104,8 @@ class _Plugin {
     initializes = true;
     return true;
   }
+
+  Iterable<String> get deletes => calls.where((c) => c.startsWith('delete'));
 }
 
 void main() {
@@ -138,166 +135,323 @@ void main() {
     storage: storage,
     isAndroid: true,
     keyNames: () async => plugin.names,
+    keyMaterial: () async => plugin.keyMaterial,
   );
   Future<void> reset() => SecureStorageMigration.resetUndecryptable(
     storage: storage,
     keyNames: () async => plugin.names,
+    keyMaterial: () async => plugin.keyMaterial,
     clearAndroidStorage: plugin.clearFiles,
   );
 
-  test(
-    'key material gone (transferred from another phone): undecryptable, the plugin is not even opened',
-    () async {
-      install(
-        _Plugin(
-          undecryptable: {'community_session_v1', 'standalone_password'},
-          inspection: 'legacyDataUnreadable',
-          inspectionReason: 'missingKeyMaterial',
-          initializes: false,
-        ),
+  group(
+    'review P1: an ambiguous inspection reason alone is never "can never be read"',
+    () {
+      test(
+        'missingKeyMaterial while the KeyStore could not be read → retry only; the plugin is not opened, nothing deleted',
+        () async {
+          install(
+            _Plugin(
+              readable: {'standalone_password': 'synthetic-pw'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: 'missingKeyMaterial',
+              initializes: false,
+              keyMaterial: 'unknown',
+            ),
+          );
+          expect(await check(), SecureStorageReadiness.unavailable);
+          expect(
+            plugin.calls,
+            ['checkUpgradeStatus'],
+            reason:
+                'no initialize that could mint a new key and erase evidence',
+          );
+          await expectLater(reset(), throwsA(isA<AuthStorageWait>()));
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, isEmpty);
+          // The KeyStore answers again: the store was fine.
+          plugin
+            ..inspection = 'ok'
+            ..inspectionReason = 'none'
+            ..initializes = true
+            ..keyMaterial = 'present';
+          expect(await check(), SecureStorageReadiness.ready);
+          expect(plugin.readable, {'standalone_password': 'synthetic-pw'});
+        },
       );
-      expect(await check(), SecureStorageReadiness.undecryptable);
-      expect(plugin.calls, [
-        'checkUpgradeStatus',
-      ], reason: 'the inspection is read-only and nothing else ran');
 
-      await reset();
-      expect(
-        plugin.cleared,
-        1,
-        reason:
-            'the plugin cannot initialize: only its own files of this namespace',
+      test(
+        'missingKeyMaterial with the key still present (inspector false alarm) → retry only',
+        () async {
+          install(
+            _Plugin(
+              readable: {'a': 'x'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: 'missingKeyMaterial',
+              keyMaterial: 'present',
+            ),
+          );
+          expect(await check(), SecureStorageReadiness.unavailable);
+          await expectLater(reset(), throwsA(isA<AuthStorageWait>()));
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, isEmpty);
+        },
       );
-      expect(await check(), SecureStorageReadiness.ready);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('report_setting'), 'kept');
-      expect(prefs.getBool(AppPrefsKeys.secureStorageV11Initialized), isTrue);
+
+      test(
+        'decryptFailed while initialize fails (a KeyStore fault) → retry only, nothing deleted',
+        () async {
+          install(
+            _Plugin(
+              undecryptable: {'a', 'b'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: 'decryptFailed',
+              initializes: false,
+            ),
+          );
+          expect(await check(), SecureStorageReadiness.unavailable);
+          await expectLater(reset(), throwsA(isA<AuthStorageWait>()));
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, isEmpty);
+        },
+      );
+
+      test(
+        'decryptFailed but every value reads once initialized (transient trial) → retry only',
+        () async {
+          install(
+            _Plugin(
+              readable: {'a': 'x'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: 'decryptFailed',
+            ),
+          );
+          expect(await check(), SecureStorageReadiness.unavailable);
+          expect(plugin.deletes, isEmpty);
+        },
+      );
+
+      test(
+        'the deletion re-check sees a transient reason → nothing deleted even after the screen said undecryptable',
+        () async {
+          install(
+            _Plugin(
+              undecryptable: {'a'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: 'missingKeyMaterial',
+              initializes: false,
+              keyMaterial: 'gone',
+            ),
+          );
+          expect(await check(), SecureStorageReadiness.undecryptable);
+          plugin.keyMaterial =
+              'unknown'; // the KeyStore cannot be read at the moment of deletion
+          await expectLater(reset(), throwsA(isA<AuthStorageWait>()));
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, isEmpty);
+          expect(plugin.undecryptable, {'a'});
+        },
+      );
+
+      test(
+        'a channel failure of the inspection itself is not undecryptable',
+        () async {
+          install(_Plugin(readable: {'a': 'x'}));
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(_channel, (call) async {
+                if (call.method == 'checkUpgradeStatus') {
+                  throw PlatformException(code: 'channel-error');
+                }
+                return plugin.handle(call);
+              });
+          expect(await check(), SecureStorageReadiness.unavailable);
+        },
+      );
+
+      test(
+        'readAll fails because initialize fails (transient) → retry only, nothing deleted',
+        () async {
+          install(_Plugin(readable: {'a': 'x', 'b': 'y'}, initializes: false));
+          expect(await check(), SecureStorageReadiness.unavailable);
+          await expectLater(reset(), throwsA(isA<AuthStorageWait>()));
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, isEmpty);
+          plugin.initializes = true;
+          expect(
+            await check(),
+            SecureStorageReadiness.ready,
+            reason: 'the values were kept',
+          );
+        },
+      );
     },
   );
 
-  test(
-    'one value cannot be decrypted while the others read: only that key is deleted',
-    () async {
-      install(
-        _Plugin(
-          readable: {
-            'standalone_password': 'synthetic-pw',
-            'kakao_token': 'synthetic-k',
-          },
-          undecryptable: {'community_session_v1'},
-        ),
+  group('established: the user-confirmed minimum reset is offered', () {
+    for (final reason in [
+      'removedCipher',
+      'missingAlgorithmMarkers',
+      'legacyBackendPresent',
+    ]) {
+      test(
+        'permanent reason $reason (decided from the plugin files alone) → undecryptable, plugin not opened',
+        () async {
+          install(
+            _Plugin(
+              undecryptable: {'a'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: reason,
+              initializes: false,
+            ),
+          );
+          expect(await check(), SecureStorageReadiness.undecryptable);
+          expect(plugin.calls, ['checkUpgradeStatus']);
+          await reset();
+          expect(
+            plugin.cleared,
+            1,
+            reason:
+                'the plugin cannot initialize: only its own files of this namespace',
+          );
+          expect(await check(), SecureStorageReadiness.ready);
+        },
       );
-      expect(await check(), SecureStorageReadiness.undecryptable);
-      expect(
-        plugin.calls,
-        isNot(contains('delete:community_session_v1')),
-        reason: 'nothing deleted before consent',
-      );
+    }
 
-      await reset();
-      expect(plugin.cleared, 0);
-      expect(plugin.calls.where((c) => c.startsWith('delete')), [
-        'delete:community_session_v1',
-      ]);
-      expect(plugin.readable, {
-        'standalone_password': 'synthetic-pw',
-        'kakao_token': 'synthetic-k',
-      });
-      expect(await check(), SecureStorageReadiness.ready);
-    },
-  );
+    test(
+      'key material proven gone (transferred from another phone) → undecryptable; files of this namespace only',
+      () async {
+        install(
+          _Plugin(
+            undecryptable: {'community_session_v1', 'standalone_password'},
+            inspection: 'legacyDataUnreadable',
+            inspectionReason: 'missingKeyMaterial',
+            initializes: false,
+            keyMaterial: 'gone',
+          ),
+        );
+        expect(await check(), SecureStorageReadiness.undecryptable);
+        expect(plugin.calls, [
+          'checkUpgradeStatus',
+        ], reason: 'the plugin is not opened before the decision');
+        await reset();
+        expect(plugin.cleared, 1);
+        expect(await check(), SecureStorageReadiness.ready);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('report_setting'), 'kept');
+        expect(prefs.getBool(AppPrefsKeys.secureStorageV11Initialized), isTrue);
+      },
+    );
 
-  test(
-    'inspection unreadable but the plugin still initializes: every value by name, its key files kept',
-    () async {
-      install(
-        _Plugin(
-          undecryptable: {'a', 'b'},
-          inspection: 'legacyDataUnreadable',
-          inspectionReason: 'decryptFailed',
-        ),
-      );
-      expect(await check(), SecureStorageReadiness.undecryptable);
-      await reset();
-      expect(
-        plugin.cleared,
-        0,
-        reason: 'the cached cipher stays consistent with the wrapped key file',
-      );
-      expect(plugin.calls.where((c) => c.startsWith('delete')), [
-        'delete:a',
-        'delete:b',
-      ]);
-      expect(await check(), SecureStorageReadiness.ready);
-    },
-  );
+    test(
+      'one value fails after initialize while the others read → only that key is deleted',
+      () async {
+        install(
+          _Plugin(
+            readable: {
+              'standalone_password': 'synthetic-pw',
+              'kakao_token': 'synthetic-k',
+            },
+            undecryptable: {'community_session_v1'},
+          ),
+        );
+        expect(await check(), SecureStorageReadiness.undecryptable);
+        expect(
+          plugin.deletes,
+          isEmpty,
+          reason: 'nothing deleted before consent',
+        );
+        await reset();
+        expect(plugin.cleared, 0);
+        expect(plugin.deletes, ['delete:community_session_v1']);
+        expect(plugin.readable, {
+          'standalone_password': 'synthetic-pw',
+          'kakao_token': 'synthetic-k',
+        });
+        expect(await check(), SecureStorageReadiness.ready);
+      },
+    );
 
-  test(
-    'a transient fault (nothing reads although the key is fine) stays retry-only and deletes nothing',
-    () async {
-      install(_Plugin(readable: {'a': 'x', 'b': 'y'}, transient: true));
-      expect(await check(), SecureStorageReadiness.unavailable);
-      await expectLater(reset(), throwsA(isA<AuthStorageWait>()));
-      expect(plugin.calls.where((c) => c.startsWith('delete')), isEmpty);
-      expect(plugin.cleared, 0);
-      plugin.transient = false;
-      expect(
-        await check(),
-        SecureStorageReadiness.ready,
-        reason: 'the values were kept',
-      );
-    },
-  );
-
-  test(
-    'a channel failure of the inspection itself is not undecryptable',
-    () async {
-      install(_Plugin(readable: {'a': 'x'}));
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(_channel, (call) async {
-            if (call.method == 'checkUpgradeStatus')
-              throw PlatformException(code: 'channel-error');
-            return plugin.handle(call);
-          });
-      expect(await check(), SecureStorageReadiness.unavailable);
-    },
-  );
+    test(
+      'decryptFailed and every value fails after initialize → every value by name, key files kept',
+      () async {
+        install(
+          _Plugin(
+            undecryptable: {'a', 'b'},
+            inspection: 'legacyDataUnreadable',
+            inspectionReason: 'decryptFailed',
+          ),
+        );
+        expect(await check(), SecureStorageReadiness.undecryptable);
+        await reset();
+        expect(
+          plugin.cleared,
+          0,
+          reason:
+              'the cached cipher stays consistent with the wrapped key file',
+        );
+        expect(plugin.deletes, ['delete:a', 'delete:b']);
+        expect(await check(), SecureStorageReadiness.ready);
+      },
+    );
+  });
 
   group('screen', () {
     Widget app({
       required Future<void> Function() resetUndecryptable,
       required Future<void> Function() recovered,
+      Future<SecureStorageReadiness> Function()? recheck,
     }) => SecureStorageRecoveryApp(
       readiness: SecureStorageReadiness.undecryptable,
       resetUndecryptable: resetUndecryptable,
       onRecovered: recovered,
       exit: () async {},
       reset: () async => fail('the re-login reset is not this state'),
-      recheck: () async => fail('rechecking cannot fix an undecryptable value'),
+      recheck: recheck ?? () async => SecureStorageReadiness.undecryptable,
     );
 
-    testWidgets('refusing deletes nothing and stays', (tester) async {
-      var resets = 0, recovered = 0;
-      await tester.pumpWidget(
-        app(
-          resetUndecryptable: () async => resets++,
-          recovered: () async => recovered++,
-        ),
-      );
-      expect(find.text('저장된 로그인 정보를 이 폰에서 읽을 수 없어요'), findsOneWidget);
-      expect(find.byKey(const Key('secureStorageRecheck')), findsNothing);
-      await tester.tap(
-        find.byKey(const Key('secureStorageResetUndecryptable')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('취소'));
-      await tester.pumpAndSettle();
-      expect((resets, recovered), (0, 0));
-      expect(
-        find.byKey(const Key('secureStorageResetUndecryptable')),
-        findsOneWidget,
-      );
-    });
+    testWidgets(
+      'refusing deletes nothing and stays; a recheck is offered as a way out',
+      (tester) async {
+        var resets = 0, recovered = 0;
+        await tester.pumpWidget(
+          app(
+            resetUndecryptable: () async => resets++,
+            recovered: () async => recovered++,
+          ),
+        );
+        expect(find.text('저장된 로그인 정보를 이 폰에서 읽을 수 없어요'), findsOneWidget);
+        expect(find.byKey(const Key('secureStorageRecheck')), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('secureStorageResetUndecryptable')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('취소'));
+        await tester.pumpAndSettle();
+        expect((resets, recovered), (0, 0));
+        expect(
+          find.byKey(const Key('secureStorageResetUndecryptable')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'recheck that now reads continues the normal start without deleting',
+      (tester) async {
+        var resets = 0, recovered = 0;
+        await tester.pumpWidget(
+          app(
+            resetUndecryptable: () async => resets++,
+            recovered: () async => recovered++,
+            recheck: () async => SecureStorageReadiness.ready,
+          ),
+        );
+        await tester.tap(find.byKey(const Key('secureStorageRecheck')));
+        await tester.pumpAndSettle();
+        expect((resets, recovered), (0, 1));
+      },
+    );
 
     testWidgets(
       'confirming deletes then continues the normal start (main again → T2/T3)',
