@@ -59,7 +59,7 @@ void main() {
       var done = false;
       AppExit.closeThenPop().then((_) => done = true);
       async.elapse(AppExit.limit - const Duration(milliseconds: 1));
-      expect(calls, isEmpty);
+      expect(calls, ['control']); // control cleanup done; the DB close is still pending
       async.elapse(const Duration(milliseconds: 2));
       async.flushMicrotasks();
       expect(calls, ['control', 'pop']);
