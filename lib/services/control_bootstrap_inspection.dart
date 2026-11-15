@@ -32,6 +32,7 @@ import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
 import 'file_storage.dart';
 import 'local_db_service.dart';
+import 'sqlite_connection.dart';
 
 /// 한 항목의 읽기 결과. 값(value)은 있을 때만 채운다.
 ///
@@ -538,6 +539,15 @@ final class OwnerBootstrapInspection {
 
 /// 제어 장치 부팅 판정용 읽기 전용 관찰. 쓰기·생성·HTTP를 하지 않는다.
 ///
+/// 읽기 전용 DB 열기 단일 입구 (F6 격리).
+///
+/// `openAppDatabase`를 경유하므로 통합 뒤 F6 격리 fence가 자동 적용된다.
+/// 열기 예외는 잡지 않고 그대로 올린다(typed `TransferQuarantinePending`
+/// 포함): 호출자는 기존 규칙대로 unreadable로 분류한다. 이 파일에서
+/// `openDatabase`를 직접 부르는 곳은 없어야 한다(시험이 소스로 단언).
+Future<Database> _openReadOnly(String path) =>
+    openAppDatabase(path, readOnly: true, singleInstance: false);
+
 /// [communityPath]의 파일을 읽기 전용으로 직접 연다. CommunityStore 싱글톤을
 /// 거치지 않으므로 마이그레이션·lease·close에 영향을 주지 않는다.
 ///
@@ -583,11 +593,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   if (fileExists) {
     Database? db;
     try {
-      db = await openDatabase(
-        communityPath,
-        readOnly: true,
-        singleInstance: false,
-      );
+      db = await _openReadOnly(communityPath);
       Future<bool> tableExists(String name) async {
         final rows = await db!.rawQuery(
           "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
@@ -1077,11 +1083,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         });
         Database? pdb;
         try {
-          pdb = await openDatabase(
-            personalPath,
-            readOnly: true,
-            singleInstance: false,
-          );
+          pdb = await _openReadOnly(personalPath);
           // 이후 await 사이에도 유효한 열린 핸들. 클로저 밖 직선 코드에서는
           // non-null 지역 변수로 고정한다(promotion 유지용).
           final personalDbOpen = pdb;

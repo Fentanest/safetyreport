@@ -648,6 +648,37 @@ void main() {
     }
   });
 
+  test('DB 열기는 단일 입구만 쓴다 (직접 openDatabase 금지)', () async {
+    // F6 격리: 읽기 전용 열기는 `_openReadOnly` → `openAppDatabase` 한 곳으로만
+    // 간다(통합 뒤 fence 자동 적용). 직접 열기로 되돌리면 이 시험이 깨진다.
+    final source = await File(
+      'lib/services/control_bootstrap_inspection.dart',
+    ).readAsString();
+    final direct = RegExp(r'[^A-Za-z_.]openDatabase\s*\(').allMatches(source);
+    expect(direct, isEmpty, reason: '직접 openDatabase 호출이 남아 있다');
+    expect(source, contains('_openReadOnly'));
+    expect(source, contains('openAppDatabase(path, readOnly: true'));
+  });
+
+  test('열 수 없는 경로는 unreadable이다 (absent·crash 아님)', () async {
+    // 읽기 권한 없는 파일은 존재하지만 열 수 없다: 판정은 unreadable이어야
+    // 하지, 없음이거나 예외 전파가 아니다. fence 거절도 같은 경로로 온다.
+    final path = '${dir.path}/unopenable-${DateTime.now().microsecondsSinceEpoch}.db';
+    await File(path).writeAsString('x');
+    await Process.run('chmod', ['000', path]);
+    try {
+      final found = await inspectControlBootstrapSources(communityPath: path);
+      expect(found.communityFileExists, isTrue);
+      expect(found.dbIncarnation.state, BootstrapItemState.unreadable);
+      expect(found.authority.state, BootstrapItemState.unreadable);
+      expect(found.creationReceipt.state, BootstrapItemState.unreadable);
+      expect(found.activationTrace.state, BootstrapItemState.unreadable);
+      expect(found.currentGenerationTrace.state, BootstrapItemState.unreadable);
+    } finally {
+      await Process.run('chmod', ['644', path]);
+    }
+  });
+
   test('끊긴 게시는 열기로 재개하지 않는다', () async {    // 읽기만 한다: target을 만들거나 journal을 진행시키면 안 된다.
     // community 파일 자체는 없이 journal+stage만 둔다.
     final path = '${dir.path}/unopened-${DateTime.now().microsecondsSinceEpoch}.db';
