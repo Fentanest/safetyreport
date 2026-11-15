@@ -505,7 +505,7 @@ void main() {
     expect((result.stats['skipped'] as Map)['not_found'], 1);
     expect(result.stats['refetched'], ids.length - 1);
     final logText = (DbOptimizeState.jobForStatus()!['log'] as List).join('\n');
-    expect(logText, contains('${ids.first} 건너뜀(not_found'));
+    expect(logText, contains('${ids.first} 서버에서 찾을 수 없어 건너뛰었어요'));
     expect((await DbOptimize.readMeta())!['done'], isTrue);
   });
 

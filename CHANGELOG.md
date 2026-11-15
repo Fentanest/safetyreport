@@ -274,10 +274,31 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+## 2026-11-15 — note 매핑 누락 제거·중립 문구·죽은 분기 정리
+
+- 모르는 token이 `저장을 못 했어요`로 단정되던 것을 `원인을 알 수 없어요`로 바꿨다. 코드에서 실제 생길 수 있는 token을 전수해 매핑 표로 시험에 고정했고, 진단 code에는 원 token 종류가 그대로 남는다(`_codes`에 닫힌 어휘 11개 추가).
+- 한글이 섞인 note의 영문 token·예외 원문(`Bad state:`형 포함)은 `fetch_failed_*`로만 남기고 화면에 올리지 않는다. 매퍼에도 같은 검사를 둔다.
+- 도달 불가 분기(`outcome != 'ok' || envelope == null`, fetchEnvelope 계약상 항상 거짓)를 삭제했다. 동작 변화 0 — 계약 시험으로 pairing 불변식을 고정했다.
+- 판정 줄 수정 0. 관련 222건(신규 매핑 시험 포함) 통과·분석0.
+
+## 2026-11-15 — 최적화 처리 기록·오류 상태의 코드 이름 제거(진단은 유지)
+
+- 사용자에게 보이는 처리 기록·오류 상태 7곳의 `runtimeType`(릴리스 난독화·D123 위반)을 쉬운 말+다음 행동으로 바꿨다. 판정 로직은 그대로다.
+- parse_failed 건너뜀·재파싱 저장 실패·공유 확인 실패·보류 기록 삭제 실패·실행 중단(로그·상태·영속) 문구를 교체했다. 원 오류 종류는 `runtime_diagnostics` 닫힌 분류로만 기록한다(`cause`·note prefix는 유지).
+- `SaveTransient` note의 종류 접미사를 뺐다(앞부분 token은 파일 기존 관례대로 둠).
+- 새 시험 5건(화면 글에 클래스명 없음·쉬운 말 단언, 진단에 종류 단언 — 수리 전 빨강 확인) + 주변 141건 통과·분석0.
+
 ## 2026-11-15 — active null 불일치 거절 시험 추가(제품 변경 없음)
 
 - `upload_scope`의 active 문맥 null 충돌 규칙을 지키는 시험이 없어, 그 규칙을 빼는 변이가 살아남았다. `local_capture_draft`에 active null dataset_key 거절 시험을 추가해 변이가 실패하게 했다. 제품 코드 변경0.
 - 새 시험 포함 22건 통과·분석0. 변이는 /tmp 사본에서만 확인하고 지웠다.
+
+## 2026-11-15 — 최적화 처리 기록의 영문 메모를 쉬운 말로(진단은 허용 코드로)
+
+- `MaintenanceStatusBar`에 보이는 note 10여 곳의 영문 token·예외 원문을 쉬운 말로 바꿨다. 판정·통계 키(tally·throw reason·return)는 그대로다.
+- 건너뜀(no_report·result 없음·not_found)·일시 실패·다음 회차·보류 note를 한국어로, 원 token은 `runtime_diagnostics` 허용 code(`skipped`·`failed`·`pending`·`deferred`·`store_unavailable`·`Stale`·`backoff`) + 닫힌 종류로 옮겼다.
+- `SaveTransient` note의 `: $e` 원문·`대기 목록($e)` 원문을 제거하고 `cause`로 보존했다. lease 경합 note는 저장 실패로 전환되는 설계 그대로 둔다(두 줄 기록 유지).
+- 새 시험 8건 추가(수리 전 빨강 확인 — `local_db` 원문 보존·OWNER 영역은 손대지 않음). 관련 174건 통과·분석0.
 
 ## 2026-11-15 — 추정 재전송 미배선을 조용한 성공에서 드러나는 오류로
 
