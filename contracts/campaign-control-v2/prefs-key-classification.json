@@ -986,11 +986,15 @@
         "file:FlutterSecureStorage",
         "file:FlutterSecureKeyStorage",
         "file:FlutterSecureStorageConfiguration",
-        "file:FlutterSecureStorageConfiguration:FlutterSecureStorage"
+        "file:FlutterSecureStorageConfiguration:FlutterSecureStorage",
+        "file:staging",
+        "file:FlutterSecureKeyStorage:staging",
+        "file:FlutterSecureStorageConfiguration:staging"
       ],
-      "reason": "flutter_secure_storage 11.2.0 기본 prefs 파일 4개(사용자가 확인한 보안 저장소 초기화). staging 빌드는 storageNamespace staging 이름",
+      "reason": "flutter_secure_storage 11.2.0 기본 prefs 파일 4개(사용자가 확인한 보안 저장소 초기화). staging 빌드는 storageNamespace staging 이름; (E3) D256 8c83f567 이후 reset·keyNames가 저장 공간 이름별(staging 빌드: staging, FlutterSecureKeyStorage:staging, FlutterSecureStorageConfiguration:staging)",
       "sites": [
-        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:18@30ad44d6"
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:18@30ad44d6",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:23@6f220dfb"
       ]
     },
     {
