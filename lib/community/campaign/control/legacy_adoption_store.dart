@@ -24,6 +24,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../services/file_storage.dart';
@@ -31,11 +32,35 @@ import '../../../services/sqlite_connection.dart';
 import '../../community_store.dart'
     show CommunityCreationReceipt, isoUtc, newUuidV4;
 import '../../creation_activation_port.dart' show creationScopeLockFile;
+import 'control_v2_codec.dart';
 import 'creation_activation.dart';
 import 'legacy_adoption.dart';
 import '../../creation_scope.dart';
 import '../../creation_scope_record.dart';
 import '../../installation_identity_port.dart';
+
+/// 입양 record에 묶는 intake digest(§5 "bound to the intake digest instead of
+/// preOpenInventory").
+///
+/// recorder가 `accepted.readSet`(판정 당시 보고된 intake read set)으로 계산해
+/// record의 `intakeDigest`에 기록한다. 재개 때는 같은 입력으로 다시 계산해
+/// 대조한다(다르면 다른 입양 → `creation_binding_mismatch`). readSet은 보고된
+/// 집합이므로, 관측 벡터 전체와의 묶음이 필요하면 판정 입력 자체를 recorder에
+/// 넘기는 통합 결정이 뒤따라야 한다(아래 status 보고 참조).
+String legacyAdoptionIntakeDigest({
+  required String origin,
+  required String creationOperationId,
+  required String dbUuid,
+  required Map<String, Object?> readSet,
+}) {
+  final canonical = controlV2Canonical({
+    'origin': origin,
+    'creationOperationId': creationOperationId,
+    'dbUuid': dbUuid,
+    'readSet': readSet,
+  });
+  return sha256.convert(utf8.encode(canonical)).toString();
+}
 
 /// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
 final class FileLegacyAdoptionRecorder {
@@ -93,22 +118,18 @@ final class FileLegacyAdoptionRecorder {
     try {
       await _verifyHold(hold);
       final existing = await _readSlot(recordFile, canonical);
-      final routeOrigin = accepted.route.recordOrigin;
-      final kept = accepted.keptDbUuid;
       if (existing != null) {
         return await _resume(
           hold: hold,
           canonical: canonical,
           record: existing,
-          routeOrigin: routeOrigin,
-          keptDbUuid: kept,
+          accepted: accepted,
         );
       }
       return await _fresh(
         hold: hold,
         canonical: canonical,
-        routeOrigin: routeOrigin,
-        keptDbUuid: kept,
+        accepted: accepted,
       );
     } finally {
       await hold.release();
@@ -176,26 +197,35 @@ final class FileLegacyAdoptionRecorder {
       origin: origin,
       phase: phase,
       installationId: decoded['installationId'] as String?,
+      intakeDigest: decoded['intakeDigest'] as String?,
     );
   }
 
   Future<String> _fresh({
     required PrivateFileHold hold,
     required String canonical,
-    required String routeOrigin,
-    required String? keptDbUuid,
+    required LegacyAdoptionAccepted accepted,
   }) async {
+    final routeOrigin = accepted.route.recordOrigin;
+    final keptDbUuid = accepted.keptDbUuid;
     await _verifyHold(hold);
     await _checkFreshStore(canonical);
     final install = await _readInstall();
     final op = newUuidV4();
     final d = keptDbUuid ?? newUuidV4();
+    final digest = legacyAdoptionIntakeDigest(
+      origin: routeOrigin,
+      creationOperationId: op,
+      dbUuid: d,
+      readSet: accepted.readSet,
+    );
     await _writeRecord(
       canonical: canonical,
       operationId: op,
       dbUuid: d,
       origin: routeOrigin,
       installationId: install,
+      intakeDigest: digest,
     );
     await _writeAdoptionReceiptTx(
       canonical: canonical,
@@ -213,15 +243,26 @@ final class FileLegacyAdoptionRecorder {
     required PrivateFileHold hold,
     required String canonical,
     required _Slot record,
-    required String routeOrigin,
-    required String? keptDbUuid,
+    required LegacyAdoptionAccepted accepted,
   }) async {
+    final routeOrigin = accepted.route.recordOrigin;
+    final keptDbUuid = accepted.keptDbUuid;
     if (record.origin != routeOrigin) {
       // 다른 route의 슬롯: 다른 입양이 차지함(입양 0).
       throw const CreationActivationRefused('creation_operation_changed');
     }
     if (keptDbUuid != null && record.dbUuid != keptDbUuid) {
       throw const CreationActivationRefused('creation_db_mismatch');
+    }
+    // 같은 입양의 재개인지 intake digest로 대조한다(§5 intake 묶음).
+    final expectedDigest = legacyAdoptionIntakeDigest(
+      origin: record.origin,
+      creationOperationId: record.operationId,
+      dbUuid: record.dbUuid,
+      readSet: accepted.readSet,
+    );
+    if (record.intakeDigest != expectedDigest) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
     }
     if (record.phase == 'ACTIVATING' || record.phase == 'ACTIVATED') {
       // 활성화 이후는 게이트웨이(ActivationFirstBind) 몫이다.
@@ -353,6 +394,7 @@ final class FileLegacyAdoptionRecorder {
     required String dbUuid,
     required String origin,
     required String? installationId,
+    required String intakeDigest,
   }) async {
     final recordFile = await CreationScopeRecord.fileFor(
       canonical,
@@ -372,6 +414,7 @@ final class FileLegacyAdoptionRecorder {
           origin: origin,
           revision: 1,
           phase: 'PREPARED',
+          intakeDigest: intakeDigest,
         ),
       );
     } catch (_) {
@@ -624,10 +667,12 @@ final class _Slot {
     required this.origin,
     required this.phase,
     required this.installationId,
+    required this.intakeDigest,
   });
   final String operationId;
   final String dbUuid;
   final String origin;
   final String phase;
   final String? installationId;
+  final String? intakeDigest;
 }

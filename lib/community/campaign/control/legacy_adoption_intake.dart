@@ -26,6 +26,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -180,15 +181,29 @@ final class OwnerLegacyIntakeReader {
     required _Prefs prefsResult,
   }) async {
     // 메타 전체를 한 번에 읽고 나서 분류한다(열거 후 필터 — 계약 aggregation).
+    // P3: 문자열이 아닌 키·값 행은 조용히 버리지 않는다. 값 이상은 그 키의
+    // malformed, 키 이상은 분류 불가 잔여(unclassified)다.
     Map<String, String> meta = const {};
+    final badMetaValues = <String>{};
+    var badMetaKeys = false;
     List<String> tables = const [];
     try {
       final rows = await db.rawQuery('SELECT key, value FROM meta');
-      meta = {
-        for (final r in rows)
-          if (r['key'] is String && r['value'] is String)
-            (r['key'] as String): (r['value'] as String),
-      };
+      final m = <String, String>{};
+      for (final r in rows) {
+        final k = r['key'];
+        final v = r['value'];
+        if (k is! String) {
+          badMetaKeys = true;
+          continue;
+        }
+        if (v is! String) {
+          badMetaValues.add(k);
+          continue;
+        }
+        m[k] = v;
+      }
+      meta = m;
       final trows = await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
       );
@@ -202,7 +217,9 @@ final class OwnerLegacyIntakeReader {
     RecoveryIntakeReadStatus uuid = RecoveryIntakeReadStatus.absent;
     String? incarnation;
     final rawIncarnation = meta['db_incarnation'];
-    if (rawIncarnation != null) {
+    if (badMetaValues.contains('db_incarnation')) {
+      uuid = RecoveryIntakeReadStatus.malformed;
+    } else if (rawIncarnation != null) {
       if (rawIncarnation.isEmpty) {
         uuid = RecoveryIntakeReadStatus.malformed;
       } else {
@@ -224,12 +241,7 @@ final class OwnerLegacyIntakeReader {
             ? RecoveryIntakeReadStatus.absent
             : RecoveryIntakeReadStatus.present;
       } catch (e) {
-        if (_isNoSuchTable(e)) {
-          return base
-              ? RecoveryIntakeReadStatus.malformed
-              : RecoveryIntakeReadStatus.absent;
-        }
-        return RecoveryIntakeReadStatus.unreadable;
+        return classifyIntakeTableReadError(e, base: base);
       }
     }
 
@@ -277,6 +289,9 @@ final class OwnerLegacyIntakeReader {
       String key, {
       bool emptyMalformed = true,
     }) {
+      if (badMetaValues.contains(key)) {
+        return RecoveryIntakeReadStatus.malformed;
+      }
       if (!meta.containsKey(key)) return RecoveryIntakeReadStatus.absent;
       final v = meta[key]!;
       if (v.isEmpty && emptyMalformed) {
@@ -286,6 +301,9 @@ final class OwnerLegacyIntakeReader {
     }
 
     RecoveryIntakeReadStatus metaPrefixHit(String prefix) {
+      for (final k in badMetaValues) {
+        if (k.startsWith(prefix)) return RecoveryIntakeReadStatus.malformed;
+      }
       var saw = false;
       for (final e in meta.entries) {
         if (!e.key.startsWith(prefix)) continue;
@@ -318,7 +336,9 @@ final class OwnerLegacyIntakeReader {
 
     // meta.shared_change.
     RecoveryIntakeReadStatus sharedChange;
-    if (!meta.containsKey('official_account_change_shared_scope_v1')) {
+    if (badMetaValues.contains('official_account_change_shared_scope_v1')) {
+      sharedChange = RecoveryIntakeReadStatus.malformed;
+    } else if (!meta.containsKey('official_account_change_shared_scope_v1')) {
       sharedChange = RecoveryIntakeReadStatus.absent;
     } else {
       final raw = meta['official_account_change_shared_scope_v1']!;
@@ -337,7 +357,12 @@ final class OwnerLegacyIntakeReader {
 
     // meta.access 6키 + D252 ownership_upload trio(NOT_RUN → present면 흔적).
     // prefs revision은 호출자가 함께 넘긴다(읽기 순서 의존 0).
-    final metaAccess = _combineMetaAccess(meta, prefsResult);
+    // 비문자열 값 키 집합도 함께 받아 그 키는 malformed로 올린다(P3).
+    final metaAccess = _combineMetaAccess(
+      meta,
+      prefsResult,
+      badMetaValues,
+    );
 
     // meta.progress 4키.
     final metaProgress = aggregateHits([
@@ -361,9 +386,17 @@ final class OwnerLegacyIntakeReader {
 
     // meta.dataset_exchange: dataset_history/next_revision(+community-meta
     // pc_import_current:* — 같은 계열이므로 dataset 교환으로 본다).
+    RecoveryIntakeReadStatus historyPart =
+        badMetaValues.contains('dataset_history')
+            ? RecoveryIntakeReadStatus.malformed
+            : _datasetHistory(meta['dataset_history']);
+    RecoveryIntakeReadStatus revisionPart =
+        badMetaValues.contains('next_revision')
+            ? RecoveryIntakeReadStatus.malformed
+            : _nextRevision(meta['next_revision']);
     final datasetExchange = aggregateHits([
-      _datasetHistory(meta['dataset_history']),
-      _nextRevision(meta['next_revision']),
+      historyPart,
+      revisionPart,
       metaPrefixHit('pc_import_current:'),
     ]);
 
@@ -398,7 +431,9 @@ final class OwnerLegacyIntakeReader {
             !k.startsWith('ownership_upload:'))
           k,
     ];
-    final unclassified = (unknownTables.isNotEmpty || unknownMeta.isNotEmpty)
+    final unclassified = (unknownTables.isNotEmpty ||
+            unknownMeta.isNotEmpty ||
+            badMetaKeys)
         ? RecoveryIntakeReadStatus.malformed
         : RecoveryIntakeReadStatus.absent;
 
@@ -411,9 +446,7 @@ final class OwnerLegacyIntakeReader {
           ? RecoveryIntakeReadStatus.absent
           : RecoveryIntakeReadStatus.present;
     } catch (e) {
-      authority = _isNoSuchTable(e)
-          ? RecoveryIntakeReadStatus.absent
-          : RecoveryIntakeReadStatus.unreadable;
+      authority = classifyIntakeTableReadError(e, base: false);
     }
     try {
       final prows =
@@ -422,9 +455,7 @@ final class OwnerLegacyIntakeReader {
           ? RecoveryIntakeReadStatus.absent
           : RecoveryIntakeReadStatus.present;
     } catch (e) {
-      preparation = _isNoSuchTable(e)
-          ? RecoveryIntakeReadStatus.absent
-          : RecoveryIntakeReadStatus.unreadable;
+      preparation = classifyIntakeTableReadError(e, base: false);
     }
 
     return _Community(
@@ -453,9 +484,7 @@ final class OwnerLegacyIntakeReader {
       rows = await db.rawQuery('SELECT * FROM context');
     } catch (e) {
       // base표 소실은 required-loss → malformed, 그 밖은 unreadable.
-      return _isNoSuchTable(e)
-          ? RecoveryIntakeReadStatus.malformed
-          : RecoveryIntakeReadStatus.unreadable;
+      return classifyIntakeTableReadError(e, base: true);
     }
     // Q1: 행 자체가 없으면 철회 신호 → 흔적. virgin absent가 아니다.
     if (rows.isEmpty) return RecoveryIntakeReadStatus.present;
@@ -500,6 +529,7 @@ final class OwnerLegacyIntakeReader {
   RecoveryIntakeReadStatus _combineMetaAccess(
     Map<String, String> meta,
     _Prefs prefs,
+    Set<String> badMetaValues,
   ) {
     final parts = <RecoveryIntakeReadStatus>[];
     final denial = meta['access_explicit_denial_v1'];
@@ -509,23 +539,46 @@ final class OwnerLegacyIntakeReader {
     final prefsFailed =
         prefs.sharedAccess == RecoveryIntakeReadStatus.unreadable;
 
+    // P3: 비문자열 값 키는 그 키의 malformed다.
+    for (final k in [
+      'access_explicit_denial_v1',
+      'access_denial_revision_v1',
+      'revoke_pending',
+      'work_generation',
+      'source_generation',
+      'sharing_capture_origin_v1',
+    ]) {
+      if (badMetaValues.contains(k)) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+      }
+    }
+    for (final k in badMetaValues) {
+      if (k.startsWith('ownership_upload:')) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+        break;
+      }
+    }
+
+    // P1: 아래 4키(revoke·세대 2·귀속 원점)는 denial 유무와 무관하게 항상
+    // 실제로 읽는다. 중립 pair가 있어도 건너뛰지 않는다(건너뛰면 흔적 승인).
+    parts.add(meta.containsKey('revoke_pending')
+        ? (meta['revoke_pending']!.isEmpty
+            ? RecoveryIntakeReadStatus.malformed
+            : RecoveryIntakeReadStatus.present)
+        : RecoveryIntakeReadStatus.absent);
+    for (final k in ['work_generation', 'source_generation']) {
+      parts.add(_generationPart(meta[k], zeroNeutral: true, absentOk: true));
+    }
+    parts.add(meta.containsKey('sharing_capture_origin_v1')
+        ? (meta['sharing_capture_origin_v1']!.isEmpty
+            ? RecoveryIntakeReadStatus.malformed
+            : RecoveryIntakeReadStatus.present)
+        : RecoveryIntakeReadStatus.absent);
+
     if (denial == null) {
-      // denial 없음: 각 키 단독 규칙. prefs revision도 단독 서브소스다
+      // denial 없음: revision 단독 서브소스
       // (없음·0=absent, 양수·UUID=present, 음수·파손=malformed).
       parts.add(_generationPart(mrevRaw, zeroNeutral: true, absentOk: true));
-      parts.add(meta.containsKey('revoke_pending')
-          ? (meta['revoke_pending']!.isEmpty
-              ? RecoveryIntakeReadStatus.malformed
-              : RecoveryIntakeReadStatus.present)
-          : RecoveryIntakeReadStatus.absent);
-      for (final k in ['work_generation', 'source_generation']) {
-        parts.add(_generationPart(meta[k], zeroNeutral: true, absentOk: true));
-      }
-      parts.add(meta.containsKey('sharing_capture_origin_v1')
-          ? (meta['sharing_capture_origin_v1']!.isEmpty
-              ? RecoveryIntakeReadStatus.malformed
-              : RecoveryIntakeReadStatus.present)
-          : RecoveryIntakeReadStatus.absent);
       if (prefsFailed) {
         parts.add(RecoveryIntakeReadStatus.unreadable);
       } else if (prefs.revisionBad) {
@@ -635,9 +688,7 @@ final class OwnerLegacyIntakeReader {
     try {
       rows = await db.rawQuery('SELECT name FROM leases');
     } catch (e) {
-      return _isNoSuchTable(e)
-          ? RecoveryIntakeReadStatus.malformed
-          : RecoveryIntakeReadStatus.unreadable;
+      return classifyIntakeTableReadError(e, base: true);
     }
     if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
     var shared = 0;
@@ -666,9 +717,7 @@ final class OwnerLegacyIntakeReader {
           ? RecoveryIntakeReadStatus.absent
           : RecoveryIntakeReadStatus.present;
     } catch (e) {
-      return _isNoSuchTable(e)
-          ? RecoveryIntakeReadStatus.absent
-          : RecoveryIntakeReadStatus.unreadable;
+      return classifyIntakeTableReadError(e, base: false);
     }
   }
 
@@ -686,9 +735,7 @@ final class OwnerLegacyIntakeReader {
           ? RecoveryIntakeReadStatus.absent
           : RecoveryIntakeReadStatus.present;
     } catch (e) {
-      return _isNoSuchTable(e)
-          ? RecoveryIntakeReadStatus.absent
-          : RecoveryIntakeReadStatus.unreadable;
+      return classifyIntakeTableReadError(e, base: false);
     }
   }
 
@@ -721,8 +768,7 @@ final class OwnerLegacyIntakeReader {
             whereArgs: [key],
           );
         } catch (e) {
-          if (_isNoSuchTable(e)) return RecoveryIntakeReadStatus.malformed;
-          return RecoveryIntakeReadStatus.unreadable;
+          return classifyIntakeTableReadError(e, base: true);
         }
         if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
         final v = rows.single['value'];
@@ -769,9 +815,7 @@ final class OwnerLegacyIntakeReader {
           }
         }
       } catch (e) {
-        restart = _isNoSuchTable(e)
-            ? RecoveryIntakeReadStatus.malformed
-            : RecoveryIntakeReadStatus.unreadable;
+        restart = classifyIntakeTableReadError(e, base: true);
       }
       final pending = await item(
         'official_account_change_pending',
@@ -823,9 +867,7 @@ final class OwnerLegacyIntakeReader {
                 ? RecoveryIntakeReadStatus.present
                 : RecoveryIntakeReadStatus.absent;
       } catch (e) {
-        datasetExchange = _isNoSuchTable(e)
-            ? RecoveryIntakeReadStatus.malformed
-            : RecoveryIntakeReadStatus.unreadable;
+        datasetExchange = classifyIntakeTableReadError(e, base: true);
       }
       return _Personal(
         phase: phase,
@@ -1436,6 +1478,24 @@ const _captureProcessingPrefixes = [
 
 bool _isNoSuchTable(Object e) =>
     e.toString().contains('no such table');
+
+/// 서브소스 표 읽기 실패의 분류(계약 aggregation).
+/// - 표 소실: base표면 required-loss → malformed, lazy표면 never-created → absent.
+/// - 그 밖 읽기 실패: unreadable(절대 absent로 낮추지 않는다 — P2-1b).
+/// 순수 함수로 두어 직접 시험한다(실제 DB의 일반 읽기 실패는 재현 불가 —
+//  손상은 파일 단위 unreadable 시험이 지킨다).
+@visibleForTesting
+RecoveryIntakeReadStatus classifyIntakeTableReadError(
+  Object error, {
+  required bool base,
+}) {
+  if (_isNoSuchTable(error)) {
+    return base
+        ? RecoveryIntakeReadStatus.malformed
+        : RecoveryIntakeReadStatus.absent;
+  }
+  return RecoveryIntakeReadStatus.unreadable;
+}
 
 bool _isUuidShape(String v) {
   try {

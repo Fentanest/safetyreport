@@ -140,6 +140,32 @@ void main() {
     );
   });
 
+  test('context 중립 이유 밖의 값은 trace (P2-1a 경계)', () async {
+    Future<RecoveryIntakeReadStatus> withReason(String? reason) async {
+      final path = await seedClean();
+      final db = await databaseFactory.openDatabase(path);
+      await db.update(
+        'context',
+        {'state': 'inactive', 'inactive_reason': reason},
+        where: 'id = 1',
+      );
+      await db.close();
+      return _read((await read(path)).reads, 'sharedContext');
+    }
+
+    // 중립 3종만 absent.
+    expect(await withReason('mode_unselected'), RecoveryIntakeReadStatus.absent);
+    expect(await withReason('demo_mode'), RecoveryIntakeReadStatus.absent);
+    expect(
+      await withReason('gate:kakao_required'),
+      RecoveryIntakeReadStatus.absent,
+    );
+    // 그 밖(사용·알 수 없음)은 흔적. neutralReasons 넓히기 변이를 죽인다.
+    expect(await withReason('active'), RecoveryIntakeReadStatus.present);
+    expect(await withReason('gate:ok'), RecoveryIntakeReadStatus.present);
+    expect(await withReason(null), RecoveryIntakeReadStatus.present);
+  });
+
   test('활성 context·신원 컬럼은 trace', () async {
     final path = await seedClean();
     final db = await databaseFactory.openDatabase(path);
@@ -172,6 +198,40 @@ void main() {
     expect(await gateCache('ok'), RecoveryIntakeReadStatus.present);
     expect(await gateCache('no_such_state'), RecoveryIntakeReadStatus.present);
     expect(await gateCache('kakao_required'), RecoveryIntakeReadStatus.absent);
+  });
+
+  test('denial 중립 pair여도 revoke·세대·귀속 흔적은 trace (P1)', () async {
+    Future<RecoveryIntakeReadStatus> withExtras(Map<String, String> extra) async {
+      final path = await seedClean();
+      final db = await databaseFactory.openDatabase(path);
+      await db.insert('meta', {
+        'key': 'access_explicit_denial_v1',
+        'value': 'kakao_required',
+      });
+      await db.insert('meta', {'key': 'access_denial_revision_v1', 'value': '3'});
+      for (final e in extra.entries) {
+        await db.insert('meta', {'key': e.key, 'value': e.value});
+      }
+      await db.close();
+      SharedPreferences.setMockInitialValues({
+        'community_access_revision_v1': 3,
+      });
+      return _read((await read(path)).reads, 'sharedAccessEvidence');
+    }
+
+    expect(await withExtras({}), RecoveryIntakeReadStatus.absent);
+    for (final extra in [
+      {'revoke_pending': '1'},
+      {'work_generation': '7'},
+      {'source_generation': '7'},
+      {'sharing_capture_origin_v1': 'x'},
+    ]) {
+      expect(
+        await withExtras(extra),
+        RecoveryIntakeReadStatus.present,
+        reason: '$extra',
+      );
+    }
   });
 
   test('denial pair 불일치는 trace', () async {
@@ -339,6 +399,62 @@ void main() {
     );
   });
 
+  test('표 읽기 실패 분류: 소실이 아니면 unreadable, absent 아님 (P2-1b)', () {
+    // 순수 분류기 직접 단언 — 실제 DB의 일반 읽기 실패는 재현 불가하므로
+    // 결정 자체를 여기서 죽이고, 파일 단위 손상은 아래 시험이 지킨다.
+    // 분류기는 오류의 문자열(드라이버 메시지)만 본다.
+    final noSuch = StateError('no such table: foo (code 1 SQLITE_ERROR)');
+    final io = StateError('disk I/O error (code 10 SQLITE_IOERR)');
+    expect(
+      classifyIntakeTableReadError(noSuch, base: true),
+      RecoveryIntakeReadStatus.malformed,
+    );
+    expect(
+      classifyIntakeTableReadError(noSuch, base: false),
+      RecoveryIntakeReadStatus.absent,
+    );
+    // 일반 실패를 absent로 낮추는 변이를 죽인다.
+    expect(
+      classifyIntakeTableReadError(io, base: true),
+      RecoveryIntakeReadStatus.unreadable,
+    );
+    expect(
+      classifyIntakeTableReadError(io, base: false),
+      RecoveryIntakeReadStatus.unreadable,
+    );
+    expect(
+      classifyIntakeTableReadError(StateError('x'), base: false),
+      RecoveryIntakeReadStatus.unreadable,
+    );
+  });
+
+  test('base표 소실은 malformed, 파손 파일은 community 전체 unreadable', () async {
+    var path = await seedClean();
+    var db = await databaseFactory.openDatabase(path);
+    await db.execute('DROP TABLE outbox');
+    await db.close();
+    expect(
+      _read((await read(path)).reads, 'sharedJournal'),
+      RecoveryIntakeReadStatus.malformed,
+    );
+
+    path = await seedClean();
+    await File(path).writeAsBytes([0, 1, 2, 3, 4, 5, 6, 7]);
+    final intake = await read(path);
+    for (final k in [
+      'canonicalUuid',
+      'sharedJournal',
+      'sharedReceipt',
+      'sharedContext',
+      'sharedAuthAuthority',
+      'sharedAccessEvidence',
+      'exchangeHistory',
+      'recoveryHistory',
+    ]) {
+      expect(_read(intake.reads, k), RecoveryIntakeReadStatus.unreadable);
+    }
+  });
+
   test('파일 교환 흔적·알 수 없는 표는 trace/malformed', () async {
     final exchange = File('$personalPath.exchange.json');
     await exchange.writeAsString('{}');
@@ -388,6 +504,47 @@ void main() {
     expect(intake.incarnation, isNull);
   });
 
+  test('meta 비문자열 값·키는 malformed (조용히 absent 금지, P3)', () async {
+    // meta.value는 TEXT NOT NULL이라 정상 경로로는 문자열만 들어간다.
+    // 비문자열 행은 외래·파손 DB에서만 나오므로 affinity를 풀어 흉내낸다.
+    Future<String> looseMetaDb() async {
+      final path = await seedClean();
+      final db = await databaseFactory.openDatabase(path);
+      await db.execute('ALTER TABLE meta RENAME TO meta_old');
+      await db.execute('CREATE TABLE meta (key ANY, value ANY)');
+      await db.execute('INSERT INTO meta SELECT key, value FROM meta_old');
+      await db.execute('DROP TABLE meta_old');
+      await db.close();
+      return path;
+    }
+
+    Future<RecoveryIntakeReadStatus> withMetaRow(
+      Object key,
+      Object value,
+      String readKey,
+    ) async {
+      final path = await looseMetaDb();
+      final db = await databaseFactory.openDatabase(path);
+      await db.insert('meta', {'key': key, 'value': value});
+      await db.close();
+      return _read((await read(path)).reads, readKey);
+    }
+
+    // 문자열이 아닌 값은 그 키의 malformed다.
+    expect(
+      await withMetaRow('revoke_pending', 123, 'sharedAccessEvidence'),
+      RecoveryIntakeReadStatus.malformed,
+    );
+    // 문자열이 아닌 키는 분류 불가 잔여 → malformed.
+    var path = await looseMetaDb();
+    var db = await databaseFactory.openDatabase(path);
+    await db.insert('meta', {'key': 123, 'value': 'x'});
+    await db.close();
+    expect(
+      _read((await read(path)).reads, 'recoveryHistory'),
+      RecoveryIntakeReadStatus.malformed,
+    );
+  });
   test('깨진 db_incarnation·게이트 JSON은 malformed', () async {
     var intake = await read(await seedClean(incarnation: 'not-a-uuid'));
     expect(

@@ -194,9 +194,11 @@ void main() {
     final canonical = await canonicalOf(path);
     const op1 = '11111111-1111-4111-8111-111111111111';
     const d1 = '22222222-2222-4222-8222-222222222222';
+    final accepted = _judge();
     final file = File(
       '${scopeRoot.path}/${CreationScopeRecord.keyFor(canonical)}${CreationScopeRecord.recordSuffix}',
     );
+    // 끊김 전 기록된 슬롯: 같은 intake digest를 들고 있다.
     await file.writeAsString(
       CreationScopeRecord.encode(
         creationOperationId: op1,
@@ -206,11 +208,17 @@ void main() {
         creator: 'legacy-adoption',
         operation: 'legacy_empty_exception',
         origin: 'legacy_empty_exception',
+        intakeDigest: legacyAdoptionIntakeDigest(
+          origin: 'legacy_empty_exception',
+          creationOperationId: op1,
+          dbUuid: d1,
+          readSet: accepted.readSet,
+        ),
       ),
     );
     final d = await recorder().recordAdoption(
       logicalStore: path,
-      accepted: _judge(),
+      accepted: accepted,
     );
     expect(d, d1);
     final record = readRecord(canonical);
@@ -236,6 +244,37 @@ void main() {
       ),
     );
   }
+
+  test('입양 record는 intake digest를 담고 재개 때 대조한다 (P2-2)', () async {
+    final path = await freshDb();
+    final accepted = _judge();
+    final d = await recorder().recordAdoption(
+      logicalStore: path,
+      accepted: accepted,
+    );
+    final record = readRecord(await canonicalOf(path));
+    final expected = legacyAdoptionIntakeDigest(
+      origin: 'legacy_empty_exception',
+      creationOperationId: record['creationOperationId'] as String,
+      dbUuid: d,
+      readSet: accepted.readSet,
+    );
+    expect(record['intakeDigest'], expected);
+
+    // digest가 다르면 같은 슬롯이라도 다른 입양이다 → 거절.
+    final canonical = await canonicalOf(path);
+    final file = File(
+      '${scopeRoot.path}/${CreationScopeRecord.keyFor(canonical)}${CreationScopeRecord.recordSuffix}',
+    );
+    final raw = await file.readAsString();
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    decoded['intakeDigest'] = '0' * 64;
+    await file.writeAsString(jsonEncode(decoded));
+    await refused(
+      () => recorder().recordAdoption(logicalStore: path, accepted: accepted),
+      'creation_binding_mismatch',
+    );
+  });
 
   test('non-legacy record가 있으면 입양 0', () async {
     final path = await freshDb();
