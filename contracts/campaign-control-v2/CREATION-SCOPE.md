@@ -219,11 +219,18 @@ gate markers that say "sharing was never used". By value, ONLY these are neutral
 - community.db `context` = the single id=1 row, state inactive, every identity column NULL (contributor_fingerprint,
   connection_id, writer_epoch, dataset_key, consent_grant_id, policy_version, consent_text_sha256, source_app,
   source_mode, verified_at), inactive_reason ∈ {mode_unselected, demo_mode, gate:kakao_required}.
+  (Q1) No context row is a TRACE, never absent/neutral: v2.7.5 consent-revoke `complete` deletes the row
+  (soft_reset.dart:282) while writing a neutral-shaped gate cache, so row absence is the revoke signal.
 Any other value (consent/selection/link/upload/revoke/logout/owner/last success), an unknown value, an extra JSON
 key, a mismatched revision pair or a read failure is a TRACE (reject). This changes only which values count as
 traces; it never makes a read optional. Separately (D248) the same prefs keys, when transferred, are still
 quarantined and reset: "is it a trace" and "is it quarantined on transfer" are two independent axes
 (`prefs-key-classification.json`).
+
+(Q3) The D228/D244/D246 initial intake snapshot is taken at the first selection BEFORE this installation's
+own server query, Kakao login, consent and gate writes. Those later own writes (gate ok, context activation,
+processing identity, setup_progress, sharing_had_valid_consent_v1) are the SAME adoption's expected
+transitions, never re-read as traces against the immutable initial vector.
 
 (D251) The same value rule applies to native shared work state (`native.shared_work`, read by the Kotlin
 native inventory). v2.7.5 app start, with no login, registers exactly three CommunityBackgroundWorker tasks
@@ -414,10 +421,10 @@ CS29 crash before manifest / mid-move / after move → same quarantine resumes, 
 CS30 same-phone D244 upgrade row → not T (D244 path);CS25 variant: the new phone first created
 community_install.id/work logs itself → still T, first selection links;CS21 variants: a `bootstrap`
 key left by v2.7.5's last process → accepted, and the native approval notice actually passes;
-CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → first link keeps that D (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS32 one
-upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
-transfer evidence, no D244 fingerprint) → rejected;CS34 any required read failure → rejected;CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces →
-first link on the original row, row not deleted/overwritten (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS22 one trace (any single OWNER/
+CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → the actual first selection, Kakao login, consent and first link keep that D (Q3) (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS32 one
+upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task, the post-revoke state with no context row (Q1) → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
+transfer evidence, no D244 fingerprint) → rejected;CS34 any required read failure → rejected;CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces → the actual first selection, Kakao login, consent and
+first link (own writes are expected transitions, Q3) on the original row, row not deleted/overwritten (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS22 one trace (any single OWNER/
 native/shared trace) → rejected;CS23 any required read failure → rejected;CS24 bound trace
 (boundDbUuid/bootstrapVerified/reset/candidate stamp, or fingerprint missing/shape other) →
 rejected;

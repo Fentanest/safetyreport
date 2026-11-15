@@ -359,7 +359,8 @@
         "first selection",
         "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)",
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
-        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)"
+        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
+        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -368,7 +369,9 @@
         "acceptedWithLeftoverBootstrapKey": true,
         "nativeApprovalNoticePasses": true,
         "acceptedWithOnlyGateMarkers": true,
-        "acceptedWithOnlyAppStartNativeWork": true
+        "acceptedWithOnlyAppStartNativeWork": true,
+        "ownAdoptionWritesReadAsTraceCount": 0,
+        "firstLinkByActualFlow": true
       }
     },
     {
@@ -381,7 +384,8 @@
         "same row",
         "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt",
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
-        "variants (D251): one executed run, one unknown task/unique name"
+        "variants (D251): one executed run, one unknown task/unique name",
+        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -389,7 +393,8 @@
         "acceptedWithUnknownGateValueCount": 0,
         "acceptedWithRevisionPairMismatchCount": 0,
         "acceptedWithExecutedRunCount": 0,
-        "acceptedWithUnknownNativeTaskCount": 0
+        "acceptedWithUnknownNativeTaskCount": 0,
+        "acceptedAfterRevokeWithoutContextRowCount": 0
       }
     },
     {
@@ -535,14 +540,17 @@
         "zero other traces, all reads succeed",
         "first selection",
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
-        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)"
+        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
+        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "boundD": "existing_incarnation",
         "newUuidMintedCount": 0,
         "acceptedWithOnlyGateMarkers": true,
-        "acceptedWithOnlyAppStartNativeWork": true
+        "acceptedWithOnlyAppStartNativeWork": true,
+        "ownAdoptionWritesReadAsTraceCount": 0,
+        "firstLinkByActualFlow": true
       }
     },
     {
@@ -554,7 +562,8 @@
       "steps": [
         "same, plus exactly one upload/consent/link trace in turn",
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
-        "variants (D251): one executed run, one unknown task/unique name"
+        "variants (D251): one executed run, one unknown task/unique name",
+        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -562,7 +571,8 @@
         "acceptedWithUnknownGateValueCount": 0,
         "acceptedWithRevisionPairMismatchCount": 0,
         "acceptedWithExecutedRunCount": 0,
-        "acceptedWithUnknownNativeTaskCount": 0
+        "acceptedWithUnknownNativeTaskCount": 0,
+        "acceptedAfterRevokeWithoutContextRowCount": 0
       }
     },
     {
@@ -612,6 +622,8 @@
     "gate_marker_value_counted_as_trace",
     "unknown_gate_value_treated_neutral",
     "app_start_native_work_counted_as_trace",
-    "unknown_native_task_treated_neutral"
+    "unknown_native_task_treated_neutral",
+    "own_adoption_writes_read_as_traces",
+    "missing_context_row_treated_absent"
   ]
 }

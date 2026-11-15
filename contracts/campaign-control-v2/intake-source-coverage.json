@@ -435,7 +435,7 @@
       "readKey": "sharedContext",
       "locator": "community.sql:context(all ids)",
       "readerOwner": "OWNER",
-      "positive": "any actual active/inactive context/binding history row",
+      "positive": "any actual active/inactive context/binding history row; (Q1) NO context row at all is also a trace (v2.7.5 consent-revoke deletes it)",
       "neutral": "no rows; schema alone not context; (D250) ONLY the single id=1 inactive row with every identity column NULL and inactive_reason in creationScope49.intakeValueRules",
       "references": [
         "U:lib/community/community_store.dart:23",
@@ -1372,7 +1372,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "0850cc528fcf7c557da77717d7ff1b5c3271b1358fbfb798ae3cd27f3165c4bf",
+    "documentSha256": "a008abb249b8cf28b6eb33623e131f610d1b87a06e31c323d6a9f354e619cee5",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1430,7 +1430,8 @@
       "F6/D245 runtime T: T1 generated device-transfer exclusion, T2 detection, T3 quarantine+manifest+catalog-key reset, T4 personal account-change rows; CS25-CS30 on the actual adapter",
       "Real device (release-blocking): S20 (API 33) never-logged-in first start and required-setup screen DONE (4.9.1); STILL NOT RUN: API<28, login on an older version then update to 2.7.5, the v2.7.5 bootstrap-failure path, and the S20 D2D simulation (old/new source) → T → quarantine → new install → map-tab link",
       "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter",
-      "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader"
+      "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader",
+      "Release HEAD prefs scan (Q2, release-blocking): run tool/prefs_key_inventory.py --check --root <release worktree> (or --rev <release HEAD>) against contracts/campaign-control-v2/prefs-key-classification.json; unclassified keys, call sites and native prefs files must be 0 on the actual release code (the contract-branch check only scans this branch's lib/)"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
     "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes",
@@ -1582,6 +1583,14 @@
             "match": "exact"
           },
           {
+            "key": "sharing_recovery_confirmed_v1",
+            "match": "exact"
+          },
+          {
+            "key": "sharing_recovery_grant_v1",
+            "match": "exact"
+          },
+          {
             "key": "sharing_selected_v1",
             "match": "exact"
           },
@@ -1654,7 +1663,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "aa870bf7736c862b25da12c2ad8e373622b22fb382fa5a8a7f5f0e7c0e045c09",
+        "sha256": "f5634dfd78af9d64b5806aa91683ec24e819a5cce12b19268e93b7d73c92834a",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],
@@ -1734,7 +1743,8 @@
           "U:lib/community/community_store.dart:391 (deactivateContext inserts id=1 inactive with reason only)",
           "U:lib/community/gate/community_gate.dart:2423",
           "U:lib/community/gate/access_evidence.dart:284"
-        ]
+        ],
+        "noRow": "TRACE (Q1): v2.7.5 consent-revoke complete deletes the row (V275:lib/community/soft_reset.dart:282) while writing a neutral-shaped gate cache"
       },
       "measured": "S20 (API 33) v2.7.5 required-setup screen without login: exactly these values (.team/reports/DEVICE-F6-V275-LOGIN-opus.md)",
       "nativeWork": {
@@ -1800,6 +1810,19 @@
           "V275:lib/community/diagnostics/diagnostics_delivery.dart:410"
         ],
         "measured": "S20 (API 33) never-logged-in v2.7.5: exactly these three CommunityBackgroundWorker WorkSpecs (.team/reports/DEVICE-F6-V275-NOBACKUP-opus.md)"
+      },
+      "intakeTiming": {
+        "rule": "(Q3) the initial intake snapshot is fixed at the first selection BEFORE this installation's own server query/Kakao login/consent/gate writes; those own writes are the SAME adoption's expected transitions, never re-read as traces against the immutable initial vector",
+        "ownWrites": [
+          "community_gate_cache_v1 ok",
+          "context activation",
+          "community_processing_identity_v1",
+          "setup_progress.*",
+          "sharing_had_valid_consent_v1",
+          "sharing_selected_v1",
+          "sharing_recovery_confirmed_v1",
+          "sharing_recovery_grant_v1"
+        ]
       }
     }
   }

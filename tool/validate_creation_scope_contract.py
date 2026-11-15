@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==18 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
+assert len(v['killsMutations'])==20 and {'own_adoption_writes_read_as_traces','missing_context_row_treated_absent'}<=set(v['killsMutations']) and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -95,12 +95,20 @@ assert sorted(tb['prefsClassification']['decisionNeeded'])==sorted([e['key'] for
 # Unclassified 0: re-scan THIS working tree; every key/pattern, unresolved call site and native prefs file must be listed.
 import sys as _sys
 _sys.path.insert(0,str(root/'tool'))
-from prefs_key_inventory import scan_sources, worktree_sources
+from prefs_key_inventory import scan_sources, worktree_sources, unclassified
 inv=scan_sources(worktree_sources(root))
-listed={f"{e['match']}:{e['key']}" for e in pk['flutterKeys']}
-assert not set(inv['keys'])-listed, ('unclassified prefs keys', sorted(set(inv['keys'])-listed))
-assert not set(inv['unresolvedSites'])-{e['site'] for e in pk['unresolvedSites']}, ('unclassified prefs call sites', sorted(set(inv['unresolvedSites'])-{e['site'] for e in pk['unresolvedSites']}))
-assert not set(inv['nativePrefsFiles'])-{e['file'] for e in pk['nativePrefsFiles']}, ('unclassified native prefs files', sorted(set(inv['nativePrefsFiles'])-{e['file'] for e in pk['nativePrefsFiles']}))
+_missing=unclassified(inv,pk)
+assert not any(_missing.values()), ('unclassified prefs inventory', _missing)
+# Q2: this branch's lib/ is not the release code; the release HEAD scan is a release-blocking gate.
+assert any(g.startswith('Release HEAD prefs scan (Q2, release-blocking)') for g in a['remainingGates'])
+# Q1/Q3.
+_iv=a['intakeValueRules']
+assert 'TRACE' in _iv['context']['noRow'] and 'soft_reset.dart:282' in _iv['context']['noRow']
+assert 'BEFORE this installation' in _iv['intakeTiming']['rule'] and 'sharing_had_valid_consent_v1' in _iv['intakeTiming']['ownWrites']
+assert cs['CS21']['ownAdoptionWritesReadAsTraceCount']==0 and cs['CS31']['ownAdoptionWritesReadAsTraceCount']==0
+assert cs['CS21']['firstLinkByActualFlow'] is True and cs['CS31']['firstLinkByActualFlow'] is True
+assert cs['CS22']['acceptedAfterRevokeWithoutContextRowCount']==0 and cs['CS32']['acceptedAfterRevokeWithoutContextRowCount']==0
+assert '(Q3) The D228/D244/D246 initial intake snapshot is taken at the first selection BEFORE' in d and '(Q1) No context row is a TRACE' in d
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']
 tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}

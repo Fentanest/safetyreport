@@ -4,7 +4,7 @@
   "document": "CREATION-SCOPE.md §6 T2/T3 (D248), catalog prefs.shared_access (D249)",
   "scan": {
     "tool": "tool/prefs_key_inventory.py",
-    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD",
+    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD, and the in-flight release branches feat/optlink-owner 37f51008, feat/optlink-flow 89ff131d, hotfix/2.7.6-upload f50b7a1c, feat/optlink-backfill-scope 3497c85c, fix/engine-orphan-dart ef7a4bbb",
     "rule": "every key/pattern the scan finds in ANY scanned revision is listed here; the validator re-scans the working tree and fails on any unlisted key, pattern, unresolved call site or native prefs file"
   },
   "classes": {
@@ -281,6 +281,16 @@
       ]
     },
     {
+      "key": "local_owner_kakao_member_id_v1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 DB 소유자(직접 카카오 로그인) 회원 번호(direct_kakao_owner.dart:123@feat/optlink-owner). catalog exclusions \"kakao_member_id alone\" = 개인",
+      "sites": [
+        "lib/services/local_owner/direct_kakao_owner.dart:150@feat/optlink-flow",
+        "lib/services/local_owner/direct_kakao_owner.dart:150@feat/optlink-backfill-scope"
+      ]
+    },
+    {
       "key": "nativeAgencyCodeCacheV1",
       "match": "exact",
       "class": "app",
@@ -482,6 +492,28 @@
         "lib/community/sharing/sharing_status.dart:266@30ad44d6"
       ],
       "intakeTrace": "positive"
+    },
+    {
+      "key": "sharing_recovery_confirmed_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "FLOW \"동의는 했는데 막혔던 사용자\" 안내 확인 의도(sharing_recovery.dart:24@feat/optlink-flow). 이 설치가 첫 선택 뒤 스스로 쓰는 adoption 전이(Q3)라 흔적 아님. 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/sharing/sharing_recovery.dart:106@feat/optlink-flow",
+        "lib/community/sharing/sharing_recovery.dart:106@feat/optlink-backfill-scope"
+      ],
+      "intakeTrace": "neutral"
+    },
+    {
+      "key": "sharing_recovery_grant_v1",
+      "match": "exact",
+      "class": "shared",
+      "reason": "FLOW 회복 시작 grant 기록(sharing_recovery.dart:25@feat/optlink-flow). 이 설치의 adoption 뒤 전이(Q3). 옮겨 오면 D248 격리",
+      "sites": [
+        "lib/community/sharing/sharing_recovery.dart:157@feat/optlink-flow",
+        "lib/community/sharing/sharing_recovery.dart:157@feat/optlink-backfill-scope"
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "sharing_selected_v1",
@@ -959,6 +991,23 @@
       "sites": [
         "lib/providers/notification_history_provider.dart:354@30ad44d6",
         "lib/providers/notification_history_provider.dart:651@30ad44d6"
+      ]
+    },
+    {
+      "site": "lib/services/control_bootstrap_inspection.dart|get|key",
+      "class": "shared",
+      "carries": [
+        "exact:community_gate_cache_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_access_revision_v1",
+        "exact:community_server_consent_lock",
+        "exact:community_client_account_lock_v1",
+        "exact:communityOwnerQuarantined"
+      ],
+      "reason": "OWNER intake reader가 catalog prefs 키를 읽기만 함(control_bootstrap_inspection.dart:1325@feat/optlink-owner). 쓰는 곳 아님",
+      "sites": [
+        "lib/services/control_bootstrap_inspection.dart:1241@fix/engine-orphan-dart",
+        "lib/services/control_bootstrap_inspection.dart:1325@feat/optlink-owner"
       ]
     },
     {

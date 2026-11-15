@@ -20,7 +20,7 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(18));
+    expect(vectors['killsMutations'], hasLength(20));
     expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
@@ -75,6 +75,10 @@ void main() {
     expect(e('CS22')['acceptedWithExecutedRunCount'], 0);
     expect(e('CS32')['acceptedWithUnknownNativeTaskCount'], 0);
     expect((boundary['prefsClassification'] as Map)['decisionNeeded'], isEmpty);
+    // Q1/Q3: no context row is a trace; this installation's own login/consent writes are expected transitions.
+    expect('${(values['context'] as Map)['noRow']}', startsWith('TRACE'));
+    expect(e('CS21')['ownAdoptionWritesReadAsTraceCount'], 0);
+    expect(e('CS32')['acceptedAfterRevokeWithoutContextRowCount'], 0);
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);
