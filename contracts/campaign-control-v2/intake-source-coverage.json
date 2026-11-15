@@ -1173,7 +1173,7 @@
       ]
     },
     {
-      "locator": "noBackup/secure_storage_unreadable_starts (decimal count of consecutive app starts whose secure-storage readiness ended unavailable; D256 escape, correction E2)",
+      "locator": "noBackup/secure_storage_unreadable_starts and its write temporary secure_storage_unreadable_starts.tmp (decimal count of consecutive app starts whose secure-storage readiness ended unavailable; D256 escape, correction E2)",
       "reason": "local readiness counter of this installation: no account, sharing, consent, link or binding content; written and cleared only by the secure-storage readiness gate before T2; never transfers (noBackup), never a trace, never Absent proof",
       "references": [
         "K:android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:74"
@@ -1673,7 +1673,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "2e22aec2439deb6097dc92650b9a2efd5a3e618ab26178cb17d3df86f2394da8",
+        "sha256": "067208aed68e8e709c47f127fe4f0353bb00fb9b40ab951bab85f2c6e77b4f88",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],
