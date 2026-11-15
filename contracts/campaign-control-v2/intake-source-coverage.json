@@ -1051,7 +1051,7 @@
       "locator": "original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing",
       "readerOwner": "Kotlin native inventory",
       "positive": "any prior owned/control-request/execution/debt row; malformed rows reject; does NOT prove DB ever bound",
-      "neutral": "supported empty tables/schema only; never inspect after startup deletes history; (S2 round 2, D252/D257) on a BOUND (R1) ledger only: the Released barrier / Closed community_prepare permit residue of loginResidue.controlRows",
+      "neutral": "supported empty tables/schema only; never inspect after startup deletes history; (S2 round 2, D252/D257, R8-1) on a BOUND (R1) ledger only: those rows absent (cleared at every v2.7.5 start) or only the Released barrier / Closed community_prepare permit residue, barrierGeneration >= the barrier row count (loginResidue.controlRows)",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt:12",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:84"
@@ -1373,7 +1373,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "3429ccaf4419130862c3b46537ba1e9b0d7cc35f7b4cc26a5106e538305d4db6",
+    "documentSha256": "37f2e0b04e2913d860f4d3ab226af2c4290dd18c080fa33887dbccf378f35dd5",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1433,7 +1433,7 @@
       "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter",
       "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader",
       "Release HEAD prefs scan (Q2, release-blocking): run tool/prefs_key_inventory.py --check --root <release worktree> (or --rev <release HEAD>) against contracts/campaign-control-v2/prefs-key-classification.json; unclassified keys, call sites and native prefs files must be 0 on the actual release code (the contract-branch check only scans this branch's lib/)",
-      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked. Measured (S20 consent-dump 2): Kakao login + server-side consent, connection failed with writer:official_account_required — values classified in consentedNotLinked.loginResidue/boundRow. Still NOT_RUN: a consent submitted on THIS phone (consentedNotLinked.firstConsentOnThisPhone; those users stay rejected until measured), logout/reauth after consent, and any state after a connection",
+      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked. Measured (S20 consent-dump 2): Kakao login + server-side consent, connection failed with writer:official_account_required — values classified in consentedNotLinked.loginResidue/boundRow. Still NOT_RUN: a consent submitted on THIS phone (consentedNotLinked.firstConsentOnThisPhone; those users stay rejected until measured), logout/reauth after consent, and any state after a connection; D252 on never-bound (D244/D246) rows NOT_RUN (consentedNotLinked.neverBoundRow), those users currently rejected",
       "D252 OWNER reader: consentedNotLinked values (secure session/consent history shape, setup_progress stages, extended gate/denial/context values) on the actual adapter, with every link/upload/revoke trace still read; CS21/CS31 D252 variants on the actual adapter"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
@@ -2016,14 +2016,18 @@
           "V275:lib/community/gate/community_gate.dart:1829",
           "V275:lib/community/gate/community_gate.dart:2522",
           "V275:lib/services/community_auth_service.dart:531",
-          "V275:lib/services/community_auth_service.dart:532"
+          "V275:lib/services/community_auth_service.dart:532",
+          "V275:lib/community/report/setup_progress_reporter.dart:161",
+          "V275:lib/community/report/setup_progress_reporter.dart:190"
         ],
         "serverRelation": "After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active\nconsent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding\n(official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the\ngrant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment\n(community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing\nre-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,\nno device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict\nneeds an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op\nwithout an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),\nso adoption registers the user's own official dataset key under the existing official-account checks. No server\nchange is part of this contract; production policy values decide whether a re-consent screen appears.",
-        "serverOnlyConnection": "(S1) server active connection with no local link trace: accepted under D252; first registration gets writer_conflict and continues only via the existing user-confirmed takeover (V275/30ad44d6 community_gate.dart:2669-2680, 2784); no upload possible through it, no automatic takeover",
+        "serverOnlyConnection": "(S1) server active connection with no local link trace: accepted under D252; its first registration in the new version continues only through an explicit user action on this device — the writer_conflict confirmation (community_gate.dart:2669-2680, 2784 takeover: true) or the claim set when the user completes Kakao login or consent on this device (claimForThisDevice :269, set at :371, sent as takeover: claim :2591, @30ad44d6) — never by app start or a periodic check. That supersedes the server-only connection; no upload was possible through it (its secret never reached the phone), so nothing is lost or duplicated.",
         "boundRow": {
           "decision": "D257",
           "rule": "native boundDbUuid/bootstrapVerified ALONE is never a link trace (R1: bound != linked): v2.7.5 binds at its first successful bootstrap, before any login (S20 measured: bound, bootstrapVerified, health Ready from the first start). Link traces are only the actual connection/upload/revoke evidence in traceLink/traceUpload/traceRevoke. A bound row keeps the R1 decision (ExistingVerified when bound to this exact D/incarnation); there the D252 judgment does not decide acceptance, it decides only whether the user is consented-not-linked: with every trace absent no connection is inferred from the binding and the first link runs through the actual flow; any trace, unknown value or read failure means the ordinary existing-user path (never consented-not-linked by inference). D244/D246 keep never-bound as their ROW condition (legacyRowFingerprint), which is not a trace rule.",
-          "measured": "S20 consent-dump 2 (.team/reports/DEVICE-F6-V275-CONSENT-DUMP-2-opus.md)"
+          "measured": "S20 consent-dump 2 (.team/reports/DEVICE-F6-V275-CONSENT-DUMP-2-opus.md)",
+          "consumer": "No new reader and no stored or passed classification: both outcomes run the existing app code, and what differs is the local state that code reads. consented-not-linked (every link/upload/revoke trace absent): no stored connection (secure community_connection_v1 absent, community_gate.dart:411), so the gate's writer step runs the actual first-link flow — official account login when its id is missing, then a fresh connections registration (_ensureWriterConnection :2522, registration :2642 @30ad44d6) — and the FLOW consented-but-blocked notice (sharing_recovery.dart shouldShow :30, consent evidence sharing_assembly.dart:114 @5ecf73a9) may offer to start sharing under the existing consent; no notice meant for a user who was already sharing (resume/reconnect of a stored connection) appears, because nothing reads a connection. ordinary existing-user path (any link/upload/revoke trace, an unknown value or a read failure): the stored-connection/verification path a linked v2.7.5 user gets today. Neither path registers on its own, reuses or infers a connection from the binding; both keep the binding (R1 ExistingVerified). No new user-facing text.",
+          "test": "CS11 D257 variants on the actual adapter: consented-not-linked → first registration only through the user-run flow, 0 already-sharing notices, 0 connection reuse; one link trace → the existing stored-connection path; restart after login (control rows cleared, barrierGeneration >= 1) → still consented-not-linked"
         },
         "loginResidue": {
           "decision": "S2 round 2 (orchestrator D257)",
@@ -2069,9 +2073,9 @@
           "controlRows": {
             "source": "native.original_control_rows",
             "with": "a BOUND ledger (R1) and the authAuthority login row",
-            "exact": "only barrier rows in state Released and permit rows of kind community_prepare in state Closed with the operation_receipt rows of those transitions, barrierGeneration = their count",
-            "note": "residue of v2.7.5 auth transitions (acquireStop/beginProtected/closeProtected/releaseStop, CampaignLedger.kt:417-448); beginProtected requires the bound ledger (bound(a,c)), so on a never-bound D244/D246 row any barrier/permit or barrierGeneration > 0 still fails the fingerprint",
-            "trace": "any permit of another kind (personal_destructive, db_reset), any non-terminal state (Held, Granted, InUse), any intent/delivery/unit_retry/request row"
+            "exact": "barrier/permit/operation_receipt rows either ABSENT (v2.7.5 deletes participant/permit/barrier/operation_receipt/evaluation_event at every process start, CampaignLedger.kt:66) or only the login residue (barrier rows Released, permit rows kind community_prepare state Closed, and the operation receipts of those transitions); barrierGeneration >= the barrier row count (it also counts transitions whose rows a later start cleared)",
+            "note": "every barrier/permit method requires a Ready ledger (ready(), CampaignLedger.kt:369): a v2.7.5 never-bound row starts Recovering at each start and only bootstrapDbVerified makes it Ready, so acquireStop (which raises barrierGeneration, :425) is refused there and barrierGeneration stays 0 — the D244 fingerprint condition",
+            "trace": "any permit of another kind (personal_destructive, db_reset), any non-terminal state (Held, Granted, InUse), any intent/delivery/unit_retry/request row, or barrierGeneration below the barrier row count"
           },
           "v275Sources": [
             "V275:lib/community/auth/auth_transition.dart:48",
@@ -2085,14 +2089,33 @@
             "V275:lib/community/diagnostics/diagnostics_delivery.dart:163",
             "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:278",
             "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:417",
-            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:442"
+            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:66",
+            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:369",
+            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:425"
           ],
           "measured": "S20 consent-dump 2 §3.3-3.8 (Kakao login + server-side consent, connection failed with writer:official_account_required, 4 natural cycles)"
         },
         "firstConsentOnThisPhone": {
-          "status": "NOT_RUN (the S20 account already had a server consent, so no consent was submitted on the phone)",
-          "codeEnumerated": "a consent submitted on THIS phone first runs V3AppRuntime.consentProof → prove(consent) (community_onboarding_screen.dart:313, app_runtime.dart:631·408-470): community.db lease v3-attestation, an attestation handshake (AndroidKeyStore community_attestation_ec_v1, noBackup community_attestation/sequence-*, secure community_v3_attestation_pending while in flight, work_logs attestation rows), then client.consent, setup_progress consent_ok (:340), the local consent record (_recordLocal) and gate claimForThisDevice (in-memory flag, community_gate.dart:269)",
-          "decision": "NOT included: the attestation key/sequence/issuance and the v3-attestation lease are upload traces in traceUpload/native.sequence_inventory/sql.shared_leases and cannot be told apart from an upload proof without a measurement. Until measured those users are rejected (default 0), never accepted by inference."
+          "status": "NOT_RUN (third measurement in progress: another Kakao account with no server consent consents on this phone); values are added only after it, under admissionCriteria",
+          "codeEnumerated": "a consent submitted on THIS phone first runs V3AppRuntime.consentProof → prove(consent) (community_onboarding_screen.dart:313, app_runtime.dart:631·408-470): community.db lease v3-attestation, an attestation handshake (AndroidKeyStore community_attestation_ec_v1, noBackup community_attestation/sequence-*, secure community_v3_attestation_pending while in flight, work_logs attestation rows), then client.consent, setup_progress consent_ok (:340), the local consent record (_recordLocal) and gate claimForThisDevice (in-memory flag, community_gate.dart:269); also to measure: on failure the per-account prefs attestation_issue_v3:<account> (a trace in the prefs classification) and whether the issuance path stores a one-time nonce or server answer",
+          "decision": "NOT included: the attestation key/sequence/issuance and the v3-attestation lease are upload traces in traceUpload/native.sequence_inventory/sql.shared_leases and cannot be told apart from an upload proof without a measurement. Until measured those users are rejected (default 0), never accepted by inference.",
+          "admissionCriteria": [
+            "1 value by value from the measurement: presence alone is never neutral; count/state/kind/purpose are fixed (e.g. sequence counter <= measured consent proofs, v3-attestation lease ended with consent scope, pending slot absent or ended, attestation work-log rows of purpose consent only)",
+            "2 only when a stored value tells a consent proof from an upload proof: if no such field exists the values are NOT added and stay traces (absence of upload traces is never taken as proof of a consent-only purpose)",
+            "3 paired: on top of the consentedNotLinked condition, setup_progress consent_ok, the consent history grant and ingest_status.consent.grant_id must agree; any community_connection_v1, v3 queue/state/receipt or v3_corr:* stays a trace",
+            "4 failure paths are separate values: proof failure (attestation_issue_v3), server refusal and an interrupted state (pending slot left open) are measured and classified on their own; unmeasured shapes are traces",
+            "5 bound and never-bound are separate: the measurement is on a bound device; on never-bound rows it stays NOT_RUN (neverBoundRow)",
+            "test: CS21/CS31 get a \"consent on this phone\" variant, and each attestation value changed to its upload shape must be rejected"
+          ]
+        },
+        "neverBoundRow": {
+          "status": "NOT_RUN",
+          "rule": "D252 values on a never-bound (D244/D246) row are NOT_RUN: v2.7.5 cannot finish the login auth transition there (ready(), CampaignLedger.kt:369), so its residue differs from the measured bound shape (authority row absent or pending, preparation only); any such residue stays a trace until measured (default 0). Those users are currently not accepted."
+        },
+        "setupProgressShape": {
+          "last": "prefs setup_progress.last = a JSON array of exactly four items [stage, reason, mode, client] (setup_progress_reporter.dart:161-166, stored only on a 200 answer :190) with stage one of setupProgressStages, reason null, mode \"standalone\", client null",
+          "rejected": "prefs setup_progress.rejected = JSON exactly {sig, at}: sig the same four-item array text under the same rule, at an integer",
+          "trace": "any other shape: client mode (client_server_checked needs mode client and a client map, :90-93), an official_login_failed reason code, mode demo/unselected, extra items — not measured, so traces"
         }
       },
       "pendingLogin": {

@@ -185,7 +185,9 @@
         "read actual healthy native bound D/canonical UUID/independent sources",
         "creation receipt absent,do NOT backfill or synthesize lineage",
         "variant (D257, S20 measured): a v2.7.5 bound row (bound/bootstrapVerified from the first start) whose user did Kakao login + server consent and never linked, with the loginResidue values (auth_authority login row, preparation row, ingest_status, initial ownership_upload trio, diagnostics retry, account-owned schedule rows, Released barrier + Closed community_prepare permit)",
-        "variant (D257): the same with one link/upload/revoke trace, a permit of another kind or a non-terminal barrier/permit"
+        "variant (D257): the same with one link/upload/revoke trace, a permit of another kind or a non-terminal barrier/permit",
+        "variant (D257, R8-1): v2.7.5 restarted after the login — control barrier/permit/receipt rows cleared (CampaignLedger.kt:66), barrierGeneration >= 1 — still consented-not-linked",
+        "variant (D257, R8-3): consented-not-linked → the first link only through the user-run gate flow (official login, fresh registration), no notice for someone already sharing; one link trace → the existing stored-connection path"
       ],
       "expect": {
         "existingVerifiedAllowed": true,
@@ -193,7 +195,11 @@
         "newDbUuidCount": 0,
         "boundConsentedNotLinkedRecognized": true,
         "connectionInferredFromBindingCount": 0,
-        "consentedNotLinkedWithAnyTraceCount": 0
+        "consentedNotLinkedWithAnyTraceCount": 0,
+        "boundConsentedNotLinkedAfterRestart": true,
+        "firstLinkOnlyByUserRunFlow": true,
+        "alreadySharingNoticeForConsentedNotLinkedCount": 0,
+        "connectionReusedForConsentedNotLinkedCount": 0
       }
     },
     {
@@ -367,7 +373,7 @@
         "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
         "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
-        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection)",
+        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection) — two paths: the writer_conflict confirmation, and the claim set by completing Kakao login or consent on this device; app start and a periodic check never take over",
         "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
         "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
@@ -382,10 +388,11 @@
         "ownAdoptionWritesReadAsTraceCount": 0,
         "firstLinkByActualFlow": true,
         "acceptedConsentedNotLinked": true,
-        "serverOnlyConnectionLinkedByUserConfirmedTakeover": true,
-        "automaticTakeoverCount": 0,
         "acceptedWithMeasuredAppStartValues": true,
-        "acceptedWithMeasuredLoginResidue": true
+        "acceptedWithMeasuredLoginResidue": true,
+        "serverOnlyConnectionLinkedByWriterConflictConfirmation": true,
+        "serverOnlyConnectionLinkedByClaimAfterUserLoginOrConsent": true,
+        "takeoverAtAppStartOrPeriodicCheckCount": 0
       }
     },
     {
@@ -570,7 +577,7 @@
         "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
         "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
-        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection)",
+        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection) — two paths: the writer_conflict confirmation, and the claim set by completing Kakao login or consent on this device; app start and a periodic check never take over",
         "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
         "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
@@ -583,10 +590,11 @@
         "ownAdoptionWritesReadAsTraceCount": 0,
         "firstLinkByActualFlow": true,
         "acceptedConsentedNotLinked": true,
-        "serverOnlyConnectionLinkedByUserConfirmedTakeover": true,
-        "automaticTakeoverCount": 0,
         "acceptedWithMeasuredAppStartValues": true,
-        "acceptedWithMeasuredLoginResidue": true
+        "acceptedWithMeasuredLoginResidue": true,
+        "serverOnlyConnectionLinkedByWriterConflictConfirmation": true,
+        "serverOnlyConnectionLinkedByClaimAfterUserLoginOrConsent": true,
+        "takeoverAtAppStartOrPeriodicCheckCount": 0
       }
     },
     {

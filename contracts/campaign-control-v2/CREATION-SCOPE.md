@@ -267,7 +267,7 @@ every link, upload and revoke trace reads absent (catalog `intakeValueRules.cons
   plus `last_g1` {at, member, dataset, session} and `last_success_at`, with local_revoke false, suspended false,
   catchup_grant null or equal to grant_id, consent_state not `revoked`, result and every transition state among the
   not-linked gate states below or `ok`, and status.contributor.status `none` or `active` when present (the server
-  creates the contributor at consent, registry.sql:245, so the gate can pass with no connection); prefs `setup_progress.last` / `setup_progress.rejected.sig` whose stage (first element) is one of
+  creates the contributor at consent, registry.sql:245, so the gate can pass with no connection); prefs `setup_progress.last` / `setup_progress.rejected.sig` (R8-5) whose value is exactly the four-item array [stage, reason, mode, client] (setup_progress_reporter.dart:161-166, stored only on a 200 answer) with reason null, mode `standalone`, client null — `setup_progress.rejected` exactly {sig, at} with that array as sig; any other shape (client mode, an official_login_failed reason code, demo/unselected mode) is a trace, not measured — and whose stage is one of
   kakao_ok, consent_ok, client_server_checked, official_login_started, official_login_failed, official_login_ok;
   gate cache states extended to {kakao_required, kakao_reauth_required, session_unreadable, consent_required,
   verification_required, config_invalid, update_required, mode_unselected, demo_mode} with owner and last_success_at
@@ -289,9 +289,11 @@ every link, upload and revoke trace reads absent (catalog `intakeValueRules.cons
 - (S1) A v2.7.5 install whose server registration succeeded but whose local write never happened (the server
   holds an active connection, the phone holds no link trace) is accepted under D252 like any other. Its first
   registration in the new version gets writer_conflict (community-auth official_account_binding.sql:102-109) and
-  continues only through the existing user-confirmed takeover path (community_gate.dart:2669-2680 and 2784
-  `takeover: true` @30ad44d6), which supersedes that server-only connection. No upload was possible through it
-  (its connection secret never reached the phone), so nothing is lost or duplicated; no automatic takeover.
+  continues only through an explicit user action on this device — the writer_conflict confirmation
+  (community_gate.dart:2669-2680, 2784 `takeover: true`) or the claim set when the user completes Kakao login or
+  consent on this device (`claimForThisDevice` :269, set at :371, sent as `takeover: claim` :2591, @30ad44d6) —
+  never by app start or a periodic check; either supersedes that server-only connection. No upload was possible
+  through it (its connection secret never reached the phone), so nothing is lost or duplicated.
 - Server relation (206, from code reading only; no server change is part of this contract):
   After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active
   consent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding
@@ -313,7 +315,16 @@ boundDbUuid/bootstrapVerified ALONE is therefore never a link trace (R1: bound �
 actual connection/upload/revoke evidence. The bound row keeps the R1 decision (ExistingVerified); there the D252
 judgment does not decide acceptance, only whether the user is consented-not-linked (first link through the actual
 flow, nothing inferred from the binding) — any trace, unknown value or read failure means the ordinary existing-user
-path, never consented-not-linked by inference. D244/D246 keep never-bound as their row condition (§5.1
+path, never consented-not-linked by inference. (R8-3) What each outcome does: there is no new reader and no stored
+or passed classification; both run the existing app code and differ by the local state that code reads.
+Consented-not-linked: no stored connection (`community_connection_v1` absent, community_gate.dart:411), so the
+gate's writer step runs the actual first-link flow (official account login when its id is missing, then a fresh
+`connections` registration, `_ensureWriterConnection` :2522 / :2642 @30ad44d6), and the FLOW consented-but-blocked
+notice (sharing_recovery.dart :30, consent evidence sharing_assembly.dart:114 @5ecf73a9) may offer to start sharing
+under the existing consent; no notice meant for someone who was already sharing appears, because nothing reads a
+connection. Ordinary existing-user path: the stored-connection/verification path a linked v2.7.5 user gets today.
+Neither registers on its own, reuses or infers a connection from the binding; both keep the binding. No new
+user-facing text. CS11 asserts the difference on the actual adapter (catalog `boundRow.test`). D244/D246 keep never-bound as their row condition (§5.1
 fingerprint), which is not a trace rule. Strictness is unchanged: acceptance needs every
 listed link/upload/revoke trace read absent.
 
@@ -331,20 +342,33 @@ named in `consentedNotLinked.loginResidue` (exact shapes there, v2.7.5 file:line
 - native `community-diagnostics-retry-v2` (workdb one-off + `schema:` key) together with that account's
   `diagnostics_last_attempt:<account>` (diagnostics_delivery.dart:163-180); `schedule/schedule` work-log rows whose
   owner is that account with the neutral results (completed stays a trace);
-- on a BOUND ledger only: control `barrier` rows Released and `permit` rows `community_prepare` Closed with their
-  operation receipts (barrierGeneration = their count) — the residue of the login auth transition; beginProtected
-  requires the bound ledger (CampaignLedger.kt:443), so on a never-bound row they still fail the fingerprint.
+- (R8-1) on a BOUND ledger only: control `barrier`/`permit`/operation-receipt rows either absent — v2.7.5 deletes
+  participant/permit/barrier/operation_receipt/evaluation_event at every process start (CampaignLedger.kt:66), so
+  after one restart the login residue is gone while barrierGeneration stays — or only the login residue (barrier
+  Released, permit `community_prepare` Closed, their receipts); barrierGeneration ≥ the barrier row count. Every
+  barrier/permit method requires a Ready ledger (ready(), CampaignLedger.kt:369): a never-bound v2.7.5 row starts
+  Recovering at each start, so acquireStop (:425) is refused there and barrierGeneration stays 0 (the fingerprint).
 Classified (not D252-specific): `community_consumed_callback_v1` present (a one-time callback replay guard written
 when the callback is consumed, community_auth_service.dart:531, while `community_pending_login_v1` is deleted, :532);
 the runtime lock files `community_auth_session.lock`, `community_ownership_publication.lock`,
 `work_logs/send-<owner>.lock` (ordinary lock exclusion); an EMPTY `community_attestation/` directory is an absent
 sequence inventory. Measured confirmations: with no app mode every status run ends `not_eligible`, so no `executed`,
 no `community-upload-wake-v3` and no `last_status_work_at` appear even after login and consent.
+(R8-4b) D252 values on a never-bound (D244/D246) row are NOT_RUN: v2.7.5 cannot finish the login auth transition
+there (ready() :369), so its residue differs from the measured bound shape; any such residue stays a trace until
+measured — those users are currently not accepted.
 NOT_RUN and NOT included: a consent submitted on THIS phone. v2.7.5 then first builds a consent proof
 (community_onboarding_screen.dart:313 → app_runtime.dart:631 prove(consent)): the `v3-attestation` lease, the
 AndroidKeyStore attestation key, `community_attestation/sequence-*`, attestation work logs and the in-flight
 attestation pending slot — all upload traces that cannot be told apart from an upload proof without a
 measurement. Those users stay rejected (default 0) until measured (`consentedNotLinked.firstConsentOnThisPhone`).
+Admission rules fixed now, values after the third measurement: (1) value by value — presence alone is never neutral
+(count, state, kind, purpose fixed from the measurement); (2) only when a stored value tells a consent proof from an
+upload proof — without such a field nothing is added (no upload trace is never taken as proof of consent-only use);
+(3) paired — `consent_ok`, the consent-history grant and `ingest_status.consent.grant_id` agree, with every
+link/upload/revoke trace absent; (4) failure paths (`attestation_issue_v3:<account>`, server refusal, an
+interrupted pending slot) are measured and classified separately, unmeasured shapes are traces; (5) bound and
+never-bound are separate — never-bound stays NOT_RUN.
 
 ### 5.1 D244 legacy row fingerprint (native, immutable)
 

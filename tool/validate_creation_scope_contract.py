@@ -125,9 +125,9 @@ for k in ['CS22','CS32']:
     assert not any('last_g1 or' in s for s in [r for r in v['cases'] if r['id']==k][0]['steps'])
 assert cs['CS23']['acceptedWithConsentHistoryReadFailureCount']==0 and cs['CS34']['acceptedWithConsentHistoryReadFailureCount']==0
 assert '(D252, user decision)' in d and 'Server relation (206, from code reading only' in d
-# S1: server-only connection → accepted, first link only via user-confirmed takeover (never automatic).
-assert 'user-confirmed takeover' in cn['serverOnlyConnection'] and '(S1) A v2.7.5 install whose server registration succeeded' in d
-for k in ['CS21','CS31']: assert cs[k]['serverOnlyConnectionLinkedByUserConfirmedTakeover'] is True and cs[k]['automaticTakeoverCount']==0
+# S1 (R8-2): server-only connection → accepted, taken over only by an explicit user action on this device (confirmation or claim), never at app start/periodic check.
+assert 'explicit user action on this device' in cn['serverOnlyConnection'] and 'never by app start or a periodic check' in cn['serverOnlyConnection'] and '(S1) A v2.7.5 install whose server registration succeeded' in d
+for k in ['CS21','CS31']: assert cs[k]['serverOnlyConnectionLinkedByWriterConflictConfirmation'] is True and cs[k]['serverOnlyConnectionLinkedByClaimAfterUserLoginOrConsent'] is True and cs[k]['takeoverAtAppStartOrPeriodicCheckCount']==0
 assert not any('user-only' in g for g in a['remainingGates'])
 # S2 round 1 (S20 measured): app-start values that are not traces; executed/completed stays a trace.
 assert any(p.startswith('community-diagnostics-next-v2:') for p in _iv['nativeWork']['workdbUniqueNamePatterns'])
@@ -160,6 +160,14 @@ for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredLoginResidue'] is Tr
 for k in ['CS22','CS32']:
     for f in ['acceptedWithNonLoginAuthorityCount','acceptedWithOwnershipControlNotInitialCount','acceptedWithUnpairedLoginResidueCount','acceptedWithFirstConsentAttestationCount']: assert cs[k][f]==0,(k,f)
 assert '(S2 round 2, S20 measured after Kakao login' in d and 'NOT_RUN and NOT included: a consent submitted on THIS phone' in d
+# Review 8: R8-1 restart-cleared control rows, R8-3 consumer, R8-4b never-bound NOT_RUN, R8-5 setup_progress shape, first-consent criteria.
+assert 'either ABSENT' in lr['controlRows']['exact'] and 'CampaignLedger.kt:66' in lr['controlRows']['exact'] and 'barrierGeneration >= the barrier row count' in lr['controlRows']['exact']
+assert 'ready(), CampaignLedger.kt:369' in lr['controlRows']['note'] and not any(x.endswith('CampaignLedger.kt:442') for x in lr['v275Sources'])
+assert 'No new reader' in cn['boundRow']['consumer'] and 'first-link flow' in cn['boundRow']['consumer'] and 'No new user-facing text' in cn['boundRow']['consumer']
+assert cs['CS11']['boundConsentedNotLinkedAfterRestart'] is True and cs['CS11']['alreadySharingNoticeForConsentedNotLinkedCount']==0 and cs['CS11']['connectionReusedForConsentedNotLinkedCount']==0
+assert cn['neverBoundRow']['status']=='NOT_RUN' and '(R8-4b) D252 values on a never-bound' in d
+assert 'exactly four items [stage, reason, mode, client]' in cn['setupProgressShape']['last'] and '(R8-5) whose value is exactly the four-item array' in d
+assert len([x for x in cn['firstConsentOnThisPhone']['admissionCriteria'] if x[0].isdigit()])==5 and 'Admission rules fixed now' in d
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']
 tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}

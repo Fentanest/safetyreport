@@ -100,6 +100,14 @@ void main() {
     expect(e('CS21')['acceptedWithMeasuredLoginResidue'], isTrue);
     expect(e('CS22')['acceptedWithNonLoginAuthorityCount'], 0);
     expect(e('CS32')['acceptedWithFirstConsentAttestationCount'], 0);
+    // Review 8: control rows cleared by a v2.7.5 restart keep the bound user consented-not-linked (R8-1); the
+    // consumer is the existing first-link flow with no already-sharing notice (R8-3); S1 needs a user action (R8-2).
+    expect('${(residue['controlRows'] as Map)['exact']}', contains('either ABSENT'));
+    expect(e('CS11')['boundConsentedNotLinkedAfterRestart'], isTrue);
+    expect(e('CS11')['alreadySharingNoticeForConsentedNotLinkedCount'], 0);
+    expect('${consented['serverOnlyConnection']}', contains('never by app start or a periodic check'));
+    expect(e('CS21')['takeoverAtAppStartOrPeriodicCheckCount'], 0);
+    expect((consented['neverBoundRow'] as Map)['status'], 'NOT_RUN');
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);
