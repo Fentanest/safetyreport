@@ -16,6 +16,10 @@ import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/control_v2_test_native.dart';
+
+late Map<String, Object?> neverBoundStatus;
+
 void main() {
   sqfliteFfiInit();
   late Directory dir;
@@ -23,6 +27,9 @@ void main() {
   late Directory scopeRoot;
 
   setUpAll(() async {
+    final native = ControlV2TestNative()..boundDbUuid = null;
+    neverBoundStatus = (await native.invoke('status', {'protocol': 2}))!
+        .cast<String, Object?>();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_creation_');
     await databaseFactoryFfi.setDatabasesPath(dir.path);
@@ -604,9 +611,11 @@ void main() {
       'activation': null,
     };
 
+    // A binding is built only from an original native status observation (CONTROL
+    // NeverBoundLedgerBinding.fromNativeStatus validates observationReply).
     NeverBoundLedgerBinding ledgerBinding(String op, String db) =>
         NeverBoundLedgerBinding.fromNativeStatus(
-          {'ledgerEpoch': 'epoch-1'},
+          neverBoundStatus,
           creationOperationId: op,
           dbUuid: db,
         );
