@@ -87,6 +87,19 @@ void main() {
     expect(e('CS22')['acceptedWithLinkTraceCount'], 0);
     expect(e('CS32')['acceptedWithUploadTraceCount'], 0);
     expect(e('CS34')['acceptedWithConsentHistoryReadFailureCount'], 0);
+    // D257: a native binding alone is never a link trace; on the bound (R1) row D252 decides only consented-not-linked.
+    expect(consented['appliesTo'], contains('R1'));
+    expect((consented['traceLink'] as List).any((x) => '$x'.contains('boundDbUuid')), isFalse);
+    expect(e('CS11')['connectionInferredFromBindingCount'], 0);
+    expect(e('CS11')['consentedNotLinkedWithAnyTraceCount'], 0);
+    // S2 round 2: the measured login residue is neutral only paired/exact; first consent on this phone is not included.
+    final residue = consented['loginResidue'] as Map;
+    expect('${residue['condition']}', contains('ONLY under the consentedNotLinked condition'));
+    expect('${(residue['controlRows'] as Map)['with']}', contains('BOUND'));
+    expect('${(consented['firstConsentOnThisPhone'] as Map)['decision']}', startsWith('NOT included'));
+    expect(e('CS21')['acceptedWithMeasuredLoginResidue'], isTrue);
+    expect(e('CS22')['acceptedWithNonLoginAuthorityCount'], 0);
+    expect(e('CS32')['acceptedWithFirstConsentAttestationCount'], 0);
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);

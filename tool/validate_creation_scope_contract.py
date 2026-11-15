@@ -137,6 +137,29 @@ for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredAppStartValues'] is 
 for k in ['CS22','CS32']: assert cs[k]['acceptedWithCompletedScheduleRowCount']==0
 assert 'written by every v2.7.5 status run' not in d and 'never writes it' in d
 assert any(g.startswith('Real device (release-blocking, D252)') for g in a['remainingGates'])
+# D257: bound alone is never a link trace; D252 applies to the bound (R1) row and decides only consented-not-linked there.
+assert 'R1' in cn['appliesTo'] and not any('boundDbUuid' in x or 'bootstrapVerified' in x for x in cn['traceLink'])
+assert cn['boundRow']['decision']=='D257' and 'ALONE is never a link trace' in cn['boundRow']['rule'] and 'ordinary existing-user path' in cn['boundRow']['rule']
+assert '(D257, orchestrator decision; S20 measured) D252 is not limited to the never-bound rows' in d and '- Still TRACES: link — a bound native row' not in d
+assert cs['CS11']['boundConsentedNotLinkedRecognized'] is True and cs['CS11']['connectionInferredFromBindingCount']==0 and cs['CS11']['consentedNotLinkedWithAnyTraceCount']==0
+# S2 round 2: login residue is neutral ONLY paired and exact; first consent on this phone stays a trace until measured.
+lr=cn['loginResidue']
+assert 'ONLY under the consentedNotLinked condition' in lr['condition'] and all(lr[k]['with'] for k in ['authAuthority','authPreparation','ingestStatus','ownershipUpload','diagnosticsRetry','workLogOwner','controlRows'])
+assert 'last_completed_descriptor {kind login' in lr['authAuthority']['exact'] and 'logout' in lr['authAuthority']['trace']
+assert lr['ownershipUpload']['exact']['ownership_upload:<hex64>'].startswith('{state allowed') and 'blocked' in lr['ownershipUpload']['trace']
+assert 'BOUND' in lr['controlRows']['with'] and 'personal_destructive' in lr['controlRows']['trace']
+assert 'community-diagnostics-retry-v2 is neutral ONLY under' in _iv['nativeWork']['rule']
+assert lr['v275Sources'] and all(x.startswith('V275:') for x in lr['v275Sources'])
+assert cn['firstConsentOnThisPhone']['status'].startswith('NOT_RUN') and cn['firstConsentOnThisPhone']['decision'].startswith('NOT included')
+assert _iv['consumedCallback']['key']=='secure:community_consumed_callback_v1' and 'deleted when the Kakao callback is consumed' in _iv['pendingLogin']['measured']
+_src={x['id']:x for x in c['sources']}
+assert 'ownership_upload:<hex64>' in _src['meta.access']['locator'] and 'loginResidue.authAuthority' in _src['sql.auth_authority']['neutral']
+assert 'loginResidue.ingestStatus' in _src['meta.capture_processing']['neutral'] and 'BOUND (R1) ledger only' in _src['native.original_control_rows']['neutral']
+assert 'EMPTY community_attestation directory' in _src['native.sequence_inventory']['neutral'] and 'intakeValueRules.consumedCallback' in _src['secure.consumed_callback']['neutral']
+for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredLoginResidue'] is True
+for k in ['CS22','CS32']:
+    for f in ['acceptedWithNonLoginAuthorityCount','acceptedWithOwnershipControlNotInitialCount','acceptedWithUnpairedLoginResidueCount','acceptedWithFirstConsentAttestationCount']: assert cs[k][f]==0,(k,f)
+assert '(S2 round 2, S20 measured after Kakao login' in d and 'NOT_RUN and NOT included: a consent submitted on THIS phone' in d
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']
 tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}

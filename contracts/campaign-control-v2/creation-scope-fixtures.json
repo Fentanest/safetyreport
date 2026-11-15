@@ -183,12 +183,17 @@
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
         "read actual healthy native bound D/canonical UUID/independent sources",
-        "creation receipt absent,do NOT backfill or synthesize lineage"
+        "creation receipt absent,do NOT backfill or synthesize lineage",
+        "variant (D257, S20 measured): a v2.7.5 bound row (bound/bootstrapVerified from the first start) whose user did Kakao login + server consent and never linked, with the loginResidue values (auth_authority login row, preparation row, ingest_status, initial ownership_upload trio, diagnostics retry, account-owned schedule rows, Released barrier + Closed community_prepare permit)",
+        "variant (D257): the same with one link/upload/revoke trace, a permit of another kind or a non-terminal barrier/permit"
       ],
       "expect": {
         "existingVerifiedAllowed": true,
         "freshReceiptBackfillCount": 0,
-        "newDbUuidCount": 0
+        "newDbUuidCount": 0,
+        "boundConsentedNotLinkedRecognized": true,
+        "connectionInferredFromBindingCount": 0,
+        "consentedNotLinkedWithAnyTraceCount": 0
       }
     },
     {
@@ -363,7 +368,8 @@
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
         "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
         "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection)",
-        "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist"
+        "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
+        "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -378,7 +384,8 @@
         "acceptedConsentedNotLinked": true,
         "serverOnlyConnectionLinkedByUserConfirmedTakeover": true,
         "automaticTakeoverCount": 0,
-        "acceptedWithMeasuredAppStartValues": true
+        "acceptedWithMeasuredAppStartValues": true,
+        "acceptedWithMeasuredLoginResidue": true
       }
     },
     {
@@ -394,7 +401,8 @@
         "variants (D251): one executed run, one unknown task/unique name",
         "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
         "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with g1_seeded, reset_completed_at or local_revoke (last_g1 alone is D252-neutral, S3), an unknown consent-history key",
-        "variant (S2): one completed schedule work-log row (executed)"
+        "variant (S2): one completed schedule work-log row (executed)",
+        "variants (S2 round 2): an auth_authority row of another kind (logout/reauth) or a pending phase, a preparation row not paired with it, ingest_status with an extra key or a revoked consent, an ownership_upload blocked/revision>0/non-empty snapshot, community-diagnostics-retry-v2 without the account diagnostics keys, a barrier/permit on the never-bound row, and the first-consent-on-this-phone attestation artifacts (key, sequence, v3-attestation lease)"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -408,7 +416,11 @@
         "acceptedWithUploadTraceCount": 0,
         "acceptedWithUnknownConsentKeyCount": 0,
         "acceptedWithConsentSeedResetOrRevokeCount": 0,
-        "acceptedWithCompletedScheduleRowCount": 0
+        "acceptedWithCompletedScheduleRowCount": 0,
+        "acceptedWithNonLoginAuthorityCount": 0,
+        "acceptedWithOwnershipControlNotInitialCount": 0,
+        "acceptedWithUnpairedLoginResidueCount": 0,
+        "acceptedWithFirstConsentAttestationCount": 0
       }
     },
     {
@@ -559,7 +571,8 @@
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
         "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
         "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection)",
-        "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist"
+        "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
+        "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -572,7 +585,8 @@
         "acceptedConsentedNotLinked": true,
         "serverOnlyConnectionLinkedByUserConfirmedTakeover": true,
         "automaticTakeoverCount": 0,
-        "acceptedWithMeasuredAppStartValues": true
+        "acceptedWithMeasuredAppStartValues": true,
+        "acceptedWithMeasuredLoginResidue": true
       }
     },
     {
@@ -587,7 +601,8 @@
         "variants (D251): one executed run, one unknown task/unique name",
         "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
         "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with g1_seeded, reset_completed_at or local_revoke (last_g1 alone is D252-neutral, S3), an unknown consent-history key",
-        "variant (S2): one completed schedule work-log row (executed)"
+        "variant (S2): one completed schedule work-log row (executed)",
+        "variants (S2 round 2): an auth_authority row of another kind (logout/reauth) or a pending phase, a preparation row not paired with it, ingest_status with an extra key or a revoked consent, an ownership_upload blocked/revision>0/non-empty snapshot, community-diagnostics-retry-v2 without the account diagnostics keys, a barrier/permit on the never-bound row, and the first-consent-on-this-phone attestation artifacts (key, sequence, v3-attestation lease)"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -601,7 +616,11 @@
         "acceptedWithUploadTraceCount": 0,
         "acceptedWithUnknownConsentKeyCount": 0,
         "acceptedWithConsentSeedResetOrRevokeCount": 0,
-        "acceptedWithCompletedScheduleRowCount": 0
+        "acceptedWithCompletedScheduleRowCount": 0,
+        "acceptedWithNonLoginAuthorityCount": 0,
+        "acceptedWithOwnershipControlNotInitialCount": 0,
+        "acceptedWithUnpairedLoginResidueCount": 0,
+        "acceptedWithFirstConsentAttestationCount": 0
       }
     },
     {

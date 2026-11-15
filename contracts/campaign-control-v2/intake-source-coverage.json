@@ -451,7 +451,7 @@
       "locator": "community.sql:auth_authority",
       "readerOwner": "OWNER",
       "positive": "any supported authority row, including logged_out/reauth/transitioning/last_completed",
-      "neutral": "absence allowed only by supported virgin schema; required-existing missing is malformed",
+      "neutral": "absence allowed only by supported virgin schema; required-existing missing is malformed; (S2 round 2, D252) the single login-stable row of creationScope49.intakeValueRules.consentedNotLinked.loginResidue.authAuthority, ONLY under its condition",
       "references": [
         "D:lib/community/auth/auth_commit_fence.dart:322"
       ],
@@ -465,7 +465,7 @@
       "locator": "community.sql:auth_transition_preparation",
       "readerOwner": "OWNER",
       "positive": "any preparation op/descriptor/generation row even without auth_authority",
-      "neutral": "empty/normal not-yet-created table for supported version only",
+      "neutral": "empty/normal not-yet-created table for supported version only; (S2 round 2, D252) the single row paired with that authority row (loginResidue.authPreparation)",
       "references": [
         "D:lib/community/auth/auth_product_lifecycle.dart:164",
         "O:lib/services/control_bootstrap_inspection.dart:264"
@@ -539,7 +539,7 @@
       "locator": "secure:community_consumed_callback_v1",
       "readerOwner": "OWNER",
       "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
-      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
+      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent; (S2 round 2) present per intakeValueRules.consumedCallback",
       "references": [
         "O:lib/services/app_prefs_keys.dart:54",
         "O:lib/services/community_auth_service.dart:155"
@@ -651,16 +651,17 @@
     {
       "id": "meta.access",
       "readKey": "sharedAccessEvidence",
-      "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1",
+      "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta",
       "readerOwner": "OWNER",
-      "positive": "actual denial/revoke/bound capture origin or advanced generation; a stored revocation tombstone is history even if LocalCaptureOrigin.none for current-use API",
-      "neutral": "absent/valid zero numeric revision or proven initial unbound-local default ONLY; revocation tombstone is NOT absent; (D250) access_explicit_denial_v1=kakao_required with its access_denial_revision_v1 integer pair, per creationScope49.intakeValueRules; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
+      "positive": "actual denial/revoke/bound capture origin or advanced generation; a stored revocation tombstone is history even if LocalCaptureOrigin.none for current-use API; (S2 round 2) any ownership upload control/snapshot other than the initial allowed/revision-0/empty shape",
+      "neutral": "absent/valid zero numeric revision or proven initial unbound-local default ONLY; revocation tombstone is NOT absent; (D250) access_explicit_denial_v1=kakao_required with its access_denial_revision_v1 integer pair, per creationScope49.intakeValueRules; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent; (S2 round 2, D252) the three initial ownership_upload values of loginResidue.ownershipUpload, ONLY under its condition",
       "references": [
         "U:lib/community/gate/access_evidence.dart:21",
         "U:lib/community/soft_reset.dart:164",
         "U:lib/community/sharing/sharing_status.dart:20",
         "U:lib/community/sharing/sharing_status.dart:111",
-        "U:lib/community/sharing/sharing_assembly.dart:378"
+        "U:lib/community/sharing/sharing_assembly.dart:378",
+        "U:lib/community/ownership/admission.dart:9"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -672,7 +673,7 @@
       "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*",
       "readerOwner": "UPLOAD pure reader",
       "positive": "actual job/status/attempt/scope/reconnect/debt with referenced records; old scopes included",
-      "neutral": "absent; only exact supported no-job initialized state with no reference may be neutral",
+      "neutral": "absent; only exact supported no-job initialized state with no reference may be neutral; (S2 round 2, D252) ingest_status of exactly the cachedIngestStatus shape in loginResidue.ingestStatus, ONLY under its condition",
       "references": [
         "U:lib/community/capture/reconnect_outbox.dart:6",
         "U:lib/community/capture/fine_estimate_resend.dart:21",
@@ -884,7 +885,7 @@
       "locator": "noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*",
       "readerOwner": "Kotlin native inventory",
       "positive": "any prior counter or allocation/creation artifact (even0/aborted),not native-bound proof; corrupt/unknown marker rejects",
-      "neutral": "entire inventory successfully read absent; F empty never skips this reader",
+      "neutral": "entire inventory successfully read absent; F empty never skips this reader; (S2 round 2) an existing EMPTY community_attestation directory (created when the attestation runtime is constructed, V275 AttestationRuntime.kt:27 / app_file_storage NativeStorage.kt:23) is an absent inventory",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt:79"
       ],
@@ -1050,7 +1051,7 @@
       "locator": "original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing",
       "readerOwner": "Kotlin native inventory",
       "positive": "any prior owned/control-request/execution/debt row; malformed rows reject; does NOT prove DB ever bound",
-      "neutral": "supported empty tables/schema only; never inspect after startup deletes history",
+      "neutral": "supported empty tables/schema only; never inspect after startup deletes history; (S2 round 2, D252/D257) on a BOUND (R1) ledger only: the Released barrier / Closed community_prepare permit residue of loginResidue.controlRows",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt:12",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:84"
@@ -1127,7 +1128,7 @@
     },
     {
       "locator": "community_install.id and its complete FirstCreationEvidence installation marker community_install.id.creation.json (+.new/.bak), and ordinary owner/runtime lock files/directories only",
-      "reason": "installation/locking also used by generic work logs; not sharing/binding proof; corrupt required identity/lock ownership still fails; (4.9.1, S20 measured) every v2.7.5 first start creates the install-id creation marker; it attests native file creation only (CREATION-SCOPE §1/F1), never sharing/binding; .unacknowledged-* or corrupt markers are NOT excluded (strict read rejects)",
+      "reason": "installation/locking also used by generic work logs; not sharing/binding proof; corrupt required identity/lock ownership still fails; (4.9.1, S20 measured) every v2.7.5 first start creates the install-id creation marker; it attests native file creation only (CREATION-SCOPE §1/F1), never sharing/binding; .unacknowledged-* or corrupt markers are NOT excluded (strict read rejects); (S2 round 2, S20 measured) named runtime locks: community_auth_session.lock (SessionOperationFence.java:23), community_ownership_publication.lock (OwnershipPublicationFence.java:40), work_logs/send-<owner>.lock (NativeWorkLogStore.kt:422) — file locks only, no content",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt:14",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:45",
@@ -1372,7 +1373,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "6618133cd448d82c16cf527ee9648de82dd40bec203aca52355c573b567762d2",
+    "documentSha256": "831ccb051f89cad51ca5b98e1a50f89a2893ec5caff587f97e2e7744ecf7c538",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1432,7 +1433,7 @@
       "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter",
       "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader",
       "Release HEAD prefs scan (Q2, release-blocking): run tool/prefs_key_inventory.py --check --root <release worktree> (or --rev <release HEAD>) against contracts/campaign-control-v2/prefs-key-classification.json; unclassified keys, call sites and native prefs files must be 0 on the actual release code (the contract-branch check only scans this branch's lib/)",
-      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked",
+      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked. Measured (S20 consent-dump 2): Kakao login + server-side consent, connection failed with writer:official_account_required — values classified in consentedNotLinked.loginResidue/boundRow. Still NOT_RUN: a consent submitted on THIS phone (consentedNotLinked.firstConsentOnThisPhone; those users stay rejected until measured), logout/reauth after consent, and any state after a connection",
       "D252 OWNER reader: consentedNotLinked values (secure session/consent history shape, setup_progress stages, extended gate/denial/context values) on the actual adapter, with every link/upload/revoke trace still read; CS21/CS31 D252 variants on the actual adapter"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
@@ -1794,7 +1795,7 @@
         "communityMeta": {
           "last_status_work_at": "ISO-8601 UTC timestamp; written only by a status run past the app-mode check (V275 background_login_check.dart:389-393 returns not_eligible first on a fresh install); absence is not a trace"
         },
-        "rule": "anything else (another unique name/task, an executed outcome, an unknown definition/outcome/key, a read failure) is a trace",
+        "rule": "anything else (another unique name/task, an executed outcome, an unknown definition/outcome/key, a read failure) is a trace; (S2 round 2) community-diagnostics-retry-v2 is neutral ONLY under consentedNotLinked.loginResidue.diagnosticsRetry",
         "v275Sources": [
           "V275:lib/main.dart:137",
           "V275:lib/services/native_work_scheduler.dart:93",
@@ -1834,7 +1835,8 @@
             "V275:lib/services/work_log.dart:40"
           ],
           "measured": "S20: schedule/schedule started·not_eligible rows, owner unbound, every status check"
-        }
+        },
+        "measuredNoConnection": "S20 consent-dump 2: with no app mode no status run passes the app-mode check (not_eligible every cycle), so no executed outcome, no community-upload-wake-v3 and no last_status_work_at appear even after Kakao login + consent"
       },
       "intakeTiming": {
         "rule": "(Q3) the initial intake snapshot is fixed at the first selection BEFORE this installation's own server query/Kakao login/consent/gate writes; those own writes are the SAME adoption's expected transitions, never re-read as traces against the immutable initial vector",
@@ -1854,7 +1856,8 @@
         "appliesTo": [
           "D228",
           "D244",
-          "D246"
+          "D246",
+          "R1"
         ],
         "condition": "neutral ONLY while every link, upload and revoke trace (traceLink/traceUpload/traceRevoke) reads absent; any other value, unknown key or read failure is a trace",
         "securePresence": [
@@ -1971,7 +1974,6 @@
         ],
         "diagnostics": "per-account diagnostics_*:<the consented account> keys",
         "traceLink": [
-          "native boundDbUuid/bootstrapVerified",
           "secure:community_connection_v1",
           "prefs:setup_progress.done",
           "setup_progress stage connection_registered",
@@ -2012,16 +2014,102 @@
           "V275:lib/community/v3/app_runtime.dart:614",
           "V275:lib/community/gate/community_gate.dart:1752",
           "V275:lib/community/gate/community_gate.dart:1829",
-          "V275:lib/community/gate/community_gate.dart:2522"
+          "V275:lib/community/gate/community_gate.dart:2522",
+          "V275:lib/services/community_auth_service.dart:531",
+          "V275:lib/services/community_auth_service.dart:532"
         ],
         "serverRelation": "After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active\nconsent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding\n(official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the\ngrant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment\n(community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing\nre-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,\nno device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict\nneeds an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op\nwithout an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),\nso adoption registers the user's own official dataset key under the existing official-account checks. No server\nchange is part of this contract; production policy values decide whether a re-consent screen appears.",
-        "serverOnlyConnection": "(S1) server active connection with no local link trace: accepted under D252; first registration gets writer_conflict and continues only via the existing user-confirmed takeover (V275/30ad44d6 community_gate.dart:2669-2680, 2784); no upload possible through it, no automatic takeover"
+        "serverOnlyConnection": "(S1) server active connection with no local link trace: accepted under D252; first registration gets writer_conflict and continues only via the existing user-confirmed takeover (V275/30ad44d6 community_gate.dart:2669-2680, 2784); no upload possible through it, no automatic takeover",
+        "boundRow": {
+          "decision": "D257",
+          "rule": "native boundDbUuid/bootstrapVerified ALONE is never a link trace (R1: bound != linked): v2.7.5 binds at its first successful bootstrap, before any login (S20 measured: bound, bootstrapVerified, health Ready from the first start). Link traces are only the actual connection/upload/revoke evidence in traceLink/traceUpload/traceRevoke. A bound row keeps the R1 decision (ExistingVerified when bound to this exact D/incarnation); there the D252 judgment does not decide acceptance, it decides only whether the user is consented-not-linked: with every trace absent no connection is inferred from the binding and the first link runs through the actual flow; any trace, unknown value or read failure means the ordinary existing-user path (never consented-not-linked by inference). D244/D246 keep never-bound as their ROW condition (legacyRowFingerprint), which is not a trace rule.",
+          "measured": "S20 consent-dump 2 (.team/reports/DEVICE-F6-V275-CONSENT-DUMP-2-opus.md)"
+        },
+        "loginResidue": {
+          "decision": "S2 round 2 (orchestrator D257)",
+          "condition": "neutral ONLY under the consentedNotLinked condition (every link/upload/revoke trace absent) AND together with the evidence named per item; any other shape/value is a trace",
+          "authAuthority": {
+            "source": "sql.auth_authority",
+            "with": "secure community_session_v1 present and meta db_incarnation equal to db_incarnation",
+            "exact": "exactly one row: format_version 1, phase stable, auth_generation an integer >= 1, owner_id/login_instance/db_incarnation UUIDs, pending_op_id/transition_kind/target_descriptor NULL, last_completed_descriptor {kind login, phase stable, scope null, v 1}, last_completed_generation = auth_generation, last_completed_phase stable",
+            "trace": "any other kind (logout, reauth, modeClear, bootstrapLogout), a pending/transitioning phase, a second row (logout/reauth shapes are NOT_RUN and stay traces)"
+          },
+          "authPreparation": {
+            "source": "sql.auth_preparation",
+            "with": "the authAuthority row above",
+            "exact": "exactly one row: producer_version 1, auth_generation = that authority auth_generation, operation_id a UUID, descriptor = that authority last_completed_descriptor"
+          },
+          "ingestStatus": {
+            "source": "meta.capture_processing",
+            "with": "consentedNotLinked consent history present whose grant_id equals consent.grant_id (when the server returned one)",
+            "exact": "meta ingest_status = JSON exactly {consent {state, grant_id, policy_version}, ingest {contracts, raw_policy_version}} plus optional ownership_block_version 1 (cachedIngestStatus), consent.state not revoked, contracts a list of integers",
+            "note": "the gate stores the server status answer at every status read (community_gate.dart:1571); it records no job, attempt or reference"
+          },
+          "ownershipUpload": {
+            "source": "meta.access",
+            "with": "the authAuthority row (owner = its owner_id; key = sha256(dbNamespace|owner), admission.dart:9)",
+            "exact": {
+              "ownership_upload:<hex64>": "{state allowed, reason null, inquiry_id null, revision \"0\", blocked_at null}",
+              "ownership_upload:<hex64>:snapshot": "{revision \"0\", exclusions [], reuploads []}",
+              "ownership_upload:<hex64>:snapshot_meta": "{at_ms an integer, control \"0\"}"
+            },
+            "trace": "state blocked, any revision/control other than \"0\", a non-empty exclusions/reuploads list, another owner hash, or a missing member of the three"
+          },
+          "diagnosticsRetry": {
+            "source": "native.shared_work",
+            "with": "per-account diagnostics_last_attempt:<the consented account> present",
+            "exact": "workdb one-off unique name community-diagnostics-retry-v2 (worker CommunityBackgroundWorker, tags community-task:community-diagnostics-v1 and the worker class) and community_native_work schema:community-diagnostics-retry-v2 = 1",
+            "note": "registered whenever an account diagnostics flush is deferred (diagnostics_delivery.dart:163-180); it does not read link/consent state"
+          },
+          "workLogOwner": {
+            "source": "native.shared_work",
+            "with": "owner = the authAuthority owner_id",
+            "exact": "schedule/schedule rows with the neutral results of nativeWork.workLogs whose owner is that account (NativeWorkLogStore.kt:278) instead of unbound; completed stays a trace"
+          },
+          "controlRows": {
+            "source": "native.original_control_rows",
+            "with": "a BOUND ledger (R1) and the authAuthority login row",
+            "exact": "only barrier rows in state Released and permit rows of kind community_prepare in state Closed with the operation_receipt rows of those transitions, barrierGeneration = their count",
+            "note": "residue of v2.7.5 auth transitions (acquireStop/beginProtected/closeProtected/releaseStop, CampaignLedger.kt:417-448); beginProtected requires the bound ledger (bound(a,c)), so on a never-bound D244/D246 row any barrier/permit or barrierGeneration > 0 still fails the fingerprint",
+            "trace": "any permit of another kind (personal_destructive, db_reset), any non-terminal state (Held, Granted, InUse), any intent/delivery/unit_retry/request row"
+          },
+          "v275Sources": [
+            "V275:lib/community/auth/auth_transition.dart:48",
+            "V275:lib/community/gate/community_gate.dart:1560",
+            "V275:lib/community/gate/community_gate.dart:1571",
+            "V275:lib/community/capture/raw_ingest.dart:17",
+            "V275:lib/community/ownership/admission.dart:9",
+            "V275:lib/community/ownership/admission.dart:73",
+            "V275:lib/community/ownership/upload_gate.dart:690",
+            "V275:lib/community/ownership/common_status.dart:244",
+            "V275:lib/community/diagnostics/diagnostics_delivery.dart:163",
+            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:278",
+            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:417",
+            "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:442"
+          ],
+          "measured": "S20 consent-dump 2 §3.3-3.8 (Kakao login + server-side consent, connection failed with writer:official_account_required, 4 natural cycles)"
+        },
+        "firstConsentOnThisPhone": {
+          "status": "NOT_RUN (the S20 account already had a server consent, so no consent was submitted on the phone)",
+          "codeEnumerated": "a consent submitted on THIS phone first runs V3AppRuntime.consentProof → prove(consent) (community_onboarding_screen.dart:313, app_runtime.dart:631·408-470): community.db lease v3-attestation, an attestation handshake (AndroidKeyStore community_attestation_ec_v1, noBackup community_attestation/sequence-*, secure community_v3_attestation_pending while in flight, work_logs attestation rows), then client.consent, setup_progress consent_ok (:340), the local consent record (_recordLocal) and gate claimForThisDevice (in-memory flag, community_gate.dart:269)",
+          "decision": "NOT included: the attestation key/sequence/issuance and the v3-attestation lease are upload traces in traceUpload/native.sequence_inventory/sql.shared_leases and cannot be told apart from an upload proof without a measurement. Until measured those users are rejected (default 0), never accepted by inference."
+        }
       },
       "pendingLogin": {
         "decision": "orchestrator (S2 round 1)",
         "key": "secure:community_pending_login_v1",
         "neutral": "present (valid) — created by pressing connect-Kakao even when the login never finishes; no consent/link",
-        "measured": "S20 consent-dump 1"
+        "measured": "S20 consent-dumps 1 and 2: created by pressing connect-Kakao; deleted when the Kakao callback is consumed (community_auth_service.dart:532), at which point community_consumed_callback_v1 is written (:531) and stays"
+      },
+      "consumedCallback": {
+        "decision": "orchestrator (S2 round 2)",
+        "key": "secure:community_consumed_callback_v1",
+        "neutral": "present (valid) — a one-time replay guard (sha256 of the callback kind|code) written when a Kakao callback is consumed, before the code exchange, even when the user then cancels; it is no session, consent or link",
+        "measured": "S20 consent-dump 2 (K1 onward)",
+        "v275Sources": [
+          "V275:lib/services/community_auth_service.dart:517",
+          "V275:lib/services/community_auth_service.dart:531"
+        ]
       }
     }
   }
