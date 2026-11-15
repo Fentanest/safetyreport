@@ -19,9 +19,9 @@ class TransferDecisiveEvidence : TransferDecisiveReader {
         val root=context.noBackupFilesDir
         val scratch=File(context.cacheDir,"transfer-decisive-"+UUID.randomUUID())
         try {
-            scratch.mkdirs()
-            return NativeDecisive(controlFamily(root),sequenceFamily(root),workState(context,scratch),ledgerState(root,scratch))
-        } finally { scratch.deleteRecursively() }
+            com.fentanest.app_file_storage.PrivateFiles.ensureDirectory(context, scratch.path)
+            return NativeDecisive(controlFamily(root),sequenceFamily(root),workState(context,scratch),ledgerState(context,root,scratch))
+        } finally { com.fentanest.app_file_storage.PrivateFiles.remove(context, scratch.path, true) }
     }
     companion object {
         fun install() {TransferDecisive.reader=TransferDecisiveEvidence()}
@@ -29,12 +29,12 @@ class TransferDecisiveEvidence : TransferDecisiveReader {
     }
 }
 /** base+-wal/-journal을 scratch 아래 같은 이름으로 복사한다. shm은 다시 만들므로 복사하지 않는다. */
-private fun copyDbFamily(src:File,scratch:File):File {
+private fun copyDbFamily(src:File,scratch:File,context:Context):File {
     val dst=File(scratch,src.name)
-    dst.writeBytes(src.readBytes())
+    com.fentanest.app_file_storage.PrivateFiles.write(context,dst.path,src.readBytes(),false)
     for(suffix in listOf("-wal","-journal")) {
         val s=File(src.path+suffix)
-        if(s.isFile)File(dst.path+suffix).writeBytes(s.readBytes())
+        if(s.isFile)com.fentanest.app_file_storage.PrivateFiles.write(context,File(dst.path+suffix).path,s.readBytes(),false)
     }
     return dst
 }
@@ -72,10 +72,10 @@ private fun TransferDecisiveEvidence.sequenceFamily(root:File):TransferRead {
 }
 private fun TransferDecisiveEvidence.workState(app:Context,scratch:File):TransferRead = try {
     val candidates=listOf(File(app.noBackupFilesDir,"androidx.work.workdb")).distinctBy {it.canonicalPath}
-    val copies=candidates.filter {it.exists()}.map {copyDbFamily(it,scratch)}
+    val copies=candidates.filter {it.exists()}.map {copyDbFamily(it,scratch,app)}
     if(readCommunityWorkDbTagsFiles(copies))TransferRead.PRESENT else TransferRead.ABSENT
 } catch(e:Exception){TransferRead.UNREADABLE}
-private fun TransferDecisiveEvidence.ledgerState(root:File,scratch:File):TransferLedger {
+private fun TransferDecisiveEvidence.ledgerState(context:Context,root:File,scratch:File):TransferLedger {
     val file=File(root,"campaign_control_v1.db")
     try { if(file.canonicalFile.name!=file.name)return TransferLedger.UNREADABLE } catch(e:java.io.IOException){return TransferLedger.UNREADABLE}
     if(!file.exists())return TransferLedger.NEVER_BOUND
@@ -87,7 +87,7 @@ private fun TransferDecisiveEvidence.ledgerState(root:File,scratch:File):Transfe
         if(torn)return TransferLedger.UNREADABLE
         return TransferLedger.NEVER_BOUND
     }
-    val copy=try {copyDbFamily(file,scratch)} catch(e:Exception){return TransferLedger.UNREADABLE}
+    val copy=try {copyDbFamily(file,scratch,context)} catch(e:Exception){return TransferLedger.UNREADABLE}
     try {
         SQLiteDatabase.openDatabase(copy.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
             val tables=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use {c ->buildSet {while(c.moveToNext())add(c.getString(0))}}
