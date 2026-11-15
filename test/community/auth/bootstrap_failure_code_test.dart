@@ -38,6 +38,7 @@ const creationRefusalReasons = [
   'legacy_read_unreadable',
   'legacy_read_malformed',
   'legacy_native_intake_unavailable',
+  'legacy_transfer_intake_failed',
 ];
 
 void main() {

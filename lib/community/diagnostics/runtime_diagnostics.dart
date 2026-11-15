@@ -257,6 +257,7 @@ class RuntimeDiagnostics {
     'legacy_read_unreadable',
     'legacy_read_malformed',
     'legacy_native_intake_unavailable',
+    'legacy_transfer_intake_failed',
     'deferred_start_failed',
     'raw_backfill_retry_failed',
     'raw_backfill_wake_schedule_failed',
