@@ -553,4 +553,103 @@ void main() {
       expect(f.native.begin, 0);
     },
   );
+
+  // 총괄 결정 ④: 같은 작업의 자기 소유권 쓰기(소유권 gate의 SQL은 이 작업의
+  // atomic 안에서 돈다)는 그 트랜잭션 안에서 원자적으로 기준값이 되고, 남이 바꾼
+  // 값(차단이든 허용이든)은 계속 잡힌다. 기준 갱신은 커밋된 쓰기에서만 일어난다.
+  group('ownership fence and the operation\'s own control publication', () {
+    String control(String state, String revision) => jsonEncode({
+      'state': state,
+      'reason': state == 'blocked' ? 'ownership_conflict' : null,
+      'inquiry_id': state == 'blocked' ? 'OB1-${'A' * 26}' : null,
+      'revision': revision,
+      'blocked_at': state == 'blocked' ? '2026-11-14T00:00:00Z' : null,
+    });
+    final key = ownershipUploadKey('db-1', 'A');
+
+    test(
+      'first snapshot applied by its own write completes the same run',
+      () async {
+        await run((writer) async {
+          await writer.atomic((tx) async {
+            // The gate's _accept inside this operation's atomic.
+            await f.store.setMeta(key, control('allowed', '3'), tx);
+          });
+          await writer.atomic((tx) => f.put(tx, 'after-own-snapshot'));
+          await writer.atomic((tx) async {
+            expect(await writer.currentInTx(tx), isTrue);
+            await f.store.setMeta(key, control('allowed', '4'), tx);
+            await f.put(tx, 'second-own-refresh');
+          });
+          await writer.atomic((tx) => f.put(tx, 'after-second'));
+        });
+        expect(
+          await f.keys,
+          containsAll([
+            'after-own-snapshot',
+            'second-own-refresh',
+            'after-second',
+          ]),
+        );
+      },
+    );
+
+    test(
+      'another writer\'s allowed change between transactions still stops it',
+      () async {
+        await f.store.setMeta(key, control('allowed', '1'));
+        await run((writer) async {
+          await writer.atomic((tx) => f.put(tx, 'before'));
+          await f.store.setMeta(key, control('allowed', '2'));
+          await expectLater(
+            writer.atomic((tx) => f.put(tx, 'after-foreign-allowed')),
+            throwsA(
+              isA<AuthFenceWait>().having(
+                (e) => e.code,
+                'code',
+                'ownership_control_changed',
+              ),
+            ),
+          );
+        });
+        expect(await f.keys, isNot(contains('after-foreign-allowed')));
+      },
+    );
+
+    test(
+      'another writer\'s block between transactions still stops it',
+      () async {
+        await run((writer) async {
+          await writer.atomic((tx) async {
+            await f.store.setMeta(key, control('allowed', '1'), tx);
+          });
+          await f.store.setMeta(key, control('blocked', '2'));
+          await expectLater(
+            writer.atomic((tx) => f.put(tx, 'after-foreign-block')),
+            throwsA(isA<SyncAdmissionDenied>()),
+          );
+        });
+        expect(await f.keys, isNot(contains('after-foreign-block')));
+      },
+    );
+
+    test(
+      'an own write that rolls back never becomes the expected value',
+      () async {
+        await f.store.setMeta(key, control('allowed', '1'));
+        await run((writer) async {
+          await expectLater(
+            writer.atomic((tx) async {
+              await f.store.setMeta(key, control('allowed', '5'), tx);
+              throw StateError('rolled_back_after_own_write');
+            }),
+            throwsStateError,
+          );
+          // DB still holds revision 1 = the original expected value.
+          await writer.atomic((tx) => f.put(tx, 'after-rollback'));
+        });
+        expect(await f.keys, contains('after-rollback'));
+      },
+    );
+  });
 }
