@@ -35,7 +35,7 @@ class TransferQuarantineTest {
         family.forEach { File(TransferQuarantine.dataRoot(app), it).deleteRecursively() }
         app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit().clear().commit()
     }
-    @After fun reset() { TransferDecisive.reader = null; OwnerTransfer.reader = null }
+    @After fun reset() { TransferDecisive.reader = null; OwnerTransfer.reader = null; TransferQuarantine.beginStepForTest = null }
 
     private fun file(rel: String) = File(TransferQuarantine.dataRoot(app), rel).apply { parentFile!!.mkdirs() }
     private fun sha(f: File) = MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
@@ -218,5 +218,34 @@ class TransferQuarantineTest {
         } finally {
             TransferQuarantine.processFence = false
         }
+    }
+
+    /** Review F6 P1: a begin interrupted or failing at ANY step before its manifest is committed leaves no
+     * dead-end: the next start reads the inventory, the community opens, and a new begin succeeds. */
+    @Test fun beginInterruptedBeforeItsCommitLeavesNoDeadEnd() {
+        for (step in listOf("hashed", "staged", "manifestWritten")) {
+            clean(); copyOldPhone()
+            TransferQuarantine.beginStepForTest = { if (it == step) throw IllegalStateException("killed at $it") }
+            assertThrows(step, Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", family) }
+            TransferQuarantine.beginStepForTest = null
+            // Next start: the inventory is readable, nothing is open, every source byte is still in place.
+            assertEquals(step, "none", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
+            assertTrue(step, TransferQuarantine.communityOpenAllowed(app))
+            assertTrue(step, file("databases/community.db").exists() && file("files/attestation_spike.token").exists())
+            val id = UUID.randomUUID().toString()
+            assertEquals(step, "moving", TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family).getString("state"))
+            TransferQuarantine.move(app, id)
+        }
+    }
+
+    @Test fun aBeginThatFailsOnAnUnreadableSourceLeavesNothing() {
+        copyOldPhone()
+        val target = file("files/elsewhere").apply { writeText("x") }
+        file("files/attestation_spike.token").delete()
+        Files.createSymbolicLink(file("files/attestation_spike.token").toPath(), target.toPath())
+        assertThrows(Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", family) }
+        assertEquals("none", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
+        assertTrue(TransferQuarantine.communityOpenAllowed(app))
+        file("files/attestation_spike.token").delete(); target.delete()
     }
 }

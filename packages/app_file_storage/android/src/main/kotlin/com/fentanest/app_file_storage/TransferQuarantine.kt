@@ -49,7 +49,12 @@ object TransferQuarantine {
     private val roots = listOf("databases/", "shared_prefs/", "files/", "app_flutter/")
     private val relative = Regex("^[A-Za-z0-9_.:-]+(/[A-Za-z0-9_.:-]+)*$")
     private val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    private val staging = Regex("^\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.staging$")
     private val lock = Any()
+
+    /** Test seam only: called at each begin step ("hashed", "staged", "manifestWritten"); throwing simulates a
+     * process death at that point. Null in production. */
+    @Volatile internal var beginStepForTest: ((String) -> Unit)? = null
 
     /** Process-wide (every engine of this process): the startup T2/T3 step has not finished normally. Set
      * fail-closed BEFORE T2 and cleared only after a completed (or no-op) decision. */
@@ -146,7 +151,10 @@ object TransferQuarantine {
         val root = namespace(context)
         if (!root.exists()) return emptyList()
         require(!isLink(root) && root.isDirectory)
-        return (root.listFiles() ?: throw java.io.IOException("quarantine inventory")).map { dir ->
+        return (root.listFiles() ?: throw java.io.IOException("quarantine inventory")).mapNotNull { dir ->
+            // An uncommitted begin (review F6 P1): its manifest was never published by the commit rename and NOTHING
+            // was ever moved into it (moves only target committed quarantines). It is not a quarantine.
+            if (staging.matches(dir.name)) return@mapNotNull null
             require(!isLink(dir) && dir.isDirectory && uuid.matches(dir.name)) { "quarantine_unknown_entry" }
             parse(File(dir, "manifest.json").readText(), dir.name)
         }
@@ -223,10 +231,7 @@ object TransferQuarantine {
     fun begin(context: Context, id: String, route: String, content: String, sharedFiles: List<String>): JSONObject = synchronized(lock) {
         require(uuid.matches(id) && route in setOf("decisiveAbsent", "cRowNeverBound") && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
         require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
-        val root = namespace(context)
-        check(root.isDirectory || root.mkdirs())
-        val dir = File(root, id)
-        check(dir.mkdir()) { "quarantine_exists" }
+        // 1. Read and hash every source BEFORE anything exists on disk (a failure here leaves nothing).
         val files = JSONArray()
         for (rel in sharedFiles) {
             val (state, _) = readShared(context, rel)
@@ -241,7 +246,22 @@ object TransferQuarantine {
         val manifest = JSONObject().put("formatVersion", FORMAT).put("quarantineId", id).put("route", route).put("content", content)
             .put("reason", "transferred_in_T2").put("state", "moving").put("files", files)
             .put("sharedDbIncarnation", incarnation(context)).put("keys", JSONObject.NULL).put("createdAtMs", System.currentTimeMillis())
-        writeManifest(dir, manifest)
+        beginStepForTest?.invoke("hashed")
+        // 2. Stage the complete manifest under a name no reader treats as a quarantine. A stale stage from an earlier
+        //    interrupted begin never received a moved file (moves target committed quarantines only): clear it.
+        val root = namespace(context)
+        check(root.isDirectory || root.mkdirs())
+        (root.listFiles() ?: throw java.io.IOException("quarantine inventory")).filter { staging.matches(it.name) }.forEach {
+            check(!isLink(it) && it.deleteRecursively()) { "quarantine_stage_cleanup" }
+        }
+        val stage = File(root, ".$id.staging")
+        check(stage.mkdir()) { "quarantine_exists" }
+        beginStepForTest?.invoke("staged")
+        writeManifest(stage, manifest)
+        beginStepForTest?.invoke("manifestWritten")
+        // 3. Commit point: one rename publishes the quarantine together with its durable manifest.
+        val dir = File(root, id)
+        check(!dir.exists() && stage.renameTo(dir)) { "quarantine_commit" }
         syncDir(root)
         parse(File(dir, "manifest.json").readText(), id)
     }
