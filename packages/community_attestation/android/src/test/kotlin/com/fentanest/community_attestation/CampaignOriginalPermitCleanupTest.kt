@@ -50,6 +50,30 @@ class CampaignOriginalPermitCleanupTest {
         assertNotNull("expiry does not confirm original cleanup",row(permit));assertEquals("Closed",row(permit)!!.text("state"));assertFalse(row(permit)!!.flag("originalCloseConfirmed"))
         assertEquals("Closed",call("closeProtected","permitId" to permit).text("code"));assertNull(row(permit))
     }
+    @Test fun enterWriteDeniedAutoCloseIsNotOriginalConfirmation() {
+        val (_,permit)=business()
+        // Defensive-path fixture: a Held barrier WITHOUT the revoke that public
+        // stop entrypoints always pair with barrier creation. No public call sequence
+        // leaves a Granted permit under stop; if one ever does (future flow, crash
+        // interleave), the :468 denial must still not confirm the original cleanup.
+        val barrierId=uuid()
+        ledger.v2Transaction {
+            val c=ledger.v2Read("control","1")!!;val gen=c.number("barrierGeneration")+1;c.put("barrierGeneration",gen)
+            ledger.v2Write("control","1",c)
+            ledger.v2Write("barrier",barrierId,obj("id" to barrierId,"engineId" to root.engineId,"processEpoch" to ledger.processEpoch,
+                "ownerId" to "stop","generation" to gen,"state" to "Held","deadlineElapsedMs" to Long.MAX_VALUE,"origin" to "ordinary_owner","actualReleaseConfirmed" to false))
+        }
+        assertEquals("Granted",row(permit)!!.text("state"))
+        val denied=prepare("enterWrite",obj("permitId" to permit))
+        assertEquals("Closed",execute(denied).text("code"))
+        assertEquals("Closed",row(permit)!!.text("state"))
+        assertFalse(row(permit)!!.flag("originalCloseConfirmed"))
+        assertFalse(row(permit)!!.optBoolean("entered"))
+        ledger.v2Transaction {ledger.v2Collect()};assertNotNull("unconfirmed auto-close must survive GC",row(permit))
+        ack(denied)
+        val h=prepare("abandonWrite",obj("permitId" to permit));assertEquals("Closed",execute(h).text("code"))
+        assertTrue(row(permit)!!.flag("originalCloseConfirmed"));ack(h);assertNull(row(permit))
+    }
     @Test fun autoClosedNeverEnteredCannotBeConfirmedAsActualSqlEndOrByWrongConsumer() {
         val (_,permit)=business();call("revoke","handle" to ledger.v2Read("permit",permit)!!.text("holderHandle"))
         assertNotNull(row(permit))
