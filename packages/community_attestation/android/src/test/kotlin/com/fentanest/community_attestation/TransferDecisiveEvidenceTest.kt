@@ -1,0 +1,135 @@
+package com.fentanest.community_attestation
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
+import com.fentanest.app_file_storage.NativeDecisive
+import com.fentanest.app_file_storage.TransferDecisive
+import com.fentanest.app_file_storage.TransferLedger
+import com.fentanest.app_file_storage.TransferRead
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+import java.io.File
+import java.nio.file.Files
+
+/** F6 T2 결정 묶음 native 판독. Fail-first: read()는 스텁이라 전부 실패한다. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28],manifest=Config.NONE)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class TransferDecisiveEvidenceTest {
+    private class World:AutoCloseable {
+        val base=RuntimeEnvironment.getApplication()
+        val root=Files.createTempDirectory("transfer-decisive-").toFile()
+        val app:Context=object:ContextWrapper(base) {
+            override fun getApplicationContext():Context=this
+            override fun getNoBackupFilesDir()=root
+            override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
+            override fun getDatabasePath(name:String)=File(root,"databases/$name")
+            override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("tdec-$name",mode)
+        }
+        fun snap():Map<String,ByteArray> = root.walkTopDown().filter {it.isFile}.associate {it.relativeTo(root).path to it.readBytes()}
+        fun read():NativeDecisive {val before=snap();return TransferDecisiveEvidence().read(app).also {assertEquals(before,snap())}}
+        override fun close(){root.deleteRecursively()}
+    }
+    private fun seedControlDb(world:World,body:JSONObject?) {
+        val file=File(world.root,"campaign_control_v1.db")
+        SQLiteDatabase.openOrCreateDatabase(file,null).use {db ->
+            db.execSQL("CREATE TABLE control(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE request_head(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE operation_receipt(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
+            if(body!=null)db.execSQL("INSERT INTO control(id,body) VALUES(?,?)",arrayOf("1",body.toString()))
+        }
+    }
+    private fun seedWorkDb(world:World,communityTag:Boolean) {
+        val file=File(world.root,"androidx.work.workdb")
+        SQLiteDatabase.openOrCreateDatabase(file,null).use {db ->
+            db.execSQL("PRAGMA user_version=24")
+            for(t in listOf("Dependency","WorkName","SystemIdInfo","WorkProgress","Preference"))db.execSQL("CREATE TABLE $t(x TEXT)")
+            db.execSQL("CREATE TABLE WorkSpec(worker_class_name TEXT)")
+            db.execSQL("CREATE TABLE WorkTag(tag TEXT)")
+            db.execSQL("CREATE TABLE room_master_table(id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            db.execSQL("INSERT INTO room_master_table(id,identity_hash) VALUES(42,'08b926448d86528e6f697981ddd3549f7')")
+            db.execSQL("INSERT INTO WorkTag(tag) VALUES('${if(communityTag)"community-task:community-diagnostics-v1" else "other-tag"}')")
+        }
+    }
+
+    @Test fun emptyNamespaceReadsAllAbsent() {
+        World().use {
+            val r=it.read()
+            assertEquals(TransferRead.ABSENT,r.nativeControlFamily)
+            assertEquals(TransferRead.ABSENT,r.attestationSequence)
+            assertEquals(TransferRead.ABSENT,r.nativeWorkState)
+            assertEquals(TransferLedger.NEVER_BOUND,r.ledger)
+        }
+    }
+    @Test fun emptyControlFileIsPresentFamilyButNeverBoundLedger() {
+        World().use {
+            File(it.root,"campaign_control_v1.db").writeBytes(ByteArray(0))
+            val r=it.read()
+            assertEquals(TransferRead.PRESENT,r.nativeControlFamily)
+            assertEquals(TransferLedger.NEVER_BOUND,r.ledger)
+        }
+    }
+    @Test fun boundLedgerReadsBound() {
+        World().use {
+            seedControlDb(it,obj("schemaVersion" to 2,"ledgerEpoch" to uuid(),"boundDbUuid" to uuid(),"resetState" to "Ready"))
+            assertEquals(TransferLedger.BOUND,it.read().ledger)
+        }
+    }
+    @Test fun unfinishedHeadReadsPending() {
+        World().use {w ->
+            seedControlDb(w,obj("schemaVersion" to 2,"resetState" to "Ready"))
+            SQLiteDatabase.openOrCreateDatabase(File(w.root,"campaign_control_v1.db"),null).use {db ->
+                db.execSQL("INSERT INTO request_head(id,body) VALUES(?,?)",arrayOf("r:work","{}"))
+            }
+            assertEquals(TransferLedger.PENDING,w.read().ledger)
+        }
+    }
+    @Test fun sequenceFileReadsPresent() {
+        World().use {
+            val dir=File(it.root,"community_attestation").also {d ->d.mkdirs()}
+            File(dir,"sequence-abc").writeBytes("41".toByteArray())
+            assertEquals(TransferRead.PRESENT,it.read().attestationSequence)
+        }
+    }
+    @Test fun communityWorkTagReadsPresent() {
+        World().use {
+            seedWorkDb(it,true)
+            assertEquals(TransferRead.PRESENT,it.read().nativeWorkState)
+        }
+    }
+    @Test fun workDbWithoutCommunityTagReadsAbsent() {
+        World().use {
+            seedWorkDb(it,false)
+            assertEquals(TransferRead.ABSENT,it.read().nativeWorkState)
+        }
+    }
+    @Test fun transferablePrefsDoNotCount() {
+        World().use {
+            it.app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
+                .putString("definition:community-status-check-v3","fixed-entry-v1|community-status-check-v3|900000|0|false").putInt("schema:community-status-check-v3",1).commit()
+            assertEquals(TransferRead.ABSENT,it.read().nativeWorkState)
+        }
+    }
+    @Test fun corruptControlFileReadsUnreadable() {
+        World().use {
+            File(it.root,"campaign_control_v1.db").writeBytes("not a database at all".toByteArray())
+            val r=it.read()
+            assertEquals(TransferRead.PRESENT,r.nativeControlFamily)
+            assertEquals(TransferLedger.UNREADABLE,r.ledger)
+        }
+    }
+    @Test fun installUninstallWiresReader() {
+        assertEquals(null,TransferDecisive.reader)
+        TransferDecisiveEvidence.install()
+        try {assertTrue(TransferDecisive.reader is TransferDecisiveEvidence)}
+        finally {TransferDecisiveEvidence.uninstall()}
+        assertEquals(null,TransferDecisive.reader)
+    }
+}
