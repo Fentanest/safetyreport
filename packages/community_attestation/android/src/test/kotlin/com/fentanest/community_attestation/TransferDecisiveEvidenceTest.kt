@@ -34,7 +34,8 @@ class TransferDecisiveEvidenceTest {
             override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("tdec-$name",mode)
         }
         fun snap():Map<String,ByteArray> = root.walkTopDown().filter {it.isFile}.associate {it.relativeTo(root).path to it.readBytes()}
-        fun read():NativeDecisive {val before=snap();return TransferDecisiveEvidence().read(app).also {assertEquals(before,snap())}}
+        private fun sameBytes(a:Map<String,ByteArray>,b:Map<String,ByteArray>) = a.keys==b.keys && a.all {(k,v) ->b[k]?.contentEquals(v)==true}
+        fun read():NativeDecisive {val before=snap();return TransferDecisiveEvidence().read(app).also {assertTrue(sameBytes(before,snap()))}}
         override fun close(){root.deleteRecursively()}
     }
     private fun seedControlDb(world:World,body:JSONObject?) {
@@ -54,7 +55,7 @@ class TransferDecisiveEvidenceTest {
             db.execSQL("CREATE TABLE WorkSpec(worker_class_name TEXT)")
             db.execSQL("CREATE TABLE WorkTag(tag TEXT)")
             db.execSQL("CREATE TABLE room_master_table(id INTEGER PRIMARY KEY,identity_hash TEXT)")
-            db.execSQL("INSERT INTO room_master_table(id,identity_hash) VALUES(42,'08b926448d86528e6f697981ddd3549f7')")
+            db.execSQL("INSERT INTO room_master_table(id,identity_hash) VALUES(42,'08b926448d86528e697981ddd30459f7')")
             db.execSQL("INSERT INTO WorkTag(tag) VALUES('${if(communityTag)"community-task:community-diagnostics-v1" else "other-tag"}')")
         }
     }
@@ -123,6 +124,27 @@ class TransferDecisiveEvidenceTest {
             val r=it.read()
             assertEquals(TransferRead.PRESENT,r.nativeControlFamily)
             assertEquals(TransferLedger.UNREADABLE,r.ledger)
+        }
+    }
+    @Test fun symlinkedControlDbIsUnreadable() {
+        World().use {
+            val target=File(it.root,"real.db");target.writeBytes(ByteArray(32))
+            java.nio.file.Files.createSymbolicLink(File(it.root,"campaign_control_v1.db").toPath(),target.toPath())
+            assertEquals(TransferRead.UNREADABLE,it.read().nativeControlFamily)
+        }
+    }
+    @Test fun unknownControlFamilyNameIsUnreadable() {
+        World().use {
+            File(it.root,"campaign_control_custom.json").writeText("{}")
+            assertEquals(TransferRead.UNREADABLE,it.read().nativeControlFamily)
+        }
+    }
+    @Test fun symlinkedSequenceIsUnreadable() {
+        World().use {
+            val dir=File(it.root,"community_attestation").also {d ->d.mkdirs()}
+            val target=File(dir,"real");target.writeBytes("42".toByteArray())
+            java.nio.file.Files.createSymbolicLink(File(dir,"sequence-abc").toPath(),target.toPath())
+            assertEquals(TransferRead.UNREADABLE,it.read().attestationSequence)
         }
     }
     @Test fun installUninstallWiresReader() {

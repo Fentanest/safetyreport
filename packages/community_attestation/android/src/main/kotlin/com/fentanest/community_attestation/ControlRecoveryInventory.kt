@@ -59,21 +59,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 else->throw IllegalArgumentException("unclassified native work preference")
             }
         }
-        // Read existing work DB(s) only. No WorkManager initializer/migration/status loader.
-        val candidates=listOf(File(app.noBackupFilesDir,"androidx.work.workdb"),app.getDatabasePath("androidx.work.workdb")).distinctBy {it.canonicalPath}
-        for(file in candidates)if(file.exists()) {
-            require(file.isFile && file.canonicalFile==file.absoluteFile)
-            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
-                db.rawQuery("PRAGMA user_version",null).use {require(it.moveToFirst() && it.getLong(0)==24L)} // work-runtime2.11.2 generated WorkDatabase schema
-                db.rawQuery("PRAGMA quick_check",null).use {require(it.moveToFirst() && it.getString(0)=="ok")}
-                val tables=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use {c ->buildSet {while(c.moveToNext())add(c.getString(0))}}
-                require(tables.containsAll(setOf("WorkSpec","WorkTag","Dependency","WorkName","SystemIdInfo","WorkProgress","Preference","room_master_table")))
-                db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {require(it.moveToFirst() && it.getString(0) in setOf("08b926448d86528e697981ddd30459f7","149fd8ad55885d3fe3549a37a0163243"))}
-                db.rawQuery("PRAGMA foreign_key_check",null).use {require(!it.moveToFirst())}
-                db.rawQuery("SELECT tag FROM WorkTag",null).use {c ->while(c.moveToNext()){val tag=c.getString(0);if(tag.startsWith("community-task:") || tag.contains("community_attestation") || tag.startsWith("campaign-epoch:"))positive=true}}
-                db.rawQuery("SELECT worker_class_name FROM WorkSpec",null).use {c ->while(c.moveToNext())if(c.getString(0).startsWith("com.fentanest.community_attestation."))positive=true}
-            }
-        }
+        if(readCommunityWorkDbTags(app))positive=true
         return found(positive)
     }
     private fun workLogs():NativeHistoryRead {
@@ -164,6 +150,29 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         return NativeRecoveryAudit.fromStatuses(statuses)
     }
 }
+/** Work DB community registration scan, shared by intake and the T2 decisive read.
+ * Throws exactly as before (strict check failure, IO failure); true if any community
+ * registration or worker is registered. Read-only: no WorkManager initializer/migration/status loader. */
+internal fun workDbCandidates(app:Context)=listOf(File(app.noBackupFilesDir,"androidx.work.workdb"),app.getDatabasePath("androidx.work.workdb")).distinctBy {it.canonicalPath}
+internal fun readCommunityWorkDbTags(app:Context):Boolean = readCommunityWorkDbTagsFiles(workDbCandidates(app))
+internal fun readCommunityWorkDbTagsFiles(files:List<File>):Boolean {
+    var found=false
+    for(file in files)if(file.exists()) {
+        require(file.isFile && file.canonicalFile==file.absoluteFile)
+        SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
+            db.rawQuery("PRAGMA user_version",null).use {require(it.moveToFirst() && it.getLong(0)==24L)} // work-runtime2.11.2 generated WorkDatabase schema
+            db.rawQuery("PRAGMA quick_check",null).use {require(it.moveToFirst() && it.getString(0)=="ok")}
+            val tables=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use {c ->buildSet {while(c.moveToNext())add(c.getString(0))}}
+            require(tables.containsAll(setOf("WorkSpec","WorkTag","Dependency","WorkName","SystemIdInfo","WorkProgress","Preference","room_master_table")))
+            db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {require(it.moveToFirst() && it.getString(0) in setOf("08b926448d86528e697981ddd30459f7","149fd8ad55885d3fe3549a37a0163243"))}
+            db.rawQuery("PRAGMA foreign_key_check",null).use {require(!it.moveToFirst())}
+            db.rawQuery("SELECT tag FROM WorkTag",null).use {c ->while(c.moveToNext()){val tag=c.getString(0);if(tag.startsWith("community-task:") || tag.contains("community_attestation") || tag.startsWith("campaign-epoch:"))found=true}}
+            db.rawQuery("SELECT worker_class_name FROM WorkSpec",null).use {c ->while(c.moveToNext())if(c.getString(0).startsWith("com.fentanest.community_attestation."))found=true}
+        }
+    }
+    return found
+}
+
 internal data class NativeRecoveryAudit(val encoded:String) {
     fun json()=JSONObject(encoded)
     fun intake():JSONObject {

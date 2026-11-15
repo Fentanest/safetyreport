@@ -52,9 +52,10 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         app = binding.applicationContext
         campaignChannel = CampaignControlChannel(app, binding.binaryMessenger)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
+        TransferDecisiveEvidence.install()
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        runCatching { OwnershipPublicationFence.releaseEngine(engineId) }
+        TransferDecisiveEvidence.uninstall()
         campaignChannel?.detach(); campaignChannel = null
         channel?.setMethodCallHandler(null); channel = null
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
