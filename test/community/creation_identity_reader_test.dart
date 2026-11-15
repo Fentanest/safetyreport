@@ -51,14 +51,14 @@ void main() {
     }
   }
 
-  Map<String, Object?> v2Receipt(String target, {String op = _op}) => {
+  Map<String, Object?> v2Receipt(String target, {String op = _op, String? db}) => {
     'v': 2,
     'creator': 't',
     'operation': 'o',
     'created_at': '2026-11-16T00:00:00.000Z',
     'creationOperationId': op,
     'installationId': null,
-    'dbUuid': _db,
+    'dbUuid': db ?? _db,
     'logicalStore': target,
     'phase': 'PREPARED',
     'revision': 1,
@@ -68,13 +68,12 @@ void main() {
   test('일치하는 record+receipt v2는 present다', () async {
     final path = await freshTarget('present');
     final binding = await CreationScope.ensureForOpen(path);
-    expect(binding, isNotNull);
-    await seedDb(path, receipt: v2Receipt(path, op: binding!.creationOperationId));
+    await seedDb(path, receipt: v2Receipt(path, op: binding.creationOperationId, db: binding.dbUuid));
     final found = await FileCreationIdentityReader(logicalStore: path).readCurrent();
     expect(found, isA<CreationIdentityPresent>());
     final present = found as CreationIdentityPresent;
     expect(present.creationOperationId, binding.creationOperationId);
-    expect(present.dbUuid, _db);
+    expect(present.dbUuid, binding.dbUuid);
     expect(present.logicalStore, isNotEmpty);
   });
 
