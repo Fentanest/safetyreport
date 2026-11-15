@@ -32,6 +32,16 @@ class PrivateFilesTest {
         assertFalse(File(target.path + ".tmp").exists())
     }
 
+    /** The checked rename of the atomic write: when it cannot replace the target the write fails, the target is
+     * untouched and the temporary is removed (callers such as the D256 counter rely on this). */
+    @Test fun aWriteWhoseRenameFailsIsAnErrorAndLeavesTheTargetAndNoTemporary() {
+        target.mkdirs(); File(target, "keep").writeText("keep") // a non-empty directory cannot be replaced by rename
+        try { PrivateFiles.write(app, target.path, "{}".toByteArray(), false); fail("write must fail") }
+        catch (e: IllegalStateException) { assertEquals("파일 저장을 마치지 못했어요.", e.message) }
+        assertEquals("keep", File(target, "keep").readText())
+        assertFalse(File(target.path + ".file-storage-part").exists())
+    }
+
     @Test fun legacyTmpRequiresCompleteFinalObjectBeforeDeletion() {
         for (old in listOf(null, "{broken", "[]", "{unquoted:1}", "{} trailing", "{}")) {
             target.delete()

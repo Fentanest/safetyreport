@@ -60,7 +60,6 @@ class SecureStorageRecoveryTest {
     @After
     fun tearDown() {
         SecureStorageRecovery.aliasProbeForTest = null
-        SecureStorageRecovery.renameForTest = null
     }
 
     private val wrapped = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"
@@ -105,13 +104,16 @@ class SecureStorageRecoveryTest {
         assertEquals("x", file.readText())
     }
 
-    /** Review 4 P3-1: a failed commit rename is an error and never reports a new count. */
+    /** Review 4 P3-1 / file-write boundary: the counter is published by app_file_storage's atomic write (its checked
+     * rename is pinned in PrivateFilesTest); a write that cannot complete is an error and keeps the committed count. */
     @Test
-    fun aFailedCounterRenameIsAnErrorAndKeepsTheCommittedCount() {
+    fun theCounterIsWrittenThroughAppFileStorageAndAFailedWriteKeepsTheCommittedCount() {
         val file = java.io.File(context.noBackupFilesDir, "secure_storage_unreadable_starts")
         assertEquals(1, SecureStorageRecovery.noteUnreadableStart(context))
-        SecureStorageRecovery.renameForTest = { _, _ -> false }
-        org.junit.Assert.assertThrows(IllegalStateException::class.java) { SecureStorageRecovery.noteUnreadableStart(context) }
+        assertTrue("no temporary left", !java.io.File(file.path + ".file-storage-part").exists())
+        // A non-empty directory where the counter's temporary must go: the write cannot complete.
+        java.io.File(file.path + ".file-storage-part").apply { mkdirs(); java.io.File(this, "x").writeText("x") }
+        org.junit.Assert.assertThrows(Exception::class.java) { SecureStorageRecovery.noteUnreadableStart(context) }
         assertEquals("the committed count is unchanged", "1", file.readText())
     }
 

@@ -1173,10 +1173,11 @@
       ]
     },
     {
-      "locator": "noBackup/secure_storage_unreadable_starts and its write temporary secure_storage_unreadable_starts.tmp (decimal count of consecutive app starts whose secure-storage readiness ended unavailable; D256 escape, correction E2)",
-      "reason": "local readiness counter of this installation: no account, sharing, consent, link or binding content; written and cleared only by the secure-storage readiness gate before T2; never transfers (noBackup), never a trace, never Absent proof",
+      "locator": "noBackup/secure_storage_unreadable_starts and its app_file_storage write temporary secure_storage_unreadable_starts.file-storage-part (decimal count of consecutive app starts whose secure-storage readiness ended unavailable; D256 escape, correction E2)",
+      "reason": "local readiness counter of this installation: no account, sharing, consent, link or binding content; written and cleared only by the secure-storage readiness gate before T2; never transfers (noBackup), never a trace, never Absent proof; (E4) it is written only through app_file_storage PrivateFiles.write, whose lock file noBackup/.app-file-storage/<sha256(name)>.lock is an ordinary runtime lock already covered by the lock-file exclusion (community_install.id ... and ordinary owner/runtime lock files/directories)",
       "references": [
-        "K:android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:74"
+        "K:android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:81",
+        "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PrivateFiles.kt:75"
       ]
     }
   ],
