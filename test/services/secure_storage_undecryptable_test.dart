@@ -396,6 +396,101 @@ void main() {
     );
   });
 
+  group(
+    'escape (orchestrator decision): the user may choose to delete only after the failure persisted',
+    () {
+      Future<void> userReset() =>
+          SecureStorageMigration.resetUnreadableByUserChoice(
+            storage: storage,
+            keyNames: () async => plugin.names,
+            keyMaterial: () async => plugin.keyMaterial,
+            clearAndroidStorage: plugin.clearFiles,
+          );
+
+      test(
+        'consecutive unavailable starts are counted and a ready read clears the count',
+        () async {
+          expect(await SecureStorageMigration.noteUnavailableStart(), 1);
+          expect(await SecureStorageMigration.noteUnavailableStart(), 2);
+          install(_Plugin(readable: {'a': 'x'}));
+          expect(await check(), SecureStorageReadiness.ready);
+          final prefs = await SharedPreferences.getInstance();
+          expect(
+            prefs.containsKey(AppPrefsKeys.secureStorageUnreadableStarts),
+            isFalse,
+          );
+          expect(
+            SecureStorageMigration.offersUserReset(
+              unavailableStarts: 1,
+              failedRechecks: 5,
+            ),
+            isFalse,
+          );
+          expect(
+            SecureStorageMigration.offersUserReset(
+              unavailableStarts: 2,
+              failedRechecks: 0,
+            ),
+            isFalse,
+          );
+          expect(
+            SecureStorageMigration.offersUserReset(
+              unavailableStarts: 2,
+              failedRechecks: 1,
+            ),
+            isTrue,
+          );
+        },
+      );
+
+      test(
+        'chosen with nothing established: only the plugin files of this namespace, app settings kept',
+        () async {
+          install(
+            _Plugin(
+              undecryptable: {'community_session_v1', 'standalone_password'},
+              inspection: 'legacyDataUnreadable',
+              inspectionReason: 'missingKeyMaterial',
+              initializes: false,
+              keyMaterial: 'unknown',
+            ),
+          );
+          await SecureStorageMigration.noteUnavailableStart();
+          expect(await check(), SecureStorageReadiness.unavailable);
+          await userReset();
+          expect(plugin.cleared, 1);
+          expect(plugin.deletes, isEmpty);
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.getString('report_setting'), 'kept');
+          expect(
+            prefs.containsKey(AppPrefsKeys.secureStorageUnreadableStarts),
+            isFalse,
+          );
+          expect(await check(), SecureStorageReadiness.ready);
+        },
+      );
+
+      test('chosen but the store reads now: nothing is deleted', () async {
+        install(_Plugin(readable: {'a': 'x'}));
+        await userReset();
+        expect(plugin.cleared, 0);
+        expect(plugin.deletes, isEmpty);
+        expect(plugin.readable, {'a': 'x'});
+      });
+
+      test(
+        'chosen while a value fails after initialize: the D256 minimum (that key only)',
+        () async {
+          install(_Plugin(readable: {'a': 'x'}, undecryptable: {'b'}));
+          await userReset();
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, ['delete:b']);
+          expect(plugin.readable, {'a': 'x'});
+        },
+      );
+    },
+  );
+
   group('screen', () {
     Widget app({
       required Future<void> Function() resetUndecryptable,
@@ -470,6 +565,96 @@ void main() {
         await tester.tap(find.text('지우기'));
         await tester.pumpAndSettle();
         expect(log, ['reset', 'main']);
+      },
+    );
+
+    Widget unavailable({
+      required int starts,
+      required Future<void> Function() resetByUserChoice,
+      Future<void> Function()? recovered,
+      bool supported = true,
+    }) => SecureStorageRecoveryApp(
+      readiness: SecureStorageReadiness.unavailable,
+      countThisStart: true,
+      noteStart: () async => starts,
+      resetByUserChoice: resetByUserChoice,
+      userResetSupported: supported,
+      onRecovered: recovered ?? () async {},
+      exit: () async {},
+      recheck: () async => SecureStorageReadiness.unavailable,
+    );
+    final escape = find.byKey(const Key('secureStorageResetByUserChoice'));
+    final recheck = find.byKey(const Key('secureStorageRecheck'));
+
+    testWidgets(
+      'escape: not offered before the failure persisted across starts and a recheck',
+      (tester) async {
+        await tester.pumpWidget(
+          unavailable(
+            starts: 1,
+            resetByUserChoice: () async => fail('not offered'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(escape, findsNothing);
+        await tester.tap(recheck);
+        await tester.pumpAndSettle();
+        expect(escape, findsNothing, reason: 'only one start so far');
+        await tester.pumpWidget(Container());
+        await tester.pumpWidget(
+          unavailable(
+            starts: 2,
+            resetByUserChoice: () async => fail('not offered'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(escape, findsNothing, reason: 'no recheck in this run yet');
+      },
+    );
+
+    testWidgets(
+      'escape: offered after persistence; refusing deletes nothing, confirming deletes then continues',
+      (tester) async {
+        final log = <String>[];
+        await tester.pumpWidget(
+          unavailable(
+            starts: 2,
+            resetByUserChoice: () async => log.add('reset'),
+            recovered: () async => log.add('main'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(recheck);
+        await tester.pumpAndSettle();
+        expect(escape, findsOneWidget);
+        await tester.tap(escape);
+        await tester.pumpAndSettle();
+        expect(find.text('로그인 정보를 지우고 다시 시작할까요?'), findsOneWidget);
+        await tester.tap(find.text('취소'));
+        await tester.pumpAndSettle();
+        expect(log, isEmpty);
+        await tester.tap(escape);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('지우고 다시 시작'));
+        await tester.pumpAndSettle();
+        expect(log, ['reset', 'main']);
+      },
+    );
+
+    testWidgets(
+      'escape: never offered where the minimum scope does not exist (not Android)',
+      (tester) async {
+        await tester.pumpWidget(
+          unavailable(
+            starts: 9,
+            supported: false,
+            resetByUserChoice: () async => fail('no'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(recheck);
+        await tester.pumpAndSettle();
+        expect(escape, findsNothing);
       },
     );
 

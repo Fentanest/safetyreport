@@ -132,7 +132,12 @@ Future<void> _mainWithoutWorkLog() async {
   if (storageReadiness != SecureStorageReadiness.ready) {
     _bootstrapLogResult = WorkResult.deferred;
     runApp(
-      SecureStorageRecoveryApp(readiness: storageReadiness, onRecovered: main),
+      SecureStorageRecoveryApp(
+        readiness: storageReadiness,
+        onRecovered: main,
+        // D256 escape: this app start is counted by the screen (failure shown there, never swallowed).
+        countThisStart: true,
+      ),
     );
     return;
   }

@@ -104,6 +104,10 @@ class SecureStorageMigration {
           return SecureStorageReadiness.unavailable;
         }
       }
+      if (prefs.containsKey(AppPrefsKeys.secureStorageUnreadableStarts) &&
+          !await prefs.remove(AppPrefsKeys.secureStorageUnreadableStarts)) {
+        return SecureStorageReadiness.unavailable;
+      }
       return SecureStorageReadiness.ready;
     } catch (_) {
       return SecureStorageReadiness.unavailable;
@@ -219,6 +223,83 @@ class SecureStorageMigration {
         return null;
       },
     );
+  }
+
+  /// D256 escape (orchestrator decision): a store that keeps failing with nothing established offers, as a user
+  /// choice only, to delete the login data and start again. Criterion: the "unavailable" state survived at least
+  /// [userResetStarts] app starts in a row AND at least one recheck in this run — a transient KeyStore fault
+  /// (not ready right after unlock, a failed side process) rarely survives a new process plus a manual recheck.
+  static const userResetStarts = 2;
+
+  /// Called by main when an app start ends "unavailable"; returns the consecutive count (cleared on a ready read).
+  static Future<int> noteUnavailableStart() async {
+    final prefs = await SharedPreferences.getInstance();
+    final next =
+        (prefs.getInt(AppPrefsKeys.secureStorageUnreadableStarts) ?? 0) + 1;
+    if (!await prefs.setInt(AppPrefsKeys.secureStorageUnreadableStarts, next)) {
+      throw StateError('secure_storage_unreadable_starts_failed');
+    }
+    return next;
+  }
+
+  static bool offersUserReset({
+    required int unavailableStarts,
+    required int failedRechecks,
+  }) => unavailableStarts >= userResetStarts && failedRechecks >= 1;
+
+  /// D256 escape, ONLY after the user explicitly chose it on the recovery screen. Nothing is deleted when the store
+  /// reads now. When evidence is established now, the D256 minimum applies ([resetUndecryptable]). Otherwise nothing
+  /// decrypts because the plugin cannot initialize, so the only scope that holds the login data is the plugin's own
+  /// files of this build's namespace — cleared while no cipher is cached (an initialized plugin here means the state
+  /// changed: delete nothing). The report DB and app settings are never touched.
+  static Future<void> resetUnreadableByUserChoice({
+    @visibleForTesting FlutterSecureStorage? storage,
+    @visibleForTesting Future<List<String>> Function()? keyNames,
+    @visibleForTesting Future<String> Function()? keyMaterial,
+    @visibleForTesting Future<bool> Function()? clearAndroidStorage,
+  }) async {
+    final secure = storage ?? _storage;
+    final prefs = await SharedPreferences.getInstance();
+    Future<void> done() async {
+      if (!await prefs.setBool(
+            AppPrefsKeys.secureStorageV11Initialized,
+            true,
+          ) ||
+          !await prefs.remove(AppPrefsKeys.secureStorageUnreadableStarts)) {
+        throw StateError('secure_storage_marker_failed');
+      }
+    }
+
+    try {
+      await secure.readAll();
+      await done(); // Reads now: nothing to delete.
+      return;
+    } on PlatformException {
+      // Still unreadable: continue.
+    }
+    try {
+      await resetUndecryptable(
+        storage: secure,
+        keyNames: keyNames,
+        keyMaterial: keyMaterial,
+        clearAndroidStorage: clearAndroidStorage,
+      );
+      await done();
+      return;
+    } on AuthStorageWait {
+      // Nothing established: the user's choice decides.
+    }
+    final names = await (keyNames ?? _keyNames)();
+    if (names.isNotEmpty && await _pluginInitializes(secure, names.first)) {
+      throw StateError('secure_storage_state_changed');
+    }
+    if (!await (clearAndroidStorage ?? _clearNamespace)()) {
+      throw StateError('secure_storage_reset_failed');
+    }
+    if ((await secure.readAll()).isNotEmpty) {
+      throw StateError('secure_storage_reset_incomplete');
+    }
+    await done();
   }
 
   static Future<int> _storedEntries() async =>

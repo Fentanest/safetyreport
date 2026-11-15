@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
@@ -12,8 +14,17 @@ class SecureStorageRecoveryApp extends StatelessWidget {
     this.onRecovered,
     this.recheck,
     this.resetUndecryptable,
+    this.countThisStart = false,
+    this.noteStart,
+    this.resetByUserChoice,
+    this.userResetSupported,
     this.readiness = SecureStorageReadiness.unavailable,
   });
+
+  final bool countThisStart;
+  final Future<int> Function()? noteStart;
+  final Future<void> Function()? resetByUserChoice;
+  final bool? userResetSupported;
 
   /// 시험 주입용.
   final Future<void> Function()? exit;
@@ -36,6 +47,10 @@ class SecureStorageRecoveryApp extends StatelessWidget {
       onRecovered: onRecovered,
       recheck: recheck,
       resetUndecryptable: resetUndecryptable,
+      countThisStart: countThisStart,
+      noteStart: noteStart,
+      resetByUserChoice: resetByUserChoice,
+      userResetSupported: userResetSupported,
     ),
   );
 }
@@ -48,9 +63,21 @@ class SecureStorageRecoveryScreen extends StatefulWidget {
     this.onRecovered,
     this.recheck,
     this.resetUndecryptable,
+    this.countThisStart = false,
+    this.noteStart,
+    this.resetByUserChoice,
+    this.userResetSupported,
     this.readiness = SecureStorageReadiness.unavailable,
   });
   final Future<void> Function()? exit;
+
+  /// D256 escape: count this app start when it ended "unavailable" (main passes true). 시험 주입용 함수들.
+  final bool countThisStart;
+  final Future<int> Function()? noteStart;
+  final Future<void> Function()? resetByUserChoice;
+
+  /// Android only (the minimum scope is the plugin's own Android files). null = the current platform.
+  final bool? userResetSupported;
 
   /// D256: 이 폰에서 풀 수 없는 값만 지운다(확인 뒤에만). 시험 주입용.
   final Future<void> Function()? resetUndecryptable;
@@ -71,6 +98,40 @@ class _SecureStorageRecoveryScreenState
   bool _busy = false;
   String? _error;
   late SecureStorageReadiness _readiness = widget.readiness;
+  int _unavailableStarts = 0;
+  int _failedRechecks = 0;
+
+  bool get _offerUserReset =>
+      _readiness == SecureStorageReadiness.unavailable &&
+      (widget.userResetSupported ??
+          (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) &&
+      SecureStorageMigration.offersUserReset(
+        unavailableStarts: _unavailableStarts,
+        failedRechecks: _failedRechecks,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.countThisStart &&
+        widget.readiness == SecureStorageReadiness.unavailable) {
+      _countStart();
+    }
+  }
+
+  Future<void> _countStart() async {
+    try {
+      final starts =
+          await (widget.noteStart ??
+              SecureStorageMigration.noteUnavailableStart)();
+      if (mounted) setState(() => _unavailableStarts = starts);
+    } catch (_) {
+      debugPrint('SECURE_STORAGE noteStart=error');
+      if (mounted) {
+        setState(() => _error = '확인 기록을 남기지 못했어요. 저장된 자료는 그대로예요.');
+      }
+    }
+  }
 
   Future<void> _recheck() async {
     setState(() {
@@ -89,6 +150,7 @@ class _SecureStorageRecoveryScreenState
       if (!mounted) return;
       setState(() {
         _readiness = next;
+        if (next == SecureStorageReadiness.unavailable) _failedRechecks++;
         _error = next == SecureStorageReadiness.unavailable
             ? '다시 확인했지만 아직 저장된 정보를 읽지 못했어요. 저장된 자료는 그대로예요.'
             : null;
@@ -137,6 +199,51 @@ class _SecureStorageRecoveryScreenState
       if (mounted) {
         setState(
           () => _error = '로그인 정보를 초기화하지 못했어요. 다시 시도해 주세요. 신고 내용과 설정은 그대로예요.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// D256 escape: no established cause, so nothing is deleted unless the user explicitly chooses it.
+  Future<void> _confirmResetByUserChoice() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('로그인 정보를 지우고 다시 시작할까요?'),
+        content: const Text(
+          '저장된 로그인 정보를 계속 읽지 못하고 있어요. 원인은 확인하지 못했어요. '
+          '잠시 뒤에 다시 읽힐 수도 있어요. '
+          '지우면 안전신문고나 카카오에 다시 로그인하고, 커뮤니티를 다시 연결해야 해요. '
+          '신고 내용과 앱 설정은 그대로 남아요.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('지우고 다시 시작'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await (widget.resetByUserChoice ??
+          SecureStorageMigration.resetUnreadableByUserChoice)();
+      await widget.onRecovered?.call();
+    } catch (_) {
+      debugPrint('SECURE_STORAGE resetByUserChoice=error');
+      if (mounted) {
+        setState(
+          () => _error = '로그인 정보를 지우지 못했어요. 다시 시도해 주세요. 신고 내용과 설정은 그대로예요.',
         );
       }
     } finally {
@@ -254,6 +361,16 @@ class _SecureStorageRecoveryScreenState
                   key: const Key('secureStorageRecheck'),
                   onPressed: _busy ? null : _recheck,
                   child: Text(_busy ? '확인 중…' : '다시 확인'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (_offerUserReset) ...[
+                const Text('다시 확인해도 계속 읽지 못하면 로그인 정보를 지우고 다시 시작할 수 있어요.'),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  key: const Key('secureStorageResetByUserChoice'),
+                  onPressed: _busy ? null : _confirmResetByUserChoice,
+                  child: const Text('로그인 정보를 지우고 다시 시작'),
                 ),
                 const SizedBox(height: 8),
               ],
