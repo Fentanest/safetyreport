@@ -20,7 +20,7 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(22));
+    expect(vectors['killsMutations'], hasLength(24));
     expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.

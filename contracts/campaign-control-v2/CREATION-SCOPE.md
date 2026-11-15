@@ -242,10 +242,18 @@ Neutral ONLY (catalog `intakeValueRules.nativeWork`):
   integer ≥ 0 (diagnostics run admission happens with no account), and `last:community-status-check-v3` /
   `last:community-diagnostics-v1` = JSON {task, run_id, outcome, at_ms} whose outcome means the run did nothing shared:
   started, deferred, not_eligible, bootstrap_required, bootstrap_failed, interrupted, or the registration-failure row;
-- workdb: WorkSpec/WorkName/WorkTag rows of those three unique names only (worker CommunityBackgroundWorker, tags
-  `community-task:<task>` and the worker class);
-- community.db meta `last_status_work_at` = an ISO-8601 UTC timestamp (written by every v2.7.5 status run before its
-  gate result, `background_login_check.dart:403`).
+- workdb: WorkSpec/WorkName/WorkTag rows of those three unique names, plus (S2, S20 measured) the diagnostics
+  admission one-offs `community-diagnostics-next-v2:<decimal ms>` that v2.7.5 enqueues with no account whenever a
+  diagnostics run is rate-limited (`CommunityBackgroundWorker.kt:64`; finished rows accumulate) — worker
+  CommunityBackgroundWorker, tags `community-task:<task>` and the worker class only;
+- native work logs (S2, S20 measured): `schedule/schedule` rows whose result is started, not_eligible, deferred,
+  bootstrap_failed or interrupted (the status task's own run record, `background_login_check.dart:326-338`); a
+  `completed` schedule row (= executed) is a trace;
+- community.db meta `last_status_work_at` = an ISO-8601 UTC timestamp (written by a v2.7.5 status run that got past
+  the app-mode check, before its gate result, `background_login_check.dart:403`; a fresh install with no app mode
+  returns not_eligible first, :389-393, and never writes it).
+- (S2, orchestrator decision) secure `community_pending_login_v1` present: pressing "connect Kakao" creates it
+  even when the Kakao login never finishes (S20 measured); it means no consent or link.
 An `executed` outcome (gate ok = linked), any other unique name/task (upload, campaign, attestation, retry chains),
 an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
 (the D244/D246 population) would still be rejected by its own app start.

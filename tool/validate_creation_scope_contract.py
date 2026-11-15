@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==22 and {'consent_record_counted_as_trace_with_zero_link','link_trace_neutral_under_d252'}<=set(v['killsMutations']) and {'own_adoption_writes_read_as_traces','missing_context_row_treated_absent'}<=set(v['killsMutations']) and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
+assert len(v['killsMutations'])==24 and {'diagnostics_next_counted_as_trace','completed_schedule_row_treated_neutral'}<=set(v['killsMutations']) and {'consent_record_counted_as_trace_with_zero_link','link_trace_neutral_under_d252'}<=set(v['killsMutations']) and {'own_adoption_writes_read_as_traces','missing_context_row_treated_absent'}<=set(v['killsMutations']) and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -129,6 +129,13 @@ assert '(D252, user decision)' in d and 'Server relation (206, from code reading
 assert 'user-confirmed takeover' in cn['serverOnlyConnection'] and '(S1) A v2.7.5 install whose server registration succeeded' in d
 for k in ['CS21','CS31']: assert cs[k]['serverOnlyConnectionLinkedByUserConfirmedTakeover'] is True and cs[k]['automaticTakeoverCount']==0
 assert not any('user-only' in g for g in a['remainingGates'])
+# S2 round 1 (S20 measured): app-start values that are not traces; executed/completed stays a trace.
+assert any(p.startswith('community-diagnostics-next-v2:') for p in _iv['nativeWork']['workdbUniqueNamePatterns'])
+assert _iv['nativeWork']['workLogs']['traceResults']==['completed'] and 'completed' not in _iv['nativeWork']['workLogs']['neutralResults']
+assert _iv['pendingLogin']['key']=='secure:community_pending_login_v1'
+for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredAppStartValues'] is True
+for k in ['CS22','CS32']: assert cs[k]['acceptedWithCompletedScheduleRowCount']==0
+assert 'written by every v2.7.5 status run' not in d and 'never writes it' in d
 assert any(g.startswith('Real device (release-blocking, D252)') for g in a['remainingGates'])
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']

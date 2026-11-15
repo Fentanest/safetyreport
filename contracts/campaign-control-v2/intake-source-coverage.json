@@ -524,7 +524,7 @@
       "locator": "secure:community_pending_login_v1",
       "readerOwner": "OWNER",
       "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
-      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
+      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent; (S2) present per intakeValueRules.pendingLogin",
       "references": [
         "O:lib/services/app_prefs_keys.dart:54",
         "O:lib/services/community_auth_service.dart:155"
@@ -933,7 +933,7 @@
       "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb",
       "readerOwner": "Kotlin native inventory",
       "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed run, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
-      "neutral": "empty prefs; (D251) ONLY the exact v2.7.5 app-start values in creationScope49.intakeValueRules.nativeWork (three task registrations, their definitions/schema markers, retire flag, diagnostics admission time, no-op run outcomes); WorkManager DB existence not shared-use proof",
+      "neutral": "empty prefs; (D251) ONLY the exact v2.7.5 app-start values in creationScope49.intakeValueRules.nativeWork (three task registrations, their definitions/schema markers, retire flag, diagnostics admission time, no-op run outcomes); WorkManager DB existence not shared-use proof; (S2) community-diagnostics-next-v2:<ms> one-offs",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:63",
@@ -971,7 +971,7 @@
       "locator": "work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only",
       "readerOwner": "Kotlin native inventory",
       "positive": "actual explicit shared/attestation task/issued operation row; parse original RO,not loader-repair",
-      "neutral": "generic personal work-log rows/initialized stream headers alone not sharing evidence; unknown/unreadable domain rejects",
+      "neutral": "generic personal work-log rows/initialized stream headers alone not sharing evidence; unknown/unreadable domain rejects; (S2) schedule/schedule rows with result in intakeValueRules.nativeWork.workLogs.neutralResults (completed = trace)",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:45",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:156"
@@ -1166,7 +1166,7 @@
     },
     {
       "locator": "community.meta:last_status_work_at (ISO-8601 UTC)",
-      "reason": "(D251) written by every v2.7.5 status-check run before its gate result, linked or not; run evidence only, not consent/upload/link",
+      "reason": "(D251/S2) written by a v2.7.5 status-check run that got past the app-mode check, before its gate result; run evidence only, not consent/upload/link",
       "references": [
         "V275:lib/services/background_login_check.dart:403"
       ]
@@ -1372,7 +1372,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "0266106000dade7434bc5676bf653b8f576830c6481b8d6bcb97b1894839cdff",
+    "documentSha256": "7a9fe843d4443b13f75443011375b7ed9a9d17e9f367888ad6527e07247aee86",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1792,7 +1792,7 @@
           "com.fentanest.community_attestation.CommunityBackgroundWorker"
         ],
         "communityMeta": {
-          "last_status_work_at": "ISO-8601 UTC timestamp"
+          "last_status_work_at": "ISO-8601 UTC timestamp; written only by a status run past the app-mode check (V275 background_login_check.dart:389-393 returns not_eligible first on a fresh install); absence is not a trace"
         },
         "rule": "anything else (another unique name/task, an executed outcome, an unknown definition/outcome/key, a read failure) is a trace",
         "v275Sources": [
@@ -1809,9 +1809,32 @@
           "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:133",
           "V275:lib/services/background_login_check.dart:403",
           "V275:lib/services/background_login_check.dart:406",
-          "V275:lib/community/diagnostics/diagnostics_delivery.dart:410"
+          "V275:lib/community/diagnostics/diagnostics_delivery.dart:410",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:64"
         ],
-        "measured": "S20 (API 33) never-logged-in v2.7.5: exactly these three CommunityBackgroundWorker WorkSpecs (.team/reports/DEVICE-F6-V275-NOBACKUP-opus.md)"
+        "measured": "S20 (API 33) never-logged-in v2.7.5: exactly these three CommunityBackgroundWorker WorkSpecs (.team/reports/DEVICE-F6-V275-NOBACKUP-opus.md); S20 consent-dump 1: diagnostics-next-v2 one-offs, schedule work-log rows, outcomes not_eligible/deferred only (.team/reports/DEVICE-F6-V275-CONSENT-DUMP-opus.md)",
+        "workdbUniqueNamePatterns": [
+          "community-diagnostics-next-v2:<decimal ms> (task community-diagnostics-v1, any WorkManager state; V275:...CommunityBackgroundWorker.kt:64)"
+        ],
+        "workLogs": {
+          "category": "schedule",
+          "stage": "schedule",
+          "neutralResults": [
+            "started",
+            "not_eligible",
+            "deferred",
+            "bootstrap_failed",
+            "interrupted"
+          ],
+          "traceResults": [
+            "completed"
+          ],
+          "v275Sources": [
+            "V275:lib/services/background_login_check.dart:326",
+            "V275:lib/services/work_log.dart:40"
+          ],
+          "measured": "S20: schedule/schedule started·not_eligible rows, owner unbound, every status check"
+        }
       },
       "intakeTiming": {
         "rule": "(Q3) the initial intake snapshot is fixed at the first selection BEFORE this installation's own server query/Kakao login/consent/gate writes; those own writes are the SAME adoption's expected transitions, never re-read as traces against the immutable initial vector",
@@ -1993,6 +2016,12 @@
         ],
         "serverRelation": "After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active\nconsent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding\n(official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the\ngrant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment\n(community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing\nre-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,\nno device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict\nneeds an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op\nwithout an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),\nso adoption registers the user's own official dataset key under the existing official-account checks. No server\nchange is part of this contract; production policy values decide whether a re-consent screen appears.",
         "serverOnlyConnection": "(S1) server active connection with no local link trace: accepted under D252; first registration gets writer_conflict and continues only via the existing user-confirmed takeover (V275/30ad44d6 community_gate.dart:2669-2680, 2784); no upload possible through it, no automatic takeover"
+      },
+      "pendingLogin": {
+        "decision": "orchestrator (S2 round 1)",
+        "key": "secure:community_pending_login_v1",
+        "neutral": "present (valid) — created by pressing connect-Kakao even when the login never finishes; no consent/link",
+        "measured": "S20 consent-dump 1"
       }
     }
   }
