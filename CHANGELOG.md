@@ -1,3 +1,8 @@
+## 2026-11-15 — C2 P3 finish 시험을 실제 host ready로
+
+- 시험 mock이 worker `ready`에 null을 돌려줘서, 공유 finish encoder가 원 worker ready를 다시 확인하는 단계에서 멈췄다. 그래서 extra close·증명 없음·finish 1회 경로가 실제로는 한 번도 실행되지 않았다. 실제 host의 worker session과 ready·finish 응답을 쓰도록 바꿨다. 제품 순서는 그대로다.
+- 같은 원 worker·outcome·close 함수로: 닫기 I/O 실패 → close 1회·finish 0·증명 0·Pending, 다시 시도해 닫기 성공 → close 2회·finish 정확히 1회. 닫기 실패를 삼키는 변이를 검출했다. 닫기 실패는 실제 I/O 오류 형태로 둔다(Error는 제품이 프로그램 오류로 그대로 다시 던진다).
+
 ## 2026-11-15 — barrier 시험의 permit 기대값을 계약 4.5 Item4에 맞춤
 
 - 원인: Kotlin 5b227df4(닫힌 permit을 원 정리 확인 전까지 유지)가 계약 CORRECTION-45 Item4를 구현한 뒤에도, barrier 시험 5건(T04, T34/R8 만료, T42 일반·보호, R7)은 자동 Closed 직후 행 0·Foreign을 기대하는 옛 값이었다. 7ab34e01 host에서 다른 3건(T03, T03b, reserved then stopped)이 실패한 것은 그 host에 참가자 수리 48394ea7과 permit 수리가 없어서다(둘 다 7ab34e01 이후 커밋).
