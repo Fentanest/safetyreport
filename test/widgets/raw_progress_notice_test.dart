@@ -9,45 +9,45 @@ import 'package:safetyreport/widgets/community_account_card.dart'
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets(
-    'raw hold offers retry without enrichment task totals',
-    (tester) async {
-      var retried = 0;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: CommunityUploadPanel(
-              data: CommunityPanelData(
-                clientMode: false,
-                rawBackfill: {
-                  'state': 'holds',
-                  'stats': {
-                    'total': 3,
-                    'available': 2,
-                    'sent': 1,
-                    'raw_unavailable': 1,
-                    'filled': 2,
-                    'unfilled': 1,
-                    'holds': 1,
-                  },
+  testWidgets('raw hold offers retry without enrichment task totals', (
+    tester,
+  ) async {
+    var retried = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommunityUploadPanel(
+            data: CommunityPanelData(
+              clientMode: false,
+              rawBackfill: {
+                'state': 'holds',
+                'stats': {
+                  'total': 3,
+                  'available': 2,
+                  'sent': 1,
+                  'raw_unavailable': 1,
+                  'filled': 2,
+                  'unfilled': 1,
+                  'holds': 1,
                 },
-              ),
-              onRetryRaw: () => retried++,
+              },
             ),
+            onRetryRaw: () => retried++,
           ),
         ),
-      );
-      expect(find.text('일부 신고 내용을 보내지 못했어요'), findsOneWidget);
-      expect(find.textContaining('다시 받아 채운'), findsNothing);
-      expect(find.textContaining('채우지 못한'), findsNothing);
-      await tester.tap(find.byType(ExpansionTile));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('신고 내용 다시 보내기'));
-      expect(retried, 1);
-    },
-  );
+      ),
+    );
+    expect(find.text('일부 신고 내용을 보내지 못했어요'), findsOneWidget);
+    expect(find.textContaining('다시 받아 채운'), findsNothing);
+    expect(find.textContaining('채우지 못한'), findsNothing);
+    await tester.tap(find.byType(ExpansionTile));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('신고 내용 다시 보내기'));
+    expect(retried, 1);
+  });
   testWidgets('ACK notice is shown globally outside the settings card', (
     tester,
   ) async {
@@ -71,56 +71,103 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     ClientNotice.current.value = null;
   });
-  testWidgets('required notice from the store opens exactly one dialog and is not repeated that day', (
-    tester,
-  ) async {
-    sqfliteFfiInit();
-    ClientNotice.current.value = null;
-    late Directory tmp;
-    late String dbPath;
-    late CommunityStore store;
-    await tester.runAsync(() async {
-      tmp = await Directory.systemTemp.createTemp('notice_host');
-      dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
-      await store.setMeta(
-        'client_notice',
-        jsonEncode({
-          ...ClientNotice.fallback,
-          'message': '합성 필수 안내',
-          'min_version': {'pc': null, 'mobile': '99.0.0'},
-        }),
-      );
-    });
-    ClientNotice.versionProvider = () async => '1.0.0';
-    addTearDown(() async {
+  testWidgets(
+    'required notice from the store opens exactly one dialog and is not repeated that day',
+    (tester) async {
+      sqfliteFfiInit();
+      // Own state: the host's storage notice reads SharedPreferences; never rely
+      // on an earlier test in this file having installed the mock.
+      SharedPreferences.setMockInitialValues({});
       ClientNotice.current.value = null;
+      late Directory tmp;
+      late String dbPath;
+      late CommunityStore store;
       await tester.runAsync(() async {
-        await CommunityStore.closeForTest(dbPath);
-        await tmp.delete(recursive: true);
+        tmp = await Directory.systemTemp.createTemp('notice_host');
+        dbPath = '${tmp.path}/community.db';
+        store = await CommunityStore.open(
+          path: dbPath,
+          factory: databaseFactoryFfi,
+        );
+        await store.setMeta(
+          'client_notice',
+          jsonEncode({
+            ...ClientNotice.fallback,
+            'message': '합성 필수 안내',
+            'min_version': {'pc': null, 'mobile': '99.0.0'},
+          }),
+        );
       });
-    });
-    Widget app() => MaterialApp(
-      navigatorKey: communityAuthNavigatorKey,
-      builder: (context, child) => ClientNoticeHost(store: store, child: child!),
-      home: const Scaffold(body: Text('신고내역')),
-    );
-    await tester.pumpWidget(app());
-    for (var i = 0; i < 10; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
-    await tester.tap(find.text('확인'));
-    await tester.pumpAndSettle();
-    // Same day, same notice: a rebuilt host must not show it again.
-    await tester.pumpWidget(const SizedBox.shrink());
-    ClientNotice.current.value = null;
-    await tester.pumpWidget(app());
-    for (var i = 0; i < 10; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(find.byType(AlertDialog, skipOffstage: false), findsNothing);
-  });
+      ClientNotice.versionProvider = () async => '1.0.0';
+      addTearDown(() async {
+        ClientNotice.current.value = null;
+        await tester.runAsync(() async {
+          await CommunityStore.closeForTest(dbPath);
+          await tmp.delete(recursive: true);
+        });
+      });
+      Widget app() => MaterialApp(
+        navigatorKey: communityAuthNavigatorKey,
+        builder: (context, child) =>
+            ClientNoticeHost(store: store, child: child!),
+        home: const Scaffold(body: Text('신고내역')),
+      );
+      // Wait on conditions, not on a fixed real-time window: the host reads the
+      // store/prefs asynchronously and a loaded machine needs longer.
+      Future<void> settleUntil(bool Function() done, String what) async {
+        for (var i = 0; i < 400 && !done(); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(done(), isTrue, reason: 'never reached: $what');
+      }
+
+      await tester.pumpWidget(app());
+      await settleUntil(
+        () =>
+            find.byType(AlertDialog, skipOffstage: false).evaluate().isNotEmpty,
+        'required notice dialog',
+      );
+      expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
+      await tester.tap(find.text('확인'));
+      await tester.pumpAndSettle();
+      // markShown is written asynchronously; the "same day" rule is about a
+      // rebuilt host AFTER it is recorded, so wait for the actual record.
+      final notice = ClientNotice.current.value!;
+      var recorded = false;
+      for (var i = 0; i < 400 && !recorded; i++) {
+        recorded =
+            await tester.runAsync(
+              () => ClientNotice.shownRecently(store, notice),
+            ) ??
+            false;
+        if (!recorded) await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(recorded, isTrue, reason: 'never reached: shown record');
+      // Same day, same notice: a rebuilt host must not show it again.
+      await tester.pumpWidget(const SizedBox.shrink());
+      ClientNotice.current.value = null;
+      await tester.pumpWidget(app());
+      await settleUntil(
+        () => ClientNotice.current.value != null,
+        'rebuilt host loaded the notice',
+      );
+      // The host's own store reads run on the real SQLite isolate while each one
+      // holds a fake 10s sqflite lock timer. sqflite serializes access to one
+      // database in FIFO order, so a read issued after the host's reads returns
+      // only once they finished: drain them instead of guessing a time window.
+      Future<void> drainHostStoreWork() async {
+        await tester.pump();
+        await tester.runAsync(() => ClientNotice.shownRecently(store, notice));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      await drainHostStoreWork();
+      expect(find.byType(AlertDialog, skipOffstage: false), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await drainHostStoreWork();
+    },
+  );
 }
