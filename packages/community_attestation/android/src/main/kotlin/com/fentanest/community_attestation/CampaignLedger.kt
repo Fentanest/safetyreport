@@ -129,6 +129,7 @@ internal class CampaignLedger private constructor(
                 }
             }
             if(c.number("schemaVersion") !in 1L..2L) throw ControlError("Fault")
+            if(hadControl && c.number("schemaVersion")==1L && !c.has("legacyRowFingerprint"))c.put("legacyRowFingerprint",legacyRowFingerprint(c))
             c.put("previousSchema",c.number("schemaVersion")).put("schemaVersion",2)
             c.put("processEpoch",processEpoch).put("health","Recovering").remove("bootstrap")
             c.remove("activeDriver"); c.remove("planner")
@@ -147,6 +148,19 @@ internal class CampaignLedger private constructor(
         creationStepForTest?.invoke("creation_committed")
     }
     internal val v2 by lazy {CampaignControlV2(this)}
+    /** D244 CREATION-SCOPE §5.1: immutable first-open record of a schemaVersion-1 row,
+     * written in the same tx as the upgrade. The shape is evaluated after removing the
+     * v2.7.5 process-life keys, exactly as v2.7.5 init removes them on its next open
+     * (v2.7.5 CampaignLedger.kt:58-59); bound/verified/target keys still make shape other.
+     * neverBoundAtFirstOpen covers the key/state conditions; business counts are recorded
+     * separately and both are required by the status recheck. */
+    private fun legacyRowFingerprint(c:JSONObject):JSONObject {
+        val v275Keys=setOf("schemaVersion","ledgerEpoch","nextSeq","barrierGeneration","evaluationReqSeq","evaluationDoneSeq","controlRetryCount","resetState","processEpoch","health","lastRecovery")
+        val shape=if(c.keys().asSequence().toSet()-setOf("bootstrap","activeDriver","planner")==v275Keys)"v275_app_start_shape" else "other"
+        val neverBound=!c.has("boundDbUuid")&&!c.has("bootstrapVerified")&&!c.has("resetTargetUuid")&&c.optString("resetState")=="Ready"&&c.optLong("barrierGeneration",-1)==0L
+        return obj("fromSchema" to 1,"shape" to shape,"neverBoundAtFirstOpen" to neverBound,
+            "businessRowsAtFirstOpen" to obj("intent" to count("intent"),"delivery" to count("delivery"),"unit_retry" to count("unit_retry")))
+    }
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
     internal fun v2Delete(table:String,id:String) {

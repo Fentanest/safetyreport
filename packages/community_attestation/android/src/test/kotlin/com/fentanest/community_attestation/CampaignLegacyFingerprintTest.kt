@@ -99,6 +99,16 @@ class CampaignLegacyFingerprintTest {
         db.close();dbs.remove(db)
         assertEquals(first,fp(open(file)).toString())
     }
+    @Test fun fingerprintNeverRewrittenEvenIfSchemaStillOne() {
+        val file=seed()
+        val first=fp(open(file)).toString()
+        val db=SQLiteDatabase.openOrCreateDatabase(file,null);dbs.add(db)
+        val ledger=CampaignLedger(db,uuid(),{1000L},{1000000L})
+        val c=ledger.v2Read("control","1")!!
+        c.put("schemaVersion",1);ledger.v2Transaction {ledger.v2Write("control","1",c)}
+        db.close();dbs.remove(db)
+        assertEquals(first,fp(open(file)).toString())
+    }
     @Test fun failedUpgradeLeavesNoPartialFingerprint() {
         val file=seed()
         CampaignLedger.creationStepForTest={point ->if(point=="control_before_write")throw ControlError("StorageWait")}
