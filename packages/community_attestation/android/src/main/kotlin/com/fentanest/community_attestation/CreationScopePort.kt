@@ -20,9 +20,20 @@ sealed interface InstallPairOutcome {
     data object Unreadable : InstallPairOutcome
 }
 /** F1 installation-ID/record pair check. Pure: takes the already strict-read ID,
- * never allocates, never inspects files here. */
-fun checkInstallPair(strict:NativeInstallation.InstallationRead,record:OwnerRecordRead):InstallPairOutcome = throw UnsupportedOperationException("D244/F1 not implemented")
+ * never allocates, never inspects files here. A record without a present install,
+ * or an install no record names, never pairs. */
+fun checkInstallPair(strict:NativeInstallation.InstallationRead,record:OwnerRecordRead):InstallPairOutcome {
+    if(strict is NativeInstallation.InstallationRead.Unreadable||strict is NativeInstallation.InstallationRead.Corrupt||
+        strict is NativeInstallation.InstallationRead.LockUnavailable||record is OwnerRecordRead.Unreadable)return InstallPairOutcome.Unreadable
+    if(strict is NativeInstallation.InstallationRead.Present && record is OwnerRecordRead.Present)
+        return if(record.installationId==strict.id)InstallPairOutcome.Paired else InstallPairOutcome.Mismatched
+    if(record is OwnerRecordRead.Present)return InstallPairOutcome.Mismatched
+    return InstallPairOutcome.NoRecord
+}
 /** §4 activation lease check at bind: the OWNER binding must name this ledger epoch
  * and this D. Capability auth stays with the existing bootstrap capability checks;
  * per-attempt capability values are never persisted or compared here. */
-fun checkActivationBind(binding:OwnerActivationBinding?,ledgerEpoch:String,dbUuid:String):Unit = throw UnsupportedOperationException("D244/F1 not implemented")
+fun checkActivationBind(binding:OwnerActivationBinding?,ledgerEpoch:String,dbUuid:String):Unit {
+    if(binding==null)throw ControlError("Invalid")
+    if(binding.ledgerEpoch!=ledgerEpoch||binding.dbUuid!=dbUuid)throw ControlError("Foreign")
+}
