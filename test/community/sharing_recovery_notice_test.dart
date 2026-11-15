@@ -11,7 +11,9 @@ import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/widgets/sharing_recovery_notice.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -24,9 +26,19 @@ class _FakeGate extends CommunityGate {
 
   bool enter = false;
   bool personal = true;
+  String blockedState = 'verification_required';
+  String? writerBlock;
+  bool readFails = false;
 
   @override
   bool get canEnter => enter;
+
+  @override
+  GateState get state =>
+      GateState(state: enter ? 'ok' : blockedState, canEnter: enter);
+
+  @override
+  String? get writerConnectionBlockCode => writerBlock;
 
   @override
   bool get personalAllowed => personal;
@@ -38,6 +50,7 @@ class _FakeGate extends CommunityGate {
 
   @override
   Future<bool> refreshAfterChange() async {
+    if (readFails) return false;
     canned ??= CommunityAccountStatus.parse(statusJson());
     return true;
   }
@@ -49,6 +62,9 @@ class _FakeGate extends CommunityGate {
 class _FakeProvider extends ReportProvider {
   @override
   String get standaloneUsername => 'user1';
+
+  @override
+  AppMode get appMode => AppMode.standalone;
 }
 
 Future<void> _settle(WidgetTester tester) async {
@@ -178,5 +194,83 @@ void main() {
     expect(reasons, [ShareUploadStartReason.existingConsentRecoveryConfirmed]);
     // 확인 뒤에는 안내가 사라진다.
     expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);    await tester.pumpWidget(Container());
+  });
+
+  // 막힌 이유마다 카드가 실제로 할 일을 보인다(검수 제안 승인, 결과를 하나로 합치지 않는다).
+  Future<void> confirmCard(WidgetTester tester) async {
+    await tester.pumpWidget(cardWithEvidence());
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
+    await _settle(tester);
+  }
+
+  testWidgets('no Safety Report login: says so and opens the re-login '
+      'screen', (tester) async {
+    gate.enter = true;
+    gate.canned = CommunityAccountStatus.parse(statusJson());
+    gate.writerBlock = 'official_account_required';
+    await confirmCard(tester);
+    expect(reasons, isEmpty, reason: '연결이 막혔으면 공유를 시작했다고 끝내지 않는다');
+    expect(find.text('공유를 시작하려면 안전신문고 로그인이 필요해요.'), findsOneWidget);
+    expect(find.byKey(const Key('sharingRecoveryOpenSetup')), findsNothing);
+    final login = find.widgetWithText(FilledButton, '안전신문고 로그인하기');
+    expect(login, findsOneWidget);
+    await tester.tap(login);
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.byType(SettingsScreen), findsOneWidget, reason: '앱의 재로그인 화면');
+    expect(
+      find.text('안전신문고 재로그인'),
+      findsOneWidget,
+      reason: '열자마자 재로그인 창이 실제로 뜬다',
+    );
+    // 열린 설정 화면의 상태 확인 타이머를 흘려 보낸다.
+    await tester.pumpWidget(Container());
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('consent needed again: says so and opens sharing setup', (
+    tester,
+  ) async {
+    gate.blockedState = 'consent_required';
+    await confirmCard(tester);
+    expect(find.text('공유하려면 동의를 다시 확인해야 해요.'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '공유 설정으로 이동'), findsOneWidget);
+    expect(find.text('안전신문고 로그인하기'), findsNothing);
+  });
+
+  testWidgets('blocked by an upload-connection conflict: shows that reason, '
+      'not a start', (tester) async {
+    gate.enter = true;
+    gate.canned = CommunityAccountStatus.parse(statusJson());
+    gate.writerBlock = 'writer_conflict';
+    await confirmCard(tester);
+    expect(reasons, isEmpty);
+    expect(find.text('다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '공유 설정으로 이동'), findsOneWidget);
+  });
+
+  testWidgets('server not read: asks to press again and keeps the confirm '
+      'button', (tester) async {
+    gate.readFails = true;
+    await confirmCard(tester);
+    expect(find.text('지금은 서버를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.'), findsOneWidget);
+    expect(find.byKey(const Key('sharingRecoveryConfirm')), findsOneWidget);
+    expect(find.byKey(const Key('sharingRecoveryOpenSetup')), findsNothing);
+  });
+
+  testWidgets('a gate still checking says so instead of the generic text', (
+    tester,
+  ) async {
+    gate.blockedState = 'verification_required';
+    await confirmCard(tester);
+    expect(
+      find.text(
+        "공유 상태를 아직 확인하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('지금은 공유를 시작할 수 없는 상태예요'), findsNothing);
   });
 }
