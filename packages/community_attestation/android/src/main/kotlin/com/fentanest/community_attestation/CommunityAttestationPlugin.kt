@@ -52,15 +52,30 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         app = binding.applicationContext
         campaignChannel = CampaignControlChannel(app, binding.binaryMessenger)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
+        TransferDecisiveEvidence.install()
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        runCatching { OwnershipPublicationFence.releaseEngine(engineId) }
+        // The decisive reader is process lifetime: detaching one engine must not clear it.
         campaignChannel?.detach(); campaignChannel = null
         channel?.setMethodCallHandler(null); channel = null
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
+        if(call.method=="admitDiagnostics") {
+            val session=campaignChannel?.completionSession
+            if(session==null){result.error("Unavailable","Unavailable",codec(controlV2ErrorEnvelope("Unavailable",true)));return}
+            val input=try {call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL}catch(_:Exception){result.error("Invalid","Invalid",codec(controlV2ErrorEnvelope("Invalid",true)));return}
+            if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input)){result.error("Invalid","Invalid",codec(controlV2ErrorEnvelope("Invalid",true)));return}
+            session.submit {
+                try {
+                    session.requireDiagnosticBudgetReceiver()
+                    val admitted=CommunityBackgroundWorker.admitDiagnostics(app)
+                    main.post {result.success(mapOf("admitted" to admitted))}
+                }catch(e:Exception){val code=(e as? ControlError)?.code ?: "Fault";main.post {result.error(code,code,codec(controlV2ErrorEnvelope(code,true)))}}
+            }
+            return
+        }
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "cancelDiagnostics", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
         (if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io).execute {
@@ -93,6 +108,11 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
                         call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false)
                     "cancelWork" -> { require(!(call.argument<String>("unique") ?: "").startsWith("ccw:")) { "campaign_control_required" }; androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
+                    "cancelDiagnostics" -> {
+                        val args=call.arguments
+                        require(args==null || args is Map<*,*> && args.isEmpty()) { "diagnostics_cancel_args_invalid" }
+                        CommunityBackgroundWorker.cancelDiagnostics(app)
+                    }
                     "key" -> runtime.key()
                     "sign" -> runtime.sign(call.argument<ByteArray>("bytes") ?: error("bytes_required"))
                     "token" -> runtime.token(

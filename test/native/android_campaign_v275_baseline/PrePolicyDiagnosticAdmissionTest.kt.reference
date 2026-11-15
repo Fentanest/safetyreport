@@ -1,0 +1,11 @@
+// Superseded by D204: wake must reach Dart sharing policy before Native budget.
+    @Test fun oldQueuedDiagnosticIsDeferredBeforeCreatingAnEngine() {
+        val before=System.currentTimeMillis()
+        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
+            .putLong("diagnostics_last_engine",System.currentTimeMillis()).commit()
+        val worker=TestListenableWorkerBuilder<CommunityBackgroundWorker>(app)
+            .setInputData(Data.Builder().putString("task",CommunityBackgroundWorker.DIAGNOSTICS_TASK).build()).build()
+        assertEquals(ListenableWorker.Result.success(),worker.startWork().get(5,TimeUnit.SECONDS))
+        val next=WorkManager.getInstance(app).getWorkInfosByTag("community-task:${CommunityBackgroundWorker.DIAGNOSTICS_TASK}").get().single { !it.state.isFinished }
+        assertTrue(next.nextScheduleTimeMillis >= before+TimeUnit.MINUTES.toMillis(15))
+    }

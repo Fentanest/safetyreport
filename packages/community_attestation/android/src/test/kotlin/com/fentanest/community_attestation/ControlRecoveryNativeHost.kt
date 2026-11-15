@@ -1,0 +1,155 @@
+package com.fentanest.community_attestation
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Looper
+import io.flutter.plugin.common.*
+import org.json.JSONObject
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+import org.robolectric.shadows.ShadowApplication
+import java.io.File
+import java.nio.ByteBuffer
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** CLI runs the real Android channel/store in Robolectric; independent process, never a fake restart. */
+object ControlRecoveryNativeHostMain {
+    @JvmStatic fun main(args:Array<String>) {
+        require(args.size==2);System.setProperty("recovery.host.root",File(args[0]).absolutePath);System.setProperty("recovery.host.artifact",File(args[1]).absolutePath)
+        System.setOut(System.err) // framework/app logs are never JSON protocol lines
+        val result=org.junit.runner.JUnitCore().run(ControlRecoveryNativeHostFixture::class.java)
+        if(!result.wasSuccessful()){result.failures.forEach {System.err.println(it.trace)};kotlin.system.exitProcess(1)}
+        kotlin.system.exitProcess(0)
+    }
+}
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28],manifest=Config.NONE)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class ControlRecoveryNativeHostFixture {
+    @Test fun serve() {
+        org.junit.Assume.assumeNotNull(System.getProperty("recovery.host.root"))
+        val repo=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"test/native/android_campaign_host/host-inputs.json").isFile}
+        CampaignHostArtifact.requireCurrent(repo,File(requireNotNull(System.getProperty("recovery.host.artifact"))))
+        val directory=File(requireNotNull(System.getProperty("recovery.host.root"))).also {it.mkdirs()}
+        val app=RuntimeEnvironment.getApplication();val context=object:ContextWrapper(app){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=directory}
+        installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        // Explicit host-only JCA store backed by a real public-JWK fixture file.
+        // It emulates certificate retrieval, never Android hardware or a source verdict.
+        val runtime=AttestationRuntime.get(context)
+        runtime.inspectionKeyStoreForTest={
+            val store=java.security.KeyStore.getInstance("JKS").apply {load(null,null)}
+            val file=File(directory,"recovery-host-public-jwk.json")
+            if(file.exists()) {
+                val jwk=ControlRecoveryJson.objectFrom(file.readBytes())
+                require(controlV2Matches(controlV2Schemas.getJSONObject("existingPublicKeyJwk"),jwk))
+                val parameters=java.security.AlgorithmParameters.getInstance("EC").apply {init(java.security.spec.ECGenParameterSpec("secp256r1"))}.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
+                fun coordinate(key:String)=java.math.BigInteger(1,java.util.Base64.getUrlDecoder().decode(jwk.text(key)))
+                val key=java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.ECPublicKeySpec(java.security.spec.ECPoint(coordinate("x"),coordinate("y")),parameters))
+                val cert=object:java.security.cert.Certificate("HOST_PUBLIC_KEY_FIXTURE") {
+                    override fun getEncoded()=key.encoded
+                    override fun getPublicKey()=key
+                    override fun verify(other:java.security.PublicKey){throw UnsupportedOperationException("fixture certificate")}
+                    override fun verify(other:java.security.PublicKey,provider:String){throw UnsupportedOperationException("fixture certificate")}
+                    override fun toString()="host-only existing public key"
+                }
+                store.setCertificateEntry("community_attestation_ec_v1",cert)
+            }
+            store
+        }
+        val wire=java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out),true,"UTF-8")
+        val sessions=linkedMapOf<String,HostSession>()
+        var progress:CompletionHostPort?=null
+        fun published()=CampaignControl::class.java.getDeclaredField("instance").apply {isAccessible=true}.get(null) as? CampaignLedger
+        fun create(kind:String,task:String?):HostSession {
+            val session=when(kind){"engine"->NativeCompletionSession.engine();"worker"->NativeCompletionSession.worker(uuid(),task);else->invalid()}
+            CampaignControl.completionContext.set(session)
+            val messenger=Messenger {event,ack ->requireNotNull(progress).capture(event,ack)}
+            val channel=try{CampaignControlChannel(context,messenger)}finally{CampaignControl.completionContext.remove()}
+            return HostSession(session,channel,messenger,task).also {sessions[session.sessionId]=it}
+        }
+        val selected=java.util.concurrent.atomic.AtomicReference(create("engine",null))
+        fun current()=selected.get()
+        progress=CompletionHostPort({current().session},{wire.println(it.toString());wire.flush()},false)
+        fun snapshot():JSONObject {
+            val ledger=published()
+            val rows=ledger?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}}
+            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current().session.describe(),"activeSessionCount" to sessions.size,"controlState" to current().session.nativeControlSnapshot())
+        }
+        fun serial(body:()->JSONObject):JSONObject {
+            val reply=java.util.concurrent.CompletableFuture<JSONObject>();current().session.submit {try{reply.complete(body())}catch(e:Throwable){reply.completeExceptionally(e)}}
+            return try{reply.get(20,TimeUnit.SECONDS)}catch(e:java.util.concurrent.ExecutionException){throw (e.cause ?: e)}
+        }
+        try {
+            progress.commands {shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10))}.forEach {command ->
+                var lifecycle=false
+                val response=try {
+                    require(!command.has("expect"));val op=if(command.optString("method").startsWith("worker."))command.text("method") else command.optString("op")
+                    when(op) {
+                        "new_session"->{
+                            val finished=sessions.values.filter {it.session.scopeClosed};for(old in finished){old.channel.detach();sessions.remove(old.session.sessionId)}
+                            selected.set(create(command.text("kind"),command.optString("task").takeIf {it.isNotEmpty()}));snapshot()
+                        }
+                        "use_session"->{selected.set(sessions[command.text("sessionId")] ?: throw ControlError("Foreign"));snapshot()}
+                        "snapshot","currentSession","current_session"->snapshot()
+                        "stop_admission"->serial {current().session.stopAdmission();snapshot()}
+                        "clock"->{shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(command.number("by")));obj("advanced" to command.number("by"))}
+                        "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)
+                        "worker.ready","worker_ready"->{lifecycle=true;serial {current().session.ready(current().task ?: throw ControlError("CompletionMismatch"))}}
+                        "worker.finish","worker_finish"->{lifecycle=true;serial {current().session.workerFinish(command.getJSONObject("args"))}}
+                        "native_request"->{
+                            if(current().session.root==null)current().messenger.invoke("status",obj("protocol" to 2))
+                            serial {
+                            val a=current().session.root ?: throw ControlError("CompletionUnavailable");val args=command.getJSONObject("args");val method=args.text("businessMethod")
+                            current().session.assertOrdinary("stageRequest",obj("ticket" to obj("lane" to controlV2Lane(method))))
+                            val result=current().session.boundLedger!!.v2.nativeRequest(a,method,args.getJSONObject("payload"))
+                            obj("disposition" to "AcceptedMine","accepted" to true,"grant" to false,"reply" to obj("businessMethod" to method,"result" to result))
+                            }
+                        }
+                        "import_existing_public_key"->{
+                            val value=command.getJSONObject("publicKeyJwk")
+                            require(controlV2Matches(controlV2Schemas.getJSONObject("existingPublicKeyJwk"),value))
+                            java.io.FileOutputStream(File(directory,"recovery-host-public-jwk.json")).use {it.write(canonical(value).toByteArray());it.fd.sync()}
+                            obj("imported" to true)
+                        }
+                        "allocate_sequence"->{obj("current" to runtime.nextSequence(command.text("scopeHash")))}
+                        "inject_tx_failure"->{if(command.text("businessMethod")!="releaseStop" || command.text("point")!="before_receipt")throw ControlError("Unsupported");(published() ?: throw ControlError("CompletionUnavailable")).v2.failNextReleaseStopForTest=true;obj("ok" to true)}
+                        "restart","golden_reset","golden_action"->throw ControlError("Unsupported") // real restart means a new OS process
+                        else->{val method=if(op in setOf("attach","status"))"status" else command.text("method");lifecycle=method in setOf("finishOwnedScope","recoverControl");current().messenger.invoke(method,if(op in setOf("attach","status"))obj("protocol" to 2) else command.getJSONObject("args"))}
+                    }
+                }catch(error:Exception) {
+                    val cause=if(error is java.util.concurrent.ExecutionException)error.cause ?: error else error
+                    if(cause is FlutterException)(cause.details as? Map<*,*>)?.let {JSONObject(it)} ?: controlV2ErrorEnvelope(cause.code,lifecycle)
+                    else controlV2ErrorEnvelope((cause as? ControlError)?.code ?: "Fault",lifecycle)
+                }
+                wire.println(response.toString());wire.flush()
+            }
+        }finally {
+            progress.close()
+            sessions.values.forEach {it.channel.detach();it.session.serial.shutdown();it.session.serial.awaitTermination(5,TimeUnit.SECONDS)}
+            published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
+        }
+    }
+    private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?)
+    private class Messenger(private val capture:(JSONObject,(JSONObject?)->Unit)->Unit):BinaryMessenger {
+        private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
+        override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
+        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {
+            val call=StandardMethodCodec.INSTANCE.decodeMethodCall(message!!.duplicate().apply {flip()});check(call.method=="completionProgress")
+            capture(JSONObject(call.arguments as Map<*,*>)){ack ->callback!!.reply(StandardMethodCodec.INSTANCE.encodeSuccessEnvelope(codec(ack)).apply {flip()})}
+        }
+        override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
+        fun invoke(method:String,args:JSONObject):JSONObject {
+            val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
+            handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
+            val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
+            while(System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(it);return JSONObject(value as Map<*,*>)}}
+            throw ControlError("StorageWait")
+        }
+    }
+}

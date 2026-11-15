@@ -54,6 +54,25 @@ internal object AndroidStateIo : StateIo {
     }
 }
 
+/** Write-free strict read of the committed value. No repair, rename, remove,
+ * sync, witness change or old-reader call. Single place for the AtomicFile
+ * selection/validation rules (F8: not duplicated into NativeInstallation). */
+sealed interface ExistingPeek {
+    data object Absent : ExistingPeek
+    data class Committed(val bytes:ByteArray,val source:String,val pendingNew:Boolean) : ExistingPeek
+    data object LoneNew : ExistingPeek
+    data object Invalid : ExistingPeek
+    data object IoFailed : ExistingPeek
+}
+
+/** 0 = absent, 1 = regular file, 2 = directory/special, 3 = symlink (final component). */
+internal fun File.peekKind():Int {
+    try { if(canonicalFile.name!=name)return 3 } catch(e:java.io.IOException) { throw e }
+    if(!exists())return 0
+    if(!isFile)return 2
+    return 1
+}
+
 /** Checked IO used by native state producers; business locks stay in callers.
  * base/.bak/.new paths and caller bytes stay compatible with API24+ AtomicFile.
  * The caller supplies validation and its actual old reader (no serialization here).
@@ -66,6 +85,11 @@ class CheckedAtomicState internal constructor(
     private val verifyPath: (File) -> Unit = { StoragePaths.within(base.parentFile!!, it) },
     firstCreationRole:String?=null,
 ) {
+    companion object {
+        /** Peek-only instance. peekCommitted/peekMarker never invoke proof or io;
+         * mutating read/write on this instance would skip scope proof. */
+        fun forPeek(base:File,role:String?=null):CheckedAtomicState = CheckedAtomicState(base,{},firstCreationRole=role)
+    }
     private val creation=firstCreationRole?.let {FirstCreationEvidence(base,it,proof,io,verifyPath)}
     fun read(validate: (ByteArray) -> Unit): ByteArray? = read(validate) {
         android.util.AtomicFile(base).openRead().use { it.readBytes() }
@@ -78,6 +102,33 @@ class CheckedAtomicState internal constructor(
     },true)
     private val backup = File(base.path + ".bak")
     private val fresh = File(base.path + ".new")
+    /** Strict committed-value read. Backup wins over base; a lone .new is
+     * indeterminate, never zero. A newer invalid backup never falls back to base. */
+    fun peekCommitted(validate:(ByteArray)->Unit):ExistingPeek {
+        try { for(file in listOf(base,backup,fresh))verifyPath(file) }
+        catch(e:IllegalArgumentException) {return ExistingPeek.Invalid}
+        catch(e:java.io.IOException) {return ExistingPeek.IoFailed}
+        val state=try {listOf(base,backup,fresh).map {it.peekKind()}}catch(e:java.io.IOException){return ExistingPeek.IoFailed}
+        if(state.any {it==3}||state[0]==2||state[1]==2||state[2]==2)return ExistingPeek.Invalid
+        val committed=if(state[1]==1)1 else if(state[0]==1)0 else -1
+        if(committed<0)return if(state[2]==1)ExistingPeek.LoneNew else ExistingPeek.Absent
+        val bytes=try {(if(committed==1)backup else base).readBytes()}catch(e:java.io.IOException){return ExistingPeek.IoFailed}
+        try {validate(bytes)}catch(e:RuntimeException){return ExistingPeek.Invalid}
+        return ExistingPeek.Committed(bytes,if(committed==1)"bak" else "base",state[2]==1)
+    }
+    /** Strict marker read. Delegates to FirstCreationEvidence; a role-less instance
+     * expects no marker family at all. */
+    fun peekMarker():MarkerPeek {
+        val creation=creation
+        if(creation==null) {
+            val orphans=listOf(".creation.json",".creation.json.new",".creation.json.bak").map {File(base.path+it)}
+            try {for(f in orphans)verifyPath(f)}catch(e:IllegalArgumentException){return MarkerPeek.Invalid}
+            catch(e:java.io.IOException){return MarkerPeek.IoFailed}
+            return try {if(orphans.any {it.exists()})MarkerPeek.Invalid else MarkerPeek.Absent}
+            catch(e:SecurityException){MarkerPeek.IoFailed}
+        }
+        return creation.peekMarker()
+    }
     private fun paths() {
         proof()
         for (file in listOf(base, backup, fresh)) verifyPath(file)

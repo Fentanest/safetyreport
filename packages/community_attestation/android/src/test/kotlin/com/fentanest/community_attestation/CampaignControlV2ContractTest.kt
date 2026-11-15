@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk=[28],manifest=org.robolectric.annotation.Config.NONE)
 class CampaignControlV2ContractTest {
-    private fun folder():File = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+    private fun folder():File = generateSequence(File(System.getProperty("user.dir")!!)) { it.parentFile }
         .map { File(it,"contracts/campaign-control-v2") }.first { it.isDirectory }
     private fun asset(name:String)=JSONObject(File(folder(),name).readText())
     @Test fun commonCodecBindsLaneAndExactUtf8Integer() {
@@ -30,7 +30,7 @@ class CampaignControlV2ContractTest {
                 val mac=Mac.getInstance("HmacSHA256").apply {init(SecretKeySpec(key,"HmacSHA256"))}
                     .doFinal(bytes).joinToString("") {"%02x".format(it)}
                 assertEquals(c.getString("hmacSha256"),mac)
-                val token="ct2."+Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)+"."+mac
+                val token="ct2."+base64Url(bytes)+"."+mac
                 assertEquals(c.getString("ticket"),token);tickets.add(token)
             }
             if(c.has("sha256"))assertEquals(c.getString("sha256"),MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {"%02x".format(it)})
@@ -39,8 +39,8 @@ class CampaignControlV2ContractTest {
     }
     @Test fun exactMethodsAndSlots() {
         val s=asset("schema.json")
-        assertEquals(32,s.getJSONObject("x-businessMethods").length())
-        assertEquals("settle",s.getJSONObject("x-businessMethods").getJSONObject("endUnitWithOutcome").getString("lane"))
+        assertEquals(24,s.getJSONObject("x-businessMethods").length())
+        assertFalse(s.getJSONObject("x-businessMethods").has("endUnitWithOutcome"))
         assertEquals(4,s.getJSONObject("x-rules").getInt("producerSlotsPerRoot"))
         assertEquals(2,s.getJSONObject("x-rules").getInt("laneHeadsPerRoot"))
     }

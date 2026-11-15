@@ -32,8 +32,16 @@ cp = os.pathsep.join(str(out / name) for name in manifest if name.endswith('.jar
 java = shutil.which('java')
 assert java, 'Java17+ required'
 native = root / 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation'
-sources = [str(p) for p in Path(__file__).parent.glob('*.kt')]
-sources += [str(native / n) for n in ['CampaignLedger.kt', 'CampaignInput.kt']]
+# Pin the defect baseline to the implementation's starting commit. Future v2 code
+# must not silently change the source on which the v1 defect assertions run.
+source_dir = out / 'v275-source'
+source_dir.mkdir(exist_ok=True)
+sources = [str(Path(__file__).parent / n) for n in ['ContentValues.kt', 'Cursor.kt', 'SQLiteDatabase.kt', 'CapacityBaseline.kt']]
+for name in ['CampaignLedger.kt', 'CampaignInput.kt']:
+    target = source_dir / name
+    relative = 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/' + name
+    target.write_bytes(subprocess.check_output(['git', '-C', str(root), 'show', 'bd6f0755cefc09e93aa8840af7f839cbdbb30fbf:' + relative]))
+    sources.append(str(target))
 jar = out / 'capacity-baseline.jar'
 subprocess.run([java, '-XX:ActiveProcessorCount=2', '-Xmx512m', '-cp', cp,
     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',

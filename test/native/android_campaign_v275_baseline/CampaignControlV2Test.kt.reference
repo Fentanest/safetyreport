@@ -63,7 +63,7 @@ class CampaignControlV2Test {
         assertEquals(before+1,status().number("evaluationReqSeq"));assertEquals(1,count("operation_receipt"));assertEquals(0,count("evaluation_event"))
         rejected("InvalidTransition"){rpc("ackRequest",obj("handle" to h))}
         consumeAck(h);assertEquals(0,count("operation_receipt"));assertEquals("AlreadyAcked",rpc("ackRequest",obj("handle" to h)).text("disposition"))
-        assertEquals("RetiredMine",rpc("executeRequest",obj("handle" to h)).text("disposition"));assertEquals("RetiredMine",stage(t,"requestEvaluation",obj("dbUuid" to database),h.number("seq")).text("disposition"))
+        rejected("Retired"){rpc("executeRequest",obj("handle" to h))};assertEquals("RetiredMine",stage(t,"requestEvaluation",obj("dbUuid" to database),h.number("seq")).text("disposition"))
         assertEquals(before+1,status().number("evaluationReqSeq"))
     }
     @Test fun nativeSequenceIsIndependentOfFirstDartOrdinalAndObservationRace() {
@@ -101,12 +101,110 @@ class CampaignControlV2Test {
             messenger.invoke("ackRequest",mapOf("handle" to h));assertEquals(0,count("operation_receipt"))
         }finally {channel.detach()}
     }
+    @Test fun terminalResourceGcWaitsForAckAndNeverCollectsRunningResources() {
+        bind()
+        val driver=command("enterOrCoalesceDriver",obj("dbUuid" to database)).text("handle")
+        assertTrue(command("enterUnit",obj("handle" to driver)).flag("grant"))
+        val child=command("reserveUnit",obj("dbUuid" to database,"parentHandle" to driver,"unit" to "U-R","covered" to true,"outcomeRequired" to false)).text("handle")
+        command("enterUnit",obj("handle" to child))
+        val permit=command("beginWrite",obj("handle" to child,"dbUuid" to database)).text("permitId")
+        command("enterWrite",obj("permitId" to permit));assertEquals(2,count("participant"));assertEquals(1,count("permit"))
+        val close=stage(ticket("settle"),"actualTxnEnd",obj("permitId" to permit)).getJSONObject("handle")
+        rpc("executeRequest",obj("handle" to close));assertEquals(1,count("permit"))
+        consumeAck(close);assertEquals(0,count("permit"));assertEquals(2,count("participant"))
+        command("end",obj("handle" to child));assertEquals(1,count("participant"))
+        command("finishDriverWithoutPlan",obj("handle" to driver,"resourcesEnded" to true,"outcome" to "yield"))
+        assertEquals(0,count("participant"));assertEquals(0,count("operation_receipt"));assertEquals(0,count("evaluation_event"))
+        assertEquals(0,count("intent"));assertEquals(0,count("delivery")) // settle writes demand, never indirectly allocates
+    }
+    @Test fun confirmedRollbackPreservesPreparedHeadAndCursorThenSameHandleExecutesOnce() {
+        bind();val before=status().number("evaluationReqSeq")
+        val h=stage(ticket(),"requestEvaluation",obj("dbUuid" to database)).getJSONObject("handle")
+        val through=status().getJSONObject("lanes").getJSONObject("work").number("acceptedThrough")
+        l.v2.beforeReceiptForTest={throw ControlError("CapacityWait")}
+        rejected("CapacityWait"){rpc("executeRequest",obj("handle" to h))}
+        assertEquals(before,status().number("evaluationReqSeq"));assertEquals(through,status().getJSONObject("lanes").getJSONObject("work").number("acceptedThrough"))
+        assertEquals(1,count("request_head"));assertEquals(0,count("operation_receipt"))
+        l.v2.beforeReceiptForTest=null
+        rpc("executeRequest",obj("handle" to h));consumeAck(h);assertEquals(before+1,status().number("evaluationReqSeq"))
+    }
+    @Test fun v1FullHistoryMigratesAtomicallyWithoutChangingDurableWorkOrBackoff() {
+        bind();val epoch=status().text("ledgerEpoch");val process=l.processEpoch
+        val c=l.v2Read("control","1")!!.put("schemaVersion",1).put("nextSeq",19L)
+        l.v2Transaction {
+            l.v2Write("control","1",c)
+            l.v2Write("unit_retry","backoff",obj("id" to "backoff","dbUuid" to database,"noProgressCount" to 3L,"retryAtMs" to 9000000L))
+            repeat(20000) {i ->l.v2Write("operation_receipt","legacy-$i",obj("id" to "legacy-$i"))}
+        }
+        assertTrue(status().flag("capacityWait"))
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{1000L},{1000000L});a=l.v2.attach(uuid())
+        assertEquals(epoch,status().text("ledgerEpoch"));assertNotEquals(process,l.processEpoch)
+        assertEquals(2L,l.v2Read("control","1")!!.number("schemaVersion"));assertEquals(19L,l.v2Read("control","1")!!.number("nextSeq"))
+        assertEquals(3L,l.v2Read("unit_retry","backoff")!!.number("noProgressCount"));assertEquals(9000000L,l.v2Read("unit_retry","backoff")!!.number("retryAtMs"))
+        assertEquals("Recovering",status().text("health"));assertFalse(status().flag("capacityWait"));assertEquals(0,count("operation_receipt"))
+    }
+    @Test fun oldValidTicketGetsNewV2AuthorityAndExactlyOneEntryAfterMigration() {
+        bind()
+        val driver=command("enterOrCoalesceDriver",obj("dbUuid" to database)).text("handle")
+        command("enterUnit",obj("handle" to driver))
+        val planner=command("acquirePlanner",obj("handle" to driver))
+        val plan=command("finishDriverWithPlan",obj("handle" to driver,"dbUuid" to database,"semantic" to "Ready","sampleNowMs" to 1000000L,
+            "constraints" to obj("batteryNotLow" to false),"sampleRevision" to planner.number("sampleRevision"),"resourcesEnded" to true))
+        val ticket=plan.getJSONObject("ticket")
+        l.v2Transaction {l.v2Write("control","1",l.v2Read("control","1")!!.put("schemaVersion",1))}
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{1000L},{1000000L});a=l.v2.attach(uuid());bind()
+        val claimed=l.claimV2(ticket,a);assertEquals("Reserved",claimed.text("code"))
+        var bodies=0
+        if(command("enterUnit",obj("handle" to claimed.text("handle"))).flag("grant"))bodies++
+        assertEquals("AlreadyClaimed",l.claimV2(ticket,a).text("code"))
+        assertFalse(command("enterUnit",obj("handle" to claimed.text("handle"))).flag("grant"));assertEquals(1,bodies)
+        l.v2.closeAdmission(a)
+        rejected("InvalidTransition"){l.claimV2(ticket,a)}
+    }
+    @Test fun realTwentyThousandReservedReceiptsStillSettleAndReuseSlotsInSameProcess() {
+        bind()
+        val driver=command("enterOrCoalesceDriver",obj("dbUuid" to database)).text("handle");command("enterUnit",obj("handle" to driver))
+        val permit=command("beginWrite",obj("handle" to driver,"dbUuid" to database)).text("permitId");command("enterWrite",obj("permitId" to permit))
+        val work=stage(ticket(),"requestEvaluation",obj("dbUuid" to database)).getJSONObject("handle");rpc("executeRequest",obj("handle" to work))
+        db.beginTransaction()
+        try {
+            val rootInsert=db.compileStatement("INSERT INTO request_stream(id,body) VALUES(?,?)")
+            val producerInsert=db.compileStatement("INSERT INTO request_producer(id,body) VALUES(?,?)")
+            try {
+                repeat(10000-count("request_stream")) {
+                    val root=uuid();rootInsert.bindString(1,root);rootInsert.bindString(2,obj("id" to root,"engineId" to uuid(),"generation" to 1L,"work" to 1L,"settle" to 1L).toString());rootInsert.executeInsert();rootInsert.clearBindings()
+                    for(producer in listOf("dartRoot","nativeDispatcher")) {
+                        val id="$root:$producer";producerInsert.bindString(1,id);producerInsert.bindString(2,obj("id" to id,"work" to obj("issued" to 1L,"retired" to 0L),"settle" to obj("issued" to 1L,"retired" to 0L)).toString());producerInsert.executeInsert();producerInsert.clearBindings()
+                    }
+                }
+            }finally {rootInsert.close();producerInsert.close()}
+            val roots=db.rawQuery("SELECT id FROM request_stream",null).use {cursor ->buildList {while(cursor.moveToNext())add(cursor.getString(0))}}
+            val receiptInsert=db.compileStatement("INSERT INTO operation_receipt(id,body) VALUES(?,?)")
+            try {
+                for(root in roots)if(root!=a.rootId)for(lane in listOf("work","settle")) {
+                    val id="$root:$lane";receiptInsert.bindString(1,id);receiptInsert.bindString(2,obj("id" to id,"method" to "requestEvaluation","refs" to org.json.JSONArray(),"pinned" to false,"consumed" to false,
+                        "result" to obj("code" to "Ready","grant" to false,"replayed" to false)).toString());receiptInsert.executeInsert();receiptInsert.clearBindings()
+                }
+            }finally {receiptInsert.close()}
+            db.setTransactionSuccessful()
+        }finally {db.endTransaction()}
+        assertEquals(10000,count("request_stream"));assertEquals(20000,count("request_producer"));assertEquals(19999,count("operation_receipt"))
+        val sameProcess=l.processEpoch
+        val settle=stage(ticket("settle"),"actualTxnEnd",obj("permitId" to permit)).getJSONObject("handle")
+        assertEquals("Closed",rpc("executeRequest",obj("handle" to settle)).getJSONObject("reply").getJSONObject("result").text("code"))
+        assertEquals(20000,count("operation_receipt"));assertTrue(status().flag("capacityWait"))
+        rejected("CapacityWait"){l.v2.attach(uuid())}
+        assertEquals("Closed",rpc("executeRequest",obj("handle" to settle)).getJSONObject("reply").getJSONObject("result").text("code"))
+        consumeAck(settle);assertFalse(status().flag("capacityWait"));consumeAck(work)
+        command("requestEvaluation",obj("dbUuid" to database));assertEquals(sameProcess,l.processEpoch)
+        assertEquals(19998,count("operation_receipt"));assertEquals(0,count("permit"))
+    }
     private class Messenger:BinaryMessenger {
         private var handler:BinaryMessenger.BinaryMessageHandler?=null
         override fun send(channel:String,message:ByteBuffer?) {throw AssertionError("unexpected native send")}
         override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {throw AssertionError("unexpected native send")}
         override fun setMessageHandler(channel:String,h:BinaryMessenger.BinaryMessageHandler?) {
-            assertEquals("com.fentanest.mysafetyreport/campaign_control_v2",channel);handler=h
+            if(channel=="com.fentanest.mysafetyreport/campaign_control_v2")handler=h
         }
         private fun envelope(m:String,args:Map<String,Any?>):ByteBuffer {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(m,args));encoded.flip()

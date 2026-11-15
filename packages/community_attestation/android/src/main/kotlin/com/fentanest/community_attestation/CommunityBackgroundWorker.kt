@@ -20,16 +20,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Fixed entrypoint shared by status, upload, login-check and old task-name dispatch. */
 class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : ListenableWorker(context, params) {
     private val main = Handler(Looper.getMainLooper())
-    private val finished = AtomicBoolean(false)
-    private var engine: FlutterEngine? = null
+    private val workResultSent=AtomicBoolean(false)
+    private val engineDestroyed=AtomicBoolean(false)
+    private var engine:OwnedWorkerEngine?=null
+    private var completionSession:NativeCompletionSession?=null
+    private var entryMayHaveStarted=false
     companion object {
+        internal var recordObserverForTest:(()->Unit)?=null
+        internal var engineFactoryForTest:((Context)->OwnedWorkerEngine)?=null
         const val CONTROL = "com.fentanest.mysafetyreport/community_work"
         const val DIAGNOSTICS_TASK = "community-diagnostics-v1"
+        const val DIAGNOSTICS_TAG = "community-task:$DIAGNOSTICS_TASK"
         private val diagnosticsIntervalMs = TimeUnit.MINUTES.toMillis(15)
-        private val diagnosticsIo = Executors.newSingleThreadExecutor()
         private const val legacyDiagnosticsRetry = "community-diagnostics-retry-v1"
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
+        /** Cancel this exact task tag, including deadline-specific unique work.
+         * Completion acknowledges the WorkManager request, not an original body's actual end. */
+        internal fun cancelDiagnostics(context: Context): Map<String,Boolean> {
+            WorkManager.getInstance(context).cancelAllWorkByTag(DIAGNOSTICS_TAG).result.get()
+            return mapOf("cancelRequested" to true)
+        }
         internal fun diagnosticsRemaining(last: Long, now: Long): Long =
             if(last > 0 && now >= last) (diagnosticsIntervalMs - (now-last)).coerceAtLeast(0) else 0
 
@@ -44,7 +55,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             }
         }
 
-        /** Runs on the diagnostics executor, never the main/WorkManager executor. */
+        /** Called on the original worker serial only after Dart confirms active sharing. */
         internal fun admitDiagnostics(context: Context, now: Long = System.currentTimeMillis()): Boolean {
             val prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
             val (last,remaining)=synchronized(CommunityBackgroundWorker::class.java) {
@@ -58,7 +69,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             // periodic work, including when the caller is itself a retry Worker.
             val request=OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java)
                 .setInputData(Data.Builder().putString("task",DIAGNOSTICS_TASK).build())
-                .addTag("community-task:$DIAGNOSTICS_TASK")
+                .addTag(DIAGNOSTICS_TAG)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setInitialDelay(remaining,TimeUnit.MILLISECONDS).build()
             WorkManager.getInstance(context).enqueueUniqueWork("community-diagnostics-next-v2:$last",ExistingWorkPolicy.KEEP,request).result.get()
@@ -68,6 +79,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             return false
         }
         fun record(context: Context, task: String, run: String, outcome: String) {
+            recordObserverForTest?.invoke()
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("last:$task", JSONObject()
                 .put("task",task).put("run_id",run).put("outcome",outcome).put("at_ms",System.currentTimeMillis()).toString()).commit()
         }
@@ -78,7 +90,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             return mapOf("last_at_ms" to latest?.optLong("at_ms"),"last_outcome" to latest?.optString("outcome"),"next_at_ms" to next)
         }
         fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean): Map<String, Any> {
-            require(task != "community-campaign-wake" && !unique.startsWith("ccw:")) { "campaign_control_required" }
+            require(!RetiredCampaignWork.isRetiredRegistration(unique,task)) { "feature_retired" }
             require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(unique) && Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
             require(delay >= 0 && (frequency == null || frequency >= TimeUnit.MINUTES.toMillis(15)))
             val manager = WorkManager.getInstance(context)
@@ -113,60 +125,106 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     }
     override fun startWork(): ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { completion ->
         val task = inputData.getString("task") ?: "unknown"
-        if(task=="community-campaign-wake") {
-            CampaignControl.io.execute { completion.set(if(CampaignControl.legacyWake(applicationContext))Result.success() else Result.retry()) }
-            return@getFuture "legacy-campaign-rejected"
+        // Must precede registration, record(), ledger access and engine construction.
+        if(RetiredCampaignWork.isRetiredTask(task)) {
+            completion.set(Result.success())
+            return@getFuture "retired-campaign"
+        }
+        val session=NativeCompletionSession.worker(id.toString(),task);completionSession=session
+        fun report(outcome:String) {
+            if(!workResultSent.compareAndSet(false,true))return
+            record(applicationContext,task,id.toString(),outcome)
+            completion.set(when(outcome) {
+                "bootstrap_failed","bootstrap_required"->Result.retry()
+                "unknown_task"->Result.failure()
+                else->Result.success(Data.Builder().putString("outcome",outcome).build())
+            })
+        }
+        fun destroyConfirmed() {
+            if(!engineDestroyed.compareAndSet(false,true))return
+            engine?.let {MethodChannel(it.messenger,CONTROL).setMethodCallHandler(null);it.destroy()};engine=null
+            CampaignControl.runningWorkers.remove(session.engineId)
         }
         fun launchEngine() {
-            fun finish(outcome: String) {
-                if(!finished.compareAndSet(false,true))return
-                record(applicationContext,task,id.toString(),outcome)
-                main.post {
-                    engine?.destroy();engine=null
-                    completion.set(when(outcome) {
-                        "bootstrap_failed", "bootstrap_required" -> Result.retry()
-                        "unknown_task" -> Result.failure()
-                        else -> Result.success(Data.Builder().putString("outcome",outcome).build())
-                    })
-                }
-            }
             record(applicationContext,task,id.toString(),"started")
             main.post {
                 try {
-                    val loader=FlutterInjector.instance().flutterLoader()
-                    loader.startInitialization(applicationContext);loader.ensureInitializationComplete(applicationContext,null)
-                    if(isStopped){finish("interrupted");return@post}
-                    val flutter=FlutterEngine(applicationContext);engine=flutter
-                    MethodChannel(flutter.dartExecutor.binaryMessenger,CONTROL).setMethodCallHandler { call,reply ->
-                        when(call.method) {
-                            "ready" -> reply.success(mapOf("task" to task,"run_id" to id.toString()))
-                            "finish" -> {
-                                val outcome=call.argument<String>("outcome") ?: "bootstrap_failed"
-                                if(outcome !in setOf("executed","deferred","not_eligible","bootstrap_required","unknown_task","bootstrap_failed")) { reply.error("invalid_result","invalid_result",null) }
-                                else { reply.success(null);finish(outcome) }
+                    if(isStopped) {report("bootstrap_failed");session.releaseSerialIfTerminal();return@post}
+                    CampaignControl.completionContext.set(session)
+                    val created=try {(engineFactoryForTest ?: ::FlutterOwnedWorkerEngine)(applicationContext)}finally {CampaignControl.completionContext.remove()}
+                    engine=created
+                    CampaignControl.runningWorkers[session.engineId]=this
+                    MethodChannel(created.messenger,CONTROL).setMethodCallHandler {call,reply ->
+                        if(call.method !in setOf("ready","finish","admitDiagnostics")) {reply.notImplemented();return@setMethodCallHandler}
+                        session.submit {
+                            try {
+                                val value=when(call.method) {
+                                    "ready"->{
+                                        val input=call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL
+                                        if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input))invalid()
+                                        session.ready(task)
+                                    }
+                                    "admitDiagnostics"->{
+                                        session.requireDiagnosticBudgetReceiver()
+                                        val input=call.arguments?.let {org.json.JSONObject(it as? Map<*,*> ?: invalid())} ?: org.json.JSONObject.NULL
+                                        if(!controlV2Matches(controlV2Schemas.getJSONObject("workerReadyArgs"),input))invalid()
+                                        // The original Dart dispatcher calls only after isSharingActive.
+                                        // Native does not receive, duplicate or cache a sharing verdict.
+                                        obj("admitted" to admitDiagnostics(applicationContext))
+                                    }
+                                    else->{
+                                        val args=call.arguments as? Map<*,*> ?: throw ControlError("CompletionRequired")
+                                        session.workerFinish(org.json.JSONObject(args))
+                                    }
+                                }
+                                main.post {
+                                    reply.success(codec(value))
+                                    if(call.method=="finish") {
+                                        val args=call.arguments as Map<*,*>
+                                        // Native commit is not source receipt. Keep this original
+                                        // engine/result alive until its fixed result is actually ACKed.
+                                        session.whenCompletionResultReceived {main.post {
+                                            report(args["outcome"] as String)
+                                            destroyConfirmed()
+                                        }}
+                                    }
+                                }
+                            }catch(e:Exception) {
+                                val code=(e as? ControlError)?.code ?: "Fault"
+                                main.post {reply.error(code,code,codec(controlV2ErrorEnvelope(code,true)))}
                             }
-                            else -> reply.notImplemented()
                         }
                     }
-                    flutter.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(loader.findAppBundlePath(),"communityBackgroundMain"))
-                    main.postDelayed({finish("bootstrap_failed")}, 8*60*1000L)
-                } catch(_:Exception) { finish("bootstrap_failed") }
+                    entryMayHaveStarted=true;created.start()
+                    main.postDelayed({
+                        if(!session.scopeClosed) {
+                            session.submit {session.stopAdmission()}
+                            report("bootstrap_failed") // result does not end raw work or destroy the engine
+                        }
+                    },8*60*1000L)
+                }catch(_:Exception) {
+                    report("bootstrap_failed")
+                    if(!entryMayHaveStarted && !session.rootWasEverAttached) {destroyConfirmed();session.releaseSerialIfTerminal()}
+                    // Otherwise retain the original engine/session until real completion or ProcessGone.
+                }
             }
         }
-        if(task==DIAGNOSTICS_TASK) diagnosticsIo.execute {
-            try {
-                if(admitDiagnostics(applicationContext)) launchEngine()
-                else completion.set(Result.success())
-            } catch(_:Exception) { completion.set(Result.retry()) }
-        } else launchEngine()
+        // Even diagnostics reaches Dart policy first. No pre-policy replacement work is produced here.
+        launchEngine()
         "community-fixed-entrypoint"
     }
     override fun onStopped() {
-        finished.set(true)
-        record(applicationContext,inputData.getString("task") ?: "unknown",id.toString(),"interrupted")
-        main.post {engine?.destroy();engine=null}
+        val task=inputData.getString("task") ?: "unknown"
+        if(RetiredCampaignWork.isRetiredTask(task)) {super.onStopped();return}
+        workResultSent.set(true)
+        val session=completionSession
+        if(session?.scopeClosed==true) {super.onStopped();return}
+        record(applicationContext,task,id.toString(),"interrupted")
+        session?.let {if(!(it.detached && !it.rootWasEverAttached))it.submit {it.stopAdmission()}}
+        // Neither WM stop nor engine destruction is a completion source.
         super.onStopped()
     }
+
 }
 
 /** Receives only the system package-replaced broadcast, never arbitrary task input. */
@@ -177,9 +235,10 @@ class CommunityPackageUpdatedReceiver : BroadcastReceiver() {
         val pending=goAsync()
         io.execute {
             try {
-                CommunityBackgroundWorker.schedule(context,CommunityBackgroundWorker.STATUS_TASK,CommunityBackgroundWorker.STATUS_TASK,TimeUnit.MINUTES.toMillis(15),0,"keep",false)
-                CommunityBackgroundWorker.schedule(context,"community-status-bootstrap-v3",CommunityBackgroundWorker.STATUS_TASK,null,0,"replace",false)
-            } catch(_:Exception) { CommunityBackgroundWorker.record(context,"bootstrap","package_update","bootstrap_failed") }
+                RetiredCampaignWork.cancelExisting(context)
+                // Existing normal jobs remain registered. New shared jobs are registered only
+                // by the sharing entry after its local choice/server checks, never by package update.
+            } catch(_:Exception) { android.util.Log.e("RetiredCampaignWork","retired work cancellation not confirmed") }
             finally {pending.finish()}
         }
     }
