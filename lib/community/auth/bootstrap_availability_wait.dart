@@ -9,9 +9,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
-/// One delivery attempt of `awaitBootstrapAvailability`; resolves with the native reply map.
+import '../campaign/control/control_v2_transport.dart'
+    show BootstrapAvailability;
+
+/// One delivery attempt of `awaitBootstrapAvailability` (the transport's typed, already-validated wake).
 typedef BootstrapAvailabilitySend =
-    Future<Map<Object?, Object?>> Function(String waiterId, int generation);
+    Future<BootstrapAvailability> Function(String waiterId, int generation);
 
 /// The logical wait ended without availability (B's own session ended, W2) or the reply was invalid.
 class BootstrapAvailabilityEnded implements Exception {
@@ -72,12 +75,9 @@ class BootstrapAvailabilityWait {
       if (outcome is _AttemptError) {
         throw BootstrapAvailabilityEnded(_code(outcome.error), outcome.error);
       }
-      final reply = outcome as Map<Object?, Object?>;
-      if (reply['disposition'] != 'BootstrapAvailable' ||
-          reply['grant'] != false ||
-          reply['waiterId'] != waiterId ||
-          reply['generation'] != generation) {
-        throw BootstrapAvailabilityEnded('Fault', reply);
+      final wake = outcome as BootstrapAvailability;
+      if (wake.waiterId != waiterId || wake.generation != generation) {
+        throw BootstrapAvailabilityEnded('Fault', wake);
       }
       return;
     }

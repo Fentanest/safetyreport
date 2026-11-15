@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 // Common auth bootstrap. A DB is opened only by the original fresh grant;
 // failed/uncertain requests and their end obligations retain one typed intent.
 import '../community_store.dart';
+import 'bootstrap_availability_wait.dart';
 import 'bootstrap_io_scope.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../campaign/control/control_channel.dart';
@@ -16,6 +18,10 @@ class ControlBootstrapResult {
   final String reason;
   final List<String> trace;
   WorkerCompletionProof? completion;
+
+  /// The original `beginBootstrap` answered Busy (another engine's capability still holds the row) and the
+  /// operation's own cleanup finished. Only this outcome waits for availability (ENGINE-ORPHAN 4.1).
+  bool busy = false;
 }
 
 class AuthControlBootstrap {
@@ -30,13 +36,44 @@ class AuthControlBootstrap {
   final String Function() newId;
   final OwnershipBroker broker;
 
+  /// ENGINE-ORPHAN 4.1 (D236 forced shutdown): when the original preparation is Busy because a lost
+  /// engine's bootstrap still drains, wait for native's wake-only `awaitBootstrapAvailability` and retry
+  /// the ORIGINAL preparation once. The wait runs OUTSIDE owned work (W1: it never holds owned
+  /// disposal), authorizes nothing and polls nothing; native wakes it when the observed row is removed.
+  /// If B's own session ends first (W2) the wait ends and the original Busy outcome is returned.
   Future<ControlBootstrapResult> run({
     WorkerSession? session,
     bool endCapabilityOnFailure = false,
-  }) => broker.runOwnedSource(
-    () =>
-        _run(session: session, endCapabilityOnFailure: endCapabilityOnFailure),
-  );
+  }) async {
+    Future<ControlBootstrapResult> once() => broker.runOwnedSource(
+      () => _run(
+        session: session,
+        endCapabilityOnFailure: endCapabilityOnFailure,
+      ),
+    );
+    final first = await once();
+    if (!first.busy) return first;
+    final wait = (debugWaitFactory ?? BootstrapAvailabilityWait.new)(
+      (waiterId, generation) => client.transport.awaitBootstrapAvailability(
+        waiterId: waiterId,
+        generation: generation,
+      ),
+    );
+    try {
+      await wait.wait(
+        waiterId: newId(),
+        generation: BootstrapAvailabilityWait.nextGeneration(),
+      );
+    } on BootstrapAvailabilityEnded {
+      return first;
+    }
+    return once();
+  }
+
+  /// Test seam for delivery-attempt timing only; production uses [BootstrapAvailabilityWait] defaults.
+  @visibleForTesting
+  static BootstrapAvailabilityWait Function(BootstrapAvailabilitySend send)?
+  debugWaitFactory;
   Future<ControlBootstrapResult> _run({
     WorkerSession? session,
     bool endCapabilityOnFailure = false,
@@ -173,7 +210,7 @@ class AuthControlBootstrap {
         return result(
           ControlBootstrapStatus.waiting,
           granted.code == 'Busy' ? 'bootstrap_no_grant' : 'bootstrap_observed',
-        );
+        )..busy = granted.code == 'Busy';
       }
       session?.bootstrapIoStarted = true;
       late String uuid;
