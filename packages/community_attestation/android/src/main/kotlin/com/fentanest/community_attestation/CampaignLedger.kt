@@ -153,6 +153,8 @@ internal class CampaignLedger private constructor(
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
     internal fun v2Delete(table:String,id:String) {if(db.delete(table,"id=?",arrayOf(id))>0)mutationRevision=inc(mutationRevision)}
     internal fun v2Count(table:String)=count(table)
+    /** ENGINE-ORPHAN §5: does any row of [table] still belong to [engine]? (inside the caller's transaction) */
+    internal fun v2AnyForEngine(table:String,engine:String)=all(table).any {it.optString("engineId")==engine}
     @Synchronized internal fun <T> v2Transaction(body:()->T):T {checkOwner();return tx {expire();body()}}
     /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
     internal fun v2Execute(method:String,payload:JSONObject,engine:String,handle:JSONObject):JSONObject {
@@ -545,7 +547,7 @@ internal class CampaignLedger private constructor(
         }
     }
     /** ENGINE-ORPHAN gate of THIS ledger (process memory). Storage reaches it through ControlBootstrapIo. */
-    internal val bootstrapGate=BootstrapIoGate {engine,capability ->detachedBootstrapDrained(engine,capability)}
+    internal val bootstrapGate=BootstrapIoGate {engine,capability ->detachedBootstrapDrained(engine,capability);v2.sourceLostDispositionFor(engine)}
     /** Native DetachedBootstrapDrained: exact original row CAS after actual rundown. Not bootstrapActualEnd: no
      * request/receipt/ACK is created for the dead consumer and bound/reset/auth data is never written. */
     @Synchronized internal fun detachedBootstrapDrained(engine:String,capability:String) {checkOwner();tx {

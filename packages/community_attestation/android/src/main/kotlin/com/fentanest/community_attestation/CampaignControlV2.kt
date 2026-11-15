@@ -353,4 +353,67 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         }
         throw ControlError("Unsupported")
     }
+
+    /** ENGINE-ORPHAN §5 (optlink-4.9) native source-lost disposition of a DETACHED engine's bootstrap-only root.
+     * A separate native transition: it never sets originalEndConfirmed/originalCloseConfirmed, never writes a
+     * participant/permit/barrier, and is never recorded as Acked. Eligibility needs POSITIVE coverage — rows 0 is
+     * necessary, not sufficient: monotone root latches clear (nonBootstrapUse / retiredUnknownLatch, set by the
+     * stage/retire transactions), no resource or bootstrap row of the engine, no callback in flight, no staged
+     * head, every remaining receipt a bootstrap-family request whose effect is proven terminal, every current or
+     * pending-cancel ticket purpose-bound to bootstrap (D240). Anything else keeps the root and its obligations.
+     * Returns true when the root was closed. Runs on the original (or process) serial. */
+    internal fun sourceLostDispositionFor(engineId:String):Boolean {
+        val result=ledger.v2Transaction {
+            val a=attachments.values.firstOrNull {it.engineId==engineId} ?: return@v2Transaction false
+            if(a.closed || !a.completionSession.detached || a.callbacksInFlight!=0)return@v2Transaction false
+            val stream=read("request_stream",a.rootId) ?: return@v2Transaction false
+            if(stream.optBoolean("nonBootstrapUse") || stream.optBoolean("retiredUnknownLatch"))return@v2Transaction false
+            val c=control()
+            if(c.optJSONObject("bootstrap")?.optString("engineId")==engineId)return@v2Transaction false
+            if(listOf("participant","permit","barrier").any {table ->ledger.v2Count(table)>0 && ledger.v2AnyForEngine(table,engineId)})return@v2Transaction false
+            val bootstrapFamily=setOf("beginBootstrap","bootstrapDbVerified","bootstrapActualEnd")
+            val receipts=mutableListOf<String>();val terminalReceipt=mutableMapOf<String,JSONObject>()
+            for(lane in listOf("work","settle")) {
+                val id=slot(a.rootId,lane)
+                if(read("request_head",id)!=null)return@v2Transaction false // staged, not executed: not terminal
+                val r=read("operation_receipt",id) ?: continue
+                val method=r.optString("method");val value=r.optJSONObject("result") ?: return@v2Transaction false
+                val terminal=method in bootstrapFamily && when(method) {
+                    "beginBootstrap"->value.optString("code")=="Busy" ||
+                        (value.optString("code")=="Granted" && c.optJSONObject("bootstrap")?.optString("id")!=value.optString("capability"))
+                    "bootstrapDbVerified"->value.optString("code")=="Ready"
+                    else->value.optString("code")=="Ended"
+                }
+                if(!terminal)return@v2Transaction false
+                receipts.add(id);terminalReceipt[lane]=r
+            }
+            val producers=listOf("dartRoot","nativeDispatcher").map {p ->p to (read("request_producer","${a.rootId}:$p") ?: return@v2Transaction false)}
+            for((_,row) in producers)for(lane in listOf("work","settle")) {
+                val state=row.getJSONObject(lane)
+                state.optJSONObject("current")?.let {cur ->
+                    // Classified only as (a) a purpose-bound bootstrap ticket never assigned, or (b) the ticket whose
+                    // own assigned request is this lane's terminal bootstrap-family receipt (staged with a bootstrap
+                    // method). An unlabelled unassigned ticket is UNKNOWN and keeps the root.
+                    val unassignedBootstrap=cur.optString("purpose")=="bootstrap" && !state.has("assignedSeq")
+                    val own=terminalReceipt[lane]?.optJSONObject("handle")
+                    val stagedBootstrap=state.has("assignedSeq") && own!=null && own.optString("producer")==cur.optString("producer") &&
+                        own.optLong("intentOrdinal",-1)==cur.optLong("intentOrdinal",-2) && own.optLong("seq",-1)==state.optLong("assignedSeq",-2)
+                    if(!unassignedBootstrap && !stagedBootstrap)return@v2Transaction false
+                }
+                state.optJSONObject("unassignedCancel")?.let {cache ->
+                    if(!cache.flag("acked") && cache.getJSONObject("ticket").optString("purpose")!="bootstrap")return@v2Transaction false
+                }
+            }
+            // Disposition (one transaction): retire proven-unassigned bootstrap tickets, clear their pins/caches as
+            // source_lost, drop terminal receipts (cursor kept in the stream until the root itself is removed),
+            // then remove producer/stream rows. Native-only bookkeeping counter, no consumer evidence forged.
+            for(id in receipts)ledger.v2Delete("operation_receipt",id)
+            for((p,_) in producers)ledger.v2Delete("request_producer","${a.rootId}:$p")
+            ledger.v2Delete("request_stream",a.rootId)
+            c.put("sourceLostDispositions",c.optLong("sourceLostDispositions")+1);write("control","1",c)
+            a.admissionClosed=true;a.closed=true;attachments.remove(a.rootId)
+            true
+        }
+        return result
+    }
 }

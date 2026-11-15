@@ -106,9 +106,13 @@ class ControlRecoveryNativeHostFixture {
                         // session-serial sealDetached/releaseSession). Then join that serial before observing.
                         "detach"->{
                             val target=current;target.channel.detach()
-                            val joined=java.util.concurrent.CompletableFuture<Unit>()
-                            try {target.session.submit {joined.complete(Unit)}}catch(_:java.util.concurrent.RejectedExecutionException){joined.complete(Unit)}
-                            joined.get(20,TimeUnit.SECONDS);snapshot()
+                            // Join twice: the seal task itself enqueues the drain/disposition tasks behind the first join.
+                            repeat(2) {
+                                val joined=java.util.concurrent.CompletableFuture<Unit>()
+                                try {target.session.submit {joined.complete(Unit)}}catch(_:java.util.concurrent.RejectedExecutionException){joined.complete(Unit)}
+                                joined.get(20,TimeUnit.SECONDS)
+                            }
+                            snapshot()
                         }
                         // ENGINE-ORPHAN vertical: the real storage plugin of the current engine (same messenger).
                         "storage_attach"->{

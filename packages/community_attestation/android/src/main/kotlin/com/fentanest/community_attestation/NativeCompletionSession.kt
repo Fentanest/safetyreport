@@ -141,6 +141,8 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
         boundLedger?.bootstrapGate?.seal(engineId) {task ->submit(task)}
         // W2: this session's availability waiter (if any) is unregistered and told unavailable.
         boundLedger?.bootstrapWaiters?.sessionEnded(this)
+        // ENGINE-ORPHAN §5: after the drain scheduled above, try the bootstrap-only root's source-lost disposition.
+        boundLedger?.let {l ->submit {l.v2.sourceLostDispositionFor(engineId)}}
     }
     fun releaseSerialIfTerminal() {if(scopeClosed || !rootWasEverAttached)serial.shutdown()}
 }
