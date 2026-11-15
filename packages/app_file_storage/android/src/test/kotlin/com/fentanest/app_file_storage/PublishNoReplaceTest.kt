@@ -895,6 +895,22 @@ class PublishNoReplaceTest {
             setOf("forControl", "forOriginalCreator"),
             PublishOwnerProofs::class.java.declaredMethods.map { it.name }.toSet(),
         )
+        // P2-1 (2회차): 하위 proof interface도 봉인되어야 한다. 공개 비봉인
+        // 하위형은 다른 모듈이 직접 구현할 수 있어 상위 봉인을 우회한다.
+        // 외부 모듈의 `object : ControlOwnerProof` 구현 시도가 컴파일 실패해야
+        // 하며, 여기서는 공개 API 표면으로 그 보장을 값 단언한다.
+        for (sub in listOf(
+            ControlOwnerProof::class.java,
+            PersonalOwnerProof::class.java,
+        )) {
+            assertTrue("not sealed: $sub", sub.isSealed)
+            val permitted = sub.permittedSubclasses ?: emptyArray()
+            assertTrue("no permitted impl: $sub", permitted.isNotEmpty())
+            assertTrue(
+                "external impl possible: $sub",
+                permitted.all { java.lang.reflect.Modifier.isPrivate(it.modifiers) },
+            )
+        }
     }
 
     @Test fun originalCreatorProof_bindsLiveRegistryOnly() {

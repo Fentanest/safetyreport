@@ -27,6 +27,26 @@ class CreationScopeRecordTest {
         )
     }
 
+    @Test fun canonicalize_resolvesSymlinkedParentWithoutFile() {
+        // P1-2: 존재하는 부모를 풀고 basename을 붙인다. 파일 유무와 무관하게
+        // 같은 키여야 한다(Dart와 동일 규칙).
+        val base = java.nio.file.Files.createTempDirectory("creation-scope-canonical-")
+        try {
+            val real = java.nio.file.Files.createDirectory(base.resolve("real")).toFile()
+            val link = base.resolve("link")
+            java.nio.file.Files.createSymbolicLink(link, real.toPath())
+            val target = java.io.File(link.toFile(), "c.db").absolutePath
+            org.junit.Assert.assertFalse(java.io.File(target).exists())
+            val before = CreationScopeRecord.canonicalize(target)
+            java.io.File(target).writeText("x")
+            val after = CreationScopeRecord.canonicalize(target)
+            org.junit.Assert.assertEquals(before, after)
+            org.junit.Assert.assertEquals(CreationScopeRecord.keyFor(before), CreationScopeRecord.keyFor(after))
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun familyNamesAreFixed() {
         assertEquals("8a34.creation-record.json", CreationScopeRecord.fileName("8a34"))
         assertEquals("8a34.creation-record.json.tmp", CreationScopeRecord.tmpName("8a34"))

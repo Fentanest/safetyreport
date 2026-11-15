@@ -67,6 +67,19 @@ void main() {
     }
   }
 
+  /// 별도 프로세스의 flock 시도 (검수자 재현 방식). 잠금이 잡혀 있으면 BLOCKED.
+  Future<String> tryExternalLock(String path) async {
+    const script = 'import fcntl,sys\n'
+        'f=open(sys.argv[1],"a")\n'
+        'try:\n'
+        ' fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n'
+        ' print("ACQUIRED")\n'
+        'except OSError:\n'
+        ' print("BLOCKED")\n';
+    final result = await Process.run('python3', ['-c', script, path]);
+    return (result.stdout as String).trim();
+  }
+
   Future<void> writeScopeRecord(String path, {bool published = false}) async {
     final canonical = await CreationScopeRecord.canonicalize(path);
     final file = await CreationScopeRecord.fileFor(canonical);
@@ -228,6 +241,26 @@ void main() {
     } finally {
       await guard.release();
     }
+  });
+
+  test('guard는 별도 프로세스의 잠금을 막는다', () async {
+    // P1-1 fail-first: acquire 뒤에도 별도 프로세스가 record 잠금을 잡을 수
+    // 있으면 exclusion이 없다. 오늘은 ACQUIRED(푼 것과 같음)로 실패한다.
+    final path = await freshTarget('lockheld');
+    await CreationScope.ensureForOpen(path);
+    final guard = await const FileCreationActivationPort().acquire(
+      logicalStore: path,
+      controlBootstrap: 'bootstrap-1',
+    );
+    final canonical = await CreationScopeRecord.canonicalize(path);
+    final recordFile = await CreationScopeRecord.fileFor(canonical);
+    final lockFile = File('${recordFile.path}.lock');
+    try {
+      expect(await tryExternalLock(lockFile.path), 'BLOCKED');
+    } finally {
+      await guard.release();
+    }
+    expect(await tryExternalLock(lockFile.path), 'ACQUIRED');
   });
 
   test('fromNativeStatus 검증', () {

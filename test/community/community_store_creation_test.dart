@@ -217,6 +217,94 @@ void main() {
     );
   });
 
+  test('심볼릭 링크 부모 아래에서 생성 전후 키가 같다', () async {
+    // P1-2 fail-first: canonicalize가 파일 부재 때 링크를 못 풀면 생성 전 키와
+    // 생성 후 키가 달라 record를 못 찾는다. 오늘은 달라서 실패한다.
+    final real = await Directory('${dir.path}/real').create();
+    final link = Link('${dir.path}/link');
+    await link.create(real.path);
+    final target = '${link.path}/p12.db';
+    expect(await File(target).exists(), isFalse);
+    final before = await CreationScopeRecord.canonicalize(target);
+    final binding = await CreationScope.ensureForOpen(target);
+    expect(binding, isNotNull);
+    await File(target).writeAsBytes([1, 2, 3]);
+    final after = await CreationScopeRecord.canonicalize(target);
+    expect(after, before);
+    expect(
+      CreationScopeRecord.keyFor(after),
+      CreationScopeRecord.keyFor(before),
+    );
+    // genesis-time read가 pre-open record를 찾아야 한다.
+    final store = await CommunityStore.open(
+      path: target,
+      factory: databaseFactoryFfi,
+      creation: const CommunityCreation(
+        creator: 'test-main',
+        operation: 'pre-choice-bootstrap',
+      ),
+    );
+    addTearDown(() async {
+      try {
+        await CommunityStore.closeForTest(target);
+      } catch (_) {}
+    });
+    final raw = await store.meta('creation_receipt');
+    expect(raw, isNotNull);
+    expect(
+      (jsonDecode(raw!) as Map)['creationOperationId'],
+      binding!.creationOperationId,
+    );
+  });
+
+  test('새 파일 open은 record를 확보하고 v2를 민팅한다 (Opus 배선 전 fail-first)', () async {
+    // P2-2 fail-first: open이 ensureForOpen을 부르지 않으면 새 파일에 v2가
+    // 없다. 오늘은 null로 실패한다.
+    final path =
+        '${dir.path}/autogens-${DateTime.now().microsecondsSinceEpoch}.db';
+    final store = await CommunityStore.open(
+      path: path,
+      factory: databaseFactoryFfi,
+      creation: const CommunityCreation(
+        creator: 'test-main',
+        operation: 'pre-choice-bootstrap',
+      ),
+    );
+    addTearDown(() async {
+      try {
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    });
+    final raw = await store.meta('creation_receipt');
+    expect(raw, isNotNull, reason: '새 파일이면 record 확보 뒤 v2가 있어야 한다');
+    expect((jsonDecode(raw!) as Map)['v'], 2);
+  });
+
+  test('SQL_PREPARED 전진이 실패하면 열기를 실패한다', () async {
+    // P2-3 fail-first: advance 실패를 삼키면 열기가 성공한다. 오늘은 성공해서 실패한다.
+    final path =
+        '${dir.path}/nowrite-${DateTime.now().microsecondsSinceEpoch}.db';
+    final binding = await CreationScope.ensureForOpen(path);
+    expect(binding, isNotNull);
+    final root = await CreationScopeRecord.root();
+    await Process.run('chmod', ['555', root.path]);
+    try {
+      await expectLater(
+        CommunityStore.open(
+          path: path,
+          factory: databaseFactoryFfi,
+          creation: const CommunityCreation(
+            creator: 'test-main',
+            operation: 'pre-choice-bootstrap',
+          ),
+        ),
+        throwsException,
+      );
+    } finally {
+      await Process.run('chmod', ['755', root.path]);
+    }
+  });
+
   test('format2 저널인데 record가 없으면 이어하지 않고 닫는다', () async {
     // 끊긴 format2 발행을 record 없이 재개하지 않는다(fail-closed).
     final path =
@@ -249,7 +337,7 @@ void main() {
         '${dir.path}/sqlprep-${DateTime.now().microsecondsSinceEpoch}.db';
     final binding = await CreationScope.ensureForOpen(path);
     expect(binding, isNotNull);
-    final store = await CommunityStore.open(
+    await CommunityStore.open(
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(

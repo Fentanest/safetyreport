@@ -24,6 +24,23 @@ internal object CreationScopeRecord {
     fun root(context: Context): File =
         File(context.applicationContext.noBackupFilesDir, "creation-scope")
 
+    /**
+     * Canonical identity independent of file existence (optlink-4.9 P1-2):
+     * resolve the EXISTING parent directory, then append the basename.
+     * Resolving the leaf itself fails before creation and would split the
+     * key into pre/post-creation variants. Dart uses the same rule.
+     */
+    fun canonicalize(target: String): String {
+        val abs = File(target).absoluteFile.normalize()
+        val parent = abs.parentFile
+        return try {
+            if (parent != null && parent.exists()) File(parent.canonicalPath, abs.name).path
+            else abs.path
+        } catch (_: Exception) {
+            abs.path
+        }
+    }
+
     fun keyFor(canonicalTarget: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val bytes = digest.digest(canonicalTarget.toByteArray(Charsets.UTF_8))
