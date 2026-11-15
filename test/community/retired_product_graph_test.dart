@@ -70,40 +70,9 @@ const List<String> retiredProductFiles = <String>[
 
 /// 알려진 경계: 다른 갈래가 아직 정리하지 못한 import 참조. lib/ 상대 경로 →
 /// 참조하는 삭제 파일 집합. 정확히 일치해야 한다.
-const Map<String, Set<String>> knownImportBoundary = <String, Set<String>>{
-  'community/campaign/control/control_ledger.dart': {
-    'community/campaign/control/control_plan.dart',
-  },
-  'community/campaign/slice/auth_product_adapters.dart': {
-    'community/campaign/slice/campaign_activation.dart',
-    'community/campaign/slice/product_slice_units.dart',
-  },
-  'community/campaign/slice/slice_runner.dart': {
-    'community/campaign/control/control_plan.dart',
-    'community/campaign/slice/slice_auth_services.dart',
-  },
-  'community/campaign/slice/slice_wiring.dart': {
-    'community/campaign/slice/campaign_activation.dart',
-    'community/campaign/slice/product_slice_units.dart',
-    'community/campaign/slice/slice_auth_services.dart',
-    'community/campaign/slice/slice_unit_registry.dart',
-    'community/campaign/slice/slice_units.dart',
-  },
-  'community/consent_catchup.dart': {
-    'community/catchup/campaign_board_builder.dart',
-    'community/catchup/catchup_model.dart',
-    'community/catchup/catchup_v3.dart',
-  },
-  'community/v3/app_runtime.dart': {
-    'community/campaign/campaign_run_adapter.dart',
-    'community/campaign/run_key.dart',
-    'community/challenge/challenge_join.dart',
-    'community/challenge/challenge_store.dart',
-  },
-  'community/v3/upload.dart': {
-    'community/challenge/challenge_join.dart',
-  },
-};
+// Every production importer of a retired module has been cleaned by the
+// merged lanes (CONTROL extraction, FLOW, UPLOAD). Exact: a new importer fails.
+const Map<String, Set<String>> knownImportBoundary = <String, Set<String>>{};
 
 /// 알려진 경계: 제품 worker/task/평가 등록 이름이 그대로 남은 곳. lib/ 상대 경로 →
 /// 들어 있는 등록 문자열별 발생 횟수. 정확히 일치해야 한다 — 허용 파일 안에서
@@ -119,22 +88,17 @@ const List<String> retiredDispatchMarkers = <String>[
   'requestEvaluation',
 ];
 
+// Remaining retired markers are intentional, exact and closed:
+// - the frozen contract text in the generated schema (retired method name);
+// - the retirement tombstones that refuse persisted old task names;
+// - the headless dispatcher's dispatchCampaignWake tombstone.
+// runtime_diagnostics, slice_wiring, control_channel, control_evaluation,
+// control_ledger and app_runtime no longer carry a retired marker.
 const Map<String, Map<String, int>> knownDispatchBoundary =
     <String, Map<String, int>>{
-      'community/diagnostics/runtime_diagnostics.dart': {'requestEvaluation': 1},
-      'community/campaign/slice/slice_wiring.dart': {'requestEvaluation': 1},
-      'community/campaign/control/control_channel.dart': {'requestEvaluation': 1},
-      'community/campaign/control/control_evaluation.dart': {
-        'requestEvaluation': 1,
-      },
-      'community/campaign/control/control_ledger.dart': {
-        'ccw:': 1,
-        'requestEvaluation': 2,
-      },
       'community/campaign/control/control_v2_schema.g.dart': {
         'requestEvaluation': 1,
       },
-      'community/v3/app_runtime.dart': {'requestEvaluation': 1},
       'services/background_login_check.dart': {
         'community-campaign-wake': 1,
         'dispatchCampaignWake': 1,
@@ -163,9 +127,7 @@ String _resolve(String base, String uri) {
   return parts.join('/');
 }
 
-final RegExp _directive = RegExp(
-  r"""(?:import|export)\s+["']([^"']+)["']""",
-);
+final RegExp _directive = RegExp(r"""(?:import|export)\s+["']([^"']+)["']""");
 final Set<String> _retired = retiredProductFiles.toSet();
 
 void main() {
@@ -238,21 +200,22 @@ void main() {
     }
   });
 
-  test('no production worker/dispatch registration beyond the known boundary',
-      () {
-    final actual = scanDispatch(Directory('lib'));
-    expect(
-      actual.keys.toSet(),
-      knownDispatchBoundary.keys.toSet(),
-      reason:
-          '경계 밖 새 등록 또는 정리된 경계: 실제=$actual. 정리한 갈래는 이 시험의 허용 목록을 함께 고친다.',
-    );
-    for (final file in knownDispatchBoundary.keys) {
+  test(
+    'no production worker/dispatch registration beyond the known boundary',
+    () {
+      final actual = scanDispatch(Directory('lib'));
       expect(
-        actual[file],
-        knownDispatchBoundary[file],
-        reason: '$file 의 등록 집합이 바뀌었다: 실제=${actual[file]}',
+        actual.keys.toSet(),
+        knownDispatchBoundary.keys.toSet(),
+        reason: '경계 밖 새 등록 또는 정리된 경계: 실제=$actual. 정리한 갈래는 이 시험의 허용 목록을 함께 고친다.',
       );
-    }
-  });
+      for (final file in knownDispatchBoundary.keys) {
+        expect(
+          actual[file],
+          knownDispatchBoundary[file],
+          reason: '$file 의 등록 집합이 바뀌었다: 실제=${actual[file]}',
+        );
+      }
+    },
+  );
 }

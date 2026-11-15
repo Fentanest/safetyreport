@@ -1,3 +1,11 @@
+## 2026-11-15 — 남은 실패의 원인 확정과 CONTROL 시험 수리
+
+- `retired_product_graph_test`: 병합으로 폐지 모듈 import는 0개, 폐지 표지는 3개 파일(생성 schema 계약 문자열, 폐지 작업 tombstone 2곳)만 남았다. 허용 경계를 현재의 정확한 값으로 좁혔다(새 import·표지는 실패, 변이 확인).
+- `unflavored_path_test`: 폐지되어 지워진 campaign·challenge 파일을 읽어 실패했다(d47c6341이 이 시험을 고치지 않음). 폐지 제품의 요구는 `retired 56 files are absent`가 지킨다. 살아 있는 요구(staging 전용 코드의 gate)는 남기고, 운영 코드 전체가 staging 코드를 import하지 않음을 확인하도록 넓혔다(변이 확인).
+- `file_write_boundary_test`: CampaignLedger 삭제는 control v2 경로(11e34072)로 6곳이 됐고, 모두 SQL 행 삭제다. 개수 5 대신 6곳 모두 `db.delete(`인지 확인한다(파일 삭제 변이 확인).
+- `preparation_capacity_card_test`: FLOW D219가 설정 카드에서 준비 중 라벨과 다시 확인 버튼을 지웠다. 그 버튼이 부르던 `recheckPreparation`으로 같은 요구를 값으로 확인한다: 거절이 계속되면 `preparing`, 확인되면 `connected`, 세션 유지(변이 확인).
+- `account_change_guard_test`: 시험 쪽 고정 5초 상한 2곳을 실제 완료 대기로 바꿨다. 준비는 단독 약 1초인데 전체 실행 부하에서 상한을 넘었다.
+
 ## 2026-11-15 — 필수 안내 시험이 앞 시험 상태와 고정 시간 창에 기대던 것 수리
 
 - 원인 두 가지: (1) host의 저장 안내가 SharedPreferences를 읽는데 시험이 자기 mock을 두지 않아, 단독 실행에서 `getAll` 미구현으로 실패했다. (2) host의 저장소 읽기는 실제 SQLite에서 돌고, 읽기마다 sqflite의 10초 잠금 Timer를 가짜 시간 안에 남긴다. 시험이 그 읽기가 끝나기 전에 끝나면 Timer가 남아 실패한다. 전체 실행 로그의 스택이 `ClientNotice.load → CommunityStore.meta`이다.
