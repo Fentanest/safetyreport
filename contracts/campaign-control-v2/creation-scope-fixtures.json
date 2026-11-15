@@ -356,12 +356,15 @@
       "steps": [
         "v2.7.5 app-start row (bootstrap failed, never bound) opened first by current native",
         "zero OWNER/native/shared traces, all reads succeed",
-        "first selection"
+        "first selection",
+        "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "originalRowDeletedOrOverwrittenCount": 0,
-        "originLabel": "legacy_never_bound_row_D244"
+        "originLabel": "legacy_never_bound_row_D244",
+        "acceptedWithLeftoverBootstrapKey": true,
+        "nativeApprovalNoticePasses": true
       }
     },
     {
@@ -403,7 +406,8 @@
       ],
       "expect": {
         "acceptedWithBoundTraceCount": 0,
-        "acceptedWithoutFingerprintCount": 0
+        "acceptedWithoutFingerprintCount": 0,
+        "acceptedWithBootstrapVerifiedCount": 0
       }
     },
     {
@@ -414,14 +418,17 @@
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
         "copy every app file except no-backup (old source without rules)",
-        "first start of the new release"
+        "first start of the new release",
+        "variant: the new phone's first start created community_install.id and work logs before the T2 boundary"
       ],
       "expect": {
         "transferredInDetected": true,
         "quarantinedFamilyDeletedCount": 0,
         "faultCount": 0,
         "autoLinkCount": 0,
-        "newGenesisRecords": 1
+        "newGenesisRecords": 1,
+        "transferredInDetectedWithNeutralNoBackupEntries": true,
+        "firstSelectionLinked": true
       }
     },
     {
@@ -494,6 +501,62 @@
       "expect": {
         "transferredInDetected": false,
         "routedTo": "D244"
+      }
+    },
+    {
+      "id": "CS31",
+      "name": "d246_v275_incarnation_accepted",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "D244-eligible row + community.db meta.db_incarnation written by v2.7.5 ensureDbIncarnation",
+        "zero other traces, all reads succeed",
+        "first selection"
+      ],
+      "expect": {
+        "firstLinkSucceeded": true,
+        "boundD": "existing_incarnation",
+        "newUuidMintedCount": 0
+      }
+    },
+    {
+      "id": "CS32",
+      "name": "d246_upload_trace_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same, plus exactly one upload/consent/link trace in turn"
+      ],
+      "expect": {
+        "acceptedWithAnyTraceCount": 0
+      }
+    },
+    {
+      "id": "CS33",
+      "name": "d246_other_origin_incarnation_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "incarnation equal to a native/archive/candidate value, or in exchange/recovery history or a manifest, or with transfer evidence, or without a D244 fingerprint"
+      ],
+      "expect": {
+        "acceptedOtherOriginCount": 0
+      }
+    },
+    {
+      "id": "CS34",
+      "name": "d246_read_failure_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "fail each required read in turn"
+      ],
+      "expect": {
+        "acceptedWithReadFailureCount": 0
       }
     }
   ],

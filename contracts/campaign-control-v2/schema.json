@@ -6905,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "0e1a29ad1c5bb55630298ff9e7ad71156e99cd88790613dc1f88a86d6bfcb9ff",
+      "catalogSha256": "157a6375e78160780431bb53775d2c09587675e516ad9d32ade863a44d1dc1e8",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -8006,7 +8006,8 @@
         "Retired",
         "CompletionUnavailable",
         "Invalid"
-      ]
+      ],
+      "busyRetryable": false
     },
     "recoverySourceCoverageRows": 6,
     "coverageWaiting": "INCOMPLETE_release_blocking",
@@ -8038,7 +8039,14 @@
       "statusField": "legacyRow",
       "value": "v275_never_bound",
       "fingerprint": "legacyRowFingerprint",
-      "origin": "legacy_never_bound_row_D244"
+      "origin": "legacy_never_bound_row_D244",
+      "wireKind": "legacy_empty_exception_D228"
+    },
+    "d246": {
+      "decision": "D246",
+      "excludedTrace": "community.meta:db_incarnation (single value)",
+      "origin": "legacy_never_bound_incarnation_D246",
+      "wireKind": "legacy_empty_exception_D228"
     }
   }
 }

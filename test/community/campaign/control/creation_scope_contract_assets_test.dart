@@ -15,7 +15,7 @@ void main() {
     expect((catalog['sources'] as List).length, 68);
     expect(scope['remainingGates'], isNotEmpty);
     final cases = vectors['cases'] as List;
-    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 30; i++) 'CS${i.toString().padLeft(2, '0')}']);
+    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 34; i++) 'CS${i.toString().padLeft(2, '0')}']);
     expect(cases.every((c) => c['android'] == 'ACTUAL_REQUIRED_NOT_RUN'), isTrue);
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
@@ -40,6 +40,12 @@ void main() {
     expect(e('CS28')['absentFromReadFailureCount'], 0);
     expect(e('CS29')['doubleGenesisCount'], 0);
     expect(e('CS30')['routedTo'], 'D244');
+    // D246: only the v2.7.5-written incarnation is excluded; any trace/other origin/read failure rejects.
+    expect(e('CS21')['nativeApprovalNoticePasses'], isTrue);
+    expect(e('CS31')['newUuidMintedCount'], 0);
+    expect(e('CS32')['acceptedWithAnyTraceCount'], 0);
+    expect(e('CS33')['acceptedOtherOriginCount'], 0);
+    expect(e('CS34')['acceptedWithReadFailureCount'], 0);
     expect(e('CS17')['firstBindCount'], 0);
     expect(e('CS18')['bindingRewrittenCount'], 0);
     expect(e('CS19')['programRefReplacedCount'], 0);

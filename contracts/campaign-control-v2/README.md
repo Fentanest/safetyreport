@@ -288,7 +288,9 @@ no valid control row (0B/literal catalog0/business-table0/control row0/supported
 schema) and ALL required sources readable with NO positive old-use trace: canonical
 UUID, personal account-change phase/pending, shared journal/receipt/context/auth/access,
 exchange/recovery history. A trace routes to existing verification/recovery/Fault.
-Unreadable/malformed is not absence. Valid control row, any current-generation or
+Unreadable/malformed is not absence. (optlink-4.9) D244 (CREATION-SCOPE §5/§5.1) is the only
+exception to the valid-control-row exclusion, and D246 (§5.2) the only exception to the canonical
+UUID trace; both use this same evidence kind. Valid control row, any current-generation or
 activation/receipt trace, corrupt/mismatched current receipt, or unknown origin after
 a current creator attempt excludes the exception. Receipt absence alone does not
 reclassify a current creation: original intake/lineage is checked under the owner.

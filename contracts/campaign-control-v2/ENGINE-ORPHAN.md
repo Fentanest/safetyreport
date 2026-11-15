@@ -255,7 +255,10 @@ reclaim released > 0", which misses another claimant's or A's own late release).
      never become a fresh waiter or overwrite the newer result. A higher generation is
      accepted only after the slot's outcome exists (consumed by the gateway); while the
      slot is pending it is `Busy` (error code `Busy`, added to the error enum for this
-     lifecycle only; it means "another wait generation of this session is still pending"). The fence is the single monotone number per session
+     lifecycle only; it means "another wait generation of this session is still pending").
+     (B1) On Busy the gateway never timer-retries a higher generation; it re-observes its
+     own pending slot (same generation/waiterId). Busy is retryable:false; a gateway that no
+     longer holds the pending generation reports INCOMPLETE. The fence is the single monotone number per session
      (bounded), not a history of IDs.
    - **Dart attempts (W3-b):** the gateway keeps the logical waiter (generation/waiterId)
      apart from delivery attempts; a replaced attempt's late success or error (including
