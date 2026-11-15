@@ -127,6 +127,10 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             if(allowedControl.matches(file.name) || file.name.startsWith("campaign_control_recovery_v1.json") || file.name.contains(".corrupt.") || file.name.contains(".stage-") || file.name.contains(".manifest.json") || file.name.startsWith("campaign_control_probe-"))continue
             throw IllegalArgumentException("unclassified native control file")
         }
+        // F6 T2/T3 quarantine namespace (Opus TransferQuarantine.kt): a known item, never
+        // counted as residue. Anything else at that name is not the namespace.
+        val quarantine=File(app.noBackupFilesDir,"transfer-quarantine")
+        if(quarantine.canonicalFile.name!=quarantine.name || (quarantine.exists() && !quarantine.isDirectory))throw IllegalArgumentException("unclassified transfer quarantine")
         val runtime=AttestationRuntime.get(app);runtime.inspectRecoveryUnclassified()
         return NativeHistoryRead.ABSENT
     }

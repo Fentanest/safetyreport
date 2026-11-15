@@ -110,4 +110,17 @@ class ControlRecoveryInventoryTest {
         File(w.root,"work_logs/2026-01-01.jsonl").writeText("{\"row\":{\"category\":\"sync\",\"stage\":\"bootstrap\"}}\n")
         assertEquals("malformed",sources(w.capture()).text("native.shared_worklogs"))
     }
+    @Test fun transferQuarantineNamespaceIsKnownItem()=World().use {w ->
+        File(w.root,"transfer-quarantine").mkdir()
+        assertEquals("absent",sources(w.capture()).text("native.unclassified"))
+    }
+    @Test fun transferQuarantineFileIsUnclassified()=World().use {w ->
+        File(w.root,"transfer-quarantine").writeText("not a namespace")
+        assertEquals("malformed",sources(w.capture()).text("native.unclassified"))
+    }
+    @Test fun transferQuarantineSymlinkIsUnclassified()=World().use {w ->
+        val target=File(w.root,"realdir").also {it.mkdir()}
+        java.nio.file.Files.createSymbolicLink(File(w.root,"transfer-quarantine").toPath(),target.toPath())
+        assertEquals("malformed",sources(w.capture()).text("native.unclassified"))
+    }
 }
