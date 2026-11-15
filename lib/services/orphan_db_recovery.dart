@@ -13,7 +13,8 @@ import 'dart:math' as math;
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart'
     show DatabaseFactory, SqfliteFfiIsolatePortServer;
 // The helper protocol client of the pinned sqflite_common_ffi (2.4.3).
@@ -1367,12 +1368,28 @@ class OrphanDbRecovery {
             closed,
           );
         }
-      } catch (_) {
-        // No evidence (timeout, lost reply, refused): nothing is released.
+      } catch (error) {
+        // No evidence (timeout, lost reply, refused): nothing is released and the same claim retries later.
+        // The failure is still recorded by its closed kind (review P3-1) — never its message, path or ids.
+        final kind = ScopeSettleFailure.of(error);
+        scopeSettleFailures[kind] = (scopeSettleFailures[kind] ?? 0) + 1;
+        debugPrint('SR_RECLAIM scope_settle_failed (${kind.name})');
       }
     }
     return released;
   }
+
+  @visibleForTesting
+  static Future<int> debugSettleScopes(
+    ScopeReceiptSource receipts,
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    List scopes,
+  ) => _settleScopes(receipts, claim, owner, family, scopes);
+
+  /// Per-process count of helper scope-settle attempts that produced no evidence, by closed kind.
+  static final Map<ScopeSettleFailure, int> scopeSettleFailures = {};
 
   /// For each host whose exit [HelperExitObserver] recorded, every handle and open reservation listed for
   /// it closed with it (the exiting isolate's native finalizers finalize its statements and close its
@@ -1472,4 +1489,19 @@ class _HeldRecovery {
 
   /// The scope is open and its body waits for [retry] (else: the scope must be run again).
   bool waitingInside = false;
+}
+
+/// Why a helper scope-settle attempt produced no evidence (closed set; diagnostics only, never a release).
+enum ScopeSettleFailure {
+  timeout,
+  nativeRefused,
+  helperProtocol,
+  other;
+
+  static ScopeSettleFailure of(Object error) => switch (error) {
+    TimeoutException() => timeout,
+    PlatformException() => nativeRefused,
+    TypeError() || FormatException() || StateError() => helperProtocol,
+    _ => other,
+  };
 }
