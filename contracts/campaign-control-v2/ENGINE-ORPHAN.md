@@ -9,8 +9,9 @@ below, not Android names). Changes, stated plainly ("control wire 0" was never a
   ticket/handle). Absent → byte-identical old canonical core, old codec/HMAC vectors and
   old wire examples unchanged (validator proves both).
 - **Storage API:** `controlBootstrap`/`controlRecoverySource` on app_file_storage `dbConnect`.
-- Unchanged: business24, numbered60, frozen key vectors, intake catalog/hash, every other
-  definition. No bool proof replaces an actual registration or release.
+- Unchanged by this document (4.8): business24, numbered60, frozen key vectors, intake
+  catalog/hash, every other definition. (The merged optlink-4.9 CREATION-SCOPE changes the
+  catalog hash; see CREATION-SCOPE.md.) No bool proof replaces an actual registration or release.
 
 ## 1. Fact being fixed
 
@@ -112,6 +113,9 @@ gate (leaf). The gate never calls storage or session while holding its lock. The
 step and `admit` are serialized on the gate lock, so a start either commits before seal
 (and is ActiveIo) or is rejected; there is no window in which an unregistered start runs.
 
+The CREATION-SCOPE (optlink-4.9) source/activation lease is this same bound record lease
+of the same candidate; its freeze is a gate-leaf state checked at storage admission.
+
 ### 3.3 Admissible release of a bound lease
 
 **A bootstrap record may be released by orphan reclaim only on evidence covering ALL actual
@@ -136,7 +140,8 @@ force-closed.**
    queue ended. A body that touched creator/publication also needs that queue actually
    drained (owner left its `detachAfterQueue` barrier) AND the journal op in a durable state;
    SQL rollback cancels only uncommitted schema/UUID work. Durable creation receipt, link/
-   `target_durable`/published are never undone; the same original op confirms/resumes them.
+   `target_durable`/published, CREATION-SCOPE record phases and committed SQL
+   receipt.phase=activated are never undone; the same original op confirms/resumes them.
    A normal publication is never deleted as "failed".
 
 Helper exit evidence for a host named by a bound lease must not be forgotten
@@ -406,6 +411,8 @@ permanent WAITING is never reported as D236 repaired or same-process recovery do
 | secure storage (`community_*`, consent/access), SharedPreferences | **read-only result fenced/discarded** (plugin reads on the source engine) | same condition as above |
 | native control family/quarantine/journal, key/counter (`AndroidKeyStore`, `sequence-*`), work logs | native reads executed inside recoverControl calls on the source session serial | serial drained up to `sealDetached` (seal runs after them) |
 | creator/publication writes (PublishNoReplace journal) | app_file_storage file queue + publish journal (OWNER) | storage owner left its `detachAfterQueue` barrier AND journal op terminal/resumable by the original op id |
+| OWNER no-backup creation record transitions (CREATION-SCOPE PREPARED…ACTIVATED) | app_file_storage file queue under original target lock, bound to the same controlBootstrap/controlRecoverySource lease | transition fsync+read-back complete and queue drained; a durable phase is never rolled back by seal/orphan rollback |
+| native installation ID strict read (CREATION-SCOPE §2) | **read-only result fenced/discarded** | same conditions as the read-only rows: no side write, no continuation starting a write through another channel |
 
 The two "read-only result fenced/discarded" rows never record that a file handle or lease
 closed because the source was lost; any source step with a side effect moves to a
@@ -414,7 +421,10 @@ registered owner row above.
 If a recovery source engine is detached between candidate creation and approval, the SAME
 recoveryId/intake/candidate continues: after that source's storage scope drained by 3.3,
 native lets the next session's `recoverControl.observe` receive a new native-issued
-check/challenge bound to the new session/consumer for the same candidate and phase. No new
+check/challenge bound to the new session/consumer for the same candidate and phase. The new
+checkId never replaces the pinned publication-authorizing sourceCheckId in programRef or in
+the CREATION-SCOPE activation binding (CORRECTION-45 Q-a); retiring the old phase's
+BootstrapIoOwner does not erase that plan reference. No new
 candidate epoch, hot reset or ledger publication shortcut; normal admission stays closed.
 Without drained evidence the candidate waits (preserved), never cold-start-only. This is
 limited to recovery sources; it is not a general normal-source transfer.

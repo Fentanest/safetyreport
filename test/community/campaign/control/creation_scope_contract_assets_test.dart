@@ -15,11 +15,22 @@ void main() {
     expect((catalog['sources'] as List).length, 68);
     expect(scope['remainingGates'], isNotEmpty);
     final cases = vectors['cases'] as List;
-    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 13; i++) 'CS${i.toString().padLeft(2, '0')}']);
+    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 20; i++) 'CS${i.toString().padLeft(2, '0')}']);
     expect(cases.every((c) => c['android'] == 'ACTUAL_REQUIRED_NOT_RUN'), isTrue);
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(10));
+    expect(vectors['killsMutations'], hasLength(12));
+    // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
+    Map<String, dynamic> e(String id) =>
+        (cases.firstWhere((c) => c['id'] == id) as Map)['expect'] as Map<String, dynamic>;
+    expect(e('CS14')['freshApprovalCountA'], 0);
+    expect(e('CS15')['secondIdAllocatedCount'], 0);
+    expect(e('CS16')['permanentFaultCount'], 0);
+    expect(e('CS17')['firstBindCount'], 0);
+    expect(e('CS18')['bindingRewrittenCount'], 0);
+    expect(e('CS19')['programRefReplacedCount'], 0);
+    expect(e('CS20')['successorWithoutAuthorityCount'], 0);
+    expect((scope['remainingGates'] as List).any((g) => '$g'.contains('D2D')), isTrue);
   });
 }

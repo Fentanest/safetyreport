@@ -19,14 +19,25 @@ assert a['creationRecord']['phases']==['PREPARED','SQL_PREPARED','PUBLISHED','AC
 assert a['remainingGates']  # physical namespace/wiring not falsely claimed implemented
 assert len(c['sources'])==68 and len(s['x-sourceEvidenceRules']['readKeys'])==14
 assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==60
-assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,14)]
+assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,21)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==10
+assert len(v['killsMutations'])==12
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
 assert v['cases'][9]['expect']['unfixedPathApprovedD228Count']==0
 assert v['cases'][11]['expect']['callMutatingIdOrCheckedReadCount']==0
 assert v['cases'][12]['expect']['externalProvenanceImportCount']==0
-print('PASS optlink-4.9 creation-scope assets:13 vertical specifications;actual runtime NOT_RUN')
+# optlink-4.9 review corrections (RV-CREATION-SCOPE F1-F10): values fixed, not weakened.
+cs={r['id']:r['expect'] for r in v['cases']}
+assert cs['CS14']['freshApprovalCountA']==0 and cs['CS14']['provenanceFromIdPresenceCount']==0
+assert cs['CS15']['secondIdAllocatedCount']==0 and cs['CS16']['permanentFaultCount']==0 and cs['CS16']['retroactiveCreationReceiptCount']==0
+assert cs['CS17']['firstBindCount']==0 and cs['CS18']['bindingRewrittenCount']==0 and cs['CS19']['programRefReplacedCount']==0
+assert cs['CS20']['successorWithoutAuthorityCount']==0
+d=(f/a['document']).read_text()
+for anchor in ['Allocation or presence of an ID is never provenance','D228 order:','Capability, sessionId, current checkId and BootstrapIoOwner are per-attempt admission',
+               'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','USER DECISION PENDING','release-blocking','IS the 4.8 §3.2 bound record lease']:
+    assert anchor in d, anchor
+assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
+print('PASS optlink-4.9 creation-scope assets:20 vertical specifications;actual runtime NOT_RUN')

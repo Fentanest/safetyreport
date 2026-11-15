@@ -48,17 +48,23 @@ Ambiguous/partial/replaced/symlink/unsupported/corrupt evidence rejects;never ch
 an older plausible UUID to hide unreadable current state. Supported intact historical
 UUID without a marker may be Present;absence of the later marker alone is not failure.
 
-Only verified original FIRST creator may allocate missing installation identity,
-using actual exclusive owner/target lock+complete pre-create inventory. Present ID
-is reused. Missing ID with restored/current receipt or prior-install/native/secure
-history is NOT permission to mint/replace it. Identity initialization/repair needed
-for an independently verified old installation is not a fresh-creation shortcut.
-Original install creation crash recovery follows its checked native evidence only.
-For D228,finish the original immutable legacy intake FIRST;only that validated
-exception's original adoption/genesis boundary may initialize a missing installation
-ID when no conflicting install history exists. This is not inspection-time creation
-or permission to stamp a current/restored receipt. Preserve LegacyEmptyException
-origin rather than relabeling it FreshCreation.
+(F1, optlink-4.9 correction) Existing allocators (AttestationRuntime.kt:208,
+NativeWorkLogStore.kt:46, the creator) may allocate under community_install.lock.
+Allocation or presence of an ID is never provenance and is neutral for D228/B (catalog
+exclusion). Inspection never allocates. Provenance = the OWNER record + SQL-v2 written
+at genesis with the ID Present at that time; any receipt/record whose installationId ≠
+the strictly-read current ID is Fresh0, regardless of when the current ID was minted.
+Present ID is reused. Identity initialization/repair needed for an independently
+verified old installation is not a fresh-creation shortcut. Original install creation
+crash recovery follows its checked native evidence only.
+(F2) D228 order: strict intake reads (install Absent recorded in the read vector) →
+original adoption boundary allocates the installation ID once under
+community_install.lock → persist the immutable intake record whose creationScopeId is
+that ID → first sourceVerified. A crash between allocation and intake persist re-reads
+the now-Present ID as this adoption's (FirstCreationEvidence role installation), never
+as prior-install history. This is not inspection-time creation or permission to stamp
+a current/restored receipt. Preserve LegacyEmptyException origin rather than
+relabeling it FreshCreation.
 
 The read port is supplied by native installation owner to OWNER's private creator/
 inspection adapter;no caller strings/verified bool. Native storage cannot depend
@@ -77,6 +83,9 @@ empty-list default. A private resolver returns fixed record family+original targ
 mapping. No new installation nonce. Record absence is not proven before that physical
 namespace/version inventory is fixed and fully read. Slot retains activated/history
 through successor operations;cannot start a new op by ignoring its previous record.
+(F10) A successor op may start a new PREPARED on an existing slot only under a
+native-authorized recovery plan (programRef) or a verified B; prior op history is
+retained (remainingGates: successor-op admission).
 
 Choose this SEPARATE record rather than extend/move the existing publication journal:
 its checked original target-sibling format2 cannot represent pre-open intent or
@@ -95,9 +104,13 @@ Proposed supported storage format1 (implementation,not existing writer):
   managed stage/target dev:ino(or platform identity) once created,publication op,
   independent publicationEpoch and exact journal binding;no full target hash for
   later provenance after legitimate personal appends.
-- activation binding null before ACTIVATING,then original native candidateEpoch/
-  ledgerEpoch UUID + original bootstrap/recovery operation/capability binding;
-  recovery additionally recoveryId+original publication-authorizing sourceCheckId.
+- activation binding null before ACTIVATING. (F4) Persisted activation binding =
+  native candidateEpoch/ledgerEpoch UUID (+recoveryId and original
+  publication-authorizing sourceCheckId for recovery) + creationOperationId + D.
+  Capability, sessionId, current checkId and BootstrapIoOwner are per-attempt admission
+  leases, NEVER persisted in the record. After process death or 4.8
+  DetachedBootstrapDrained, a new capability/check for the SAME candidate continues the
+  SAME record forward; it never rewrites the binding.
   This is NOT OWNER Long epoch or guessed integer generation. Original native
   coordinator fixes/validates the binding from its actual held plan or original
   healthy never-bound ledger. No synthetic candidate ID from Dart.
@@ -158,6 +171,11 @@ only by the actual OWNER record/guard adapter,not caller bool/string/DTO. Existi
 wire capability/D/session identifies the operation;native consults private original
 lease. No new public proof RPC is needed. Lease/native consumption API wiring is
 an explicit implementation gate,not a claim the current code already provides it.
+The source/activation lease IS the 4.8 §3.2 bound record lease (controlBootstrap or
+controlRecoverySource) of the same candidate; the freeze is a gate-leaf state checked
+at storage admission (storage lock→gate), never a storage lock taken under the ledger
+lock. Engine loss while frozen follows 4.8 §3.3/§4/§7 (seal→drain→same candidate
+continues per F4).
 
 ACTIVATED is sticky. Losing approval response or candidate after activation does NOT
 permit prepare/reissue/change D/op. Re-enter with same record/native binding and
@@ -174,15 +192,16 @@ valid control/UUID/source continuation (ExistingVerified).
 | PREPARED,stage absent or first create interrupted (zero/header/schema0) | Same install/op,D,exclusive originally-empty fixed stage and full original inventory are required. Original creator may continue same genesis only when no foreign/prior content exists. If stage identity was not yet recorded,only original registered exclusive creation protocol can establish its origin;otherwise Unknown,not adopt arbitrary file. OWNER must test this interval,no permanent first-create regression. |
 | SQL genesis commit before SQL_PREPARED/external update | Strict-read same SQL v2 op/install/D+managed stage identity under original guard;reconcile same record forward. Unknown/foreign/partial non-genesis content preserved/rejected. |
 | Publication PLANNED/TARGET_DURABLE/PUBLISHED crash | Existing Q2 exact alias/phase/identity rules;same op/entry epoch/programRef. Do not rerun as new creation. A damaged published candidate is not an unpublished partial stage. |
-| ACTIVATING before SQL activated | Same native binding+record resumes original SQL step. Other target/generation/owner rejects. |
+| ACTIVATING before SQL activated | Same native binding+record resumes original SQL step. Other target/generation/logical store/candidate/op owner (not engine/capability) rejects. |
 | SQL activated before external ACTIVATED | Never roll SQL back. Original ACTIVATING record+same candidate/SQL identity proves intended forward step;persist original external activation. If either side unknown,grant0. |
 | External ACTIVATED before first native bind | Both sources/native original never-bound candidate match→same first binding. Candidate lost/newer bound→verified recovery/Fault,never prepared. |
 | Native bind commit,response lost | Reobserve same original native operation/result;do not mint scope/op,D or set phase backward. |
-| A: SQL receipt-only backup restored on same phone | Missing original external pair/install/file/op identity→Fresh0. New install ID or recreated record cannot stamp it local. ExistingVerified if independent native/control/UUID/source valid;otherwise verified recovery/Fault. |
+| A: SQL receipt-only backup restored on same phone | Missing original external pair/install/file/op identity→Fresh0. New install ID or recreated record cannot stamp it local. (F5) ExistingVerified only when the native ledger is ALREADY bound to this exact D/incarnation (continuity). A never-bound ledger never makes a v2-receipt DB without its local paired record ExistingVerified; its first binding requires §4's local record path. Otherwise verified recovery/Fault. |
 | C: other-phone DB or external receipt copied | Installation identity+managed target/file/op mismatch→Fresh0. Even SQL/external copied together must not replace local install identity or be auto-enrolled. |
 | B: actual app-data deletion/reinstall,new DB | Only genuinely new full namespace+no retained secure/exchange/history allows original creator to allocate/reuse current install ID and NEW genesis record. Restored SQL is A/C,not B. No recommendation to clear user data. OS/keychain survival needs real-device check. |
 | Legacy v1/no receipt,healthy native/control/UUID | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. |
 | Actual legacy D228 input | Only original legacy identity+ALL required reads success+no other history/current receipt/artifact. No current-v2/record loss,unreadable or restored receipt waiver. Keep original intake before own adoption changes. |
+| (F3) Pre-4.9 DB (no receipt/v1, no OWNER record), never-bound ledger, first selection | Via D228 adoption (or existing verification/recovery when any trace exists). The adoption creates the FIRST record slot for that logical store with origin=legacy_empty_exception, creationOperationId=adoptionOperationId, bound to the intake digest instead of preOpenInventory, then ACTIVATING→SQL v2 adoption receipt(phase activated)→external ACTIVATED→first bind. This is not FreshCreation and not a retroactive creation receipt; ordinary open/migration still attaches nothing. |
 
 ## 6. Supported-old-writer absence / backup boundary
 
@@ -212,16 +231,36 @@ is REAL-DEVICE_NOT_RUN until tested. iOS no-backup root/strict existing installa
 identity mapping is NOT established by these Android sources:Swift/OWNER must fix
 it without copying Android PASS. D227's auto-recovery execution deferral stays;
 shared creator/receipt DTO/unsupported build handling remains explicit,not presumed.
+(F9) iOS release-blocking (same standing as D227 DEFERRED_IOS, but NOT the D227
+deferral itself): iOS first binding is unavailable until the Swift identity/record/
+activation path passes CS01–13 on iOS.
+(F6, USER DECISION PENDING — release-blocking) Android D2D (targetSdk≥31) ignores
+allowBackup=false. The shared community family (community.db, -wal/-shm/-journal,
+PublishPaths siblings) transfer policy MUST be fixed explicitly (dataExtractionRules
+device-transfer + fullBackupContent), and the resulting new-phone outcome MUST be a
+defined user path, not an unexplained permanent Fault. Choosing between (a) excluding
+the shared family so the new phone is a genuine B genesis and (b) keeping it and
+offering a user-confirmed shared restart is a product decision; it is pending and no
+decision row is written here. Until decided this is release-blocking.
 
 ## 7. Ownership / first vertical evidence / no new control wire
 
 | Owner | Exclusive work and first integration |
 |---|---|
-| Kotlin native | NativeInstallation strict raw existing port+actual family version inspection;first-creator-only allocation guard,original candidate/ledger activation lease check on bind. Preserve FirstCreationEvidence,never call mutating id/read for inspection. |
-| OWNER | app_file_storage + common CommunityStore creator/receipt-v2/new fixed no-backup record+strict snapshot/PublishPaths+backup/import boundary. Fix record resolver/serialization and original stage-create cut FIRST. No other agent edits these files. |
+| Kotlin native | NativeInstallation strict raw existing port+actual family version inspection;(F1) installation-ID/record pair check (no allocation restriction),original candidate/ledger activation lease check on bind. Preserve FirstCreationEvidence,never call mutating id/read for inspection. |
+| OWNER | common CommunityStore creator/receipt-v2/new fixed no-backup record+strict snapshot/PublishPaths+backup/import boundary, and app_file_storage publication branch/PublishNoReplace. Fix record resolver/serialization and original stage-create cut FIRST. (F8) app_file_storage is shared by hunk per D238; see the hunk table below. |
 | CONTROL Dart | Consume private OWNER source,existing wire scope/install mapping,ACTIVATING→SQL/external activated→native first bind ordering. Native/Dart owner lease handoff;do not substitute caller bool or a public summary. |
 | Kotlin/OWNER/control integration | Real create→kill→restart at pre-open,stage creation,SQL commit,publish,SQL activated,external fsync,native bind/response. Same op/D or truthful Fault;grants before both activated0. Actual stored files,not scalar seed. |
 | Swift/OWNER | Fix actual iOS identity/provenance root/exclusion/capability implementation support;no new nonce;until fixed no original_creation success from absence. |
+
+(F8) app_file_storage hunk ownership (orchestrator confirms in the ownership table):
+(a) `CheckedAtomicState`/`FirstCreationEvidence` write-free read functions (installation
+ID strict read) = the Kotlin native owner (currently Muse b4f5db4a); rules are not
+duplicated into NativeInstallation. (b) the record step before open in
+`database_storage.dart` open = the D238 Opus open/lease hunk owner, calling ONE port the
+OWNER exposes. (c) `NativeStorage.checkedState` allowed paths/lock list = the record
+owner (OWNER). `DatabaseBridge.kt` dbConnect/dbBorrow/release notification and
+`database_storage.dart` open/lease/helper scope = Opus (D238).
 
 First tests: CS01 new personal creation before selection (control/RPC/206/shared
 issuance0);CS02 PREPARED first stage cut zero/header/schema0;CS03 actual SQL commit/
@@ -229,14 +268,23 @@ publish cuts;CS04 SQL-only restore A;CS05 other-install C;CS06 reinstall B with 
 without secure remnants;CS07 ACTIVATING/SQL/external/native-bind cuts;CS08 stale
 prepared restore after activated;CS09 original reply loss;CS10 legacy successful
 absence vs unknown/read failure/current receipt;CS11 healthy ExistingVerified without
-receipt;CS12 no key/id creation in strict inspection;CS13 explicit import exclusion.
+receipt;CS12 no key/id creation in strict inspection;CS13 explicit import exclusion;
+CS14 work log allocated the ID first, then A(v2 receipt restore)→Fresh0 and B→normal
+genesis (F1);CS15 D228 crash between ID allocation and intake persist (F2);CS16 pre-4.9
+never-bound upgrade → first link succeeds, every cut resumes the same adoption (F3);
+CS17 never-bound new ledger + moved v2 DB → first bind0 (F5);CS18 plugin-only detach
+after ACTIVATING/SQL activated → B resumes the SAME record with a new capability (F4,
+4.8 cross);CS19 recovery source rotated S1→S2 → activation still checks S1 (4.8 cross);
+CS20 successor op on an existing ACTIVATED slot only with programRef/verified B (F10).
 
 creation-scope-fixtures.json lists required actual artifact tests/executors and
 reference invariants ONLY,not a production reader or runtime verdict. Main60/scalar
 schema remain unchanged. Kill inspection-calls-id,receipt-only-fresh,install-ID-only-
 authority,missing-writer-default-absent,record-after-open,activate-after-bind,prepared-
 rollback,restore-external-enrollment and new-op-on-retry. Every missing physical
-adapter/cut is INCOMPLETE,not PASS. Path/record-format finalization and original
+adapter/cut is INCOMPLETE,not PASS. (F9) Each remainingGates item and each CS case not
+executed on the actual adapter is INCOMPLETE and **release-blocking** for the platform
+concerned; it is never closed as a known limitation, timeout, or neutral default. Path/record-format finalization and original
 source/native lease composition are finite required implementation gates below.
 
 Unfixed by audited code:OWNER no-backup record basename/family/resolver+exact encoding;
