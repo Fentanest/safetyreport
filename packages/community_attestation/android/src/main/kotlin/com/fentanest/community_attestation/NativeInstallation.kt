@@ -19,14 +19,23 @@ object NativeInstallation {
     }
     /** Strict read-existing install ID (D241 / CREATION-SCOPE §2, F1·F2).
      * Reads the committed value, marker family and remnants without generating,
-     * repairing, quarantining, deleting or acknowledging anything. Scope is
+     * repairing, quarantining, deleting or acknowledging anything — including the
+     * noBackup dir itself: the dataDir probe below never creates it, and the
+     * framework getter runs only after the probe proves it already exists. Scope is
      * authenticated with the install lock: an existing lock file is held with a
      * non-blocking acquire (busy → LockUnavailable); when no lock file exists no
      * lock is taken and the read is revalidated afterwards (a writer always
      * creates the lock file first, so its continued absence proves no overlap).
      * validated with the same canonical-UUID rule a writer enforces. */
     fun inspectExisting(context:Context):InstallationRead {
-        val root=context.noBackupFilesDir
+        val probe:File
+        try {
+            probe=File(context.applicationInfo.dataDir,"no_backup")
+            if(probe.canonicalFile.name!="no_backup")return InstallationRead.Unreadable
+        } catch(_:Exception) {return InstallationRead.Unreadable}
+        if(!probe.exists())return InstallationRead.Absent
+        val root=try {context.noBackupFilesDir}catch(_:Exception){return InstallationRead.Unreadable}
+        try { if(root.canonicalFile!=probe.canonicalFile)return InstallationRead.Unreadable }catch(_:Exception){return InstallationRead.Unreadable}
         val lock=File(root,"community_install.lock")
         if(!lock.exists()) {
             val before=listNames(root) ?: return InstallationRead.Unreadable

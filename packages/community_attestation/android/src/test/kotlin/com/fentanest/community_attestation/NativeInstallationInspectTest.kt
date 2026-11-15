@@ -1,7 +1,9 @@
 package com.fentanest.community_attestation
 
 import android.content.Context
+import android.content.ContextWrapper
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import org.json.JSONObject
 import org.junit.*
@@ -34,6 +36,21 @@ class NativeInstallationInspectTest {
     private fun marker(phase:String)=JSONObject().put("format_version",1).put("writer","checked-return-v1").put("role","installation").put("file","community_install.id").put("operation_id",uuid()).put("phase",phase).toString().toByteArray(Charsets.UTF_8)
     private fun read():NativeInstallation.InstallationRead {before=snap();return NativeInstallation.inspectExisting(app)}
 
+    @Test fun absentNamespaceIsReportedWithoutCreatingIt() {
+        val base=RuntimeEnvironment.getApplication()
+        val probeRoot=Files.createTempDirectory("no-install-probe-").toFile()
+        try {
+            var touched=false
+            val app=object:ContextWrapper(base) {
+                override fun getApplicationContext():Context=this
+                override fun getApplicationInfo()=android.content.pm.ApplicationInfo(base.applicationInfo).apply {dataDir=probeRoot.path}
+                override fun getNoBackupFilesDir():File {touched=true;return super.getNoBackupFilesDir()}
+            }
+            assertEquals(NativeInstallation.InstallationRead.Absent,NativeInstallation.inspectExisting(app))
+            assertFalse("inspectExisting must not touch getNoBackupFilesDir when nothing exists",touched)
+            assertEquals(emptyList<String>(),probeRoot.list()!!.toList())
+        } finally {probeRoot.deleteRecursively()}
+    }
     @Test fun absentWhenNamespaceEmpty() {
         assertEquals(NativeInstallation.InstallationRead.Absent,read())
         assertTrue(unchanged())
