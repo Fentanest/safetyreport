@@ -1003,6 +1003,26 @@
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
       "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "file.capture_retry",
+      "readKey": "sharedJournal",
+      "locator": "Documents/community_capture_retry.json (legacy list),community_capture_retry.json.events-v1/*.json (immutable add/ack),related incomplete publication remnants",
+      "readerOwner": "CONTROL Dart raw reader",
+      "positive": "current recognized record has NO exclusive sharing/binding evidence;unsupported extra binding fields/unknown format reject rather than infer history",
+      "neutral": "strict supported personal fetch/save/refetch intention records,including capture_pending/photo_backfill_capture_failed/rating_confirmed_refetch;created without sharing selection/grant;empty or acknowledged records also personal",
+      "references": [
+        "D:lib/community/capture/capture_retry_store.dart:15",
+        "D:lib/community/capture/capture_retry_store.dart:106",
+        "D:lib/community/capture/capture_retry_store.dart:219",
+        "D:lib/services/sync_engine.dart:1689",
+        "D:lib/services/sync_engine.dart:1434",
+        "D:lib/services/rating_service.dart:248",
+        "D:lib/services/maintenance_service.dart:278"
+      ],
+      "scope": "entire raw legacy list and add/ack directory;no pending-only folding or retirement/deletion",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
     }
   ],
   "exclusions": [
@@ -1060,6 +1080,19 @@
         "O:lib/services/local_db_service.dart:1604",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:218"
       ]
+    },
+    {
+      "locator": "Documents/community_capture_retry.json (legacy list),community_capture_retry.json.events-v1/*.json (immutable add/ack),related incomplete publication remnants",
+      "reason": "strict supported personal fetch/save/refetch intention records,including capture_pending/photo_backfill_capture_failed/rating_confirmed_refetch;created without sharing selection/grant;empty or acknowledged records also personal;malformed/unreadable/unknown is rejection,never erase or call add/removeIntent during inspection",
+      "references": [
+        "D:lib/community/capture/capture_retry_store.dart:15",
+        "D:lib/community/capture/capture_retry_store.dart:106",
+        "D:lib/community/capture/capture_retry_store.dart:219",
+        "D:lib/services/sync_engine.dart:1689",
+        "D:lib/services/sync_engine.dart:1434",
+        "D:lib/services/rating_service.dart:248",
+        "D:lib/services/maintenance_service.dart:278"
+      ]
     }
   ],
   "auditedHeads": {
@@ -1068,7 +1101,9 @@
     "D": "c8f770597063c29ffd1b2805cf7a856b7169fa67",
     "K": "c374f63becd01addd3aaffea5cfdd77a7a06e054"
   },
-  "neutralOnlySources": [],
+  "neutralOnlySources": [
+    "file.capture_retry"
+  ],
   "aggregation": {
     "required": "every required subsource must be observed; absent only when every mandatory subsource successfully establishes neutral/absent",
     "precedence": [
@@ -1142,7 +1177,11 @@
     "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt": "a4874dae89c305c4c4d312a61613cb149ba8c0b7f71c8f13105404dfced950e6",
     "U:lib/community/sharing/sharing_assembly.dart": "d863915cc3f00c38a9cd308fbd95792d1472d8edef3f873820887afa9eeeac28",
     "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt": "29693e228dd7a42ebd16654fe41341635f2ab662e1e7e6ee0ee13c1c1e1aba86",
-    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt": "b555d8814c00a8c384286538af24fafdf35bdc009a007b19dde10dc6e2dc59b1"
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt": "b555d8814c00a8c384286538af24fafdf35bdc009a007b19dde10dc6e2dc59b1",
+    "D:lib/community/capture/capture_retry_store.dart": "34beba768df9155698f01a8a5b775314e749475724a2753297439f4bcc8622b8",
+    "D:lib/services/sync_engine.dart": "99703b8cabf5094331e1740fd9dd5c3fc8c03bf9c23779ffd3b44549c15747eb",
+    "D:lib/services/rating_service.dart": "ff9d048483a8d6ab47cc140c796f92986af5278e34d0911ae623b8d045a9b69b",
+    "D:lib/services/maintenance_service.dart": "c7e3d2cecefe734efd5ec3f2233d0faa62e121bd9f587ffd0e48f20cc4beda5f"
   },
   "nativeReplyAggregation": {
     "version": 1,
@@ -1177,5 +1216,15 @@
     }
   },
   "initializationOnlyCursorSentinels": [],
-  "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
+  "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
+  "captureRetryRule": {
+    "format": "legacy list source_report_id + supported optional reason/failed_at;events-v1 strict format1 add/ack/event_id/source_report_id and observed ACK IDs",
+    "reasons": [
+      "capture_pending",
+      "photo_backfill_capture_failed",
+      "rating_confirmed_refetch"
+    ],
+    "classification": "recognized personal intention neutral;reason labels are not sharing gate proof;unknown/extra binding fields/incomplete or malformed/unsupported remnant rejects",
+    "reader": "raw readonly legacy+all events,not active-ID folding and never addIntent/removeIntent/_retireAcknowledged"
+  }
 }

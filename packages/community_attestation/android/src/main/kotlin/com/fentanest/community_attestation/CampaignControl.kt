@@ -151,6 +151,26 @@ internal class CampaignControlChannel(private val app:Context, private val messe
     internal var ledgerForTest:(()->CampaignLedger)?=null
     private fun ledger()=ledgerForTest?.invoke() ?: CampaignControl.get(app)
     init {
+        // Weak transport binding does not keep a dead engine/messenger alive.
+        // Root closure is deliberately not a transport-unregistration signal.
+        val weak=java.lang.ref.WeakReference(this);val handler=main
+        completionSession.bindCompletionProgress(object:CompletionDeliveryScheduler {
+            override fun post(action:()->Unit){handler.post {action()}}
+            override fun after(delayMs:Long,action:()->Unit):CompletionDeliveryCancellation {
+                val task=Runnable {action()};handler.postDelayed(task,delayMs)
+                return CompletionDeliveryCancellation {handler.removeCallbacks(task)}
+            }
+        },object:CompletionDeliverySink {
+            override fun available()=weak.get()?.detached==false
+            override fun send(event:JSONObject,ack:(JSONObject?)->Unit) {
+                val target=weak.get();if(target==null || target.detached){ack(null);return}
+                target.channel.invokeMethod("completionProgress",codec(event),object:MethodChannel.Result {
+                    override fun success(result:Any?){ack((result as? Map<*,*>)?.let {JSONObject(it)})}
+                    override fun error(code:String,message:String?,details:Any?){ack(null)}
+                    override fun notImplemented(){ack(null)}
+                })
+            }
+        })
         legacyChannel.setMethodCallHandler { _,result ->
             try {rejectLegacyControlV1()}catch(e:ControlError) {result.error(e.code,e.code,codec(controlV2ErrorEnvelope(e.code)))}
         }
@@ -191,9 +211,10 @@ internal class CampaignControlChannel(private val app:Context, private val messe
                 val effect=ledger.v2.beginCallback(owner,createdAttachment);callbackEffect=effect;callbackLedger=ledger
                 val value=ledger.v2.call(owner,call.method,input)
                 val observation=call.method in setOf("status","processIncarnation","laneSnapshot")
-                ledger.v2.completeCallbackExecution(effect,observation)
+                ledger.v2.completeCallbackExecution(effect,observation,completionSession.cachedTaskReply())
                 main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(effect)}}
             }catch(e:Exception) {
+                callbackEffect?.let {callbackLedger!!.v2.classifyFailedCallback(it,completionSession.cachedTaskReply())}
                 val code=(e as? ControlError)?.code ?: "Fault"
                 main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))))}finally {callbackEffect?.let {callbackLedger!!.v2.endCallback(it)}}}
             }

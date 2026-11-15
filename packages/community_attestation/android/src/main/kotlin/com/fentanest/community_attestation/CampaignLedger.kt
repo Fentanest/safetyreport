@@ -52,10 +52,10 @@ internal class CampaignLedger private constructor(
 ) {
     constructor(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean={true}):this(db,processEpoch,elapsed,wall,ownerValid,null)
     private var fault=false
-    // ENGINE-ORPHAN afterCommit state; declared before init (init runs tx).
-    private var txDepth=0
-    private val committedActions=mutableListOf<()->Unit>()
+    // ENGINE-ORPHAN afterCommit frames (one per nested tx); declared before init (init runs tx).
+    private val actionFrames=java.util.ArrayDeque<MutableList<()->Unit>>()
     private var mutationRevision=0L
+    private val progressFrames=java.util.ArrayDeque<MutableSet<String>>()
     @Synchronized internal fun <T> callbackAdmission(body:()->T):T {checkOwner();return body()}
     internal fun callbackMutationRevision():Long=mutationRevision // ledger monitor required
     private var originalRequest:JSONObject?=null
@@ -151,7 +151,14 @@ internal class CampaignLedger private constructor(
     internal val v2 by lazy {CampaignControlV2(this)}
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
-    internal fun v2Delete(table:String,id:String) {if(db.delete(table,"id=?",arrayOf(id))>0)mutationRevision=inc(mutationRevision)}
+    internal fun v2Delete(table:String,id:String) {
+        val previous=if(table in setOf("participant","permit","barrier","request_stream"))get(table,id) else null
+        if(db.delete(table,"id=?",arrayOf(id))>0) {
+            mutationRevision=inc(mutationRevision)
+            previous?.let {progressRoot(if(table=="request_stream")id else it.optString("rootId"))}
+        }
+    }
+    internal fun progressRoot(root:String) {if(root.isNotEmpty() && progressFrames.isNotEmpty())progressFrames.last.add(root)}
     internal fun v2Count(table:String)=count(table)
     /** ENGINE-ORPHAN §5: does any row of [table] still belong to [engine]? (inside the caller's transaction) */
     internal fun v2AnyForEngine(table:String,engine:String)=all(table).any {it.optString("engineId")==engine}
@@ -247,24 +254,38 @@ internal class CampaignLedger private constructor(
         if(get(table,id)==null && count(table)>=20000) {
             if(count(table)>=20000)throw ControlError("CapacityWait")
         }
+        val prior=if(table in setOf("participant","permit","barrier"))get(table,id) else null
         val cv=android.content.ContentValues().apply { put("id",id);put("body",v.toString()) }
         db.insertWithOnConflict(table,null,cv,SQLiteDatabase.CONFLICT_REPLACE).also { if(it<0) throw ControlError("Fault") }
         mutationRevision=inc(mutationRevision)
+        if(prior!=null && ((prior.opt("state")!=v.opt("state") && v.optString("state") in setOf("Ended","Closed","Released","Fenced")) ||
+            (prior.opt("originalEndConfirmed")!=true && v.opt("originalEndConfirmed")==true) ||
+            (prior.opt("originalCloseConfirmed")!=true && v.opt("originalCloseConfirmed")==true) ||
+            (prior.opt("actualReleaseConfirmed")!=true && v.opt("actualReleaseConfirmed")==true)))progressRoot(v.optString("rootId"))
     }
     private fun control()=get("control","1") ?: throw ControlError("Fault")
     private fun save(c:JSONObject)=put("control","1",c)
     /** ENGINE-ORPHAN: process-memory gate updates that must follow ONLY a committed ledger change. */
-    private fun afterCommit(action:()->Unit) {check(txDepth>0);committedActions.add(action)}
+    private fun afterCommit(action:()->Unit) {actionFrames.last().add(action)}
     private fun <T> tx(body:()->T):T {
-        db.beginTransaction();txDepth++
-        var committed=false
-        try { val r=body();db.setTransactionSuccessful();committed=true;return r }
+        db.beginTransaction()
+        val hints=linkedSetOf<String>();progressFrames.addLast(hints);var successful=false
+        val actions=mutableListOf<()->Unit>();actionFrames.addLast(actions)
+        try { val r=body();db.setTransactionSuccessful();successful=true;return r }
         catch(e:ControlError) {if(e.code=="Fault")fault=true;throw e}
         catch(e:Exception) {fault=true;throw ControlError("Fault")}
         finally {
-            txDepth--
-            try {db.endTransaction()}catch(e:Exception){committed=false;fault=true;committedActions.clear();throw ControlError("Fault")}
-            if(txDepth==0) {val actions=committedActions.toList();committedActions.clear();if(committed)actions.forEach {it()}}
+            try {db.endTransaction()}catch(e:Exception){successful=false;fault=true;throw ControlError("Fault")}
+            finally {
+                check(progressFrames.removeLast()===hints)
+                check(actionFrames.removeLast()===actions)
+                if(successful) {
+                    if(progressFrames.isNotEmpty())progressFrames.last.addAll(hints)
+                    else hints.forEach {v2.progressAfterCommit(it)}
+                    // ENGINE-ORPHAN afterCommit: nested frames hand up; only the outermost commit runs them.
+                    if(actionFrames.isNotEmpty())actionFrames.last.addAll(actions) else actions.forEach {it()}
+                }
+            }
         }
     }
     private fun checkOwner() { if(!ownerValid()) { fault=true;throw ControlError("Fault") }; if(fault) throw ControlError("Fault") }

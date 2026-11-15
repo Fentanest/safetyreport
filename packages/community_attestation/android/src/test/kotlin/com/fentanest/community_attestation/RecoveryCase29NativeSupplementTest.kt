@@ -39,10 +39,12 @@ class RecoveryCase29NativeSupplementTest {
     }
     private class Messenger:BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
+        private val progress=TestCompletionReceiver()
         override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
-        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){throw AssertionError("outbound")}
+        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){progress.receive(message,callback)}
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
         fun invoke(method:String,args:Map<String,Any?>):Any? {
+            progress.remember(method,args)
             val input=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,args));input.flip();val replies=LinkedBlockingQueue<ByteBuffer>()
             handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(input){reply ->reply!!.flip();replies.add(reply)}
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)

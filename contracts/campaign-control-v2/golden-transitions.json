@@ -4130,7 +4130,7 @@
     "receiptCount": 0,
     "newAllocationCount": 0
   },
-  "contractRevision": "optlink-4.4",
+  "contractRevision": "optlink-4.6",
   "lifecycleExamples": [
     {
       "definition": "workerReadyReply",
@@ -4881,6 +4881,312 @@
           }
         }
       ]
+    },
+    {
+      "id": "closing-issue-requery",
+      "caseIds": [
+        10,
+        29
+      ],
+      "executor": "dart_native",
+      "android": "runtime",
+      "ios": "runtime_existing_lifetime_not_D227_deferred",
+      "steps": [
+        {
+          "action": "ticket45_issue_commit_reply_lost_then_native_stop",
+          "args": {
+            "hostAction": "stop_admission"
+          },
+          "expect": {
+            "originalTicketReissuedCount": 1,
+            "newTicketAllocationCount": 0,
+            "ordinalDelta": 0
+          }
+        },
+        {
+          "action": "ticket45_requery_wrong_args_then_cancel_ack",
+          "args": {
+            "negative": [
+              "no_current",
+              "consumer",
+              "nonce",
+              "ordinal",
+              "capability",
+              "root",
+              "session"
+            ]
+          },
+          "expect": {
+            "wrongRequeryAllowedCount": 0,
+            "freshClosingWorkStageCount": 0,
+            "pendingCancelAfterAckCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "publication-program-binding",
+      "caseIds": [
+        48,
+        55,
+        58
+      ],
+      "executor": "native_only",
+      "android": "runtime",
+      "ios": "personal_creator_proof_actual_control_auto_DEFERRED_IOS",
+      "steps": [
+        {
+          "action": "publish45_original_program_ref_and_owner_checkpoints",
+          "args": {
+            "negative": [
+              "missing_control_ref",
+              "wrong_recovery",
+              "rotating_check_used",
+              "wrong_candidate",
+              "no_op_proof",
+              "owner_lost_before_commit",
+              "owner_lost_after_fsync",
+              "alias_replaced",
+              "personal_isAttached_only"
+            ]
+          },
+          "expect": {
+            "unauthorizedPublicationCount": 0,
+            "personalInferredFromNullControlRefCount": 0,
+            "originalCheckRefChangedOnReentryCount": 0,
+            "entryEpochForcedEqualCandidateCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "original-terminal-cleanup-confirmation",
+      "caseIds": [
+        19,
+        30,
+        32,
+        34,
+        44
+      ],
+      "executor": "native_only",
+      "android": "runtime",
+      "ios": "runtime_existing_lifetime_not_D227_deferred",
+      "integrationEvidence": "actual original Dart consumer suppress/join/close+intent replay required;native-only state tests do not prove raw future end",
+      "steps": [
+        {
+          "action": "terminal45_reserved_stop_then_original_end",
+          "args": {},
+          "expect": {
+            "nativeEndedBeforeOriginalConfirm": true,
+            "gcBeforeOriginalEndCount": 0,
+            "originalEndReply": "Ended",
+            "participantAfterOriginalAckCount": 0
+          }
+        },
+        {
+          "action": "terminal45_granted_permit_auto_close_original_cleanup",
+          "args": {
+            "variants": [
+              "business_Granted_stop_abandonWrite",
+              "protected_Granted_expire_closeProtected",
+              "InUse_actualTxnEnd_after_actual_close"
+            ]
+          },
+          "expect": {
+            "gcBeforeOriginalCleanupCount": 0,
+            "originalCleanupReply": "Closed",
+            "permitAfterOriginalAckCount": 0,
+            "foreignTreatedCleanupSuccessCount": 0
+          }
+        },
+        {
+          "action": "terminal45_wrong_owner_and_confirm_reply_loss",
+          "args": {
+            "negative": [
+              "session",
+              "producer",
+              "consumer",
+              "resource"
+            ],
+            "losses": [
+              "confirm_reply",
+              "ack_reply"
+            ]
+          },
+          "expect": {
+            "foreignConfirmFlagCount": 0,
+            "actualFutureOpenRootCloseCount": 0,
+            "newIntentOnUnknownCount": 0,
+            "originalResultLostCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "completion-progress-wakeup",
+      "caseIds": [
+        24,
+        27,
+        29
+      ],
+      "executor": "dart_native",
+      "android": "runtime",
+      "ios": "runtime_existing_lifetime_not_D227_deferred",
+      "nativeEvidenceRequired": "actual production serial/task/ref events+mailbox ACK/drop tests;actual Dart original listener/packet single-flight;both evidence required",
+      "steps": [
+        {
+          "action": "progress45_deferred_then_actual_serial_release",
+          "args": {
+            "hostActions": [
+              "hold_serial_task",
+              "release_serial_task",
+              "completion_progress_events"
+            ]
+          },
+          "expect": {
+            "actualPendingObserved": true,
+            "samePacketReplaySuccessCount": 1,
+            "newCompletionPacketCount": 0
+          }
+        },
+        {
+          "action": "progress45_no_progress_duplicate_foreign_and_success",
+          "args": {
+            "variants": [
+              "no_progress",
+              "same_revision",
+              "foreign_session",
+              "after_success"
+            ]
+          },
+          "expect": {
+            "finishRetriesWithoutProgressCount": 0,
+            "duplicateRevisionReplayCount": 0,
+            "foreignSessionReplayCount": 0,
+            "lateReplayAfterSuccessCount": 0
+          }
+        },
+        {
+          "action": "progress45_delivery_loss_and_deadline",
+          "args": {
+            "losses": [
+              "event_once",
+              "event_ack_once"
+            ],
+            "stopCauses": [
+              "worker_deadline",
+              "onStopped"
+            ]
+          },
+          "expect": {
+            "lastDirtyRevisionLostCount": 0,
+            "deliveryRetryMintedRevisionCount": 0,
+            "finishFailureProgressCount": 0,
+            "forcedCompletionCount": 0,
+            "callbackAwaitFinishDeadlockCount": 0
+          }
+        },
+        {
+          "action": "progress45_worker_finish_value_stored_before_pending",
+          "args": {
+            "boundary": "workerFinish stores fixed finish payload then queued>1 CompletionPending"
+          },
+          "expect": {
+            "changedFinishPacketAcceptedCount": 0,
+            "storedFinishValueChangedCount": 0,
+            "sameOriginalPacketSuccessCount": 1,
+            "controlRootAlreadyClosed": true,
+            "workerFinishStillPending": true,
+            "wakeSuppressedByScopeClosedCount": 0
+          }
+        },
+        {
+          "action": "progress46_arm_pending_race",
+          "args": {
+            "cuts": [
+              "before_arm",
+              "after_arm_before_pending",
+              "pending_decision"
+            ]
+          },
+          "expect": {
+            "missedLastProgressCount": 0,
+            "baselineAfterPendingCount": 0,
+            "syntheticRevisionCount": 0
+          }
+        },
+        {
+          "action": "progress46_revision_ack_and_active_idle",
+          "args": {
+            "races": [
+              "r_inflight_r_plus_1_then_late_r_ack",
+              "event_during_active_to_idle"
+            ]
+          },
+          "expect": {
+            "newerDirtyClearedByOldAckCount": 0,
+            "receivedWithoutSchedulingResponsibilityCount": 0,
+            "lostPendingRevisionCount": 0,
+            "duplicateOrdinaryFinishCount": 0
+          }
+        },
+        {
+          "action": "progress46_terminal_result_delivery",
+          "args": {
+            "completionKinds": [
+              "worker",
+              "foreground"
+            ],
+            "rpcResponseLossCounts": [
+              1,
+              3,
+              7
+            ],
+            "eventReceivedBeforeResultApplied": true,
+            "loseResultReceivedAckOnce": true,
+            "hangOneDeliveryFuture": true
+          },
+          "expect": {
+            "controlRootAlreadyClosed": true,
+            "firstTerminalProgressCountPerCompletion": 1,
+            "terminalReplyConfirmedCountPerCompletion": 1,
+            "sourceTerminationCountPerCompletion": 1,
+            "cachedResultResponseFiniteLossCovered": true,
+            "newRevisionFromDeliveryCount": 0,
+            "newBusinessCount": 0,
+            "newGrantCount": 0,
+            "freshFinishDecisionFromDeliveryCount": 0,
+            "resultResponsibilityDroppedAfterReceivedCount": 0,
+            "sameResultReplayChangedCount": 0,
+            "callbackAwaitFinishCount": 0
+          }
+        },
+        {
+          "action": "progress46_no_terminal_no_timer_finish",
+          "args": {
+            "nativeStates": [
+              "PureFault",
+              "CompletionPending"
+            ],
+            "noCommittedTerminalResult": true
+          },
+          "expect": {
+            "finishTimerCalls": 0,
+            "statePollingCalls": 0,
+            "terminalResultPayloadCount": 0,
+            "revisionFromFailedFinishOrDequeueCount": 0
+          }
+        }
+      ],
+      "killsMutations": [
+        "disable_wakeup_on_scope_closed",
+        "discard_terminal_result_after_Received",
+        "ack_old_r_clears_r_plus_1",
+        "arm_after_pending_decision",
+        "ack_seen_before_owning_schedule",
+        "terminal_delivery_reexecutes_finish",
+        "discard_dirty_after_retry_budget"
+      ]
     }
   ],
   "ticketCancellationWireExamples": [
@@ -4959,6 +5265,144 @@
         "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
       },
       "intentState": "retired"
+    }
+  ],
+  "completionProgressWireExamples": [
+    {
+      "kind": "completionProgress",
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": null,
+      "revision": 1
+    },
+    {
+      "kind": "completionProgressAck",
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": null,
+      "revision": 1,
+      "disposition": "Received"
+    },
+    {
+      "kind": "completionProgress",
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": "00000000-0000-4000-8000-000000000098",
+      "revision": 2,
+      "terminalResult": {
+        "completionKind": "worker",
+        "packetDigest": "05275da79064296a5272a4b1641269218e5632f1c8c500da85468c2e827cf6f0",
+        "reply": {
+          "sessionId": "00000000-0000-4000-8000-000000000003",
+          "completionId": "00000000-0000-4000-8000-000000000099",
+          "control": "closed"
+        }
+      }
+    },
+    {
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": "00000000-0000-4000-8000-000000000098",
+      "revision": 2,
+      "kind": "completionProgressAck",
+      "disposition": "ResultReceived"
+    },
+    {
+      "kind": "completionProgress",
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": null,
+      "revision": 2,
+      "terminalResult": {
+        "completionKind": "foreground",
+        "packetDigest": "8da5ff73c254cbd6613d496858e6486a6c596fdbd3e7b2d7f39eab59a3e62ffa",
+        "reply": {
+          "disposition": "OwnedScopeClosed",
+          "grant": false,
+          "sessionId": "00000000-0000-4000-8000-000000000003",
+          "completionId": "00000000-0000-4000-8000-000000000099"
+        }
+      }
+    },
+    {
+      "protocol": 2,
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "engineId": "00000000-0000-4000-8000-000000000005",
+      "runId": null,
+      "revision": 2,
+      "kind": "completionProgressAck",
+      "disposition": "ResultReceived"
+    }
+  ],
+  "terminalResultBindings": [
+    {
+      "packetDefinition": "workerFinishArgs",
+      "packet": {
+        "outcome": "executed",
+        "completion": {
+          "sessionId": "00000000-0000-4000-8000-000000000003",
+          "engineId": "00000000-0000-4000-8000-000000000005",
+          "runId": "00000000-0000-4000-8000-000000000098",
+          "completionId": "00000000-0000-4000-8000-000000000099",
+          "ownerRevision": 0,
+          "control": "closed"
+        }
+      },
+      "event": {
+        "kind": "completionProgress",
+        "protocol": 2,
+        "sessionId": "00000000-0000-4000-8000-000000000003",
+        "engineId": "00000000-0000-4000-8000-000000000005",
+        "runId": "00000000-0000-4000-8000-000000000098",
+        "revision": 2,
+        "terminalResult": {
+          "completionKind": "worker",
+          "packetDigest": "05275da79064296a5272a4b1641269218e5632f1c8c500da85468c2e827cf6f0",
+          "reply": {
+            "sessionId": "00000000-0000-4000-8000-000000000003",
+            "completionId": "00000000-0000-4000-8000-000000000099",
+            "control": "closed"
+          }
+        }
+      }
+    },
+    {
+      "packetDefinition": "args_finishOwnedScope",
+      "packet": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000003",
+        "processEpoch": "00000000-0000-4000-8000-000000000003",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "generation": 1,
+        "producer": "dartRoot",
+        "producerCapability": "synthetic",
+        "sessionId": "00000000-0000-4000-8000-000000000003",
+        "completionId": "00000000-0000-4000-8000-000000000099",
+        "ownerRevision": 0
+      },
+      "event": {
+        "kind": "completionProgress",
+        "protocol": 2,
+        "sessionId": "00000000-0000-4000-8000-000000000003",
+        "engineId": "00000000-0000-4000-8000-000000000005",
+        "runId": null,
+        "revision": 2,
+        "terminalResult": {
+          "completionKind": "foreground",
+          "packetDigest": "8da5ff73c254cbd6613d496858e6486a6c596fdbd3e7b2d7f39eab59a3e62ffa",
+          "reply": {
+            "disposition": "OwnedScopeClosed",
+            "grant": false,
+            "sessionId": "00000000-0000-4000-8000-000000000003",
+            "completionId": "00000000-0000-4000-8000-000000000099"
+          }
+        }
+      }
     }
   ]
 }

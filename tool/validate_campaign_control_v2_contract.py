@@ -22,10 +22,27 @@ schema = json.loads((folder / 'schema.json').read_text())
 vectors = json.loads((folder / 'golden-transitions.json').read_text())
 jsonschema.Draft202012Validator.check_schema(schema)
 validator = jsonschema.Draft202012Validator(schema)
-for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []):
+for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []) + vectors.get('completionProgressWireExamples', []):
     validator.validate(wire)
 for sample in vectors.get('lifecycleExamples', []):
     jsonschema.Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/' + sample['definition']}).validate(sample['value'])
+
+
+# Wire-only asset checks: bind exact cached result to original canonical packet.
+for binding in vectors['terminalResultBindings']:
+    packet, event = binding['packet'], binding['event']
+    jsonschema.Draft202012Validator({'$defs':schema['$defs'], '$ref':'#/$defs/'+binding['packetDefinition']}).validate(packet)
+    canonical = json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    assert hashlib.sha256(canonical.encode()).hexdigest() == event['terminalResult']['packetDigest']
+    completion = packet.get('completion', packet)
+    assert event['sessionId'] == completion['sessionId'] == event['terminalResult']['reply']['sessionId']
+    assert completion['completionId'] == event['terminalResult']['reply']['completionId']
+    invalid = copy.deepcopy(event)
+    invalid['terminalResult']['reply']['grant'] = True
+    assert not validator.is_valid(invalid), 'terminal copy must not manufacture grant'
+    invalid = copy.deepcopy(event)
+    invalid['terminalResult']['packetDigest'] = 'invalid'
+    assert not validator.is_valid(invalid)
 
 def validate_decisions(s, v):
     decisions = v['policyDecisions']
@@ -37,8 +54,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.4'
-    assert s['x-reviewStatus'] == 'FROZEN_UNASSIGNED_TICKET_CANCEL'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.6'
+    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_P1_P2_L1_PENDING'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -50,7 +67,8 @@ baseline = schema['x-compatibilityBaseline']
 assert baseline['baseCommit'] == '1a92ac902148015dcbf0c17aa4a05c52576b6b8b'
 assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recoveryRpc',
     'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
-    'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet'])
+    'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet',
+    'completionProgressEvent','completionProgressAck'])
 old_defs = {k:copy.deepcopy(v) for k,v in schema['$defs'].items()
     if k not in baseline['newDefinitionNames']}
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
@@ -111,7 +129,7 @@ for case in vectors['scenarios']:
         else: validate_steps(case, policy.get('steps', base_steps))
 
 supplements = vectors['executionSupplements']
-assert len({s['id'] for s in supplements}) == len(supplements) == 10
+assert len({s['id'] for s in supplements}) == len(supplements) == 14
 for supplement in supplements:
     assert supplement['executor'] in ['native_only','dart_native']
     assert all(1 <= n <= 60 for n in supplement['caseIds'])
@@ -152,7 +170,7 @@ for fixture in fixtures:
     # Mutation: remove this mandatory raw reader. No absent default may save it.
     missing=dict(baseline_reads);missing.pop(sid)
     assert not legacy_eligible(aggregate(coverage,missing,read_keys)),sid
-    for control in ['retainedCursorSingleton','emptySchemaNoCursor']:
+    for control in ['retainedCursorSingleton','emptySchemaNoCursor','personalRetrySingleton']:
         if control in fixture:
             vector=fixture[control]
             reads={**baseline_reads,sid:vector['sourceStatus']}

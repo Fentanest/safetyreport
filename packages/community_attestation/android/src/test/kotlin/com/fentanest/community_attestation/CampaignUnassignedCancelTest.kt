@@ -40,8 +40,12 @@ class CampaignUnassignedCancelTest {
     private fun notice()=session.currentBinding()!!.put("protocol",2).put("producer","dartRoot").put("sessionId",session.sessionId).put("completionId",uuid()).put("ownerRevision",1L)
     private fun <T> serial(body:()->T):T {val result=CompletableFuture<T>();session.submit {try{result.complete(body())}catch(e:Throwable){result.completeExceptionally(e)}};return result.get(10,TimeUnit.SECONDS)}
     private fun cursor()=ledger.v2Read("request_stream",root.rootId)!!.toString()
+    // Contract ENGINE-ORPHAN 5.1.3 (optlink-4.9): unlabelled retire/cancel sets the monotone
+    // retiredUnknownLatch on this row, so byte-invariance below compares latch-stripped rows
+    // and asserts the latch separately instead of freezing the old no-latch bytes.
+    private fun cursorSansLatches()=JSONObject(cursor()).apply {remove("nonBootstrapUse");remove("retiredUnknownLatch")}.toString()
     @Test fun actualStopThenLostIssueReplayCancellationAndAckCloseOriginalRoot() {
-        val args=issueArgs();val ticket=issue(args);val stream=cursor();val epoch=ledger.processEpoch
+        val args=issueArgs();val ticket=issue(args);val stream=cursorSansLatches();val epoch=ledger.processEpoch
         serial {session.stopAdmission()}
         assertTrue(session.closing);assertTrue(root.admissionClosed);assertFalse(session.detached)
         assertEquals(canonical(ticket),canonical(issue(JSONObject(args.toString())))) // original issue reply was lost
@@ -53,7 +57,7 @@ class CampaignUnassignedCancelTest {
         val closure=notice();error("CompletionPending"){session.finishOwnedScope(closure)}
         assertEquals(canonical(cancelled),canonical(cancel(ticket))) // cancel response lost, same ticket/phase
         assertEquals("Acked",cancel(ticket,"ack").text("disposition"));assertTrue(state(ticket).getJSONObject("unassignedCancel").flag("acked"))
-        assertEquals(stream,cursor());assertEquals(epoch,ledger.processEpoch)
+        assertEquals(stream,cursorSansLatches());assertTrue(ledger.v2Read("request_stream",root.rootId)!!.optBoolean("retiredUnknownLatch"));assertEquals(epoch,ledger.processEpoch)
         assertEquals("OwnedScopeClosed",session.finishOwnedScope(closure).text("disposition"))
         assertEquals(0,ledger.v2Count("request_stream"));assertEquals(0,ledger.v2Count("request_producer"));assertEquals(0,ledger.v2Count("request_head"));assertEquals(0,ledger.v2Count("operation_receipt"))
     }
@@ -85,9 +89,9 @@ class CampaignUnassignedCancelTest {
         for(execute in listOf(false,true)) {
             val other=issue(issueArgs(producer="nativeDispatcher"));val handle=stage(other).getJSONObject("handle")
             if(execute)call("executeRequest",obj("handle" to handle),"nativeDispatcher")
-            val table=if(execute)"operation_receipt" else "request_head";val before=ledger.v2Read(table,"${root.rootId}:work")!!.toString();val otherBefore=state(other).toString();val stream=cursor()
+            val table=if(execute)"operation_receipt" else "request_head";val before=ledger.v2Read(table,"${root.rootId}:work")!!.toString();val otherBefore=state(other).toString();val stream=cursorSansLatches()
             val own=issue();cancel(own);cancel(own,"ack")
-            assertEquals(before,ledger.v2Read(table,"${root.rootId}:work")!!.toString());assertEquals(otherBefore,state(other).toString());assertEquals(stream,cursor())
+            assertEquals(before,ledger.v2Read(table,"${root.rootId}:work")!!.toString());assertEquals(otherBefore,state(other).toString());assertEquals(stream,cursorSansLatches())
             if(!execute)call("cancelUnaccepted",obj("handle" to handle),"nativeDispatcher")
             call("consumeRequest",obj("handle" to handle,"consumption" to "observed"),"nativeDispatcher");call("ackRequest",obj("handle" to handle),"nativeDispatcher")
         }
@@ -143,13 +147,14 @@ class CampaignUnassignedCancelTest {
         error("CapacityWait"){cancel(ticket)};assertEquals(before,ledger.v2Read("request_producer",id)!!.toString());assertTrue(state(ticket).has("current"));assertFalse(state(ticket).has("unassignedCancel"))
     }
     @Test fun fourSlotsAndRepeatedCancellationStayBoundedWithNoSequenceOrBusinessRows() {
-        val stream=cursor()
+        val stream=cursorSansLatches()
         repeat(128) {
             val tickets=listOf("dartRoot","nativeDispatcher").flatMap {producer ->listOf("work","settle").map {lane ->issue(issueArgs(lane,producer))}}
             tickets.forEach {cancel(it)}
             assertEquals(4,tickets.count {!state(it).getJSONObject("unassignedCancel").flag("acked")})
             tickets.forEach {cancel(it,"ack")}
-            assertEquals(2,ledger.v2Count("request_producer"));assertEquals(0,ledger.v2Count("request_head"));assertEquals(0,ledger.v2Count("operation_receipt"));assertEquals(stream,cursor())
+            assertEquals(2,ledger.v2Count("request_producer"));assertEquals(0,ledger.v2Count("request_head"));assertEquals(0,ledger.v2Count("operation_receipt"));assertEquals(stream,cursorSansLatches())
+            assertTrue(ledger.v2Read("request_stream",root.rootId)!!.optBoolean("retiredUnknownLatch"))
             for(producer in listOf("dartRoot","nativeDispatcher"))assertTrue(ledger.v2Read("request_producer","${root.rootId}:$producer")!!.toString().toByteArray().size<8192)
         }
     }

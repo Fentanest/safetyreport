@@ -8,12 +8,12 @@ import json
 
 # Frozen audited reader inventory: dropping a subsource from both map/fixtures
 # must not hide the omission. Update only through a reviewed coverage revision.
-APPROVED_SOURCE_IDS_SHA256 = '7b77a385a454cf33f24ccaf283ae2fa3921571be5dcd5bfc91627ab36f3e6ff4'
+APPROVED_SOURCE_IDS_SHA256 = 'de098fdc3b4294d4e93d03b3e413663ec49c3e841b03928e228abc79d7363d2d'
 
 def check_catalog(catalog, read_keys):
     sources = catalog['sources']
     ids = [s['id'] for s in sources]
-    assert len(ids) == len(set(ids)) == 67
+    assert len(ids) == len(set(ids)) == 68
     encoded = json.dumps(sorted(ids), separators=(',', ':')).encode()
     assert hashlib.sha256(encoded).hexdigest() == APPROVED_SOURCE_IDS_SHA256
     assert catalog['coverageRevision'] == catalog['wireReadSetVersion'] == 1

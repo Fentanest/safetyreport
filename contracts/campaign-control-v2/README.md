@@ -347,3 +347,25 @@ Native stopAdmission(deadline/onStopped) may precede alive Dart cleanup;ordinary
 stage stays closed. Assigned/result-won uses original handle cleanup/consume/ACK.
 Reply loss retries exact ticket/phase;unknown is not local success. Business24/channel12,
 original60/key/coverage unchanged. Swift lifetime cleanup is actual,not D227-deferred.
+
+## optlink-4.5 original terminal cleanup confirmation
+
+Participant AND permit auto Ended/Closed from stop/expiry is not original cleanup
+confirmation. Allocation ACK never permits early resource GC. Retain row until actual
+original authenticated end/finish→Ended or applicable abandon/actualTxnEnd/closeProtected
+→Closed confirmation in execute tx,then original receipt/cleanup refs clear via ACK.
+Native-only originalEndConfirmed/originalCloseConfirmed,false/unknown until that event.
+Foreign is not successful cleanup. ProcessGone/reset fence and L1 remain separate.
+See CORRECTION-45.md item4 and mandatory supplement;wire definitions/case60 unchanged.
+
+## optlink-4.6 item5 P1/P2 precedence
+
+COMPLETION-PROGRESS.md supersedes4.5 item5 delivery/termination ONLY. First original
+worker finishReply(or foreground final reply) commit is terminal progress exactly
+once even root closed;cached replay/failure/dequeue revision0. Received acknowledges
+scheduling responsibility,NOT original result receipt. Optional terminalResult carries
+ONLY already committed immutable reply+original packet digest through same callback;
+ResultReceived confirms original private source acceptance. Until then keep result
+delivery armed independently of event Received/Closed/root closure. No timer finish,
+state polling,new decision/grant/release/revision. Fault/Pending without terminal
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
