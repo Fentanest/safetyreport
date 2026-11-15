@@ -38,6 +38,13 @@ class TransferQuarantineTest {
     @After fun reset() { TransferDecisive.reader = null; OwnerTransfer.reader = null; TransferQuarantine.beginStepForTest = null }
 
     private fun file(rel: String) = File(TransferQuarantine.dataRoot(app), rel).apply { parentFile!!.mkdirs() }
+    /** The runner's keys record (format 2): prefs values, secure copy NAMES only. */
+    private fun keysV2(id: String, prefs: Map<String, String> = emptyMap(), secure: List<String> = emptyList()) =
+        JSONObject().put("formatVersion", 2)
+            .put("prefs", JSONObject().apply { prefs.forEach { (k, v) -> put(k, JSONObject().put("type", "string").put("value", v)) } })
+            .put("secure", JSONObject().apply { secure.forEach { put(it, JSONObject().put("keptIn", "secureStorage").put("key", "sr_transfer_quarantine_v1:$id:$it")) } })
+            .toString().toByteArray()
+
     private fun sha(f: File) = MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
 
     private fun communityDb(value: String? = incarnation): File {
@@ -135,7 +142,7 @@ class TransferQuarantineTest {
         assertEquals(dbSha, sha(File(dir, "files/databases/community.db")))
         assertEquals(token, sha(File(dir, "files/files/attestation_spike.token")))
         assertTrue(app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).all.isEmpty())
-        TransferQuarantine.recordKeys(app, id, JSONObject().put("prefs", JSONObject()).toString().toByteArray())
+        TransferQuarantine.recordKeys(app, id, keysV2(id))
         TransferQuarantine.complete(app, id)
         val after = TransferQuarantine.evidence(app, family)
         assertEquals("complete", after.getJSONObject("quarantine").getString("state"))
@@ -174,9 +181,9 @@ class TransferQuarantineTest {
         val id = UUID.randomUUID().toString()
         TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
         TransferQuarantine.move(app, id)
-        TransferQuarantine.recordKeys(app, id, "{\"a\":1}".toByteArray())
-        TransferQuarantine.recordKeys(app, id, "{\"a\":1}".toByteArray())
-        assertThrows(Exception::class.java) { TransferQuarantine.recordKeys(app, id, "{\"a\":2}".toByteArray()) }
+        TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("a" to "1")))
+        TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("a" to "1")))
+        assertThrows(Exception::class.java) { TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("a" to "2"))) }
         for (bad in listOf("databases/../x", "/etc/passwd", "cache/x", "databases/a/../../b")) {
             assertThrows(bad, Exception::class.java) { TransferQuarantine.shared(app, bad) }
         }
@@ -193,7 +200,7 @@ class TransferQuarantineTest {
         assertEquals("moving", manifest["state"])
         TransferQuarantine.call(app, "transferQuarantineMove", mapOf("id" to id))
         assertThrows(Exception::class.java) { TransferQuarantine.call(app, "transferQuarantineComplete", mapOf("id" to id)) } // keys first
-        TransferQuarantine.call(app, "transferQuarantineRecordKeys", mapOf("id" to id, "keys" to "{}".toByteArray()))
+        TransferQuarantine.call(app, "transferQuarantineRecordKeys", mapOf("id" to id, "keys" to keysV2(id)))
         TransferQuarantine.call(app, "transferQuarantineComplete", mapOf("id" to id))
         assertThrows(Exception::class.java) { TransferQuarantine.call(app, "transferOther", emptyMap<String, Any>()) }
     }
@@ -209,7 +216,7 @@ class TransferQuarantineTest {
             TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
             assertFalse("unfinished manifest on disk", TransferQuarantine.communityOpenAllowed(app))
             TransferQuarantine.move(app, id)
-            TransferQuarantine.recordKeys(app, id, "{}".toByteArray())
+            TransferQuarantine.recordKeys(app, id, keysV2(id))
             assertFalse(TransferQuarantine.communityOpenAllowed(app))
             TransferQuarantine.complete(app, id)
             assertTrue(TransferQuarantine.communityOpenAllowed(app))
@@ -236,6 +243,27 @@ class TransferQuarantineTest {
             assertEquals(step, "moving", TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family).getString("state"))
             TransferQuarantine.move(app, id)
         }
+    }
+
+    /** Review F6 P3-C: only the format-2 record (secure copy names, never values) is accepted. */
+    @Test fun theKeysRecordIsFormatTwoOnlyAndNeverHoldsASecureValue() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        TransferQuarantine.move(app, id)
+        val formatOne = JSONObject().put("formatVersion", 1).put("prefs", JSONObject())
+            .put("secure", JSONObject().put("community_session_v1", "secret-value")).toString().toByteArray()
+        val valueInV2 = JSONObject().put("formatVersion", 2).put("prefs", JSONObject())
+            .put("secure", JSONObject().put("community_session_v1", JSONObject().put("keptIn", "secureStorage")
+                .put("key", "sr_transfer_quarantine_v1:$id:community_session_v1").put("value", "secret-value"))).toString().toByteArray()
+        val otherCopy = keysV2(UUID.randomUUID().toString(), secure = listOf("community_session_v1"))
+        val extraKey = JSONObject(String(keysV2(id))).put("note", "x").toString().toByteArray()
+        for ((name, bad) in listOf("format 1" to formatOne, "value in v2" to valueInV2, "another quarantine's copy" to otherCopy, "extra key" to extraKey)) {
+            assertThrows(name, Exception::class.java) { TransferQuarantine.recordKeys(app, id, bad) }
+        }
+        assertFalse(File(File(TransferQuarantine.namespace(app), id), "keys.json").exists())
+        TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("community_gate_cache_v1" to "{}"), listOf("community_session_v1")))
+        assertEquals("keysRecorded", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("phase"))
     }
 
     /** Review F6 P3-A: a stage left by an earlier interrupted begin is cleared by the next begin (no residue). */

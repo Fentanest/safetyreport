@@ -312,7 +312,7 @@ object TransferQuarantine {
         val dir = File(namespace(context), id)
         val manifest = parse(File(dir, "manifest.json").readText(), id)
         check(manifest.getString("state") in setOf("moving", "keysRecorded")) { "quarantine_state" }
-        JSONObject(String(keys)) // must be JSON
+        checkKeysRecord(id, keys)
         val target = File(dir, "keys.json")
         if (manifest.getString("state") == "keysRecorded") {
             // Resume: the first record wins. The SAME bytes again are a no-op; different bytes are a conflict,
@@ -326,6 +326,26 @@ object TransferQuarantine {
         RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(keys); raf.fd.sync() }
         check(tmp.renameTo(target)); syncDir(dir)
         writeManifest(dir, manifest.put("state", "keysRecorded").put("keys", JSONObject().put("file", "keys.json").put("sha256", sha256(target))))
+    }
+
+    /** Review F6 P3-C: the keys record is format 2 ONLY — prefs values (already plaintext app files) and, for secure
+     * keys, only the NAME of the copy kept inside secure storage (`sr_transfer_quarantine_v1:<id>:<key>`). A record
+     * that carries a secure value (format 1) or anything else is refused, so no secret is ever written here. */
+    internal fun checkKeysRecord(id: String, keys: ByteArray) {
+        val record = JSONObject(String(keys, Charsets.UTF_8))
+        require(record.length() == 3 && record.opt("formatVersion") == 2) { "quarantine_keys_format" }
+        val prefs = record.getJSONObject("prefs")
+        for (key in prefs.keys()) {
+            val entry = prefs.getJSONObject(key)
+            require(entry.length() == 2 && entry.has("value") &&
+                entry.getString("type") in setOf("string", "bool", "int", "double", "stringList")) { "quarantine_keys_format" }
+        }
+        val secure = record.getJSONObject("secure")
+        for (key in secure.keys()) {
+            val entry = secure.getJSONObject(key)
+            require(entry.length() == 2 && entry.getString("keptIn") == "secureStorage" &&
+                entry.getString("key") == "sr_transfer_quarantine_v1:$id:$key") { "quarantine_keys_format" }
+        }
     }
 
     /** T3 step 4: closed. The quarantined bytes stay; they are never read back as input. */
