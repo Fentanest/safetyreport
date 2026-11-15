@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'creation_scope_record.dart';
+import '../services/file_storage.dart';
 
 /// 원 생성 genesis binding(op+D).
 ///
@@ -17,6 +18,59 @@ final class CreationGenesisBinding {
   final String dbUuid;
 }
 
+/// 게시 완료 판정. 열기를 막지 않는다 — 미완은 다음 open이 이어 간다.
+///
+/// - [PublicationCompleted]: record가 PUBLISHED다(이미 그랬거나 확정함).
+/// - [PublicationDeferred]: 일시 실패(루트 미해결·읽기 실패)로 미룸.
+///   [cause]는 typed이며 다음 open이 다시 시도한다(삼킴 0).
+/// - [PublicationSkipped]: 할 일 없음(legacy 무record·이미 게시·검증 실패
+///   fail-closed 유지·예상 밖 phase 방치 — 활성화 gate가 거절한다).
+sealed class PublicationCompletion {
+  const PublicationCompletion();
+}
+
+/// 게시 확정 완료.
+final class PublicationCompleted extends PublicationCompletion {
+  const PublicationCompleted();
+}
+
+/// 일시 실패로 미룸. [cause]는 typed이며 다음 open이 다시 시도한다.
+final class PublicationDeferred extends PublicationCompletion {
+  const PublicationDeferred(this.cause);
+  final CreationScopeException cause;
+}
+
+/// 할 일 없음(legacy·이미 게시·fail-closed 유지).
+final class PublicationSkipped extends PublicationCompletion {
+  const PublicationSkipped();
+}
+
+/// 영수증 바인딩 대조 결과 (P2-1/P3).
+///
+/// - [ReceiptBindingVerified]: v2 영수증이 record와 짝 → 게시 가능.
+/// - [ReceiptBindingMismatched]: 없음·불일치·legacy → 게시 안 함(fail-closed),
+///   재시도해도 달라지지 않는다.
+/// - [ReceiptBindingTransient]: 읽기 실패(잠김·IO·루트 미해결) → 미루고
+///   다음 open이 재시도한다. [cause]는 typed로 보존한다.
+sealed class ReceiptBindingCheck {
+  const ReceiptBindingCheck();
+}
+
+/// v2 영수증이 record와 짝 → 게시 가능.
+final class ReceiptBindingVerified extends ReceiptBindingCheck {
+  const ReceiptBindingVerified();
+}
+
+/// 없음·불일치·legacy → 게시 안 함(fail-closed).
+final class ReceiptBindingMismatched extends ReceiptBindingCheck {
+  const ReceiptBindingMismatched();
+}
+
+/// 읽기 실패(잠김·IO·루트 미해결) → 미루고 다음 open이 재시도한다.
+final class ReceiptBindingTransient extends ReceiptBindingCheck {
+  const ReceiptBindingTransient(this.cause);
+  final Object cause;
+}
 /// Opus open 경로가 부르는 유일한 port (F8).
 ///
 /// open이 첫 managed 파일을 만들기 전에 이 port로 record 슬롯을 확보한다.
@@ -86,9 +140,11 @@ abstract final class CreationScope {
     if (phase != 'PREPARED') {
       throw CreationScopeException(CreationScopeFailure.recordMalformed);
     }
-    final tmp = File('${file.path}.tmp');
+    // 파일 쓰기 경계: 원자적 쓰기(flush+rename+잠금+잔재 정리)는
+    // app_file_storage가 맡는다. 별도 .tmp 이름·직접 rename 금지.
     try {
-      await tmp.writeAsString(
+      await PrivateFiles.writeText(
+        file,
         CreationScopeRecord.encode(
           creationOperationId: decoded['creationOperationId'] as String,
           logicalStore: decoded['logicalStore'] as String,
@@ -98,13 +154,12 @@ abstract final class CreationScope {
           operation: decoded['operation'] as String,
           installationId: decoded['installationId'] as String?,
           origin: decoded['origin'] as String,
-          revision: decoded['revision'] as int,
+          // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
+          revision: (decoded['revision'] as int) + 1,
           phase: 'SQL_PREPARED',
           activation: decoded['activation'] as String?,
         ),
-        flush: true,
       );
-      await tmp.rename(file.path);
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.writeFailed, e);
     }
@@ -153,9 +208,10 @@ abstract final class CreationScope {
     if (decoded['phase'] != 'SQL_PREPARED') {
       throw CreationScopeException(CreationScopeFailure.recordMalformed);
     }
-    final tmp = File('${file.path}.tmp');
+    // 파일 쓰기 경계: 원자적 쓰기는 app_file_storage가 맡는다.
     try {
-      await tmp.writeAsString(
+      await PrivateFiles.writeText(
+        file,
         CreationScopeRecord.encode(
           creationOperationId: decoded['creationOperationId'] as String,
           logicalStore: decoded['logicalStore'] as String,
@@ -165,48 +221,71 @@ abstract final class CreationScope {
           operation: decoded['operation'] as String,
           installationId: decoded['installationId'] as String?,
           origin: decoded['origin'] as String,
-          revision: decoded['revision'] as int,
+          // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
+          revision: (decoded['revision'] as int) + 1,
           phase: 'PUBLISHED',
           activation: decoded['activation'] as String?,
         ),
-        flush: true,
       );
-      await tmp.rename(file.path);
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.writeFailed, e);
     }
   }
 
   /// 게시를 끝까지 이어간다. 매 open에서 부른다(CS02와 같은 구간 규칙).
+  /// 열기를 막지 않는다 — 미완·실패는 결과로 돌려주고 다음 open이 이어 간다.
   ///
-  /// - record 없음 → legacy·unknown: 조용히 둔다(사후 부착 금지).
+  /// - record 없음 → legacy·unknown: [PublicationSkipped](사후 부착 금지).
   ///   단 [minted] 열기(방금 record를 확보·전진시킨 경우)면 이상 사태이므로
   ///   typed 실패.
   /// - 파손·다른 저장소·예상 밖 phase → [minted]면 typed 실패, 아니면
-  ///   조용히 둔다(활성화 gate가 거절한다 — 열기를 막지 않는다).
-  /// - SQL_PREPARED + 바인딩 검증됨 → PUBLISHED로 확정한다.
-  /// - PREPARED + 바인딩 검증됨 → SQL_PREPARED를 거쳐 PUBLISHED까지
-  ///   이어간다(advance와 게시 사이 절단의 재개).
-  /// - 바인딩 미검증 → 조용히 둔다([minted]면 불변식 위반이므로 typed 실패).
-  ///   fail-closed: 위조·불일치는 게시하지 않는다.
-  static Future<void> completeRecordPublication(
+  ///   [PublicationSkipped](활성화 gate가 거절한다 — 열기를 막지 않는다).
+  /// - SQL_PREPARED + [ReceiptBindingVerified] → PUBLISHED로 확정한다.
+  /// - PREPARED + [ReceiptBindingVerified] → SQL_PREPARED를 거쳐
+  ///   PUBLISHED까지 이어간다(advance와 게시 사이 절단의 재개).
+  /// - [ReceiptBindingMismatched] → [PublicationSkipped]([minted]면 불변식
+  ///   위반이므로 typed 실패). fail-closed: 위조·불일치는 게시하지 않는다.
+  /// - [ReceiptBindingTransient]·루트 미해결·읽기 실패 → [minted]면 typed
+  ///   실패(원인 보존), 아니면 [PublicationDeferred](다음 open이 재시도).
+  static Future<PublicationCompletion> completeRecordPublication(
     String target, {
     String? scopeRoot,
-    required bool bindingVerified,
+    required ReceiptBindingCheck binding,
     required bool minted,
   }) async {
     Never fail(String message, CreationScopeFailure code) =>
         throw CreationScopeException(code, message);
-    final canonical = await CreationScopeRecord.canonicalize(target);
-    final file = await CreationScopeRecord.fileFor(
-      canonical,
-      scopeRoot: scopeRoot,
-    );
+    PublicationDeferred defer(Object cause) => PublicationDeferred(
+          cause is CreationScopeException
+              ? cause
+              : CreationScopeException(
+                  CreationScopeFailure.recordUnreadable,
+                  cause,
+                ),
+        );
+    final String canonical;
+    try {
+      canonical = await CreationScopeRecord.canonicalize(target);
+    } catch (e) {
+      if (minted) rethrow;
+      return defer(e);
+    }
+    final File file;
+    try {
+      file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot,
+      );
+    } catch (e) {
+      if (minted) rethrow;
+      return defer(e);
+    }
     final bool exists;
     try {
-      exists = await file.exists();
+      exists = await CreationScopeRecord.slotExists(file);
     } catch (e) {
-      throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+      if (minted) rethrow;
+      return defer(e);
     }
     if (!exists) {
       if (minted) {
@@ -215,49 +294,71 @@ abstract final class CreationScope {
           CreationScopeFailure.recordUnreadable,
         );
       }
-      return;
+      return const PublicationSkipped();
     }
     final Map<String, Object?>? decoded;
     try {
       decoded = CreationScopeRecord.decode(await file.readAsString());
     } catch (e) {
-      throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+      if (minted) {
+        throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+      }
+      return defer(e);
     }
     if (decoded == null) {
       if (minted) fail('게시할 record가 깨졌어요', CreationScopeFailure.recordMalformed);
-      return;
+      return const PublicationSkipped();
     }
     if (decoded['logicalStore'] != canonical) {
       if (minted) {
         fail('다른 저장소의 record는 게시하지 않아요', CreationScopeFailure.recordForeign);
       }
-      return;
+      return const PublicationSkipped();
     }
     final phase = decoded['phase'];
     if (phase == 'PUBLISHED' ||
         phase == 'ACTIVATING' ||
         phase == 'ACTIVATED') {
-      return;
+      return const PublicationCompleted();
     }
     if (phase != 'PREPARED' && phase != 'SQL_PREPARED') {
       if (minted) {
         fail('예상 밖 phase는 게시하지 않아요', CreationScopeFailure.recordMalformed);
       }
-      return;
+      return const PublicationSkipped();
     }
-    if (!bindingVerified) {
-      if (minted) {
-        fail(
-          '바인딩 없이 게시하지 않아요',
-          CreationScopeFailure.recordMalformed,
-        );
+    switch (binding) {
+      case ReceiptBindingVerified():
+        break;
+      case ReceiptBindingMismatched():
+        if (minted) {
+          fail(
+            '바인딩 없이 게시하지 않아요',
+            CreationScopeFailure.recordMalformed,
+          );
+        }
+        return const PublicationSkipped();
+      case ReceiptBindingTransient(:final cause):
+        if (minted) {
+          if (cause is CreationScopeException) throw cause;
+          throw CreationScopeException(
+            CreationScopeFailure.recordUnreadable,
+            cause,
+          );
+        }
+        return defer(cause);
+    }
+    try {
+      if (phase == 'PREPARED') {
+        await advanceRecordToSqlPrepared(target, scopeRoot: scopeRoot);
       }
-      return;
+      await markRecordPublished(target, scopeRoot: scopeRoot);
+    } catch (e) {
+      // 쓰기 실패: minted면 그대로 던지고, 아니면 미룬다(다음 open 재시도).
+      if (minted) rethrow;
+      return defer(e);
     }
-    if (phase == 'PREPARED') {
-      await advanceRecordToSqlPrepared(target, scopeRoot: scopeRoot);
-    }
-    await markRecordPublished(target, scopeRoot: scopeRoot);
+    return const PublicationCompleted();
   }
 
   /// open 경로용 record 확보 port. 자세한 규칙은 위 문서 참조.
@@ -271,7 +372,8 @@ abstract final class CreationScope {
     final canonical = await CreationScopeRecord.canonicalize(target);
     final root = Directory(scopeRoot ?? await CreationScopeRoots.resolve());
     try {
-      await root.create(recursive: true);
+      // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다.
+      await PrivateFiles.ensureDirectory(root);
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
     }
@@ -309,9 +411,10 @@ abstract final class CreationScope {
       creationOperationId: _newUuidV4(),
       dbUuid: _newUuidV4(),
     );
+    // 파일 쓰기 경계: 원자적 쓰기는 app_file_storage가 맡는다.
     try {
-      final tmp = File('${file.path}.tmp');
-      await tmp.writeAsString(
+      await PrivateFiles.writeText(
+        file,
         CreationScopeRecord.encode(
           creationOperationId: binding.creationOperationId,
           logicalStore: canonical,
@@ -320,9 +423,7 @@ abstract final class CreationScope {
           creator: 'community-store',
           operation: 'first-open',
         ),
-        flush: true,
       );
-      await tmp.rename(file.path);
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.writeFailed, e);
     }
