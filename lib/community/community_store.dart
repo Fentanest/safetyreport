@@ -192,7 +192,7 @@ class CommunityStore {
     DatabaseFactory? factory,
     CommunityCreation? creation,
 
-    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
     final resolved =
@@ -330,6 +330,71 @@ class CommunityStore {
     }
   }
 
+  /// record 바인딩(record op/D/논리저장소)과 SQL 영수증 v2가 짝이면 true.
+  /// 하나라도 없거나·읽히지 않거나·위조면 false(던지지 않는다 — 게시만
+  /// 건너뛰고 열기는 살린다. fail-closed).
+  Future<bool> _receiptMatchesRecord(
+    String resolved, {
+    String? scopeRoot,
+  }) async {
+    try {
+      final canonical = await CreationScopeRecord.canonicalize(resolved);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot,
+      );
+      if (!await file.exists()) return false;
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      if (decoded == null || decoded['logicalStore'] != canonical) {
+        return false;
+      }
+      final op = decoded['creationOperationId'];
+      final dbUuid = decoded['dbUuid'];
+      if (op is! String ||
+          op.isEmpty ||
+          dbUuid is! String ||
+          dbUuid.isEmpty) {
+        return false;
+      }
+      final rows = await db.query(
+        'meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: ['creation_receipt'],
+      );
+      if (rows.isEmpty) return false;
+      final raw = rows.single['value'];
+      if (raw is! String) return false;
+      final receipt = CommunityCreationReceipt.parse(raw);
+      if (receipt == null || receipt.creationOperationId == null) {
+        return false;
+      }
+      return receipt.creationOperationId == op &&
+          receipt.dbUuid == dbUuid &&
+          receipt.logicalStore == canonical;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 게시 확정. record фаз와 바인딩 검증을 대조해 [CreationScope]로 넘긴다.
+  Future<void> _completeRecordPublication(
+    String resolved, {
+    String? scopeRoot,
+    required bool minted,
+  }) async {
+    final verified = await _receiptMatchesRecord(
+      resolved,
+      scopeRoot: scopeRoot,
+    );
+    await CreationScope.completeRecordPublication(
+      resolved,
+      scopeRoot: scopeRoot,
+      bindingVerified: verified,
+      minted: minted,
+    );
+  }
+
   /// v1 표를 만든 뒤 번호 붙은 단계로 올린다(각 단계 한 트랜잭션, 기존 행 보존).
   ///
   /// receipt v2는 record가 있을 때만 민팅한다(없으면 legacy·unknown으로 두고
@@ -386,6 +451,14 @@ class CommunityStore {
         scopeRoot: scopeRoot,
       );
     }
+    // 게시 확정: SQL_PREPARED + 검증된 바인딩이면 PUBLISHED까지 이어간다.
+    // 새 설치의 첫 열기에서 끝나고, 중간에 끊겼으면 다음 open이 이어 간다
+    // (CS02와 같은 구간 규칙). 바인딩 미검증이면 조용히 둔다(fail-closed).
+    await _completeRecordPublication(
+      resolved,
+      scopeRoot: scopeRoot,
+      minted: mintedV2,
+    );
     for (var step = version + 1; step <= communityStoreSchemaVersion; step++) {
       await transaction((tx) async {
         // 다른 isolate 가 먼저 올렸으면 건너뛴다(같은 파일을 앱·백그라운드가 함께 연다).

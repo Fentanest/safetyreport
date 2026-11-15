@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_activation_port.dart';
 import 'package:safetyreport/community/creation_scope.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -461,6 +462,316 @@ void main() {
     expect(binding.creationOperationId, isNotEmpty);
   });
 
+  group('CS02 stage-create 절단 (계약 §5:193)', () {
+    test('끊긴 첫 생성은 다음 open이 같은 genesis로 이어간다', () async {
+      // 새 설치 도중 끊김: record는 PREPARED로 남고 DB 파일은 없다.
+      final path =
+          '${dir.path}/cs02-${DateTime.now().microsecondsSinceEpoch}.db';
+      await Directory(path).parent.create(recursive: true);
+      final first = await CreationScope.ensureForOpen(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      expect(await File(path).exists(), isFalse);
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final recordFile = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot.path,
+      );
+      final before =
+          CreationScopeRecord.decode(await recordFile.readAsString());
+      expect(before!['phase'], 'PREPARED');
+      // 다음 open이 같은 genesis를 이어 간다(새 op를 민팅하지 않는다).
+      final store = await CommunityStore.open(
+        scopeRoot: scopeRoot.path,
+        path: path,
+        factory: databaseFactoryFfi,
+        creation: const CommunityCreation(
+          creator: 'test-main',
+          operation: 'pre-choice-bootstrap',
+        ),
+      );
+      addTearDown(() async {
+        try {
+          await CommunityStore.closeForTest(path);
+        } catch (_) {}
+      });
+      final raw = await store.meta('creation_receipt');
+      expect(raw, isNotNull);
+      final receipt = CommunityCreationReceipt.parse(raw);
+      expect(receipt, isNotNull);
+      expect(
+        receipt!.creationOperationId,
+        first.creationOperationId,
+        reason: '끊긴 genesis를 이어가야지 새 op를 만들면 안 된다',
+      );
+      expect(receipt.dbUuid, first.dbUuid);
+      expect(receipt.logicalStore, canonical);
+      final after =
+          CreationScopeRecord.decode(await recordFile.readAsString());
+      expect(after!['phase'], 'PUBLISHED');
+      expect(after['creationOperationId'], first.creationOperationId);
+    });
+
+    test('이어진 genesis는 다시 열어도 같은 op다 (영구 회귀 없음)', () async {
+      final path =
+          '${dir.path}/cs02-stable-${DateTime.now().microsecondsSinceEpoch}.db';
+      await Directory(path).parent.create(recursive: true);
+      final first = await CreationScope.ensureForOpen(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      Future<String?> openOp() async {
+        final store = await CommunityStore.open(
+          scopeRoot: scopeRoot.path,
+          path: path,
+          factory: databaseFactoryFfi,
+          creation: const CommunityCreation(
+            creator: 'test-main',
+            operation: 'pre-choice-bootstrap',
+          ),
+        );
+        try {
+          final raw = await store.meta('creation_receipt');
+          return CommunityCreationReceipt.parse(raw!)?.creationOperationId;
+        } finally {
+          await CommunityStore.closeForTest(path);
+        }
+      }
+
+      expect(await openOp(), first.creationOperationId);
+      expect(await openOp(), first.creationOperationId);
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final recordFile = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot.path,
+      );
+      final record =
+          CreationScopeRecord.decode(await recordFile.readAsString());
+      expect(record!['creationOperationId'], first.creationOperationId);
+    });
+  });
+
+  group('게시 PUBLISHED (release-blocking)', () {
+    Future<String> freshDb(String name) async {
+      final path =
+          '${dir.path}/pub-$name-${DateTime.now().microsecondsSinceEpoch}.db';
+      await Directory(path).parent.create(recursive: true);
+      return path;
+    }
+
+    Map<String, Object?> v2ReceiptFor(
+      String target, {
+      required String op,
+      String? db,
+    }) => {
+      'v': 2,
+      'creator': 'test-main',
+      'operation': 'pre-choice-bootstrap',
+      'created_at': '2026-11-16T00:00:00.000Z',
+      'creationOperationId': op,
+      'installationId': null,
+      'dbUuid': db ?? '00000000-0000-4000-8000-000000000002',
+      'logicalStore': target,
+      'phase': 'PREPARED',
+      'revision': 1,
+      'activation': null,
+    };
+
+    NeverBoundLedgerBinding ledgerBinding(String op, String db) =>
+        NeverBoundLedgerBinding.fromNativeStatus(
+          {'ledgerEpoch': 'epoch-1'},
+          creationOperationId: op,
+          dbUuid: db,
+        );
+
+    Future<Map<String, Object?>> readRecord(String target) async {
+      final canonical = await CreationScopeRecord.canonicalize(target);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot.path,
+      );
+      return CreationScopeRecord.decode(await file.readAsString())!;
+    }
+
+    test('새 설치 open은 record를 PUBLISHED까지 올린다', () async {
+      final path = await freshDb('fresh');
+      await CommunityStore.open(
+        scopeRoot: scopeRoot.path,
+        path: path,
+        factory: databaseFactoryFfi,
+        creation: const CommunityCreation(
+          creator: 'test-main',
+          operation: 'pre-choice-bootstrap',
+        ),
+      );
+      addTearDown(() async {
+        try {
+          await CommunityStore.closeForTest(path);
+        } catch (_) {}
+      });
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot.path,
+      );
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      expect(decoded!['phase'], 'PUBLISHED');
+    });
+
+    test('게시된 record는 관측이 published고 pin이 열린다', () async {
+      final path = await freshDb('observe');
+      final store = await CommunityStore.open(
+        scopeRoot: scopeRoot.path,
+        path: path,
+        factory: databaseFactoryFfi,
+        creation: const CommunityCreation(
+          creator: 'test-main',
+          operation: 'pre-choice-bootstrap',
+        ),
+      );
+      addTearDown(() async {
+        try {
+          await CommunityStore.closeForTest(path);
+        } catch (_) {}
+      });
+      expect(await store.meta('creation_receipt'), isNotNull);
+      final record = await readRecord(path);
+      final guard = await FileCreationActivationPort(
+        scopeRoot: scopeRoot.path,
+      ).acquire(logicalStore: path, controlBootstrap: 'test');
+      try {
+        final seen = await guard.observe();
+        expect(seen.phase, CreationRecordPhase.published);
+        // 게시 gate가 열린다: creation_not_published가 아니다.
+        final pinned = await guard.pinActivating(
+          ledgerBinding(
+            record['creationOperationId'] as String,
+            record['dbUuid'] as String,
+          ),
+        );
+        expect(pinned.phase, CreationRecordPhase.activating);
+      } finally {
+        await guard.release();
+      }
+    });
+
+    test('SQL_PREPARED에서 끊기면 다음 open이 게시까지 이어간다', () async {
+      // advance와 게시 사이 절단: record SQL_PREPARED + v2 영수증, 게시 안 됨.
+      final path = await freshDb('cut');
+      final binding = await CreationScope.ensureForOpen(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      final db = await openDatabase(path, singleInstance: false);
+      try {
+        await db.execute(
+          'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+        );
+        await db.insert('meta', {'key': 'local_dataset_id', 'value': 'x'});
+        await db.insert('meta', {
+          'key': 'creation_receipt',
+          'value': jsonEncode(v2ReceiptFor(
+            path,
+            op: binding.creationOperationId,
+            db: binding.dbUuid,
+          )),
+        });
+      } finally {
+        await db.close();
+      }
+      await CreationScope.advanceRecordToSqlPrepared(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      final store = await CommunityStore.open(
+        scopeRoot: scopeRoot.path,
+        path: path,
+        factory: databaseFactoryFfi,
+        creation: const CommunityCreation(
+          creator: 'test-main',
+          operation: 'pre-choice-bootstrap',
+        ),
+      );
+      addTearDown(() async {
+        try {
+          await CommunityStore.closeForTest(path);
+        } catch (_) {}
+      });
+      expect(await store.meta('creation_receipt'), isNotNull);
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot.path,
+      );
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      expect(decoded!['phase'], 'PUBLISHED');
+      expect(decoded['creationOperationId'], binding.creationOperationId);
+    });
+
+    test('위조 바인딩은 게시하지 않고 열기는 살린다 (fail-closed)', () async {
+      final path = await freshDb('foreign');
+      await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+      final db = await openDatabase(path, singleInstance: false);
+      try {
+        await db.execute(
+          'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+        );
+        await db.insert('meta', {'key': 'local_dataset_id', 'value': 'x'});
+        await db.insert('meta', {
+          'key': 'creation_receipt',
+          'value': jsonEncode(v2ReceiptFor(path, op: 'other-op')),
+        });
+      } finally {
+        await db.close();
+      }
+      await CreationScope.advanceRecordToSqlPrepared(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      await CommunityStore.open(
+        scopeRoot: scopeRoot.path,
+        path: path,
+        factory: databaseFactoryFfi,
+        creation: const CommunityCreation(
+          creator: 'test-main',
+          operation: 'pre-choice-bootstrap',
+        ),
+      );
+      addTearDown(() async {
+        try {
+          await CommunityStore.closeForTest(path);
+        } catch (_) {}
+      });
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot.path,
+      );
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      // 게시하지 않는다 — 활성화 gate는 계속 닫힌다.
+      expect(decoded!['phase'], 'SQL_PREPARED');
+      final record = await readRecord(path);
+      final guard = await FileCreationActivationPort(
+        scopeRoot: scopeRoot.path,
+      ).acquire(logicalStore: path, controlBootstrap: 'test');
+      try {
+        expect(await guard.observe(), isNotNull);
+        await expectLater(
+          guard.pinActivating(
+            ledgerBinding(
+              record['creationOperationId'] as String,
+              record['dbUuid'] as String,
+            ),
+          ),
+          throwsA(isA<CreationActivationRefused>()),
+        );
+      } finally {
+        await guard.release();
+      }
+    });
+  });
+
   test('open은 부모 디렉터리를 먼저 만들고 진행한다', () async {
     // P2-1: 없는 부모를 open이 직접 만든다(실패는 typed).
     final path =
@@ -513,7 +824,7 @@ void main() {
     expect(File(path).existsSync(), isFalse);
   });
 
-  test('새 파일의 genesis 뒤 record는 SQL_PREPARED로 전진한다', () async {
+  test('새 파일의 genesis 뒤 record는 PUBLISHED까지 확정된다', () async {
     final path =
         '${dir.path}/sqlprep-${DateTime.now().microsecondsSinceEpoch}.db';
     final binding = await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
@@ -535,7 +846,8 @@ void main() {
     final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     expect(decoded, isNotNull);
-    expect(decoded!['phase'], 'SQL_PREPARED');
+    // SQL_PREPARED 단계는 advance 단위 시험이 고정한다. open 종단은 PUBLISHED다.
+    expect(decoded!['phase'], 'PUBLISHED');
     expect(decoded['creationOperationId'], binding.creationOperationId);
     await CommunityStore.closeForTest(path);
   });

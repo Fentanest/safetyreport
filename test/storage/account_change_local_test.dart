@@ -75,7 +75,7 @@ void main() {
 
   test('세션 없는 폰의 계정 변경이 로컬로 완결되고 206 요청 0', () async {
     await HttpOverrides.runZoned(() async {
-      final done = await LocalDbService.prepareOfficialAccountChange(
+      final done = await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
         scopeReader: fakeScopeReader(),
@@ -94,7 +94,7 @@ void main() {
       'value': '910002',
     });
     await expectLater(
-      LocalDbService.prepareOfficialAccountChange(
+      LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
         scopeReader: fakeScopeReader(),
@@ -126,7 +126,7 @@ void main() {
       );
     };
     await expectLater(
-      LocalDbService.prepareOfficialAccountChange(
+      LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
         scopeReader: fakeScopeReader(sessions: sessions),
@@ -156,7 +156,7 @@ void main() {
       );
     };
     await expectLater(
-      LocalDbService.prepareOfficialAccountChange(
+      LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
         scopeReader: fakeScopeReader(sessions: sessions),
@@ -190,7 +190,7 @@ void main() {
     };
     addTearDown(() => LocalDbService.currentKakaoId = realKakao);
     await expectLater(
-      LocalDbService.prepareOfficialAccountChange(
+      LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
         scopeReader: fakeScopeReader(),

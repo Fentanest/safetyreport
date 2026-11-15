@@ -559,7 +559,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   required String communityPath,
   Future<InstallationIdentityRead> Function()? installPort,
 
-  /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+  /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
   String? scopeRoot,
 }) async {
   var closeFailed = false;

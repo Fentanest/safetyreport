@@ -133,7 +133,7 @@ abstract final class CreationScopeRecord {
 
   /// 고정 루트 아래의 슬롯 파일. 루트는 플랫폼 확정 값만 쓴다
   /// ([CreationScopeRoots.resolve] — 추정 규칙 없음, 디렉터리 생성 없음).
-  /// 시험은 [scopeRoot]로 명시 주입한다(전역 가변 정적 없음).
+  /// 시험은 [scopeRoot]로 명시 주입한다(인자·생성자로만 주입한다).
   static Future<File> fileFor(
     String canonicalTarget, {
     String? scopeRoot,

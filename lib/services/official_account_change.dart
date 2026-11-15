@@ -14,6 +14,9 @@ class _OfficialAccountChange {
     void Function()? checkMemoryScope,
     Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
     SharedScopeReader Function(CommunityStore store)? scopeReader,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     if (targetUsername.trim().isEmpty) {
       throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
@@ -39,7 +42,7 @@ class _OfficialAccountChange {
     final target = crypto.sha256
         .convert(utf8.encode(targetUsername.trim().toLowerCase()))
         .toString();
-    final probeStore = await CommunityStore.open();
+    final probeStore = await CommunityStore.open(scopeRoot: scopeRoot);
     // 첫 local revocation은 새 personal phase·effect를 만들기 전에 원 assessment로
     // 먼저 commit한다. 미완료 personal이 있으면 fence가 wait하므로, 재개는
     // 기록된 fence receipt 검증(같은 changeId)으로만 한다.

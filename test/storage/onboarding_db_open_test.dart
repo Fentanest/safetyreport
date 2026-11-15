@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import '../support/community_test_scope.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -19,13 +20,12 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('onboarding_db_');
     await databaseFactory.setDatabasesPath(dir.path);
-    // 명시 주입: 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
-    LocalDbService.communityScopeRootForTest = '${dir.path}/scope';
+    // 명시 주입(강제 복원): 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
+    await useCommunityScopeRoot(dir);
   });
   tearDown(() async {
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest('${dir.path}/community.db');
-    LocalDbService.communityScopeRootForTest = null;
     await dir.delete(recursive: true);
   });
 
