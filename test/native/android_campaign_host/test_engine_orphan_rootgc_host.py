@@ -29,10 +29,10 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-rootgc-') as directory, t
     def rpc(method, args):
         return send(dict(method=method, args=args))
 
-    def ticket(status):
+    def ticket(status, consumer=None):
         args = {k: status[k] for k in ['ledgerEpoch', 'processEpoch', 'rootId', 'producerCapability']}
         args.update(protocol=2, producer='dartRoot', lane='work', intentOrdinal=status['nextIntentOrdinal']['work'],
-                    intentNonce=str(uuid.uuid4()), consumerOwner=str(uuid.uuid4()))
+                    intentNonce=str(uuid.uuid4()), consumerOwner=consumer or str(uuid.uuid4()))
         return rpc('issueIntentTicket', args)['ticket']
 
     def bootstrap(lose_ack):
@@ -76,7 +76,36 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-rootgc-') as directory, t
         print('OBSERVED ' + json.dumps(dict(stagedHeadKept=staged_kept, unlabelledTicketKept=unlabelled_kept), sort_keys=True), flush=True)
         assert staged_kept['request_stream'] == 1 and staged_kept['request_head'] == 1, staged_kept
         assert unlabelled_kept['request_stream'] == 2, unlabelled_kept
-        print(f'PASS android source-lost: {N} bootstrap-only roots closed in-process (rows 0); unproven roots kept', flush=True)
+        # A detached root that still references a live resource of its engine (a native-dispatcher participant,
+        # no stage so no latch) is NOT bootstrap-only: it is kept with its participant.
+        send(dict(op='new_session', kind='engine'))
+        st = rpc('status', dict(protocol=2))
+        consumer = str(uuid.uuid4())
+        staged = rpc('stageRequest', dict(ticket=ticket(st, consumer), expectedNext=st['lanes']['work']['nextSeq'],
+                                          command=dict(businessMethod='beginBootstrap', payload={})))
+        cap = rpc('executeRequest', dict(handle=staged['handle']))['reply']['result']['capability']
+        rpc('consumeRequest', dict(handle=staged['handle'], consumption='metadata_registered'))
+        rpc('ackRequest', dict(handle=staged['handle']))
+        db = str(uuid.uuid4())
+        st = rpc('status', dict(protocol=2))
+        args = {k: st[k] for k in ['ledgerEpoch', 'processEpoch', 'rootId', 'producerCapability']}
+        args.update(protocol=2, producer='dartRoot', lane='settle', intentOrdinal=st['nextIntentOrdinal']['settle'],
+                    intentNonce=str(uuid.uuid4()), consumerOwner=consumer)
+        verify = rpc('stageRequest', dict(ticket=rpc('issueIntentTicket', args)['ticket'], expectedNext=st['lanes']['settle']['nextSeq'],
+                                          command=dict(businessMethod='bootstrapDbVerified', payload=dict(capability=cap, dbUuid=db))))
+        vr = rpc('executeRequest', dict(handle=verify.get('handle')))
+        assert vr.get('reply', {}).get('result', {}).get('code') == 'Ready', (verify, vr)
+        rpc('consumeRequest', dict(handle=verify['handle'], consumption='cleanup_confirmed'))
+        rpc('ackRequest', dict(handle=verify['handle']))
+        held = send(dict(op='native_request', args=dict(businessMethod='enterOrCoalesceDriver', payload=dict(dbUuid=db))))
+        assert held['reply']['result']['code'] == 'Reserved', held
+        before = rows()
+        send(dict(op='detach'))
+        resource_kept = rows()
+        participants = send(dict(op='counts'))['participant']
+        print('OBSERVED ' + json.dumps(dict(liveResourceRootKept=resource_kept, participants=participants), sort_keys=True), flush=True)
+        assert resource_kept['request_stream'] == before['request_stream'] and participants >= 1, (before, resource_kept, participants)
+        print(f'PASS android source-lost: {N} bootstrap-only roots closed in-process (rows 0); unproven and live-resource roots kept', flush=True)
     finally:
         process.stdin.close()
         code = process.wait(timeout=120)

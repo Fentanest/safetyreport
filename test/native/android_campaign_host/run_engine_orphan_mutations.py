@@ -1,8 +1,7 @@
 """ENGINE-ORPHAN native mutations (optlink-4.8 section 9): each mutated production source is compiled into an
 isolated overlay jar placed BEFORE the real Robolectric host classes; the worktree is never modified. The real
 host vertical tests (real control channel + real app_file_storage plugin) must PASS on baseline and FAIL on every
-mutation. Not covered here (reported separately): pending-false return / legacy stop handler (Dart), root refs
-(source_lost disposition not implemented yet).
+mutation. Dart-side mutations (pending-false return, stop handler, early pop) are in the Dart worktree runner.
 """
 import json
 import os
@@ -26,12 +25,20 @@ CA = 'packages/community_attestation/android/src/main/kotlin/com/fentanest/commu
 FS = 'packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/'
 MODULES = {CA: ('com.fentanest.community_attestation_community_attestation_debug', 'build/community_attestation/tmp/kotlin-classes/debug'),
            FS: ('com.fentanest.app_file_storage_app_file_storage_debug', 'build/app_file_storage/tmp/kotlin-classes/debug')}
-TESTS = ['test_engine_orphan_host.py', 'test_engine_orphan_activeio_host.py', 'test_engine_orphan_waiter_host.py']
+TESTS = ['test_engine_orphan_host.py', 'test_engine_orphan_activeio_host.py', 'test_engine_orphan_waiter_host.py', 'test_engine_orphan_rootgc_host.py']
 variants = {
     'detach_deletes_capability': [(CA + 'NativeCompletionSession.kt', 'boundLedger?.bootstrapGate?.seal(engineId) {task ->submit(task)}', 'boundLedger?.bootstrapActualEnd(engineId)')],
     'skip_storage_registration': [(FS + 'DatabaseBridge.kt', '        gate.admit(capability,owner,id,binding)\n', '')],
     'drained_before_actual_close': [(FS + 'DatabaseBridge.kt', '(if(h.bootstrap!=null) (p[0]=="scope" && p[2].toIntOrNull() in closedScopes) else', '(if(h.bootstrap!=null) (p[0]=="scope" && (p[2].toIntOrNull() in closedScopes || p[2].toIntOrNull() in closedReservations)) else')],
     'remove_original_capability_cas': [(CA + 'CampaignLedger.kt', 'if(c.text("health")=="Recovering" && b!=null && b.optString("id")==capability && b.optString("engineId")==engine &&\n            bootstrapGate.drainedOrphan(capability,engine))', 'if(c.text("health")=="Recovering" && b!=null)')],
+    # Ignore every reference the root still holds (engine resource rows, staged head, non-terminal receipt);
+    # one guard alone is redundant with the others, so the mutation removes the whole reference family.
+    'ignore_root_refs': [
+        (CA + 'CampaignControlV2.kt', '            if(listOf("participant","permit","barrier").any {table ->ledger.v2Count(table)>0 && ledger.v2AnyForEngine(table,engineId)})return@v2Transaction false\n', ''),
+        (CA + 'CampaignControlV2.kt', '                if(read("request_head",id)!=null)return@v2Transaction false // staged, not executed: not terminal\n', ''),
+        (CA + 'CampaignControlV2.kt', '                if(!terminal)return@v2Transaction false\n', ''),
+        (CA + 'CampaignControlV2.kt', '                    if(!unassignedBootstrap && !stagedBootstrap)return@v2Transaction false\n', ''),
+    ],
     'epoch_rewrite': [(CA + 'CampaignLedger.kt', 'if(!bootstrapGate.drainedOrphan(held.text("id"),held.text("engineId")))return result("Busy")', 'c.put("ledgerEpoch",uuid())')],
 }
 summary = []
@@ -72,7 +79,7 @@ for variant in ['baseline', *variants]:
         failures = []
         for test in TESTS:
             with (LOG / f'{variant}-{test}.log').open('w') as log:
-                result = subprocess.run(['python3', str(ROOT / 'test/native/android_campaign_host' / test)], env=dict(os.environ, ENGINE_ORPHAN_LAUNCHER=str(launcher)),
+                result = subprocess.run(['python3', str(ROOT / 'test/native/android_campaign_host' / test)], env=dict(os.environ, ENGINE_ORPHAN_LAUNCHER=str(launcher), ENGINE_ORPHAN_ROOTS='50'),
                                         stdout=log, stderr=subprocess.STDOUT, timeout=600)
             if result.returncode != 0:
                 failures.append(test)
