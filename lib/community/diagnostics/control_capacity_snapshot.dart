@@ -134,10 +134,11 @@ class ControlCapacitySnapshot {
           final n = _number(perKind[kind]);
           if (n != null) checked[kind] = n;
         }
-        if (checked.isNotEmpty)
+        if (checked.isNotEmpty) {
           result['receipts_created_total_kind'] = Map<String, int>.unmodifiable(
             checked,
           );
+        }
       }
       final rows = value['tables'];
       if (rows is Map) {
@@ -157,11 +158,13 @@ class ControlCapacitySnapshot {
             final n = _number(raw[key]);
             if (n != null) counts[key] = n;
           }
-          if (counts.isNotEmpty)
+          if (counts.isNotEmpty) {
             checked[table] = Map<String, int>.unmodifiable(counts);
+          }
         }
-        if (checked.isNotEmpty)
+        if (checked.isNotEmpty) {
           result['tables'] = Map<String, Object>.unmodifiable(checked);
+        }
       }
       return ControlCapacitySnapshot._(
         Map<String, Object>.unmodifiable(result),

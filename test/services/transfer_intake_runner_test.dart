@@ -273,7 +273,7 @@ void main() {
       'transferQuarantineComplete',
       'transferReleaseCommunityFence',
     ]);
-    expect(args.skip(2).take(3).map((a) => (a as Map)['id']).toSet(), {_id});
+    expect(args.skip(2).take(3).map((a) => a['id']).toSet(), {_id});
   });
 
   test(

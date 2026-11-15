@@ -82,6 +82,9 @@ dev_dependencies:
     sdk: flutter
   # 실제 KakaoSdkBackend 시험의 SharedPreferencesAsync 메모리 저장소용.
   shared_preferences_platform_interface: ^2.4.2
+  # 저장소 시험이 sqflite 내부 형식(SqfliteInvokeHandler·SqfliteDatabase)을 직접 쓴다.
+  # 버전은 잠금 파일의 sqflite_common_ffi·sqflite 전이 의존과 같은 것을 쓴다.
+  sqflite_common: ^2.5.13+1
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

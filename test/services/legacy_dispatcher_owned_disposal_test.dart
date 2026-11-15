@@ -100,7 +100,7 @@ void main() {
       channel,
       message,
       (_) => replied = true,
-    ).timeout(const Duration(milliseconds: 1), onTimeout: () {});
+    ).timeout(const Duration(milliseconds: 1), onTimeout: () => null);
     await pumpEventQueue(times: 50);
     expect(order, contains('cleanup_started'), reason: 'stop handler joins the owned disposal');
     expect(replied, isFalse, reason: 'engine teardown must wait for actual cleanup');

@@ -35,8 +35,9 @@ void main() {
     // The helper's exit is on record: the settle reaches the native receipt step.
     observer = ReceivePort()
       ..listen((m) {
-        if (m is List && m.first == 'record')
+        if (m is List && m.first == 'record') {
           (m[2] as SendPort).send({'exited': true});
+        }
       });
     IsolateNameServer.removePortNameMapping(HelperExitObserver.portName);
     IsolateNameServer.registerPortWithName(
