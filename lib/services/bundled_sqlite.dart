@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/src/isolate_io.dart'
     show srSelfCleanupOnCreatorExit;
 import 'darwin_sqlite.dart';
+import '../community/community_store.dart' show communityStoreFileName;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
@@ -69,6 +70,9 @@ class BundledSqlite {
       return [
         p.join(dir, 'standalone_reports.db'),
         p.join(dir, LocalDbService.demoDbFileName),
+        // ENGINE-ORPHAN 3.3: a destroyed engine's bootstrap body record (community family) is reclaimed on
+        // its helper's scope/exit evidence, so a later engine's preparation is not blocked forever.
+        p.join(dir, communityStoreFileName),
       ];
     };
   }

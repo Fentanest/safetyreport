@@ -4,13 +4,22 @@ import '../community/auth/auth_commit_fence.dart';
 // never reinterpret a read failure as an empty account or erase it to proceed.
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_prefs_keys.dart';
 
-enum SecureStorageReadiness { ready, reauthenticationRequired, unavailable }
+enum SecureStorageReadiness {
+  ready,
+  reauthenticationRequired,
+
+  /// D256: values this phone can never decrypt (plugin evidence only, see [SecureStorageMigration.checkReady]).
+  /// Offered the user-confirmed minimum reset; never retried as if it were a transient fault.
+  undecryptable,
+  unavailable,
+}
 
 class SecureStorageMigration {
   SecureStorageMigration._();
@@ -39,6 +48,9 @@ class SecureStorageMigration {
   static Future<SecureStorageReadiness> checkReady({
     @visibleForTesting FlutterSecureStorage? storage,
     @visibleForTesting Future<int> Function()? storedEntries,
+    @visibleForTesting Future<List<String>> Function()? keyNames,
+    @visibleForTesting Future<String> Function()? keyMaterial,
+    @visibleForTesting Future<bool> Function()? clearUnreadableStarts,
     @visibleForTesting bool? isAndroid,
   }) async {
     try {
@@ -53,8 +65,39 @@ class SecureStorageMigration {
           return SecureStorageReadiness.reauthenticationRequired;
         }
       }
+      final secure = storage ?? _storage;
+      final android =
+          isAndroid ??
+          (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+      final names = keyNames ?? _keyNames;
+      // D256: the plugin's read-only pre-initialize inspection. Its "unreadable" mixes permanent states with
+      // transient KeyStore faults (review P1), so it counts only with deterministic evidence (_fromInspection);
+      // anything not established is retry-only.
+      if (android) {
+        final status = await secure.checkUpgradeStatus();
+        if (status.state == SecureStorageUpgradeState.legacyDataUnreadable) {
+          return await _fromInspection(
+                    status,
+                    secure,
+                    names,
+                    keyMaterial ?? _keyMaterial,
+                  ) !=
+                  null
+              ? SecureStorageReadiness.undecryptable
+              : SecureStorageReadiness.unavailable;
+        }
+      }
       // Also check marked installs: a Keystore error is not a logged-out state.
-      await (storage ?? _storage).readAll();
+      try {
+        await secure.readAll();
+      } on PlatformException {
+        // readAll fails as a whole when ANY value cannot be decrypted; only values that fail after the plugin
+        // initialized are established as undecryptable (_valueEvidence).
+        if (android && await _valueEvidence(secure, names) != null) {
+          return SecureStorageReadiness.undecryptable;
+        }
+        rethrow;
+      }
       if (!ready) {
         if (!await prefs.setBool(
           AppPrefsKeys.secureStorageV11Initialized,
@@ -62,6 +105,11 @@ class SecureStorageMigration {
         )) {
           return SecureStorageReadiness.unavailable;
         }
+      }
+      // D256 escape: a ready read ends the run of unavailable starts (noBackup counter, Android).
+      if (android &&
+          !await (clearUnreadableStarts ?? _clearUnreadableStarts)()) {
+        return SecureStorageReadiness.unavailable;
       }
       return SecureStorageReadiness.ready;
     } catch (_) {
@@ -117,6 +165,7 @@ class SecureStorageMigration {
                 () async =>
                     await _channel.invokeMethod<bool>(
                       'resetSecureStorageForReauthentication',
+                      {'namespace': appSecureStorageNamespace},
                     ) ==
                     true)();
         if (!cleared) throw StateError('secure_storage_reset_failed');
@@ -150,6 +199,7 @@ class SecureStorageMigration {
                   () async =>
                       await _channel.invokeMethod<bool>(
                         'resetSecureStorageForReauthentication',
+                        {'namespace': appSecureStorageNamespace},
                       ) ==
                       true)();
           if (!cleared) throw StateError('secure_storage_reset_failed');
@@ -178,6 +228,251 @@ class SecureStorageMigration {
     );
   }
 
+  /// D256 escape (orchestrator decision): a store that keeps failing with nothing established offers, as a user
+  /// choice only, to delete the login data and start again. Criterion: the "unavailable" state survived at least
+  /// [userResetStarts] app starts in a row AND at least one recheck in this run — a transient KeyStore fault
+  /// (not ready right after unlock, a failed side process) rarely survives a new process plus a manual recheck.
+  static const userResetStarts = 2;
+
+  /// Counts an app start that ended "unavailable" and returns the consecutive count. The count lives in a noBackup
+  /// file (native `noteSecureStorageUnreadableStart`), so a device transfer never carries it to a new phone (review 3
+  /// P3-3); a ready read clears it. Errors propagate (the recovery screen shows them).
+  static Future<int> noteUnavailableStart() async =>
+      await _channel.invokeMethod<int>('noteSecureStorageUnreadableStart') ??
+      (throw StateError('secure_storage_unreadable_starts_missing'));
+
+  /// false = the noBackup counter could not be removed. A process without the native channel (host tests, non-Android)
+  /// has no counter to clear.
+  static Future<bool> _clearUnreadableStarts() async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'clearSecureStorageUnreadableStarts',
+          ) ==
+          true;
+    } on MissingPluginException {
+      return true;
+    }
+  }
+
+  static bool offersUserReset({
+    required int unavailableStarts,
+    required int failedRechecks,
+  }) => unavailableStarts >= userResetStarts && failedRechecks >= 1;
+
+  /// D256 escape, ONLY after the user explicitly chose it on the recovery screen. Nothing is deleted when the store
+  /// reads now. When evidence is established now, the D256 minimum applies ([resetUndecryptable]). Otherwise nothing
+  /// decrypts because the plugin cannot initialize, so the only scope that holds the login data is the plugin's own
+  /// files of this build's namespace — cleared while no cipher is cached (an initialized plugin here means the state
+  /// changed: delete nothing). The report DB and app settings are never touched.
+  static Future<void> resetUnreadableByUserChoice({
+    @visibleForTesting FlutterSecureStorage? storage,
+    @visibleForTesting Future<List<String>> Function()? keyNames,
+    @visibleForTesting Future<String> Function()? keyMaterial,
+    @visibleForTesting Future<bool> Function()? clearAndroidStorage,
+    @visibleForTesting Future<bool> Function()? clearUnreadableStarts,
+    @visibleForTesting bool? isAndroid,
+  }) async {
+    // Review 3 P3-4: the minimum scope is the plugin's own Android files; never rely on the screen alone.
+    if (!(isAndroid ??
+        (!kIsWeb && defaultTargetPlatform == TargetPlatform.android))) {
+      throw StateError('secure_storage_user_reset_android_only');
+    }
+    final secure = storage ?? _storage;
+    final prefs = await SharedPreferences.getInstance();
+    Future<void> done() async {
+      if (!await prefs.setBool(
+            AppPrefsKeys.secureStorageV11Initialized,
+            true,
+          ) ||
+          !await (clearUnreadableStarts ?? _clearUnreadableStarts)()) {
+        throw StateError('secure_storage_marker_failed');
+      }
+    }
+
+    try {
+      await secure.readAll();
+      await done(); // Reads now: nothing to delete.
+      return;
+    } on PlatformException {
+      // Still unreadable: continue.
+    }
+    try {
+      await resetUndecryptable(
+        storage: secure,
+        keyNames: keyNames,
+        keyMaterial: keyMaterial,
+        clearAndroidStorage: clearAndroidStorage,
+      );
+      await done();
+      return;
+    } on AuthStorageWait {
+      // Nothing established: the user's choice decides.
+    }
+    final names = await (keyNames ?? _keyNames)();
+    if (names.isNotEmpty && await _pluginInitializes(secure, names.first)) {
+      throw StateError('secure_storage_state_changed');
+    }
+    if (!await (clearAndroidStorage ?? _clearNamespace)()) {
+      throw StateError('secure_storage_reset_failed');
+    }
+    if ((await secure.readAll()).isNotEmpty) {
+      throw StateError('secure_storage_reset_incomplete');
+    }
+    await done();
+  }
+
   static Future<int> _storedEntries() async =>
       (await _channel.invokeMethod<int>('storedSecureEntries')) ?? -1;
+
+  static Future<List<String>> _keyNames() async =>
+      (await _channel.invokeListMethod<String>('secureStorageKeyNames', {
+        'namespace': appSecureStorageNamespace,
+      })) ??
+      (throw StateError('secure_storage_key_names_missing'));
+
+  static Future<bool> _clearNamespace() async =>
+      await _channel.invokeMethod<bool>(
+        'resetSecureStorageForReauthentication',
+        {'namespace': appSecureStorageNamespace},
+      ) ==
+      true;
+
+  static Future<String> _keyMaterial() async =>
+      (await _channel.invokeMethod<String>('secureStorageKeyMaterial', {
+        'namespace': appSecureStorageNamespace,
+      })) ??
+      'unknown';
+
+  /// Inspection reasons decided from the plugin's own files alone (UpgradeInspector.java: algorithm markers absent,
+  /// a removed/unrecognised cipher marker, entries of the removed Tink backend) — no KeyStore call, so no transient
+  /// fault can produce them.
+  static const _permanentReasons = {
+    SecureStorageUpgradeReason.removedCipher,
+    SecureStorageUpgradeReason.missingAlgorithmMarkers,
+    SecureStorageUpgradeReason.legacyBackendPresent,
+  };
+
+  /// D256 review P1: what an "unreadable" inspection establishes.
+  /// - a permanent reason → the whole store;
+  /// - `missingKeyMaterial` (the inspector maps ANY KeyStore exception to it) → the whole store only when native
+  ///   read the KeyStore without an exception and found no key (`secureStorageKeyMaterial` = gone). The plugin is
+  ///   NOT initialized here: its initialization would mint a new RSA key and erase this evidence;
+  /// - `decryptFailed` (the inspector catches every Throwable) or anything else → only value evidence.
+  /// null = not established (retry only, nothing deleted).
+  static Future<_Undecryptable?> _fromInspection(
+    SecureStorageUpgradeStatus status,
+    FlutterSecureStorage secure,
+    Future<List<String>> Function() keyNames,
+    Future<String> Function() keyMaterial,
+  ) async {
+    if (_permanentReasons.contains(status.reason)) return const _WholeStore();
+    if (status.reason == SecureStorageUpgradeReason.missingKeyMaterial) {
+      return await keyMaterial() == 'gone' ? const _WholeStore() : null;
+    }
+    return _valueEvidence(secure, keyNames);
+  }
+
+  /// Values that fail to decrypt AFTER the plugin initialized. Initialization is the only KeyStore step (the RSA
+  /// unwrap of the AES key); afterwards every value is decrypted in memory with that software AES-GCM key
+  /// (StorageCipherImplementationGCM.java:86-100), so such a failure is the value's own, never a KeyStore fault.
+  /// An initialization failure itself establishes nothing (it may be transient).
+  static Future<_Keys?> _valueEvidence(
+    FlutterSecureStorage secure,
+    Future<List<String>> Function() keyNames,
+  ) async {
+    final names = await keyNames();
+    if (names.isEmpty || !await _pluginInitializes(secure, names.first)) {
+      return null;
+    }
+    final failed = <String>[];
+    for (final key in names) {
+      try {
+        await secure.read(key: key);
+      } on PlatformException {
+        failed.add(key);
+      }
+    }
+    return failed.isEmpty ? null : _Keys(failed);
+  }
+
+  /// D256: after the user's explicit confirmation, delete exactly what this phone can never decrypt. The evidence
+  /// is re-established here by the same rules (never taken from the screen's earlier state):
+  /// - values that fail after the plugin initialized → only those keys, by name (`delete` never decrypts; the
+  ///   wrapped key file the plugin has cached stays);
+  /// - the whole store (permanent reason, or key material proven gone): if the plugin still initializes, its
+  ///   failing values by name; otherwise the plugin's own files of this build's namespace (no cipher is cached).
+  /// Not established → nothing is deleted (AuthStorageWait). The report DB and app settings are never touched.
+  /// An undecryptable community session can be neither used nor logged out: deleting it is not a logout.
+  static Future<void> resetUndecryptable({
+    @visibleForTesting FlutterSecureStorage? storage,
+    @visibleForTesting Future<List<String>> Function()? keyNames,
+    @visibleForTesting Future<String> Function()? keyMaterial,
+    @visibleForTesting Future<bool> Function()? clearAndroidStorage,
+  }) async {
+    final secure = storage ?? _storage;
+    final names = keyNames ?? _keyNames;
+    final status = await secure.checkUpgradeStatus();
+    final evidence =
+        status.state == SecureStorageUpgradeState.legacyDataUnreadable
+        ? await _fromInspection(
+            status,
+            secure,
+            names,
+            keyMaterial ?? _keyMaterial,
+          )
+        : await _valueEvidence(secure, names);
+    switch (evidence) {
+      case null:
+        throw const AuthStorageWait(); // Not established: delete nothing.
+      case _Keys(:final keys):
+        for (final key in keys) {
+          await secure.delete(key: key);
+        }
+      case _WholeStore():
+        final all = await names();
+        final initialized =
+            all.isNotEmpty && await _pluginInitializes(secure, all.first);
+        if (initialized) {
+          for (final key
+              in (await _valueEvidence(secure, names))?.keys ??
+                  const <String>[]) {
+            await secure.delete(key: key);
+          }
+        } else if (!await (clearAndroidStorage ?? _clearNamespace)()) {
+          throw StateError('secure_storage_reset_failed');
+        }
+    }
+    // What remains must read as a whole now.
+    await secure.readAll();
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(AppPrefsKeys.secureStorageV11Initialized, true)) {
+      throw StateError('secure_storage_marker_failed');
+    }
+  }
+
+  static Future<bool> _pluginInitializes(
+    FlutterSecureStorage secure,
+    String key,
+  ) async {
+    try {
+      await secure.containsKey(key: key);
+      return true;
+    } on PlatformException {
+      return false;
+    }
+  }
+}
+
+/// D256: what this phone can never decrypt, established only by deterministic evidence.
+sealed class _Undecryptable {
+  const _Undecryptable();
+}
+
+final class _WholeStore extends _Undecryptable {
+  const _WholeStore();
+}
+
+final class _Keys extends _Undecryptable {
+  const _Keys(this.keys);
+  final List<String> keys;
 }

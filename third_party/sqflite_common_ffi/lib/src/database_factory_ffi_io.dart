@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_ffi/src/sqflite_import.dart';
 import 'package:synchronized/synchronized.dart';
 
 import 'isolate.dart';
+import 'method_call.dart' show srControlScopeZoneKey;
 import 'sqflite_ffi_impl.dart';
 
 /// The Ffi database factory.
@@ -24,6 +26,13 @@ DatabaseFactory createDatabaseFactoryFfiImpl({
   return buildDatabaseFactory(
     tag: tag,
     invokeMethod: (String method, [Object? arguments]) {
+      // SR patch P11: one tagging point for every helper request of a control body scope.
+      final srScope = Zone.current[srControlScopeZoneKey];
+      if (srScope is int &&
+          arguments is Map &&
+          !arguments.containsKey('srScope')) {
+        arguments = {...arguments, 'srScope': srScope};
+      }
       final methodCall = FfiMethodCall(method, arguments);
       if (noIsolate) {
         if (!noIsolateInitialized) {

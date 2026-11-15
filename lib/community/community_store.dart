@@ -6,14 +6,18 @@ import 'backfill_store.dart' show backfillSchema;
 // 앱 isolate 와 Workmanager 백그라운드 isolate 가 함께 열 수 있다 → WAL + busy_timeout, 쓰기는 짧은 트랜잭션,
 // 동시 업로드·초기화는 leases 표로 막는다. 비밀(토큰·연결 비밀)은 여기에 두지 않는다(secure storage).
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../services/sqlite_connection.dart';
+import '../services/file_storage.dart';
 import '../services/database_snapshot.dart';
 import '../services/db_export_diagnostics.dart';
+
+part 'community_creation.dart';
 
 const int communityStoreSchemaVersion = 5;
 const String communityStoreFileName = 'community.db';
@@ -172,13 +176,26 @@ class CommunityStore {
   static final Map<String, Future<CommunityStore>> _open = {};
 
   /// `path` 를 주지 않으면 앱 DB 폴더의 `community.db`. 테스트는 databaseFactory(ffi)·임시 경로를 준다.
+  ///
+  /// [creation]은 이 파일을 처음 만드는 주체·작업의 기술자다. 파일이 실제로
+  /// 처음 만들어질 때만 같은 단계 트랜잭션 안에서 receipt로 남고, 이미 있던
+  /// 파일에는 절대 사후 부착하지 않는다. 넘기지 않으면 unspecified로 남는다.
+  /// 열기 전에는 `<path>.publish-journal`을 확인한다. 끊긴 게시
+  /// (PLANNED·TARGET_DURABLE)가 있으면 owner primitive로 같은 작업을
+  /// 이어서 끝낸 뒤에 연다. 거절·파손된 기록이면 fail-closed로 열지 않고
+  /// 그대로 둔다(읽지 못한 것을 "없음"으로 치지 않는다).
   static Future<CommunityStore> open({
     String? path,
     DatabaseFactory? factory,
+    CommunityCreation? creation,
   }) async {
     final resolved =
         path ?? p.join(await getDatabasesPath(), communityStoreFileName);
     final pending = _open.putIfAbsent(resolved, () async {
+      // openAppDatabase가 파일을 만들기 전에 선재 여부를 확정한다.
+      // 이 값이 true이면 receipt를 민팅하지 않는다(기존 파일 사후 부착 금지).
+      final filePreExists = File(resolved).existsSync();
+      await _recoverInterruptedPublication(resolved);
       final f = factory ?? databaseFactory;
       final db = await openAppDatabase(
         resolved,
@@ -193,7 +210,10 @@ class CommunityStore {
       );
       final store = CommunityStore._(db, resolved);
       try {
-        await store._migrate();
+        await store._migrate(
+          filePreExists: filePreExists,
+          creation: creation ?? const CommunityCreation.unspecified(),
+        );
         return store;
       } catch (_) {
         await db.close();
@@ -214,8 +234,42 @@ class CommunityStore {
     if (pending != null) await (await pending).db.close();
   }
 
+  /// 끊긴 no-clobber 게시를 이어서 끝낸다. 기록이 없거나 이미 끝난
+  /// 게시(PUBLISHED)는 그대로 둔다. 끊긴 게시가 있으면 같은 작업의 기록대로
+  /// owner primitive에 이어하기를 맡기고, 파손된 기록·거절이면 그대로
+  /// throw한다(열지 않는다). 이 검사는 읽기 전용이며, 게시의 마무리는
+  /// primitive가 같은 작업 기록으로만 한다.
+  static Future<void> _recoverInterruptedPublication(String resolved) async {
+    final journalPath = PublishPaths.journalFor(resolved);
+    final record = await PublicationJournal.read(journalPath);
+    if (record == null || record.phase == PublicationPhase.published) return;
+    // 고정 namespace 강제: journal이 가리키는 target·stage가 이 파일의
+    // 고정 이름이 아니면 이어하지 않고 닫는다(타깃 바깥 게시는 없다).
+    if (record.target != resolved ||
+        record.stage != PublishPaths.stageFor(resolved)) {
+      throw StateError('발행 기록의 대상이 이 파일이 아니어서 열지 않았어요.');
+    }
+    await DatabaseStorage.publishNoReplace(
+      PublishEntry(
+        op: record.op,
+        stage: record.stage,
+        target: record.target,
+        expectedHash: record.hash,
+        epoch: record.epoch,
+        strategy: record.strategy,
+      ),
+    );
+  }
+
   /// v1 표를 만든 뒤 번호 붙은 단계로 올린다(각 단계 한 트랜잭션, 기존 행 보존).
-  Future<void> _migrate() async {
+  ///
+  /// [filePreExists]가 true이면 receipt를 민팅하지 않는다 — 이미 있던 파일에
+  /// 사후 부착하면 이번 버전 이전 파일을 신규로 착각하는 길이 된다. receipt와
+  /// incarnation 성격의 첫 기록은 같은 genesis 트랜잭션에서 함께 커밋한다.
+  Future<void> _migrate({
+    required bool filePreExists,
+    required CommunityCreation creation,
+  }) async {
     for (final sql in [..._schema, ...backfillSchema]) {
       await db.execute(sql);
     }
@@ -237,6 +291,9 @@ class CommunityStore {
           'key': 'dataset_history',
           'value': '[]',
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        if (!filePreExists) {
+          await writeCreationReceiptOnce(tx, creation);
+        }
         return 1;
       }
       final v = int.parse(rows.first['value'] as String);
@@ -268,8 +325,10 @@ class CommunityStore {
 
   /// SQL helper participation: an outer authorized writer supplies its tx.
   /// This branch never starts another transaction or issues another permit.
-  Future<T> transaction<T>(Future<T> Function(Transaction tx) action,
-      {Transaction? executor}) => executor == null
+  Future<T> transaction<T>(
+    Future<T> Function(Transaction tx) action, {
+    Transaction? executor,
+  }) => executor == null
       ? db.transaction(action, exclusive: true)
       : Future<T>.sync(() => action(executor));
 
@@ -350,14 +409,11 @@ class CommunityStore {
   });
 
   Future<Map<String, Object?>?> context([DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db)
-        .rawQuery('SELECT * FROM context WHERE id=1');
+    final rows = await (ex ?? db).rawQuery('SELECT * FROM context WHERE id=1');
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
   }
 
-  Future<Map<String, Object?>?> activeContext([
-    DatabaseExecutor? ex,
-  ]) async {
+  Future<Map<String, Object?>?> activeContext([DatabaseExecutor? ex]) async {
     final c = await context(ex);
     return (c != null && c['state'] == 'active') ? c : null;
   }
@@ -413,25 +469,29 @@ class CommunityStore {
     }
   }
 
-  Future<bool> acquireLease(String name, String owner, Duration duration,
-      {Transaction? executor}) => transaction((tx) async {
-        final now = DateTime.now();
-        final rows = await tx.rawQuery(
-          'SELECT owner, until FROM leases WHERE name=?',
-          [name],
-        );
-        if (rows.isNotEmpty &&
-            rows.first['owner'] != owner &&
-            (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
-          return false;
-        }
-        await tx.insert('leases', {
-          'name': name,
-          'owner': owner,
-          'until': isoUtc(now.add(duration)),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-        return true;
-      }, executor: executor);
+  Future<bool> acquireLease(
+    String name,
+    String owner,
+    Duration duration, {
+    Transaction? executor,
+  }) => transaction((tx) async {
+    final now = DateTime.now();
+    final rows = await tx.rawQuery(
+      'SELECT owner, until FROM leases WHERE name=?',
+      [name],
+    );
+    if (rows.isNotEmpty &&
+        rows.first['owner'] != owner &&
+        (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
+      return false;
+    }
+    await tx.insert('leases', {
+      'name': name,
+      'owner': owner,
+      'until': isoUtc(now.add(duration)),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return true;
+  }, executor: executor);
 
   /// 소유자가 같을 때만 연장(heartbeat). 다른 실행이 가져갔으면 false — 그 뒤로는 새 배치를 보내지 않는다.
   /// 트랜잭션 안에서는 같은 executor로 호출한다(직접 db를 쓰면 sqflite 교착).
@@ -456,8 +516,10 @@ class CommunityStore {
 
   /// 트랜잭션 안에서 lease 소유권을 읽기 전용으로 확인한다(heartbeat 없음).
   /// queue fence처럼 같은 DB 트랜잭션 안에서는 executor로 읽어야 한다.
-  Future<Map<String, Object?>?> leaseRow(String name,
-      [DatabaseExecutor? ex]) async {
+  Future<Map<String, Object?>?> leaseRow(
+    String name, [
+    DatabaseExecutor? ex,
+  ]) async {
     final rows = await (ex ?? db).rawQuery(
       'SELECT owner, until FROM leases WHERE name=?',
       [name],
@@ -465,7 +527,11 @@ class CommunityStore {
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
   }
 
-  Future<void> releaseLease(String name, String owner, [DatabaseExecutor? executor]) => (executor ?? db).delete(
+  Future<void> releaseLease(
+    String name,
+    String owner, [
+    DatabaseExecutor? executor,
+  ]) => (executor ?? db).delete(
     'leases',
     where: 'name=? AND owner=?',
     whereArgs: [name, owner],

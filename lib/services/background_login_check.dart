@@ -42,52 +42,54 @@ import '../models/app_mode.dart';
 import 'app_prefs_keys.dart';
 import 'app_version.dart';
 import 'local_db_service.dart';
+import 'legacy_task_completion.dart';
 import 'secure_storage_migration.dart';
 import 'standalone_auth_service.dart';
 
 /// WorkManager 백그라운드 isolate 진입점(main.dart 가 initialize 에 넘긴다).
+/// onTaskStopped: the platform tears the engine down when that handler completes, so it waits for the same
+/// owned disposal as the task's own return path (ENGINE-ORPHAN 6).
 @pragma('vm:entry-point')
 void backgroundTaskDispatcher() {
-  Workmanager().executeTask((task, inputData) => runLegacyBackgroundTask(task));
+  Workmanager().executeTask(
+    (task, inputData) => runLegacyBackgroundTask(task),
+    onTaskStopped: (task, _) async {
+      if (isRetiredCommunityWork(task)) return;
+      await stopLegacyTask(
+        disposalDone: () =>
+            legacyOwnedDisposalDone(broker: OwnershipBroker.engine),
+      );
+    },
+  );
 }
 
+/// Test seam: awaits the legacy task's owned disposal and reports whether it ACTUALLY completed
+/// (production: the CONTROL operation's `done`, which succeeds only on actual completion).
+@visibleForTesting
+Future<bool> Function({OwnershipBroker? broker}) legacyOwnedDisposalDone =
+    _legacyOwnedDisposalDone;
+Future<bool> _legacyOwnedDisposalDone({OwnershipBroker? broker}) async =>
+    (await beginOwnedControlDisposal(broker: broker).done).complete;
+
 /// Persisted product tasks are retired before auth registration, logs or DB I/O.
+/// The engine is handed back only after the original owned cleanup actually completed (true, false and
+/// exception paths alike); an unconfirmed cleanup is never returned as false/exception.
 Future<bool> runLegacyBackgroundTask(String task) async {
   if (isRetiredCommunityWork(task)) return true;
   DartPluginRegistrant.ensureInitialized();
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
   final broker = OwnershipBroker.engine;
-  String result = 'bootstrap_failed';
-  Object? failure;
-  StackTrace? failureStack;
-  try {
-    result = await broker.runOwnedSource(
-      () => dispatchFixedBackgroundTask(task),
-    );
-  } catch (error, stack) {
-    failure = error;
-    failureStack = stack;
-    RuntimeDiagnostics.emit(
+  return completeLegacyTask(
+    dispatch: () =>
+        broker.runOwnedSource(() => dispatchFixedBackgroundTask(task)),
+    disposalDone: () => legacyOwnedDisposalDone(broker: broker),
+    onDispatchError: (error) => RuntimeDiagnostics.emit(
       RuntimeDiagEvent.channel,
       RuntimeDiagStage.error,
       code: 'dispatch_exception',
       error: error,
-    );
-  }
-  final disposed = await closeOwnedControlBeforeEngineDisposal(broker: broker);
-  if (!disposed.complete) {
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      code: disposed.reason ?? 'owned_completion_pending',
-      error: disposed.cause,
-    );
-    return false;
-  }
-  if (failure is Error) {
-    Error.throwWithStackTrace(failure, failureStack!);
-  }
-  return result != 'unknown_task' && result != 'bootstrap_failed';
+    ),
+  );
 }
 
 const communityCampaignWakeTaskName = 'community-campaign-wake';

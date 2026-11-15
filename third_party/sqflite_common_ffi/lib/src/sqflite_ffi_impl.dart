@@ -78,6 +78,46 @@ class _SrReservation {
 final _srReservations = <int, _SrReservation>{};
 var _srLastReservation = 0;
 
+/// SR patch P11 (ENGINE-ORPHAN 3.4): a control body activity scope, keyed by the scope reservation id the
+/// native record names. It binds the transactions and cursors begun under it (not the DB handles: a cached
+/// connection opened inside stays borrowed). Once sealed it never admits another request again.
+class _SrScope {
+  _SrScope(this.rid);
+  final int rid;
+  bool sealed = false;
+  bool used = false;
+  int inFlight = 0;
+
+  /// (db id, helper transaction id) begun by this scope and not yet ended.
+  final transactions = <(int, int)>{};
+
+  /// (db id, cursor id) opened by this scope and not yet closed.
+  final cursors = <(int, int)>{};
+  final _idle = <Completer<void>>[];
+  void release() {
+    inFlight--;
+    if (inFlight == 0) {
+      for (final c in _idle) {
+        c.complete();
+      }
+      _idle.clear();
+    }
+  }
+
+  Future<void> whenIdle() {
+    if (inFlight == 0) return Future.value();
+    final c = Completer<void>();
+    _idle.add(c);
+    return c.future;
+  }
+}
+
+final _srScopes = <int, _SrScope>{};
+
+/// Owner scope of a live transaction/cursor: continuing it needs the same scope.
+final _srTxnOwner = <(int, int), int>{};
+final _srCursorOwner = <(int, int), int>{};
+
 /// Isolate control (port + terminate capability) registered by the spawner before the
 /// first open request, for an observed-onExit termination path.
 List<Object?>? srControl;
@@ -111,8 +151,8 @@ void srQuiesceHost() {
 /// with the same per-handle close as srQuiesceClose (serialized with it by the global handler lock; a
 /// handle an external reclaim already closed is reported as closed before). Returns the evidence for the
 /// app's exit observer: every handle id this helper ever had and the state of each reservation.
-Future<Map<String, Object?>> srSelfClose() => _globalHandlerLock.synchronized(
-  () async {
+Future<Map<String, Object?>>
+srSelfClose() => _globalHandlerLock.synchronized(() async {
     srQuiesceHost();
     final targets = [
       for (final db in ffiDbs.values)
@@ -132,9 +172,57 @@ Future<Map<String, Object?>> srSelfClose() => _globalHandlerLock.synchronized(
       'reservations': {
         for (final e in _srReservations.entries) '${e.key}': e.value.state,
       },
+    // P11: a scope is terminated only when nothing it owns is still open and nothing runs.
+    'scopes': _srScopeEvidence(),
     };
-  },
-);
+});
+
+Map<String, String> _srScopeEvidence() => {
+  for (final e in _srScopes.entries)
+    '${e.key}': _srScopeOpenWork(e.value) ? 'busy' : 'terminated',
+};
+
+/// SR patch P11 (review P3-3): one-shot waiters for "this family is idle now". A settle that answered `busy`
+/// only because of other work on the family is re-run when that work ends (event-driven, no polling and no
+/// time limit): every request completion re-checks the waiters.
+final List<(String, Completer<void>)> _srIdleWaiters = [];
+
+void _srNotifyIdleWaiters() {
+  if (_srIdleWaiters.isEmpty) return;
+  _srIdleWaiters.removeWhere((w) {
+    if (!_srFamilyIdle(w.$1)) return false;
+    if (!w.$2.isCompleted) w.$2.complete();
+    return true;
+  });
+}
+
+bool _srFamilyIdle(String family) {
+  for (final db in ffiDbs.values) {
+    if (db._srClosed || !_srInFamily(db.path, family)) continue;
+    if (db._handlerLock.locked ||
+        db._currentTransactionId != null ||
+        !db._ffiDb.autocommit ||
+        db._cursors.isNotEmpty ||
+        db._noTransactionHandlerQueue.isNotEmpty) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _srScopeOpenWork(_SrScope scope) {
+  scope.transactions.removeWhere((t) {
+    final db = ffiDbs[t.$1];
+    return db == null || db._srClosed || db._currentTransactionId != t.$2;
+  });
+  scope.cursors.removeWhere((c) {
+    final db = ffiDbs[c.$1];
+    return db == null || db._srClosed || !db._cursors.containsKey(c.$2);
+  });
+  return scope.inFlight != 0 ||
+      scope.transactions.isNotEmpty ||
+      scope.cursors.isNotEmpty;
+}
 
 /// SR patch P10d test seam: handle id → how many more closes fail (debug builds only).
 final _srDebugCloseFailures = <int, int>{};
@@ -142,6 +230,7 @@ final _srDebugCloseFailures = <int, int>{};
 /// SR patch P9/P10: the evidence a helper hands to the app's exit observer before it ends: every handle id
 /// it ever had (all closed by then), each reservation's state and each raw worker's final state.
 Map<String, Object?> srEvidenceSnapshot() => <String, Object?>{
+  'scopes': _srScopeEvidence(),
   'hostId': srHostId,
   'closedIds': [
     for (final e in ffiDbs.entries)
@@ -947,6 +1036,9 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
 
       var ffiException = wrapAnyException(e);
       throw ffiException;
+    } finally {
+      // SR patch P11 (review P3-3): after this request released its handler lock, re-check idle waiters.
+      if (_srIdleWaiters.isNotEmpty) scheduleMicrotask(_srNotifyIdleWaiters);
     }
   }
 
@@ -957,13 +1049,83 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
     }
 
     var transactionId = argumentsMap[paramTransactionId] as int?;
+    final scopeRid = argumentsMap['srScope'] as int?;
+    final cursorId = argumentsMap[paramCursorId] as int?;
+    _srCheckContinuation(database, scopeRid, transactionId, cursorId);
     // SR patch P10: queued work (behind a transaction) is checked again right before it runs.
-    return database.handleTransactionId(transactionId, () {
+    return database.handleTransactionId(transactionId, () async {
       if (_srHostQuiesced || database._srQuiesced || database._srClosed) {
         throw _srQuiesced();
       }
-      return handler(database);
+      // P11: execution-time admission; a sealed scope never runs another request.
+      _srCheckContinuation(database, scopeRid, transactionId, cursorId);
+      final scope = _srAdmitScope(scopeRid);
+      final before = database._currentTransactionId;
+      Object? result;
+      try {
+        result = await handler(database);
+        return result;
+      } finally {
+        _srAfterScoped(scope, database, before, result);
+        scope?.release();
+      }
     });
+  }
+
+  /// P11: a transaction/cursor begun under a scope is continued only by that same scope (an omitted or new
+  /// rid cannot continue it). Untagged requests outside any scope-owned resource are unaffected.
+  void _srCheckContinuation(
+    SqfliteFfiDatabase database,
+    int? scopeRid,
+    int? transactionId,
+    int? cursorId,
+  ) {
+    final tx = database._currentTransactionId;
+    if (tx != null &&
+        (transactionId == tx ||
+            transactionId == paramTransactionIdValueForce)) {
+      final owner = _srTxnOwner[(database.id, tx)];
+      if (owner != null && owner != scopeRid) throw _srQuiesced();
+    }
+    if (cursorId != null) {
+      final owner = _srCursorOwner[(database.id, cursorId)];
+      if (owner != null && owner != scopeRid) throw _srQuiesced();
+    }
+  }
+
+  _SrScope? _srAdmitScope(int? rid) {
+    if (rid == null) return null;
+    final scope = _srScopes.putIfAbsent(rid, () => _SrScope(rid));
+    if (scope.sealed) throw _srQuiesced();
+    scope.used = true;
+    scope.inFlight++;
+    return scope;
+  }
+
+  void _srAfterScoped(
+    _SrScope? scope,
+    SqfliteFfiDatabase database,
+    int? before,
+    Object? result,
+  ) {
+    final now = database._currentTransactionId;
+    // A transaction that ended (commit, rollback or SQLite's automatic rollback) has no owner any more.
+    if (before != null && now != before) {
+      final owner = _srTxnOwner.remove((database.id, before));
+      if (owner != null) {
+        _srScopes[owner]?.transactions.remove((database.id, before));
+      }
+    }
+    if (scope == null) return;
+    if (before == null && now != null) {
+      _srTxnOwner[(database.id, now)] = scope.rid;
+      scope.transactions.add((database.id, now));
+    }
+    if (result is Map && result[paramCursorId] is int) {
+      final c = result[paramCursorId] as int;
+      _srCursorOwner[(database.id, c)] = scope.rid;
+      scope.cursors.add((database.id, c));
+    }
   }
 
   Future _wrapGlobalHandler(Future Function() handler) {
@@ -991,6 +1153,10 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         return srHandleOpenReserve();
       case 'srSettleOpens':
         return await _wrapGlobalHandler(() async => srHandleSettleOpens());
+      case 'srSettleScope':
+        return await srHandleSettleScope();
+      case 'srWhenScopeFamilyIdle':
+        return await srHandleWhenScopeFamilyIdle();
       case 'srDebugFailClose':
         // SR patch P10d test seam (debug builds only, asserts on): the next [times] closes of these handles fail.
         assert(() {
@@ -1162,6 +1328,94 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
       status['$id'] = {'state': r.state, 'dbId': r.dbId};
     }
     return {'hostId': srHostId, 'status': status};
+  }
+
+  /// SR patch P11 (ENGINE-ORPHAN 3.4): permanently seal control body scopes and report whether ALL their
+  /// work ended. The reclaimer passes only rids native listed for a detached owner under its claim.
+  /// Order: seal under the global lock only; wait for running requests outside it; then, per owned
+  /// transaction under that DB's handler lock, roll back only if it is STILL that transaction and confirm
+  /// autocommit. `quiescent` = nothing runs and nothing it owns is open; `busy` = something remains (or a
+  /// rollback/close failed); `unknown` = this helper never issued that reservation.
+  Future<Map<String, Object?>> srHandleSettleScope() async {
+    final rids = (argumentsMap['scopes'] as List).cast<int>();
+    final scopes = await _globalHandlerLock.synchronized(() {
+      return [
+        for (final rid in rids)
+          _srScopes.putIfAbsent(rid, () => _SrScope(rid))..sealed = true,
+      ];
+    });
+    final status = <String, Object?>{};
+    for (final scope in scopes) {
+      await scope.whenIdle();
+      var failed = false;
+      for (final t in scope.transactions.toList()) {
+        final db = ffiDbs[t.$1];
+        if (db == null || db._srClosed) {
+          scope.transactions.remove(t);
+          _srTxnOwner.remove(t);
+          continue;
+        }
+        await db._handlerLock.synchronized(() {
+          if (db._currentTransactionId == t.$2 && !db._ffiDb.autocommit) {
+            try {
+              db._ffiDb.execute('ROLLBACK');
+            } catch (_) {
+              failed = true;
+            }
+          }
+          if (db._currentTransactionId == t.$2) {
+            if (db._ffiDb.autocommit) {
+              db._currentTransactionId = null;
+            } else {
+              failed = true;
+              return;
+            }
+          }
+          scope.transactions.remove(t);
+          _srTxnOwner.remove(t);
+        });
+        if (db._currentTransactionId == null) {
+          unawaited(db._runQueuedHandlers());
+        }
+      }
+      for (final c in scope.cursors.toList()) {
+        final db = ffiDbs[c.$1];
+        if (db != null && !db._srClosed) {
+          await db._handlerLock.synchronized(() {
+            if (db._cursors.containsKey(c.$2)) db._closeCursor(c.$2);
+          });
+        }
+        scope.cursors.remove(c);
+        _srCursorOwner.remove(c);
+      }
+      final reservation = _srReservations[scope.rid];
+      final known = scope.used || reservation != null;
+      // Conservative family check: a request of this body that lost its tag (another zone's Future) cannot
+      // be attributed, so ANY running request, open transaction, cursor or queued work on a handle of the
+      // reserved family keeps the scope busy. Unrelated work only delays the evidence; it is never closed.
+      final familyIdle =
+          reservation?.path != null && _srFamilyIdle(reservation!.path!);
+      status['${scope.rid}'] = !known
+          ? 'unknown'
+          : (failed || _srScopeOpenWork(scope) || !familyIdle
+                ? 'busy'
+                : 'quiescent');
+    }
+    return {'hostId': srHostId, 'status': status};
+  }
+
+  /// SR patch P11 (review P3-3): completes when the family reserved by `scope` has no running request, open
+  /// transaction, cursor or queued work in this helper. Wake only — the caller settles again; nothing is
+  /// closed or rolled back here. An unknown scope/reservation answers `unknown` at once.
+  Future<Map<String, Object?>> srHandleWhenScopeFamilyIdle() async {
+    final path = _srReservations[argumentsMap['scope'] as int]?.path;
+    if (path == null) return {'hostId': srHostId, 'idle': 'unknown'};
+    if (!_srFamilyIdle(path)) {
+      final waiter = Completer<void>();
+      _srIdleWaiters.add((path, waiter));
+      await waiter.future;
+    }
+    return {'hostId': srHostId, 'idle': 'idle'};
   }
 
   /// SR patch P8: the live app no longer needs the record (its lease was retagged or released). An unused

@@ -1,0 +1,323 @@
+package com.fentanest.app_file_storage
+
+import android.app.Application
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.UUID
+
+/** optlink-4.9.1 CREATION-SCOPE §6 F6: T2 native evidence + T3 file quarantine on actual files (CS25/CS28/CS29). */
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, application = Application::class, sdk = [24, 33])
+class TransferQuarantineTest {
+    private val app: Context get() = RuntimeEnvironment.getApplication()
+    private val family = listOf(
+        "databases/community.db", "databases/community.db-wal",
+        "shared_prefs/community_native_work.xml", "files/attestation_spike.token",
+        "app_flutter/community_capture_retry.json.events-v1",
+    )
+    private val incarnation = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+    @Before fun clean() {
+        TransferDecisive.reader = null; OwnerTransfer.reader = null
+        File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE).deleteRecursively()
+        family.forEach { File(TransferQuarantine.dataRoot(app), it).deleteRecursively() }
+        app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+    @After fun reset() { TransferDecisive.reader = null; OwnerTransfer.reader = null; TransferQuarantine.beginStepForTest = null }
+
+    private fun file(rel: String) = File(TransferQuarantine.dataRoot(app), rel).apply { parentFile!!.mkdirs() }
+    /** The runner's keys record (format 2): prefs values, secure copy NAMES only. */
+    private fun keysV2(id: String, prefs: Map<String, String> = emptyMap(), secure: List<String> = emptyList()) =
+        JSONObject().put("formatVersion", 2)
+            .put("prefs", JSONObject().apply { prefs.forEach { (k, v) -> put(k, JSONObject().put("type", "string").put("value", v)) } })
+            .put("secure", JSONObject().apply { secure.forEach { put(it, JSONObject().put("keptIn", "secureStorage").put("key", "sr_transfer_quarantine_v1:$id:$it")) } })
+            .toString().toByteArray()
+
+    private fun sha(f: File) = MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+
+    private fun communityDb(value: String? = incarnation): File {
+        val db = file("databases/community.db")
+        SQLiteDatabase.openOrCreateDatabase(db, null).use { sql ->
+            sql.rawQuery("PRAGMA journal_mode=DELETE",null).use { it.moveToFirst() }
+            sql.execSQL("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
+            if (value != null) sql.execSQL("INSERT INTO meta VALUES('db_incarnation', ?)", arrayOf(value))
+        }
+        File(db.path + "-journal").delete()
+        return db
+    }
+
+    private fun copyOldPhone() {
+        communityDb()
+        app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit()
+            .putString("definition:community-status-check-v3", "fixed-entry-v1|community-status-check-v3|900000|0|false").commit()
+        file("files/attestation_spike.token").writeText("t")
+        file("app_flutter/community_capture_retry.json.events-v1/a.json").writeText("{\"a\":1}")
+    }
+
+    private fun decisive(all: TransferRead, ledger: TransferLedger = TransferLedger.NEVER_BOUND) {
+        TransferDecisive.reader = object : TransferDecisiveReader {
+            override fun read(context: Context) = NativeDecisive(all, all, all, ledger)
+        }
+        OwnerTransfer.reader = object : OwnerTransferReader {
+            override fun creationRecordFamily(context: Context) = all
+            override fun cRowMismatch(context: Context) = TransferRead.ABSENT
+            override fun personalAccountChange(context: Context) = TransferRead.PRESENT
+        }
+    }
+
+    @Test fun evidenceReportsCopiedSharedFamilyAndDecisiveReads() {
+        copyOldPhone(); decisive(TransferRead.ABSENT)
+        val e = TransferQuarantine.evidence(app, family)
+        val files = e.getJSONObject("sharedFiles")
+        assertEquals("present", files.getJSONObject("databases/community.db").getString("state"))
+        assertEquals("absent", files.getJSONObject("databases/community.db-wal").getString("state"))
+        assertEquals("present", files.getJSONObject("shared_prefs/community_native_work.xml").getString("state"))
+        assertEquals("present", files.getJSONObject("app_flutter/community_capture_retry.json.events-v1").getString("state"))
+        assertEquals("absent", e.getJSONObject("decisive").getString("nativeControlFamily"))
+        assertEquals("neverBound", e.getString("ledger"))
+        assertEquals("present", e.getString("personalAccountChange"))
+        assertEquals("none", e.getJSONObject("quarantine").getString("state"))
+        assertEquals(incarnation, e.getJSONObject("sharedDbIncarnation").getString("value"))
+    }
+
+    @Test fun missingReadersAreUnreadableNeverAbsent() {
+        val e = TransferQuarantine.evidence(app, family)
+        val d = e.getJSONObject("decisive")
+        for (k in listOf("nativeControlFamily", "ownerCreationRecord", "attestationSequence", "nativeWorkState")) assertEquals(k, "unreadable", d.getString(k))
+        assertEquals("unreadable", e.getString("ledger")); assertEquals("unreadable", e.getString("cRowMismatch"))
+        TransferDecisive.reader = object : TransferDecisiveReader { override fun read(context: Context): NativeDecisive = error("io") }
+        assertEquals("unreadable", TransferQuarantine.evidence(app, family).getString("ledger"))
+    }
+
+    @Test fun emptyPrefsMapIsNoSharedContentAndLinksAreUnreadable() {
+        app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit().putString("x", "y").commit()
+        app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit().clear().commit()
+        assertEquals(TransferRead.ABSENT, TransferQuarantine.readShared(app, "shared_prefs/community_native_work.xml").first)
+        val target = file("files/elsewhere").apply { writeText("x") }
+        Files.createSymbolicLink(file("files/attestation_spike.token").toPath(), target.toPath())
+        assertEquals(TransferRead.UNREADABLE, TransferQuarantine.readShared(app, "files/attestation_spike.token").first)
+        target.delete()
+    }
+
+    @Test fun incarnationIsReadFromACopyAndNeverFoldedToEmpty() {
+        val db = communityDb(); val before = sha(db)
+        assertEquals("present", TransferQuarantine.incarnation(app).getString("state"))
+        assertEquals(before, sha(db))
+        assertFalse(File(db.path + "-wal").exists() || File(db.path + "-shm").exists() || File(db.path + "-journal").exists())
+        db.delete(); communityDb(value = null)
+        assertEquals("absent", TransferQuarantine.incarnation(app).getString("state"))
+        file("databases/community.db").writeText("not sqlite")
+        val bad = TransferQuarantine.incarnation(app)
+        assertEquals("unreadable", bad.getString("state")); assertTrue(bad.isNull("value"))
+        db.delete(); communityDb(value = "not-a-uuid")
+        assertEquals("unreadable", TransferQuarantine.incarnation(app).getString("state"))
+        file("databases/community.db").delete()
+        assertEquals("noSharedDb", TransferQuarantine.incarnation(app).getString("reason"))
+    }
+
+    @Test fun quarantineMovesBytesWithManifestFirstThenCompletes() {
+        copyOldPhone()
+        val token = sha(file("files/attestation_spike.token")); val dbSha = sha(file("databases/community.db"))
+        val id = UUID.randomUUID().toString()
+        val manifest = TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        assertEquals("moving", manifest.getString("state"))
+        assertEquals(incarnation, manifest.getJSONObject("sharedDbIncarnation").getString("value"))
+        assertEquals("inProgress", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
+        TransferQuarantine.move(app, id)
+        val dir = File(File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE), id)
+        assertFalse(file("databases/community.db").exists() || file("files/attestation_spike.token").exists())
+        assertFalse(File(TransferQuarantine.dataRoot(app), "app_flutter/community_capture_retry.json.events-v1").exists())
+        assertEquals(dbSha, sha(File(dir, "files/databases/community.db")))
+        assertEquals(token, sha(File(dir, "files/files/attestation_spike.token")))
+        assertTrue(app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).all.isEmpty())
+        TransferQuarantine.recordKeys(app, id, keysV2(id))
+        TransferQuarantine.complete(app, id)
+        val after = TransferQuarantine.evidence(app, family)
+        assertEquals("complete", after.getJSONObject("quarantine").getString("state"))
+        for (rel in family) assertEquals(rel, "absent", after.getJSONObject("sharedFiles").getJSONObject(rel).getString("state"))
+        assertEquals(incarnation, TransferQuarantine.manifestIncarnations(app).single().getString("value"))
+    }
+
+    @Test fun crashAfterManifestOrMidMoveResumesTheSameQuarantine() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        // A second begin while one is open is refused: the open one is resumed, never a second genesis.
+        assertThrows(Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", family) }
+        val dir = File(File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE), id)
+        // Mid-move crash: one unit already renamed.
+        File(dir, "files/files").mkdirs()
+        assertTrue(file("files/attestation_spike.token").renameTo(File(dir, "files/files/attestation_spike.token")))
+        TransferQuarantine.move(app, id)
+        TransferQuarantine.move(app, id) // idempotent
+        assertEquals("t", File(dir, "files/files/attestation_spike.token").readText())
+    }
+
+    @Test fun conflictingBytesAreNeverOverwrittenOrDeleted() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        val dir = File(File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE), id)
+        File(dir, "files/files").mkdirs(); File(dir, "files/files/attestation_spike.token").writeText("other")
+        assertThrows(Exception::class.java) { TransferQuarantine.move(app, id) }
+        assertEquals("t", file("files/attestation_spike.token").readText())
+        assertEquals("other", File(dir, "files/files/attestation_spike.token").readText())
+    }
+
+    @Test fun keysRecordIsWriteOnceAndPathsCannotEscape() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        TransferQuarantine.move(app, id)
+        TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("a" to "1")))
+        TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("a" to "1")))
+        assertThrows(Exception::class.java) { TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("a" to "2"))) }
+        for (bad in listOf("databases/../x", "/etc/passwd", "cache/x", "databases/a/../../b")) {
+            assertThrows(bad, Exception::class.java) { TransferQuarantine.shared(app, bad) }
+        }
+    }
+
+    @Test fun channelEntryReturnsCodecValuesAndPropagatesFailures() {
+        copyOldPhone(); decisive(TransferRead.ABSENT)
+        val reply = TransferQuarantine.call(app, "transferEvidence", mapOf("sharedFiles" to family)) as Map<*, *>
+        assertEquals(1, reply["version"])
+        assertEquals("present", ((reply["sharedFiles"] as Map<*, *>)["databases/community.db"] as Map<*, *>)["state"])
+        assertNull(((reply["quarantine"] as Map<*, *>)["id"]))
+        val id = UUID.randomUUID().toString()
+        val manifest = TransferQuarantine.call(app, "transferQuarantineBegin", mapOf("id" to id, "route" to "decisiveAbsent", "content" to "sharedFiles", "sharedFiles" to family)) as Map<*, *>
+        assertEquals("moving", manifest["state"])
+        TransferQuarantine.call(app, "transferQuarantineMove", mapOf("id" to id))
+        assertThrows(Exception::class.java) { TransferQuarantine.call(app, "transferQuarantineComplete", mapOf("id" to id)) } // keys first
+        TransferQuarantine.call(app, "transferQuarantineRecordKeys", mapOf("id" to id, "keys" to keysV2(id)))
+        TransferQuarantine.call(app, "transferQuarantineComplete", mapOf("id" to id))
+        assertThrows(Exception::class.java) { TransferQuarantine.call(app, "transferOther", emptyMap<String, Any>()) }
+    }
+
+    @Test fun communityOpenIsRefusedUntilTheQuarantineCompletesOrWhileTheProcessIsFenced() {
+        try {
+            assertTrue(TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.processFence = true
+            assertFalse("startup step not finished in this process", TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.processFence = false
+            copyOldPhone()
+            val id = UUID.randomUUID().toString()
+            TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+            assertFalse("unfinished manifest on disk", TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.move(app, id)
+            TransferQuarantine.recordKeys(app, id, keysV2(id))
+            assertFalse(TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.complete(app, id)
+            assertTrue(TransferQuarantine.communityOpenAllowed(app))
+            File(File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE), "not-a-quarantine").writeText("x")
+            assertFalse("an unreadable inventory is not 'none'", TransferQuarantine.communityOpenAllowed(app))
+        } finally {
+            TransferQuarantine.processFence = false
+        }
+    }
+
+    /** Review F6 P1: a begin interrupted or failing at ANY step before its manifest is committed leaves no
+     * dead-end: the next start reads the inventory, the community opens, and a new begin succeeds. */
+    @Test fun beginInterruptedBeforeItsCommitLeavesNoDeadEnd() {
+        for (step in listOf("hashed", "staged", "manifestWritten")) {
+            clean(); copyOldPhone()
+            TransferQuarantine.beginStepForTest = { if (it == step) throw IllegalStateException("killed at $it") }
+            assertThrows(step, Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", family) }
+            TransferQuarantine.beginStepForTest = null
+            // Next start: the inventory is readable, nothing is open, every source byte is still in place.
+            assertEquals(step, "none", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
+            assertTrue(step, TransferQuarantine.communityOpenAllowed(app))
+            assertTrue(step, file("databases/community.db").exists() && file("files/attestation_spike.token").exists())
+            val id = UUID.randomUUID().toString()
+            assertEquals(step, "moving", TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family).getString("state"))
+            TransferQuarantine.move(app, id)
+        }
+    }
+
+    /** Review F6 P3-C: only the format-2 record (secure copy names, never values) is accepted. */
+    @Test fun theKeysRecordIsFormatTwoOnlyAndNeverHoldsASecureValue() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        TransferQuarantine.move(app, id)
+        val formatOne = JSONObject().put("formatVersion", 1).put("prefs", JSONObject())
+            .put("secure", JSONObject().put("community_session_v1", "secret-value")).toString().toByteArray()
+        val valueInV2 = JSONObject().put("formatVersion", 2).put("prefs", JSONObject())
+            .put("secure", JSONObject().put("community_session_v1", JSONObject().put("keptIn", "secureStorage")
+                .put("key", "sr_transfer_quarantine_v1:$id:community_session_v1").put("value", "secret-value"))).toString().toByteArray()
+        val otherCopy = keysV2(UUID.randomUUID().toString(), secure = listOf("community_session_v1"))
+        val extraKey = JSONObject(String(keysV2(id))).put("note", "x").toString().toByteArray()
+        for ((name, bad) in listOf("format 1" to formatOne, "value in v2" to valueInV2, "another quarantine's copy" to otherCopy, "extra key" to extraKey)) {
+            assertThrows(name, Exception::class.java) { TransferQuarantine.recordKeys(app, id, bad) }
+        }
+        assertFalse(File(File(TransferQuarantine.namespace(app), id), "keys.json").exists())
+        TransferQuarantine.recordKeys(app, id, keysV2(id, mapOf("community_gate_cache_v1" to "{}"), listOf("community_session_v1")))
+        assertEquals("keysRecorded", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("phase"))
+    }
+
+    /** Review F6 P3-A: a stage left by an earlier interrupted begin is cleared by the next begin (no residue). */
+    @Test fun aStaleStageIsClearedByTheNextBegin() {
+        copyOldPhone()
+        val root = TransferQuarantine.namespace(app).apply { mkdirs() }
+        val stale = File(root, ".${UUID.randomUUID()}.staging").apply { mkdirs() }
+        File(stale, "manifest.json").writeText("{\"partial\":true}")
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        assertFalse("the stale stage is gone", stale.exists())
+        assertEquals("only the committed quarantine remains", listOf(id), root.list()!!.sorted())
+    }
+
+    /** Review F6 P3-A: the commit is ONE rename of the staged directory — the published manifest is the very file
+     * that was staged and synced (same inode), never a copy — and an interruption right after it (before the
+     * directory sync) already leaves a complete quarantine that the next start resumes. */
+    @Test fun theCommitIsOneRenameAndCompleteWhenInterruptedRightAfterIt() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        val stage = File(TransferQuarantine.namespace(app), ".$id.staging")
+        var stagedKey: Any? = null
+        TransferQuarantine.beginStepForTest = {
+            when (it) {
+                "manifestWritten" -> stagedKey = Files.readAttributes(
+                    File(stage, "manifest.json").toPath(), java.nio.file.attribute.BasicFileAttributes::class.java,
+                ).fileKey()
+                "committed" -> throw IllegalStateException("killed after the commit")
+            }
+        }
+        assertThrows(Exception::class.java) { TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family) }
+        TransferQuarantine.beginStepForTest = null
+        val published = File(TransferQuarantine.namespace(app), "$id/manifest.json")
+        assertNotNull(stagedKey)
+        assertEquals(
+            "renamed, not copied",
+            stagedKey,
+            Files.readAttributes(published.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java).fileKey(),
+        )
+        assertFalse("no stage remains", stage.exists())
+        val q = TransferQuarantine.evidence(app, family).getJSONObject("quarantine")
+        assertEquals(listOf("inProgress", id, "moving"), listOf(q.getString("state"), q.getString("id"), q.getString("phase")))
+        assertFalse(TransferQuarantine.communityOpenAllowed(app))
+        TransferQuarantine.move(app, id) // the next start resumes the same quarantine
+    }
+
+    @Test fun aBeginThatFailsOnAnUnreadableSourceLeavesNothing() {
+        copyOldPhone()
+        val target = file("files/elsewhere").apply { writeText("x") }
+        file("files/attestation_spike.token").delete()
+        Files.createSymbolicLink(file("files/attestation_spike.token").toPath(), target.toPath())
+        assertThrows(Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", family) }
+        assertEquals("none", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
+        assertTrue(TransferQuarantine.communityOpenAllowed(app))
+        file("files/attestation_spike.token").delete(); target.delete()
+    }
+}

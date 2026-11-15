@@ -1,7 +1,13 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 // Common auth bootstrap. A DB is opened only by the original fresh grant;
 // failed/uncertain requests and their end obligations retain one typed intent.
 import '../community_store.dart';
+import 'bootstrap_availability_wait.dart';
+import 'bootstrap_first_bind.dart';
+import '../campaign/control/creation_activation.dart'
+    show CreationActivationRefused;
+import 'bootstrap_io_scope.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../campaign/control/control_channel.dart';
 import '../campaign/control/control_v2_transport.dart';
@@ -9,12 +15,25 @@ import '../campaign/control/ownership.dart';
 
 enum ControlBootstrapStatus { ran, waiting, unavailable }
 
+/// The one failure code of a bootstrap (diagnostics and result use the same value). A CREATION-SCOPE §4 refusal
+/// (no binding was made, no verify was sent) already carries its typed reason (creation_*, activation_*, native_*)
+/// and is passed through unchanged.
+String bootstrapFailureCode(Object error) => switch (error) {
+  ControlError() => error.code,
+  CreationActivationRefused() => error.reason,
+  _ => 'bootstrap_failed',
+};
+
 class ControlBootstrapResult {
   ControlBootstrapResult(this.status, this.reason, this.trace);
   final ControlBootstrapStatus status;
   final String reason;
   final List<String> trace;
   WorkerCompletionProof? completion;
+
+  /// The original `beginBootstrap` answered Busy (another engine's capability still holds the row) and the
+  /// operation's own cleanup finished. Only this outcome waits for availability (ENGINE-ORPHAN 4.1).
+  bool busy = false;
 }
 
 class AuthControlBootstrap {
@@ -23,19 +42,54 @@ class AuthControlBootstrap {
     required this.bootstrapDb,
     required this.newId,
     OwnershipBroker? broker,
+    this.firstBind = const DirectFirstBind(),
   }) : broker = broker ?? client.broker;
+
+  /// CREATION-SCOPE §4: becomes REQUIRED ([ActivationFirstBind]) at integration; see bootstrap_first_bind.dart.
+  final BootstrapFirstBind firstBind;
   final CampaignControlClient client;
   final Future<String> Function()? bootstrapDb;
   final String Function() newId;
   final OwnershipBroker broker;
 
+  /// ENGINE-ORPHAN 4.1 (D236 forced shutdown): when the original preparation is Busy because a lost
+  /// engine's bootstrap still drains, wait for native's wake-only `awaitBootstrapAvailability` and retry
+  /// the ORIGINAL preparation once. The wait runs OUTSIDE owned work (W1: it never holds owned
+  /// disposal), authorizes nothing and polls nothing; native wakes it when the observed row is removed.
+  /// If B's own session ends first (W2) the wait ends and the original Busy outcome is returned.
   Future<ControlBootstrapResult> run({
     WorkerSession? session,
     bool endCapabilityOnFailure = false,
-  }) => broker.runOwnedSource(
-    () =>
-        _run(session: session, endCapabilityOnFailure: endCapabilityOnFailure),
-  );
+  }) async {
+    Future<ControlBootstrapResult> once() => broker.runOwnedSource(
+      () => _run(
+        session: session,
+        endCapabilityOnFailure: endCapabilityOnFailure,
+      ),
+    );
+    final first = await once();
+    if (!first.busy) return first;
+    final wait = (debugWaitFactory ?? BootstrapAvailabilityWait.new)(
+      (waiterId, generation) => client.transport.awaitBootstrapAvailability(
+        waiterId: waiterId,
+        generation: generation,
+      ),
+    );
+    try {
+      await wait.wait(
+        waiterId: newId(),
+        generation: BootstrapAvailabilityWait.nextGeneration(),
+      );
+    } on BootstrapAvailabilityEnded {
+      return first;
+    }
+    return once();
+  }
+
+  /// Test seam for delivery-attempt timing only; production uses [BootstrapAvailabilityWait] defaults.
+  @visibleForTesting
+  static BootstrapAvailabilityWait Function(BootstrapAvailabilitySend send)?
+  debugWaitFactory;
   Future<ControlBootstrapResult> _run({
     WorkerSession? session,
     bool endCapabilityOnFailure = false,
@@ -172,12 +226,16 @@ class AuthControlBootstrap {
         return result(
           ControlBootstrapStatus.waiting,
           granted.code == 'Busy' ? 'bootstrap_no_grant' : 'bootstrap_observed',
-        );
+        )..busy = granted.code == 'Busy';
       }
       session?.bootstrapIoStarted = true;
       late String uuid;
       try {
-        uuid = await broker.runRelatedActual(open);
+        // ENGINE-ORPHAN 3.2: the whole bootstrap I/O is ONE native-admitted activity fenced by
+        // this original capability; it is registered before the first open and ends at raw join.
+        uuid = await broker.runRelatedActual(
+          () => BootstrapIoScope.run<String>(capability!, open),
+        );
         RuntimeDiagnostics.emit(
           RuntimeDiagEvent.bootstrap,
           RuntimeDiagStage.observed,
@@ -200,7 +258,12 @@ class AuthControlBootstrap {
         },
       );
       op.closeIntent = confirm;
-      final confirmed = await client.execute(confirm);
+      final confirmed = await firstBind.bind(
+        capability: capability!,
+        dbUuid: uuid,
+        nativeStatus: () => client.transport.status(),
+        verify: () => client.execute(confirm),
+      );
       if (confirmed.code != 'Ready') {
         broker.markCleanupPending(op, 'bootstrap_not_verified');
         return result(ControlBootstrapStatus.waiting, 'Recovering');
@@ -227,7 +290,7 @@ class AuthControlBootstrap {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.bootstrap,
         RuntimeDiagStage.error,
-        code: error is ControlError ? error.code : 'bootstrap_failed',
+        code: bootstrapFailureCode(error),
         error: error,
       );
       abandoned = true;
@@ -275,7 +338,7 @@ class AuthControlBootstrap {
       }
       return result(
         ControlBootstrapStatus.unavailable,
-        error is ControlError ? error.code : 'bootstrap_failed',
+        bootstrapFailureCode(error),
       );
     }
   }

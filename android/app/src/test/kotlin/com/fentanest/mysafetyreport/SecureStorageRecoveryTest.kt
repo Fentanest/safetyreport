@@ -2,46 +2,116 @@ package com.fentanest.mysafetyreport
 
 import android.app.Application
 import android.content.Context
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+/** D256: the plugin's own files per storage namespace; names without values; nothing else touched. */
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, application = Application::class, sdk = [28])
+@Config(manifest = Config.NONE, application = Application::class, sdk = [29])
 class SecureStorageRecoveryTest {
-    @Test fun resetClearsOnlySecureStorageIncludingLegacyKeysets() {
-        val context = RuntimeEnvironment.getApplication()
-        val secure = context.getSharedPreferences("FlutterSecureStorage", Context.MODE_PRIVATE)
-        secure.edit().putString("legacy_ciphertext", "fixture")
-            .putString("__androidx_security_crypto_encrypted_prefs_key_keyset__", "fixture").commit()
-        val pluginMetadata = listOf("FlutterSecureKeyStorage", "FlutterSecureStorageConfiguration",
-            "FlutterSecureStorageConfiguration:FlutterSecureStorage").map {
-            context.getSharedPreferences(it, Context.MODE_PRIVATE).apply {
-                edit().putString("old_cipher_metadata", "fixture").commit()
-            }
-        }
-        val unrelated = context.getSharedPreferences("FlutterSecureStorage:other", Context.MODE_PRIVATE)
-        unrelated.edit().putString("keep", "fixture").commit()
-        val settings = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        settings.edit().putString("flutter.appMode", "standalone").commit()
-        val databases = listOf("standalone_reports.db", "community.db").map {
-            context.openOrCreateDatabase(it, Context.MODE_PRIVATE, null).apply {
-                execSQL("CREATE TABLE IF NOT EXISTS preserved(value TEXT)")
-                execSQL("INSERT INTO preserved VALUES ('fixture')")
-            }
-        }
-        try {
-            assertTrue(SecureStorageRecovery.reset(context))
-            assertTrue(secure.all.isEmpty())
-            pluginMetadata.forEach { assertTrue(it.all.isEmpty()) }
-            assertEquals("fixture", unrelated.getString("keep", null))
-            assertEquals("standalone", settings.getString("flutter.appMode", null))
-            databases.forEach { db -> db.rawQuery("SELECT value FROM preserved", null).use {
-                assertTrue(it.moveToFirst()); assertEquals("fixture", it.getString(0))
-            } }
-        } finally { databases.forEach { it.close() } }
+    private lateinit var context: Application
+    private val prefix = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg"
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+    }
+
+    private fun put(file: String, key: String, value: String) =
+        context.getSharedPreferences(file, Context.MODE_PRIVATE).edit().putString(key, value).commit()
+
+    private fun size(file: String) = context.getSharedPreferences(file, Context.MODE_PRIVATE).all.size
+
+    @Test
+    fun keyNamesAreThePluginNamesWithoutValues() {
+        put("FlutterSecureStorage", "${prefix}_community_session_v1", "cipher-a")
+        put("FlutterSecureStorage", "${prefix}_standalone_password", "cipher-b")
+        put("FlutterSecureStorage", "FlutterSecureSAlgorithmKey", "marker")
+        assertEquals(
+            listOf("community_session_v1", "standalone_password"),
+            SecureStorageRecovery.keyNames(context, null),
+        )
+        put("staging", "${prefix}_staging_only", "cipher-c")
+        assertEquals(listOf("staging_only"), SecureStorageRecovery.keyNames(context, "staging"))
+    }
+
+    @Test
+    fun resetClearsOnlyTheNamespaceFiles() {
+        put("staging", "${prefix}_a", "x")
+        put("FlutterSecureKeyStorage:staging", "wrapped", "k")
+        put("FlutterSecureStorageConfiguration:staging", "marker", "m")
+        put("FlutterSecureStorage", "${prefix}_production", "y")
+        put("FlutterSharedPreferences", "flutter.setting", "kept")
+        assertTrue(SecureStorageRecovery.reset(context, "staging"))
+        assertEquals(0, size("staging"))
+        assertEquals(0, size("FlutterSecureKeyStorage:staging"))
+        assertEquals(0, size("FlutterSecureStorageConfiguration:staging"))
+        assertEquals("another namespace is never touched", 1, size("FlutterSecureStorage"))
+        assertEquals("app settings are never touched", 1, size("FlutterSharedPreferences"))
+    }
+
+    @After
+    fun tearDown() {
+        SecureStorageRecovery.aliasProbeForTest = null
+    }
+
+    private val wrapped = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"
+    private fun alias(suffix: String) = "${context.packageName}.FlutterSecureStoragePluginKeyOAEP$suffix"
+
+    /** D256 review P1: "gone" only from a KeyStore read without an exception (the plugin inspector maps any
+     * KeyStore exception to missingKeyMaterial, so that alone proves nothing). */
+    @Test
+    fun keyMaterialIsGoneOnlyWhenTheKeyStoreWasReadAndNeitherLocationHoldsTheKey() {
+        assertEquals("the real AndroidKeyStore is unavailable here: unknown, never gone", "unknown", SecureStorageRecovery.keyMaterial(context, null))
+        SecureStorageRecovery.aliasProbeForTest = { throw java.security.KeyStoreException("busy") }
+        put("FlutterSecureKeyStorage", wrapped, "w")
+        assertEquals("a KeyStore exception is unknown", "unknown", SecureStorageRecovery.keyMaterial(context, null))
+        SecureStorageRecovery.aliasProbeForTest = { it == alias("") }
+        assertEquals("alias + wrapped key here", "present", SecureStorageRecovery.keyMaterial(context, null))
+        SecureStorageRecovery.aliasProbeForTest = { false }
+        assertEquals("no alias anywhere", "gone", SecureStorageRecovery.keyMaterial(context, null))
+        context.getSharedPreferences("FlutterSecureKeyStorage", Context.MODE_PRIVATE).edit().clear().commit()
+        SecureStorageRecovery.aliasProbeForTest = { it == alias("") }
+        assertEquals("alias without its wrapped AES key", "gone", SecureStorageRecovery.keyMaterial(context, null))
+        // The plugin's alternate (pre-namespace-switch) location still holds the key: not gone.
+        put("FlutterSecureKeyStorage:FlutterSecureStorage", wrapped, "w")
+        SecureStorageRecovery.aliasProbeForTest = { it == alias(".FlutterSecureStorage") }
+        assertEquals("alternate location", "present", SecureStorageRecovery.keyMaterial(context, null))
+        put("FlutterSecureKeyStorage:staging", wrapped, "w")
+        SecureStorageRecovery.aliasProbeForTest = { it == alias(".staging") }
+        assertEquals("staging namespace", "present", SecureStorageRecovery.keyMaterial(context, "staging"))
+    }
+
+    /** D256 review 3 P3-3: the escape counter lives in noBackup (never transfers); malformed is an error, not 0. */
+    @Test
+    fun unreadableStartsCountInNoBackupAndAMalformedCountIsAnError() {
+        val file = java.io.File(context.noBackupFilesDir, "secure_storage_unreadable_starts")
+        assertEquals(1, SecureStorageRecovery.noteUnreadableStart(context))
+        assertEquals(2, SecureStorageRecovery.noteUnreadableStart(context))
+        assertEquals("2", file.readText())
+        assertTrue(SecureStorageRecovery.clearUnreadableStarts(context))
+        assertTrue(!file.exists())
+        assertTrue("clearing nothing is fine", SecureStorageRecovery.clearUnreadableStarts(context))
+        file.writeText("x")
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { SecureStorageRecovery.noteUnreadableStart(context) }
+        assertEquals("x", file.readText())
+    }
+
+    @Test
+    fun defaultResetKeepsAppSettings() {
+        put("FlutterSecureStorage", "${prefix}_a", "x")
+        put("FlutterSecureKeyStorage", "wrapped", "k")
+        put("FlutterSharedPreferences", "flutter.setting", "kept")
+        assertTrue(SecureStorageRecovery.reset(context, null))
+        assertEquals(0, size("FlutterSecureStorage"))
+        assertEquals(0, size("FlutterSecureKeyStorage"))
+        assertEquals(1, size("FlutterSharedPreferences"))
     }
 }

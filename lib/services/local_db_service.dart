@@ -852,8 +852,11 @@ class LocalDbService {
   }
 
   /// 직전 직접 확인의 일회용 티켓을 검증·소모한다. 파일 잠금 안에서, 파괴적
-  /// 작업 전에 부른다. 성공·실패와 무관하게 소모되며, 실패한 진입의 재시도는
-  /// 새 확인이 필요하다. 없거나·위조거나·범위가 바뀌었으면 거절한다.
+  /// 작업 전에 부른다. 검증에 통과하면 소모되며(이후 단계의 성공·실패와
+  /// 무관하게 같은 티켓으로 다시 들어올 수 없다), 검증 실패·claim 전 읽기
+  /// 실패는 소모하지 않는다(옛 티켓의 실패가 새 티켓을 소모하지 않음).
+  /// 실패한 진입의 재시도는 새 확인이 필요하다. 없거나·위조거나·범위가
+  /// 바뀌었으면 거절한다.
   static Future<void> _claimImportTicket({
     required ImportOwnerTicket? ticket,
     required ImportPurpose purpose,
@@ -5348,9 +5351,10 @@ class LocalDbService {
 
   /// 가장 최근 가져오기·복원 직전 사본으로 되돌린다(감사 SOL-05). 되돌리기도 복원이라
   /// 일회용 티켓이 필요하다. 사본이 없으면 false.
-  /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
+  /// [ticket]은 반드시 넘긴다(생략 불가). 없거나 무효하면 거절한다.
+  /// 취소했으면 호출하지 말고 조용히 끝낸다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<bool> revertToPreviousImport({
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     final latest = await latestImportBackup();
     if (latest == null) return false;
@@ -5775,7 +5779,7 @@ class LocalDbService {
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<int> importFromServerDb(
     String serverDbPath, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     requireProductionSource();
     _refuseDuringBackgroundWork('서버 DB 가져오기를');
@@ -6232,7 +6236,7 @@ class LocalDbService {
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<void> replaceFromBackup(
     String backupDbPath, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
     ImportPurpose purpose = ImportPurpose.backupRestore,
   }) async {
     _refuseDuringBackgroundWork('백업 복원을');

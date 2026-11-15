@@ -95,6 +95,8 @@ import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
+import 'services/transfer_intake_runner.dart';
+import 'widgets/app_exit_cleanup_overlay.dart';
 import 'community/diagnostics/runtime_diagnostics.dart';
 
 @pragma('vm:entry-point')
@@ -129,11 +131,22 @@ Future<void> _mainWithoutWorkLog() async {
   if (storageReadiness != SecureStorageReadiness.ready) {
     _bootstrapLogResult = WorkResult.deferred;
     runApp(
-      SecureStorageRecoveryApp(readiness: storageReadiness, onRecovered: main),
+      SecureStorageRecoveryApp(
+        readiness: storageReadiness,
+        onRecovered: main,
+        // D256 escape: this app start is counted by the screen (failure shown there, never swallowed).
+        countThisStart: true,
+      ),
     );
     return;
   }
-  unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
+  // optlink-4.9.1 F6 (D245): decide transferred-in shared files (T2) and quarantine them (T3) BEFORE any shared
+  // consumer reads or writes them (community task registration, community store, auth/product bootstrap).
+  // An unfinished quarantine keeps the community side closed for this session; the next start resumes it.
+  final transfer = await TransferIntakeRunner().run();
+  if (transfer.communityAllowed) {
+    unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
+  }
   await BundledSqlite.initialize();
   // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가
@@ -145,8 +158,15 @@ Future<void> _mainWithoutWorkLog() async {
   // 아래 네 준비는 서로 기다릴 필요가 없어 함께 기다린다(SQ-P12). 순서가 필요한 보안 저장소 확인과 DB 엔진 초기화는 위에서 먼저 끝냈다.
   // 각 단계의 실패 처리는 예전과 같다(카카오 세션 복원 실패만 시작을 멈춘다).
   final communityAuth = CommunityAuthService.instance;
-  // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함).
-  final communityStoreFuture = CommunityAssembly.openStore().then((store) {
+  // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함). F6 전송 격리가
+  // 끝나지 않은 세션은 그 실패를 그대로 넘겨 열지 않는다(저장소 계층 fence도 같은 이유로 막는다).
+  final communityStoreFuture = CommunityAssembly.openStore(
+    open: transfer.communityAllowed
+        ? CommunityStore.open
+        : () => Future<CommunityStore>.error(
+            transfer.failure ?? StateError('transfer_quarantine_open'),
+          ),
+  ).then((store) {
     if (store == null) _bootstrapLogResult = WorkResult.bootstrapFailed;
     return store;
   });
@@ -490,14 +510,16 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      builder: (context, child) =>
-          context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-          ? (child ?? const SizedBox.shrink())
-          : ClientNoticeHost(
-              child: CommunityAuthPrompt(
-                child: child ?? const SizedBox.shrink(),
+      // ENGINE-ORPHAN 6: "정리 중" notice while the app closes itself (AppExit.cleanup).
+      builder: (context, child) => AppExitCleanupOverlay(
+        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+            ? (child ?? const SizedBox.shrink())
+            : ClientNoticeHost(
+                child: CommunityAuthPrompt(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
-            ),
+      ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,
@@ -1302,6 +1324,11 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     final injected = widget.exitApp;
     if (injected != null) {
       await injected();
+      return;
+    }
+    // ENGINE-ORPHAN 6: the engine ends only after its owned control cleanup actually completed.
+    if (!await AppExit.waitOwnedControlBeforeExit()) {
+      if (mounted) setState(() => _exiting = false);
       return;
     }
     await AppExit.closeDatabaseBeforeExit();

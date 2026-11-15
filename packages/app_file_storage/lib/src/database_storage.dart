@@ -21,6 +21,13 @@ import 'storage_platform.dart';
 
 part 'control_scope.dart';
 
+/// The community store stays closed until the transferred-in shared family is fully quarantined (F6 T3).
+class TransferQuarantinePending implements Exception {
+  const TransferQuarantinePending();
+  @override
+  String toString() => 'TransferQuarantinePending';
+}
+
 class DatabaseStorageBusy implements Exception {
   const DatabaseStorageBusy([this.detail]);
 
@@ -33,15 +40,134 @@ class DatabaseStorageBusy implements Exception {
   String toString() => '지금은 자료를 사용 중이라 이 작업을 할 수 없어요.';
 }
 
+/// Typed refusal from journaled no-clobber publication: every byte is
+/// preserved, no replace/copy/delete happened. [code] is a closed value
+/// (`stage_missing`, `stage_changed`, `target_exists`, `conflict`,
+/// `corrupt_preserved`, `journal_corrupt`, `unsupported`, `owner_detached`).
+class PublishRefused implements Exception {
+  const PublishRefused(this.code);
+  final String code;
+  @override
+  String toString() => '파일을 저장하지 못했어요. ($code)';
+}
+
+/// Typed entry for one journaled no-clobber publication (optlink-4.1 Q2).
+/// All fields are identity: a re-entry with any changed field is refused.
+///
+/// The journal path is NOT caller-chosen: it is always
+/// [PublishPaths.journalFor] of the target (contract optlink-4.7: custom
+/// sibling journal paths are closed, so "no journal here" is enumerable).
+/// The stage path follows [PublishPaths.stageFor] for community creations;
+/// the primitive re-verifies the exact pair before link/unlink.
+final class PublishEntry {
+  const PublishEntry({
+    required this.op,
+    required this.stage,
+    required this.target,
+    required this.expectedHash,
+    required this.epoch,
+    this.strategy = 'link_then_unlink',
+    this.exchangeToken,
+    this.programRef,
+  });
+
+  final String op;
+  final String stage;
+  final String target;
+
+  /// SHA-256 hex of the complete stage content.
+  final String expectedHash;
+
+  /// Original publication journal marker, allocated once by the original
+  /// publisher before PLANNED. Independent of any native value, immutable
+  /// across re-entry: a retry never issues a new epoch.
+  final int epoch;
+  final String strategy;
+
+  /// Optional held-exchange token, validated against the actual ownership
+  /// registry. Absent for first-creation (no family lease exists yet).
+  final String? exchangeToken;
+
+  /// Original publication authorization (optlink-4.5 Q-a). Null ONLY for a
+  /// positively known original non-control personal creator.
+  final PublishProgramRef? programRef;
+
+  /// Durable phase journal. Fixed by [PublishPaths], never caller-chosen.
+  String get journal => PublishPaths.journalFor(target);
+
+  Map<String, Object?> toArgs() => {
+    'op': op,
+    'stage': stage,
+    'target': target,
+    'expectedHash': expectedHash,
+    'epoch': epoch,
+    'strategy': strategy,
+    if (exchangeToken != null) 'exchangeToken': exchangeToken,
+    if (programRef != null) 'programRef': programRef!.toArgs(),
+    'journal': journal,
+  };
+}
+
+/// Original publication authorization (optlink-4.5 Q-a): the recovery's
+/// identity as issued by the native private coordinator from its actually
+/// held plan — {recoveryId, original sourceCheckId, candidateEpoch}.
+/// `sourceCheckId` never follows the rotating current challenge;
+/// `candidateEpoch` must match the native original plan's UUID.
+final class PublishProgramRef {
+  const PublishProgramRef({
+    required this.recoveryId,
+    required this.sourceCheckId,
+    required this.candidateEpoch,
+  });
+
+  final String recoveryId;
+  final String sourceCheckId;
+  final String candidateEpoch;
+
+  Map<String, Object?> toArgs() => {
+    'recoveryId': recoveryId,
+    'sourceCheckId': sourceCheckId,
+    'candidateEpoch': candidateEpoch,
+  };
+}
+
+/// Fixed publication file layout (contract optlink-4.7 namespace table).
+/// One source of truth: the creator boundary, the open journal check, the
+/// Kotlin dispatch check, and the strict reader all derive names from here.
+/// No other journal/stage paths exist in product code (grep-verified).
+abstract final class PublishPaths {
+  /// `<target>.publish-journal`: the only durable phase journal location.
+  static String journalFor(String target) => '$target.publish-journal';
+
+  /// `<target>.publish-journal.tmp`: journal commit staging file.
+  static String journalTmpFor(String target) => '${journalFor(target)}.tmp';
+
+  /// `<target>.publish-stage`: the only stage location community creations
+  /// may use (single fixed name; one publication per target at a time).
+  static String stageFor(String target) => '$target.publish-stage';
+
+  /// `<target>.publish-lock`: the per-target OS lock file (transient).
+  static String lockFor(String target) => '$target.publish-lock';
+}
+
 class _Token {
-  _Token(this.family, this.id, this.kind, {this.borrowed})
-    : controlOwner = ControlStorageScope._current {
+  _Token(
+    this.family,
+    this.id,
+    this.kind, {
+    this.borrowed,
+    this.bootstrapRecord = false,
+  }) : controlOwner = ControlStorageScope._current {
     controlOwner?._token(this);
   }
   final ControlStorageScope? controlOwner;
   final String family, kind;
   final Object? id;
   final _Exchange? borrowed;
+
+  /// ENGINE-ORPHAN 3.2: a native lock-free record fencing the original bootstrap I/O body. It has no
+  /// coordinator range, so no write guard is taken on it; it ends by its own release (raw body joined).
+  final bool bootstrapRecord;
   bool live = true;
   Future<void> check() async {
     if (!live) throw const DatabaseStorageBusy();
@@ -110,6 +236,25 @@ final _darwinCalls = Expando<_DarwinCalls>();
 class DatabaseStorage {
   static const channel = storageChannel;
 
+  /// Journaled no-clobber publication of one exact stage→target pair
+  /// (optlink-4.1 Q2). The owner primitive lives in Kotlin
+  /// (`NativeStorage.publishNoReplace`); this bridge only carries the typed
+  /// entry and maps the typed refusal. Throws [PublishRefused] (every byte
+  /// preserved — no replace/copy/delete happened) or [UnsupportedError] when
+  /// this platform has no owner backend (iOS/host): the refusal happens
+  /// BEFORE any mutation, never as a missing-plugin read of "no journal".
+  static Future<void> publishNoReplace(PublishEntry entry) async {
+    if (!DatabaseStorage._native) {
+      throw UnsupportedError('publish_no_replace_unsupported');
+    }
+    try {
+      await _call('dbPublishNoReplace', entry.toArgs());
+    } on PlatformException catch (e) {
+      if (e.code == 'PUBLISH_REFUSED') throw PublishRefused('${e.details}');
+      rethrow;
+    }
+  }
+
   /// Host tests only: take the native-bridge branches (Android) against a mocked [channel].
   @visibleForTesting
   static bool debugNativeBridge = false;
@@ -120,6 +265,10 @@ class DatabaseStorage {
 
   /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
   static final Object _reservationKey = Object();
+
+  /// Zone values the transport must keep when it re-enters the root zone (e.g. the SQLite helper's
+  /// control body scope key, ENGINE-ORPHAN 3.4). Registered by the app; this package names none.
+  static final Set<Object> propagatedZoneKeys = {};
   static final Map<DatabaseFactory, DatabaseFactory> _factories = {};
   static final Map<DatabaseFactory, DatabaseFactory> _decorated = {};
   static final Map<DatabaseFactory, Map<Object, _Handle>> _handles = {};
@@ -185,6 +334,7 @@ class DatabaseStorage {
     required List<int> closedIds,
     List<int> closedWorkers = const [],
     List<int> closedReservations = const [],
+    List<int> closedScopes = const [],
   }) async =>
       await _call('dbReclaimFinish', {
             'claimId': claimId,
@@ -194,6 +344,7 @@ class DatabaseStorage {
             'closedIds': closedIds,
             'closedWorkers': closedWorkers,
             'closedReservations': closedReservations,
+            'closedScopes': closedScopes,
           })
           as int;
 
@@ -249,10 +400,18 @@ class DatabaseStorage {
     });
   }
 
-  static Future<({String path, String family})> resolve(String path) async {
+  static Future<({String path, String family})> resolve(
+    String path, {
+    String? controlBootstrap,
+  }) async {
     if (path == inMemoryDatabasePath) return (path: path, family: '');
     if (DatabaseStorage._native) {
-      final map = await _call('dbResolve', {'path': path}) as Map;
+      final map =
+          await _call('dbResolve', {
+                'path': path,
+                'controlBootstrap': ?controlBootstrap,
+              })
+              as Map;
       return (path: map['path'] as String, family: map['family'] as String);
     }
     final normalized = p.normalize(p.absolute(path));
@@ -277,7 +436,8 @@ class DatabaseStorage {
     String? role,
     Map<String, Object?> worker = const {},
   }) async {
-    final r = await resolve(path);
+    final controlBootstrap = worker['controlBootstrap'] as String?;
+    final r = await resolve(path, controlBootstrap: controlBootstrap);
     if (r.family.isEmpty) return _Token('', null, 'connection');
     final scope = _scopes[r.family];
     if (scope != null) {
@@ -299,6 +459,7 @@ class DatabaseStorage {
           if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
         }),
         'connection',
+        bootstrapRecord: controlBootstrap != null,
       );
     }
     final gate = DatabaseStorage.platform.acquire(r.family, 0, true);
@@ -330,7 +491,9 @@ class DatabaseStorage {
 
   static Future<_Token> _write(_Token connection) async {
     await connection.check();
-    if (connection.borrowed != null || connection.id == null) {
+    if (connection.borrowed != null ||
+        connection.id == null ||
+        connection.bootstrapRecord) {
       return _Token(
         connection.family,
         null,
@@ -560,6 +723,7 @@ class DatabaseStorage {
     int? workerId,
     String? scopeHost,
     int? scopeReservation,
+    String? controlBootstrap,
     void Function()? onReleased,
   }) {
     final scope = ControlStorageScope._current;
@@ -570,6 +734,7 @@ class DatabaseStorage {
       workerId: workerId,
       scopeHost: scopeHost,
       scopeReservation: scopeReservation,
+      controlBootstrap: controlBootstrap,
       onReleased: onReleased,
     );
     return scope == null ? start() : scope._observe(start);
@@ -582,6 +747,7 @@ class DatabaseStorage {
     int? workerId,
     String? scopeHost,
     int? scopeReservation,
+    String? controlBootstrap,
     void Function()? onReleased,
   }) async {
     final _Token connection;
@@ -592,8 +758,13 @@ class DatabaseStorage {
         worker: workerHost != null
             ? {'hostId': workerHost, 'workerId': workerId}
             : scopeHost != null
-            ? {'hostId': scopeHost, 'scopeReservation': scopeReservation}
-            : const {},
+            ? {
+                'hostId': scopeHost,
+                'scopeReservation': scopeReservation,
+                // ENGINE-ORPHAN 3.2: fence this original bootstrap body's I/O to its native capability.
+                'controlBootstrap': ?controlBootstrap,
+              }
+            : {'controlBootstrap': ?controlBootstrap},
       );
     } catch (_) {
       onReleased?.call(); // nothing was granted
@@ -746,6 +917,14 @@ class DatabaseStorage {
   }) async {
     _listen();
     final resolved = await resolve(path);
+    // optlink-4.9.1 F6 (CREATION-SCOPE §6 T2/T3): while a transferred-in shared family is not fully quarantined
+    // (unfinished manifest on disk, or this process's startup step did not finish), NO path — startup, screen or
+    // background engine — opens the community store: it would read the copied files or create a second genesis.
+    if (DatabaseStorage._native &&
+        p.basename(resolved.path) == 'community.db' &&
+        await _call('transferCommunityOpenAllowed', const {}) != true) {
+      throw const TransferQuarantinePending();
+    }
     final named = const {
       'standalone_reports.db',
       'standalone_reports_demo.db',
@@ -828,6 +1007,9 @@ class DatabaseStorage {
     // remain in sqflite's caller zone; preserve only the explicit IO lease scope.
     final scopes = _scopes;
     final reservation = Zone.current[_reservationKey];
+    final propagated = {
+      for (final key in propagatedZoneKeys) key: Zone.current[key],
+    };
     final controlScope = ControlStorageScope._current;
     final controlAdmission = Zone.current[_controlStorageAdmissionKey];
     // IO always awaits before settling; synchronous delivery avoids queueing a
@@ -841,6 +1023,7 @@ class DatabaseStorage {
         zoneValues: {
           _scopeKey: scopes,
           _reservationKey: reservation,
+          ...propagated,
           _controlStorageKey: controlScope,
           _controlStorageAdmissionKey: controlAdmission,
         },
