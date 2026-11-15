@@ -1,3 +1,27 @@
+## 2026-11-15 — 남은 R8의 typed 관측·wire 요구 이식
+
+- 기존 bootstrap source의 원 request와 actual future를 읽기 전용으로 관찰한다. pre-grant에는 I/O slot을 만들지 않고, 실제 source가 등록된 동안 premature completion을 막는다. ACK와 실제 I/O 끝의 수명을 분리했다.
+- v1 FakeNative 문법의 R8 원문을 reference로 보존하고, wire 오류7종을 실제 native 응답 전달 단계에서만 변조해 typed ProtocolUnknown/body0·원 intent 복구·새 같은lane 요청·최종 cleanup0으로 단언했다. 실제 source 수명2건을 포함해9건 통과, 선택 분석0.
+- import/호출0인 옛 product helper도 reference로 보존했다. 기존 lazy auth fence는 유지한다. 전체 분석은50건으로 줄었으며 남은 갈래 통합 전 출시 가능 판정은 아니다.
+
+## 2026-11-15 — 이식 시험의 원 cleanup·다음 lane 요청 보강
+
+- native483 pin에서 자동 Ended와 원 cleanup 확인을 구분하도록 예약 관측3곳을 바꿨다. 원 row를 남긴 뒤 같은 소비자의 end·ACK로0이 되는 전이를 추가했다. 계약 CORRECTION-45 item4에 따른 변경 전후표를 보존했다.
+- malformed/위조 해소 뒤 같은 lane의 새 요청이 실제 진행함을 단언하고, D1에 남은 원 예약도 최종 cleanup0까지 확인했다. 원 SQL/body를 재실행하지 않는다.
+- GC 후보 선별11건과 P3 추가8건이 통과했고 변경4파일 분석0을 확인했다. 전체 PORT 전수·아직 미수리인 permit 확인 flag·기기 시험의 완료로 세지 않는다.
+
+## 2026-11-15 — 보존 원 서명의 F 부분 연속성 검사
+
+- UPLOAD readonly snapshot/원 signing stream을 소비해 기존 공개 JWK로 P-256/SHA256/P1363 서명을 실제 검증한다. canonical JWK 지문·원 session scope·counter를 따로 확인하고 키와 원 A/F를 다시 대조한다. 키 생성·순번 할당·재서명·HTTP는 하지 않는다.
+- remoteUnknown은 실제 검증된 nonempty F 자료로만 남고 F0로 바꾸지 않는다. invalid/unsupported/unreadable·누락/변경 키·counter·서명·raw hash 오류는 차단한다. superseded-only 원문과 unsigned cursor 사용 흔적도 유지한다.
+- F 소비자/계약벡터/원 readonly hook 관련155건 통과, ECDSA 검증을 없애는 변이 검출·복원, 선택 분석0. 전체 source/program/원 intake/native 승인 연결과 실제 platform key port 통합은 별도 미완료 범위다.
+
+## 2026-11-15 — 원 완료 결과의 callback 인계와 중복 수신 방어
+
+- 4.6 completionProgress는 원 session/engine/run·revision을 검증하고, busy 중에도 재진입 책임을 기록한 뒤 Received를 반환한다. callback에서 native 완료 호출을 기다리지 않는다.
+- terminalResult는 원 packet digest·completionId·reply 의미와 원 source를 대조한 뒤 1회 인계한다. 이미 적용한 결과는 ResultReceived로 재확인하고, RPC/callback 경합·늦은 오류·이미 pending으로 끝난 시도도 새 finish 없이 같은 결과로 수렴한다.
+- callback으로 받은 최종 응답도 원 call/reply 관측을 한 쌍만 닫으며 식별자·packet·digest는 로그에 싣지 않는다. 관련106건 통과, busy 예약 책임·terminal 인계를 없앤 두 변이 검출 및 복원을 확인했다. Native4.6 mailbox 생산/전달의 실제 통합은 별도 미실행 관문이다.
+
 ## 2026-11-15 — 실제 종료를 기다리는 foreground disposal 공개 접점
 
 - 같은 broker의 beginOwnedControlDisposal은 같은 operation을 공유한다. done은 실제 source/manager/native 완료에서만 성공하고, 미확정 원인은 waiting/blocked 상태로 관찰한다. 시간 경과를 engine 파괴 허가로 바꾸지 않는다.

@@ -340,6 +340,11 @@ void main() {
       expect(bodies, 0);
       expect(client.transport.pendingCount, 0);
       expect((await snapshotRows())['participant'], 1);
+      // The original abandoned reservation's registered cleanup is still owed.
+      await broker.retryPendingCleanups();
+      expect(broker.pendingCleanups, isEmpty);
+      expect(client.transport.pendingCount, 0);
+      expect((await snapshotRows())['participant'], 0);
     },
   );
 

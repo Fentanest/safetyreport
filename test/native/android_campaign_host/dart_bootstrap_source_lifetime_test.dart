@@ -52,10 +52,18 @@ void main() {
           },
         ).run(endCapabilityOnFailure: true);
         await held.future;
+        final source = broker.bootstrapSources.single;
+        expect(
+          source.actual,
+          isNull,
+          reason: 'no actual bootstrap I/O before original fresh grant',
+        );
+        expect(source.actualWorkCount, 0);
         final snapshot = client.transport.pendingIntents;
         expect(snapshot, hasLength(1));
         final original = snapshot.single;
         expect(original.method, 'beginBootstrap');
+        expect(source.originalRequest, same(original));
         expect(original.retired, false);
         expect(original.requestId, isNotNull);
         expect(opens, 0);
@@ -63,6 +71,11 @@ void main() {
         delivered.complete();
         await io.future;
         expect(original.retired, true);
+        expect(source.actual, isNotNull);
+        expect(source.actualWorkCount, 1);
+        final actual = source.actual;
+        expect(broker.bootstrapSources.single.originalRequest, same(original));
+        expect(broker.bootstrapSources.single.actual, same(actual));
         expect(client.transport.pendingIntents, isEmpty);
         expect(snapshot.single, same(original));
         var finished = false;
@@ -77,6 +90,9 @@ void main() {
         ioEnd.complete();
         expect((await bootstrap).status, ControlBootstrapStatus.ran);
         final proof = await completion;
+        expect(source.closed, true);
+        expect(source.actualWorkCount, 0);
+        expect(broker.bootstrapSources, isEmpty);
         expect(proof.state, OwnedCompletionState.ready);
         await client.transport.finishOwnedScope(proof.proof!);
         expect(finishCalls, 1);
@@ -87,6 +103,68 @@ void main() {
         if (!ioEnd.isCompleted) ioEnd.complete();
         await native.dispose();
         await store.close();
+      }
+    },
+  );
+  test(
+    'source is registered before first status; pre-grant slots stay absent and completion waits',
+    () async {
+      final native = await AuthProductHostFixture.createUnbound();
+      final broker = OwnershipBroker();
+      final held = Completer<void>(), release = Completer<void>();
+      var first = true, opens = 0, begins = 0;
+      final client = CampaignControlClient(
+        (method, args) async {
+          final reply = await native.host.invoke(method, args);
+          if (method == 'status' && first) {
+            first = false;
+            held.complete();
+            await release.future;
+          }
+          if (method == 'stageRequest' &&
+              (args['command'] as Map)['businessMethod'] == 'beginBootstrap') {
+            begins++;
+          }
+          return reply;
+        },
+        broker: broker,
+        newRequestId: controlV2NewNonce,
+      );
+      try {
+        final running = AuthControlBootstrap(
+          client: client,
+          newId: controlV2NewNonce,
+          bootstrapDb: () async {
+            opens++;
+            return AuthProductHostFixture.dbUuid;
+          },
+        ).run(endCapabilityOnFailure: true);
+        await held.future;
+        final source = broker.bootstrapSources.single;
+        expect(source.originalRequest, isNull);
+        expect(source.actual, isNull);
+        expect(source.closed, false);
+        var ready = false;
+        final completing = broker.prepareOwnedCompletion(null)
+          ..then((_) => ready = true);
+        await native.host.command({'op': 'snapshot'});
+        await Future<void>(() {});
+        expect(ready, false);
+        expect(opens, 0);
+        expect(begins, 0);
+        release.complete();
+        await running;
+        final completed = await completing;
+        expect(completed.state, OwnedCompletionState.ready);
+        expect(source.closed, true);
+        expect(broker.bootstrapSources, isEmpty);
+        expect(opens, 0);
+        expect(begins, 0, reason: 'sealing won before any fresh allocation');
+        await client.transport.finishOwnedScope(completed.proof!);
+        expect((await native.host.command({'op': 'snapshot'}))['rootCount'], 0);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await native.dispose();
       }
     },
   );

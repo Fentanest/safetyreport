@@ -117,3 +117,13 @@ not raw-finish proof or PASS. Required code consumers:
 All use existing Cancelled/Acked/RetiredMine/error envelopes. Missing/unknown phase or
 both handle+ticket is Invalid,no fallback. D229 diagnostics never dump ticket/capability/
 nonce/session/consumer IDs;method/phase/outcome fixed enums only.
+
+## optlink-4.5 L2; L1 explicitly unresolved
+
+L1 is UNRESOLVED — source-lost pendingCancel/cache same-process disposition waits the
+engine-loss recovery scope decision. No new rundown/disposal authority is invented here.
+
+L2 permits ONLY authenticated exact-current closing work issue re-observation:canonical
+current minus ONLY intentTicket equals whole original issue args,then original IssuedMine
+is retransmitted. No current/different identity passes0;fresh issue/stage remains denied.
+See CORRECTION-45.md for issue-commit/reply-loss→stopAdmission→requery→cancel/ack ordering.

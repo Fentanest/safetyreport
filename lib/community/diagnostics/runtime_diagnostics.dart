@@ -117,6 +117,7 @@ class RuntimeDiagnostics {
     'cancelUnaccepted',
     'ackApplied',
     'finishOwnedScope',
+    'completionProgress',
     'bootstrapActualEnd',
     'beginBootstrap',
     'bootstrapDbVerified',
