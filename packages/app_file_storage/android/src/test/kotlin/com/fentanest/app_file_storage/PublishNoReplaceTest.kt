@@ -1017,6 +1017,64 @@ class PublishNoReplaceTest {
         assertEquals(PublishPhase.TARGET_DURABLE, writer.read()!!.phase)
     }
 
+    // ---- Creation-scope record binding (optlink-4.9 fail-first).
+
+    private fun recordFileFor(target: File): File =
+        CreationScopeRecord.fileFor(
+            CreationScopeRecord.root(app),
+            target.canonicalPath,
+        )
+
+    private fun writePreparedRecord(target: File, op: String) {
+        val root = CreationScopeRecord.root(app).apply { mkdirs() }
+        val record = CreationScopeRecord.fileFor(root, target.canonicalPath)
+        record.writeText(
+            CreationScopeRecord.encode(
+                creationOperationId = op,
+                logicalStore = target.canonicalPath,
+                dbUuid = "db-test",
+                creator = "test",
+                operation = "test-op",
+            ),
+        )
+    }
+
+    @Test fun freshPersonalPublishWithoutRecord_refuses() {
+        // Fail-first (optlink-4.9): a fresh personal publication with no
+        // creation-scope record is not an original creation — today it
+        // publishes, after the fix it refuses before any mutation.
+        val target = File(dir, "norecord.db")
+        val stage = stageFor(target, "v")
+        assertFalse(recordFileFor(target).exists())
+        val entry = entryFor(target)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writerFor(target)),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
+    @Test fun reentryWithRecordDeleted_refuses() {
+        // A journal without its creation-scope record is tampered or
+        // incomplete: never resumed, everything preserved.
+        val target = File(dir, "unrecorded.db")
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target)
+        val writer = writerFor(target)
+        writePreparedRecord(target, "op-wiped")
+        writer.commit(
+            PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
+        )
+        assertTrue(recordFileFor(target).delete())
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writer),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
     // ---- Fixed-namespace scope classification (P2-2) + exact names (P2-4).
 
     @Test fun personalTarget_rejectsControlProof() {

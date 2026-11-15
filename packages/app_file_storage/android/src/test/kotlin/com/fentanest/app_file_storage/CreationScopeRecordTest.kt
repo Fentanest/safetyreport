@@ -1,0 +1,58 @@
+package com.fentanest.app_file_storage
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import android.app.Application
+
+/**
+ * Gate-1 fixed resolver + format1 codec (optlink-4.9). Shared hardcoded
+ * vectors with the Dart suite pin the cross-language decision by value.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, application = Application::class, sdk = [28])
+class CreationScopeRecordTest {
+    @Test fun keyMatchesSharedVector() {
+        assertEquals(
+            "8a349f42f2452fc968777b42c881a5009c50b531ee23e3f199286cf4d7a4feec",
+            CreationScopeRecord.keyFor(
+                "/data/data/com.fentanest.mysafetyreport/databases/community.db",
+            ),
+        )
+        assertEquals(
+            "900166bae0ec1ca9c1b90d829014792e82e9a8cd5026b2acffc8b53cbbb8e6e6",
+            CreationScopeRecord.keyFor("/tmp/x.db"),
+        )
+    }
+
+    @Test fun familyNamesAreFixed() {
+        assertEquals("8a34.creation-record.json", CreationScopeRecord.fileName("8a34"))
+        assertEquals("8a34.creation-record.json.tmp", CreationScopeRecord.tmpName("8a34"))
+        assertEquals("8a34.creation-record.json.bak", CreationScopeRecord.bakName("8a34"))
+    }
+
+    @Test fun roundTripAndStrictRejection() {
+        val raw = CreationScopeRecord.encode(
+            creationOperationId = "00000000-0000-4000-8000-000000000001",
+            logicalStore = "/d/community.db",
+            dbUuid = "db-1",
+            creator = "test-main",
+            operation = "pre-choice-bootstrap",
+        )
+        val decoded = CreationScopeRecord.decode(raw)
+        assertNotNull(decoded)
+        assertEquals("00000000-0000-4000-8000-000000000001", decoded!!.creationOperationId)
+        assertEquals("/d/community.db", decoded.logicalStore)
+        assertEquals(null, decoded.installationId)
+        assertEquals(1, decoded.revision)
+        assertEquals("PREPARED", decoded.phase)
+        assertNull(CreationScopeRecord.decode(null))
+        assertNull(CreationScopeRecord.decode(""))
+        assertNull(CreationScopeRecord.decode("not-json"))
+        assertNull(CreationScopeRecord.decode("{\"format\":2}"))
+        assertNull(CreationScopeRecord.decode("{\"format\":1,\"creationOperationId\":\"x\"}"))
+        assertNull(CreationScopeRecord.decode(raw.replace("\"revision\":1", "\"revision\":\"1\"")))
+    }
+}

@@ -16,6 +16,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -641,8 +642,7 @@ void main() {
     }
   });
 
-  test('끊긴 게시는 열기로 재개하지 않는다', () async {
-    // 읽기만 한다: target을 만들거나 journal을 진행시키면 안 된다.
+  test('끊긴 게시는 열기로 재개하지 않는다', () async {    // 읽기만 한다: target을 만들거나 journal을 진행시키면 안 된다.
     // community 파일 자체는 없이 journal+stage만 둔다.
     final path = '${dir.path}/unopened-${DateTime.now().microsecondsSinceEpoch}.db';
     final record = journalRecord(path);
@@ -670,6 +670,71 @@ void main() {
       await db.close();
     }
   }
+
+  // optlink-4.9 fail-first: 원 생성 write-ahead 기록의 보수 집계.
+  // v2 receipt + 일치하는 record + 발행 기록이 있어야 present다.
+  // record 없이 v2만 돌아온 복원(A)은 새 생성 승인이 아니다(malformed).
+  Future<void> writeScopeRecord(String target, {required String op}) async {
+    final resolved = await File(target).resolveSymbolicLinks();
+    final file = await CreationScopeRecord.fileFor(resolved);
+    await file.parent.create(recursive: true);
+    await file.writeAsString(
+      CreationScopeRecord.encode(
+        creationOperationId: op,
+        logicalStore: resolved,
+        dbUuid: 'local-1',
+        creator: 'test-main',
+        operation: 'pre-choice-bootstrap',
+      ),
+      flush: true,
+    );
+  }
+
+  String v2Receipt(String target, {String op = 'op-scope-1'}) => jsonEncode({
+    'v': 2,
+    'creator': 'test-main',
+    'operation': 'pre-choice-bootstrap',
+    'created_at': '2026-11-16T00:00:00.000Z',
+    'creationOperationId': op,
+    'installationId': null,
+    'dbUuid': 'local-1',
+    'logicalStore': target,
+    'phase': 'PREPARED',
+    'revision': 1,
+  });
+
+  test('v2+record+발행 기록이 일치하면 세 행이 present다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    // logicalStore는 실제 community 경로와 같아야 한다.
+    await seedMeta(path, {'creation_receipt': v2Receipt(path)});
+    await writeScopeRecord(path, op: 'op-scope-1');
+    await writeJournal(path, journalRecord(path, phase: 'PUBLISHED'));
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.present);
+    expect(found.activationTrace.state, BootstrapItemState.present);
+    expect(found.currentGenerationTrace.state, BootstrapItemState.present);
+  });
+
+  test('record 없이 v2만 돌아온 복원은 새 생성 승인이 아니다', () async {
+    // A: receipt만 돌아오고 원 기록이 없으면 malformed다(present 금지).
+    // 오늘은 v2 자체가 안 읽혀서 같은 값으로 통과한다 — 구현 뒤에는
+    // v2가 읽히면서도 record 없음으로 malformed여야 한다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {'creation_receipt': v2Receipt(path)});
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.malformed);
+    expect(found.activationTrace.state, BootstrapItemState.malformed);
+    expect(found.currentGenerationTrace.state, BootstrapItemState.malformed);
+  });
+
+  test('record 불일치 v2는 거절한다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {'creation_receipt': v2Receipt(path)});
+    await writeScopeRecord(path, op: 'op-other');
+    final found = await inspectControlBootstrapSources(communityPath: path);
+    expect(found.creationReceipt.state, BootstrapItemState.malformed);
+  });
+
 
   test('secure 동의 이력은 전 계정 raw로 읽는다', () async {
     final path = await seedCommunity(auth: false, contextActive: false);

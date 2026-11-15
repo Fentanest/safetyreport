@@ -159,4 +159,64 @@ void main() {
       reason: '모르는 버전은 현재 모양으로 읽지 않는다',
     );
   });
+
+  // optlink-4.9 fail-first: SQL creation_receipt v2 (원 생성 write-ahead 짝).
+  // 계약 CREATION-SCOPE §3: descriptive 필드를 유지하고 creationOperationId·
+  // installationId·dbUuid·logicalStore·phase·revision을 더한다. UUID D와
+  // receipt는 같은 genesis 트랜잭션에서 커밋한다.
+  Map<String, Object?> v2Json({
+    String op = '00000000-0000-4000-8000-000000000001',
+    String? db = 'local-1',
+    String? store,
+  }) =>
+      {
+        'v': 2,
+        'creator': 'test-main',
+        'operation': 'pre-choice-bootstrap',
+        'created_at': '2026-11-16T00:00:00.000Z',
+        'creationOperationId': op,
+        'installationId': null,
+        'dbUuid': db,
+        'logicalStore': store ?? dir.path,
+        'phase': 'PREPARED',
+        'revision': 1,
+      };
+
+  test('v2 receipt는 새 필드와 함께 읽힌다', () {
+    // fail-first: v2는 현행 모양이어야 한다. 오늘은 null로 버려진다.
+    final receipt = CommunityCreationReceipt.parse(jsonEncode(v2Json()));
+    expect(receipt, isNotNull, reason: 'v2는 현행 모양이다');
+  });
+
+  test('필수 새 필드가 빠진 v2는 파손이다', () {
+    expect(
+      CommunityCreationReceipt.parse(
+        jsonEncode(v2Json()..remove('creationOperationId')),
+      ),
+      isNull,
+    );
+    expect(
+      CommunityCreationReceipt.parse(jsonEncode(v2Json(db: ''))),
+      isNull,
+    );
+  });
+
+  test('새 파일의 genesis는 receipt v2를 같은 트랜잭션의 D와 함께 남긴다', () async {
+    final store = await openFresh(
+      creation: const CommunityCreation(
+        creator: 'test-main',
+        operation: 'pre-choice-bootstrap',
+      ),
+    );
+    final raw = await store.meta('creation_receipt');
+    expect(raw, isNotNull);
+    final decoded = jsonDecode(raw!) as Map;
+    expect(decoded['v'], 2, reason: '새 기록은 v2 모양이다');
+    expect(decoded['creationOperationId'], isNotEmpty);
+    expect(
+      decoded['dbUuid'],
+      await store.meta('local_dataset_id'),
+      reason: 'UUID D와 receipt는 같은 genesis 트랜잭션에서 커밋한다',
+    );
+  });
 }
