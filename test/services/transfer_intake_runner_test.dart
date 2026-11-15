@@ -1,6 +1,7 @@
 // optlink-4.9.1 F6 T2/T3 startup step: call order against the native quarantine, raw key record, shared-only
 // key reset (personal untouched, D245), resume by phase, and failures surfaced (never folded).
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -239,6 +240,35 @@ void main() {
       final out = await TransferIntakeRunner(android: false).run();
       expect(out.decision, isA<TransferUnresolved>());
       expect(calls, isEmpty);
+    },
+  );
+
+  test(
+    'main runs T2/T3 before every shared consumer and closes the community side when it did not finish',
+    () {
+      final main = File('lib/main.dart').readAsStringSync();
+      final body = main.substring(
+        main.indexOf('Future<void> _mainWithoutWorkLog()'),
+      );
+      final runner = body.indexOf('TransferIntakeRunner().run()');
+      expect(
+        runner,
+        greaterThan(body.indexOf('SecureStorageMigration.checkReady()')),
+      );
+      for (final consumer in [
+        'NativeWorkScheduler.ensureStatusCheck()',
+        'CommunityStore.open()',
+        'communityAuth.load()',
+      ]) {
+        expect(body.indexOf(consumer), greaterThan(runner), reason: consumer);
+      }
+      expect(body, contains('if (transfer.communityAllowed) {'));
+      expect(
+        body,
+        contains(
+          'transfer.communityAllowed\n              ? CommunityStore.open()',
+        ),
+      );
     },
   );
 }
