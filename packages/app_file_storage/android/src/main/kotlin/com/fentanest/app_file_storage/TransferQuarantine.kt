@@ -371,16 +371,45 @@ object TransferQuarantine {
     }
 
     /** Channel entry (app_file_storage `files` channel). Every failure propagates to Dart (never folded). */
-    fun call(context: Context, method: String, args: Map<*, *>): Any? = when (method) {
-        "transferEvidence" -> plain(evidence(context, (args["sharedFiles"] as List<*>).map { it as String }))
-        "transferQuarantineBegin" -> plain(begin(context, args["id"] as String, args["route"] as String, args["content"] as String,
-            (args["sharedFiles"] as List<*>).map { it as String }))
-        "transferQuarantineMove" -> { move(context, args["id"] as String); null }
-        "transferQuarantineRecordKeys" -> { recordKeys(context, args["id"] as String, args["keys"] as ByteArray); null }
-        "transferQuarantineComplete" -> { complete(context, args["id"] as String); null }
-        "transferFenceCommunity" -> { processFence = true; null }
-        "transferReleaseCommunityFence" -> { processFence = false; null }
-        "transferCommunityOpenAllowed" -> communityOpenAllowed(context)
-        else -> throw IllegalArgumentException("transfer_method")
+    /**
+     * The transfer channel's argument contract, mirrored by Dart `TransferChannel.argumentKeys`
+     * (packages/app_file_storage/lib/src/transfer_channel.dart). An empty set = the method takes no arguments: null
+     * or an empty map are both "no arguments" (the Flutter codec sends null for a call without arguments).
+     */
+    val argumentKeys: Map<String, Set<String>> = mapOf(
+        "transferEvidence" to setOf("sharedFiles"),
+        "transferQuarantineBegin" to setOf("id", "route", "content", "sharedFiles"),
+        "transferQuarantineMove" to setOf("id"),
+        "transferQuarantineRecordKeys" to setOf("id", "keys"),
+        "transferQuarantineComplete" to setOf("id"),
+        "transferFenceCommunity" to emptySet(),
+        "transferReleaseCommunityFence" to emptySet(),
+        "transferCommunityOpenAllowed" to emptySet(),
+    )
+
+    fun call(context: Context, method: String, arguments: Any?): Any? {
+        val keys = argumentKeys[method] ?: throw IllegalArgumentException("transfer_method")
+        val args: Map<*, *> = when (arguments) {
+            null -> emptyMap<Any, Any>()
+            else -> requireArgumentMap(method, arguments)
+        }
+        (args.keys - keys).firstOrNull()?.let { throw ChannelArgumentsInvalid(method, it.toString()) }
+        (keys - args.keys).firstOrNull()?.let { throw ChannelArgumentsInvalid(method, it.toString()) }
+        fun text(key: String) = args[key] as? String ?: throw ChannelArgumentsInvalid(method, key)
+        fun texts(key: String) = (args[key] as? List<*>)?.map { it as? String ?: throw ChannelArgumentsInvalid(method, key) }
+            ?: throw ChannelArgumentsInvalid(method, key)
+        return when (method) {
+            "transferEvidence" -> plain(evidence(context, texts("sharedFiles")))
+            "transferQuarantineBegin" -> plain(begin(context, text("id"), text("route"), text("content"), texts("sharedFiles")))
+            "transferQuarantineMove" -> { move(context, text("id")); null }
+            "transferQuarantineRecordKeys" -> {
+                recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys")); null
+            }
+            "transferQuarantineComplete" -> { complete(context, text("id")); null }
+            "transferFenceCommunity" -> { processFence = true; null }
+            "transferReleaseCommunityFence" -> { processFence = false; null }
+            "transferCommunityOpenAllowed" -> communityOpenAllowed(context)
+            else -> throw IllegalArgumentException("transfer_method")
+        }
     }
 }

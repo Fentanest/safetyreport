@@ -1,3 +1,4 @@
+import 'transfer_channel.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -933,7 +934,11 @@ class DatabaseStorage {
   static Future<void> _requireCommunityOpenAllowed(String resolvedPath) async {
     if (DatabaseStorage._native &&
         p.basename(resolvedPath) == 'community.db' &&
-        await _call('transferCommunityOpenAllowed', const {}) != true) {
+        await _call(
+              TransferChannel.communityOpenAllowed,
+              TransferChannel.arguments(TransferChannel.communityOpenAllowed),
+            ) !=
+            true) {
       throw const TransferQuarantinePending();
     }
   }

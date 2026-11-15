@@ -8,6 +8,7 @@
 // shared keys after their raw values were durably recorded; nothing quarantined is ever read back as input.
 // A failure is never swallowed: it is returned so main keeps the community side closed for this session, and
 // the next start resumes the SAME quarantine (never a second genesis).
+import 'package:app_file_storage/app_file_storage.dart' show TransferChannel;
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -68,7 +69,7 @@ class TransferIntakeRunner {
       );
     }
     try {
-      await _channel.invokeMethod<Object?>('transferFenceCommunity');
+      await _transfer(TransferChannel.fenceCommunity);
     } catch (error) {
       return TransferIntakeOutcome(
         const TransferUnresolved('community fence unavailable'),
@@ -78,7 +79,7 @@ class TransferIntakeRunner {
     final outcome = await _decideAndQuarantine();
     if (!outcome.communityAllowed) return outcome;
     try {
-      await _channel.invokeMethod<Object?>('transferReleaseCommunityFence');
+      await _transfer(TransferChannel.releaseCommunityFence);
     } catch (error) {
       return TransferIntakeOutcome(outcome.decision, failure: error);
     }
@@ -104,7 +105,7 @@ class TransferIntakeRunner {
     final TransferEvidence? evidence;
     try {
       evidence = TransferEvidence.fromWire(
-        await _channel.invokeMethod<Object?>('transferEvidence', {
+        await _transfer(TransferChannel.evidence, {
           'sharedFiles': transferSharedFiles,
         }),
         expectedSharedFiles: transferSharedFiles,
@@ -127,7 +128,7 @@ class TransferIntakeRunner {
       switch (decision) {
         case TransferredIn(:final route, :final content):
           final id = _newId();
-          await _channel.invokeMethod<Object?>('transferQuarantineBegin', {
+          await _transfer(TransferChannel.quarantineBegin, {
             'id': id,
             'route': route.name,
             'content': content.name,
@@ -152,8 +153,8 @@ class TransferIntakeRunner {
   }
 
   Future<void> _moveRecordReset(SharedPreferences prefs, String id) async {
-    await _channel.invokeMethod<Object?>('transferQuarantineMove', {'id': id});
-    await _channel.invokeMethod<Object?>('transferQuarantineRecordKeys', {
+    await _transfer(TransferChannel.quarantineMove, {'id': id});
+    await _transfer(TransferChannel.quarantineRecordKeys, {
       'id': id,
       'keys': Uint8List.fromList(
         utf8.encode(jsonEncode(await _rawKeys(prefs, id))),
@@ -163,8 +164,18 @@ class TransferIntakeRunner {
     await _complete(id);
   }
 
+  /// Every transfer call goes through the one argument table shared with the native side (S20 device defect: a
+  /// call without arguments used to fail inside the plugin).
+  Future<Object?> _transfer(
+    String method, [
+    Map<String, Object?> values = const {},
+  ]) => _channel.invokeMethod<Object?>(
+    method,
+    TransferChannel.arguments(method, values),
+  );
+
   Future<void> _complete(String id) =>
-      _channel.invokeMethod<Object?>('transferQuarantineComplete', {'id': id});
+      _transfer(TransferChannel.quarantineComplete, {'id': id});
 
   /// Secure raw values are kept INSIDE the Keystore-protected secure storage under this quarantine namespace
   /// (review F6 P3-3: no secret is ever written as plaintext to disk). The prefix matches no catalog key, so the

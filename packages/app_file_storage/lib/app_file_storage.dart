@@ -12,5 +12,6 @@ export 'src/database_storage.dart';
 export 'src/database_files.dart';
 
 export 'src/database_quarantine.dart';
+export 'src/transfer_channel.dart';
 
 export 'src/publication_journal.dart';
