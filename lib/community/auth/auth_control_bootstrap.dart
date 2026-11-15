@@ -15,6 +15,15 @@ import '../campaign/control/ownership.dart';
 
 enum ControlBootstrapStatus { ran, waiting, unavailable }
 
+/// The one failure code of a bootstrap (diagnostics and result use the same value). A CREATION-SCOPE §4 refusal
+/// (no binding was made, no verify was sent) already carries its typed reason (creation_*, activation_*, native_*)
+/// and is passed through unchanged.
+String bootstrapFailureCode(Object error) => switch (error) {
+  ControlError() => error.code,
+  CreationActivationRefused() => error.reason,
+  _ => 'bootstrap_failed',
+};
+
 class ControlBootstrapResult {
   ControlBootstrapResult(this.status, this.reason, this.trace);
   final ControlBootstrapStatus status;
@@ -281,11 +290,7 @@ class AuthControlBootstrap {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.bootstrap,
         RuntimeDiagStage.error,
-        code: switch (error) {
-          ControlError() => error.code,
-          CreationActivationRefused() => 'creation_${error.reason}',
-          _ => 'bootstrap_failed',
-        },
+        code: bootstrapFailureCode(error),
         error: error,
       );
       abandoned = true;
@@ -331,12 +336,10 @@ class AuthControlBootstrap {
       } else {
         broker.markCleanupPending(op, error);
       }
-      return result(ControlBootstrapStatus.unavailable, switch (error) {
-        ControlError() => error.code,
-        // Typed CREATION-SCOPE §4 refusal (no binding was made, no verify was sent).
-        CreationActivationRefused() => 'creation_${error.reason}',
-        _ => 'bootstrap_failed',
-      });
+      return result(
+        ControlBootstrapStatus.unavailable,
+        bootstrapFailureCode(error),
+      );
     }
   }
 }
