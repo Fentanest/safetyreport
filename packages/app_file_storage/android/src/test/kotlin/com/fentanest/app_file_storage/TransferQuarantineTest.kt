@@ -238,6 +238,50 @@ class TransferQuarantineTest {
         }
     }
 
+    /** Review F6 P3-A: a stage left by an earlier interrupted begin is cleared by the next begin (no residue). */
+    @Test fun aStaleStageIsClearedByTheNextBegin() {
+        copyOldPhone()
+        val root = TransferQuarantine.namespace(app).apply { mkdirs() }
+        val stale = File(root, ".${UUID.randomUUID()}.staging").apply { mkdirs() }
+        File(stale, "manifest.json").writeText("{\"partial\":true}")
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        assertFalse("the stale stage is gone", stale.exists())
+        assertEquals("only the committed quarantine remains", listOf(id), root.list()!!.sorted())
+    }
+
+    /** Review F6 P3-A: the commit is ONE rename of the staged directory — the published manifest is the very file
+     * that was staged and synced (same inode), never a copy — and an interruption right after it (before the
+     * directory sync) already leaves a complete quarantine that the next start resumes. */
+    @Test fun theCommitIsOneRenameAndCompleteWhenInterruptedRightAfterIt() {
+        copyOldPhone()
+        val id = UUID.randomUUID().toString()
+        val stage = File(TransferQuarantine.namespace(app), ".$id.staging")
+        var stagedKey: Any? = null
+        TransferQuarantine.beginStepForTest = {
+            when (it) {
+                "manifestWritten" -> stagedKey = Files.readAttributes(
+                    File(stage, "manifest.json").toPath(), java.nio.file.attribute.BasicFileAttributes::class.java,
+                ).fileKey()
+                "committed" -> throw IllegalStateException("killed after the commit")
+            }
+        }
+        assertThrows(Exception::class.java) { TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family) }
+        TransferQuarantine.beginStepForTest = null
+        val published = File(TransferQuarantine.namespace(app), "$id/manifest.json")
+        assertNotNull(stagedKey)
+        assertEquals(
+            "renamed, not copied",
+            stagedKey,
+            Files.readAttributes(published.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java).fileKey(),
+        )
+        assertFalse("no stage remains", stage.exists())
+        val q = TransferQuarantine.evidence(app, family).getJSONObject("quarantine")
+        assertEquals(listOf("inProgress", id, "moving"), listOf(q.getString("state"), q.getString("id"), q.getString("phase")))
+        assertFalse(TransferQuarantine.communityOpenAllowed(app))
+        TransferQuarantine.move(app, id) // the next start resumes the same quarantine
+    }
+
     @Test fun aBeginThatFailsOnAnUnreadableSourceLeavesNothing() {
         copyOldPhone()
         val target = file("files/elsewhere").apply { writeText("x") }

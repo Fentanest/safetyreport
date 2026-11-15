@@ -78,7 +78,7 @@ object TransferQuarantine {
         return file
     }
 
-    private fun namespace(context: Context): File = File(context.applicationContext.noBackupFilesDir, NAMESPACE)
+    internal fun namespace(context: Context): File = File(context.applicationContext.noBackupFilesDir, NAMESPACE)
 
     private fun isLink(file: File): Boolean = StoragePaths.isLink(file)
 
@@ -262,6 +262,9 @@ object TransferQuarantine {
         // 3. Commit point: one rename publishes the quarantine together with its durable manifest.
         val dir = File(root, id)
         check(!dir.exists() && stage.renameTo(dir)) { "quarantine_commit" }
+        // The rename is the commit; the directory sync only makes it durable. Interrupted here, the quarantine is
+        // already complete under its own name (review F6 P3-A).
+        beginStepForTest?.invoke("committed")
         syncDir(root)
         parse(File(dir, "manifest.json").readText(), id)
     }
