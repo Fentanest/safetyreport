@@ -338,10 +338,11 @@ void main() {
   group('transferEvidence wire v1 (strict)', () {
     Map<String, Object?> wire() => {
       'version': 1,
-      'sharedFiles': {
-        for (final f in files) f: {'state': 'present', 'bytes': 4096},
+      'sharedFiles': <String, Object?>{
+        for (final f in files)
+          f: <String, Object?>{'state': 'present', 'bytes': 4096},
       },
-      'decisive': {
+      'decisive': <String, Object?>{
         'nativeControlFamily': 'absent',
         'ownerCreationRecord': 'absent',
         'attestationSequence': 'absent',
