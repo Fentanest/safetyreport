@@ -81,6 +81,19 @@ class NativeCompletionMailboxTest {
         assertEquals(digest(canonical(packet)),retry.getJSONObject("terminalResult").text("packetDigest"))
         w.transport.ack(disposition="ResultReceived");w.clock.advance(20000);assertEquals(1L,w.box.snapshot().number("revision"));assertEquals(2,w.transport.events.size)
     }
+    @Test fun rejectedPostRearmsItselfWithoutNewProgress()=World().use {w ->
+        var rejectionsLeft=1 // the progress pump is rejected once; the retry must deliver
+        val flaky=object:CompletionDeliveryScheduler by w.clock {
+            override fun post(action:()->Unit){if(rejectionsLeft-->0)throw java.util.concurrent.RejectedExecutionException("test post rejection");w.clock.post(action)}
+        }
+        w.box.bind(flaky,w.transport)
+        w.box.arm();w.box.progress()
+        w.clock.advance()
+        assertTrue("rejected posts deliver nothing yet",w.transport.events.isEmpty())
+        w.clock.advance(1000)
+        assertEquals("a rejected post must re-arm the pump on its own",1,w.transport.events.size)
+        w.transport.ack()
+    }
     @Test fun unavailableTransportPreservesStateAndSameOwnerRebindingCanDeliver()=World().use {w ->
         w.transport.live=false;val (packet,reply)=w.terminal();w.box.arm();w.commit(packet,reply);w.clock.advance();assertTrue(w.box.resultDeliveryPending());assertTrue(w.transport.events.isEmpty())
         val fresh=Transport();w.box.bind(w.clock,fresh);w.clock.advance();assertEquals(1,fresh.events.size);fresh.ack(disposition="ResultReceived");assertFalse(w.box.resultDeliveryPending())

@@ -106,7 +106,12 @@ internal class NativeCompletionMailbox(private val sessionId:String,private val 
             if(!dirty() || pumpQueued || offer!=null || sink==null || scheduler==null)return
             pumpQueued=true;scheduler!!
         }
-        try {target.post {pump()}}catch(_:Exception){synchronized(lock){pumpQueued=false}}
+        try {target.post {pump()}}catch(_:Exception) {
+            synchronized(lock){pumpQueued=false}
+            // A rejected post must not leave a dirty mailbox without a wakeup. Re-arm once
+            // through the same scheduler; if that also fails the next state change re-arms.
+            try {target.after(1000L){requestPump()}}catch(_:Exception){/* next event re-arms */}
+        }
     }
     private fun event(revision:Long,terminal:Terminal?):String {
         val value=obj("kind" to "completionProgress","protocol" to 2,"sessionId" to sessionId,"engineId" to engineId,"runId" to runId,"revision" to revision)
