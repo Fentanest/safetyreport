@@ -338,13 +338,13 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
     (m) => m[0]!.replaceAll(RegExp(r'[^\n]'), ' '),
   );
   final pattern = RegExp(
-    r'\b(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|openFileOutput|openOutputStream|createTempFile|createTempDirectory|createNewFile|renameTo|mkdirs|mkdir|writeBytes|writeText|appendBytes|appendText|startWrite|finishWrite|failWrite|setLength)\s*\(|\.\s*(write|copyTo|delete|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories|copy|writeString|deleteRecursively|outputStream|bufferedWriter|writer|move|newOutputStream|newBufferedWriter)\s*\(',
+    r'\b(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|openFileOutput|openOutputStream|createTempFile|createTempDirectory|createNewFile|renameTo|mkdirs|mkdir|writeBytes|writeText|appendBytes|appendText|startWrite|finishWrite|failWrite|setLength)\s*\(|\.\s*(write|copyTo|copyRecursively|delete|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories|copy|writeString|deleteRecursively|outputStream|bufferedWriter|writer|move|newOutputStream|newBufferedWriter)\s*\(',
   );
   final imports = RegExp(
-    r'\bimport\s+(?:(?:java\.io|android\.util|java\.nio\.file)\.(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|Files)|kotlin\.io\.(?:path\.)?(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|moveTo|deleteRecursively|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories))\b',
+    r'\bimport\s+(?:(?:java\.io|android\.util|java\.nio\.file)\.(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|Files)|kotlin\.io\.(?:path\.)?(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|copyRecursively|moveTo|deleteRecursively|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories))\b',
   );
   final references = RegExp(
-    r'::\s*(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|deleteRecursively|createNewFile|renameTo|mkdirs|delete|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories|copy|writeString)\b',
+    r'::\s*(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|copyRecursively|deleteRecursively|createNewFile|renameTo|mkdirs|delete|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories|copy|writeString)\b',
   );
   final uses = <FileWriteUse>[];
   void record(RegExpMatch match, String operation) {

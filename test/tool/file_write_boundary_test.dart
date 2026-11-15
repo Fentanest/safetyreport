@@ -157,6 +157,26 @@ fun alias(path: Path) {
 """, 'NewPathWriter.kt');
     expect(checkAllowList(uses, []), hasLength(4));
   });
+  test('copyRecursively (call, import alias, reference) is a native file mutation', () {
+    // Gap reported by the Kotlin file-boundary review (present since 9a1b6b24): a recursive tree copy writes
+    // files outside app_file_storage just like copyTo.
+    final uses = nativeFileWriteUses("""
+import kotlin.io.copyRecursively as cloneTree
+fun copy(from: File, to: File) {
+  from.copyRecursively(to, overwrite = true)
+  cloneTree(from, to)
+  val reference = File::copyRecursively
+}
+""", 'TreeCopy.kt');
+    // The call, the aliased import (reported at the import line, as for other aliases) and the reference.
+    expect(uses.map((u) => u.operation).toSet(), {
+      'copyRecursively',
+      'import:copyRecursively',
+      'reference:copyRecursively',
+    });
+    expect(uses.every((u) => u.isMutation), isTrue);
+    expect(checkAllowList(uses, []), hasLength(3));
+  });
   test('native argument-taking filesystem deletes remain mutations', () {
     final uses = nativeFileWriteUses("""
 fun remove(path: java.nio.file.Path) {

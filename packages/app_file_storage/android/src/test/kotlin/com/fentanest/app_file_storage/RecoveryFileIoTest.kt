@@ -69,6 +69,38 @@ class RecoveryFileIoTest {
         assertTrue(seen.isEmpty())
         assertFalse(File(root.parentFile, "escape.json").exists())
     }
+    /** Kotlin file-boundary review P3: a name inside the pinned root that is a symbolic link out of it is refused
+     * for every operation (canonical containment, not the spelling), and the outside file is never touched. */
+    @Test fun symbolicLinkEscapeInsideTheRootIsRefused() {
+        val outside = Files.createTempDirectory("recovery-link-target-").toFile()
+        try {
+            val victim = File(outside, "victim.json").also { it.writeText("keep") }
+            val link = File(root, "journal.json")
+            Files.createSymbolicLink(link.toPath(), victim.toPath())
+            assertThrows(IllegalArgumentException::class.java) {
+                io.writeSplitSynced(link, "x".toByteArray(), 0, seen::add, points)
+            }
+            assertThrows(IllegalArgumentException::class.java) { io.removeOwned(link) }
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256(link, File(root, "copy.db")) }
+            val source = File(root, "control.db").also { it.writeBytes(byteArrayOf(1, 2, 3)) }
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256(source, link) }
+            assertTrue(seen.isEmpty())
+            assertEquals("keep", victim.readText())
+            assertFalse(File(root, "copy.db").exists())
+        } finally {
+            outside.deleteRecursively()
+        }
+    }
+    @Test fun rootThatIsASymbolicLinkOutOfThePrivateRootsIsRefused() {
+        val outside = Files.createTempDirectory("recovery-root-target-").toFile()
+        try {
+            val linkRoot = File(app.noBackupFilesDir, "recovery-link-${java.util.UUID.randomUUID()}")
+            Files.createSymbolicLink(linkRoot.toPath(), outside.toPath())
+            assertThrows(IllegalArgumentException::class.java) { RecoveryFileIo.open(app, linkRoot) }
+        } finally {
+            outside.deleteRecursively()
+        }
+    }
     @Test fun nonDirectoryRootIsRefused() {
         val plain = File(root, "plain").also { it.writeText("x") }
         assertThrows(IllegalArgumentException::class.java) { RecoveryFileIo.open(app, plain) }
