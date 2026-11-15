@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 // failed/uncertain requests and their end obligations retain one typed intent.
 import '../community_store.dart';
 import 'bootstrap_availability_wait.dart';
+import 'bootstrap_first_bind.dart';
+import '../campaign/control/creation_activation.dart'
+    show CreationActivationRefused;
 import 'bootstrap_io_scope.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../campaign/control/control_channel.dart';
@@ -30,7 +33,11 @@ class AuthControlBootstrap {
     required this.bootstrapDb,
     required this.newId,
     OwnershipBroker? broker,
+    this.firstBind = const DirectFirstBind(),
   }) : broker = broker ?? client.broker;
+
+  /// CREATION-SCOPE §4: becomes REQUIRED ([ActivationFirstBind]) at integration; see bootstrap_first_bind.dart.
+  final BootstrapFirstBind firstBind;
   final CampaignControlClient client;
   final Future<String> Function()? bootstrapDb;
   final String Function() newId;
@@ -242,7 +249,12 @@ class AuthControlBootstrap {
         },
       );
       op.closeIntent = confirm;
-      final confirmed = await client.execute(confirm);
+      final confirmed = await firstBind.bind(
+        capability: capability!,
+        dbUuid: uuid,
+        nativeStatus: () => client.transport.status(),
+        verify: () => client.execute(confirm),
+      );
       if (confirmed.code != 'Ready') {
         broker.markCleanupPending(op, 'bootstrap_not_verified');
         return result(ControlBootstrapStatus.waiting, 'Recovering');
@@ -269,7 +281,11 @@ class AuthControlBootstrap {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.bootstrap,
         RuntimeDiagStage.error,
-        code: error is ControlError ? error.code : 'bootstrap_failed',
+        code: switch (error) {
+          ControlError() => error.code,
+          CreationActivationRefused() => 'creation_${error.reason}',
+          _ => 'bootstrap_failed',
+        },
         error: error,
       );
       abandoned = true;
@@ -315,10 +331,12 @@ class AuthControlBootstrap {
       } else {
         broker.markCleanupPending(op, error);
       }
-      return result(
-        ControlBootstrapStatus.unavailable,
-        error is ControlError ? error.code : 'bootstrap_failed',
-      );
+      return result(ControlBootstrapStatus.unavailable, switch (error) {
+        ControlError() => error.code,
+        // Typed CREATION-SCOPE §4 refusal (no binding was made, no verify was sent).
+        CreationActivationRefused() => 'creation_${error.reason}',
+        _ => 'bootstrap_failed',
+      });
     }
   }
 }
