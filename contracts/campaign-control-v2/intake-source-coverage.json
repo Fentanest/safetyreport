@@ -1354,7 +1354,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "b5860a5554cb07165d7a0474070b483644bc527fb3d866454f8b9588a699fdd4",
+    "documentSha256": "04786664b08e8cf0ecdd2d14488d540f5d063b5ceee514cba01f1ae126fdee4c",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1418,7 +1418,7 @@
     "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); F6 decided (D245): runtime T is release-blocking with its real-device items; D244/D246 implementation gates; server restore is the next release (D245)",
     "transferBoundary": {
       "revision": "optlink-4.9.1",
-      "decision": "D247",
+      "decision": "D247+D248",
       "document": "CREATION-SCOPE.md §6 T2 (D247)",
       "rule": "the T2(a) DECISIVE set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); transferable native shared state belongs to the transferred shared family (T1 excluded, T3 raw values quarantined then reset) and never defeats T2(a)",
       "decisive": [
@@ -1499,7 +1499,22 @@
           ]
         }
       ],
-      "intakeUnchanged": "D228 intake semantics of native.shared_work/native.issuance_probe are unchanged (both parts still activationTrace); only the T2 decisive membership changes; no wire $defs change"
+      "intakeUnchanged": "D228 intake semantics of native.shared_work/native.issuance_probe are unchanged (both parts still activationTrace); only the T2 decisive membership changes; no wire $defs change",
+      "sharedPrefsKeys": {
+        "decision": "D248",
+        "file": "shared_prefs/FlutterSharedPreferences.xml",
+        "storedKeyPrefix": "flutter.",
+        "generatedFrom": "every catalog source whose locator starts with 'prefs:' (currently prefs.shared_access)",
+        "keys": [
+          "community_gate_cache_v1",
+          "community_processing_identity_v1",
+          "community_access_revision_v1",
+          "community_server_consent_lock",
+          "community_client_account_lock_v1",
+          "communityOwnerQuarantined"
+        ],
+        "rule": "counted as transferred shared content ONLY while the decisive set is all read Absent; T3 writes their raw values into the quarantine then resets them; personal prefs keys are never counted, quarantined or reset (D245)"
+      }
     }
   }
 }

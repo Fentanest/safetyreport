@@ -442,12 +442,17 @@
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
         "device-transfer with T1 rules (shared family excluded)",
-        "first start"
+        "first start",
+        "the transferred FlutterSharedPreferences still carries the shared catalog prefs keys (D248)"
       ],
       "expect": {
-        "quarantineCount": 0,
+        "fileQuarantineCount": 0,
+        "sharedPrefsKeysQuarantinedThenReset": true,
+        "personalPrefsKeysChangedCount": 0,
+        "oldProcessingIdentityReusedCount": 0,
         "newGenesisRecords": 1
-      }
+      },
+      "correction": "D248: the earlier expectation quarantineCount=0 let the old phone's shared prefs (e.g. community_processing_identity_v1) become input of the new installation"
     },
     {
       "id": "CS27",
@@ -576,6 +581,7 @@
     "unselected_bootstraps_control",
     "persist_capability_in_activation_binding",
     "never_bound_ledger_existing_verified",
-    "transferable_store_decides_transfer"
+    "transferable_store_decides_transfer",
+    "shared_prefs_keys_reused_after_transfer"
   ]
 }

@@ -1,4 +1,4 @@
-# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247 transfer boundary)
+# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247/D248 transfer boundary)
 
 This is the scoped replacement for auto-recovery design §3.6/4.7's unresolved
 creator inventory. No second creation-scope-v1 nonce. Three requirements remain:
@@ -299,7 +299,11 @@ prefs keep transferring as today (no contract change).
   state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
   native shared state — `community_native_work` prefs and `attestation_spike` files/prefs — belongs to the
   transferred shared family: T1 excludes it, T3 quarantines its raw values then resets it, and it never
-  defeats (a) nor is it decisive. (T-a) Catalog-neutral no-backup
+  defeats (a) nor is it decisive. (D248, optlink-4.9.1) `FlutterSharedPreferences` moves whole with the
+  personal prefs, so "the shared family has content" ALSO holds when, with the decisive set all read
+  Absent, only the shared catalog prefs keys are present (catalog `transferBoundary.sharedPrefsKeys`,
+  generated from the `prefs:` sources); personal prefs keys are never counted, quarantined or reset.
+  (T-a) Catalog-neutral no-backup
   entries (community_install.id, generic work logs, lock files) never defeat (a); a new phone may
   create them on its first start. An empty (0B/literal) control file is PRESENT (D228 input), not
   Absent. T2 runs at the original creator/open boundary of the first start, before the copied shared
@@ -310,7 +314,7 @@ prefs keep transferring as today (no contract change).
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable
   native shared prefs) into the quarantine (an
   unreadable secure value is recorded as unreadable; no values in logs/SR_U2), then reset those keys;
-  then start a new
+  with no shared file present (D248) T3 quarantines and resets only those shared catalog keys; then start a new
   installation genesis (existing allocators only, NEW genesis record, never-bound ledger) and the
   map-tab link flow. **Quarantined files are not "retained secure/exchange/history" or residue for
   the new installation.** No Fault, no auto-link, no ExistingVerified, no enrollment of copied
@@ -364,7 +368,7 @@ another allocator between intake reads and the boundary → reused, not history 
 CS16 pre-4.9 upgrade in three inputs: empty control file → first link succeeds and every
 cut resumes the same adoption; valid never-bound v2.7.5 row → D244 path (CS21–CS24); v1
 receipt → not D228 (F3/R1);CS25 old-source D2D (all files copied, no-backup empty) → T: quarantine+new genesis, no Fault (D247 variant: copied `community_native_work`/`attestation_spike` → still T, quarantined then reset);
-CS26 new-source D2D (shared excluded by T1) → new genesis, no quarantine;CS27 C + bound ledger or
+CS26 new-source D2D (shared excluded by T1) → new genesis, file quarantine 0, shared catalog prefs keys quarantined then reset (D248: the earlier expectation "no quarantine" was wrong — it let the old phone's `community_processing_identity_v1` and other shared prefs become input of the new installation);CS27 C + bound ledger or
 in-flight op → existing rows, not T;CS28 native/no-backup read failure → not T (Fault/recovery);
 CS29 crash before manifest / mid-move / after move → same quarantine resumes, no double genesis;
 CS30 same-phone D244 upgrade row → not T (D244 path);CS25 variant: the new phone first created

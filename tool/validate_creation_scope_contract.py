@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==13 and 'transferable_store_decides_transfer' in v['killsMutations']
+assert len(v['killsMutations'])==14 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -59,7 +59,7 @@ for anchor in ['Allocation or presence of an ID is never provenance','D228 order
 assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
 # optlink-4.9.1 D247: the T2(a) DECISIVE set holds only stores a device transfer never moves.
 tb=a['transferBoundary']
-assert tb['revision']=='optlink-4.9.1' and tb['decision']=='D247'
+assert tb['revision']=='optlink-4.9.1' and tb['decision']=='D247+D248'
 NON_TRANSFERABLE=('no_backup/',)
 for item in tb['decisive']:
     assert item['storage']=='noBackup' and item['paths'] and item['sources'], item['name']
@@ -80,4 +80,14 @@ assert any('#workdb' in sid for item in tb['decisive'] for sid in item['sources'
 assert 'WorkManager DB existence is not shared use' in [i for i in tb['decisive'] if '#workdb' in i['sources'][0]][0]['judgment']
 assert cs['CS25']['transferredInDetectedWithTransferredNativePrefs'] is True and cs['CS25']['transferredNativePrefsQuarantinedThenReset'] is True
 assert '(D247, optlink-4.9.1) The DECISIVE' in d and 'set holds ONLY stores a device transfer never moves' in d
+# D248: the shared prefs key list is GENERATED from the catalog prefs: sources, never hand-picked.
+spk=tb['sharedPrefsKeys']
+derived=[k.strip() for x in c['sources'] if x['locator'].startswith('prefs:') for k in x['locator'][len('prefs:'):].split(',')]
+assert spk['decision']=='D248' and spk['keys']==derived and len(derived)>=6 and 'community_processing_identity_v1' in derived
+assert spk['file']=='shared_prefs/FlutterSharedPreferences.xml' and spk['storedKeyPrefix']=='flutter.'
+e26=cs['CS26']
+assert e26['fileQuarantineCount']==0 and e26['sharedPrefsKeysQuarantinedThenReset'] is True
+assert e26['personalPrefsKeysChangedCount']==0 and e26['oldProcessingIdentityReusedCount']==0 and 'quarantineCount' not in e26
+assert 'D248' in [r for r in v['cases'] if r['id']=='CS26'][0]['correction']
+assert '(D248, optlink-4.9.1)' in d and 'personal prefs keys are never counted, quarantined or reset' in d and 'the earlier expectation' in d
 print('PASS optlink-4.9 creation-scope assets:34 vertical specifications;actual runtime NOT_RUN')

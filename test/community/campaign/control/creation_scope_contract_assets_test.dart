@@ -20,7 +20,8 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(13));
+    expect(vectors['killsMutations'], hasLength(14));
+    expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
     Map<String, dynamic> e(String id) =>
@@ -45,7 +46,18 @@ void main() {
     expect(e('CS25')['transferredInDetectedWithTransferredNativePrefs'], isTrue);
     expect(e('CS25')['transferredNativePrefsQuarantinedThenReset'], isTrue);
     final boundary = scope['transferBoundary'] as Map;
-    expect(boundary['decision'], 'D247');
+    expect(boundary['decision'], 'D247+D248');
+    // D248: transferred shared prefs keys are new-install content; the key list is generated from the catalog.
+    final derived = [
+      for (final s in catalog['sources'] as List)
+        if ('${s['locator']}'.startsWith('prefs:'))
+          ...'${s['locator']}'.substring('prefs:'.length).split(',').map((k) => k.trim()),
+    ];
+    expect((boundary['sharedPrefsKeys'] as Map)['keys'], derived);
+    expect(e('CS26')['fileQuarantineCount'], 0);
+    expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
+    expect(e('CS26')['personalPrefsKeysChangedCount'], 0);
+    expect(e('CS26')['oldProcessingIdentityReusedCount'], 0);
     for (final item in boundary['decisive'] as List) {
       expect(item['storage'], 'noBackup');
       expect((item['paths'] as List).every((p) => '$p'.startsWith('no_backup/')), isTrue, reason: '${item['name']}');

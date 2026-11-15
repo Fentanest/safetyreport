@@ -1,7 +1,8 @@
-> **Current: optlink-4.9.1 under narrow review** (`x-reviewStatus` REVIEW_REQUIRED_OPTLINK_4_9_1_D247_TRANSFER_BOUNDARY):
+> **Current: optlink-4.9.1 under narrow review** (`x-reviewStatus` REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D248_TRANSFER_BOUNDARY):
 > D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
 > native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
-> (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). Everything else is optlink-4.9 as frozen at
+> (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog
+> prefs keys carried by the transferred FlutterSharedPreferences as shared content (keys only; personal keys untouched). Everything else is optlink-4.9 as frozen at
 > `b70174132653acf6f3789832ae2d5de5af207808`.
 > [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
 > (design review re-check 4) are confirmed and normative together with the corrections below.
