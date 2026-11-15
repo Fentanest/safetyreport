@@ -286,9 +286,9 @@ coverage tests keep the group INCOMPLETE,not full60 PASS.
 | `sharedAccessEvidence` | secure:community_consent_history_v1:* (all accounts); secure:community_session_v1; secure:community_pending_login_v1; secure:community_consumed_callback_v1; secure:community_v3_attestation_pending;raw SINGLE {scope,value} slot per key;all namespaces; secure:community_v3_upload_session;raw SINGLE {scope,value} slot per key;all namespaces; secure:community_v3_session_wait_*;raw SINGLE {scope,value} slot per key;all namespaces; secure:community_v3_session_rejected_*;raw SINGLE {scope,value} slot per key;all namespaces; prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined; meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1; meta:progress_report.last,progress_report.maintenance,progress_report.result,client_notice |
 | `exchangeHistory` | personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts; community.meta:dataset_history,next_revision;personal sync_meta:pc_import_current:*,legacy_reset,change receipts/witnesses |
 | `recoveryHistory` | community.sql:leases; supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state; v3_client_state:ALL keys not assigned batch/head/ACK/receipt/tracking groups;all scopes; whole community SQL catalog/meta + secure community_* remaining keys (OWNER namespaces only) |
-| `creatorReceipt` | OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage; native control first-creation/publication/recovery lineage markers in native namespace |
-| `activationTrace` | native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories; OWNER SQL/external activation receipts and immutable native-generation link; native original activation/approved candidate/source approval lineage; AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases); noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*; files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id; community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations; work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only; original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing; remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants |
-| `currentGenerationTrace` | OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage; native original creator/recovery/candidate version/epoch intake markers |
+| `creatorReceipt` | OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent; native control first-creation/publication/recovery lineage markers in native namespace |
+| `activationTrace` | native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories; CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent; native original activation/approved candidate/source approval lineage; AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases); noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*; files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id; community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations; work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only; original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing; remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants |
+| `currentGenerationTrace` | CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent; native original creator/recovery/candidate version/epoch intake markers |
 | `nativeValidControlRow` | original control main+committed WAL supported row1(snapshot for iOS) |
 
 ## optlink-4.3 — exclusion6 narrowed (only change)
@@ -311,3 +311,52 @@ classify a control target as personal. Actual held proof from private storage fa
 checks before phase commits/after fsync and alias recheck under target lock required.
 Personal needs original creator/op/receipt/target lock,not isAttached alone. Q2 phase
 matrix and PUBLISHED identity-only semantics remain. No control wire definitions change.
+
+## optlink-4.7 — OWNER3 rows / actual namespace correction
+
+owner.creation uses raw meta.creation_receipt(v1 creator/operation/created_at);
+control_creation_v1 has NO writer and any such row is unsupported/malformed,not
+an alternate receipt. owner.activation/current_generation conservatively DUPLICATE
+this same immutable original inventory;no independent activation/generation store.
+Any retained supported receipt/publication lineage is present for all3,never proof
+of native bound/fresh/activation. All mandatory raw reads must succeed and prove
+actual absence before absent. Unlocated namespace/failed read never defaults absent.
+Prefs native_config_generation stays configurationRevision,not receipt/native link.
+
+Audited OWNER59077fb8:CommunityStore.open resolves supplied original path or
+getDatabasesPath()/community.db(:191–193),checks `<target>.publish-journal`(:243).
+PublicationJournal.read(:48–105) supports EXACT format1 fields format/op/stage/target/
+dev/ino/hash/epoch/strategy/phase;phases PLANNED,TARGET_DURABLE,PUBLISHED. Writer
+PublishNoReplace.kt:151–207 uses journal + `.tmp`;stage name is original record.stage,
+NOT a guessed suffix. DatabaseStorage PublishEntry:57 defaults target suffix but
+DatabaseBridge:249–269 accepts custom same-parent journal. Thus enumeration of custom
+paths is NOT fixed by a suffix-only reader. Raw inspection MUST NOT call common open
+which can resume publication,or mutation writer/loader. PUBLISHED is history even
+when stage is legitimately absent;accepted Q2 published identity rules stay.
+
+No concrete writer/path for planned no-backup creator scope/activation operation
+journal,complete custom-journal registry or new format2 programRef is supplied by
+this audited commit. Those mandatory portions are UNSUPPORTED/UNKNOWN until OWNER
+fixes exact paths/shape/binding;do not invent names or return empty inventory. Live
+PublishOwnerProof wrappers persist no history and do not prove complete enumeration.
+Catalog ownerCreatorInventory47 is the exact shared mapping/unresolved list. Native
+intake remains independent;no new writer or broad port is requested here.
+
+## optlink-4.9 — D241 creation-scope precedence (scoped; engine4.8 independent)
+
+CREATION-SCOPE.md is normative for §3.6 minimum implementation:reuse native install
+ID via NEW strict read-existing;separate OWNER no-backup original write-ahead record
+paired with SQL-v2 receipt/fixed publication journal;SQL+external ACTIVATED BEFORE
+first native bind,original generation pinned,stale prepared rollback0. No second
+creation-scope nonce,no fresh from receipt/install ID alone. This replaces4.7's
+custom-journal/format2 unknown where OWNER14f1ff50 actually fixed PublishPaths and
+format2. Retain old inventory audit as history only. The no-backup record basename
+and native-source lease wiring are NOT fixed by that code and must remain unknown
+until implementation. Current raw receipt/lineage remains present and blocks D228.
+
+Historical no-writer source can be successfully absent ONLY when exact compiled
+writer/version/current+legacy namespace inventory is fixed and actual reads all
+succeed;not a public oldVersion bool or assumption. A/C restored receipt cannot be
+stamped with newly minted ID;healthy ExistingVerified continues independently of
+missing receipt. D228 actual legacy + all reads + no other traces only. New CS01–13
+vertical artifact tests are separate from frozen60,not runtime PASS from fixtures.
