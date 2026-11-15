@@ -229,6 +229,7 @@ void main() {
       LocalDbService.replaceFromBackup(
         '/nonexistent/sol_r2_backup.db',
         ticket: restoreTicket,
+        scopeRoot: '${tempDbDir.path}/scope',
       ),
       throwsA(anything),
     );
@@ -241,6 +242,7 @@ void main() {
       LocalDbService.importFromServerDb(
         '/nonexistent/sol_r2_server.db',
         ticket: serverTicket,
+        scopeRoot: '${tempDbDir.path}/scope',
       ),
       throwsA(anything),
     );

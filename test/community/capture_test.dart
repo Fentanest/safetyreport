@@ -38,7 +38,7 @@ Future<CommunityStore> openTestStore() async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_t6_capture_');
   final path = '${dir.path}/community.db';
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '$path.scope', 
     path: path,
     factory: databaseFactoryFfi,
   );

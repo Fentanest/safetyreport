@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../services/sqlite_connection.dart';
 import 'creation_scope_record.dart';
 
 /// 원 record 옆의 고정 guard 잠금 파일 (optlink-4.9 §4 freeze).
@@ -233,7 +234,10 @@ CreationActivationBinding? _parseBinding(Object? raw) {
 /// 파일과 다른 fd로 하므로 잠금이 풀리지 않고, record 교체(tmp+rename)도
 /// 잠금 inode에 영향을 주지 않는다.
 final class FileCreationActivationPort implements CreationActivationPort {
-  const FileCreationActivationPort();
+  const FileCreationActivationPort({this.scopeRoot});
+
+  /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+  final String? scopeRoot;
 
   @override
   Future<OwnerCreationGuard> acquire({
@@ -241,7 +245,10 @@ final class FileCreationActivationPort implements CreationActivationPort {
     required String controlBootstrap,
   }) async {
     final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
     if (!await file.exists()) {
       throw const CreationActivationRefused('creation_absent');
     }
@@ -332,7 +339,11 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
     if (!await File(canonical).exists()) return null;
     Database? db;
     try {
-      db = await openDatabase(canonical, readOnly: true, singleInstance: false);
+      db = await openAppDatabase(
+        canonical,
+        readOnly: true,
+        singleInstance: false,
+      );
       final rows = await db.query(
         'meta',
         columns: ['value'],
@@ -487,7 +498,7 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
   Future<void> _activateReceipt(CreationRecordObservation seen) async {
     Database? db;
     try {
-      db = await openDatabase(canonical, singleInstance: false);
+      db = await openAppDatabase(canonical, singleInstance: false);
       final rows = await db.query(
         'meta',
         columns: ['value'],

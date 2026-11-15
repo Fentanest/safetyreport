@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
@@ -61,14 +62,22 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory tempDbDir;
+  late CommunityStore sharedStore;
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     tempDbDir = Directory.systemTemp.createTempSync('sr_maintenance_test_');
     await databaseFactory.setDatabasesPath(tempDbDir.path);
+    // 명시 주입: 공유 추정 갱신 흐름의 community 열기를 시험 저장소로 고정한다.
+    sharedStore = await CommunityStore.open(
+      scopeRoot: '${tempDbDir.path}/scope',
+      path: '${tempDbDir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
   });
   tearDownAll(() async {
     await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(sharedStore.path);
     if (tempDbDir.existsSync()) tempDbDir.deleteSync(recursive: true);
   });
   setUp(() async {
@@ -76,7 +85,11 @@ void main() {
     await _resetDb();
     // Use a real capture with an explicit synthetic namespace, like configured builds.
     MaintenanceService.refreshSharedEstimateForTest = (id) async {
-      await refreshFineEstimateFor(id, projectNamespaceOverride: 'photo-test');
+      await refreshFineEstimateFor(
+        id,
+        projectNamespaceOverride: 'photo-test',
+        store: sharedStore,
+      );
     };
   });
   tearDown(() async {

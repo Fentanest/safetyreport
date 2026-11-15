@@ -116,7 +116,7 @@ void main() {
 
     final tmp = await Directory.systemTemp.createTemp('mobile_live');
     final dbPath = '${tmp.path}/community.db';
-    final store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    final store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     addTearDown(() async {
       await CommunityStore.closeForTest(dbPath);
       await tmp.delete(recursive: true);

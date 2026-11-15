@@ -14,7 +14,7 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('sync_lease_');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

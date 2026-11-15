@@ -131,7 +131,7 @@ Future<void> _engine(List<Object?> a) async {
   }
 
   // The publication stages: the exchange scope (drain + exchange natively), a borrowed handle inside it.
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'$dir/community.db'}.scope', 
     path: '$dir/community.db',
     factory: f,
   );
@@ -208,7 +208,7 @@ void main() {
       ..execute('INSERT INTO t VALUES (-7)')
       ..close();
     preparedSha = _sha('$dir/prepared.db');
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '${'$dir/community.db'}.scope', 
       path: '$dir/community.db',
       factory: databaseFactoryFfi,
     );
@@ -257,7 +257,7 @@ void main() {
   }
 
   Future<CommunityStore> recoveryStore() async {
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '${'$dir/community.db'}.scope', 
       path: '$dir/community.db',
       factory: databaseFactoryFfi,
     );

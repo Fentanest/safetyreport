@@ -24,14 +24,12 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_creation_');
     await databaseFactoryFfi.setDatabasesPath(dir.path);
-    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    // 시험 전용 명시 루트: 자기 임시 폴더를 만들고(tearDown에서 지움)
+    // 매 호출에 명시 인자로 넘긴다(전역 가변 정적 없음).
     scopeRoot = await Directory('${dir.path}/iso-scope').create();
-    CreationScopeRoots.debugRootOverride = scopeRoot.path;
   });
 
   tearDownAll(() async {
-    CreationScopeRoots.debugRootOverride = null;
-    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -43,8 +41,8 @@ void main() {
         '${dir.path}/${name ?? 'c-${DateTime.now().microsecondsSinceEpoch}.db'}';
     // F8: open 경로의 record 확보는 Opus 몫 — 시험은 port를 직접 불러
     // 같은 순서를 재현한다(없으면 v2 민팅 없음).
-    await CreationScope.ensureForOpen(path);
-    final store = await CommunityStore.open(
+    await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+    final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: creation,
@@ -90,8 +88,8 @@ void main() {
   test('두 번째 open은 먼저 기록을 덮어쓰지 않는다', () async {
     final path =
         '${dir.path}/reopen-${DateTime.now().microsecondsSinceEpoch}.db';
-    await CreationScope.ensureForOpen(path);
-    final first = await CommunityStore.open(
+    await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+    final first = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -101,7 +99,7 @@ void main() {
     );
     final firstRaw = await first.meta('creation_receipt');
     await CommunityStore.closeForTest(path);
-    final second = await CommunityStore.open(
+    final second = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -134,7 +132,7 @@ void main() {
     await raw.insert('meta', {'key': 'schema_version', 'value': '1'});
     await raw.insert('meta', {'key': 'local_dataset_id', 'value': 'legacy-1'});
     await raw.close();
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -234,7 +232,7 @@ void main() {
     final target = '${link.path}/p12.db';
     expect(await File(target).exists(), isFalse);
     final before = await CreationScopeRecord.canonicalize(target);
-    final binding = await CreationScope.ensureForOpen(target);
+    final binding = await CreationScope.ensureForOpen(target, scopeRoot: scopeRoot.path);
     expect(binding, isNotNull);
     // 파일 생성 뒤에도 같은 키여야 한다.
     await File(target).writeAsBytes(const []);
@@ -245,7 +243,7 @@ void main() {
       CreationScopeRecord.keyFor(before),
     );
     // genesis-time read가 pre-open record를 찾아야 한다.
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: target,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -271,7 +269,7 @@ void main() {
     // 없다. 오늘은 null로 실패한다.
     final path =
         '${dir.path}/autogens-${DateTime.now().microsecondsSinceEpoch}.db';
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -294,15 +292,16 @@ void main() {
     final path =
         '${dir.path}/iso-${DateTime.now().microsecondsSinceEpoch}/databases/nowrite.db';
     await Directory(path).parent.create(recursive: true);
-    final binding = await CreationScope.ensureForOpen(path);
+    final binding = await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
     expect(binding, isNotNull);
     final root = (await CreationScopeRecord.fileFor(
       await CreationScopeRecord.canonicalize(path),
+      scopeRoot: scopeRoot.path,
     )).parent;
     await Process.run('chmod', ['555', root.path]);
     try {
       await expectLater(
-        CommunityStore.open(
+        CommunityStore.open(scopeRoot: scopeRoot.path, 
           path: path,
           factory: databaseFactoryFfi,
           creation: const CommunityCreation(
@@ -328,7 +327,7 @@ void main() {
     test('record 없음 → typed 실패 (조용한 통과 0)', () async {
       final path = await freshTarget('absent');
       await expectLater(
-        CreationScope.advanceRecordToSqlPrepared(path),
+        CreationScope.advanceRecordToSqlPrepared(path, scopeRoot: scopeRoot.path),
         throwsA(isA<CreationScopeException>()),
       );
     });
@@ -336,19 +335,66 @@ void main() {
     test('파손된 record → typed 실패 (조용한 통과 0)', () async {
       final path = await freshTarget('malformed');
       final canonical = await CreationScopeRecord.canonicalize(path);
-      final file = await CreationScopeRecord.fileFor(canonical);
+      final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
       await file.parent.create(recursive: true);
       await file.writeAsString('{broken', flush: true);
       await expectLater(
-        CreationScope.advanceRecordToSqlPrepared(path),
+        CreationScope.advanceRecordToSqlPrepared(path, scopeRoot: scopeRoot.path),
         throwsA(isA<CreationScopeException>()),
       );
     });
 
-    test('다른 저장소 record → typed 실패 (조용한 통과 0)', () async {
-      final path = await freshTarget('foreign');
+    test('예상 밖 phase는 typed 실패한다 (조용한 통과 0, P3)', () async {
+      // PREPARED도 SQL_PREPARED도 아닌 값은 전진 불필요가 아니라 형식 위반이다.
+      final path = await freshTarget('weird-phase');
       final canonical = await CreationScopeRecord.canonicalize(path);
-      final file = await CreationScopeRecord.fileFor(canonical);
+      final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        CreationScopeRecord.encode(
+          creationOperationId: '00000000-0000-4000-8000-000000000001',
+          logicalStore: canonical,
+          stage: '$canonical.publish-stage',
+          dbUuid: 'db-x',
+          creator: 't',
+          operation: 'o',
+          phase: 'WEIRD',
+        ),
+        flush: true,
+      );
+      await expectLater(
+        CreationScope.advanceRecordToSqlPrepared(path, scopeRoot: scopeRoot.path),
+        throwsA(
+          isA<CreationScopeException>().having(
+            (e) => e.code,
+            'code',
+            CreationScopeFailure.recordMalformed,
+          ),
+        ),
+      );
+    });
+
+    test('SQL_PREPARED record는 조용히 둔다 (멱등)', () async {
+      final path = await freshTarget('already');
+      final binding = await CreationScope.ensureForOpen(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      await CreationScope.advanceRecordToSqlPrepared(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      // 두 번째 전진도 실패하지 않는다.
+      await CreationScope.advanceRecordToSqlPrepared(
+        path,
+        scopeRoot: scopeRoot.path,
+      );
+      expect(binding.creationOperationId, isNotEmpty);
+    });
+
+    test('다른 저장소 record → typed 실패 (조용한 통과 0)', () async {      final path = await freshTarget('foreign');
+      final canonical = await CreationScopeRecord.canonicalize(path);
+      final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
       await file.parent.create(recursive: true);
       await file.writeAsString(
         CreationScopeRecord.encode(
@@ -362,7 +408,7 @@ void main() {
         flush: true,
       );
       await expectLater(
-        CreationScope.advanceRecordToSqlPrepared(path),
+        CreationScope.advanceRecordToSqlPrepared(path, scopeRoot: scopeRoot.path),
         throwsA(isA<CreationScopeException>()),
       );
     });
@@ -392,7 +438,7 @@ void main() {
       }),
     );
     await expectLater(
-      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      CommunityStore.open(scopeRoot: scopeRoot.path, path: path, factory: databaseFactoryFfi),
       throwsA(isA<StateError>()),
     );
   });
@@ -401,7 +447,7 @@ void main() {
     // 부모 디렉터리가 아직 없으면 추정 키가 아니라 명시 거절이다.
     final target = '${dir.path}/late-${DateTime.now().microsecondsSinceEpoch}/sub/c.db';
     await expectLater(
-      CreationScope.ensureForOpen(target),
+      CreationScope.ensureForOpen(target, scopeRoot: scopeRoot.path),
       throwsA(
         isA<CreationScopeException>().having(
           (e) => e.code,
@@ -411,7 +457,7 @@ void main() {
       ),
     );
     await Directory(p.dirname(target)).create(recursive: true);
-    final binding = await CreationScope.ensureForOpen(target);
+    final binding = await CreationScope.ensureForOpen(target, scopeRoot: scopeRoot.path);
     expect(binding.creationOperationId, isNotEmpty);
   });
 
@@ -421,7 +467,7 @@ void main() {
         '${dir.path}/mkdir-${DateTime.now().microsecondsSinceEpoch}/deep/c.db';
     expect(await File(path).exists(), isFalse);
     expect(await Directory(p.dirname(path)).exists(), isFalse);
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -461,7 +507,7 @@ void main() {
       }),
     );
     await expectLater(
-      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      CommunityStore.open(scopeRoot: scopeRoot.path, path: path, factory: databaseFactoryFfi),
       throwsA(isA<StateError>()),
     );
     expect(File(path).existsSync(), isFalse);
@@ -470,9 +516,9 @@ void main() {
   test('새 파일의 genesis 뒤 record는 SQL_PREPARED로 전진한다', () async {
     final path =
         '${dir.path}/sqlprep-${DateTime.now().microsecondsSinceEpoch}.db';
-    final binding = await CreationScope.ensureForOpen(path);
+    final binding = await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
     expect(binding, isNotNull);
-    await CommunityStore.open(
+    await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(
@@ -486,7 +532,7 @@ void main() {
       } catch (_) {}
     });
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     expect(decoded, isNotNull);
     expect(decoded!['phase'], 'SQL_PREPARED');
@@ -499,9 +545,9 @@ void main() {
     // 같은 순서를 재현한다(없으면 v2 민팅 없음).
     final path =
         '${dir.path}/v2-${DateTime.now().microsecondsSinceEpoch}.db';
-    final binding = await CreationScope.ensureForOpen(path);
+    final binding = await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
     expect(binding, isNotNull);
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: path,
       factory: databaseFactoryFfi,
       creation: const CommunityCreation(

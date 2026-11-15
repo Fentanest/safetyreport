@@ -74,15 +74,17 @@ class _OptionsGatedPlatform extends FlutterSecureStoragePlatform
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
+  late String scopeRootPath;
 
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_bootstrap_insp_');
     await databaseFactory.setDatabasesPath(dir.path);
-    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    // 시험 전용 명시 루트: 자기 임시 폴더를 만들고(tearDownAll에서 지움)
+    // 매 호출에 명시 인자로 넘긴다(전역 가변 정적 없음).
     final scope = await Directory('${dir.path}/iso-scope').create();
-    CreationScopeRoots.debugRootOverride = scope.path;
+    scopeRootPath = scope.path;
   });
 
   setUp(() async {
@@ -98,8 +100,6 @@ void main() {
   });
 
   tearDownAll(() async {
-    CreationScopeRoots.debugRootOverride = null;
-    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -218,7 +218,7 @@ void main() {
   test('없는 커뮤니티 파일은 만들지 않고 unreadable로만 보고한다', () async {
     final missing = '${dir.path}/no-such-community.db';
     expect(File(missing).existsSync(), isFalse);
-    final found = await inspectControlBootstrapSources(communityPath: missing);
+    final found = await inspectControlBootstrapSources(communityPath: missing, scopeRoot: scopeRootPath);
     expect(found.communityFileExists, isFalse);
     expect(
       found.dbIncarnation.state,
@@ -259,7 +259,7 @@ void main() {
     await LocalDbService.closeDb();
 
     final before = await dumpMeta(path);
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     final after = await dumpMeta(path);
     expect(after, before, reason: '관찰은 저장소를 바꾸지 않는다');
 
@@ -296,7 +296,7 @@ void main() {
   test('손상된 커뮤니티 파일은 unreadable이지 absent가 아니다', () async {
     final path = '${dir.path}/garbage-community.db';
     await File(path).writeAsString('not a database');
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.communityFileExists, isTrue);
     expect(found.dbIncarnation.state, BootstrapItemState.unreadable);
     expect(found.authority.state, BootstrapItemState.unreadable);
@@ -314,7 +314,7 @@ void main() {
       'value': '{"v":1,"stage":',
     });
     await LocalDbService.closeDb();
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.dbIncarnation.state, BootstrapItemState.present);
     expect(found.authority.state, BootstrapItemState.absent);
     expect(found.personalOwner.state, BootstrapItemState.present);
@@ -339,7 +339,7 @@ void main() {
       'value': '',
     });
     await LocalDbService.closeDb();
-    var found = await inspectControlBootstrapSources(communityPath: path);
+    var found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.personalPhase.state, BootstrapItemState.malformed);
     expect(found.personalPending.state, BootstrapItemState.malformed);
 
@@ -353,7 +353,7 @@ void main() {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     await LocalDbService.closeDb();
-    found = await inspectControlBootstrapSources(communityPath: path);
+    found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(
       found.personalPhase.state,
       BootstrapItemState.malformed,
@@ -369,7 +369,7 @@ void main() {
       'value': '910001',
     });
     await LocalDbService.closeDb();
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.personalPhase.state, BootstrapItemState.absent);
     expect(found.personalPending.state, BootstrapItemState.absent);
     expect(found.personalRestart.state, BootstrapItemState.absent);
@@ -387,7 +387,7 @@ void main() {
         );
       }
       await LocalDbService.closeDb();
-      final found = await inspectControlBootstrapSources(communityPath: path);
+      final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       return found.personalRestart.state;
     }
 
@@ -402,7 +402,7 @@ void main() {
       contextActive: false,
       emptyPreparation: true,
     );
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(
       found.preparationCount.state,
       BootstrapItemState.absent,
@@ -414,7 +414,7 @@ void main() {
     final path = await seedCommunity();
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.personalDb.state, BootstrapItemState.absent);
     expect(
       found.personalOwner.state,
@@ -435,7 +435,7 @@ void main() {
       'CREATE TABLE sync_meta_unrelated (key TEXT PRIMARY KEY, value TEXT)',
     );
     await LocalDbService.closeDb();
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.personalOwner.state, BootstrapItemState.unreadable);
     expect(found.personalPending.state, BootstrapItemState.unreadable);
     expect(found.personalPhase.state, BootstrapItemState.unreadable);
@@ -452,7 +452,7 @@ void main() {
     );
     await db.insert('meta', {'key': 'db_incarnation', 'value': ''});
     await db.close();
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(
       found.dbIncarnation.state,
       BootstrapItemState.unreadable,
@@ -468,7 +468,7 @@ void main() {
     FlutterSecureStoragePlatform.instance = platform;
     try {
       final path = await seedCommunity(auth: false, contextActive: false);
-      final found = await inspectControlBootstrapSources(communityPath: path);
+      final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(
         found.sessionKey.state,
         BootstrapItemState.present,
@@ -488,7 +488,7 @@ void main() {
     final path = await seedCommunity(auth: false, contextActive: false);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('native_config_generation', 'not-an-int');
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(
       found.configurationRevision.state,
       BootstrapItemState.unreadable,
@@ -507,7 +507,7 @@ void main() {
         'created_at': '2026-11-14T00:00:00.000Z',
       }),
     );
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.present);
     expect((found.creationReceipt.value as Map)['creator'], 'test-main');
     expect(
@@ -519,7 +519,7 @@ void main() {
   test('receipt가 없으면 absent이지 unreadable이 아니다', () async {
     // 이번 creator 버전 이전 파일: 읽기는 성공했고 행만 없다.
     final path = await seedCommunity(auth: false, contextActive: false);
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.absent);
   });
 
@@ -530,7 +530,7 @@ void main() {
         contextActive: false,
         receipt: bad,
       );
-      final found = await inspectControlBootstrapSources(communityPath: path);
+      final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(
         found.creationReceipt.state,
         BootstrapItemState.malformed,
@@ -552,7 +552,7 @@ void main() {
       contextActive: false,
       controlReceipt: good,
     );
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.malformed);
     expect(found.activationTrace.state, BootstrapItemState.malformed);
     expect(found.currentGenerationTrace.state, BootstrapItemState.malformed);
@@ -582,7 +582,7 @@ void main() {
     final path = await seedCommunity(auth: false, contextActive: false);
     await writeJournal(path, journalRecord(path));
     await File('$path.publish-stage').writeAsString('x');
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.present);
     expect(found.activationTrace.state, BootstrapItemState.present);
     expect(found.currentGenerationTrace.state, BootstrapItemState.present);
@@ -592,25 +592,25 @@ void main() {
     final path = await seedCommunity(auth: false, contextActive: false);
     final record = journalRecord('/other/community.db');
     await writeJournal(path, record);
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.malformed);
     // stage 이름이 고정 패턴이 아니면 binding 불일치다.
     final record2 = Map<String, Object?>.from(journalRecord(path))
       ..['stage'] = '$path.somewhere-else.db';
     await writeJournal(path, record2);
     await File('$path.somewhere-else.db').writeAsString('x');
-    final found2 = await inspectControlBootstrapSources(communityPath: path);
+    final found2 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found2.creationReceipt.state, BootstrapItemState.malformed);
   });
 
   test('고립 tmp·깨진 journal은 거절한다', () async {
     final path = await seedCommunity(auth: false, contextActive: false);
     await File('$path.publish-journal.tmp').writeAsString('partial');
-    final orphan = await inspectControlBootstrapSources(communityPath: path);
+    final orphan = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(orphan.creationReceipt.state, BootstrapItemState.malformed);
     await File('$path.publish-journal.tmp').delete();
     await writeJournal(path, {'format': 1, 'bogus': true});
-    final broken = await inspectControlBootstrapSources(communityPath: path);
+    final broken = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(broken.creationReceipt.state, BootstrapItemState.malformed);
   });
 
@@ -620,7 +620,7 @@ void main() {
     // IOOverrides로 읽기 실패를 주입한다(주입은 이 시험에만 한정, 제품 무변경).
     final path = await seedCommunity(auth: false, contextActive: false);
     final found = await IOOverrides.runZoned(
-      () async => inspectControlBootstrapSources(communityPath: path),
+      () async => inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath),
       statSync: (String p) {
         if (p == '$path.publish-stage') {
           throw const FileSystemException('injected stage read failure');
@@ -639,7 +639,7 @@ void main() {
     final path = await seedCommunity(auth: false, contextActive: false);
     await Directory('$path.publish-journal').create();
     try {
-      final found = await inspectControlBootstrapSources(communityPath: path);
+      final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(found.creationReceipt.state, BootstrapItemState.unreadable);
       expect(found.activationTrace.state, BootstrapItemState.unreadable);
       expect(found.currentGenerationTrace.state, BootstrapItemState.unreadable);
@@ -648,16 +648,30 @@ void main() {
     }
   });
 
-  test('DB 열기는 단일 입구만 쓴다 (직접 openDatabase 금지)', () async {
-    // F6 격리: 읽기 전용 열기는 `_openReadOnly` → `openAppDatabase` 한 곳으로만
-    // 간다(통합 뒤 fence 자동 적용). 직접 열기로 되돌리면 이 시험이 깨진다.
-    final source = await File(
+  test('DB 열기는 단일 입구만 쓴다 (OWNER 직접 openDatabase 금지)', () async {
+    // F6 격리: DB 열기는 `openAppDatabase` 한 곳으로만 간다(통합 뒤 fence
+    // 자동 적용) — inspection의 `_openReadOnly`, reader·활성화 port의 직접
+    // 호출. 직접 열기로 되돌리면 이 시험이 깨진다.
+    final targets = <String>[
+      'lib/services/control_bootstrap_inspection.dart',
+      ...await Directory('lib/community')
+          .list()
+          .where((e) => e is File && e.path.endsWith('.dart'))
+          .map((e) => e.path)
+          .toList(),
+    ];
+    final direct = <String>[];
+    for (final path in targets) {
+      final source = await File(path).readAsString();
+      final hits = RegExp(r'[^A-Za-z_.]openDatabase\s*\(').allMatches(source);
+      if (hits.isNotEmpty) direct.add(path);
+    }
+    expect(direct, isEmpty, reason: '직접 openDatabase 호출이 남아 있다: $direct');
+    final inspection = await File(
       'lib/services/control_bootstrap_inspection.dart',
     ).readAsString();
-    final direct = RegExp(r'[^A-Za-z_.]openDatabase\s*\(').allMatches(source);
-    expect(direct, isEmpty, reason: '직접 openDatabase 호출이 남아 있다');
-    expect(source, contains('_openReadOnly'));
-    expect(source, contains('openAppDatabase(path, readOnly: true'));
+    expect(inspection, contains('_openReadOnly'));
+    expect(inspection, contains('openAppDatabase(path, readOnly: true'));
   });
 
   test('열 수 없는 경로는 unreadable이다 (absent·crash 아님)', () async {
@@ -667,7 +681,7 @@ void main() {
     await File(path).writeAsString('x');
     await Process.run('chmod', ['000', path]);
     try {
-      final found = await inspectControlBootstrapSources(communityPath: path);
+      final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(found.communityFileExists, isTrue);
       expect(found.dbIncarnation.state, BootstrapItemState.unreadable);
       expect(found.authority.state, BootstrapItemState.unreadable);
@@ -686,7 +700,7 @@ void main() {
     await writeJournal(path, record);
     await File('$path.publish-stage').writeAsString('x');
     final before = await File('$path.publish-journal').readAsString();
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.communityFileExists, isFalse);
     expect(File(path).existsSync(), isFalse);
     expect(await File('$path.publish-journal').readAsString(), before);
@@ -717,7 +731,10 @@ void main() {
     String? installId,
   }) async {
     final resolved = await CreationScopeRecord.canonicalize(target);
-    final file = await CreationScopeRecord.fileFor(resolved);
+    final file = await CreationScopeRecord.fileFor(
+      resolved,
+      scopeRoot: scopeRootPath,
+    );
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
@@ -758,7 +775,7 @@ void main() {
     await seedMeta(path, {'creation_receipt': v2Receipt(path)});
     await writeScopeRecord(path, op: 'op-scope-1');
     await writeJournal(path, journalRecord(path, phase: 'PUBLISHED'));
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.present);
     expect(found.activationTrace.state, BootstrapItemState.present);
     expect(found.currentGenerationTrace.state, BootstrapItemState.present);
@@ -770,7 +787,7 @@ void main() {
     // v2가 읽히면서도 record 없음으로 malformed여야 한다.
     final path = await seedCommunity(auth: false, contextActive: false);
     await seedMeta(path, {'creation_receipt': v2Receipt(path)});
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.malformed);
     expect(found.activationTrace.state, BootstrapItemState.malformed);
     expect(found.currentGenerationTrace.state, BootstrapItemState.malformed);
@@ -780,7 +797,7 @@ void main() {
     final path = await seedCommunity(auth: false, contextActive: false);
     await seedMeta(path, {'creation_receipt': v2Receipt(path)});
     await writeScopeRecord(path, op: 'op-other');
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.malformed);
   });
 
@@ -799,12 +816,13 @@ void main() {
     await db.close();
     final root = (await CreationScopeRecord.fileFor(
       await CreationScopeRecord.canonicalize(path),
+      scopeRoot: scopeRootPath,
     ))
         .parent;
     await root.create(recursive: true);
     await Process.run('chmod', ['000', root.path]);
     try {
-      final found = await inspectControlBootstrapSources(communityPath: path);
+      final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(found.creationReceipt.state, BootstrapItemState.unreadable);
       expect(found.activationTrace.state, BootstrapItemState.unreadable);
       expect(found.currentGenerationTrace.state, BootstrapItemState.unreadable);
@@ -823,6 +841,7 @@ void main() {
     );
     final found = await inspectControlBootstrapSources(
       communityPath: path,
+      scopeRoot: scopeRootPath,
       installPort: () async =>
           const InstallationIdentityPresent('inst-1'),
     );
@@ -839,6 +858,7 @@ void main() {
     await writeJournal(path, journalRecord(path, phase: 'PUBLISHED'));
     final found = await inspectControlBootstrapSources(
       communityPath: path,
+      scopeRoot: scopeRootPath,
       installPort: () async =>
           const InstallationIdentityPresent('inst-B'),
     );
@@ -854,7 +874,7 @@ void main() {
       'community_consent_history_v1:aaa': jsonEncode({'g1': true}),
       'community_consent_history_v1:bbb': jsonEncode({'g1': false}),
     });
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.secureConsentHistory.state, BootstrapItemState.present);
     expect(
       (found.secureConsentHistory.value as Map)['slots'],
@@ -865,11 +885,11 @@ void main() {
       'community_consent_history_v1:aaa': jsonEncode({'g1': true}),
       'community_consent_history_v1:bbb': 'broken',
     });
-    final bad = await inspectControlBootstrapSources(communityPath: path);
+    final bad = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(bad.secureConsentHistory.state, BootstrapItemState.malformed);
     // 키가 하나도 없으면 absent다.
     FlutterSecureStorage.setMockInitialValues({});
-    final none = await inspectControlBootstrapSources(communityPath: path);
+    final none = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(none.secureConsentHistory.state, BootstrapItemState.absent);
   });
 
@@ -879,7 +899,7 @@ void main() {
       'community_pending_login_v1': 'pending-1',
       'community_connection_v1': '',
     });
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.securePendingLogin.state, BootstrapItemState.present);
     // 빈 값은 없음이 아니다.
     expect(found.secureConnection.state, BootstrapItemState.malformed);
@@ -894,13 +914,13 @@ void main() {
         'value': {'remoteUnknown': 'x'},
       }),
     });
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.secureSessionWait.state, BootstrapItemState.present);
     expect(found.secureSessionRejected.state, BootstrapItemState.absent);
     FlutterSecureStorage.setMockInitialValues({
       'community_v3_session_rejected_abc': 'not-json',
     });
-    final bad = await inspectControlBootstrapSources(communityPath: path);
+    final bad = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(bad.secureSessionRejected.state, BootstrapItemState.malformed);
   });
 
@@ -912,7 +932,7 @@ void main() {
       jsonEncode({'state': 'ok'}),
     );
     await prefs.setInt('community_server_consent_lock', 7);
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.prefsSharedAccess.state, BootstrapItemState.present);
     final states = found.prefsSharedAccess.value as Map;
     expect(states['community_gate_cache_v1'], 'present');
@@ -920,7 +940,7 @@ void main() {
     expect(states['community_access_revision_v1'], 'absent');
     // 무효 캐시는 없음이 아니다.
     await prefs.setString('community_processing_identity_v1', '{broken');
-    final bad = await inspectControlBootstrapSources(communityPath: path);
+    final bad = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(bad.prefsSharedAccess.state, BootstrapItemState.malformed);
   });
 
@@ -931,7 +951,7 @@ void main() {
       'access_denial_revision_v1': '3',
       'work_generation': '0',
     });
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.metaAccess.state, BootstrapItemState.present);
     final states = found.metaAccess.value as Map;
     expect(states['revoke_pending'], 'present');
@@ -940,7 +960,7 @@ void main() {
     expect(states['sharing_capture_origin_v1'], 'absent');
     // 숫자가 아닌 세대는 malformed다.
     await seedMeta(path, {'source_generation': 'many'});
-    final bad = await inspectControlBootstrapSources(communityPath: path);
+    final bad = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(bad.metaAccess.state, BootstrapItemState.malformed);
   });
 
@@ -962,7 +982,7 @@ void main() {
           .map((k) => MapEntry(k, prefs.get(k))),
     );
     final beforeFiles = Directory(dir.path).listSync().map((e) => e.path).toSet();
-    await inspectControlBootstrapSources(communityPath: path);
+    await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(await secure.readAll(), beforeSecure);
     final afterPrefs = Map<String, Object?>.fromEntries(
       (await SharedPreferences.getInstance())
@@ -993,10 +1013,10 @@ void main() {
     final exchangeGood = '${parent.path}/$base.exchange-good-op-1.db';
     final preBackup = '${parent.path}/$base.pre_v17.1234567890.bak';
     try {
-      final found0 = await inspectControlBootstrapSources(communityPath: path);
+      final found0 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(found0.fileExchange.state, BootstrapItemState.absent);
       await File(exchangeJson).writeAsString('{}');
-      final found1 = await inspectControlBootstrapSources(communityPath: path);
+      final found1 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(found1.fileExchange.state, BootstrapItemState.present);
       expect(
         (found1.fileExchange.value as Map)['artifacts'],
@@ -1004,7 +1024,7 @@ void main() {
       );
       // 자동 업그레이드 백업은 패턴이 달라서 닿지 않는다.
       await File(preBackup).writeAsString('x');
-      final found2 = await inspectControlBootstrapSources(communityPath: path);
+      final found2 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(
         (found2.fileExchange.value as Map)['artifacts'],
         1,
@@ -1012,7 +1032,7 @@ void main() {
       );
       // exchange-good artefacts도 같은 묶음이다.
       await File(exchangeGood).writeAsString('x');
-      final found3 = await inspectControlBootstrapSources(communityPath: path);
+      final found3 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(
         (found3.fileExchange.value as Map)['artifacts'],
         2,
@@ -1037,23 +1057,23 @@ void main() {
       'owner': 'o',
       'until': '2099-01-01T00:00:00.000Z',
     });
-    final empty = await inspectControlBootstrapSources(communityPath: path);
+    final empty = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(empty.sharedLeases.state, BootstrapItemState.absent);
     await lease('personal_sync');
     await lease('rebuild');
-    final personal = await inspectControlBootstrapSources(communityPath: path);
+    final personal = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(
       personal.sharedLeases.state,
       BootstrapItemState.absent,
       reason: '개인 동작 lease는 공유 흔적이 아니다',
     );
     await lease('consent-catchup');
-    final shared = await inspectControlBootstrapSources(communityPath: path);
+    final shared = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(shared.sharedLeases.state, BootstrapItemState.present);
     expect((shared.sharedLeases.value as Map)['shared'], 1);
     expect((shared.sharedLeases.value as Map)['personal'], 2);
     await lease('mystery-lease');
-    final unknown = await inspectControlBootstrapSources(communityPath: path);
+    final unknown = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(unknown.sharedLeases.state, BootstrapItemState.malformed);
     await db.close();
   });
@@ -1066,7 +1086,7 @@ void main() {
     });
     await LocalDbService.db;
     await LocalDbService.closeDb();
-    final found = await inspectControlBootstrapSources(communityPath: path);
+    final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.datasetExchange.state, BootstrapItemState.absent);
     await seedMeta(path, {
       'dataset_history': jsonEncode([
@@ -1074,14 +1094,14 @@ void main() {
       ]),
       'next_revision': '4',
     });
-    final advanced = await inspectControlBootstrapSources(communityPath: path);
+    final advanced = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(advanced.datasetExchange.state, BootstrapItemState.present);
     final states = advanced.datasetExchange.value as Map;
     expect(states['community'], 'present');
     expect(states['personal'], 'absent');
     // 무효한 세대 값은 malformed다.
     await seedMeta(path, {'next_revision': 'many'});
-    final bad = await inspectControlBootstrapSources(communityPath: path);
+    final bad = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(bad.datasetExchange.state, BootstrapItemState.malformed);
     await seedMeta(path, {'next_revision': '4'});
     final personal2 = await LocalDbService.db;
@@ -1094,7 +1114,7 @@ void main() {
       'value': jsonEncode({'at': 't'}),
     });
     await LocalDbService.closeDb();
-    final personal3 = await inspectControlBootstrapSources(communityPath: path);
+    final personal3 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(personal3.datasetExchange.state, BootstrapItemState.present);
     // 빈 표시·깨진 영수증은 malformed다.
     final personal4 = await LocalDbService.db;
@@ -1106,6 +1126,7 @@ void main() {
     await LocalDbService.closeDb();
     final badPersonal = await inspectControlBootstrapSources(
       communityPath: path,
+      scopeRoot: scopeRootPath,
     );
     expect(badPersonal.datasetExchange.state, BootstrapItemState.malformed);
     // 빈 표시·깨진 영수증도 malformed다.
@@ -1124,19 +1145,20 @@ void main() {
     await LocalDbService.closeDb();
     final badPersonal2 = await inspectControlBootstrapSources(
       communityPath: path,
+      scopeRoot: scopeRootPath,
     );
     expect(badPersonal2.datasetExchange.state, BootstrapItemState.malformed);
   });
 
   test('미분류 잔여는 거절이다', () async {
     final path = await seedCommunity(auth: false, contextActive: false);
-    final clean = await inspectControlBootstrapSources(communityPath: path);
+    final clean = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(clean.inventoryUnclassified.state, BootstrapItemState.absent);
     final db = await openDatabase(path, singleInstance: false);
     await db.execute('CREATE TABLE mystery_feature (id INTEGER)');
     await db.insert('meta', {'key': 'mystery_flag', 'value': '1'});
     await db.close();
-    final dirty = await inspectControlBootstrapSources(communityPath: path);
+    final dirty = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(dirty.inventoryUnclassified.state, BootstrapItemState.malformed);
     final unknown = dirty.inventoryUnclassified.value as Map;
     expect((unknown['tables'] as List), contains('mystery_feature'));
@@ -1144,7 +1166,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({
       'community_mystery_key': 'x',
     });
-    final secure = await inspectControlBootstrapSources(communityPath: path);
+    final secure = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(secure.inventoryUnclassified.state, BootstrapItemState.malformed);
   });
 
@@ -1159,14 +1181,14 @@ void main() {
     final previous = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _SupportPaths(support.path);
     try {
-      final before = await inspectControlBootstrapSources(communityPath: path);
+      final before = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(before.fileExchange.state, BootstrapItemState.absent);
       final opDir = Directory(
         '${support.path}/account-change-recovery/11111111-2222-4333-8444-555555555555',
       );
       await opDir.create(recursive: true);
       await File('${opDir.path}/backup.db').writeAsString('x');
-      final after = await inspectControlBootstrapSources(communityPath: path);
+      final after = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(after.fileExchange.state, BootstrapItemState.present);
     } finally {
       PathProviderPlatform.instance = previous;

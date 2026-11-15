@@ -68,7 +68,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('campaign-raw-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await store.setContext(testCtx());
     await store.setMeta('local_dataset_id', 'local-1');

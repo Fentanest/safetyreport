@@ -44,7 +44,7 @@ void main() {
     LocalDbService.currentKakaoId = () async => '910001';
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
-    final community = await CommunityStore.open();
+    final community = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     try {
       await community.db.execute('DROP TABLE IF EXISTS auth_authority');
       await community.db.delete(
@@ -75,7 +75,7 @@ void main() {
   });
 
   Future<void> writeStableAuthRow() async {
-    final community = await CommunityStore.open();
+    final community = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     try {
       await community.db.execute('''CREATE TABLE IF NOT EXISTS auth_authority(
         id INTEGER PRIMARY KEY CHECK(id=1),format_version INTEGER NOT NULL,
@@ -174,7 +174,7 @@ void main() {
     final completed = await tryChange(scopeReader: fakeScopeReader());
     expect(completed, isTrue);
     expect(await LocalDbService.dbOwner(), '910001');
-    final community = await CommunityStore.open();
+    final community = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     try {
       final tables = await community.db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='auth_authority'",
@@ -190,7 +190,7 @@ void main() {
   test('no-reset 기록의 원격 처분은 not_applicable이다', () async {
     final completed = await tryChange(scopeReader: fakeScopeReader());
     expect(completed, isTrue);
-    final community = await CommunityStore.open();
+    final community = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     try {
       final record = await community.meta(sharedScopeChangeRecordKey);
       expect(record, isNotNull);

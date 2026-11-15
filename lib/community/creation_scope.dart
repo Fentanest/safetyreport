@@ -43,12 +43,20 @@ abstract final class CreationScope {
   /// SQL_PREPARED로 전진시킨다. v2를 민팅한 열기에서만 부른다.
   ///
   /// - record 부재: 방금 확보한 record가 사라진 이상 사태 → typed 실패.
-  /// - 파손·다른 저장소: typed 실패. 이미 SQL_PREPARED 이후면 조용히 둔다
-  ///   (멱등 — 실패 은폐가 아니라 전진 불필요).
+  /// - 파손·다른 저장소: typed 실패.
+  /// - phase: PREPARED면 전진, SQL_PREPARED면 이미 끝남(멱등 반환).
+  ///   그 밖(예상 밖 값)은 조용히 넘기지 않고 typed 실패 — 순서가 깨진 채
+  ///   성공으로 보이지 않게 한다.
   /// - 쓰기 실패: 그대로 던진다(열기가 실패하고 다음 open에서 재시도).
-  static Future<void> advanceRecordToSqlPrepared(String target) async {
+  static Future<void> advanceRecordToSqlPrepared(
+    String target, {
+    String? scopeRoot,
+  }) async {
     final canonical = await CreationScopeRecord.canonicalize(target);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
     final bool exists;
     try {
       exists = await file.exists();
@@ -73,7 +81,11 @@ abstract final class CreationScope {
     if (decoded['logicalStore'] != canonical) {
       throw CreationScopeException(CreationScopeFailure.recordForeign);
     }
-    if (decoded['phase'] != 'PREPARED') return;
+    final phase = decoded['phase'];
+    if (phase == 'SQL_PREPARED') return;
+    if (phase != 'PREPARED') {
+      throw CreationScopeException(CreationScopeFailure.recordMalformed);
+    }
     final tmp = File('${file.path}.tmp');
     try {
       await tmp.writeAsString(
@@ -101,15 +113,22 @@ abstract final class CreationScope {
   /// open 경로용 record 확보 port. 자세한 규칙은 위 문서 참조.
   /// [target]은 정식 경로가 아니어도 된다 — 안에서 정규화한다(부모 부재는
   /// typed 거절, 추정 키 0). 실패는 모두 typed로 던진다(null 합침 0).
-  static Future<CreationGenesisBinding> ensureForOpen(String target) async {
+  /// 시험은 [scopeRoot]로 명시 주입한다(전역 가변 정적 없음).
+  static Future<CreationGenesisBinding> ensureForOpen(
+    String target, {
+    String? scopeRoot,
+  }) async {
     final canonical = await CreationScopeRecord.canonicalize(target);
-    final root = Directory(await CreationScopeRoots.resolve());
+    final root = Directory(scopeRoot ?? await CreationScopeRoots.resolve());
     try {
       await root.create(recursive: true);
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
     }
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
     final bool exists;
     try {
       exists = await file.exists();

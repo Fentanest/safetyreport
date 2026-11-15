@@ -46,53 +46,90 @@ void main() {
     );
   });
 
-  test('루트는 플랫폼 확정 값을 쓰고 시험에서는 주입한다', () async {
-    // 추정 규칙 없음: resolve()는 네이티브 확정값(또는 테스트 주입)만 쓴다.
-    CreationScopeRoots.debugRootOverride = '/tmp/creation-scope-test-root';
+  test('루트는 플랫폼 확정 값만 쓴다 (추정·폴백 0)', () async {
+    // 추정 규칙 없음: Android 채널 확정값만 쓰고, 그 밖은 typed 거절이다.
+    // 시험은 scopeRoot 명시 인자로 주입한다(전역 가변 정적 없음).
+    final dir = await Directory.systemTemp.createTemp('sr_roots_');
     try {
-      expect(await CreationScopeRoots.resolve(), '/tmp/creation-scope-test-root');
-      final f = await CreationScopeRecord.fileFor('/any/target.db');
-      expect(f.path, startsWith('/tmp/creation-scope-test-root/'));
-      expect(f.path, endsWith('.creation-record.json'));
-    } finally {
-      CreationScopeRoots.debugRootOverride = null;
-      CreationScopeRoots.debugReset();
-    }
-    // 주입이 없을 때 데스크탑 호스트는 isolate별 테스트 전용 폴백을 쓴다
-    // (공유 /tmp/no_backup이 아니다).
-    final fallback = await CreationScopeRoots.resolve();
-    expect(fallback, contains('creation-scope'));
-    expect(fallback.contains('/tmp/no_backup/'), isFalse);
-    CreationScopeRoots.debugReset();
-  });
-
-  test('채널 값이 없거나 깨지면 typed 실패한다 (조용한 추정 0)', () async {
-    await expectLater(
-      CreationScopeRoots.resolveWith(() async => null),
-      throwsA(isA<CreationScopeException>()),
-    );
-    await expectLater(
-      CreationScopeRoots.resolveWith(() async => ''),
-      throwsA(isA<CreationScopeException>()),
-    );
-    await expectLater(
-      CreationScopeRoots.resolveWith(
-        () async => throw MissingPluginException(),
-      ),
-      throwsA(isA<CreationScopeException>()),
-    );
-    final dir =
-        await Directory('${await getDatabasesPath()}/resolveWith-ok')
-            .create(recursive: true);
-    try {
+      final scope = '${dir.path}/scope';
+      // 채널 정상: family 경로를 돌려주되 디렉터리를 만들지 않는다(읽기 안전).
       final family = await CreationScopeRoots.resolveWith(
-        () async => dir.path,
+        fetch: () async => dir.path,
+        isAndroid: true,
+        isIOS: false,
       );
       expect(family, endsWith('creation-scope'));
-      expect(Directory(family).existsSync(), isTrue);
+      expect(Directory(family).existsSync(), isFalse);
+      // fileFor 명시 주입: 플랫폼·채널을 보지 않는다.
+      final f = await CreationScopeRecord.fileFor(
+        '/any/target.db',
+        scopeRoot: scope,
+      );
+      expect(f.path, startsWith(scope));
+      expect(f.path, endsWith('.creation-record.json'));
     } finally {
       await dir.delete(recursive: true);
     }
+  });
+
+  test('채널 값이 없거나 깨지면 typed 실패한다 (조용한 추정 0)', () async {
+    Future<void> fails(Future<String?> Function() fetch) async {
+      await expectLater(
+        CreationScopeRoots.resolveWith(
+          fetch: fetch,
+          isAndroid: true,
+          isIOS: false,
+        ),
+        throwsA(isA<CreationScopeException>()),
+      );
+    }
+
+    await fails(() async => null);
+    await fails(() async => '');
+    await fails(() async => throw MissingPluginException());
+  });
+
+  test('iOS는 typed 거절이다 (폴백 0, M10)', () async {
+    // M10(iOS 분기를 폴백으로 바꿈)이 죽는다: 호스트에서 Platform.isIOS를
+    // 만들 수 없으므로 플랫폼 판정은 주입 값으로 시험한다.
+    await expectLater(
+      CreationScopeRoots.resolveWith(
+        fetch: () async => '/native/no-backup',
+        isAndroid: false,
+        isIOS: true,
+      ),
+      throwsA(
+        isA<CreationScopeException>().having(
+          (e) => e.code,
+          'code',
+          CreationScopeFailure.rootUnavailable,
+        ),
+      ),
+    );
+  });
+
+  test('데스크탑 호스트는 typed 거절이다 (폴백 0)', () async {
+    // 제품 resolve()에 테스트 전용 폴백이 없다: Android가 아니면 거절이다.
+    await expectLater(
+      CreationScopeRoots.resolveWith(
+        fetch: () async => '/native/no-backup',
+        isAndroid: false,
+        isIOS: false,
+      ),
+      throwsA(
+        isA<CreationScopeException>().having(
+          (e) => e.code,
+          'code',
+          CreationScopeFailure.rootUnavailable,
+        ),
+      ),
+    );
+    // 제품 resolve()도 데스크탑 호스트(단위 시험 실행 환경)에서 typed 실패다.
+    await expectLater(
+      CreationScopeRoots.resolve(),
+      throwsA(isA<CreationScopeException>()),
+    );
+    CreationScopeRoots.debugReset();
   });
 
   test('format1 라운드트립 + 엄격 거절', () {

@@ -20,7 +20,7 @@ void main() {
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('manifest-recovery-');
     path = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
     UploadPause.current.value = null;
   });
   tearDown(() async {

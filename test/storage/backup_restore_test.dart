@@ -163,7 +163,7 @@ void main() {
         final copy = await File(main).copy('$main.before_import.$i.bak');
         original[copy.path] = await copy.readAsBytes();
       }
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       try {
         await store.db.execute(
           "CREATE TEMP TRIGGER fail_import_dataset BEFORE INSERT ON meta WHEN NEW.key='local_dataset_id' BEGIN SELECT RAISE(ABORT,'synthetic dataset failure'); END",

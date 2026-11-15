@@ -558,6 +558,9 @@ Future<Database> _openReadOnly(String path) =>
 Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   required String communityPath,
   Future<InstallationIdentityRead> Function()? installPort,
+
+  /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+  String? scopeRoot,
 }) async {
   var closeFailed = false;
   Future<void> closeQuietly(Future<void> Function() close) async {
@@ -805,7 +808,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       try {
         final canonical =
             await CreationScopeRecord.canonicalize(communityPath);
-        final recordFile = await CreationScopeRecord.fileFor(canonical);
+        final recordFile = await CreationScopeRecord.fileFor(
+          canonical,
+          scopeRoot: scopeRoot,
+        );
         // namespace 자체가 읽히는지 먼저 확인한다: exists()는 권한 실패를
         // 없음으로 뭉개므로, 디렉터리 목록화로 가독성을 증명한다.
         await recordFile.parent.list().toList();

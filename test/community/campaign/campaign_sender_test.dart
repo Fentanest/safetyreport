@@ -206,7 +206,7 @@ void main() {
     now = DateTime.now().toUtc();
     seq = 100;
     dir = await Directory.systemTemp.createTemp('campaign-sender-');
-    cstore = await CommunityStore.open(
+    cstore = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await cstore.setContext(liveCtx());
     await cstore.setMeta('local_dataset_id', 'local-1');
@@ -762,7 +762,7 @@ void main() {
     // 프로세스 재시작을 흉내낸다: DB를 닫았다 열고 새 store·adapter로 잇는다.
     final path = cstore.path;
     await CommunityStore.closeForTest(path);
-    cstore = await CommunityStore.open(
+    cstore = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     store = campaignSqlFixture(cstore.db);
     await store.init();

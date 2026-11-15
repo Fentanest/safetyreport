@@ -53,7 +53,7 @@ void main() {
           ? null
           : (kakaoId: id, fingerprint: 'fixture', connectedAt: 'fixture');
     };
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await LocalDbService.prepareOfficialAccountChange(
       resetRequired: false,
       targetUsername: 'account-a',

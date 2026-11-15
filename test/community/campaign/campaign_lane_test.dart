@@ -147,7 +147,7 @@ Future<({
   var sends = 0;
   final dir = await Directory.systemTemp.createTemp('campaign-lane-');
   addTearDown(() => dir.delete(recursive: true));
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db', factory: factory ?? databaseFactoryFfi);
   addTearDown(() => CommunityStore.closeForTest(store.path));
   await store.setContext(liveCtx());
@@ -1300,7 +1300,7 @@ void main() {
     // 실제 DB close/reopen 뒤 같은 lane으로 재개한다.
     final path = store.path;
     await CommunityStore.closeForTest(path);
-    final reopened = await CommunityStore.open(
+    final reopened = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     addTearDown(() => CommunityStore.closeForTest(reopened.path));
     var seq = 8600;
@@ -1739,7 +1739,7 @@ void main() {
     // 재시작을 모사한다: DB를 닫고 다시 연다.
     final path = lane.store.path;
     await CommunityStore.closeForTest(path);
-    final reopened = await CommunityStore.open(
+    final reopened = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     addTearDown(() => CommunityStore.closeForTest(reopened.path));
     // 시간 경과를 모사한다: due 시각을 과거로 당긴다.
@@ -1917,7 +1917,7 @@ void main() {
     // 실제 DB close/reopen: campaign head와 pending batch가 남는다.
     final path = lane.store.path;
     await CommunityStore.closeForTest(path);
-    final reopened = await CommunityStore.open(
+    final reopened = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     addTearDown(() => CommunityStore.closeForTest(reopened.path));
     final scope = v3StateScope(

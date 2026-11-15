@@ -118,7 +118,7 @@ class Harness {
   }
 
   Future<void> open() async {
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
     _fence = ProductAuthFence(
       store,
       await store.meta('db_incarnation') ?? 'dbX',

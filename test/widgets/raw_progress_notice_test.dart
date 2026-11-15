@@ -82,7 +82,7 @@ void main() {
     await tester.runAsync(() async {
       tmp = await Directory.systemTemp.createTemp('notice_host');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
       await store.setMeta(
         'client_notice',
         jsonEncode({

@@ -13,7 +13,7 @@ void main() {
   setUpAll(sqfliteFfiInit);
   setUp(() async {
     dir = Directory.systemTemp.createTempSync('sr_upload_progress_');
-    store = await CommunityStore.open(path: '${dir.path}/community.db', factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', path: '${dir.path}/community.db', factory: databaseFactoryFfi);
   });
   tearDown(() async {
     await store.db.close();

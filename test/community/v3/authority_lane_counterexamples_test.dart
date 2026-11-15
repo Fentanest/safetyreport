@@ -134,7 +134,7 @@ void main() {
         key: 'sb_publishable_test',
       ),
     );
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await store.setMeta('local_dataset_id', 'local');
     await store.setMeta('db_incarnation', 'test-db');
     await store.setContext({

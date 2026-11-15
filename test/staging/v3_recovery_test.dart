@@ -48,7 +48,7 @@ void main() {
   late SqlV3State state;
   late Auth auth;
   Future<void> reopen() async {
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

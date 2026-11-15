@@ -14,7 +14,7 @@ import '../support/kakao_owner.dart';
 
 Future<CommunityStore> openStore(Directory dir) async {
   sqfliteFfiInit();
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db', factory: databaseFactoryFfi);
   await store.setContext({
     'contributor_fingerprint': 'fp1',
@@ -148,13 +148,13 @@ void main() {
         final backupPath = '${dir.path}/backup.db';
         await LocalDbService.exportBackup(backupPath);
         // community dataset id 기록.
-        final before = await CommunityStore.open();
+        final before = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final beforeId = await before.localDatasetId();
         await CommunityStore.closeForTest(before.path);
 
         await restoreFreshDb(backupPath);
 
-        final after = await CommunityStore.open();
+        final after = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final afterId = await after.localDatasetId();
         expect(afterId, isNot(equals(beforeId)));
         final history = await after.meta('dataset_history');

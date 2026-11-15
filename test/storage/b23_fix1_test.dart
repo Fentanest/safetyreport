@@ -161,7 +161,7 @@ void main() {
     path = await LocalDbService.getDbPath();
     await LocalDbService.setMeta('committed_before', 'kept');
     await LocalDbService.closeDb();
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', 
       path: '${root.path}/community.db',
       factory: databaseFactoryFfi,
     );

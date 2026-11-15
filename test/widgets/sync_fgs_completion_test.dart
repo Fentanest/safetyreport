@@ -71,7 +71,7 @@ void main() {
     SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
     dir = await Directory.systemTemp.createTemp('sr-d134-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

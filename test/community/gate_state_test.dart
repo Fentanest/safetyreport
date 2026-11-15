@@ -28,7 +28,7 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('gate_state_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     auth = StubAuthService();
     auth.setPhase(CommunityAccountPhase.connected);
     server = FakeAccountServer();

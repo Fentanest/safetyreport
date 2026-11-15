@@ -38,7 +38,7 @@ void main() {
     setUpSecureStorage();
     dir = await Directory.systemTemp.createTemp('copy-followup-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
     oldRefresh = CommunityUploadHooks.refreshServerCompleted;
   });

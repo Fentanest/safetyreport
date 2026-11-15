@@ -28,7 +28,7 @@ void main() {
     sqfliteFfiInit();
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('v3-gen-id-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/c.db'}.scope', 
         path: '${dir.path}/c.db', factory: databaseFactoryFfi);
     await store.setMeta('local_dataset_id', 'local-1');
   });
@@ -75,7 +75,7 @@ void main() {
         store: store, context: ctx(1), owner: 'owner');
     final path = store.path;
     await CommunityStore.closeForTest(path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     expect(
         await resolveUploadRunId(

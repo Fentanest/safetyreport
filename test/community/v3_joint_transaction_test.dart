@@ -48,7 +48,7 @@ void main() {
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('v3-joint-tx-');
     path = '${dir.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     await store.setContext({
       'contributor_fingerprint': 'fp1',
@@ -107,7 +107,7 @@ void main() {
     // 정상 close/reopen: 캐시를 비우고 DB를 닫았다가 다시 연다.
     final reopenedPath = store.path;
     await CommunityStore.closeForTest(reopenedPath);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$reopenedPath.scope', 
         path: reopenedPath, factory: databaseFactoryFfi);
 
     // 세 기록이 모두 살아 있다 (부분 커밋 없음).

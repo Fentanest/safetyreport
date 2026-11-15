@@ -28,7 +28,7 @@ void main() {
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('cloud_avail_test_');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );
@@ -135,7 +135,7 @@ void main() {
     // 같은 store/URL 이라 마감이 남아있다 — 새 store 로 상한 지터를 따로 확인한다.
     final tmp2 = await Directory.systemTemp.createTemp('cloud_avail_test2_');
     addTearDown(() => tmp2.delete(recursive: true));
-    final store2 = await CommunityStore.open(
+    final store2 = await CommunityStore.open(scopeRoot: '${'${tmp2.path}/community.db'}.scope', 
       path: '${tmp2.path}/community.db',
       factory: databaseFactoryFfi,
     );

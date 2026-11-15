@@ -53,7 +53,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('m3b-h-index-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -160,7 +160,7 @@ void main() {
       throwsA(isA<V3StorageWait>()),
     );
     await CommunityStore.closeForTest(store.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

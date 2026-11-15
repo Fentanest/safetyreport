@@ -69,7 +69,19 @@ void main() {
       'category': 'traffic',
     });
     expect(await KakaoLogout.wipesData(gate: null, auth: t), isTrue);
-    expect(await KakaoLogout.run(gate: null, auth: t, wipes: true), isNull);
+    expect(
+      await KakaoLogout.run(
+        gate: null,
+        auth: t,
+        wipes: true,
+        // 명시 주입: 로그아웃 중 지우기 흐름의 community 열기를 시험 루트로 고정.
+        wipe: (r) => LocalDbService.wipeReportData(
+          r,
+          scopeRoot: '${dir.path}/scope',
+        ),
+      ),
+      isNull,
+    );
     expect(await LocalDbService.dbOwner(), isNull);
     expect(await (await LocalDbService.db).query('reports'), isEmpty);
     secure = {CommunityAuthService.sessionKey: _oldSession};

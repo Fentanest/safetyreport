@@ -240,9 +240,16 @@ Future<void> _insertV2(
 }
 
 
-Future<CreationGenesisBinding?> _readScopeRecord(String logicalStore) async {  try {
+Future<CreationGenesisBinding?> _readScopeRecord(
+  String logicalStore, {
+  String? scopeRoot,
+}) async {
+  try {
     final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
     if (!await file.exists()) return null;
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     if (decoded == null) return null;

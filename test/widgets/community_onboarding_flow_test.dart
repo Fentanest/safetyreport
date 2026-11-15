@@ -424,7 +424,7 @@ void revokePendingOnboardingTests() {
       sqfliteFfiInit();
       tmp = await Directory.systemTemp.createTemp('onb_revoke');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     });
     final gate = CommunityGate(
       checkDataOwner: ownerOk,
@@ -483,7 +483,7 @@ void revokePendingOnboardingTests() {
       sqfliteFfiInit();
       tmp = await Directory.systemTemp.createTemp('onb_revoke');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     });
     final gate = CommunityGate(
       checkDataOwner: ownerOk,
@@ -537,7 +537,7 @@ void revokePendingOnboardingTests() {
       sqfliteFfiInit();
       tmp = await Directory.systemTemp.createTemp('onb_revoke_other');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     });
     final gate = CommunityGate(
       checkDataOwner: ownerOk,

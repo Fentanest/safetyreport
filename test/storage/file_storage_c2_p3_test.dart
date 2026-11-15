@@ -205,7 +205,7 @@ void main() {
       final input = File('${root.path}/input.db')..writeAsStringSync('new');
       File(path).writeAsStringSync('old');
       File('$path-wal').writeAsStringSync('uncheckpointed');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', 
         path: '${root.path}/community.db',
       );
       try {

@@ -71,7 +71,7 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
     dir = await Directory.systemTemp.createTemp('d133-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -167,7 +167,7 @@ void main() {
       await store.db.execute('DROP TABLE previous_runs');
       await store.setMeta('schema_version', '4');
       await CommunityStore.closeForTest(store.path);
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfiNoIsolate,
       );

@@ -101,7 +101,7 @@ void main() {
     sqfliteFfiInit();
     auth = FakeAuth();
     final dir = await newTempDir();
-    cs = await CommunityStore.open(path: '${dir.path}/c.db', factory: databaseFactoryFfi);
+    cs = await CommunityStore.open(scopeRoot: '${'${dir.path}/c.db'}.scope', path: '${dir.path}/c.db', factory: databaseFactoryFfi);
     h = Harness.fromDb(dir, cs.db);
     await h.initTables();
     await cs.setMeta('local_dataset_id', _local);

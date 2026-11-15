@@ -142,7 +142,7 @@ void main() {
     await loadGoldenFonts();
     tmp = await Directory.systemTemp.createTemp('rebuild_bg_widget_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );

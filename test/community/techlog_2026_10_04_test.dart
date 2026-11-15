@@ -104,7 +104,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       tmp = await Directory.systemTemp.createTemp('techlog_gate_test');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
         path: dbPath,
         factory: databaseFactoryFfi,
       );

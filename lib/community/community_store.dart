@@ -191,6 +191,9 @@ class CommunityStore {
     String? path,
     DatabaseFactory? factory,
     CommunityCreation? creation,
+
+    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    String? scopeRoot,
   }) async {
     final resolved =
         path ?? p.join(await getDatabasesPath(), communityStoreFileName);
@@ -216,16 +219,16 @@ class CommunityStore {
         if (journal != null &&
             journal.phase != PublicationPhase.published &&
             journal.format != 1) {
-          if (await _creationOpFor(resolved) == null) {
+          if (await _creationOpFor(resolved, scopeRoot: scopeRoot) == null) {
             throw StateError('원 생성 기록 없이 끊긴 발행을 이어하지 않았어요.');
           }
         }
         // 원 생성 record 확보 (optlink-4.9 §3: PREPARED persist 뒤에 첫 파일).
         // 실패하면 typed로 그대로 던진다(추정 생성 0). Opus open-path hunk에서
         // 부르기로 한 호출을 OWNER 파일에서 이행한다(총괄 재배정).
-        await CreationScope.ensureForOpen(resolved);
+        await CreationScope.ensureForOpen(resolved, scopeRoot: scopeRoot);
       }
-      await _recoverInterruptedPublication(resolved);
+      await _recoverInterruptedPublication(resolved, scopeRoot: scopeRoot);
       final f = factory ?? databaseFactory;
       final db = await openAppDatabase(
         resolved,
@@ -243,6 +246,7 @@ class CommunityStore {
         await store._migrate(
           resolved: resolved,
           creation: creation ?? const CommunityCreation.unspecified(),
+          scopeRoot: scopeRoot,
         );
         return store;
       } catch (_) {
@@ -269,7 +273,10 @@ class CommunityStore {
   /// owner primitive에 이어하기를 맡기고, 파손된 기록·거절이면 그대로
   /// throw한다(열지 않는다). 이 검사는 읽기 전용이며, 게시의 마무리는
   /// primitive가 같은 작업 기록으로만 한다.
-  static Future<void> _recoverInterruptedPublication(String resolved) async {    final journalPath = PublishPaths.journalFor(resolved);
+  static Future<void> _recoverInterruptedPublication(
+    String resolved, {
+    String? scopeRoot,
+  }) async {    final journalPath = PublishPaths.journalFor(resolved);
     final record = await PublicationJournal.read(journalPath);
     if (record == null || record.phase == PublicationPhase.published) return;
     // 고정 namespace 강제: journal이 가리키는 target·stage가 이 파일의
@@ -283,7 +290,7 @@ class CommunityStore {
     // format1 저널은 record 이전 시대의 것으로 기존 경로를 그대로 둔다.
     String? creationOp;
     if (record.format != 1) {
-      creationOp = await _creationOpFor(resolved);
+      creationOp = await _creationOpFor(resolved, scopeRoot: scopeRoot);
       if (creationOp == null) {
         throw StateError('원 생성 기록 없이 끊긴 발행을 이어하지 않았어요.');
       }
@@ -302,10 +309,16 @@ class CommunityStore {
   }
 
   /// record의 creationOperationId를 읽는다. 없거나·읽히지 않거나·위조면 null.
-  static Future<String?> _creationOpFor(String resolved) async {
+  static Future<String?> _creationOpFor(
+    String resolved, {
+    String? scopeRoot,
+  }) async {
     try {
       final canonical = await CreationScopeRecord.canonicalize(resolved);
-      final file = await CreationScopeRecord.fileFor(canonical);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot,
+      );
       if (!await file.exists()) return null;
       final decoded = CreationScopeRecord.decode(await file.readAsString());
       if (decoded == null) return null;
@@ -325,6 +338,7 @@ class CommunityStore {
   Future<void> _migrate({
     required String resolved,
     required CommunityCreation creation,
+    String? scopeRoot,
   }) async {
     for (final sql in [..._schema, ...backfillSchema]) {
       await db.execute(sql);
@@ -337,7 +351,7 @@ class CommunityStore {
       if (rows.isEmpty) {
         await tx.insert('meta', {'key': 'schema_version', 'value': '1'});
         // UUID D는 record binding이 있으면 그것을 쓰고, 없으면 새로 민팅한다.
-        final binding = await _readScopeRecord(resolved);
+        final binding = await _readScopeRecord(resolved, scopeRoot: scopeRoot);
         await tx.insert('meta', {
           'key': 'local_dataset_id',
           'value': binding?.dbUuid ?? newUuidV4(),
@@ -367,7 +381,10 @@ class CommunityStore {
     if (version == 1 && mintedV2) {
       // 이 열기에서 v2를 민팅했을 때만 record를 SQL_PREPARED로 전진시킨다.
       // legacy(바인딩 없음)는 건드리지 않는다. 실패는 그대로 던진다(P2-3).
-      await CreationScope.advanceRecordToSqlPrepared(resolved);
+      await CreationScope.advanceRecordToSqlPrepared(
+        resolved,
+        scopeRoot: scopeRoot,
+      );
     }
     for (var step = version + 1; step <= communityStoreSchemaVersion; step++) {
       await transaction((tx) async {

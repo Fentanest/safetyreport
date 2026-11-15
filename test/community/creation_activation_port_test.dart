@@ -28,14 +28,12 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_activation_');
     await databaseFactory.setDatabasesPath(dir.path);
-    // 시험 전용 명시 루트: 공유 경로를 쓰지 않는다.
+    // 시험 전용 명시 루트: 자기 임시 폴더를 만들고(tearDown에서 지움)
+    // 매 호출에 명시 인자로 넘긴다(전역 가변 정적 없음).
     scopeRoot = await Directory('${dir.path}/iso-scope').create();
-    CreationScopeRoots.debugRootOverride = scopeRoot.path;
   });
 
   tearDownAll(() async {
-    CreationScopeRoots.debugRootOverride = null;
-    CreationScopeRoots.debugReset();
     await dir.delete(recursive: true);
   });
 
@@ -92,7 +90,7 @@ void main() {
 
   Future<void> writeScopeRecord(String path, {bool published = false}) async {
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
@@ -111,7 +109,7 @@ void main() {
   test('acquire는 없는 record를 거절한다', () async {
     final path = await freshTarget('absent');
     await expectLater(
-      const FileCreationActivationPort().acquire(
+      FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
         logicalStore: path,
         controlBootstrap: 'bootstrap-1',
       ),
@@ -127,8 +125,8 @@ void main() {
 
   test('observe는 PREPARED를 보고한다', () async {
     final path = await freshTarget('prepared');
-    await CreationScope.ensureForOpen(path);
-    final guard = await const FileCreationActivationPort().acquire(
+    await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
@@ -145,8 +143,8 @@ void main() {
 
   test('pinActivating은 PUBLISHED 전에는 거절한다', () async {
     final path = await freshTarget('notpub');
-    await CreationScope.ensureForOpen(path);
-    final guard = await const FileCreationActivationPort().acquire(
+    await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
@@ -170,7 +168,7 @@ void main() {
     final path = await freshTarget('full');
     await seedDb(path);
     await writeScopeRecord(path);
-    final guard = await const FileCreationActivationPort().acquire(
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
@@ -203,7 +201,7 @@ void main() {
     final path = await freshTarget('otherbind');
     await seedDb(path);
     await writeScopeRecord(path, published: true);
-    final guard = await const FileCreationActivationPort().acquire(
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
@@ -232,7 +230,7 @@ void main() {
     final path = await freshTarget('nopersist');
     await seedDb(path);
     await writeScopeRecord(path, published: true);
-    final guard = await const FileCreationActivationPort().acquire(
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
@@ -257,13 +255,13 @@ void main() {
     // P1-1 fail-first: acquire 뒤에도 별도 프로세스가 record 잠금을 잡을 수
     // 있으면 exclusion이 없다. 오늘은 ACQUIRED(푼 것과 같음)로 실패한다.
     final path = await freshTarget('lockheld');
-    await CreationScope.ensureForOpen(path);
-    final guard = await const FileCreationActivationPort().acquire(
+    await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final recordFile = await CreationScopeRecord.fileFor(canonical);
+    final recordFile = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
     final lockFile = creationScopeLockFile(recordFile);
     try {
       expect(await tryExternalLock(lockFile.path), 'BLOCKED');
@@ -277,13 +275,13 @@ void main() {
     // P3: acquire 뒤 lock 파일을 지우면(다른 프로세스가 새 잠금을 조용히
     // 잡을 수 있는 상태) 다음 observe가 creation_lock_changed로 거절한다.
     final path = await freshTarget('lockgone');
-    await CreationScope.ensureForOpen(path);
-    final guard = await const FileCreationActivationPort().acquire(
+    await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
+    final guard = await FileCreationActivationPort(scopeRoot: scopeRoot.path).acquire(
       logicalStore: path,
       controlBootstrap: 'bootstrap-1',
     );
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final recordFile = await CreationScopeRecord.fileFor(canonical);
+    final recordFile = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
     final lockFile = creationScopeLockFile(recordFile);
     try {
       expect(await lockFile.exists(), isTrue);
