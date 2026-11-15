@@ -1,4 +1,4 @@
-> **Current: optlink-4.9.1 under narrow review** (`x-reviewStatus` REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D252_TRANSFER_BOUNDARY):
+> **Current: optlink-4.9.1 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257):
 > D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
 > native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
 > (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog
