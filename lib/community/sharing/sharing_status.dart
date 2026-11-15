@@ -12,6 +12,12 @@ import '../community_store.dart';
 /// - `allowed`: 서버가 유효한 동의·연결을 확인함.
 /// - `denied`: 서버가 동의 없음·철회·정지를 확인함.
 /// - `unknown`: 서버에 묻지 않았거나(미선택), 확인할 수 없음(오류·세션 없음).
+///
+/// [denied]와 [unknown]은 다르다. [denied]는 "서버가 비활성이라고 답함"이고,
+/// [unknown]은 "서버 판정 불가(장애·예외·시간 초과·세션 없음)"다. 모름을 비활성으로
+/// 추정하지 않는다: 정리·제거·안내는 [denied]에서만 하고, [unknown]에서는
+/// 다음 확인에 맡긴다(D225). 전송 허가([SharingStatus.isSharingActive])는
+/// 모름이면 닫힌다 — "지금 서버로 보내도 되는가"의 거절 문이다.
 enum SharingServerDecision { allowed, denied, unknown }
 
 /// community.db meta 행 키: 로컬 관측 근거 한 덩어리(JSON).
@@ -48,8 +54,7 @@ final class LocalCaptureOrigin {
     this.revocationRevision = 0,
   });
 
-  const LocalCaptureOrigin.none()
-    : this._(kind: LocalCaptureOriginKind.none);
+  const LocalCaptureOrigin.none() : this._(kind: LocalCaptureOriginKind.none);
 
   const LocalCaptureOrigin.unavailable()
     : this._(kind: LocalCaptureOriginKind.unavailable);
@@ -192,6 +197,7 @@ Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
   if (rows.isEmpty) return const LocalCaptureOrigin.none();
   return LocalCaptureOrigin.parseStored(rows.single['value']);
 }
+
 /// 공유 상태 판정 결과.
 ///
 /// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
@@ -224,10 +230,80 @@ typedef SharingServerCheck = Future<SharingServerDecision> Function();
 /// 미선택이면 206 요청·공유 worker 예약·native 제어 bootstrap을 시작하지
 /// 않는다 — 이 서비스의 [mayQueryServer]/[check]가 그 판단의 유일한 입구다.
 ///
+/// 세 값의 뜻(D225): `allowed` = 서버가 허용을 확인함. `denied` = 서버가
+/// 비활성을 확인함(정리·제거·안내는 여기서만). `unknown` = 묻지 않았거나
+/// 확인할 수 없음(다음 확인에 맡김, 비활성으로 추정하지 않음).
+/// [isSharingActive]는 전송 허가 전용 bool이다 — 모름이면 닫힌다.
+///
+
 /// 기존 동의 사용자(업데이트만으로 재동의 없음)는 [priorConsentEvidence]로
 /// 이미 있던 동의 증거(예: ConsentHistory)를 읽는다. 값을 전부 ok로 바꾸는
 /// migration은 하지 않는다.
-class SharingStatusService {
+/// 수집 판정에 필요한 로컬 읽기만 가진 좁은 형(D235).
+///
+/// 공식 상세를 받기 전에 "이 관측을 어느 원 grant로 남길까"를 정하는 데만 쓴다:
+/// 서버를 물어도 되는가(로컬 선택 기록), 폰에 기록된 최종 동의 근거, 저장 트랜잭션
+/// 안의 재대조. 서버 판정(`check()`)·전송 허가가 없으므로 이 형으로는 전송·업로드
+/// 경로(`SharingStatusService`를 받는 곳)에 넘길 수 없다.
+abstract interface class LocalCaptureJudge {
+  Future<bool> mayQueryServer();
+
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  });
+
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  });
+}
+
+/// 수집 실행이 공유 판정 없이 개인만 저장하는 이유(닫힌 형, D235·검수 P2-2).
+/// 진단·작업 기록에는 [code]만 남긴다.
+enum PersonalOnlyReason {
+  /// 공용 저장소(community.db)를 열지 못해 이 isolate에서 판정 원천을 만들 수 없다.
+  storeUnavailable('store_unavailable'),
+
+  /// 전체 재동기화가 공유 사본을 새로 만들지 못했다. 이번 실행의 개인 저장은
+  /// 계속하고, 공유 관측은 남기지 않는다(재시도 의도는 남는다).
+  datasetRotationFailed('dataset_rotation_failed');
+
+  const PersonalOnlyReason(this.code);
+  final String code;
+}
+
+/// "이번 수집은 공유 판정 없이 개인만 저장한다"는 명시 값. 판정 인자가 비어
+/// 있을 수 없게 한 자리(non-null)에 null 대신 넘긴다 — 미배선은 컴파일 오류가 되고,
+/// 개인만 도는 실행은 반드시 이유를 갖는다.
+///
+/// 이 값의 실행은 공유 쪽을 정하지 않는다(`LocalCaptureDraft.undetermined`):
+/// 개인 저장은 하고 공유 재시도 의도는 남긴다. 연동 안 함으로 추정하지 않는다.
+/// 판정이 없으므로 판정 메서드를 부르면 오류다(부르는 쪽이 이 형을 먼저 가른다).
+final class PersonalOnlyCapture implements LocalCaptureJudge {
+  const PersonalOnlyCapture(this.reason);
+
+  final PersonalOnlyReason reason;
+
+  Never _noJudge() => throw StateError('personal_only_capture:${reason.code}');
+
+  @override
+  Future<bool> mayQueryServer() async => _noJudge();
+
+  @override
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  }) async => _noJudge();
+
+  @override
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  }) async => _noJudge();
+}
+
+class SharingStatusService implements LocalCaptureJudge {
   SharingStatusService({
     SharingServerCheck? serverCheck,
     Future<bool> Function()? priorConsentEvidence,
@@ -260,6 +336,7 @@ class SharingStatusService {
   /// 서버(206)에 물어도 되는가. 선택했거나, 전에 유효 동의가 있었을 때만 true.
   /// 로컬 증거를 읽지 못하면 예외를 그대로 낸다 — 조용히 false로 덮지 않는다.
   /// 호출자는 DB 고장 보호(다른 주인·격리·파일 손상)의 기존 경로로 다룬다.
+  @override
   Future<bool> mayQueryServer() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(AppPrefsKeys.sharingSelected) == true) return true;
@@ -323,15 +400,14 @@ class SharingStatusService {
   /// [mayQueryServer]로는 이 판정을 대신하지 않는다(지도 버튼만 눌러도
   /// mayQuery는 true가 된다). 전송 갈래가 정부 fetch 전에 이 값을 고정해
   /// 저장 경로에 넘긴다.
+  @override
   Future<LocalCaptureOrigin> readLocalCaptureOrigin({
     String? currentOwnerId,
     String? currentLocalDatasetId,
   }) async {
     try {
       final reader = _captureOriginReader;
-      final origin = reader != null
-          ? await reader()
-          : await _readFromStore();
+      final origin = reader != null ? await reader() : await _readFromStore();
       if (!origin.isKnownGrant) return origin;
       if ((currentOwnerId != null && currentOwnerId != origin.ownerId) ||
           (currentLocalDatasetId != null &&
@@ -359,6 +435,7 @@ class SharingStatusService {
   ///   (scope 없는 관측을 새 grant로 재라벨하지 않는다).
   /// - 로컬을 읽지 못하면 `unavailable`(none으로 치환하지 않는다).
   /// - 연결·epoch만 갱신됐으면 원 grant를 유지한다(새 binding으로 덮지 않는다).
+  @override
   Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
     LocalCaptureOrigin original, {
     DatabaseExecutor? executor,

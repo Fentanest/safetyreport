@@ -35,6 +35,7 @@ import 'upload_hooks.dart';
 import 'upload_pause.dart';
 import 'update_requirement.dart';
 import 'backfill_progress.dart';
+import 'raw_backfill_runtime.dart';
 import 'package:flutter/foundation.dart' show VoidCallback;
 
 /// 포그라운드 uploader 용 게이트 어댑터: 새 작업은 60초 이내 재검증(plan §6.1).
@@ -235,6 +236,15 @@ class CommunityWiring {
     CommunityUploadHooks.registerBackgroundJobs = () async {
       if (!await _mayRunSharingBusiness()) return;
       MaintenanceService.resumeForAccount();
+      // 원문 보충(같은 grant만)의 앱 화면 진입. 화면 흐름과 같은 공유 판정 서비스로
+      // 시작하고, start가 보관하는 진입을 '다시 시도'·앱 복귀 깨우기가 그대로 쓴다.
+      // 실제 실행 여부는 run이 그 서비스의 활성 판정으로 정한다(판정 불가는 비활성으로
+      // 바꾸지 않는다). 새 grant로 가는 길은 D206 전체 동기화뿐이다(D217).
+      await RawBackfillRuntime.start(
+        store,
+        () async => (await communityGate.requireFresh()).canEnter,
+        sharing: _sharingService(),
+      );
       await schedule.registerBackgroundJobs();
       await _recoverPendingSharing?.call();
       // 진행 보고(4-1) ① 앱 시작·게이트 통과 뒤 1회 + 사용자 조치 알림 판단(8절).
@@ -243,6 +253,7 @@ class CommunityWiring {
       installPump();
     };
     CommunityUploadHooks.cancelBackgroundJobs = () async {
+      RawBackfillRuntime.stop();
       CommunityUploadController.instance.stop();
       await schedule.cancelBackgroundJobs();
     };
@@ -291,11 +302,20 @@ class CommunityWiring {
         runUpload: uploader.requestCommunityUpload,
       );
       await _recoverPendingSharing?.call();
+      // 같은 grant 원문 보충을 이어 간다(앱 화면 게이트 확인으로).
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: () async => (await communityGate.requireFresh()).canEnter,
+        sharing: _sharingService(),
+      );
       CommunityUploadController.instance.wake('recovery');
     };
     CommunityUploadHooks.resendFineEstimate = () async {
       if (!await _mayRunSharingBusiness()) return;
-      await resendFineEstimateIfNeeded(store: store);
+      await resendFineEstimateIfNeeded(
+        store: store,
+        sharing: _sharingService(),
+      );
     };
     CommunityUploadHooks.onContributionsDeleted = () =>
         completed.applyPendingDeletion(store: store); // 남은 표시 없음 = true
@@ -334,6 +354,8 @@ class CommunityWiring {
     final g = gate;
     if (g == null || !g.isWriter) return;
     unawaited(_wakeAllowedUpload('recovery'));
+    // 점검이 끝났거나 잠금이 풀리면 보관된 원문 보충 진입도 깨운다(start 전·stop 뒤면 noEntry).
+    RawBackfillRuntime.wake();
   }
 
   static Future<void> _requireSharingBusiness() async {

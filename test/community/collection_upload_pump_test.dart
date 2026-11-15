@@ -8,6 +8,7 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'sharing_fixture.dart';
 import 'v3/normal_source_fixture.dart';
+import '../support/capture_judge.dart';
 
 class _Probe implements CommunityUploader {
   _Probe(this.run);
@@ -99,7 +100,7 @@ void main() {
       CommunityUploadHooks.wakeUpload = (_) =>
           throw StateError('legacy fallback forbidden');
       await SyncOperationAdmission.runPersonal(
-        () => SyncEngine.withCollectionUploadPump(() async {
+        () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
           final lease = await f.store.leaseRow('personal_sync');
           // This is the normal store boundary's wake hook. The real permit comes
           // from the wrapper's FLOW owner, never a caller-created token.

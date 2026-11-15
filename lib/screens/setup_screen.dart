@@ -5,16 +5,19 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/report/setup_progress_reporter.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
+import '../services/local_owner/local_owner_identity.dart';
 import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
+import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/pending_standalone_credentials.dart';
 import '../services/server_connection_service.dart';
 import '../services/standalone_auth_service.dart';
@@ -33,6 +36,7 @@ class SetupScreen extends StatefulWidget {
     this.accountRecovery = false,
     this.offerKakaoSwitch = false,
     this.credentials,
+    this.localOwnerIdentity,
   });
 
   /// 첫 화면(로그인, [onModeSelected] 있음)에서는 입력한 Standalone 자격을 여기에 메모리로만 남긴다.
@@ -44,6 +48,21 @@ class SetupScreen extends StatefulWidget {
 
   /// official_account_taken: 다른 카카오 계정으로 다시 로그인하는 버튼을 보인다.
   final bool offerKakaoSwitch;
+
+  /// 직접 카카오 주인 확인. 비우면 제품 확인자 [DirectKakaoOwner.instance]를 쓴다.
+  /// 시험은 이 인자로 가짜(또는 가짜 backend의 실제 확인자)를 넣는다. 주입 자리는
+  /// 이 인자 하나다.
+  final LocalOwnerIdentity? localOwnerIdentity;
+
+  /// 테스트에서만: 폰 DB 주인 대조·기록을 바꿔 끼운다. null 이면 실제 [LocalDbService].
+  /// 위젯 시험(FakeAsync zone)에서 실제 SQLite I/O가 멈추는 것을 피한다.
+  /// 실제 DB 동작은 `test/storage/account_owner_test.dart`가 맡는다.
+  @visibleForTesting
+  static Future<String> Function(String memberId)? ownerCheckOverride;
+
+  /// 테스트에서만: 빈 주인의 기록을 바꿔 끼운다. null 이면 실제 [LocalDbService].
+  @visibleForTesting
+  static Future<String> Function(String memberId)? ownerAdoptOverride;
   final AppMode? initialMode;
   final ValueChanged<AppMode>? onModeSelected;
 
@@ -58,6 +77,10 @@ class SetupScreen extends StatefulWidget {
 
 class _SetupScreenState extends State<SetupScreen> {
   late _Step _step;
+
+  /// 주인 확인자: 위젯 인자, 없으면 제품 확인자.
+  LocalOwnerIdentity get _ownerIdentity =>
+      widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
 
   @override
   void initState() {
@@ -74,7 +97,9 @@ class _SetupScreenState extends State<SetupScreen> {
         widget.initialMode == AppMode.standalone &&
         carried != null &&
         !carried.isEmpty) {
-      // 게이트·권한을 지난 뒤: 처음 입력한 값으로 로그인을 한 번만 자동 실행한다. 실패하면 값이 채워진 채 화면에 남는다.
+      // 게이트·권한을 지난 뒤: 처음 입력한 값으로 이어서 진행한다.
+      // 첫 화면에서 공식 로그인까지 마쳤으면 다시 로그인하지 않고 주인 번호가
+      // 그대로인지(비대화식)만 확인한 뒤 설정을 적용한다. 다르면 전체를 다시 한다.
       _usernameController.text = carried.username;
       _passwordController.text = carried.password;
       _phoneController.text = carried.phone;
@@ -82,7 +107,11 @@ class _SetupScreenState extends State<SetupScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         try {
-          await _loginStandalone();
+          if (carried.officialLoginDone) {
+            await _applyCarriedLogin();
+          } else {
+            await _loginStandalone();
+          }
         } finally {
           carried.clear();
           if (mounted && _loading) setState(() => _loading = false);
@@ -107,6 +136,12 @@ class _SetupScreenState extends State<SetupScreen> {
   final _phoneController = TextEditingController();
   bool _obscurePw = true;
   bool _loading = false;
+
+  /// 직접 카카오 주인 확인 중인가(공식 로그인 성공 뒤, 설정 적용 전).
+  bool _verifyingOwner = false;
+
+  /// 주인 단계에서 멈춘 이유(취소·실패·불일치). 건너뛰기 버튼은 두지 않는다.
+  String? _ownerError;
 
   /// 로그인 뒤 대기 DB 가져오기 중(버튼 문구용).
   bool _importing = false;
@@ -257,13 +292,24 @@ class _SetupScreenState extends State<SetupScreen> {
       return;
     }
     if (widget.onModeSelected != null) {
-      // 입력값은 메모리에만 남겨 게이트 뒤 자동 로그인에 쓴다(디스크 저장 없음).
-      widget.credentials?.set(
-        username: username,
-        password: password,
-        phone: rawPhone,
-      );
-      widget.onModeSelected!(AppMode.standalone);
+      // 첫 화면의 버튼은 실제 공식 인증을 바로 수행한다. 성공하면 주인 확인까지
+      // 마친 뒤 메모리 자격과 함께 다음 단계로 넘긴다(디스크 저장 없음).
+      // 카카오 확인·기존 DB 소유 검증 전에는 수집·설정 적용을 시작하지 않는다.
+      setState(() {
+        _loading = true;
+        _errorMessage = null;
+      });
+      try {
+        await _doOfficialLogin(username, password);
+        if (!mounted) return;
+        await _proceedAfterOfficialLogin(username, password, rawPhone);
+      } catch (e) {
+        if (mounted) {
+          setState(() => _errorMessage = describeLoginFailure(e));
+        }
+      } finally {
+        if (mounted) setState(() => _loading = false);
+      }
       return;
     }
     setState(() {
@@ -271,75 +317,9 @@ class _SetupScreenState extends State<SetupScreen> {
       _errorMessage = null;
     });
     try {
-      final loginOverride = SetupScreen.standaloneLoginOverride;
-      // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
-      unawaited(
-        SetupProgressReporter.report(
-          stage: 'official_login_started',
-          mode: 'standalone',
-        ),
-      );
-      try {
-        if (loginOverride != null) {
-          await loginOverride(username, password);
-        } else {
-          await StandaloneAuthService.login(username, password);
-        }
-      } catch (e) {
-        unawaited(
-          SetupProgressReporter.report(
-            stage: 'official_login_failed',
-            reason: officialLoginFailureReason(e),
-            mode: 'standalone',
-          ),
-        );
-        rethrow;
-      }
-      unawaited(
-        SetupProgressReporter.report(
-          stage: 'official_login_ok',
-          mode: 'standalone',
-        ),
-      );
+      await _doOfficialLogin(username, password);
       if (!mounted) return;
-      final provider = context.read<ReportProvider>();
-      final messenger = ScaffoldMessenger.of(context);
-      // 모드 전환 시 settings_screen 이 저장한 pending_db_import 를 Standalone 모드를 켜기 **전에** 적용한다
-      // (Client → Standalone 의 '서버 DB 변환' 또는 '백업 파일 사용' 선택 결과, SQ-B03).
-      // setStandaloneConfig 가 먼저면 루트가 곧바로 게이트 통과 흐름(drain·자동 동기화·초기화 판정)을 시작해
-      // 빈 DB 에 먼저 쓰거나 가져오기를 "작업 중"으로 거절시킬 수 있다. 모드가 꺼진 동안에는 그런 작업이 없다.
-      if (await PendingDbImportAction.read() != null) {
-        await provider.prepareStandaloneAccount(
-          username,
-          confirmAccountReset: () => confirmOfficialAccountReset(context),
-        );
-      }
-      final imported = await _applyPendingDbImport();
-      if (imported.status == PendingDbImportStatus.kept) {
-        // 결정을 받지 못했다(화면이 닫힘 등). 대기 작업을 남기고 모드도 켜지 않는다 — 다음 로그인에서 다시 시도.
-        if (mounted) {
-          setState(
-            () => _errorMessage =
-                'DB 가져오기를 마치지 못해 직접 쓰는 방식을 켜지 않았어요. 다시 로그인하면 다시 시도해요.',
-          );
-        }
-        return;
-      }
-      // 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게, Standalone 을 켜서 동기화·대기열
-      // 처리가 시작되기 **전에** 한 번만 알린다(표시를 먼저 지워 다시 뜨지 않게).
-      await _maybeShowPcRestoreHint(imported.status);
-      if (!mounted) return;
-      await provider.setStandaloneConfig(
-        username,
-        phoneNumber: phoneNumber,
-        confirmAccountReset: () => confirmOfficialAccountReset(context),
-      );
-      _showImportOutcome(messenger, imported);
-      if (imported.status == PendingDbImportStatus.applied) {
-        unawaited(provider.refreshAll());
-      }
-      // 설정 저장 후 루트가 다음 화면을 선택한다.
-      _finishSetup();
+      await _proceedAfterOfficialLogin(username, password, rawPhone);
     } catch (e, st) {
       if (isDbFailure(e)) {
         await DbFailureDiagnostics.record(
@@ -359,6 +339,257 @@ class _SetupScreenState extends State<SetupScreen> {
         });
       }
     }
+  }
+
+  /// 설정 단계 보고(공식 로그인 시작·실패·성공). 공유 판정 문 뒤에만 둔다 —
+  /// 미선택 폰에서는 옛 206 세션(토큰)이 남아 있어도 206 요청 0(P2-4).
+  /// 판정을 읽지 못하면 보내지 않는다(false로 덮지 않음).
+  Future<void> _reportSetupStage(String stage, {String? reason}) async {
+    try {
+      if (!await SharingScope.mayQueryServer()) return;
+    } catch (_) {
+      return;
+    }
+    await SetupProgressReporter.report(
+      stage: stage,
+      reason: reason,
+      mode: 'standalone',
+    );
+  }
+
+  /// 실제 안전신문고 로그인 한 번(토큰·암호 저장 포함). 성공·실패를 설정 단계 보고에 남긴다.
+  /// 새 로그인 후보가 기존 설정과 섞이지 않게, 이어지는 주인 확인·설정 적용은
+  /// 기존 credentialGeneration·계정 변경 보호 구간(`prepareStandaloneAccount`) 안에서
+  /// 확정·취소한다. 실패한 후보의 토큰은 남기지 않는다.
+  Future<void> _doOfficialLogin(String username, String password) async {
+    final loginOverride = SetupScreen.standaloneLoginOverride;
+    // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
+    // 공유 판정 문 뒤에만 보낸다(P2-4a).
+    unawaited(_reportSetupStage('official_login_started'));
+    try {
+      if (loginOverride != null) {
+        await loginOverride(username, password);
+      } else {
+        await StandaloneAuthService.login(username, password);
+      }
+    } catch (e) {
+      unawaited(
+        _reportSetupStage(
+          'official_login_failed',
+          reason: officialLoginFailureReason(e),
+        ),
+      );
+      rethrow;
+    }
+    unawaited(_reportSetupStage('official_login_ok'));
+  }
+
+  /// 공식 로그인 성공 뒤: 직접 카카오 주인 확인 → 주인 기록 → 설정 적용(첫 화면이면 메모리 전달).
+  /// 주인 확인 전에는 수집·설정 적용을 시작하지 않는다. 취소·실패는 이 단계에서
+  /// 다시 시도한다(건너뛰기 없음, 기존 자료 삭제 0).
+  Future<void> _proceedAfterOfficialLogin(
+    String username,
+    String password,
+    String rawPhone,
+  ) async {
+    final memberId = await _verifyOwnerAndRecord(username);
+    if (memberId == null || !mounted) return;
+    if (widget.onModeSelected != null) {
+      widget.credentials?.set(
+        username: username,
+        password: password,
+        phone: rawPhone,
+        officialLoginDone: true,
+        ownerMemberId: memberId,
+      );
+      widget.onModeSelected!(AppMode.standalone);
+      return;
+    }
+    await _applyOfficialConfig(username, rawPhone);
+  }
+
+  /// 두 번째 화면 자동 진행: 첫 화면에서 공식 로그인까지 마쳤으면 다시 로그인하지 않고
+  /// 주인 번호가 그대로인지(비대화식)만 확인한 뒤 설정을 적용한다. 다르면 전체를 다시 한다.
+  Future<void> _applyCarriedLogin() async {
+    final carried = widget.credentials;
+    if (carried == null || carried.isEmpty) return;
+    final identity = _ownerIdentity;
+    String? current;
+    try {
+      current = await identity.currentKakaoId();
+    } catch (_) {
+      current = null;
+    }
+    if (!mounted) return;
+    if (carried.officialLoginDone &&
+        carried.username == _usernameController.text.trim() &&
+        carried.ownerMemberId.isNotEmpty &&
+        carried.ownerMemberId == current) {
+      await _applyOfficialConfig(carried.username, carried.phone);
+      return;
+    }
+    await _loginStandalone();
+  }
+
+  /// 직접 카카오 주인 확인 + 폰 DB 주인 대조·기록. 성공하면 주인 번호를 돌려준다.
+  /// 실패·취소·불일치면 화면에 이유를 보이고 null 을 돌려준다(호출자는 머문다).
+  /// 진행 중에 아이디 입력이 바뀌면 결과를 버린다. 불일치·기록 실패 때 후보 토큰은
+  /// 지운다 — 다른 계정의 토큰을 기존 설정과 섞지 않는다. 일시 실패는 토큰을 남기고
+  /// 다시 시도한다.
+  Future<String?> _verifyOwnerAndRecord(String username) async {
+    final attempted = username.trim();
+    final identity = _ownerIdentity;
+    setState(() {
+      _verifyingOwner = true;
+      _ownerError = null;
+    });
+    try {
+      final result = await identity.verify();
+      if (!mounted || _usernameController.text.trim() != attempted) return null;
+      switch (result) {
+        case LocalOwnerVerified(:final memberId):
+          final verdict =
+              await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+                  LocalDbService.checkOwner(memberId));
+          if (!mounted || _usernameController.text.trim() != attempted) {
+            return null;
+          }
+          if (verdict == 'ok') return memberId;
+          if (verdict == 'empty') {
+            // 공식 로그인을 마친 뒤라 빈 주인만 기록한다(서버 연결 성공 뒤 기록 규칙).
+            final adopted =
+                await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
+                    LocalDbService.adoptOwnerIfEmpty(memberId));
+            if (!mounted || _usernameController.text.trim() != attempted) {
+              return null;
+            }
+            if (adopted == 'ok') return memberId;
+            await StandaloneAuthService.clearToken();
+            if (mounted) {
+              setState(() => _ownerError = _ownerRecordMessage(adopted));
+            }
+            return null;
+          }
+          await StandaloneAuthService.clearToken();
+          if (mounted) {
+            setState(() => _ownerError = _ownerRecordMessage(verdict));
+          }
+          return null;
+        case LocalOwnerCancelled():
+          if (mounted) {
+            setState(
+              () => _ownerError =
+                  '카카오 로그인을 취소했어요. 자료 주인을 확인해야 앱을 쓸 수 있어요. 다시 확인해 주세요.',
+            );
+          }
+          return null;
+        case LocalOwnerFailure(:final kind):
+          if (mounted) {
+            setState(() => _ownerError = _ownerFailureMessage(kind));
+          }
+          return null;
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _ownerError = '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.');
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _verifyingOwner = false);
+    }
+  }
+
+  /// 주인 확인을 다시 시도한다(공식 로그인은 되풀이하지 않는다).
+  Future<void> _retryOwnerVerify() async {
+    if (_loading || _verifyingOwner) return;
+    final username = _usernameController.text.trim();
+    if (username.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
+    try {
+      await _proceedAfterOfficialLogin(
+        username,
+        _passwordController.text,
+        _phoneController.text.trim(),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = describeLoginFailure(e));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String _ownerFailureMessage(LocalOwnerFailureKind kind) {
+    switch (kind) {
+      case LocalOwnerFailureKind.network:
+        return '카카오에 연결하지 못했어요. 네트워크를 확인하고 다시 눌러 주세요.';
+      case LocalOwnerFailureKind.unavailable:
+        return '카카오 로그인을 지금 쓸 수 없어요. 다시 눌러 주세요.';
+      case LocalOwnerFailureKind.notConfigured:
+        return '카카오 확인 기능을 준비하고 있어요. 잠시 뒤 다시 눌러 주세요.';
+      case LocalOwnerFailureKind.unknown:
+        return '자료 주인을 확인하지 못했어요. 다시 눌러 주세요.';
+    }
+  }
+
+  String _ownerRecordMessage(String verdict) {
+    switch (verdict) {
+      case 'mismatch':
+        return '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요. 자료의 주인 계정으로 카카오 로그인해 주세요.';
+      case 'quarantined':
+        return '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.';
+      case 'unknown':
+        return '카카오 로그인 정보를 읽지 못했어요. 다시 확인해 주세요.';
+      default:
+        return '자료 주인을 기록하지 못했어요. 다시 확인해 주세요.';
+    }
+  }
+
+  /// DB 가져오기·복원 안내·설정 적용·마무리. 주인 확인을 마친 뒤에만 부른다.
+  Future<void> _applyOfficialConfig(String username, String rawPhone) async {
+    final phoneNumber = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
+    final provider = context.read<ReportProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    // 모드 전환 시 settings_screen 이 저장한 pending_db_import 를 Standalone 모드를 켜기 **전에** 적용한다
+    // (Client → Standalone 의 '서버 DB 변환' 또는 '백업 파일 사용' 선택 결과, SQ-B03).
+    // setStandaloneConfig 가 먼저면 루트가 곧바로 게이트 통과 흐름(drain·자동 동기화·초기화 판정)을 시작해
+    // 빈 DB 에 먼저 쓰거나 가져오기를 "작업 중"으로 거절시킬 수 있다. 모드가 꺼진 동안에는 그런 작업이 없다.
+    if (await PendingDbImportAction.read() != null) {
+      await provider.prepareStandaloneAccount(
+        username,
+        confirmAccountReset: () => confirmOfficialAccountReset(context),
+      );
+    }
+    final imported = await _applyPendingDbImport();
+    if (imported.status == PendingDbImportStatus.kept) {
+      // 결정을 받지 못했다(화면이 닫힘 등). 대기 작업을 남기고 모드도 켜지 않는다 — 다음 로그인에서 다시 시도.
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'DB 가져오기를 마치지 못해 직접 쓰는 방식을 켜지 않았어요. 다시 로그인하면 다시 시도해요.',
+        );
+      }
+      return;
+    }
+    // 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게, Standalone 을 켜서 동기화·대기열
+    // 처리가 시작되기 **전에** 한 번만 알린다(표시를 먼저 지워 다시 뜨지 않게).
+    await _maybeShowPcRestoreHint(imported.status);
+    if (!mounted) return;
+    await provider.setStandaloneConfig(
+      username,
+      phoneNumber: phoneNumber,
+      confirmAccountReset: () => confirmOfficialAccountReset(context),
+    );
+    _showImportOutcome(messenger, imported);
+    if (imported.status == PendingDbImportStatus.applied) {
+      unawaited(provider.refreshAll());
+    }
+    // 설정 저장 후 루트가 다음 화면을 선택한다.
+    _finishSetup();
   }
 
   Future<void> _maybeShowPcRestoreHint(
@@ -390,52 +621,125 @@ class _SetupScreenState extends State<SetupScreen> {
 
   /// `pending_db_import` 키에 저장된 [PendingDbImportAction] 을 적용한다.
   /// 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남긴 채 "다시 시도 / 버리기"를 묻는다(SQ-B03).
+  /// 대기 가져오기의 목적. Convert=서버, Copy=백업. Detect는 파일 종류를 먼저 본다.
+  Future<ImportPurpose> _pendingImportPurpose(
+    PendingDbImportAction action,
+  ) async {
+    switch (action) {
+      case ConvertServerDbAction():
+        return ImportPurpose.serverImport;
+      case CopyMobileBackupAction():
+        return ImportPurpose.backupRestore;
+      case DetectAndApplyDbFileAction(:final path):
+        final kind = await LocalDbService.detectDbKind(path);
+        if (kind == 'server') return ImportPurpose.serverImport;
+        // mobile·판별 불가면 백업 목적: 판별 불가는 적용에서 형식 오류로 막힌다.
+        return ImportPurpose.backupRestore;
+    }
+  }
+
   Future<PendingDbImportOutcome> _applyPendingDbImport() async {
     if (mounted) setState(() => _importing = true);
-    return PendingDbImportAction.applyPending(
-      onFailure: (action, error) async {
-        if (!mounted) return null;
-        return showDialog<PendingDbImportFailureChoice>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => PopScope(
-            canPop: false,
-            child: AlertDialog(
-              title: const Text('DB 가져오기 실패'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(error.toString().replaceFirst('Exception: ', '')),
-                    const SizedBox(height: 12),
-                    const Text('가져올 파일'),
-                    SelectableText(action.path),
-                    const SizedBox(height: 12),
-                    const Text(
-                      '다시 시도하면 같은 파일로 다시 가져와요. '
-                      '버리면 빈 DB로 시작해요. '
-                      '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () =>
-                      Navigator.pop(ctx, PendingDbImportFailureChoice.discard),
-                  child: const Text('버리고 빈 DB로 시작'),
-                ),
-                FilledButton(
-                  onPressed: () =>
-                      Navigator.pop(ctx, PendingDbImportFailureChoice.retry),
-                  child: const Text('다시 시도'),
+    // 티켓은 적용 직전에 민다(목적·원본 경로 확정 뒤). 일회용이라 적용 한 번에
+    // 한 장을 쓴다: '다시 시도'는 다시 확인해 새 티켓으로 한 번 더 적용한다.
+    // 취소·실패면 적용하지 않고 대기를 유지한다(kept).
+    while (true) {
+      final pending = await PendingDbImportAction.read();
+      if (pending == null) {
+        // 대기가 없으면 적용 없이 none으로 끝난다(티켓을 쓰지 않는다).
+        return PendingDbImportAction.applyPending(
+          onFailure: (_, _) async => null,
+          ticket: null,
+        );
+      }
+      final identity = _ownerIdentity;
+      ImportOwnerTicket? ticket;
+      String? note;
+      try {
+        ticket = await identity.verifyForImport(
+          purpose: await _pendingImportPurpose(pending),
+          sourcePath: pending.path,
+        );
+      } on LocalOwnerFailure catch (e) {
+        note = e.kind == LocalOwnerFailureKind.network
+            ? '카카오에 연결하지 못했어요. 다음 로그인에서 다시 시도해 주세요.'
+            : '자료 주인을 확인하지 못했어요. 다음 로그인에서 다시 시도해 주세요.';
+      }
+      if (ticket == null) {
+        if (mounted) {
+          showSrSnack(
+            context,
+            note ?? '카카오 로그인을 취소했어요. 다음 로그인에서 다시 시도해 주세요.',
+            kind: SrSnackKind.error,
+          );
+        }
+        // 티켓이 없으면 적용은 진입에서 거절되고 대기는 남는다(kept).
+        return PendingDbImportAction.applyPending(
+          onFailure: (_, _) async => null,
+          ticket: null,
+        );
+      }
+      var retry = false;
+      final outcome = await PendingDbImportAction.applyPending(
+        ticket: ticket,
+        onFailure: (action, error) async {
+          final choice = await _askImportFailure(action, error);
+          if (choice == PendingDbImportFailureChoice.retry) {
+            // 같은 티켓은 다시 쓸 수 없다: 여기서 끝내고(대기 유지) 새로 확인한다.
+            retry = true;
+            return null;
+          }
+          return choice;
+        },
+      );
+      if (!retry) return outcome;
+    }
+  }
+
+  Future<PendingDbImportFailureChoice?> _askImportFailure(
+    PendingDbImportAction action,
+    Object error,
+  ) async {
+    if (!mounted) return null;
+    return showDialog<PendingDbImportFailureChoice>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('DB 가져오기 실패'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(error.toString().replaceFirst('Exception: ', '')),
+                const SizedBox(height: 12),
+                const Text('가져올 파일'),
+                SelectableText(action.path),
+                const SizedBox(height: 12),
+                const Text(
+                  '다시 시도하면 카카오 확인을 한 번 더 하고 같은 파일로 다시 가져와요. '
+                  '버리면 빈 DB로 시작해요. '
+                  '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
                 ),
               ],
             ),
           ),
-        );
-      },
+          actions: [
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, PendingDbImportFailureChoice.discard),
+              child: const Text('버리고 빈 DB로 시작'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, PendingDbImportFailureChoice.retry),
+              child: const Text('다시 시도'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -750,6 +1054,7 @@ class _SetupScreenState extends State<SetupScreen> {
             enabled: !_loading,
           ),
           _buildError(),
+          if (_verifyingOwner || _ownerError != null) _buildOwnerPanel(),
           const SizedBox(height: 24),
           FilledButton.icon(
             icon: _loading
@@ -816,6 +1121,75 @@ class _SetupScreenState extends State<SetupScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 직접 카카오 주인 확인 패널: 진행 중 안내 또는 멈춘 이유 + 다시 확인 버튼.
+  /// 건너뛰기는 없다.
+  Widget _buildOwnerPanel() {
+    final error = _ownerError;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: context.sr.surfaceAlt,
+          borderRadius: BorderRadius.circular(SrRadius.lg),
+          border: Border.all(color: context.sr.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_verifyingOwner)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: context.sr.textSecondary,
+                  ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _verifyingOwner ? '카카오로 자료 주인을 확인하고 있어요.' : error ?? '',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: context.sr.textSecondary,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_verifyingOwner) ...[
+              const SizedBox(height: 8),
+              Text(
+                '앱을 다시 설치해 자료를 복원할 때, 자료의 주인을 확인하려고 카카오 로그인을 사용해요. 이 단계에서는 신고를 서버에 보내지 않아요.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.sr.textSecondary,
+                  height: 1.5,
+                ),
+              ),
+            ],
+            if (!_verifyingOwner && error != null) ...[
+              const SizedBox(height: 12),
+              FilledButton(
+                key: const Key('setupOwnerRetry'),
+                onPressed: _loading ? null : _retryOwnerVerify,
+                child: const Text('다시 확인'),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

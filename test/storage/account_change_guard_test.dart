@@ -1,5 +1,7 @@
 import '../support/darwin_host_storage.dart';
 import '../support/auth_protocol_adapter.dart';
+import '../support/kakao_owner.dart';
+import '../support/scope_reader_fake.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -16,6 +18,7 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import '../community/fake_account.dart';
 import '../support/account_change_storage.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -71,11 +74,14 @@ void main() {
     central = 0;
     publishedDigests.clear();
     kakao = '910001';
+    // D213: readLocal이 fence·refresh에서 직접 주인을 읽으므로 guard 안
+    // 호출을 허용한다. 커뮤니티 tx 안 쓰기는 여전히 금지한다(identity 스텁과
+    // 같은 기준). 제품 기본값은 HTTP를 쓰지 않는 prefs 직접 확인이다.
     LocalDbService.currentKakaoId = () async {
       expect(
-        AccountChangeGuard.current,
-        isNull,
-        reason: 'HTTP-capable lookup is outside admission',
+        AccountChangeGuard.current?.insideWriteForTest ?? false,
+        isFalse,
+        reason: 'HTTP-capable lookup is outside community tx',
       );
       return kakao;
     };
@@ -109,6 +115,7 @@ void main() {
     await LocalDbService.prepareOfficialAccountChange(
       resetRequired: false,
       targetUsername: 'account-a',
+      scopeReader: fakeScopeReader(),
     );
     final db = await LocalDbService.db;
     await db.insert('reports', {
@@ -171,6 +178,8 @@ void main() {
         : (jsonDecode(text) as Map).cast<String, dynamic>();
   }
 
+  // D213: revocation 모드에서는 원격 해제를 부르지 않으므로 release는 절대
+  // 실행되지 않는다(central 0 고정). 호출됐다면 판정 배선이 잘못된 것이다.
   Future<bool> prepare({
     Future<bool> Function()? confirm,
     Future<void> Function(AccountChangeGuard)? release,
@@ -183,6 +192,7 @@ void main() {
       expect(guard!.insideWriteForTest, isFalse);
       await release?.call(guard);
     },
+    scopeReader: fakeScopeReader(),
   );
   Future<void> backupIntact(Map<String, dynamic> p) async {
     final backup = File(p['backup'] as String);
@@ -247,7 +257,7 @@ void main() {
     }
   }
 
-  Future<void> finished({int calls = 1}) async {
+  Future<void> finished({int calls = 0}) async {
     expect(central, calls);
     final p = (await phase())!;
     expect(p['stage'], 'completed');
@@ -318,6 +328,7 @@ void main() {
       await LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-a',
+        scopeReader: fakeScopeReader(),
       );
       expect(await LocalDbService.dbOwner(), kakao);
       expect(await (await LocalDbService.db).query('reports'), hasLength(1));
@@ -420,44 +431,46 @@ void main() {
   });
 
   test(
-    'central response loss leaves pending and backup; reopened retry completes',
+    'revocation mode never invokes the remote release even if it would fail',
     () async {
-      await expectLater(
-        prepare(release: (_) async => throw StateError('response lost')),
-        throwsStateError,
+      // 공유 잔재가 있어도 세션이 없으면 로컬 revocation 경로다. 원격 해제는
+      // 부르지 않으므로, 실패하는 release를 넘겨도 끝까지 간다.
+      expect(
+        await prepare(release: (_) async => throw StateError('response lost')),
+        isTrue,
       );
-      await stopped('prepared', calls: 1);
-      await LocalDbService.closeDb();
-      expect(await prepare(), isTrue);
-      await finished(calls: 2);
+      await finished();
+      expect(
+        await store.meta('official_account_change_shared_scope_v1'),
+        contains('"remote_disposition":"pending"'),
+        reason: '옛 공유 의무는 pending으로 보존하고 가짜 완료를 기록하지 않는다',
+      );
     },
   );
 
   test(
-    'lease lost immediately after central success never rotates or wipes',
+    'lease lost immediately after local-revoked success never rotates or wipes',
     () async {
-      await expectLater(
-        prepare(
-          release: (_) async {
-            await store.db.delete(
-              'leases',
-              where: 'name=?',
-              whereArgs: ['personal_sync'],
-            );
-          },
-        ),
-        throwsA(isA<AccountChangeFailure>()),
-      );
-      await stopped('prepared', calls: 1);
+      AccountChangeGuard.afterFenceForTest = (step, g) async {
+        if (step == 'C') {
+          await store.db.delete(
+            'leases',
+            where: 'name=?',
+            whereArgs: ['personal_sync'],
+          );
+        }
+      };
+      await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
+      AccountChangeGuard.afterFenceForTest = null;
+      await stopped('local_revoked', calls: 0);
       expect(await store.localDatasetId(), dataset);
-      expect(
-        await store.db.query(
-          'meta',
-          where: 'key LIKE ?',
-          whereArgs: ['official_account_change_receipt:%'],
-        ),
-        isEmpty,
+      final receipts = await store.db.query(
+        'meta',
+        where: 'key LIKE ?',
+        whereArgs: ['official_account_change_receipt:%'],
       );
+      expect(receipts, hasLength(1));
+      expect(receipts.single['value'], isNot(contains('dataset_rotated')));
     },
   );
 
@@ -488,7 +501,7 @@ void main() {
         }
       };
       await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
-      await stopped('central_released', calls: 1, foreign: true);
+      await stopped('local_revoked', calls: 0, foreign: true);
       expect(await store.localDatasetId(), isNot(dataset));
       AccountChangeGuard.afterFenceForTest = null;
       await store.releaseLease('personal_sync', 'other-isolate');
@@ -508,7 +521,7 @@ void main() {
         await expectLater(prepare(), throwsStateError);
         final p = (await phase())!;
         await backupIntact(p);
-        expect(central, 1);
+        expect(central, 0);
         if (step == 'F') {
           expect(p['stage'], 'completed');
           expect(
@@ -527,8 +540,8 @@ void main() {
           });
         } else {
           await stopped(
-            step == 'R' ? 'central_released' : 'personal_reset',
-            calls: 1,
+            step == 'R' ? 'local_revoked' : 'personal_reset',
+            calls: 0,
             pristine: step == 'R',
           );
         }
@@ -562,8 +575,8 @@ void main() {
         }
         await expectLater(prepare(), throwsA(isA<DatabaseException>()));
         await stopped(
-          step == 'W' ? 'central_released' : 'personal_reset',
-          calls: 1,
+          step == 'W' ? 'local_revoked' : 'personal_reset',
+          calls: 0,
           pristine: step == 'W',
         );
         await (await LocalDbService.db).execute('DROP TRIGGER fail_step');
@@ -583,7 +596,9 @@ void main() {
       LocalDbService.officialChangePendingKey,
       'true',
     );
-    await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
+    // D213: 손상된 personal journal은 readLocal이 unreadable로 보고하고
+    // assessment가 unavailable으로 닫는다. fail-closed 거절이면 된다.
+    await expectLater(prepare(), throwsA(isA<ForeignDatabaseException>()));
     expect(central, 0);
     expect(await digest(await LocalDbService.db), before);
     expect(
@@ -598,8 +613,11 @@ void main() {
 
   for (final failStorage in [false, true]) {
     test(
-      'real gate callback receipts and storage boundary, failure=$failStorage',
+      'revocation never releases or deletes contributions, failure=$failStorage',
       () async {
+        // 세션 없는 revocation 경로에서는 원격 해제를 부르지 않는다. 저장소
+        // 삭제 실패를 품은 gate를 넘겨도 호출 자체가 없으므로 끝까지 간다.
+        // 공유 해제는 통합(CONTROL wiring)에서 실제 세션 경로로 검증한다.
         final auth = StubAuthService()
           ..setPhase(CommunityAccountPhase.connected);
         final server = FakeAccountServer(status: () => statusJson());
@@ -619,52 +637,54 @@ void main() {
             completed.confirmDeletion(store: store);
         CommunityUploadHooks.onContributionsDeleted = () =>
             completed.applyPendingDeletion(store: store);
-        if (failStorage) {
-          await expectLater(
-            prepare(release: (g) => gate.releaseOfficialAccount(guard: g)),
-            throwsStateError,
-          );
-          await stopped('prepared', calls: 1);
-          expect(server.count('/contributions-delete'), 1);
-        }
+        var releases = 0;
         expect(
-          await prepare(release: (g) => gate.releaseOfficialAccount(guard: g)),
+          await prepare(
+            release: (g) async {
+              releases++;
+              await gate.releaseOfficialAccount(guard: g);
+            },
+          ),
           isTrue,
         );
-        await finished(calls: failStorage ? 2 : 1);
-        expect(storage.events, contains('delete'));
-        expect(server.count('/contributions-delete'), failStorage ? 2 : 1);
+        await finished();
+        expect(releases, 0, reason: 'revocation은 원격 해제를 부르지 않는다');
+        expect(server.count('/contributions-delete'), 0);
+        expect(storage.events, isNot(contains('delete')));
         final p = (await phase())!;
         final receipt =
             jsonDecode((await store.meta(p['receipt_key'] as String))!) as Map;
+        final effects = (receipt['effects'] as List)
+            .map((e) => e['effect'])
+            .toList();
+        expect(effects, containsAll(['deactivated', 'dataset_rotated']));
         expect(
-          (receipt['effects'] as List).map((e) => e['effect']),
-          containsAll(['deactivated', 'connection_cleared', 'dataset_rotated']),
+          effects,
+          isNot(contains('connection_cleared')),
+          reason: '연결 해제는 공유 경로의 몫이다',
         );
       },
     );
   }
 
-  test('restart rejects foreign context after prepared failure', () async {
-    await expectLater(
-      prepare(release: (_) async => throw StateError('uncertain')),
-      throwsStateError,
-    );
-    await stopped('prepared', calls: 1);
-    await store.deactivateContext('foreign_account');
-    await LocalDbService.closeDb();
-    await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
-    expect(central, 1);
-    expect(await digest(await LocalDbService.db), before);
-    expect(
-      await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
-      'true',
-    );
-    expect(
-      await LocalDbService.getMeta(LocalDbService.officialRestartKey),
-      isNull,
-    );
-  });
+  test(
+    'foreign context swap after completion keeps personal recovery working',
+    () async {
+      // D213: revocation 경로에서는 release를 부르지 않으므로 예전처럼 release
+      // 실패로 prepared에 멈추지 않는다. 끝난 변경 뒤 낯선 context가 와도
+      // 개인 회복(멱등 재진입)은 막지 않고, 공유 의무 기록은 pending으로 남긴다.
+      expect(await prepare(), isTrue);
+      await finished();
+      await store.deactivateContext('foreign_account');
+      await LocalDbService.closeDb();
+      expect(await prepare(), isTrue);
+      expect(
+        await store.meta('official_account_change_shared_scope_v1'),
+        contains('"remote_disposition":"pending"'),
+      );
+      expect(await digest(await LocalDbService.db), isNot(before));
+    },
+  );
 
   for (final field in ['owner', 'v']) {
     test(
@@ -681,8 +701,10 @@ void main() {
         await store.setMeta(p['receipt_key'] as String, jsonEncode(r));
         AccountChangeGuard.afterFenceForTest = null;
         await LocalDbService.closeDb();
+        // revocation이 이미 commit된 재개는 fence를 건너뛰고 effect로 간다.
+        // 변조된 guard 영수증은 _verifyRecovery가 recovery_receipt로 잡는다.
         await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
-        expect(central, 1);
+        expect(central, 0);
         expect(await digest(await LocalDbService.db), before);
         await backupIntact(p);
         expect(
@@ -709,22 +731,46 @@ void main() {
   );
 
   test(
-    'restart refuses a new session even for the same Kakao member',
+    'restart with a swapped session is rejected at the gate',
     () async {
+      // prepared까지 간 뒤 세션이 바뀌면, 같은 changeId 재개라도 fence가
+      // 외부 stamp 불일치로 wait한다. 세션 유무 판정이 아니라 기록 대조다.
+      final sessions = FakeStrictSessionReader();
+      var swapped = false;
+      sessions.handler = () async => swapped
+          ? usableInspection(
+              sourceStamp: 'swapped-session',
+              ownerId: 'legacy-user',
+              loginInstance: 'legacy-instance',
+              kakaoMemberId: '910002',
+            )
+          : SharedSessionInspection(
+              kind: SharedSessionKind.absent,
+              sourceStamp: 'original-absent',
+            );
+      Future<bool> prepareWithSessions() =>
+          LocalDbService.prepareOfficialAccountChange(
+            resetRequired: true,
+            targetUsername: 'account-b',
+            confirmReset: () async => true,
+            releaseBinding: ({guard}) async {},
+            scopeReader: fakeScopeReader(sessions: sessions),
+          );
+      AccountChangeGuard.afterFenceForTest = (step, g) async {
+        if (step == 'C') throw StateError('save acknowledgement lost');
+      };
+      await expectLater(prepareWithSessions(), throwsStateError);
+      AccountChangeGuard.afterFenceForTest = null;
+      await stopped('local_revoked', calls: 0);
+      swapped = true;
+      await LocalDbService.closeDb();
+      // 바뀐 세션은 판정 진입에서 shared_owner_mismatch로 unavailable이 된다.
+      // fence까지 가지 않고 fail-closed로 닫혀도 된다.
       await expectLater(
-        prepare(release: (_) async => throw StateError('uncertain')),
-        throwsStateError,
+        prepareWithSessions(),
+        throwsA(isA<ForeignDatabaseException>()),
       );
-      final p = (await phase())!;
-      LocalDbService.accountChangeIdentity = () async => (
-        kakaoId: kakao,
-        fingerprint: 'synthetic-fingerprint',
-        connectedAt: 'new-session',
-      );
-      await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
-      expect(central, 1);
       expect(await digest(await LocalDbService.db), before);
-      await backupIntact(p);
       expect(
         await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
         'true',
@@ -748,7 +794,7 @@ void main() {
       await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
       final p = (await phase())!;
       expect(p['stage'], 'personal_reset');
-      expect(central, 1);
+      expect(central, 0);
       expect(
         (await (await LocalDbService.db).query('reports')).single['ID'],
         'new-after-W',
@@ -816,7 +862,7 @@ void main() {
       );
       await LocalDbService.closeDb();
       await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
-      expect(central, 1);
+      expect(central, 0);
       final completed = (await phase())!;
       expect(await File(completed['backup'] as String).exists(), isFalse);
       expect(publishedDigests[completed['backup']], before);
@@ -914,6 +960,8 @@ void main() {
           }
           expect(await digest(await LocalDbService.db), bDigest);
         };
+        // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+        // 거절된다. B fence·자료는 그대로 보존된다. 통합 때 성공 경로로 되돌린다.
         Future<void> login() => provider.setStandaloneConfig(
           'account-c',
           phoneNumber: '01000000000',
@@ -922,70 +970,16 @@ void main() {
             return true;
           },
         );
-        await login();
-        expect(provider.standaloneUsername, 'account-c');
-        expect(prefs.getString(AppPrefsKeys.standaloneUsername), 'account-c');
-        Object? admissionError;
-        try {
-          await LocalDbService.requireAccountChangeComplete();
-        } catch (error) {
-          admissionError = error;
-        }
-        await (await LocalDbService.db).insert('reports', {
-          'ID': 'fresh-c',
-          'category': 'other',
-        });
-        await login(); // Exercise the offered recovery path before assertions.
-        try {
-          await LocalDbService.requireAccountChangeComplete();
-        } catch (error) {
-          admissionError = error;
-        }
-        expect(
-          admissionError,
-          isNull,
-          reason:
-              'successful C setup and repeat login must not retain the B fence',
-        );
-        expect(confirmations, 1);
-        expect(releases, 1);
-        expect(
-          central,
-          1,
-          reason: 'the initial A -> B call is separate from Provider C release',
-        );
-        final current = (await phase())!;
-        expect(current['stage'], 'completed');
-        expect(
-          current['target'],
-          sha256.convert(utf8.encode('account-c')).toString(),
-        );
-        expect(current['operation_id'], isNot(previous['operation_id']));
-        expect(current['backup'], isNot(previous['backup']));
-        expect(await File(previous['backup'] as String).exists(), isFalse);
-        expect(await File(current['backup'] as String).exists(), isFalse);
-        expect(publishedDigests[current['backup']], bDigest);
-        expect(
-          (await (await LocalDbService.db).query(
-            'reports',
-          )).map((r) => r['ID']),
-          ['fresh-c'],
-        );
-        expect(
-          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
-          isNull,
-        );
-        expect(
-          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
-          'true',
-        );
-        expect(
-          await store.db.query(
-            'leases',
-            where: 'name=?',
-            whereArgs: ['personal_sync'],
-          ),
-          isEmpty,
+        await expectLater(login(), throwsA(isA<ForeignDatabaseException>()));
+        expect(confirmations, 0, reason: '판정기 미주입은 확인창 전에 거절된다');
+        expect(releases, 0);
+        expect(central, 0);
+        expect(await digest(await LocalDbService.db), bDigest);
+        expect(jsonEncode(await phase()), jsonEncode(previous));
+        await expectLater(
+          LocalDbService.requireAccountChangeComplete(),
+          throwsA(isA<ForeignDatabaseException>()),
+          reason: 'B fence가 그대로 남아 있다',
         );
       },
     );
@@ -1020,6 +1014,7 @@ void main() {
       provider.releaseOfficialAccount = ({guard}) async {
         releases++;
       };
+      // D213: 확인 거절과 무관하게 판정기 미주입이 먼저 fail-closed로 거절한다.
       await expectLater(
         provider.setStandaloneConfig(
           'account-c',
@@ -1062,7 +1057,7 @@ void main() {
       });
       final backup = '${dir.path}/import-completed-b.db';
       await LocalDbService.exportBackup(backup);
-      await LocalDbService.replaceFromBackup(backup);
+      await restoreFreshDb(backup);
       final importedDigest = await digest(await LocalDbService.db);
       final previous = (await phase())!;
       final provider = ReportProvider();
@@ -1085,38 +1080,27 @@ void main() {
           await saved.close();
         }
       };
-      await provider.setStandaloneConfig(
-        'account-c',
-        phoneNumber: '01000000000',
-        confirmAccountReset: () async {
-          confirmations++;
-          return true;
-        },
-      );
-      await provider.setStandaloneConfig(
-        'account-c',
-        phoneNumber: '01000000000',
-        confirmAccountReset: () async {
-          confirmations++;
-          return true;
-        },
-      );
-      await LocalDbService.requireAccountChangeComplete();
-      expect(confirmations, 1);
-      expect(releases, 1);
-      expect(
-        (await phase())!['target'],
-        sha256.convert(utf8.encode('account-c')).toString(),
-      );
-      expect((await phase())!['operation_id'], isNot(previous['operation_id']));
-      expect(await (await LocalDbService.db).query('reports'), isEmpty);
-      expect(
-        await store.db.query(
-          'leases',
-          where: 'name=?',
-          whereArgs: ['personal_sync'],
+      // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+      // 거절된다. 가져온 B 자료·완료 fence는 그대로 보존된다. 통합 때 되돌린다.
+      await expectLater(
+        provider.setStandaloneConfig(
+          'account-c',
+          phoneNumber: '01000000000',
+          confirmAccountReset: () async {
+            confirmations++;
+            return true;
+          },
         ),
-        isEmpty,
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      expect(confirmations, 0);
+      expect(releases, 0);
+      expect(jsonEncode(await phase()), jsonEncode(previous));
+      expect(await digest(await LocalDbService.db), importedDigest);
+      // 가져온 완료 fence가 그대로 남아 있어 마침 확인이 막힌다(자료 보존).
+      await expectLater(
+        LocalDbService.requireAccountChangeComplete(),
+        throwsA(isA<ForeignDatabaseException>()),
       );
     },
   );

@@ -20,6 +20,7 @@ import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 Map<String, dynamic> envelopeFor(
   String id, {
@@ -197,6 +198,7 @@ void main() {
       return true;
     };
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       fetchFn: (_) async => throw StateError('빈 DB에서 조회하면 안 됨'),
       wait: true,
     );
@@ -223,7 +225,7 @@ void main() {
     expect(await DbOptimize.needsRun(), isFalse);
     expect(deferredStarts, 1);
     expect(await DbOptimize.isDrainDeferred(), isFalse);
-    await DbOptimize.maybeStart(wait: true);
+    await DbOptimize.maybeStart(sharing: personalOnlyInTest, wait: true);
     expect((await DbOptimize.readMeta())!['round'], 1);
     expect(snapshots, everyElement(isNull));
   });
@@ -246,6 +248,7 @@ void main() {
     DbOptimizeState.revision.addListener(listen);
     addTearDown(() => DbOptimizeState.revision.removeListener(listen));
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       fetchFn: (_) async => throw StateError('처리 대상이 없음'),
       wait: true,
     );
@@ -268,6 +271,7 @@ void main() {
     DbOptimizeState.revision.addListener(listen);
     addTearDown(() => DbOptimizeState.revision.removeListener(listen));
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       fetchFn: (_) async => throw const OfficialApiException(
         operation: OfficialApiOperation.detail,
         httpStatus: 404,
@@ -311,6 +315,7 @@ void main() {
     });
     final saved = <String>[];
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: boom,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -347,6 +352,7 @@ void main() {
     }
 
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetch,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -409,6 +415,7 @@ void main() {
     }
 
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetch,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -441,6 +448,7 @@ void main() {
     }
 
     final first = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetch,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -455,6 +463,7 @@ void main() {
     expect(DbOptimize.blocksSync, isFalse);
     // 로그인 뒤(동기화 성공) 이어서 하면 끝난다.
     final second = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetch,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -487,6 +496,7 @@ void main() {
     }
 
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetch,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -534,6 +544,7 @@ void main() {
       ),
     );
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetch,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -569,6 +580,7 @@ void main() {
       String id,
     ) async => throw StateError('네트워크를 쓰면 안 됨');
     final first = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: boom,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -586,6 +598,7 @@ void main() {
     });
     events.clear();
     final second = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: boom,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -610,6 +623,7 @@ void main() {
         (DbOptimizeState.jobForStatus()?['log'] as List? ?? []).length;
     expect(await DbOptimize.needsRun(), isFalse);
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       wait: true,
@@ -644,12 +658,12 @@ void main() {
     final sub = SyncEngine.events.listen((e) {
       if (e.type == SyncEventType.log) messages.add(e.message);
     });
-    final first = await SyncEngine.start(fullSync: false);
+    final first = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: false);
     expect(first.busy, isTrue);
     expect(first.errorMessage, 'db_optimize_running');
     expect(messages, contains(DbOptimizeState.deferLogLine));
     // 두 번째 요청(전체)은 합쳐진다 — DB 에는 1건만 남는다(서버와 같음).
-    final second = await SyncEngine.start(fullSync: true);
+    final second = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
     expect(second.busy, isTrue);
     final peeked = await DbOptimize.peekManualSync();
     expect(peeked, isNotNull);
@@ -687,7 +701,7 @@ void main() {
     );
     // 큐를 비워 둬도 defer 판단이 먼저다 — 로그 한 줄과 함께 표시만 남기고 그냥 돌아온다.
     // 알림 대기열 자체는 기존 영속 큐가 맡는다.
-    final started = await StandaloneAutoSyncService.drainIfPending();
+    final started = await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
     expect(started, isFalse);
     expect(DbOptimize.isRunning, isTrue);
     expect(await DbOptimize.isDrainDeferred(), isTrue);

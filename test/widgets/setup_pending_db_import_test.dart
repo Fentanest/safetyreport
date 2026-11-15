@@ -2,22 +2,36 @@
 // - 가져오기가 끝나기(또는 사용자가 버리기 전)까지 Standalone 모드를 켜지 않는다(동기화·drain·초기화가 빈 DB 에 먼저 쓰지 않게).
 // - 실패하면 대기 작업을 남기고 "다시 시도 / 버리기"를 묻는다. 받은 파일 위치를 보여 준다.
 // - 성공하거나 사용자가 버렸을 때만 대기 작업을 지운다.
+//
+// 가져오기는 실제 적용 경로로 시험한다(적용 함수 대체 없음): 실제 서버 DB 파일,
+// 실제 확인자(가짜 카카오 뒷면)가 민 일회용 티켓, 실제 LocalDbService 가져오기.
+// 화면이 민 티켓을 적용에 넘겨야 성공하고, '다시 시도'는 다시 확인해 새 티켓으로
+// 한 번 더 들어가야 성공한다(티켓은 일회용이고 거절된 티켓은 다시 거절된다).
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
-import 'package:safetyreport/services/pending_db_import_action.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/kakao_owner.dart';
 import '../support/selfhost_client_fixture.dart';
+import '../support/server_db_fixture.dart';
 
-const _path = '/storage/emulated/0/Documents/mysafetyreport/server_db_1.db';
+late String _path;
+late Directory _fixtureDir;
 
 class _RecordingProvider extends ReportProvider {
   _RecordingProvider(this.events);
@@ -46,30 +60,115 @@ class _RecordingProvider extends ReportProvider {
   Future<void> refreshAll() async {}
 }
 
+/// 실제 확인자(가짜 카카오 뒷면)를 감싸 가져오기 확인 횟수를 센다.
+/// 시험이 고르는 앞의 [wrongPurposeFirst]번은 다른 목적의 티켓을 민다 — 진짜
+/// 티켓이지만 적용 진입의 대조에서 거절된다(실패 → '다시 시도' 경로).
+/// [cancelImport]면 가져오기 직전 확인에서 카카오 로그인을 취소한다.
+class _ImportOwner implements LocalOwnerIdentity {
+  final DirectKakaoOwner _real = DirectKakaoOwner(
+    backend: FakeDirectKakaoBackend(),
+    nativeAppKey: 'test-key',
+  );
+  int importVerifies = 0;
+  int wrongPurposeFirst = 0;
+  bool cancelImport = false;
+
+  @override
+  Future<LocalOwnerResult> verify() => _real.verify();
+
+  @override
+  Future<String?> currentKakaoId() => _real.currentKakaoId();
+
+  @override
+  Future<ImportOwnerTicket?> verifyForImport({
+    required ImportPurpose purpose,
+    required String sourcePath,
+  }) async {
+    importVerifies++;
+    if (cancelImport) {
+      // 실제 확인자가 취소를 null로 바꾸는 경로를 탄다.
+      final cancelling = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend()
+          ..loginError = PlatformException(code: 'CANCELED'),
+        nativeAppKey: 'test-key',
+      );
+      return cancelling.verifyForImport(
+        purpose: purpose,
+        sourcePath: sourcePath,
+      );
+    }
+    final minted = importVerifies <= wrongPurposeFirst
+        ? (purpose == ImportPurpose.serverImport
+              ? ImportPurpose.backupRestore
+              : ImportPurpose.serverImport)
+        : purpose;
+    return _real.verifyForImport(purpose: minted, sourcePath: sourcePath);
+  }
+}
+
+/// 시험 동안 한 번이라도 보인 화면 문구(안내는 사라지므로 기다리는 동안 모은다).
+final _seen = <String>{};
+void _collectTexts(WidgetTester tester) {
+  for (final t in tester.widgetList<Text>(find.byType(Text))) {
+    final d = t.data;
+    if (d != null) _seen.add(d);
+  }
+}
+
+bool _sawText(String part) => _seen.any((d) => d.contains(part));
+
 void main() {
   late List<String> events;
-  late int attempts;
-  late int failUntil;
+  late Directory dbDir;
+  useTestKakaoAccount();
 
-  setUp(() {
+  setUpAll(() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    dbDir = await Directory.systemTemp.createTemp('setup-import-db-');
+    await databaseFactory.setDatabasesPath(dbDir.path);
+  });
+
+  tearDownAll(() async {
+    await LocalDbService.closeDb();
+    dbDir.deleteSync(recursive: true);
+  });
+
+  setUp(() async {
     events = [];
-    attempts = 0;
-    failUntil = 0;
+    _seen.clear();
+    // 실제 서버 DB 파일(주인 = 지금 로그인한 시험 계정, 신고 1건).
+    _fixtureDir = Directory.systemTemp.createTempSync('setup-import-');
+    _path = '${_fixtureDir.path}/server_db_1.db';
+    final server = await openServerSchemaDb(_path);
+    await stampOwner(server, table: 'mysafety_sync_meta');
+    await insertServerReport(server, {
+      'ID': 's1',
+      '신고번호': 'SPP-1',
+      '신고명': '가져온 신고',
+      '위반장소': '서울',
+      'category': 'traffic',
+    });
+    await server.close();
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.pendingDbImport: 'convert:$_path',
     });
     SetupScreen.standaloneLoginOverride = (u, p) async => events.add('login');
-    PendingDbImportAction.applyOverride = (action) async {
-      attempts++;
-      events.add('import#$attempts');
-      if (attempts <= failUntil) throw Exception('디스크 공간 부족');
-      return '서버 DB 변환 완료: 3건 임포트';
+    var owner = false;
+    SetupScreen.ownerCheckOverride = (_) async => owner ? 'ok' : 'empty';
+    SetupScreen.ownerAdoptOverride = (_) async {
+      owner = true;
+      return 'ok';
     };
   });
 
   tearDown(() {
+    try {
+      _fixtureDir.deleteSync(recursive: true);
+    } catch (_) {}
     SetupScreen.standaloneLoginOverride = null;
-    PendingDbImportAction.applyOverride = null;
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
   });
 
   Future<String?> pendingRaw() async {
@@ -77,21 +176,124 @@ void main() {
     return prefs.getString(AppPrefsKeys.pendingDbImport);
   }
 
-  // 로그인 버튼의 진행 표시가 도는 동안에는 pumpAndSettle 이 끝나지 않는다.
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 10; i++) {
+  // 실제 I/O(runAsync)와 가짜 시간을 함께 보낸다. 화면 작업의 타이머가 깨어나고
+  // 파일 잠금을 쥔 가져오기가 끝나게 한다.
+  Future<void> settle(WidgetTester tester, {int rounds = 10}) async {
+    for (var i = 0; i < rounds; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      _collectTexts(tester);
+    }
+  }
+
+  // 가져오기가 끝(모드 켜짐·실패 대화상자·대기 유지 안내)에 닿을 때까지 기다린다.
+  Future<void> settleImport(
+    WidgetTester tester, {
+    bool stopOnKept = true,
+  }) async {
+    for (var i = 0; i < 1000; i++) {
+      _collectTexts(tester);
+      if (events.any((e) => e.startsWith('activate:')) ||
+          find.text('DB 가져오기 실패').evaluate().isNotEmpty ||
+          (stopOnKept && _sawText('다시 로그인하면 다시 시도해요'))) {
+        break;
+      }
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 100));
     }
   }
 
-  Future<void> login(WidgetTester tester) async {
+  /// 화면 작업(가짜 시간 영역)이 시작한 DB 파일 작업이 끝나고 연결이 닫히기를,
+  /// 실제 I/O와 가짜 시간을 함께 보내며 기다린다. 가져오기는 파일 잠금을 쥐므로
+  /// 끝나기 전에 시험이 끝나면 다음 시험의 가져오기가 그 잠금을 영영 기다린다.
+  Future<void> closeDbInScreenZone(WidgetTester tester) async {
+    var done = false;
+    Object? error;
+    // 가져오기는 공용 저장소(community.db)도 연다. 이 연결도 같은 영역에서 닫는다
+    // (다음 시험이 앞 시험 영역의 연결을 이어 쓰면 응답이 오지 않는다).
+    unawaited(
+      LocalDbService.closeDb()
+          .then(
+            (_) => CommunityStore.closeForTest('${dbDir.path}/community.db'),
+          )
+          .then(
+            (_) => done = true,
+            onError: (Object e) {
+              error = e;
+              done = true;
+            },
+          ),
+    );
+    for (var i = 0; i < 1000 && !done; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(done, isTrue, reason: 'DB 작업이 끝나 연결을 닫았다');
+    expect(error, isNull);
+  }
+
+  /// 앞 시험의 개인 DB 파일을 지운다(연결은 각 시험 끝에 닫았다).
+  Future<void> freshPersonalDb(WidgetTester tester) async {
+    await closeDbInScreenZone(tester);
+    await tester.runAsync(() async {
+      for (final f in dbDir.listSync()) {
+        f.deleteSync(recursive: true);
+      }
+    });
+  }
+
+  /// 폰 DB의 신고명들. 화면 작업이 쥔 파일 작업이 끝나게 먼저 기다린 뒤, 앱의
+  /// 정적 DB 연결(가짜 시간 영역에서 열렸을 수 있다)을 거치지 않고 파일을 읽기
+  /// 전용으로 직접 연다. 파일이 없으면 가져온 것이 없다.
+  Future<List<String>> importedNames(WidgetTester tester) async {
+    await settle(tester, rounds: 30);
+    await closeDbInScreenZone(tester);
+    return (await tester.runAsync(() async {
+      final path = await LocalDbService.getDbPath();
+      if (!File(path).existsSync()) return <String>[];
+      final db = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+      );
+      try {
+        final tables = await db.query(
+          'sqlite_master',
+          where: "type='table' AND name='reports'",
+        );
+        if (tables.isEmpty) return <String>[];
+        final rows = await db.query('reports', columns: ['신고명']);
+        return [for (final r in rows) r['신고명'] as String];
+      } finally {
+        await db.close();
+      }
+    }))!;
+  }
+
+  Future<void> login(
+    WidgetTester tester,
+    LocalOwnerIdentity identity, {
+    bool fresh = true,
+    bool stopOnKept = true,
+  }) async {
+    if (fresh) await freshPersonalDb(tester);
+    await tester.binding.setSurfaceSize(const Size(900, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final provider = _RecordingProvider(events);
     addTearDown(provider.dispose);
     await tester.pumpWidget(
       ChangeNotifierProvider<ReportProvider>.value(
         value: provider,
-        child: const MaterialApp(
-          home: SetupScreen(initialMode: AppMode.standalone),
+        child: MaterialApp(
+          home: SetupScreen(
+            initialMode: AppMode.standalone,
+            localOwnerIdentity: identity,
+          ),
         ),
       ),
     );
@@ -101,31 +303,40 @@ void main() {
       find.widgetWithText(TextField, '휴대폰번호'),
       '010-1234-5678',
     );
+    await tester.ensureVisible(find.text('로그인'));
+    await tester.pump();
     await tester.tap(find.text('로그인'));
+    await settleImport(tester, stopOnKept: stopOnKept);
     await settle(tester);
   }
 
-  testWidgets('imports before the Standalone mode is activated and clears '
-      'the action only after success', (tester) async {
-    await login(tester);
+  testWidgets('the verified ticket imports the DB before the Standalone mode '
+      'is activated and clears the action only after success', (tester) async {
+    final identity = _ImportOwner();
+    await login(tester, identity);
 
-    expect(events, ['login', 'verify-account', 'import#1', 'activate:user']);
+    expect(
+      find.text('DB 가져오기 실패'),
+      findsNothing,
+      reason: '화면이 민 티켓으로 적용하면 진입 대조를 통과한다',
+    );
+    expect(events, ['login', 'verify-account', 'activate:user']);
+    expect(identity.importVerifies, 1, reason: '가져오기 직전에 한 번 확인한다');
     expect(await pendingRaw(), isNull);
-    expect(find.textContaining('서버 DB 변환 완료'), findsOneWidget);
+    expect(_sawText('서버 DB 변환 완료'), isTrue);
+    expect(await importedNames(tester), ['가져온 신고']);
   });
 
-  testWidgets('failure keeps the action, does not activate the mode, shows '
-      'the file path and retry succeeds', (tester) async {
-    failUntil = 1;
-    await login(tester);
+  testWidgets('a rejected ticket keeps the action and does not activate the '
+      'mode; retry verifies again and imports once with the new ticket', (
+    tester,
+  ) async {
+    final identity = _ImportOwner()..wrongPurposeFirst = 1;
+    await login(tester, identity);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
     expect(find.textContaining(_path), findsOneWidget);
-    expect(events, [
-      'login',
-      'verify-account',
-      'import#1',
-    ], reason: '가져오기 전에는 모드를 켜지 않는다');
+    expect(events, ['login', 'verify-account'], reason: '가져오기 전에는 모드를 켜지 않는다');
     expect(await pendingRaw(), 'convert:$_path', reason: '실패하면 지우지 않는다');
 
     // 뒤로가기로 닫히지 않는다(결정 없이 모드가 켜지면 안 된다).
@@ -134,31 +345,63 @@ void main() {
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
 
     await tester.tap(find.text('다시 시도'));
+    // 닫히는 대화상자를 끝까지 그린 뒤에 다음 결과(모드 켜짐·다시 실패)를 기다린다.
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('DB 가져오기 실패'), findsNothing);
+    await settleImport(tester);
     await settle(tester);
 
-    expect(events, [
-      'login',
-      'verify-account',
-      'import#1',
-      'import#2',
-      'activate:user',
-    ]);
+    expect(identity.importVerifies, 2, reason: '다시 시도는 다시 확인해 새 티켓을 민다');
+    expect(find.text('DB 가져오기 실패'), findsNothing);
+    expect(events, ['login', 'verify-account', 'activate:user']);
     expect(await pendingRaw(), isNull);
+    expect(await importedNames(tester), ['가져온 신고']);
+  });
+
+  testWidgets('cancelled import verification keeps the action and imports '
+      'nothing; the next login verifies again and imports once', (
+    tester,
+  ) async {
+    final identity = _ImportOwner()..cancelImport = true;
+    await login(tester, identity);
+
+    expect(identity.importVerifies, 1);
+    expect(_sawText('카카오 로그인을 취소했어요'), isTrue);
+    expect(find.text('DB 가져오기 실패'), findsNothing, reason: '적용에 들어가지 않는다');
+    expect(events, ['login', 'verify-account'], reason: '모드를 켜지 않는다');
+    expect(await pendingRaw(), 'convert:$_path', reason: '대기는 남긴다');
+    expect(await importedNames(tester), isEmpty, reason: '가져오기 0');
+
+    // 다음 로그인: 가져오기 직전에 다시 확인해 새 티켓으로 한 번 적용한다.
+    identity.cancelImport = false;
+    events.clear();
+    _seen.clear();
+    // 앞 시도의 '다음 로그인에서 다시 시도' 안내가 화면에 남아 있으므로 그것으로
+    // 기다림을 끝내지 않는다(모드 켜짐·실패 대화상자까지 기다린다).
+    await login(tester, identity, fresh: false, stopOnKept: false);
+    expect(identity.importVerifies, 2, reason: '다시 확인했다');
+    expect(events.last, 'activate:user');
+    expect(await pendingRaw(), isNull);
+    expect(await importedNames(tester), ['가져온 신고']);
   });
 
   testWidgets('discard removes the action, keeps the downloaded file path in '
       'the notice and starts with an empty DB', (tester) async {
-    failUntil = 99;
-    await login(tester);
+    final identity = _ImportOwner()..wrongPurposeFirst = 99;
+    await login(tester, identity);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
     expect(find.textContaining('필요 없어진 앱 사본은 정리하고'), findsOneWidget);
     await tester.tap(find.text('버리고 빈 DB로 시작'));
     await settle(tester);
 
-    expect(events, ['login', 'verify-account', 'import#1', 'activate:user']);
+    expect(identity.importVerifies, 1, reason: '버리면 다시 확인하지 않는다');
+    expect(events, ['login', 'verify-account', 'activate:user']);
     expect(await pendingRaw(), isNull);
     expect(find.textContaining(_path), findsOneWidget, reason: '받은 파일 위치 안내');
+    expect(await importedNames(tester), isEmpty);
   });
 
   // SQ-B09: 서버 연결 확인 중 화면을 닫으면 응답 뒤 setState 하지 않는다.

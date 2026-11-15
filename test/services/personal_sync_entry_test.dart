@@ -30,8 +30,11 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import '../support/kakao_owner.dart';
+import '../support/capture_judge.dart';
 
 class _HeldSession implements auth.AuthSessionReader {
   @override
@@ -115,7 +118,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = 'synthetic-namespace';
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     details = manifests = sharedWakes = 0;
     SyncEngine.ensureManifestFresh = () async {
       manifests++;
@@ -201,6 +204,7 @@ void main() {
     'actual SyncEngine.start completes private rows despite shared denial and mid-run sharing churn',
     () async {
       final result = await SyncEngine.start(
+        sharing: personalOnlyInTest,
         fullSync: true,
         preserveDataset: true,
         backgroundWorker: true,
@@ -226,7 +230,7 @@ void main() {
         for (final id in ids) number(id),
       ]);
       expect(
-        await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+        await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true),
         isTrue,
       );
       final prefs = await SharedPreferences.getInstance();
@@ -597,7 +601,7 @@ void main() {
           'other',
           openStore: () async => store,
           projectNamespace: 'synthetic-namespace',
-          sharing: state == 'unwired' ? null : sharing,
+          sharing: state == 'unwired' ? personalOnlyInTest : sharing,
           tallyEvents: tally,
         );
         final saved = (await (await LocalDbService.db).query(

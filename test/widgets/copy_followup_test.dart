@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/kakao_logout.dart';
@@ -16,6 +17,45 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../community/fake_account.dart';
+
+/// 게이트 판정과 마지막 서버 상태를 주입하는 가짜(표시값 시험용).
+class _StatusGate extends CommunityGate {
+  _StatusGate(this._label, this._canEnter, this._status)
+    : super(configStatus: () => 'ok');
+
+  final String _label;
+  final bool _canEnter;
+  final CommunityAccountStatus _status;
+
+  @override
+  GateState get state => GateState(state: _label, canEnter: _canEnter);
+
+  @override
+  bool get canEnter => _canEnter;
+
+  @override
+  CommunityAccountStatus? get lastStatus => _status;
+
+  @override
+  Future<GateState> refreshNow({bool silent = false}) async => state;
+}
+
+/// 게이트 판정만 주입하는 가짜. 새 카드가 게이트 상태를 그대로 보이는지 본다.
+class _StateGate extends CommunityGate {
+  _StateGate(this._label, this._canEnter) : super(configStatus: () => 'ok');
+
+  final String _label;
+  final bool _canEnter;
+
+  @override
+  GateState get state => GateState(state: _label, canEnter: _canEnter);
+
+  @override
+  bool get canEnter => _canEnter;
+
+  @override
+  Future<GateState> refreshNow({bool silent = false}) async => state;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -70,112 +110,20 @@ void main() {
     platformName: () => 'android',
   );
 
-  for (final (state, policy, label) in [
-    ('active', '2026-09-28.1', '동의함'),
-    ('none', '2026-09-28.1', '동의 안 함'),
-    ('revoked', '2026-09-28.1', '동의 안 함'),
-    ('outdated', '2026-09-28.1', '다시 동의 필요'),
-    ('active', 'old-policy', '다시 동의 필요'),
-    ('unknown_future_state', '2026-09-28.1', '확인 필요'),
+  // D219: 카드는 게이트 판정을 따라간다 — 연동 중이면 공유 상태 표시+철회만,
+  // 아니면 안내만. 공유 상태 표시('동의 상태' 값)는 아래 시험이 값으로 본다.
+  for (final (state, canEnter) in [
+    ('ok', true),
+    ('consent_required', false),
+    ('verification_required', false),
+    ('cloud_unavailable', false),
+    ('suspended', false),
+    ('kakao_required', false),
   ]) {
-    testWidgets(
-      'share card translates $state ($policy) without changing status',
-      (tester) async {
-        server = FakeAccountServer(
-          status: () => statusJson(consentState: state, consentPolicy: policy),
-        );
-        final g = createGate();
-        await tester.runAsync(g.refreshNow);
-        expect(g.lastStatus?.consentState, state);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                child: CommunityAccountCard(
-                  service: auth,
-                  gate: g,
-                  accountClient: server.accountClient(),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('카카오 계정'), findsOneWidget);
-        expect(find.text(label), findsOneWidget);
-        expect(find.text(state), findsNothing);
-        await tester.pumpWidget(const SizedBox());
-      },
-    );
-  }
-
-  for (final (name, change, label, gateState)
-      in <(String, void Function(Map<String, Object?>), String, String)>[
-        (
-          'missing required policy',
-          (s) => (s['policy'] as Map).remove('required_version'),
-          '확인 필요',
-          'consent_required',
-        ),
-        (
-          'empty required policy',
-          (s) => (s['policy'] as Map)['required_version'] = '',
-          '확인 필요',
-          'consent_required',
-        ),
-        (
-          'revoked without required policy',
-          (s) {
-            (s['policy'] as Map)['required_version'] = '';
-            (s['consent'] as Map)['state'] = 'revoked';
-          },
-          '확인 필요',
-          'consent_required',
-        ),
-        (
-          'changed consent hash',
-          (s) => (s['consent'] as Map)['consent_text_sha256'] = 'old-hash',
-          '다시 동의 필요',
-          'consent_required',
-        ),
-        (
-          'both hashes empty',
-          (s) {
-            (s['policy'] as Map)['consent_text_sha256'] = '';
-            (s['consent'] as Map)['consent_text_sha256'] = '';
-          },
-          '다시 동의 필요',
-          'consent_required',
-        ),
-        (
-          'both hashes missing',
-          (s) {
-            (s['policy'] as Map).remove('consent_text_sha256');
-            (s['consent'] as Map).remove('consent_text_sha256');
-          },
-          '다시 동의 필요',
-          'consent_required',
-        ),
-        (
-          'suspension does not change valid consent',
-          (s) => (s['contributor'] as Map)['status'] = 'suspended',
-          '동의함',
-          'suspended',
-        ),
-      ]) {
-    testWidgets('consent card shares gate decision: $name', (tester) async {
-      server = FakeAccountServer(
-        status: () {
-          final status = statusJson();
-          change(status);
-          return status;
-        },
-      );
-      final g = createGate();
-      await tester.runAsync(g.refreshNow);
-      expect(g.state.state, gateState);
-      final status = g.lastStatus!;
-      expect(hasCurrentConsent(status.toGateInput()), label == '동의함');
+    testWidgets('share card follows gate decision: $state', (tester) async {
+      server = FakeAccountServer(status: () => statusJson());
+      final g = _StateGate(state, canEnter);
+      addTearDown(g.dispose);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -190,11 +138,103 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(label), findsOneWidget);
-      if (label == '확인 필요') {
-        expect(find.text('다시 동의 필요'), findsNothing);
-        expect(status.requiredPolicyVersion, isEmpty);
+      if (canEnter) {
+        expect(find.text('공유 중'), findsOneWidget);
+        expect(find.text('동의 철회'), findsOneWidget);
+        expect(find.text('카카오 계정으로 연결'), findsNothing);
+        expect(find.text('카카오 로그아웃'), findsNothing);
+        expect(find.text('공유 동의 확인'), findsNothing);
+      } else {
+        expect(
+          find.textContaining('지도 탭의 "지도에 자료 공유하기"'),
+          findsOneWidget,
+        );
+        expect(find.text('공유 중'), findsNothing);
+        expect(find.text('동의 철회'), findsNothing);
+        expect(find.text('카카오 계정으로 연결'), findsNothing);
+        expect(find.text('카카오 로그아웃'), findsNothing);
+        expect(find.text('공유 동의 확인'), findsNothing);
       }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  // P1-5′(D219 "연동한 폰 — 공유 상태 표시"): 공유 섹션이 보이는 상태에서 '동의 상태'
+  // 값이 서버 상태를 사용자 말로 옮긴다(원 상태 코드를 그대로 보이지 않는다).
+  for (final (gateState, canEnter, consent, policy, label) in [
+    ('ok', true, 'active', '2026-09-28.1', '동의함'),
+    ('ok', true, 'active', 'old-policy', '다시 동의 필요'),
+    ('ok', true, 'outdated', '2026-09-28.1', '다시 동의 필요'),
+    ('ok', true, 'unknown_future_state', '2026-09-28.1', '확인 필요'),
+    ('revoke_pending', false, 'revoked', '2026-09-28.1', '동의 안 함'),
+  ]) {
+    testWidgets('share status shows "$label" for $consent ($policy, $gateState)', (
+      tester,
+    ) async {
+      server = FakeAccountServer(status: () => statusJson());
+      final g = _StatusGate(
+        gateState,
+        canEnter,
+        CommunityAccountStatus.parse(
+          statusJson(consentState: consent, consentPolicy: policy),
+        ),
+      );
+      addTearDown(g.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CommunityAccountCard(
+                service: auth,
+                gate: g,
+                accountClient: server.accountClient(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('동의 상태'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
+      expect(find.text(consent), findsNothing, reason: '원 상태 코드를 보이지 않는다');
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  // D219: 옛 동의 진입 버튼('공유 동의 확인'·'동의 내용 보기'·'다시 확인')은
+  // 어떤 게이트 상태에서도 카드에 없다.
+  for (final state in const [
+    'consent_required',
+    'verification_required',
+    'cloud_unavailable',
+    'suspended',
+    'ok',
+  ]) {
+    testWidgets('no legacy consent entry on card: $state', (tester) async {
+      server = FakeAccountServer(status: () => statusJson());
+      final g = _StateGate(state, state == 'ok');
+      addTearDown(g.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CommunityAccountCard(
+                service: auth,
+                gate: g,
+                accountClient: server.accountClient(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('공유 동의 확인'), findsNothing);
+      expect(find.text('동의 내용 보기'), findsNothing);
+      expect(find.text('다시 확인'), findsNothing);
+      expect(
+        find.textContaining('지도 탭의 "지도에 자료 공유하기"'),
+        state == 'ok' ? findsNothing : findsOneWidget,
+      );
       await tester.pumpWidget(const SizedBox());
     });
   }

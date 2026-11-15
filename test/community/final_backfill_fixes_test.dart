@@ -15,6 +15,7 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'optlink_sharing_fake.dart';
 import 'raw_backfill_review_test.dart' show seed;
 import 'uploader_test.dart' as u;
 
@@ -23,6 +24,7 @@ void main() {
   late Directory dbDir;
   late CommunityStore store;
   late Map<String, Object?> ctx;
+  late String localId;
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -55,6 +57,7 @@ void main() {
     await deleteDatabase(await LocalDbService.getDbPath());
     store = await u.openStore();
     ctx = (await store.activeContext())!;
+    localId = await store.localDatasetId();
     await markV2Ready();
     RawBackfillRuntimeBackend.totalCountForTest = null;
     StandaloneApiService.listForTest = null;
@@ -76,6 +79,29 @@ void main() {
     slice: slice,
     background: background,
     projectNamespaceOverride: u.kNs,
+    sharing: FakeBackfillSharing(
+      active: true,
+      mayQuery: true,
+      origin: originFor(
+        grant: ctx['consent_grant_id'] as String,
+        owner: 'owner-1',
+        contributor: ctx['contributor_fingerprint'] as String?,
+        dataset: ctx['dataset_key'] as String,
+        local: localId,
+      ),
+    ),
+  );
+
+  FakeBackfillSharing sharingForTest() => FakeBackfillSharing(
+    active: true,
+    mayQuery: true,
+    origin: originFor(
+      grant: ctx['consent_grant_id'] as String,
+      owner: 'owner-1',
+      contributor: ctx['contributor_fingerprint'] as String?,
+      dataset: ctx['dataset_key'] as String,
+      local: localId,
+    ),
   );
 
   Future<void> setLogin(ReloginOutcome outcome) async {
@@ -169,13 +195,23 @@ void main() {
         return true;
       }
 
-      await RawBackfillRuntime.run(store: store, verify: verify, background: true);
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: verify,
+        background: true,
+        sharing: sharingForTest(),
+      );
       expect(asked, 0);
       expect(verified, 0, reason: '수동 로그인 전에는 게이트 확인도 하지 않는다');
       // The user logs in by hand: the status turns to success and the pause is lifted at once.
       await setLogin(ReloginOutcome.success);
       await DbOptimize.writeMeta({'target': mobileParserVersion, 'cursor': '', 'done': true, 'holds': <String>[]});
-      await RawBackfillRuntime.run(store: store, verify: verify, background: true);
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: verify,
+        background: true,
+        sharing: sharingForTest(),
+      );
       expect(asked, 1);
       expect(await store.meta('raw_login_manual'), isNull);
     });
@@ -238,9 +274,9 @@ void main() {
     });
 
     test('prefetched receipts match the per-event answer and are used without further queries', () async {
-      await seed('R1');
-      await seed('R2');
-      await seed('R3');
+      await seed('R1', store);
+      await seed('R2', store);
+      await seed('R3', store);
       final b = backend();
       await b.scope();
       final events = <String>[];

@@ -25,14 +25,16 @@ void main() {
       final text = entity.readAsStringSync();
       if (text.contains('V3AppRuntime')) hits.add(entity.path);
     }
-    // 참조는 v3 lane·업로더·온보딩 proof 경로로 한정된다(M1b: 온보딩 staging 분기 해소).
+    // 참조는 v3 lane·업로더·동의 proof 경로로 한정된다(M1b: 온보딩 staging 분기 해소).
     // campaign/challenge adapter는 V3AppRuntime을 직접 참조하지 않고 run_identity 경유.
+    // 공유 설정 화면은 지도 공유 동의의 새 진입으로 같은 proof 경로를 쓴다.
     expect(
       hits.map((p) => p.replaceAll('\\', '/')).toSet(),
       {
         'lib/community/upload/community_uploader.dart',
         'lib/community/v3/app_runtime.dart',
         'lib/screens/community_onboarding_screen.dart',
+        'lib/screens/sharing_setup_screen.dart',
       },
     );
     final uploader =
@@ -48,6 +50,11 @@ void main() {
     expect(onboarding, isNot(contains('isStagingBuild')));
     expect(onboarding, contains('consentProof'));
     expect(onboarding, contains('isConsentProofStale'));
+    final sharingSetup =
+        File('lib/screens/sharing_setup_screen.dart').readAsStringSync();
+    // 지도 공유 동의도 같은 규칙: staging 분기 없이 정식 proof만 쓴다.
+    expect(sharingSetup, isNot(contains('isStagingBuild')));
+    expect(sharingSetup, contains('consentProof'));
   });
 
   test('staging-only modules stay gated; campaign/challenge are production-allowed (M1b)',

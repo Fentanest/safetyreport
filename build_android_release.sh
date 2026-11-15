@@ -111,15 +111,19 @@ case "$ANDROID_BUILD_PROFILE" in
     # M1b P1-A: 정식 proof 필수화에 따라 production도 Integrity project number를
     # staging과 같은 환경변수 경로로 검증·주입한다. 없으면 빌드 단계에서 실패한다.
     [[ "${PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER:-}" =~ ^[1-9][0-9]+$ ]] || { echo 'Integrity Cloud project number required (PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER)' >&2; exit 1; }
-    PROFILE_ARGS=("--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")
+    # 첫 실행의 직접 카카오 로그인(폰 DB 주인 확인)은 필수라 키 없이 정식을 만들지 않는다.
+    # 키 값은 로그에 찍지 않는다.
+    [[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]] || { echo 'Kakao native app key required (KAKAO_NATIVE_APP_KEY)' >&2; exit 1; }
+    PROFILE_ARGS=("--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
     ;;
   staging)
     [[ "${COMMUNITY_SUPABASE_URL:-}" == "https://v3-staging.worklazy.net" ]] || { echo 'staging HTTPS origin required' >&2; exit 1; }
     [[ -n "${COMMUNITY_SUPABASE_PUBLISHABLE_KEY:-}" ]] || { echo 'staging public key required' >&2; exit 1; }
     [[ "${PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER:-}" =~ ^[1-9][0-9]+$ ]] || { echo 'Integrity Cloud project number required' >&2; exit 1; }
+    [[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]] || { echo 'Kakao native app key required (KAKAO_NATIVE_APP_KEY)' >&2; exit 1; }
     [[ -z "${SR_TEST_APPLICATION_ID:-}" ]] || { echo 'Play package override forbidden' >&2; exit 1; }
     export SR_STAGING_BUILD=1
-    PROFILE_ARGS=(--flavor staging --target lib/staging_main.dart "--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")
+    PROFILE_ARGS=(--flavor staging --target lib/staging_main.dart "--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
     PROFILE_MAPPING=stagingRelease
     ;;
   *) echo 'Unknown Android build profile' >&2; exit 1;;

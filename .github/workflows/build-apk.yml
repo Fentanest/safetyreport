@@ -187,6 +187,7 @@ jobs:
         STAGING_PUBLIC_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
         ANDROID_BUILD_PROFILE: ${{ inputs.profile == 'staging-internal' && 'staging' || 'production' }}
         PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ vars.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
+        KAKAO_NATIVE_APP_KEY: ${{ vars.KAKAO_NATIVE_APP_KEY }}
         ANDROID_VERSION_NAME: ${{ steps.version.outputs.build_name }}
         FLUTTER_BIN: ${{ vars.FLUTTER_BIN || 'flutter' }}
         ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}

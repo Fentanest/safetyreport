@@ -8,11 +8,11 @@ import 'package:provider/provider.dart';
 import '../community/gate/community_gate.dart';
 import '../community/rebuild/community_rebuild.dart';
 import '../community/rebuild/standalone_rebuild_runner.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../services/community_auth_service.dart';
 import '../services/community_server_link_service.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/community_server_account_card.dart';
-import 'community_onboarding_screen.dart';
 
 /// 초기화 크롤링 안내·확인·진행 화면 (`contracts/community-ingest/rebuild.md`).
 ///
@@ -37,6 +37,12 @@ class CommunityRebuildScreen extends StatefulWidget {
   final CommunityAuthService? auth;
   final CommunityServerRebuildClient? serverClient;
   final Future<void> Function()? onDone;
+
+  /// D219: 개인 재수집에는 로그인이 필요 없다(공유와 분리). 공유 쪽이 준비되지
+  /// 않았으면 지도 탭 안내만 보이고 로그인 화면을 열지 않는다.
+  /// 연동으로 들어가는 길은 지도 탭 버튼 하나뿐이다.
+  static const String mapTabSharingNotice =
+      '공유 연결이 필요해요. 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작하면 다시 확인할 수 있어요.';
 
   @override
   State<CommunityRebuildScreen> createState() => _CommunityRebuildScreenState();
@@ -87,6 +93,9 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
   bool _permissionRequired = false;
   String? _recoveryCode;
 
+  /// 공유 줄 표시 여부(연동한 폰만). 서버 요청 0 — 로컬 판정만 읽는다.
+  Future<bool>? _mayQuerySharing;
+
   CommunityAuthService get _auth =>
       widget.auth ?? CommunityAuthService.instance;
 
@@ -104,6 +113,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.rebuild?.addListener(_onRebuild);
+    _refreshSharingVisibility();
     if (_background) StandaloneRebuildRunner.instance.addListener(_onRebuild);
     if (!widget.isClient) {
       _refreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
@@ -141,7 +151,15 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     }
   }
 
+  void _refreshSharingVisibility() {
+    _mayQuerySharing = SharingScope.mayQueryServer().then(
+      (v) => v,
+      onError: (_) => false,
+    );
+  }
+
   void _onRebuild() {
+    _refreshSharingVisibility();
     if (mounted) setState(() {});
     final s = widget.rebuild?.state;
     if (!_done &&
@@ -250,35 +268,6 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       ),
     );
     if (mounted) await _loadServer();
-  }
-
-  Future<void> _openLogin() async {
-    await _auth.load();
-    if (!mounted) return;
-    final gate = context.read<CommunityGate?>();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (loginContext) => CommunityOnboardingScreen(
-          auth: _auth,
-          gate: gate,
-          accountClient: gate?.accountClient,
-          returnable: true,
-          clientServer: widget.isClient
-              ? (baseUrl: widget.serverBaseUrl, apiKey: widget.serverApiKey)
-              : null,
-          onNext: () async {
-            if (gate != null && !(await gate.requireFresh()).canEnter) return;
-            if (loginContext.mounted) Navigator.of(loginContext).pop();
-          },
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (widget.isClient) {
-      await _loadServer();
-    } else {
-      await _retryLocal();
-    }
   }
 
   Future<void> _takeOverLocal() async {
@@ -460,6 +449,35 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                       : '진행 건수 확인 중...',
                   style: const TextStyle(fontSize: 12.5),
                 ),
+                // D217: 개인 완료와 공유 진행을 따로 보인다. 공유 줄은
+                // 연동한 폰에만 보인다(서버 요청 0 — 로컬 판정만 읽음).
+                FutureBuilder<bool>(
+                  future: _mayQuerySharing,
+                  builder: (context, snap) {
+                    final showSharing =
+                        (snap.data ?? false) &&
+                        rebuild.sharing != null &&
+                        rebuild.sharingProgress.phase !=
+                            RebuildSharingPhase.notSelected;
+                    final result = rebuild.result;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          result.personalComplete
+                              ? '내 신고를 다시 불러왔어요.'
+                              : '내 신고를 다시 불러오는 중이에요.',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        if (showSharing)
+                          Text(
+                            _sharingLine(rebuild.sharingProgress),
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                      ],
+                    );
+                  },
+                ),
                 if (at != null)
                   Text(
                     '마지막 진행: ${at.year}-${at.month.toString().padLeft(2, '0')}-${at.day.toString().padLeft(2, '0')} '
@@ -490,10 +508,12 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
             child: Text(rebuild.stopping ? '중단 확인 중...' : '일시정지'),
           ),
         if (!executing && rebuild.manifestFailure?.actionLabel != null)
-          FilledButton(
-            key: const Key('rebuildRecoveryAction'),
-            onPressed: _busy ? null : () => _run(_openLogin),
-            child: Text(rebuild.manifestFailure!.actionLabel!),
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              CommunityRebuildScreen.mapTabSharingNotice,
+              style: TextStyle(fontSize: 12.5),
+            ),
           ),
         if (!executing &&
             rebuild.manifestFailure?.action == RebuildRecoveryAction.connection)
@@ -554,17 +574,22 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       return const Center(child: CircularProgressIndicator());
     }
     if (_recoveryCode != null) {
+      if (_recoveryCode == 'user_token_required') {
+        // D219: 로그인 화면을 열지 않는다. 연동 진입은 지도 탭 버튼 하나뿐이다.
+        return const Text(
+          CommunityRebuildScreen.mapTabSharingNotice,
+          style: TextStyle(fontSize: 13, height: 1.5),
+        );
+      }
       return FilledButton(
         onPressed: _busy
             ? null
             : () => _run(switch (_recoveryCode) {
                 'server_login_required' => _openServerLogin,
-                'user_token_required' => _openLogin,
                 _ => _loadServer,
               }),
         child: Text(switch (_recoveryCode) {
           'server_login_required' => '연결된 기기의 카카오 로그인',
-          'user_token_required' => '카카오 로그인 화면으로 이동',
           _ => '다시 시도',
         }),
       );
@@ -635,6 +660,18 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       ],
     );
   }
+
+  /// D217 공유 진행 한 줄. 개인 결과와 섞지 않고, 성공을 꾸미지 않는다.
+  /// 쉬운 말로, 가짜 성공 금지(공유 줄은 연동한 폰에만 보인다).
+  String _sharingLine(RebuildSharingProgress progress) =>
+      switch (progress.phase) {
+        RebuildSharingPhase.notSelected => '',
+        RebuildSharingPhase.pending => '공유를 준비하고 있어요.',
+        RebuildSharingPhase.confirmed => '공유도 확인됐어요.',
+        RebuildSharingPhase.blocked =>
+          '공유가 막혀 있어요. 앱은 계속 쓸 수 있어요.',
+        RebuildSharingPhase.unknown => '공유 상태를 확인하는 중이에요.',
+      };
 
   String _stateLabel(String state) => switch (state) {
     RebuildStates.required => '필요',

@@ -29,12 +29,16 @@ import 'backfill_progress.dart';
 import 'backfill_store.dart';
 import 'capture/capture_retry_store.dart';
 import 'capture/community_capture.dart';
+import 'capture/original_observation_scope.dart';
 import 'capture/raw_capture_source.dart';
 import 'capture/raw_ingest.dart';
 import 'capture/report_adapter.dart';
 import 'community_store.dart';
+import 'diagnostics/runtime_diagnostics.dart';
 import 'raw_backfill.dart';
 import 'raw_backfill_unstick.dart';
+import 'sharing/sharing_assembly.dart' show collectionCaptureJudge;
+import 'sharing/sharing_status.dart';
 import 'update_requirement.dart';
 import 'upload_hooks.dart';
 import 'upload_pause.dart';
@@ -63,12 +67,34 @@ const _scopeKeys = [
 /// - Upload pause (server maintenance) and the required-version lock stop the run entirely.
 /// - `personal_sync` is taken only around the local personal-DB writes (see [RawBackfillRuntimeBackend.local]),
 ///   never across the official-site requests, so a user's sync is not told `sync_busy` for minutes.
+/// wake() 결과. 호출자가 "아무것도 하지 않음"을 구분할 수 있다.
+enum WakeResult {
+  /// run을 예약했다.
+  scheduled,
+
+  /// 보관된 진입이 없어(start 전이거나 stop 뒤) 예약하지 않았다.
+  noEntry,
+}
+
+/// start()가 보관하는 진입 한 덩어리. 저장소·게이트 확인·공유 판정을 함께 들고 있어
+/// "저장소는 있는데 공유 판정은 없는" 상태가 생기지 않는다.
+typedef _HeldEntry = ({
+  CommunityStore store,
+  Future<bool> Function() verify,
+  SharingStatusService sharing,
+});
+
 class RawBackfillRuntime {
   static Timer? _timer;
   static bool _running = false;
   static int _generation = 0;
-  static Future<bool> Function()? _verify;
-  static CommunityStore? _store;
+
+  /// start()가 받은 진입(저장소·게이트 확인·공유 판정)을 한 덩어리로 보관한다.
+  ///
+  /// 새 전역 holder가 아니다: start가 받은 인자를 wake()가 다시 쓰려고 들고 있는
+  /// 비공개 보관이며, 읽는 곳은 이 파일뿐이다. 수명: start에서 넣고 stop에서 비운다.
+  /// 공유 판정은 모든 진입에서 필수 인자라 보관값에도 빠질 수 없다.
+  static _HeldEntry? _entry;
 
   /// Bumped whenever the marker changes; the progress card reloads on it instead of polling.
   static final changed = ValueNotifier<int>(0);
@@ -81,21 +107,42 @@ class RawBackfillRuntime {
 
   static Future<void> start(
     CommunityStore store,
-    Future<bool> Function() verify,
-  ) async {
-    _store = store;
-    _verify = verify;
+    Future<bool> Function() verify, {
+    required SharingStatusService sharing,
+  }) async {
+    _entry = (store: store, verify: verify, sharing: sharing);
     await _unstick(store);
     if (!await _v2Ready(store)) {
       _cancelTimer();
       return;
     }
-    unawaited(run(store: store, verify: verify).catchError((_) => null));
+    unawaited(
+      run(
+        store: store,
+        verify: verify,
+        sharing: sharing,
+      ).catchError(_reportRunError),
+    );
   }
 
   static void stop() {
     _generation++;
+    _entry = null;
     _cancelTimer();
+  }
+
+  /// 예약·깨우기로 띄운 run 의 오류를 버리지 않고 Flutter 오류 보고로 낸다
+  /// (기다리는 호출자가 없는 run 이라 여기서 드러낸다).
+  static Map<String, dynamic>? _reportRunError(Object error, StackTrace stack) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stack,
+        library: 'raw_backfill_runtime',
+        context: ErrorDescription('while running raw backfill'),
+      ),
+    );
+    return null;
   }
 
   static void _cancelTimer() {
@@ -115,29 +162,36 @@ class RawBackfillRuntime {
   static Future<void> Function(Duration delay)? scheduleWakeForTest;
 
   /// 보류만 남은 run 을 다음 보류 시각에 깨운다(앱이 닫혀 있어도). 같은 이름이면 새 시각으로 바꾼다.
+  /// 예약 실패는 삼키지 않는다: 호출자([run])가 기록하고 다시 던진다.
   static Future<void> _scheduleHoldWake(Duration delay) async {
     final hook = scheduleWakeForTest;
     if (hook != null) {
       await hook(delay);
       return;
     }
-    try {
-      await const NativeWorkScheduler().registerOneOffTask(
-        rawBackfillWakeUniqueName,
-        rawBackfillWakeTaskName,
-        initialDelay: delay,
-        constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingWorkPolicy.replace,
-      );
-    } catch (_) {}
+    await const NativeWorkScheduler().registerOneOffTask(
+      rawBackfillWakeUniqueName,
+      rawBackfillWakeTaskName,
+      initialDelay: delay,
+      constraints: Constraints(networkType: NetworkType.connected),
+      existingWorkPolicy: ExistingWorkPolicy.replace,
+    );
   }
 
   /// 중지가 풀렸거나(점검 끝) 잠금이 풀렸을 때 포그라운드 run 을 바로 깨운다.
-  static void wake() {
-    final store = _store, verify = _verify;
-    if (store == null || verify == null) return;
+  /// typed 결과: 예약했으면 scheduled, 보관된 진입이 없으면(start 전·stop 뒤) noEntry.
+  static WakeResult wake() {
+    final entry = _entry;
+    if (entry == null) return WakeResult.noEntry;
     _cancelTimer();
-    unawaited(run(store: store, verify: verify).catchError((_) => null));
+    unawaited(
+      run(
+        store: entry.store,
+        verify: entry.verify,
+        sharing: entry.sharing,
+      ).catchError(_reportRunError),
+    );
+    return WakeResult.scheduled;
   }
 
   static Future<bool> _v2Ready(CommunityStore store) async {
@@ -151,7 +205,7 @@ class RawBackfillRuntime {
   }
 
   static Future<Map<String, dynamic>?> status([CommunityStore? store]) async {
-    final s = store ?? _store ?? await CommunityStore.open();
+    final s = store ?? _entry?.store ?? await CommunityStore.open();
     final text = await s.meta('raw_backfill');
     if (text == null) return null;
     try {
@@ -221,19 +275,30 @@ class RawBackfillRuntime {
     _cancelTimer();
     final delay = await nextDelay(store, marker, yielded: yielded);
     if (delay == null) return;
-    final verify = _verify;
-    if (verify == null) return;
+    // 다음 조각은 start()가 보관한 진입으로만 예약한다(start 전·stop 뒤에는 예약 0).
+    final entry = _entry;
+    if (entry == null) return;
     _timer = Timer(
       delay,
-      () =>
-          unawaited(run(store: store, verify: verify).catchError((_) => null)),
+      () => unawaited(
+        run(
+          store: store,
+          verify: entry.verify,
+          sharing: entry.sharing,
+        ).catchError(_reportRunError),
+      ),
     );
   }
 
-  static Future<void> retry() async {
-    final s = _store ?? await CommunityStore.open();
+  static Future<void> retry({required SharingStatusService sharing}) async {
+    final entry = _entry;
+    final s = entry?.store ?? await CommunityStore.open();
     await s.setMeta('raw_backfill_retry', 'true');
-    await run(store: s, verify: _verify ?? () async => false);
+    await run(
+      store: s,
+      verify: entry?.verify ?? () async => false,
+      sharing: sharing,
+    );
   }
 
   /// Marker says "finished for this device state": same dataset and account, nothing asked for.
@@ -246,7 +311,8 @@ class RawBackfillRuntime {
     final context = await store.activeContext();
     if (context == null) return false;
     return marker['local_dataset_id'] == await store.localDatasetId() &&
-        marker['contributor_fingerprint'] == context['contributor_fingerprint'] &&
+        marker['contributor_fingerprint'] ==
+            context['contributor_fingerprint'] &&
         marker['dataset_key'] == context['dataset_key'];
   }
 
@@ -254,7 +320,9 @@ class RawBackfillRuntime {
     required CommunityStore store,
     required Future<bool> Function() verify,
     bool background = false,
+    required SharingStatusService sharing,
   }) async {
+    final gate = sharing;
     if (_running) return null;
     await _unstick(store);
     // Cheap local checks first: no network, no lease, no fresh gate when there is nothing to do.
@@ -297,12 +365,19 @@ class RawBackfillRuntime {
       await BackfillProgress.report(store, background: background);
       return null;
     }
+    // 공유 판정 비활성에서는 실행하지 않는다(verify=게이트 확인도 묻지 않음).
+    // 판정을 읽지 못한 예외는 비활성으로 바꾸지 않고 호출자에게 그대로 낸다.
+    if (!await gate.isSharingActive()) return null;
     if (_running || !await verify() || _running) return null;
     _running = true;
     final generation = _generation, owner = 'raw-backfill:${newUuidV4()}';
     Timer? heartbeat;
     Map<String, dynamic>? outcome;
     var yielded = false;
+    ({Object error, StackTrace stack})? failure;
+    // 보류 깨우기 예약 실패. 앱이 닫힌 동안 보류가 풀려도 아무도 깨우지 않게
+    // 되므로, 기록하고 run 의 실패로 호출자에게 알린다(run 자체 실패가 먼저다).
+    ({Object error, StackTrace stack})? wakeFailure;
     try {
       if (!await store.acquireLease(
         'raw_backfill',
@@ -330,6 +405,7 @@ class RawBackfillRuntime {
         () => generation == _generation && !leaseLost,
         slice: background ? backgroundSlice : foregroundSlice,
         background: background,
+        sharing: gate,
       );
       await BackfillProgress.countRun(store, background: background);
       final retry = await store.meta('raw_backfill_retry') == 'true';
@@ -363,8 +439,10 @@ class RawBackfillRuntime {
       }
     } on BackfillCancelled {
       /* The persisted cursor resumes under the next valid scope. */
-    } catch (_) {
-      /* Never mark an interrupted run complete. */
+    } catch (error, stack) {
+      // 끊긴 run 을 완료로 표시하지 않는다. 다음 조각 예약·진행 보고는 아래에서
+      // 그대로 하고, 오류는 삼키지 않고 호출자에게 다시 던진다.
+      failure = (error: error, stack: stack);
     } finally {
       heartbeat?.cancel();
       try {
@@ -373,17 +451,30 @@ class RawBackfillRuntime {
         _running = false;
       }
     }
-    final latest = outcome ?? await status(store);
-    if (generation == _generation && !background) {
-      await _plan(store, latest, yielded: yielded);
+    try {
+      final latest = outcome ?? await status(store);
+      if (generation == _generation && !background) {
+        await _plan(store, latest, yielded: yielded);
+      }
+      if (latest?['state'] == 'holds') {
+        try {
+          final delay = await nextDelay(store, latest);
+          if (delay != null) await _scheduleHoldWake(delay);
+        } catch (error, stack) {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.error,
+            code: 'raw_backfill_wake_schedule_failed',
+            error: error,
+          );
+          wakeFailure = (error: error, stack: stack);
+        }
+      }
+      await BackfillProgress.report(store, background: background);
+    } finally {
+      final f = failure ?? wakeFailure;
+      if (f != null) Error.throwWithStackTrace(f.error, f.stack);
     }
-    if (latest?['state'] == 'holds') {
-      try {
-        final delay = await nextDelay(store, latest);
-        if (delay != null) await _scheduleHoldWake(delay);
-      } catch (_) {}
-    }
-    await BackfillProgress.report(store, background: background);
     return outcome;
   }
 }
@@ -405,19 +496,34 @@ class RawBackfillRuntimeBackend
   /// Replaced in tests: the first list request (total count).
   static Future<int> Function()? totalCountForTest;
 
+  /// Replaced in tests: the configured project namespace (the build's server URL hash).
+  /// `run()` builds the backend itself, so a run-entry test sets the namespace here
+  /// (same pattern as `SyncEngine.projectNamespaceForTest`).
+  static String? projectNamespaceForTest;
+
+  /// Replaced in tests: one official detail fetch (B step).
+  static Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
+  Function(String id)?
+  fetchDetailForTest;
+
   RawBackfillRuntimeBackend(
     this.store,
     this.allowed, {
     required Duration slice,
     this.background = false,
+    required this.sharing,
     String? projectNamespaceOverride,
   }) : namespace =
            projectNamespaceOverride ??
+           projectNamespaceForTest ??
            projectNamespace(CommunityAuthConfig.fromEnvironment.supabaseUrl),
        sliceEnd = DateTime.now().add(slice);
   final String namespace;
   final CommunityStore store;
   final bool Function() allowed;
+
+  /// 공유 판정(필수). run()이 받은 것을 그대로 넘긴다.
+  final SharingStatusService sharing;
 
   /// 슬라이스가 끝나면 항목 사이에서 양보한다([yieldRequested]). 항목·목록 요청 도중에는 끊지 않는다 —
   /// 중간에 끊으면 같은 목록·같은 항목을 처음부터 반복하며 공식 API 를 계속 부른다.
@@ -428,12 +534,54 @@ class RawBackfillRuntimeBackend
   Map<String, dynamic>? activeScope;
   final _listItems = <String, Map<String, Object?>>{};
 
+  /// B단계가 이번 run에서 고정 grant로 공식 상세를 새로 받아 저장한 신고 → 그 grant.
+  /// 저장된 옛 원문에는 이 근거가 없다(새 grant로 옛 원문을 올리지 않는다).
+  final _freshUnderGrant = <String, LocalCaptureOrigin>{};
+
   bool yieldRequested() => DateTime.now().isAfter(sliceEnd);
 
   Future<void> check() async {
     if (activeScope == null || !await current(activeScope!)) {
       throw BackfillCancelled();
     }
+  }
+
+  /// 보충은 "그 원문을 관측했던 원 grant와 지금 grant가 같을 때만" 재개한다.
+  /// 값 대조는 전송 담당과 같은 helper(`sameGrantObservationScope`)로 한다.
+  /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
+  /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
+  /// 고정된 origin을 돌려준다 — B단계가 fetch 전 이것을 고정하고 저장 직전에
+  /// 재확인한다(받는 도중 바뀐 grant로 관측을 만들지 않는다, D212).
+  /// 값 대조는 전송 담당과 같은 helper(`sameGrantObservationScope`)로 한다.
+  /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
+  /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
+  Future<LocalCaptureOrigin> _fixedOrigin(SharingStatusService gate) async {
+    LocalCaptureOrigin origin;
+    try {
+      origin = await gate.readLocalCaptureOrigin();
+    } catch (_) {
+      throw BackfillBlocked('origin_unavailable');
+    }
+    if (!origin.isKnownGrant) throw BackfillBlocked('origin_unavailable');
+    final scope = activeScope;
+    final same =
+        scope != null &&
+        sameGrantObservationScope(
+          observation: {
+            'local_dataset_id': origin.localDatasetId,
+            'dataset_key': origin.datasetKey,
+            'contributor_fingerprint': origin.contributorFingerprint,
+            'consent_grant_id': origin.consentGrantId,
+          },
+          localDatasetId: scope['local_dataset_id'] as String? ?? '',
+          context: {
+            'dataset_key': scope['dataset_key'],
+            'contributor_fingerprint': scope['contributor_fingerprint'],
+            'consent_grant_id': scope['consent_grant_id'],
+          },
+        );
+    if (!same) throw BackfillBlocked('grant_changed');
+    return origin;
   }
 
   Future<void> pause() async {
@@ -508,15 +656,17 @@ class RawBackfillRuntimeBackend
   /// `_lastIsSyncing`/`_lastRebuildPending` 을 null 로 덮지 않는다). 시험에서 바꾼다.
   @visibleForTesting
   static void Function() optimizeStarter = () {
-    unawaited(
-      DbOptimize.maybeStart(
+    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    unawaited(() async {
+      await DbOptimize.maybeStart(
+        sharing: await collectionCaptureJudge(),
         isSyncing: () =>
             SyncEngine.isRunning || StandaloneAutoSyncService.isRunning,
         rebuildPending: () async => SyncEngine.rebuildBlocks != null
             ? await SyncEngine.rebuildBlocks!()
             : false,
-      ),
-    );
+      );
+    }());
   };
 
   @override
@@ -702,6 +852,9 @@ class RawBackfillRuntimeBackend
   @override
   Future<Map<String, dynamic>> prepare(String id) async {
     await check();
+    final gate = sharing;
+    // 받기 시작할 때의 grant를 고정한다(D212). B단계가 저장 직전에 재확인한다.
+    final fixed = await _fixedOrigin(gate);
     final deleted = await store.db.rawQuery(
       "SELECT 1 FROM source_journal WHERE source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? AND blocked_reason IN ('deleted_by_user','deleted','blocked:deleted') LIMIT 1",
       [
@@ -723,7 +876,9 @@ class RawBackfillRuntimeBackend
         final ({Map<String, dynamic> result, Map<String, dynamic> envelope})
         fetched;
         try {
-          fetched = await StandaloneApiService.fetchReportDetail(id);
+          fetched =
+              await (fetchDetailForTest ??
+                  StandaloneApiService.fetchReportDetail)(id);
         } on FormatException {
           // 응답이 JSON 이 아님(점검 화면 등) — 공식 사이트의 일시 문제(D1, 신고별 연속 5번이면 보류).
           throw BackfillTransient('no_result');
@@ -737,6 +892,16 @@ class RawBackfillRuntimeBackend
         await pause();
         final session = await SyncEngine.openCommunitySession();
         final listItem = await _listItem(id, row);
+        // 저장 직전 원 grant 재확인(D212): 받는 도중 바뀌었으면(철회·재동의)
+        // 공유 발급 0. 개인 저장은 B단계 뒤의 기존 경로 그대로.
+        final rechecked = await gate.recheckLocalCaptureOrigin(
+          fixed,
+          executor: store.db,
+        );
+        if (rechecked.kind == LocalCaptureOriginKind.unavailable) {
+          throw BackfillBlocked('origin_unavailable');
+        }
+        if (!rechecked.isKnownGrant) throw BackfillBlocked('grant_changed');
         await local(
           () => SyncEngine.captureAndSaveDetail(
             cNo: id,
@@ -749,11 +914,15 @@ class RawBackfillRuntimeBackend
             communityStore: store,
             retryFile: session.retryFile,
             projectNamespace: session.projectNamespace,
-            captureActive: true,
+            // 상세 저장은 개인 저장만 한다(공유 범위 없음). 이 신고의 공유 이벤트는
+            // 아래 enqueue가 고정 grant로 한 번만 만든다.
+            captureActive: false,
             isCancelled: () => !allowed(),
           ),
         );
         await check();
+        // 이번 run에서 고정 grant로 새로 받았다는 근거(enqueue가 값으로 대조한다).
+        _freshUnderGrant[id] = fixed;
         filled++;
         row = await LocalDbService.readReparseBase(id);
         loaded = await loadStoredRawSnapshot(id);
@@ -891,6 +1060,10 @@ class RawBackfillRuntimeBackend
   @override
   Future<String?> enqueue(String id, String run) async {
     await check();
+    final gate = sharing;
+    // 이 항목을 보낼 grant를 지금 고정한다. 아래 capture는 이 고정값으로 만든 scope로
+    // 저장해, 저장 트랜잭션 안에서 고정 grant와 다시 대조한다(그 사이 바뀌면 발급 0).
+    final fixed = await _fixedOrigin(gate);
     final row = await LocalDbService.readReparseBase(id);
     if (row == null) throw StateError('missing_report');
     final loaded = await loadStoredRawSnapshot(id);
@@ -963,22 +1136,82 @@ class RawBackfillRuntimeBackend
         return previous;
       }
     }
-    final result = await local(
-      () async => capture(
+    // 근거 없는 stored raw는 새 grant로 강제 enqueue하지 않는다: 같은 grant의
+    // 기존 관측·요청이 있을 때만(채택·보충·receipt 복구) 진행하고, 없으면 막는다.
+    // 값 대조는 전송 담당과 같은 helper로 한다. 새 grant의 자료는 D206 전체
+    // 동기화의 새 관측으로만 만든다.
+    {
+      final scope = activeScope!;
+      final latest = await store.db.rawQuery(
+        'SELECT local_dataset_id, dataset_key, contributor_fingerprint, consent_grant_id FROM source_journal WHERE source_report_id=? ORDER BY source_revision DESC LIMIT 1',
+        [id],
+      );
+      final evidenced =
+          latest.isNotEmpty &&
+          sameGrantObservationScope(
+            observation: latest.first,
+            localDatasetId: scope['local_dataset_id'] as String? ?? '',
+            context: {
+              'dataset_key': scope['dataset_key'],
+              'contributor_fingerprint': scope['contributor_fingerprint'],
+              'consent_grant_id': scope['consent_grant_id'],
+            },
+          );
+      final fresh = _freshUnderGrant[id];
+      final freshSame =
+          fresh != null &&
+          fresh.consentGrantId == fixed.consentGrantId &&
+          fresh.localDatasetId == fixed.localDatasetId &&
+          fresh.datasetKey == fixed.datasetKey &&
+          fresh.revocationRevision == fixed.revocationRevision;
+      if (!evidenced && !freshSame) {
+        throw BackfillBlocked('no_prior_observation');
+      }
+    }
+    final result = await local(() async {
+      // 저장할 scope를 읽어 고정한 grant와 값으로 대조한다. capture의 발급
+      // 트랜잭션은 이 scope가 그대로인지 다시 확인하므로, 고정 뒤 grant가
+      // 바뀌었으면 새 grant로 발급되지 않는다(그 사이 창 없음).
+      final scope = await UploadScope.read(
+        projectNamespace: namespace,
+        store: store,
+      );
+      final scopeSame = sameGrantObservationScope(
+        observation: {
+          'local_dataset_id': scope.localDatasetId,
+          'dataset_key': scope.context['dataset_key'],
+          'contributor_fingerprint': scope.context['contributor_fingerprint'],
+          'consent_grant_id': scope.context['consent_grant_id'],
+        },
+        localDatasetId: fixed.localDatasetId ?? '',
+        context: {
+          'dataset_key': fixed.datasetKey,
+          'contributor_fingerprint':
+              fixed.contributorFingerprint ?? fixed.ownerId,
+          'consent_grant_id': fixed.consentGrantId,
+        },
+      );
+      if (!scopeSame) throw BackfillBlocked('grant_changed');
+      return capture(
         input,
-        scope: await UploadScope.read(
-          projectNamespace: namespace,
-          store: store,
-        ),
+        scope: scope,
         sourceReportId: id,
         trigger: 'raw_backfill',
         store: store,
         rawDetailSnapshot: snapshot,
         force: true,
-        beforeWrite: (tx) =>
-            SyncOperationAdmission.checkOwnership(executor: tx),
-      ),
-    );
+        beforeWrite: (tx) async {
+          await SyncOperationAdmission.checkOwnership(executor: tx);
+          // 발급 트랜잭션 안에서 고정한 원본을 다시 대조한다: 고정 뒤 철회·재동의가
+          // 기록됐으면 이 트랜잭션은 아무것도 쓰지 않고 끝난다.
+          final now = await gate.recheckLocalCaptureOrigin(fixed, executor: tx);
+          if (now.kind == LocalCaptureOriginKind.unavailable) {
+            throw BackfillBlocked('origin_unavailable');
+          }
+          if (!now.isKnownGrant) throw BackfillBlocked('grant_changed');
+        },
+      );
+    });
     await check();
     if (result.eventId == null) {
       // No event for a report that cannot be shared (deleted by the user, not an answered
@@ -1008,14 +1241,20 @@ class RawBackfillRuntimeBackend
   ) {
     final body = (snapshot['raw'] as Map)['body'] as String;
     final envelope = jsonDecode(body) as Map;
-    return parseJsonToReport({
-      'C_NO': id,
-      'C_A_TITLE': row['신고명'],
-      'C_DATE': row['신고일'],
-      'STTEMNT_NO': row['신고번호'],
-    }, (envelope['result'] as Map).cast<String, dynamic>(),
-      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope.cast<String, dynamic>()),
-      supplementFiles: supplementAttachmentFiles(envelope.cast<String, dynamic>()),
+    return parseJsonToReport(
+      {
+        'C_NO': id,
+        'C_A_TITLE': row['신고명'],
+        'C_DATE': row['신고일'],
+        'STTEMNT_NO': row['신고번호'],
+      },
+      (envelope['result'] as Map).cast<String, dynamic>(),
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
+        envelope.cast<String, dynamic>(),
+      ),
+      supplementFiles: supplementAttachmentFiles(
+        envelope.cast<String, dynamic>(),
+      ),
     );
   }
 
