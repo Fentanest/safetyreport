@@ -368,16 +368,24 @@ void main() {
       );
       for (final consumer in [
         'NativeWorkScheduler.ensureStatusCheck()',
-        'CommunityStore.open()',
+        // The startup store open (same function as in-app recovery since the
+        // integration merge); the later `CommunityStore.open()` fallbacks
+        // in main.dart stay behind the storage-level F6 fence.
+        'CommunityAssembly.openStore(',
         'communityAuth.load()',
       ]) {
         expect(body.indexOf(consumer), greaterThan(runner), reason: consumer);
       }
       expect(body, contains('if (transfer.communityAllowed) {'));
+      // Not finished: the startup open is handed the transfer failure itself,
+      // never the store opener.
       expect(
-        body,
+        body.replaceAll(RegExp(r'\s+'), ' '),
         contains(
-          'transfer.communityAllowed\n              ? CommunityStore.open()',
+          'CommunityAssembly.openStore( open: transfer.communityAllowed '
+          '? CommunityStore.open '
+          ': () => Future<CommunityStore>.error( '
+          "transfer.failure ?? StateError('transfer_quarantine_open'), ), )",
         ),
       );
     },
