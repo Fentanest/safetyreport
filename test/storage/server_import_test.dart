@@ -380,7 +380,7 @@ void main() {
   }
 
   Future<String?> pcCurrentMark() async {
-    final store = await CommunityStore.open();
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     return store.meta(
       '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
     );

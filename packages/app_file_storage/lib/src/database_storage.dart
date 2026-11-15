@@ -69,6 +69,7 @@ final class PublishEntry {
     this.strategy = 'link_then_unlink',
     this.exchangeToken,
     this.programRef,
+    this.creationOp,
   });
 
   final String op;
@@ -92,6 +93,11 @@ final class PublishEntry {
   /// positively known original non-control personal creator.
   final PublishProgramRef? programRef;
 
+  /// Original creation binding (optlink-4.9): the creationOperationId minted
+  /// at genesis. Personal publications require it; the primitive matches it
+  /// against the fixed no-backup record. Null never opens one.
+  final String? creationOp;
+
   /// Durable phase journal. Fixed by [PublishPaths], never caller-chosen.
   String get journal => PublishPaths.journalFor(target);
 
@@ -104,6 +110,7 @@ final class PublishEntry {
     'strategy': strategy,
     if (exchangeToken != null) 'exchangeToken': exchangeToken,
     if (programRef != null) 'programRef': programRef!.toArgs(),
+    if (creationOp != null) 'creationOp': creationOp,
     'journal': journal,
   };
 }

@@ -32,7 +32,7 @@ void main() {
     setUpSecureStorage();
     dir = await Directory.systemTemp.createTemp('d131-owner-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
     server = FakeAccountServer();
   });

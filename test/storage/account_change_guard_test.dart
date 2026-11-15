@@ -31,7 +31,7 @@ import 'package:sqflite_common/src/mixin/factory.dart';
 Future<void> _takeLease((String, SendPort) args) async {
   configureDarwinHostForTest();
   final (path, reply) = args;
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '$path.scope', 
     path: path,
     factory: databaseFactoryFfi,
   );
@@ -111,7 +111,7 @@ void main() {
       }
       return true;
     };
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await LocalDbService.prepareOfficialAccountChange(
       resetRequired: false,
       targetUsername: 'account-a',

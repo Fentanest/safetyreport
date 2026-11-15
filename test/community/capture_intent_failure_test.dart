@@ -43,6 +43,7 @@ void main() {
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
     store = await CommunityStore.open(
+      scopeRoot: '${dir.path}/community.db.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

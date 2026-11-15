@@ -141,7 +141,7 @@ Future<void> _seedOldJournal(
 
 Future<CommunityStore> _openStore({bool activeContext = true}) async {
   final dir = await Directory.systemTemp.createTemp('sr_fine_estimate_resend_');
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );

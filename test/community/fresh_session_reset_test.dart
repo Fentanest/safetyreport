@@ -28,7 +28,7 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('fresh_session_reset_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );

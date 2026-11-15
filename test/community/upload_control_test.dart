@@ -142,13 +142,13 @@ class Harness {
     sqfliteFfiInit();
     final dir = await Directory.systemTemp.createTemp('sr_uc1_');
     path = '${dir.path}/community.db';
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
     await store.setContext(ctxA);
   }
 
   Future<void> restart() async {
     await CommunityStore.closeForTest(path);
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
   }
 
   Future<void> close() async {

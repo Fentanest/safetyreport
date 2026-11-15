@@ -86,6 +86,7 @@ void main() {
         tmp = await Directory.systemTemp.createTemp('notice_host');
         dbPath = '${tmp.path}/community.db';
         store = await CommunityStore.open(
+          scopeRoot: '$dbPath.scope',
           path: dbPath,
           factory: databaseFactoryFfi,
         );

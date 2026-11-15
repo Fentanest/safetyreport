@@ -8,6 +8,7 @@ enum PublicationPhase { planned, targetDurable, published }
 /// field is refused by the owner primitive.
 final class PublicationRecord {
   const PublicationRecord({
+    required this.format,
     required this.op,
     required this.stage,
     required this.target,
@@ -20,6 +21,8 @@ final class PublicationRecord {
     this.programRef,
   });
 
+  /// Journal format that wrote this record (1 = legacy, 2 = scope-era).
+  final int format;
   final String op;
   final String stage;
   final String target;
@@ -143,6 +146,7 @@ abstract final class PublicationJournal {
         _ => throw const FormatException('phase'),
       };
       return PublicationRecord(
+        format: format,
         op: op,
         stage: stage,
         target: target,

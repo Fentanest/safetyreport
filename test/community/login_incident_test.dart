@@ -41,7 +41,7 @@ void main() {
     ]) {
       test('${existing ? "existing" : "new"}/$scenario', () async {
         final dir = await Directory.systemTemp.createTemp('login-fixture-');
-        final store = await CommunityStore.open(
+        final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
           path: '${dir.path}/community.db',
           factory: databaseFactoryFfi,
         );
@@ -273,7 +273,7 @@ void main() {
     'production timeouts: neither outer15s nor transport32s creates a durable service wait',
     () async {
       final dir = await Directory.systemTemp.createTemp('login-timing-');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi,
       );

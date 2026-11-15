@@ -40,7 +40,7 @@ void main() {
     dir = await Directory.systemTemp.createTemp('sr_inventory_');
     await databaseFactory.setDatabasesPath(dir.path);
     SharedPreferences.setMockInitialValues({});
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -405,7 +405,7 @@ void main() {
       final current = await store.localDatasetId();
       expect(current, scenario == 'preserve' ? old : isNot(old));
       await CommunityStore.closeForTest(store.path);
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '${store.path}.scope', 
         path: store.path,
         factory: databaseFactoryFfi,
       );

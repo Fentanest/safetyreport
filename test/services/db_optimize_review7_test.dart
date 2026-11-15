@@ -172,7 +172,7 @@ fakeCapture(Map<String, String> seen, List<String> events) =>
 /// 실제 캡처 경로용 커뮤니티 저장소(임시 경로, 활성 문맥).
 Future<CommunityStore> openTestStore() async {
   final dir = await Directory.systemTemp.createTemp('sr_dbopt_r7_community_');
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );
@@ -249,9 +249,15 @@ void main() {
     if (tempDbDir.existsSync()) tempDbDir.deleteSync(recursive: true);
     if (tempRawDir.existsSync()) tempRawDir.deleteSync(recursive: true);
   });
+  CommunityStore? testStore;
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 임시 저장소로 고정한다
+    // (전역 가변 정적이 아니라 흐름의 기존 주입점 사용).
+    testStore = await openTestStore();
+    DbOptimize.openStoreForTest = () async => testStore;
     DbOptimize.rawFileDirForTest = tempRawDir;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
@@ -259,6 +265,9 @@ void main() {
   });
   tearDown(() async {
     await resetDb();
+    final s = testStore;
+    testStore = null;
+    if (s != null) await closeTestStore(s);
   });
 
   Future<OptimizeRunResult> runAll({

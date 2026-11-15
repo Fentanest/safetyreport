@@ -39,11 +39,23 @@ final class CommunityCreation {
 }
 
 /// `meta.creation_receipt`에 남는 원 기록 1행의 JSON 모양.
+///
+/// v1(legacy, 읽기 전용 history): creator/operation/created_at.
+/// v2(원 생성 write-ahead 짝, 계약 CREATION-SCOPE §3): descriptive 필드를
+/// 유지하고 creationOperationId·installationId·dbUuid·logicalStore·phase·
+/// revision·activation을 더한다. v2는 고정 키 집합만(unknown/extra 거절).
 final class CommunityCreationReceipt {
   const CommunityCreationReceipt({
     required this.creator,
     required this.operation,
     required this.createdAt,
+    this.creationOperationId,
+    this.installationId,
+    this.dbUuid,
+    this.logicalStore,
+    this.phase,
+    this.revision,
+    this.activation,
   });
 
   final String creator;
@@ -52,12 +64,22 @@ final class CommunityCreationReceipt {
   /// 이 receipt를 기록한 시각(isoUtc). 순서 판정이 아니라 lineage용이다.
   final String createdAt;
 
+  /// v2 전용(없으면 v1 기록이다).
+  final String? creationOperationId;
+  final String? installationId;
+  final String? dbUuid;
+  final String? logicalStore;
+  final String? phase;
+  final int? revision;
+  final String? activation;
+
   /// 저장된 JSON을 읽는다. 파손·형식 위반이면 null(호출자는 unreadable로 보고).
   static CommunityCreationReceipt? parse(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
+      if (decoded['v'] == 2) return _parseV2(decoded);
       final creator = decoded['v'] == 1 ? decoded['creator'] : null;
       final operation = decoded['v'] == 1 ? decoded['operation'] : null;
       final createdAt = decoded['v'] == 1 ? decoded['created_at'] : null;
@@ -79,33 +101,164 @@ final class CommunityCreationReceipt {
     }
   }
 
+  /// v2 고정 키 집합(11). 하나라도 어긋나면 null.
+  static const _v2Keys = {
+    'v',
+    'creator',
+    'operation',
+    'created_at',
+    'creationOperationId',
+    'installationId',
+    'dbUuid',
+    'logicalStore',
+    'phase',
+    'revision',
+    'activation',
+  };
+
+  static CommunityCreationReceipt? _parseV2(Map decoded) {
+    if (decoded.keys.length != _v2Keys.length ||
+        !decoded.keys.every((k) => _v2Keys.contains('$k'))) {
+      return null;
+    }
+    final creator = decoded['creator'];
+    final operation = decoded['operation'];
+    final createdAt = decoded['created_at'];
+    final op = decoded['creationOperationId'];
+    final installId = decoded['installationId'];
+    final db = decoded['dbUuid'];
+    final store = decoded['logicalStore'];
+    final phase = decoded['phase'];
+    final revision = decoded['revision'];
+    final activation = decoded['activation'];
+    if (creator is! String ||
+        creator.isEmpty ||
+        operation is! String ||
+        operation.isEmpty ||
+        createdAt is! String ||
+        createdAt.isEmpty ||
+        op is! String ||
+        op.isEmpty ||
+        db is! String ||
+        db.isEmpty ||
+        store is! String ||
+        store.isEmpty ||
+        phase is! String ||
+        phase.isEmpty ||
+        revision is! int) {
+      return null;
+    }
+    if (installId != null && (installId is! String || installId.isEmpty)) {
+      return null;
+    }
+    if (activation != null && (activation is! String || activation.isEmpty)) {
+      return null;
+    }
+    return CommunityCreationReceipt(
+      creator: creator,
+      operation: operation,
+      createdAt: createdAt,
+      creationOperationId: op,
+      installationId: installId as String?,
+      dbUuid: db,
+      logicalStore: store,
+      phase: phase,
+      revision: revision,
+      activation: activation as String?,
+    );
+  }
+
   Map<String, Object?> toValues() => {
     'creator': creator,
     'operation': operation,
     'created_at': createdAt,
+    if (creationOperationId != null) 'creationOperationId': creationOperationId,
+    if (installationId != null) 'installationId': installationId,
+    if (dbUuid != null) 'dbUuid': dbUuid,
+    if (logicalStore != null) 'logicalStore': logicalStore,
+    if (phase != null) 'phase': phase,
+    if (revision != null) 'revision': revision,
+    if (activation != null) 'activation': activation,
   };
 }
 
 /// genesis 트랜잭션 안에서 호출한다. 이미 receipt가 있으면 손대지 않는다.
-Future<void> writeCreationReceiptOnce(
+///
+/// v2만 민팅한다(v1은 history로만 읽는다). record가 있어야 민팅한다:
+/// 없던 파일의 첫 genesis면 Opus open 경로의 ensureForOpen이 record를 먼저
+/// 두었고, 있던 파일의 중단된 genesis면 record를 재사용한다. record가
+/// 없으면(legacy·unknown) 민팅하지 않는다 — 사후 부착 금지.
+/// genesis receipt v2를 민팅한다. 실제로 기록했을 때만 true.
+/// (이미 있으면 손대지 않음, creator 비어 있음, binding 없음 → false.)
+Future<bool> writeCreationReceiptOnce(
   Transaction tx,
-  CommunityCreation creation,
-) async {
+  CommunityCreation creation, {
+  required String logicalStore,
+  required CreationGenesisBinding? binding,
+}) async {
   final existing = await tx.query(
     'meta',
     columns: ['value'],
     where: 'key = ?',
     whereArgs: ['creation_receipt'],
   );
-  if (existing.isNotEmpty) return;
-  if (creation.creator.isEmpty || creation.operation.isEmpty) return;
+  if (existing.isNotEmpty) return false;
+  if (creation.creator.isEmpty || creation.operation.isEmpty) return false;
+  if (binding == null) return false;
+  await _insertV2(tx, creation, binding, logicalStore);
+  return true;
+}
+
+/// record에서 읽은 genesis binding(op+D)으로 v2를 민팅한다.
+/// UUID D와 receipt는 같은 트랜잭션에서 커밋한다(계약 §3).
+Future<void> _insertV2(
+  Transaction tx,
+  CommunityCreation creation,
+  CreationGenesisBinding binding,
+  String logicalStore,
+) async {
+  final install = await InstallationIdentityPort.inspectExisting();
+  final canonical = await CreationScopeRecord.canonicalize(logicalStore);
   await tx.insert('meta', {
     'key': 'creation_receipt',
     'value': jsonEncode({
-      'v': 1,
+      'v': 2,
       'creator': creation.creator,
       'operation': creation.operation,
       'created_at': isoUtc(DateTime.now()),
+      'creationOperationId': binding.creationOperationId,
+      'installationId': install is InstallationIdentityPresent
+          ? install.installId
+          : null,
+      'dbUuid': binding.dbUuid,
+      'logicalStore': canonical,
+      'phase': 'PREPARED',
+      'revision': 1,
+      'activation': null,
     }),
   }, conflictAlgorithm: ConflictAlgorithm.ignore);
+}
+
+
+Future<CreationGenesisBinding?> _readScopeRecord(
+  String logicalStore, {
+  String? scopeRoot,
+}) async {
+  try {
+    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    if (!await file.exists()) return null;
+    final decoded = CreationScopeRecord.decode(await file.readAsString());
+    if (decoded == null) return null;
+    if (decoded['logicalStore'] != canonical) return null;
+    return CreationGenesisBinding(
+      creationOperationId: decoded['creationOperationId'] as String,
+      dbUuid: decoded['dbUuid'] as String,
+    );
+  } catch (_) {
+    return null;
+  }
 }

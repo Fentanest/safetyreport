@@ -72,11 +72,11 @@ void main() {
       final target = '${dir.path}/backup.db';
       await expectLater(LocalDbService.exportBackup(target), throwsBusy);
       await expectLater(
-        LocalDbService.replaceFromBackup(target, ticket: restoreTicket),
+        LocalDbService.replaceFromBackup(target, ticket: restoreTicket, scopeRoot: '$target.scope'),
         throwsBusy,
       );
       await expectLater(
-        LocalDbService.importFromServerDb(target, ticket: serverTicket),
+        LocalDbService.importFromServerDb(target, ticket: serverTicket, scopeRoot: '$target.scope'),
         throwsBusy,
       );
       expect(File(target).existsSync(), isFalse);

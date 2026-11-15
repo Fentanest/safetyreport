@@ -26,7 +26,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     tmp = Directory.systemTemp.createTempSync('consent_flush_');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
   });
   tearDown(() async {

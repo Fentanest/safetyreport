@@ -49,7 +49,7 @@ void main() {
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
     // 커뮤니티 잔재(이전 시험의 fence 기록)를 치워 시험마다 격리한다.
-    final community = await CommunityStore.open();
+    final community = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     try {
       await community.db.execute('DROP TABLE IF EXISTS auth_authority');
       await community.db.delete(

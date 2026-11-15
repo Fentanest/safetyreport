@@ -63,7 +63,11 @@ void main() {
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('rebuild_scope_gen_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(
+      scopeRoot: '$dbPath.scope',
+      path: dbPath,
+      factory: databaseFactoryFfi,
+    );
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(tmp.path);
     await LocalDbService.closeDb();

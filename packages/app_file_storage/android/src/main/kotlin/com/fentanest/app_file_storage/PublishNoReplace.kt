@@ -46,6 +46,15 @@ data class PublishEntry(
      * A control publication without a matching programRef is refused.
      */
     val programRef: PublishProgramRef? = null,
+    /**
+     * Original creation binding (optlink-4.9): the creationOperationId minted
+     * at genesis and persisted in the no-backup creation-scope record and the
+     * SQL receipt v2 in the SAME genesis transaction. Personal publications
+     * require it; the primitive matches it (and the record's logicalStore)
+     * against the fixed record file on fresh AND re-entry paths. Null never
+     * opens a personal publication.
+     */
+    val creationOp: String? = null,
 ) {
     init {
         require(op.isNotEmpty() && stage.isNotEmpty() && target.isNotEmpty())
@@ -85,6 +94,8 @@ data class PublishRecord(
     val strategy: String,
     val phase: PublishPhase,
     val programRef: PublishProgramRef? = null,
+    /** Journal format that wrote this record (1 = legacy, 2 = scope-era). */
+    val format: Int = 2,
 )
 
 /** Phase writer: persists phase commits. Owned by the caller's journal. */
@@ -186,7 +197,7 @@ internal object RealPublishFileOps : PublishFileOps {
  * A commit failure throws (typed refusal at the call site); a leftover tmp
  * is removed best-effort without masking the original error. */
 class FilePublishPhaseWriter(
-    private val journal: File,
+    internal val journal: File,
     private val io: PublishSyscalls = AndroidPublishSyscalls,
     private val files: PublishFileOps = RealPublishFileOps,
 ) : PublishPhaseWriter {
@@ -219,19 +230,21 @@ class FilePublishPhaseWriter(
     }
     internal fun serialize(r: PublishRecord): String = buildString {
         append("{")
-        append("\"format\":2,")
+        append("\"format\":${r.format},")
         append("\"op\":${json(r.op)},\"stage\":${json(r.stage)},\"target\":${json(r.target)},")
         append("\"dev\":${r.dev},\"ino\":${r.ino},")
         append("\"hash\":${json(r.hash)},\"epoch\":${r.epoch},")
         append("\"strategy\":${json(r.strategy)},\"phase\":${json(r.phase.name)},")
-        append("\"programRef\":")
-        val ref = r.programRef
-        if (ref == null) {
-            append("null")
-        } else {
-            append("{\"recoveryId\":${json(ref.recoveryId)},")
-            append("\"sourceCheckId\":${json(ref.sourceCheckId)},")
-            append("\"candidateEpoch\":${json(ref.candidateEpoch)}}")
+        if (r.format != 1) {
+            append("\"programRef\":")
+            val ref = r.programRef
+            if (ref == null) {
+                append("null")
+            } else {
+                append("{\"recoveryId\":${json(ref.recoveryId)},")
+                append("\"sourceCheckId\":${json(ref.sourceCheckId)},")
+                append("\"candidateEpoch\":${json(ref.candidateEpoch)}}")
+            }
         }
         append("}")
     }
@@ -261,7 +274,7 @@ class FilePublishPhaseWriter(
             dev = map.getLong("dev"), ino = map.getLong("ino"),
             hash = map.getString("hash"), epoch = map.getLong("epoch"),
             strategy = map.getString("strategy"), phase = PublishPhase.valueOf(map.getString("phase")),
-            programRef = ref,
+            programRef = ref, format = format,
         ).also {
             check(it.op.isNotEmpty() && it.stage.isNotEmpty() && it.target.isNotEmpty() && it.hash.isNotEmpty()) { "publish_journal_empty" }
         }
@@ -273,6 +286,31 @@ class PublishJournalCorrupt : IllegalStateException("publish_journal_corrupt")
 
 private val publishLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 private fun publishLock(key: String) = publishLocks.computeIfAbsent(key) { Any() }
+
+/** Fixed creation-scope record read (optlink-4.9 gate 1). The record file is
+ * ground truth for the personal scope; anything but a parsed record reads as
+ * null (including an unresolvable canonical identity — never an inferred key).
+ * Scope-era paths fail closed on null. */
+private fun readCreationRecord(recordRoot: File, canonicalTarget: String?): CreationScopeRecord.Record? {
+    if (canonicalTarget == null) return null
+    return try {
+        val file = CreationScopeRecord.fileFor(recordRoot, canonicalTarget)
+        if (!file.isFile) return null
+        CreationScopeRecord.decode(file.readText(Charsets.UTF_8))
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** The claim, the entry and the fixed record file must agree. Null never matches. */
+private fun recordMatches(
+    record: CreationScopeRecord.Record?,
+    canonicalTarget: String,
+    creationOp: String?,
+): Boolean {
+    if (record == null || creationOp == null) return false
+    return record.logicalStore == canonicalTarget && record.creationOperationId == creationOp
+}
 
 /**
  * Journaled no-clobber publication of one exact pair.
@@ -290,10 +328,21 @@ fun NativeStorage.publishNoReplace(
     proof: PublishOwnerProof,
     fault: ((String) -> Unit)? = null,
 ): PublishOutcome {
+    // Product boundary: only the two product proof kinds enter. Test-only
+    // seams (e.g. the recording proof) call the internal entry point
+    // directly and can never authorize a product publication.
+    require(proof is PersonalOwnerProof || proof is ControlOwnerProof) {
+        "publish_proof_kind"
+    }
     val roots = StoragePaths.privateRoots(context.applicationContext) +
         listOf(context.applicationContext.getDatabasePath("placeholder").parentFile!!)
     val syscalls = NativeStorage.effectivePublishSyscalls()
-    return publishNoReplaceInternal(entry, writer, proof, roots, syscalls, fault)
+    val app = context.applicationContext
+    return publishNoReplaceInternal(
+        entry, writer, proof, roots, syscalls,
+        PublishNamespaces.personalRoot(app), PublishNamespaces.controlRoot(app),
+        CreationScopeRecord.root(app), fault,
+    )
 }
 
 internal fun publishNoReplaceInternal(
@@ -302,6 +351,9 @@ internal fun publishNoReplaceInternal(
     proof: PublishOwnerProof,
     roots: List<File>,
     io: PublishSyscalls,
+    personalRoot: File,
+    controlRoot: File,
+    recordRoot: File,
     fault: ((String) -> Unit)? = null,
 ): PublishOutcome {
     try {
@@ -320,6 +372,54 @@ internal fun publishNoReplaceInternal(
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     if (stage == target) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    // Fixed-namespace scope classification (P2-2/P2-4). Only these two roots
+    // exist; anything else is unknown scope and refused.
+    fun canonical(f: File) = f.absoluteFile.normalize()
+    val scope = when (canonical(target).parentFile) {
+        canonical(personalRoot) -> "personal"
+        canonical(controlRoot) -> "control"
+        else -> return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    // Exact fixed names (P2-4): journal/stage paths are derived, never caller-chosen.
+    val journalFile = (writer as? FilePublishPhaseWriter)?.journal
+    if (journalFile != null && journalFile.absoluteFile.normalize() != File(target.path + ".publish-journal").absoluteFile.normalize()) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    if (stage.absoluteFile.normalize().path != File(target.path + ".publish-stage").absoluteFile.normalize().path) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    if (scope == "personal") {
+        // Personal creator path only: a control proof or a programRef here
+        // is a category error, never a personal publication.
+        if (proof is ControlOwnerProof) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (entry.programRef != null) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        // Original-creation binding (optlink-4.9): the proof claim, the entry
+        // and the fixed no-backup record must agree. Null never opens a
+        // personal publication; a missing record refuses on fresh AND on
+        // scope-era re-entry (legacy format1 journals without a record are
+        // grandfathered, see runPublish). The test-only recording seam
+        // bypasses the claim (it exists to count checks, never product).
+        if (proof is PersonalOwnerProof) {
+            if (proof.creationOp != entry.creationOp ||
+                canonical(proof.boundTarget) != canonical(target)
+            ) {
+                return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            }
+        } else if (proof !is RecordingOwnerProofForTest) {
+            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+    } else {
+        // Control target: requires a control proof with a matching immutable
+        // authorization. A null ref never opens a control publication.
+        val auth = (proof as? ControlOwnerProof)?.authorization
+            ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        val ref = entry.programRef ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (ref != auth.programRef || entry.op != auth.operationId ||
+            entry.epoch != auth.publicationEpoch || entry.expectedHash != auth.stageSha256
+        ) {
+            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+    }
     val boundToken = proof.exchangeToken ?: entry.exchangeToken
     boundToken?.let { token ->
         if (!DatabaseBridge.checkPublishExchange(proof.ownerId, token)) {
@@ -332,11 +432,20 @@ internal fun publishNoReplaceInternal(
     synchronized(publishLock(target.canonicalPath)) {
         RandomAccessFile(lockFile, "rw").use { handle ->
             handle.channel.lock().use {
-                return runPublish(entry, writer, stage, target, io, proof, fault)
+                return runPublish(entry, writer, stage, target, io, proof, recordRoot, fault)
             }
         }
     }
 }
+
+/** Canonical identity without silent fallback (P1-2/P2-1): null means the
+ * parent does not exist yet and no key may be inferred. Callers fail closed. */
+private fun canonicalOrNull(path: String): String? =
+    try {
+        CreationScopeRecord.canonicalize(path)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
 
 private fun runPublish(
     entry: PublishEntry,
@@ -345,8 +454,16 @@ private fun runPublish(
     target: File,
     io: PublishSyscalls,
     proof: PublishOwnerProof,
+    recordRoot: File,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
+    // The fixed creation-scope record is ground truth for personal scope
+    // (optlink-4.9). Missing/unreadable/malformed all read as null here:
+    // scope-era paths fail closed on null, legacy format1 paths are
+    // grandfathered by the journal check in reenter. An unresolvable
+    // canonical identity is also null (explicit refusal downstream, never
+    // an inferred key).
+    val record = readCreationRecord(recordRoot, canonicalOrNull(target.path))
     val journal = try { writer.read() } catch (_: PublishJournalCorrupt) {
         return PublishOutcome.Refused(PublishRefusal.JOURNAL_CORRUPT)
     } catch (_: Exception) {
@@ -373,9 +490,9 @@ private fun runPublish(
     if (journal == null) {
         if (stageId == null) return PublishOutcome.Refused(PublishRefusal.STAGE_MISSING)
         if (targetId != null) return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
-        return freshPublish(entry, writer, stage, target, stageId, io, proof, fault)
+        return freshPublish(entry, writer, stage, target, stageId, io, proof, record, fault)
     }
-    return reenter(entry, writer, journal, stage, target, stageId, targetId, io, proof, fault)
+    return reenter(entry, writer, journal, stage, target, stageId, targetId, io, proof, record, fault)
 }
 
 private fun freshPublish(
@@ -386,8 +503,20 @@ private fun freshPublish(
     stageId: PublishSyscalls.Identity,
     io: PublishSyscalls,
     proof: PublishOwnerProof,
+    record: CreationScopeRecord.Record?,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
+    // Fresh personal publication requires the creation-scope record: the
+    // claim, the entry and the fixed record file must agree. No record (or a
+    // claim without ground truth) is never a first creation. An unresolvable
+    // canonical identity refuses explicitly (no inferred key).
+    if (proof is PersonalOwnerProof) {
+        val canonical = canonicalOrNull(target.path)
+            ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (!recordMatches(record, canonical, entry.creationOp)) {
+            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+    }
     // Stage must be complete and unlinked before it can be published.
     if (stageId.nlink != 1L) return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
     if (io.sha256(stage.path) != entry.expectedHash) return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
@@ -444,6 +573,14 @@ private fun linkThenUnlink(
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     checkOwner(proof)?.let { return it }
+    // Re-verify the exact pair immediately before link, under the same target
+    // OS lock: a swapped stage (different inode/content) must not be linked.
+    val preLink = io.stat(stage.path)
+    if (preLink == null || preLink.nlink != 1L || preLink.dev != planned.dev ||
+        preLink.ino != planned.ino || io.sha256(stage.path) != planned.hash
+    ) {
+        return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
+    }
     try {
         io.link(stage.path, target.path)
     } catch (e: android.system.ErrnoException) {
@@ -529,9 +666,12 @@ private fun afterTargetDurable(
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     // Unlink ONLY the original stage alias; the target alias is never touched.
+    // The pair must still be the planned one (dev/ino checked against the
+    // journal record, not just against each other).
     val stageId = io.stat(stage.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     val targetId = io.stat(target.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     if (stageId.dev != targetId.dev || stageId.ino != targetId.ino ||
+        stageId.dev != planned.dev || stageId.ino != planned.ino ||
         stageId.nlink != 2L || targetId.nlink != 2L ||
         io.sha256(stage.path) != planned.hash
     ) {
@@ -558,8 +698,25 @@ private fun reenter(
     targetId: PublishSyscalls.Identity?,
     io: PublishSyscalls,
     proof: PublishOwnerProof,
+    record: CreationScopeRecord.Record?,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
+    if (proof is PersonalOwnerProof) {
+        if (record == null) {
+            // Legacy grandfathering: a format1 journal was written before the
+            // scope era had records. Anything scope-era without a record is
+            // tampered or incomplete — never resumed.
+            if (journal.format != 1 || entry.creationOp != null) {
+                return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            }
+        } else {
+            val canonical = canonicalOrNull(target.path)
+                ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            if (!recordMatches(record, canonical, entry.creationOp)) {
+                return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            }
+        }
+    }
     val pair = stageId != null && targetId != null &&
         stageId.dev == targetId.dev && stageId.ino == targetId.ino
     return when (journal.phase) {

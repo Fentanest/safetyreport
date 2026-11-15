@@ -70,7 +70,13 @@ Future<ImportOwnerTicket> freshTicketForTest(
 }
 
 /// 새 확인처럼 티켓을 만들고 바로 가져온다. 소모성이라 호출마다 확인한다.
-Future<int> importFreshDb(String path, [String memberId = testKakaoId]) async {
+Future<int> importFreshDb(
+  String path, [
+  String memberId = testKakaoId,
+  String? scopeRoot,
+]) async {
+  // 시험용 명시 루트: 호출자가 주면 쓰고, 아니면 서버 DB 옆 임시 namespace
+  // (시험 임시 폴더 안 — 전역 가변 정적 없음).
   return LocalDbService.importFromServerDb(
     path,
     ticket: await freshTicketForTest(
@@ -78,6 +84,7 @@ Future<int> importFreshDb(String path, [String memberId = testKakaoId]) async {
       memberId: memberId,
       purpose: ImportPurpose.serverImport,
     ),
+    scopeRoot: scopeRoot ?? '$path.scope',
   );
 }
 
@@ -85,7 +92,10 @@ Future<int> importFreshDb(String path, [String memberId = testKakaoId]) async {
 Future<void> restoreFreshDb(
   String backupPath, [
   String memberId = testKakaoId,
+  String? scopeRoot,
 ]) async {
+  // 시험용 명시 루트: 호출자가 주면 쓰고, 아니면 백업 옆 임시 namespace
+  // (시험 임시 폴더 안 — 전역 가변 정적 없음).
   return LocalDbService.replaceFromBackup(
     backupPath,
     ticket: await freshTicketForTest(
@@ -93,6 +103,7 @@ Future<void> restoreFreshDb(
       memberId: memberId,
       purpose: ImportPurpose.backupRestore,
     ),
+    scopeRoot: scopeRoot ?? '$backupPath.scope',
   );
 }
 

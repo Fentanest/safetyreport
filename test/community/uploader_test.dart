@@ -48,7 +48,7 @@ class FakeTokens implements CommunityTokenSource {
 Future<CommunityStore> openStore() async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_t6_up_');
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );

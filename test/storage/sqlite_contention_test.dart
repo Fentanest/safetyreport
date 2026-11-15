@@ -137,7 +137,7 @@ void main() {
         'wal',
       );
       final path = '${dir.path}/community.db';
-      final community = await CommunityStore.open(
+      final community = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path,
         factory: databaseFactoryFfi,
       );

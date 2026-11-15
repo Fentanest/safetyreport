@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -162,7 +163,7 @@ void main() {
         final copy = await File(main).copy('$main.before_import.$i.bak');
         original[copy.path] = await copy.readAsBytes();
       }
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       try {
         await store.db.execute(
           "CREATE TEMP TRIGGER fail_import_dataset BEFORE INSERT ON meta WHEN NEW.key='local_dataset_id' BEGIN SELECT RAISE(ABORT,'synthetic dataset failure'); END",
@@ -332,6 +333,35 @@ void main() {
         columns: ['위반법규'],
       )).single['위반법규'],
       edited,
+    );
+  });
+
+  test('a creation-scope record file is refused by restore and enrolled nowhere', () async {
+    // CS13: 외부 record를 import 패키지로 반입하면 거절하고, 등록·소비하지 않는다.
+    final recordPath = '${files.path}/some-target.creation-record.json';
+    await File(recordPath).writeAsString(
+      CreationScopeRecord.encode(
+        creationOperationId: '00000000-0000-4000-8000-000000000001',
+        logicalStore: '/elsewhere/community.db',
+        stage: '/elsewhere/community.db.publish-stage',
+        dbUuid: 'db-external',
+        creator: 'external',
+        operation: 'external-op',
+      ),
+      flush: true,
+    );
+    final before = await File(recordPath).readAsString();
+    await LocalDbService.upsertReport(
+      _report('live', 'SPP-live'),
+      'traffic',
+      '자동차·교통위반-신호위반',
+    );
+    await expectLater(restoreFreshDb(recordPath), throwsException);
+    expect(await _ids(), {'live'}, reason: '라이브 DB를 건드리지 않는다');
+    expect(
+      await File(recordPath).readAsString(),
+      before,
+      reason: '외부 record를 소비·변경하지 않는다',
     );
   });
 

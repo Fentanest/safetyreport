@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,6 +19,32 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'db_optimize_sol_r7_test.dart' show envelopeFor, reportFor, resetDb, seedReports;
 import '../support/capture_judge.dart';
+
+
+CommunityStore? testStore;
+
+Future<CommunityStore> openTestStore() async {
+  // 명시 주입용 시험 저장소: 매 호출에 scopeRoot를 넘긴다(전역 가변 정적 없음).
+  final dir = await Directory.systemTemp.createTemp('sr_dbopt_astra_community_');
+  final store = await CommunityStore.open(
+    scopeRoot: '${dir.path}/scope',
+    path: '${dir.path}/community.db',
+    factory: databaseFactoryFfi,
+  );
+  return store;
+}
+
+Future<void> closeTestStore(CommunityStore store) async {
+  final path = store.path;
+  try {
+    await store.db.close();
+  } catch (_) {}
+  await CommunityStore.closeForTest(path);
+  try {
+    await Directory(File(path).parent.path).delete(recursive: true);
+  } catch (_) {}
+}
+
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,6 +67,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
     DbOptimize.rawFileDirForTest = tempRawDir;
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 저장소로 고정한다.
+    testStore = await openTestStore();
+    DbOptimize.openStoreForTest = () async => testStore;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
     DbOptimize.loginRetryInterval = const Duration(milliseconds: 1);
@@ -53,6 +83,9 @@ void main() {
   tearDown(() async {
     DbOptimize.requestStop();
     await resetDb();
+    final pendingStore = testStore;
+    testStore = null;
+    if (pendingStore != null) await closeTestStore(pendingStore);
   });
 
   Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>

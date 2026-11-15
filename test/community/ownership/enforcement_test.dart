@@ -37,7 +37,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('ownership-enforce-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

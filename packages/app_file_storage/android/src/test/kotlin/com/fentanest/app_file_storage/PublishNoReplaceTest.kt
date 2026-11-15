@@ -85,10 +85,13 @@ class PublishNoReplaceTest {
 
     private lateinit var io: FakeSyscalls
 
+    private lateinit var controlDir: File
+
     @Before fun setup() {
         app = RuntimeEnvironment.getApplication()
         dir = Files.createTempDirectory("publish-noreplace").toFile()
         io = FakeSyscalls(dir)
+        controlDir = File(dir, "control").apply { mkdirs() }
         DatabaseBridge.attach(owner)
     }
 
@@ -110,28 +113,75 @@ class PublishNoReplaceTest {
         }
     }
 
-    private fun stageWith(content: String, name: String = "stage.db"): File =
-        File(dir, name).apply { writeText(content) }
+    private fun stageFor(target: File, content: String): File =
+        File(target.path + ".publish-stage").apply { writeText(content) }
 
-    private fun entryFor(stage: File, targetName: String = "target.db", op: String = UUID.randomUUID().toString()): PublishEntry =
+    private fun entryFor(target: File, op: String = UUID.randomUUID().toString(), epoch: Long = 7, programRef: PublishProgramRef? = null, creationOp: String? = null): PublishEntry =
         PublishEntry(
-            op = op, stage = stage.path, target = File(dir, targetName).path,
-            expectedHash = io.sha256(stage.path), epoch = 7,
+            op = op, stage = target.path + ".publish-stage", target = target.path,
+            expectedHash = io.sha256(target.path + ".publish-stage"), epoch = epoch,
+            programRef = programRef, creationOp = creationOp,
         )
 
-    private fun proofFor(useOwner: String): PublishOwnerProof =
-        PublishOwnerProofs.channel(useOwner) { DatabaseBridge.isAttached(useOwner) }
+    /** Write-if-absent creation-scope record; returns its op. Mirrors the
+     * creator flow (Dart ensureForOpen): reuse existing, never overwrite. */
+    private fun ensureRecord(target: File): String {
+        val root = CreationScopeRecord.root(app).apply { mkdirs() }
+        val canonical = target.canonicalPath
+        val file = CreationScopeRecord.fileFor(root, canonical)
+        CreationScopeRecord.decode(if (file.isFile) file.readText() else null)?.let {
+            return it.creationOperationId
+        }
+        val op = UUID.randomUUID().toString()
+        file.writeText(
+            CreationScopeRecord.encode(
+                creationOperationId = op, logicalStore = canonical,
+                stage = "$canonical.publish-stage", dbUuid = "db-test",
+                creator = "test", operation = "test-op",
+            ),
+        )
+        return op
+    }
 
-    private fun publish(entry: PublishEntry, writer: PublishPhaseWriter, fault: ((String) -> Unit)? = null, useOwner: String = owner): PublishOutcome =
-        publishNoReplaceInternal(entry, writer, proofFor(useOwner), listOf(dir), io, fault)
+    private fun deleteRecord(target: File) {
+        CreationScopeRecord.fileFor(
+            CreationScopeRecord.root(app), target.canonicalPath,
+        ).delete()
+    }
+
+    /** Normalize: fill a missing creationOp from the ensured record (the
+     * creator's write-ahead). Tests pinning absence pass explicit ops and
+     * call the internal entry point directly. */
+    private fun norm(entry: PublishEntry, target: File): PublishEntry =
+        if (entry.creationOp != null) entry
+        else entry.copy(creationOp = ensureRecord(target))
+
+    private fun proofFor(entry: PublishEntry, useOwner: String = owner): PersonalOwnerProof =
+        PublishOwnerProofs.forOriginalCreator(app, useOwner, File(entry.target), entry.creationOp)
+
+    private fun publish(
+        entry: PublishEntry,
+        writer: PublishPhaseWriter,
+        fault: ((String) -> Unit)? = null,
+        useOwner: String = owner,
+        personalRoot: File = dir,
+        controlRoot: File = controlDir,
+    ): PublishOutcome {
+        val target = File(entry.target)
+        val normalized = norm(entry, target)
+        return publishNoReplaceInternal(
+            normalized, writer, proofFor(normalized, useOwner), listOf(dir, controlDir), io,
+            personalRoot, controlRoot, CreationScopeRecord.root(app), fault,
+        )
+    }
 
     private fun writerFor(target: File): FilePublishPhaseWriter =
         FilePublishPhaseWriter(File(target.path + ".publish-journal"), io)
 
     @Test fun freshPublishesExactPairThenCollapsesToSingleTarget() {
-        val stage = stageWith("hello")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "hello")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         assertEquals(PublishOutcome.Published, publish(entry, writer))
         assertEquals("hello", target.readText())
@@ -142,9 +192,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun crashBetweenPlannedAndLink_retriesLink() {
-        val stage = stageWith("retry")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "retry")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         // A kill after the PLANNED commit, before any link: journal only.
         writer.commit(
@@ -156,9 +206,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun crashAfterLink_completesPair() {
-        val stage = stageWith("pair")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "pair")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         try {
             publish(entry, writer, fault = { if (it == "link") throw CrashSim() })
@@ -171,9 +221,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun crashAfterTargetDurable_unlinksOnlyStage() {
-        val stage = stageWith("durable")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "durable")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         try {
             publish(entry, writer, fault = { if (it == "commit_target_durable") throw CrashSim() })
@@ -186,9 +236,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun crashAfterUnlink_confirmsPublished() {
-        val stage = stageWith("gone")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "gone")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         try {
             publish(entry, writer, fault = { if (it == "unlink") throw CrashSim() })
@@ -199,9 +249,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun targetOnlyWithPlanned_refusesConflictAndPreservesTarget() {
-        val stage = stageWith("new")
         val target = File(dir, "target.db").apply { writeText("foreign") }
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "new")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, 999, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
@@ -213,9 +263,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun stageOnlyWithTargetDurable_refusesNoRepublish() {
-        val stage = stageWith("orphan")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "orphan")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.TARGET_DURABLE),
@@ -227,9 +277,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun publishedConfirmsWithoutRehashingOldStage() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         assertEquals(PublishOutcome.Published, publish(entry, writer))
         // Ordinary later use changes the target: not rejected by the old hash.
@@ -239,21 +289,21 @@ class PublishNoReplaceTest {
     }
 
     @Test fun publishedPair_refuses() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         assertEquals(PublishOutcome.Published, publish(entry, writer))
         // Both names after published is not an in-progress pair.
-        val recreated = stageWith("v1-recreated")
+        val recreated = stageFor(target, "v1-recreated")
         assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(entry, writer))
         assertEquals("v1-recreated", recreated.readText())
     }
 
     @Test fun changedEvidence_refusesAndPreserves() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
@@ -265,9 +315,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun existingTarget_freshCallRefusesTargetExists() {
-        val stage = stageWith("new")
-        File(dir, "target.db").apply { writeText("existing") }
-        val entry = entryFor(stage)
+        val target = File(dir, "target.db").apply { writeText("existing") }
+        val stage = stageFor(target, "new")
+        val entry = entryFor(target)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS),
             publish(entry, writerFor(File(dir, "target.db"))),
@@ -278,9 +328,9 @@ class PublishNoReplaceTest {
     @Test fun linkRaceResolvedToOurPair_continues() {
         // Our own stage was linked to our target by a racing engine run, then
         // EEXIST: the exact same-op proof (same dev/inode + content) continues.
-        val stage = stageWith("race")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "race")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
@@ -291,9 +341,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun linkRaceLostToForeign_refusesTargetExists() {
-        val stage = stageWith("mine")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "mine")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
@@ -308,9 +358,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun exdev_refusesUnsupportedWithoutFallback() {
-        val stage = stageWith("src")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "src")
+        val entry = entryFor(target)
         io.linkError = OsConstants.EXDEV
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.UNSUPPORTED),
@@ -321,9 +371,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun changedStageAfterPlanned_refuses() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
@@ -334,10 +384,10 @@ class PublishNoReplaceTest {
     }
 
     @Test fun prelinkedStage_freshCallRefuses() {
-        val stage = stageWith("shared")
-        Files.createLink(File(dir, "alias.db").toPath(), stage.toPath())
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "shared")
+        Files.createLink(File(dir, "alias.db").toPath(), stage.toPath())
+        val entry = entryFor(target)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED),
             publish(entry, writerFor(target)),
@@ -346,9 +396,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun detachedOwner_refuses() {
-        val stage = stageWith("x")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "x")
+        val entry = entryFor(target)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED),
             publish(entry, writerFor(target), useOwner = "gone-engine"),
@@ -357,9 +407,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun unknownExchangeToken_refuses() {
-        val stage = stageWith("x")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage).copy(exchangeToken = "no-such-token")
+        val stage = stageFor(target, "x")
+        val entry = entryFor(target).copy(exchangeToken = "no-such-token")
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED),
             publish(entry, writerFor(target)),
@@ -378,9 +428,9 @@ class PublishNoReplaceTest {
             throw e
         }
         try {
-            val stage = stageWith("bound")
             val target = File(dir, "target.db")
-            val entry = entryFor(stage).copy(exchangeToken = exchange)
+            val stage = stageFor(target, "bound")
+            val entry = entryFor(target).copy(exchangeToken = exchange)
             assertEquals(PublishOutcome.Published, publish(entry, writerFor(target)))
             assertEquals("bound", target.readText())
         } finally {
@@ -398,9 +448,9 @@ class PublishNoReplaceTest {
             val drain = DatabaseBridge.call(app, "dbDrain", mapOf("path" to db.path), other) as String
             val exchange = DatabaseBridge.call(app, "dbExchange", mapOf("token" to drain), other) as String
             try {
-                val stage = stageWith("x")
                 val target = File(dir, "target.db")
-                val entry = entryFor(stage).copy(exchangeToken = exchange)
+                val stage = stageFor(target, "x")
+                val entry = entryFor(target).copy(exchangeToken = exchange)
                 assertEquals(
                     PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED),
                     publish(entry, writerFor(target)),
@@ -416,9 +466,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun corruptJournal_refusesAndPreserves() {
-        val stage = stageWith("v")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         File(target.path + ".publish-journal").writeText("{broken")
         assertEquals(PublishOutcome.Refused(PublishRefusal.JOURNAL_CORRUPT), publish(entry, writer))
@@ -427,19 +477,20 @@ class PublishNoReplaceTest {
     }
 
     @Test fun differentOpAfterJournal_conflicts() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val first = entryFor(stage, op = "op-1")
+        val stage = stageFor(target, "v1")
+        val first = entryFor(target, op = "op-1")
         val writer = writerFor(target)
         assertEquals(PublishOutcome.Published, publish(first, writer))
-        val second = entryFor(stageWith("v2", "stage2.db"), "target.db", op = "op-2")
+        File(target.path + ".publish-stage").writeText("v2")
+        val second = entryFor(target, op = "op-2")
         assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(second, writer))
         assertEquals("v1", target.readText())
     }
 
     @Test fun missingStage_freshCallRefuses() {
         val target = File(dir, "target.db")
-        val entry = PublishEntry(UUID.randomUUID().toString(), File(dir, "absent.db").path, target.path, "0".repeat(64), 7)
+        val entry = PublishEntry(UUID.randomUUID().toString(), target.path + ".publish-stage", target.path, "0".repeat(64), 7)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.STAGE_MISSING),
             publish(entry, writerFor(target)),
@@ -447,18 +498,6 @@ class PublishNoReplaceTest {
         assertFalse(target.exists())
     }
 
-    @Test fun distinctParents_eachGetDirectorySync() {
-        val subA = File(dir, "a").apply { mkdirs() }
-        val subB = File(dir, "b").apply { mkdirs() }
-        val stage = File(subA, "stage.db").apply { writeText("split") }
-        val target = File(subB, "target.db")
-        val entry = PublishEntry(UUID.randomUUID().toString(), stage.path, target.path, io.sha256(stage.path), 9)
-        val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), io)
-        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(entry, writer, proofFor(owner), listOf(dir), io, null))
-        assertEquals("split", target.readText())
-        assertTrue(io.syncedDirs.contains(subA.path))
-        assertTrue(io.syncedDirs.contains(subB.path))
-    }
 
     @Test fun journalRoundTrip_preservesExactRecord() {        val target = File(dir, "target.db")
         val writer = writerFor(target)
@@ -503,16 +542,17 @@ class PublishNoReplaceTest {
         assertEquals(PublishPhase.PLANNED, writer.read()!!.phase)
     }
 
-    @Test fun journalCommitWriteFailure_refusesCorruptPreserved() {        val stage = stageWith("v")
+    @Test fun journalCommitWriteFailure_refusesCorruptPreserved() {
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target)
         val failing = object : PublishPhaseWriter {
             override fun read(): PublishRecord? = null
             override fun commit(record: PublishRecord) { throw java.io.IOException("injected") }
         }
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED),
-            publishNoReplaceInternal(entry, failing, proofFor(owner), listOf(dir), io, null),
+            publishNoReplaceInternal(norm(entry, File(entry.target)), failing, proofFor(norm(entry, File(entry.target))), listOf(dir), io, dir, controlDir, CreationScopeRecord.root(app), null),
         )
         assertFalse(target.exists())
         assertEquals("v", stage.readText())
@@ -520,9 +560,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun realWriterCommitFailure_mapsToCorruptPreserved() {
-        val stage = stageWith("v")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target)
         val failingFiles = object : PublishFileOps by RealPublishFileOps {
             override fun writeBytesSynced(path: String, bytes: ByteArray) {
                 throw java.io.IOException("injected")
@@ -531,16 +571,16 @@ class PublishNoReplaceTest {
         val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), io, failingFiles)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED),
-            publishNoReplaceInternal(entry, writer, proofFor(owner), listOf(dir), io, null),
+            publishNoReplaceInternal(norm(entry, File(entry.target)), writer, proofFor(norm(entry, File(entry.target))), listOf(dir), io, dir, controlDir, CreationScopeRecord.root(app), null),
         )
         assertFalse(target.exists())
         assertEquals("v", stage.readText())
     }
 
     @Test fun publishedTargetReplaced_refuses() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         assertEquals(PublishOutcome.Published, publish(entry, writer))
         // A different file now lives at the target path (same bytes, other
@@ -552,9 +592,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun publishedTargetExtraAlias_refuses() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         assertEquals(PublishOutcome.Published, publish(entry, writer))
         Files.createLink(File(dir, "alias.db").toPath(), target.toPath())
@@ -564,9 +604,9 @@ class PublishNoReplaceTest {
     }
 
     @Test fun targetDurableExtraAlias_refuses() {
-        val stage = stageWith("v1")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "v1")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         writer.commit(
             PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.TARGET_DURABLE),
@@ -582,19 +622,45 @@ class PublishNoReplaceTest {
 
     // ---- Channel dispatch (DatabaseBridge): routing, owner binding, mapping.
 
-    private fun dispatchArgs(stage: File, target: File, journal: File, hash: String, op: String = "op-dispatch"): Map<String, Any> =
+    private fun dispatchArgs(stage: File, target: File, journal: File, hash: String, op: String = "op-dispatch", creationOp: String? = null): Map<String, Any> =
         mapOf(
             "op" to op, "stage" to stage.path, "target" to target.path,
             "expectedHash" to hash, "epoch" to 1L, "journal" to journal.path,
+        ).let { base ->
+            if (creationOp == null) base else base + ("creationOp" to creationOp)
+        }
+
+    /** Write-if-absent creation-scope record for a dispatch target. */
+    private fun ensureDispatchRecord(target: File): String {
+        val root = CreationScopeRecord.root(app).apply { mkdirs() }
+        val canonical = target.canonicalPath
+        val file = CreationScopeRecord.fileFor(root, canonical)
+        CreationScopeRecord.decode(if (file.isFile) file.readText() else null)?.let {
+            return it.creationOperationId
+        }
+        val op = UUID.randomUUID().toString()
+        file.writeText(
+            CreationScopeRecord.encode(
+                creationOperationId = op, logicalStore = canonical,
+                stage = "$canonical.publish-stage", dbUuid = "db-test",
+                creator = "test", operation = "test-op",
+            ),
         )
+        return op
+    }
+
+    /** Product database dir: the fixed personal namespace root. */
+    private fun dbDir(): File =
+        app.getDatabasePath("placeholder").parentFile!!.apply { mkdirs() }
+
+    private fun dispatchTarget(name: String): File = File(dbDir(), name)
 
     @Test fun dispatch_refusesDetachedOwnerBeforeAnyIo() {
-        val home = File(app.filesDir, "pub-detached").apply { mkdirs() }
-        val stage = File(home, "stage.db").apply { writeText("x") }
-        val target = File(home, "target.db")
-        val journal = File(home, "target.db.publish-journal")
+        val target = dispatchTarget("dispatch-detached.db")
+        val stage = File(target.path + ".publish-stage").apply { writeText("x") }
+        val journal = File(target.path + ".publish-journal")
         val hash = MessageDigest.getInstance("SHA-256").digest("x".toByteArray()).joinToString("") { "%02x".format(it) }
-        withSeam(home) {
+        withSeam(dbDir()) {
             try {
                 DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, hash), "gone-engine")
                 fail("detached owner must refuse")
@@ -642,12 +708,11 @@ class PublishNoReplaceTest {
     }
 
     @Test fun dispatch_mapsJournalCorruptToTypedRefusal() {
-        val home = File(app.filesDir, "pub-corrupt").apply { mkdirs() }
-        val stage = File(home, "stage.db").apply { writeText("x") }
-        val target = File(home, "target.db")
-        val journal = File(home, "target.db.publish-journal").apply { writeText("{broken") }
+        val target = dispatchTarget("dispatch-corrupt.db")
+        val stage = File(target.path + ".publish-stage").apply { writeText("x") }
+        val journal = File(target.path + ".publish-journal").apply { writeText("{broken") }
         val hash = MessageDigest.getInstance("SHA-256").digest("x".toByteArray()).joinToString("") { "%02x".format(it) }
-        withSeam(home) {
+        withSeam(dbDir()) {
             try {
                 DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, hash), owner)
                 fail("corrupt journal must refuse")
@@ -659,13 +724,13 @@ class PublishNoReplaceTest {
     }
 
     @Test fun dispatch_confirmsPublishedTargetWithoutRehashing() {
-        val home = File(app.filesDir, "pub-confirm").apply { mkdirs() }
-        val stage = File(home, "stage.db").apply { writeText("done") }
-        val target = File(home, "target.db")
-        val journal = File(home, "target.db.publish-journal")
+        val target = dispatchTarget("dispatch-confirm.db")
+        val stage = File(target.path + ".publish-stage").apply { writeText("done") }
+        val journal = File(target.path + ".publish-journal")
+        val creationOp = ensureDispatchRecord(target)
         // Faithful post-publish state: the pair was linked, then the stage
         // alias was unlinked, so the lone target keeps the pair identity.
-        val seamForHome = FakeSyscalls(home)
+        val seamForHome = FakeSyscalls(dbDir())
         val stageId = seamForHome.stat(stage.path)!!
         val doneHash = MessageDigest.getInstance("SHA-256").digest("done".toByteArray()).joinToString("") { "%02x".format(it) }
         FilePublishPhaseWriter(journal, seamForHome).commit(
@@ -676,9 +741,9 @@ class PublishNoReplaceTest {
         assertTrue(stage.delete())
         // Entry content differs from the stored one: re-entry with changed
         // evidence is refused before the published-confirm path.
-        withSeam(home) {
+        withSeam(dbDir()) {
             try {
-                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, "0".repeat(64)), owner)
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, "0".repeat(64), creationOp = creationOp), owner)
                 fail("changed evidence must refuse")
             } catch (e: PublishRefused) {
                 assertEquals(PublishRefusal.CONFLICT, e.code)
@@ -687,33 +752,116 @@ class PublishNoReplaceTest {
         // Ordinary later use changes the content (same inode): confirmed,
         // not rejected by the old stage hash.
         target.writeText("later-ordinary-use")
-        withSeam(home) {
+        withSeam(dbDir()) {
             assertEquals(
                 "published",
-                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, doneHash), owner),
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, doneHash, creationOp = creationOp), owner),
             )
             assertEquals("later-ordinary-use", target.readText())
             // Confirming again stays idempotent.
             assertEquals(
                 "published",
-                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, doneHash), owner),
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, doneHash, creationOp = creationOp), owner),
             )
             assertEquals("later-ordinary-use", target.readText())
         }
     }
 
-    // ---- Owner proof boundary (conditional agreement ③, skeleton).
+    @Test fun dispatch_freshWithoutCreationOp_refuses() {
+        // The channel never opens a personal publication without the genesis
+        // creationOp: typed refusal, no mutation.
+        // creationOp: typed refusal, no mutation.
+        val target = dispatchTarget("dispatch-noop.db")
+        val stage = File(target.path + ".publish-stage").apply { writeText("x") }
+        val journal = File(target.path + ".publish-journal")
+        val hash = MessageDigest.getInstance("SHA-256").digest("x".toByteArray()).joinToString("") { "%02x".format(it) }
+        withSeam(dbDir()) {
+            try {
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, journal, hash), owner)
+                fail("missing creationOp must refuse")
+            } catch (e: PublishRefused) {
+                assertEquals(PublishRefusal.CONFLICT, e.code)
+            }
+        }
+        assertFalse(target.exists())
+        assertFalse(journal.exists())
+    }
 
-    @Test fun heldProof_revalidatesLiveLock() {
-        // Only an actually-held OS lock builds a held proof; losing it fails.
-        val lockFile = File(dir, "owner.lock")
+    @Test fun dispatch_noBackupRoot_matchesRealDir() {
+        // The Dart resolver must read exactly this directory (P2 rootFor).
+        val root = DatabaseBridge.call(app, "dbNoBackupRoot", emptyMap<String, Any>(), owner) as String
+        assertEquals(app.noBackupFilesDir.absolutePath, File(root).absolutePath)
+        assertTrue(File(root).isDirectory)
+    }
+
+    @Test fun dispatch_refusesProgramRef() {
+        // The channel path is personal-only: a program binding is rejected,
+        // never inferred or silently dropped.
+        val target = dispatchTarget("dispatch-ref.db")
+        val stage = File(target.path + ".publish-stage").apply { writeText("x") }
+        val journal = File(target.path + ".publish-journal")
+        val hash = MessageDigest.getInstance("SHA-256").digest("x".toByteArray()).joinToString("") { "%02x".format(it) }
+        val args = dispatchArgs(stage, target, journal, hash).toMutableMap()
+        args["programRef"] = mapOf(
+            "recoveryId" to "r",
+            "sourceCheckId" to "c",
+            "candidateEpoch" to "00000000-0000-4000-8000-000000000001",
+        )
+        withSeam(dbDir()) {
+            try {
+                DatabaseBridge.call(app, "dbPublishNoReplace", args, owner)
+                fail("channel programRef must refuse")
+            } catch (e: IllegalArgumentException) {
+                assertEquals("publish_program_ref", e.message)
+            }
+        }
+        assertFalse(target.exists())
+        assertFalse(journal.exists())
+    }
+
+    // ---- Owner proof boundary (optlink-4.5 Owner proof③).
+
+    private fun campaignLock(): Triple<java.io.RandomAccessFile, java.nio.channels.FileLock, HeldStateLock> {
+        val lockFile = File(app.noBackupFilesDir, "campaign_owner.lock").apply {
+            parentFile!!.mkdirs()
+        }
         val handle = java.io.RandomAccessFile(lockFile, "rw")
         val lock = handle.channel.lock()
-        val held = HeldStateLock(lockFile, handle, lock)
+        return Triple(handle, lock, HeldStateLock(lockFile, handle, lock))
+    }
+
+    private fun stubAuth(
+        ref: PublishProgramRef,
+        op: String,
+        epoch: Long,
+        hash: String,
+    ): ControlPublishAuthorization = object : ControlPublishAuthorization {
+        override val programRef = ref
+        override val operationId = op
+        override val publicationEpoch = epoch
+        override val stageSha256 = hash
+    }
+
+    @Test fun forControl_revalidatesLiveLock() {
+        // Only the actually-held campaign lock builds a control proof; losing
+        // it fails every gate.
+        val (handle, lock, held) = campaignLock()
         try {
-            val proof = PublishOwnerProofs.held("test-owner", held)
-            assertEquals("test-owner", proof.ownerId)
+            val ref = ref()
+            val target = File(controlDir, "held.db")
+            val stage = stageFor(target, "held")
+            val entry = entryFor(target, programRef = ref)
+            val proof = PublishOwnerProofs.forControl(app, held, stubAuth(ref, entry.op, entry.epoch, entry.expectedHash))
+            assertEquals("control", proof.ownerId)
             proof.checkHeld()
+            assertEquals(
+                PublishOutcome.Published,
+                publishNoReplaceInternal(
+                    entry, writerFor(target), proof,
+                    listOf(dir, controlDir), io, dir, controlDir,
+                    CreationScopeRecord.root(app), null,
+                ),
+            )
             lock.release()
             try {
                 proof.checkHeld()
@@ -725,51 +873,111 @@ class PublishNoReplaceTest {
         }
     }
 
-    @Test fun ownerProof_isInterfaceNotConstructibleValue() {
-        // No anonymous no-op instance can stand in for a proof object: the
-        // type itself carries no authority, only factory-built holders do.
-        assertTrue(PublishOwnerProof::class.java.isInterface)
+    @Test fun forControl_rejectsForeignLockPath() {
+        // A held lock that is NOT the campaign owner lock cannot mint a
+        // control proof, even though it is a real held lock.
+        val lockFile = File(dir, "other.lock")
+        val handle = java.io.RandomAccessFile(lockFile, "rw")
+        val lock = handle.channel.lock()
+        try {
+            val held = HeldStateLock(lockFile, handle, lock)
+            try {
+                PublishOwnerProofs.forControl(app, held, stubAuth(ref(), "op", 1, "h"))
+                fail("foreign lock must not mint a control proof")
+            } catch (_: IllegalArgumentException) {
+            }
+        } finally {
+            lock.release()
+            handle.close()
+        }
     }
 
-    @Test fun channelProof_bindsAttachedEngineOnly() {        // The channel factory consults the live registry on every check.
-        val proof = PublishOwnerProofs.channel("gone-engine") {
-            DatabaseBridge.isAttached("gone-engine")
+    @Test fun ownerProof_sealedAgainstExternalImplementation() {
+        // The proof type is sealed: only this module's private factories can
+        // produce implementations, so no outside module can forge a no-op
+        // proof. The public factory surface is exactly the two product
+        // factories (control + original-creator): no bool/string/JSON path
+        // creates authority.
+        assertTrue(PublishOwnerProof::class.java.isSealed)
+        assertEquals(
+            setOf("forControl", "forOriginalCreator"),
+            PublishOwnerProofs::class.java.declaredMethods.map { it.name }.toSet(),
+        )
+        // P2-1 (2회차): 하위 proof interface도 봉인되어야 한다. 공개 비봉인
+        // 하위형은 다른 모듈이 직접 구현할 수 있어 상위 봉인을 우회한다.
+        // 외부 모듈의 `object : ControlOwnerProof` 구현 시도가 컴파일 실패해야
+        // 하며, 여기서는 공개 API 표면으로 그 보장을 값 단언한다.
+        for (sub in listOf(
+            ControlOwnerProof::class.java,
+            PersonalOwnerProof::class.java,
+        )) {
+            assertTrue("not sealed: $sub", sub.isSealed)
+            val permitted = sub.permittedSubclasses ?: emptyArray()
+            assertTrue("no permitted impl: $sub", permitted.isNotEmpty())
+            assertTrue(
+                "external impl possible: $sub",
+                permitted.all { java.lang.reflect.Modifier.isPrivate(it.modifiers) },
+            )
         }
+    }
+
+    @Test fun productEntry_rejectsTestSeamProof() {
+        // The product entry point never accepts the test-only recording
+        // proof, even a live one: product authority comes only from the two
+        // product proof kinds.
+        val target = File(dir, "seam-target.db")
+        val stage = stageFor(target, "x")
+        val entry = entryFor(target, creationOp = "op-seam")
+        try {
+            NativeStorage.publishNoReplace(
+                app, entry, writerFor(target),
+                RecordingOwnerProofForTest(events = mutableListOf()),
+            )
+            fail("test seam must not authorize product publication")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("publish_proof_kind", e.message)
+        }
+        assertFalse(target.exists())
+    }
+
+    @Test fun originalCreatorProof_bindsLiveRegistryOnly() {
+        // The personal factory consults the live engine registry on every
+        // check: a detached owner refuses before any I/O.
+        val target = File(dir, "detached-target.db")
+        val stage = stageFor(target, "x")
+        val entry = entryFor(target)
+        val proof = PublishOwnerProofs.forOriginalCreator(app, "gone-engine", target, null)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED),
             publishNoReplaceInternal(
-                PublishEntry("op", "s", "t", "h", 1),
-                FilePublishPhaseWriter(File(dir, "j.publish-journal"), io),
+                entry,
+                FilePublishPhaseWriter(File(target.path + ".publish-journal"), io),
                 proof,
-                listOf(dir),
+                listOf(dir, controlDir),
                 io,
+                dir,
+                controlDir,
+                CreationScopeRecord.root(app),
                 null,
             ),
         )
+        assertFalse(target.exists())
+        assertEquals("x", stage.readText())
     }
 
     // ---- Per-point hold rechecks (conditional agreement ① + ff7905b8).
 
-    private class RecordingProof(val events: MutableList<String>, var live: Boolean = true) : PublishOwnerProof {
-        override val ownerId = "recording"
-        override val exchangeToken: String? = null
-        override fun checkHeld() {
-            events.add("check")
-            check(live) { "owner lost" }
-        }
-    }
-
     @Test fun checkPoints_fireInContractOrder() {
         val events = mutableListOf<String>()
         val fakeIo = FakeSyscalls(dir, events)
-        val stage = stageWith("order")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "order")
+        val entry = entryFor(target)
         val journal = File(target.path + ".publish-journal")
         val writer = FilePublishPhaseWriter(journal, fakeIo, RecordingFileOps(events))
-        val proof = RecordingProof(events)
+        val proof = RecordingOwnerProofForTest(events = events)
         val faults = mutableListOf<String>()
-        val outcome = publishNoReplaceInternal(entry, writer, proof, listOf(dir), fakeIo) { faults.add(it) }
+        val outcome = publishNoReplaceInternal(entry, writer, proof, listOf(dir), fakeIo, dir, controlDir, CreationScopeRecord.root(app)) { faults.add(it) }
         assertEquals(PublishOutcome.Published, outcome)
         val d = dir.path
         assertEquals(
@@ -801,14 +1009,14 @@ class PublishNoReplaceTest {
     @Test fun detachedMidFlight_haltsWithJournalUnadvanced() {
         val events = mutableListOf<String>()
         val fakeIo = FakeSyscalls(dir, events)
-        val stage = stageWith("halt")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "halt")
+        val entry = entryFor(target)
         val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), fakeIo)
-        val proof = RecordingProof(events, live = true)
+        val proof = RecordingOwnerProofForTest(events = events, live = true)
         // Detach right after the link: the next gate (post-target-sync
         // check) must halt instead of committing TARGET_DURABLE.
-        val halted = publishNoReplaceInternal(entry, writer, proof, listOf(dir), fakeIo) { point ->
+        val halted = publishNoReplaceInternal(entry, writer, proof, listOf(dir), fakeIo, dir, controlDir, CreationScopeRecord.root(app)) { point ->
             events.add("fault:$point")
             if (point == "link") proof.live = false
         }
@@ -826,13 +1034,19 @@ class PublishNoReplaceTest {
         candidateEpoch = "00000000-0000-4000-8000-000000000001",
     )
 
-    private fun entryWithRef(stage: File, targetName: String, ref: PublishProgramRef): PublishEntry {
-        val target = File(dir, targetName)
-        return PublishEntry(
-            UUID.randomUUID().toString(), stage.path, target.path,
-            io.sha256(stage.path), 7, programRef = ref,
-        )
-    }
+    private fun entryWithRef(target: File, ref: PublishProgramRef): PublishEntry =
+        entryFor(target, programRef = ref)
+
+    private fun controlPublish(
+        entry: PublishEntry,
+        writer: PublishPhaseWriter,
+        held: HeldStateLock,
+        auth: ControlPublishAuthorization,
+        fault: ((String) -> Unit)? = null,
+    ): PublishOutcome = publishNoReplaceInternal(
+        entry, writer, PublishOwnerProofs.forControl(app, held, auth),
+        listOf(dir, controlDir), io, dir, controlDir, CreationScopeRecord.root(app), fault,
+    )
 
     @Test fun journalRoundTrip_preservesProgramRef() {
         val target = File(dir, "target.db")
@@ -848,22 +1062,32 @@ class PublishNoReplaceTest {
     }
 
     @Test fun changedProgramRef_rejects() {
-        val stage = stageWith("v1")
-        val target = File(dir, "target.db")
-        val entry = entryWithRef(stage, "target.db", ref())
-        val writer = writerFor(target)
-        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(entry, writer, proofFor(owner), listOf(dir), io, null))
-        // Same op, different program binding: not a replay, a conflict.
-        val changed = entry.copy(programRef = ref("other"))
-        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publishNoReplaceInternal(changed, writer, proofFor(owner), listOf(dir), io, null))
-        assertEquals("v1", target.readText())
+        val (handle, lock, held) = campaignLock()
+        try {
+            val target = File(controlDir, "bound.db")
+            val stage = stageFor(target, "v1")
+            val entry = entryFor(target, programRef = ref())
+            val writer = writerFor(target)
+            val auth = stubAuth(ref(), entry.op, entry.epoch, entry.expectedHash)
+            assertEquals(PublishOutcome.Published, controlPublish(entry, writer, held, auth))
+            // Same op, different program binding: not a replay, a conflict.
+            val changed = entry.copy(programRef = ref("other"))
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(changed, writer, held, auth),
+            )
+            assertEquals("v1", target.readText())
+        } finally {
+            lock.release()
+            handle.close()
+        }
     }
 
     @Test fun legacyJournalWithoutBinding_neverInferredAsPersonal() {
         // A v1 journal carries no programRef. A control re-entry (programRef
         // set) must refuse it; only the matching personal entry may resume.
-        val stage = stageWith("legacy")
-        val target = File(dir, "target.db")
+        val target = File(dir, "legacy.db")
+        val stage = stageFor(target, "legacy")
         val writer = writerFor(target)
         val personal = PublishEntry(UUID.randomUUID().toString(), stage.path, target.path, io.sha256(stage.path), 3)
         val record = PublishRecord(
@@ -875,16 +1099,35 @@ class PublishNoReplaceTest {
         File(target.path + ".publish-journal").writeText(rawV1)
         assertEquals(null, writer.read()!!.programRef)
         val control = personal.copy(programRef = ref())
-        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publishNoReplaceInternal(control, writer, proofFor(owner), listOf(dir), io, null))
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(control, writer))
         // Matching personal entry resumes normally.
-        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(personal, writer, proofFor(owner), listOf(dir), io, null))
+        assertEquals(PublishOutcome.Published, publish(personal, writer))
         assertEquals("legacy", target.readText())
     }
 
+    @Test fun legacyJournalOnControlTarget_neverResumedAsPersonal() {
+        // P2-5: a binding-less old control record is preserved/refused, never
+        // inferred personal. A null-ref personal entry on a control target is
+        // a category error even when the journal itself has no binding.
+        val target = File(controlDir, "legacy-control.db")
+        val stage = stageFor(target, "legacy")
+        val writer = writerFor(target)
+        val personal = PublishEntry(UUID.randomUUID().toString(), stage.path, target.path, io.sha256(stage.path), 3)
+        val record = PublishRecord(
+            personal.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino,
+            personal.expectedHash, 3, "link_then_unlink", PublishPhase.PLANNED, programRef = null,
+        )
+        val rawV1 = writer.serialize(record).replace("\"format\":2", "\"format\":1").replace(",\"programRef\":null", "")
+        File(target.path + ".publish-journal").writeText(rawV1)
+        assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(personal, writer))
+        assertFalse(target.exists())
+        assertEquals("legacy", stage.readText())
+    }
+
     @Test fun issuedEpoch_isImmutableAcrossReentry() {
-        val stage = stageWith("e")
         val target = File(dir, "target.db")
-        val entry = entryFor(stage)
+        val stage = stageFor(target, "e")
+        val entry = entryFor(target)
         val writer = writerFor(target)
         try {
             publish(entry, writer, fault = { if (it == "commit_target_durable") throw CrashSim() })
@@ -895,6 +1138,335 @@ class PublishNoReplaceTest {
         val changed = entry.copy(epoch = entry.epoch + 1)
         assertEquals(PublishOutcome.Refused(PublishRefusal.CONFLICT), publish(changed, writer))
         assertEquals(PublishPhase.TARGET_DURABLE, writer.read()!!.phase)
+    }
+
+    // ---- Creation-scope record binding (optlink-4.9 fail-first).
+
+    private fun recordFileFor(target: File): File =
+        CreationScopeRecord.fileFor(
+            CreationScopeRecord.root(app),
+            target.canonicalPath,
+        )
+
+    private fun writePreparedRecord(target: File, op: String) {
+        val root = CreationScopeRecord.root(app).apply { mkdirs() }
+        val record = CreationScopeRecord.fileFor(root, target.canonicalPath)
+        record.writeText(
+            CreationScopeRecord.encode(
+                creationOperationId = op,
+                logicalStore = target.canonicalPath,
+                stage = target.canonicalPath + ".publish-stage",
+                dbUuid = "db-test",
+                creator = "test",
+                operation = "test-op",
+            ),
+        )
+    }
+
+    @Test fun freshPersonalPublishWithoutRecord_refuses() {
+        // A fresh personal publication with no creation-scope record is not
+        // an original creation — today it
+        // publishes, after the fix it refuses before any mutation.
+        val target = File(dir, "norecord.db")
+        val stage = stageFor(target, "v")
+        deleteRecord(target)
+        assertFalse(recordFileFor(target).exists())
+        val entry = entryFor(target, creationOp = "op-without-record")
+        val proof = proofFor(entry)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publishNoReplaceInternal(
+                entry, writerFor(target), proof,
+                listOf(dir, controlDir), io, dir, controlDir,
+                CreationScopeRecord.root(app), null,
+            ),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+        assertFalse(recordFileFor(target).exists())
+    }
+
+    @Test fun freshPersonalPublishWithoutCreationOp_refuses() {
+        // Null creationOp never opens a personal publication, even with the
+        // claim matching (both null): the ground-truth record cannot match.
+        val target = File(dir, "noop.db")
+        val stage = stageFor(target, "v")
+        deleteRecord(target)
+        val entry = entryFor(target, creationOp = null)
+        val proof = PublishOwnerProofs.forOriginalCreator(app, owner, target, null)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publishNoReplaceInternal(
+                entry, writerFor(target), proof,
+                listOf(dir, controlDir), io, dir, controlDir,
+                CreationScopeRecord.root(app), null,
+            ),
+        )
+        assertFalse(target.exists())
+    }
+
+    @Test fun reentryWithRecordDeleted_refuses() {
+        // A journal without its creation-scope record is tampered or
+        // incomplete: never resumed, everything preserved.
+        val target = File(dir, "unrecorded.db")
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target, creationOp = "op-wiped")
+        val writer = writerFor(target)
+        writePreparedRecord(target, "op-wiped")
+        writer.commit(
+            PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
+        )
+        assertTrue(recordFileFor(target).delete())
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publishNoReplaceInternal(
+                entry, writer, proofFor(entry),
+                listOf(dir, controlDir), io, dir, controlDir,
+                CreationScopeRecord.root(app), null,
+            ),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
+    @Test fun personalProof_claimMismatch_refuses() {
+        // The proof claim, the entry and the record must all agree: a claim
+        // for a different creation op never publishes, even when entry and
+        // record match. The aligned triple publishes.
+        val target = File(dir, "claim-mismatch.db")
+        val stage = stageFor(target, "v")
+        writePreparedRecord(target, "op-entry")
+        val entry = entryFor(target, creationOp = "op-entry")
+        val proof = PublishOwnerProofs.forOriginalCreator(app, owner, target, "op-claim")
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publishNoReplaceInternal(
+                entry, writerFor(target), proof,
+                listOf(dir, controlDir), io, dir, controlDir,
+                CreationScopeRecord.root(app), null,
+            ),
+        )
+        assertFalse(target.exists())
+        val alignedEntry = entryFor(target, creationOp = "op-entry")
+        val alignedProof =
+            PublishOwnerProofs.forOriginalCreator(app, owner, target, "op-entry")
+        assertEquals(
+            PublishOutcome.Published,
+            publishNoReplaceInternal(
+                alignedEntry, writerFor(target), alignedProof,
+                listOf(dir, controlDir), io, dir, controlDir,
+                CreationScopeRecord.root(app), null,
+            ),
+        )
+    }
+
+    // ---- Fixed-namespace scope classification (P2-2) + exact names (P2-4).
+
+    @Test fun personalTarget_rejectsControlProof() {
+        // A control proof on a personal target is a category error, even with
+        // a matching authorization: the scope gate fires before any I/O.
+        val (handle, lock, held) = campaignLock()
+        try {
+            val target = File(dir, "scope-personal.db")
+            val stage = stageFor(target, "v")
+            val entry = entryFor(target, programRef = ref())
+            val writer = writerFor(target)
+            val auth = stubAuth(ref(), entry.op, entry.epoch, entry.expectedHash)
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(entry, writer, held, auth),
+            )
+            assertFalse(target.exists())
+            assertEquals("v", stage.readText())
+        } finally {
+            lock.release()
+            handle.close()
+        }
+    }
+
+    @Test fun personalTarget_rejectsProgramRef() {
+        // Caller null-claims decide nothing: a programRef on a personal
+        // target refuses instead of publishing as control.
+        val target = File(dir, "scope-ref.db")
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target, programRef = ref())
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writerFor(target)),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
+    @Test fun controlTarget_rejectsPersonalProof() {
+        // A null ref never opens a control publication, and a personal proof
+        // never authorizes a control target.
+        val target = File(controlDir, "scope-ctrl.db")
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writerFor(target)),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
+    @Test fun controlTarget_rejectsNullRefWithControlProof() {
+        // Even with the genuine campaign lock held, an entry without binding
+        // cannot publish a control target.
+        val (handle, lock, held) = campaignLock()
+        try {
+            val target = File(controlDir, "scope-nullref.db")
+            val stage = stageFor(target, "v")
+            val entry = entryFor(target)
+            val auth = stubAuth(ref(), entry.op, entry.epoch, entry.expectedHash)
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(entry, writerFor(target), held, auth),
+            )
+            assertFalse(target.exists())
+        } finally {
+            lock.release()
+            handle.close()
+        }
+    }
+
+    @Test fun controlTarget_rejectsAuthMismatch() {
+        // A different op, epoch or hash than the held plan projected is not
+        // our publication: refused before any mutation, on fresh targets
+        // (no journal to compare against) as well as on re-entry.
+        val (handle, lock, held) = campaignLock()
+        try {
+            val target = File(controlDir, "scope-mismatch.db")
+            val stage = stageFor(target, "v")
+            val entry = entryFor(target, programRef = ref())
+            val writer = writerFor(target)
+            val good = stubAuth(ref(), entry.op, entry.epoch, entry.expectedHash)
+            assertEquals(PublishOutcome.Published, controlPublish(entry, writer, held, good))
+            // Re-entry mismatches (journal present).
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(entry.copy(programRef = ref("other")), writerFor(target), held, good),
+            )
+            assertEquals("v", target.readText())
+            // Fresh mismatches (no journal): the binding is checked against
+            // the proof alone.
+            val freshOp = File(controlDir, "scope-mismatch-op.db")
+            stageFor(freshOp, "v")
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(entryFor(freshOp, programRef = ref()).copy(op = "other-op"), writerFor(freshOp), held, good),
+            )
+            assertFalse(freshOp.exists())
+            val freshEpoch = File(controlDir, "scope-mismatch-epoch.db")
+            stageFor(freshEpoch, "v")
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(entryFor(freshEpoch, programRef = ref()).copy(epoch = entry.epoch + 1), writerFor(freshEpoch), held, good),
+            )
+            assertFalse(freshEpoch.exists())
+            val freshHash = File(controlDir, "scope-mismatch-hash.db")
+            stageFor(freshHash, "v")
+            assertEquals(
+                PublishOutcome.Refused(PublishRefusal.CONFLICT),
+                controlPublish(entryFor(freshHash, programRef = ref()).copy(expectedHash = "0".repeat(64)), writerFor(freshHash), held, good),
+            )
+            assertFalse(freshHash.exists())
+        } finally {
+            lock.release()
+            handle.close()
+        }
+    }
+
+    @Test fun wrongStageName_refusesBeforeMutation() {
+        // The stage name is derived, never caller-chosen: an off-namespace
+        // stage refuses even with correct content.
+        val target = File(dir, "exact.db")
+        val impostor = File(dir, "exact.db.wrong-stage").apply { writeText("v") }
+        val entry = PublishEntry(
+            UUID.randomUUID().toString(), impostor.path, target.path,
+            io.sha256(impostor.path), 7,
+        )
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writerFor(target)),
+        )
+        assertFalse(target.exists())
+        assertFalse(File(target.path + ".publish-journal").exists())
+    }
+
+    @Test fun wrongJournalName_refusesBeforeMutation() {
+        // The journal name is derived, never caller-chosen.
+        val target = File(dir, "exact-journal.db")
+        val stage = stageFor(target, "v")
+        val entry = entryFor(target)
+        val writer = FilePublishPhaseWriter(File(dir, "other.publish-journal"), io)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writer),
+        )
+        assertFalse(target.exists())
+        assertEquals("v", stage.readText())
+    }
+
+    // ---- Link/unlink re-verification (P2-3).
+
+    @Test fun swappedStageBetweenVerifyAndLink_neverLinks() {
+        // Fault injection at the exact gap: the re-entry verification sees
+        // the planned stage, but the alias behind the same path is swapped
+        // before the link. The pre-link re-verification refuses STAGE_CHANGED
+        // and no target alias is created.
+        val target = File(dir, "swaplink.db")
+        val stage = stageFor(target, "v1")
+        val creationOp = ensureRecord(target)
+        val entry = entryFor(target, creationOp = creationOp)
+        val writer = writerFor(target)
+        writer.commit(
+            PublishRecord(entry.op, stage.path, target.path, 1, io.stat(stage.path)!!.ino, entry.expectedHash, 7, "link_then_unlink", PublishPhase.PLANNED),
+        )
+        var stats = 0
+        val gapped = object : PublishSyscalls by io {
+            override fun stat(path: String): PublishSyscalls.Identity? {
+                val got = io.stat(path)
+                if (path == stage.path && got != null) {
+                    stats++
+                    if (stats >= 2) return got.copy(ino = got.ino + 1000000L)
+                }
+                return got
+            }
+        }
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED),
+            publishNoReplaceInternal(entry, writer, proofFor(entry), listOf(dir, controlDir), gapped, dir, controlDir, CreationScopeRecord.root(app), null),
+        )
+        assertFalse(target.exists())
+        assertEquals("v1", stage.readText())
+    }
+
+    @Test fun swappedPairBetweenDurableAndUnlink_neverUnlinksForeignPair() {
+        // Fault injection at the commit_target_durable gap: the whole pair is
+        // swapped (same content, fresh inodes) after durability was recorded.
+        // The unlink gate re-checks against the planned pair and refuses.
+        val target = File(dir, "swapdurable.db")
+        val stage = stageFor(target, "same-bytes")
+        val entry = entryFor(target)
+        val writer = writerFor(target)
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.CONFLICT),
+            publish(entry, writer, fault = { point ->
+                if (point == "commit_target_durable") {
+                    // Simulate a whole-pair swap (same content, fresh inodes)
+                    // through the syscall seam: real files stay byte-identical
+                    // so only the dev/ino re-check can tell.
+                    val swapped = io.stat(stage.path)!!.ino + 1000000L
+                    io.inoOverride = mapOf(stage.path to swapped, target.path to swapped)
+                }
+            }),
+        )
+        assertEquals(PublishPhase.TARGET_DURABLE, writer.read()!!.phase)
+        assertEquals("same-bytes", target.readText())
+        assertTrue(stage.exists())
     }
 
     @Test fun invalidProgramRefFormat_rejectsJournal() {

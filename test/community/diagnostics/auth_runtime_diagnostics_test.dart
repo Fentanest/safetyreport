@@ -223,7 +223,7 @@ void main() {
       await CommunityStore.closeForTest(
         path,
       ); // TEMP trigger ends with this connection.
-      f.store = await CommunityStore.open(
+      f.store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path,
         factory: databaseFactoryFfi,
       );

@@ -107,7 +107,7 @@ void main() {
         await state.remove('head:campaign:1:r-camp-1');
         final path = store.path;
         await CommunityStore.closeForTest(path);
-        store = await CommunityStore.open(
+        store = await CommunityStore.open(scopeRoot: '$path.scope', 
           path: path,
           factory: databaseFactoryFfi,
         );

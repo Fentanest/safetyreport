@@ -54,7 +54,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('ownership-gate-test-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -269,7 +269,7 @@ void main() {
       }, OwnershipControlSource.status);
       final path = store.path;
       await CommunityStore.closeForTest(path);
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path,
         factory: databaseFactoryFfi,
       );

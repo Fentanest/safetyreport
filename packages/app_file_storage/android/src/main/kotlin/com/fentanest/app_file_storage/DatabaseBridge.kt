@@ -281,6 +281,9 @@ internal object DatabaseBridge {
                 // or — without a helper identity — an unprovable record that only its live owner can release.
                 val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
+            // Fixed no-backup root for the Dart creation-scope resolver
+            // (optlink-4.9 P2): Dart never estimates this path itself.
+            "dbNoBackupRoot" -> context.applicationContext.noBackupFilesDir.absolutePath
             "dbPublishNoReplace" -> {
                 // journal은 target에서 파생된 고정 경로만 받는다. 임의 sibling
                 // journal 경로는 존재할 수 없으므로(계약 4.7 namespace),
@@ -289,17 +292,15 @@ internal object DatabaseBridge {
                 val targetArg=File(args["target"] as String)
                 check(journalArg.parentFile==targetArg.parentFile){"publish_journal_scope"}
                 check(journalArg.path==targetArg.path+".publish-journal"){"publish_journal_scope"}
-                val proof=PublishOwnerProofs.channel(owner) { owner in attached }
                 val refArg=args["programRef"]
-                val programRef=when(refArg){
-                    null -> null
-                    is Map<*,*> -> PublishProgramRef(
-                        recoveryId=refArg["recoveryId"] as? String ?: "",
-                        sourceCheckId=refArg["sourceCheckId"] as? String ?: "",
-                        candidateEpoch=refArg["candidateEpoch"] as? String ?: "",
-                    ).also { check(it.isValid()){"publish_program_ref"} }
-                    else -> throw IllegalArgumentException("publish_program_ref")
-                }
+                // The channel path is personal-only: it never carries a program
+                // binding. A ref here is rejected, not inferred or dropped.
+                if (refArg != null) throw IllegalArgumentException("publish_program_ref")
+                // Original-creation binding (optlink-4.9): the creationOp minted
+                // at genesis. Null is allowed through the bridge; the primitive
+                // refuses it on every personal path (fail-closed).
+                val creationOp=args["creationOp"] as? String
+                val proof = PublishOwnerProofs.forOriginalCreator(context, owner, targetArg, creationOp)
                 val outcome=NativeStorage.publishNoReplace(
                     context,
                     PublishEntry(
@@ -310,7 +311,8 @@ internal object DatabaseBridge {
                         epoch=(args["epoch"] as Number).toLong(),
                         strategy=(args["strategy"] as String?) ?: "link_then_unlink",
                         exchangeToken=args["exchangeToken"] as String?,
-                        programRef=programRef,
+                        programRef=null,
+                        creationOp=creationOp,
                     ),
                     FilePublishPhaseWriter(
                         File(args["journal"] as String),

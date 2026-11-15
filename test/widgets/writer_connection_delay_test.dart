@@ -53,7 +53,7 @@ void main() {
     setUpSecureStorage();
     dir = await Directory.systemTemp.createTemp('d131-transient-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     previousCloud = CloudAvailability.shared;
     now = DateTime.now();
     CloudAvailability.shared = CloudAvailability(

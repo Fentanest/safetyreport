@@ -19,10 +19,13 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('onboarding_db_');
     await databaseFactory.setDatabasesPath(dir.path);
+    // 명시 주입: 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
+    LocalDbService.communityScopeRootForTest = '${dir.path}/scope';
   });
   tearDown(() async {
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest('${dir.path}/community.db');
+    LocalDbService.communityScopeRootForTest = null;
     await dir.delete(recursive: true);
   });
 
@@ -37,7 +40,7 @@ void main() {
       expect(await LocalDbService.adoptOwnerIfEmpty('920001'), 'ok');
       expect(await LocalDbService.dbOwner(), '920001');
       expect(await LocalDbService.checkOwner('920002'), 'mismatch');
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       expect(
         await store.meta('schema_version'),
         '$communityStoreSchemaVersion',

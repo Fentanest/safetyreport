@@ -40,7 +40,7 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('kakao_logout_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );
@@ -94,7 +94,7 @@ void main() {
       wipes: true,
       wipe: (r) async {
         try {
-          await LocalDbService.wipeReportData(r);
+          await LocalDbService.wipeReportData(r, scopeRoot: '${tmp.path}/scope');
         } catch (e) {
           actualError = e;
           rethrow;
@@ -121,7 +121,7 @@ void main() {
       auth: auth,
       wipe: (r, o) async {
         try {
-          await LocalDbService.wipeReportData(r, thenOwner: o);
+          await LocalDbService.wipeReportData(r, thenOwner: o, scopeRoot: '${tmp.path}/scope');
         } catch (e) {
           actualError = e;
           rethrow;

@@ -98,7 +98,7 @@ void main() {
     setUp(() async {
       tmp = await Directory.systemTemp.createTemp('manifest_contract');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
         path: dbPath,
         factory: databaseFactoryFfi,
       );
@@ -405,7 +405,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       tmp = await Directory.systemTemp.createTemp('gate_writer_rules');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
         path: dbPath,
         factory: databaseFactoryFfi,
       );

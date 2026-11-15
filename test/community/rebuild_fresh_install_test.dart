@@ -45,7 +45,7 @@ void main() {
     await databaseFactory.setDatabasesPath(tmp.path);
     SharedPreferences.setMockInitialValues({});
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );

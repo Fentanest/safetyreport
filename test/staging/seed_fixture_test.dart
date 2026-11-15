@@ -37,7 +37,7 @@ void main() {
   });
   tearDown(() async {
     await LocalDbService.closeDb();
-    await CommunityStore.closeForTest((await CommunityStore.open()).path);
+    await CommunityStore.closeForTest((await CommunityStore.open(scopeRoot: '${dir.path}/scope')).path);
     await dir.delete(recursive: true);
   });
   test(
@@ -52,7 +52,7 @@ void main() {
           entries++;
           final db = await LocalDbService.db;
           expect((await db.query('reports')).length, 11);
-          final store = await CommunityStore.open();
+          final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
           final row = (await store.db.query(
             'outbox',
             where: 'event_id=?',
@@ -100,7 +100,7 @@ void main() {
     '191 fixture migrates with current parser and a distinct local baseline',
     () async {
       await seedStagingFixture();
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.delete('rebuild_jobs'); // 191 had seed but no baseline.
       final db = await LocalDbService.db;
       await db.update('reports', {'신고내용': 'old parser output'});
@@ -133,7 +133,7 @@ void main() {
     'complete marker cannot legitimize a foreign ID or changed raw',
     () async {
       await seedStagingFixture();
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.delete('rebuild_jobs');
       final db = await LocalDbService.db;
       await db.insert('reports', {'ID': 'foreign', 'category': 'traffic'});
@@ -149,7 +149,7 @@ void main() {
     'active collection checkpoint cannot be hidden by fixture baseline',
     () async {
       await seedStagingFixture();
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.update('rebuild_jobs', {'state': 'paused'});
       await expectLater(seedStagingFixture(), throwsStateError);
       expect((await store.db.query('rebuild_jobs')).single['state'], 'paused');
@@ -160,7 +160,7 @@ void main() {
     () async {
       await seedStagingFixture();
       final db = await LocalDbService.db;
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.delete('rebuild_jobs');
       final original = (await db.query('report_detail_raw', limit: 1)).single;
       final changed = prepareRawDetail({
@@ -213,7 +213,7 @@ void main() {
       () async {
         await seedStagingFixture();
         await seedStagingFixture();
-        final store = await CommunityStore.open();
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final db = await LocalDbService.db;
         final rejected = await outboxOf(store, stagingB9RejectedEvent);
         expect(rejected['state'], 'dead_letter');
@@ -273,7 +273,7 @@ void main() {
       () async {
         await seedStagingFixture();
         final db = await LocalDbService.db;
-        final store = await CommunityStore.open();
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         // simulate a device seeded before F05: no B9 marker/rows/report
         await store.db.delete('outbox', where: "event_id LIKE 'staging-b9-%'");
         await store.db.delete(
@@ -311,7 +311,7 @@ void main() {
       'a row the real LegacyOutbox handled (disposition only) is not re-attributed by a later seed (INT-P2-B)',
       () async {
         await seedStagingFixture();
-        final store = await CommunityStore.open();
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final dataset = datasetKeyForOfficialId('staging-fixture');
         final local = await store.localDatasetId();
         await store.setMeta('v3_activation:owner/$dataset', jsonEncode({}));
@@ -384,7 +384,7 @@ void main() {
       'a row already handled by a transfer is not rewritten or re-bound by a later seed',
       () async {
         await seedStagingFixture();
-        final store = await CommunityStore.open();
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         await store.db.update(
           'outbox',
           {'state': 'blocked', 'last_error_code': 'x'},

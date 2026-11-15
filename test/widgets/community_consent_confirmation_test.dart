@@ -282,7 +282,7 @@ void main() {
     final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null));
     final tmp = Directory.systemTemp.createTempSync('consent_record_');
     final dbPath = '${tmp.path}/community.db';
-    final store = (await tester.runAsync(() => CommunityStore.open(path: dbPath, factory: databaseFactoryFfi)))!;
+    final store = (await tester.runAsync(() => CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi)))!;
     addTearDown(() async {
       ConsentHistory.failAcceptedWritesForTest = false;
       await CommunityStore.closeForTest(dbPath);

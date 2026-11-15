@@ -182,7 +182,11 @@ void main() {
       final path = f.store.path;
       final factory = databaseFactoryFfi;
       await CommunityStore.closeForTest(path);
-      f.store = await CommunityStore.open(path: path, factory: factory);
+      f.store = await CommunityStore.open(
+        scopeRoot: '$path.scope',
+        path: path,
+        factory: factory,
+      );
       final state = SqlV3State.readOnly(f.store.db, 'joint-normal-state');
       expect(await state.read('normal_probe'), {'at': 1});
       final queued = (await f.store.db.query('v3_source_queue')).single;

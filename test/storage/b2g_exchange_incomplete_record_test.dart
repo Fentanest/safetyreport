@@ -32,7 +32,7 @@ void main() {
     await db.close();
     // What publish had done before its first record: the backup copy of the previous file.
     await File(path).copy('$path.exchange-good-op.db');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', 
       path: '${root.path}/community.db',
       factory: databaseFactoryFfi,
     );

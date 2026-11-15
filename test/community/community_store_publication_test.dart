@@ -64,7 +64,7 @@ void main() {
 
   test('기록 없음·끝난 게시는 그대로 연다', () async {
     final path = await freshPath('plain');
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '$path.scope', 
       path: path,
       factory: databaseFactoryFfi,
     );
@@ -83,7 +83,7 @@ void main() {
       final j = File('$path2.publish-journal');
       if (await j.exists()) await j.delete();
     });
-    final store2 = await CommunityStore.open(
+    final store2 = await CommunityStore.open(scopeRoot: '$path2.scope', 
       path: path2,
       factory: databaseFactoryFfi,
     );
@@ -105,7 +105,7 @@ void main() {
     });
     // 이 호스트에는 owner backend가 없다: 채널을 건드리지 않고 거절한다.
     await expectLater(
-      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi),
       throwsA(isA<UnsupportedError>()),
     );
     expect(File(path).existsSync(), isFalse, reason: 'target을 만들지 않는다');
@@ -120,7 +120,7 @@ void main() {
       if (await j.exists()) await j.delete();
     });
     await expectLater(
-      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi),
       throwsA(isA<PublicationJournalCorrupt>()),
     );
     expect(File(path).existsSync(), isFalse);
@@ -151,7 +151,7 @@ void main() {
       final j = File('$path.publish-journal');
       if (await j.exists()) await j.delete();
     });
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '$path.scope', 
       path: path,
       factory: databaseFactoryFfi,
     );
@@ -182,7 +182,7 @@ void main() {
       if (await j.exists()) await j.delete();
     });
     await expectLater(
-      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi),
       throwsA(
         isA<PublishRefused>().having((e) => e.code, 'code', 'conflict'),
       ),
@@ -213,7 +213,7 @@ void main() {
       if (await j.exists()) await j.delete();
     });
     await expectLater(
-      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi),
       throwsA(isA<StateError>()),
     );
     expect(File(path).existsSync(), isFalse);
