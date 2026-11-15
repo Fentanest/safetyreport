@@ -147,6 +147,45 @@ void main() {
     },
   );
 
+  test(
+    'review P3-3: busy only because of family work → the idle waiter completes when that work ends (no polling)',
+    () async {
+      final path = '${root.path}/community.db';
+      final shared = await prepared(path);
+      final rid = await reserve(path);
+      final latch = Completer<void>(), started = Completer<void>();
+      final untagged = shared.transaction((txn) async {
+        await txn.insert('t', {'v': 1});
+        started.complete();
+        await latch.future;
+      });
+      await started.future;
+      expect(await settle(rid), 'busy');
+      var woke = false;
+      final idle = port
+          .invokeMethod<dynamic>('srWhenScopeFamilyIdle', {'scope': rid})
+          .then((r) {
+            woke = true;
+            return (r as Map)['idle'];
+          });
+      // No wake while the transaction is open (its own COMMIT below is the completion that wakes it).
+      await pumpEventQueue();
+      expect(woke, isFalse);
+      latch.complete();
+      await untagged;
+      expect(await idle, 'idle');
+      expect(await settle(rid), 'quiescent');
+      expect(
+        (await port.invokeMethod<dynamic>('srWhenScopeFamilyIdle', {
+              'scope': 424242,
+            })
+            as Map)['idle'],
+        'unknown',
+      );
+      await shared.close();
+    },
+  );
+
   test('unknown rid is unknown, never quiescent', () async {
     expect(await settle(987654), 'unknown');
   });

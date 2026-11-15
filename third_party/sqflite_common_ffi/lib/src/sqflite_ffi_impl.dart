@@ -182,6 +182,20 @@ Map<String, String> _srScopeEvidence() => {
     '${e.key}': _srScopeOpenWork(e.value) ? 'busy' : 'terminated',
 };
 
+/// SR patch P11 (review P3-3): one-shot waiters for "this family is idle now". A settle that answered `busy`
+/// only because of other work on the family is re-run when that work ends (event-driven, no polling and no
+/// time limit): every request completion re-checks the waiters.
+final List<(String, Completer<void>)> _srIdleWaiters = [];
+
+void _srNotifyIdleWaiters() {
+  if (_srIdleWaiters.isEmpty) return;
+  _srIdleWaiters.removeWhere((w) {
+    if (!_srFamilyIdle(w.$1)) return false;
+    if (!w.$2.isCompleted) w.$2.complete();
+    return true;
+  });
+}
+
 bool _srFamilyIdle(String family) {
   for (final db in ffiDbs.values) {
     if (db._srClosed || !_srInFamily(db.path, family)) continue;
@@ -1022,6 +1036,9 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
 
       var ffiException = wrapAnyException(e);
       throw ffiException;
+    } finally {
+      // SR patch P11 (review P3-3): after this request released its handler lock, re-check idle waiters.
+      if (_srIdleWaiters.isNotEmpty) scheduleMicrotask(_srNotifyIdleWaiters);
     }
   }
 
@@ -1138,6 +1155,8 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         return await _wrapGlobalHandler(() async => srHandleSettleOpens());
       case 'srSettleScope':
         return await srHandleSettleScope();
+      case 'srWhenScopeFamilyIdle':
+        return await srHandleWhenScopeFamilyIdle();
       case 'srDebugFailClose':
         // SR patch P10d test seam (debug builds only, asserts on): the next [times] closes of these handles fail.
         assert(() {
@@ -1383,6 +1402,20 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
                 : 'quiescent');
     }
     return {'hostId': srHostId, 'status': status};
+  }
+
+  /// SR patch P11 (review P3-3): completes when the family reserved by `scope` has no running request, open
+  /// transaction, cursor or queued work in this helper. Wake only — the caller settles again; nothing is
+  /// closed or rolled back here. An unknown scope/reservation answers `unknown` at once.
+  Future<Map<String, Object?>> srHandleWhenScopeFamilyIdle() async {
+    final path = _srReservations[argumentsMap['scope'] as int]?.path;
+    if (path == null) return {'hostId': srHostId, 'idle': 'unknown'};
+    if (!_srFamilyIdle(path)) {
+      final waiter = Completer<void>();
+      _srIdleWaiters.add((path, waiter));
+      await waiter.future;
+    }
+    return {'hostId': srHostId, 'idle': 'idle'};
   }
 
   /// SR patch P8: the live app no longer needs the record (its lease was retagged or released). An unused

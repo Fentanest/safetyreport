@@ -1355,6 +1355,13 @@ class OrphanDbRecovery {
                   for (final r in rids)
                     if (st['$r'] == 'quiescent') r,
                 ];
+                final busy = [
+                  for (final r in rids)
+                    if (st['$r'] == 'busy') r,
+                ];
+                if (busy.isNotEmpty) {
+                  _rerunWhenFamilyIdle(helper, host, owner, family, busy.first);
+                }
               }
             }
           }
@@ -1377,6 +1384,41 @@ class OrphanDbRecovery {
       }
     }
     return released;
+  }
+
+  static final Set<String> _idleReruns = {};
+
+  /// Review P3-3: a scope that is `busy` only because of other work on its family is settled again when that
+  /// work ends — the helper wakes us (event, no polling, no time limit) and the same family reclaim runs once
+  /// more, so the bootstrap waiting on this record is woken by the release, not by a later app start.
+  static void _rerunWhenFamilyIdle(
+    SqfliteIsolate helper,
+    String host,
+    String owner,
+    String family,
+    int scope,
+  ) {
+    final key = '$owner|$family';
+    if (!_idleReruns.add(key)) return;
+    unawaited(() async {
+      try {
+        final r =
+            await helper.handle(
+                  FfiMethodCall('srWhenScopeFamilyIdle', {'scope': scope}),
+                )
+                as Map;
+        if (r['hostId'] == host && r['idle'] == 'idle') {
+          _idleReruns.remove(key);
+          await reclaim(family);
+        }
+      } catch (error) {
+        final kind = ScopeSettleFailure.of(error);
+        scopeSettleFailures[kind] = (scopeSettleFailures[kind] ?? 0) + 1;
+        debugPrint('SR_RECLAIM idle_wait_failed (${kind.name})');
+      } finally {
+        _idleReruns.remove(key);
+      }
+    }());
   }
 
   @visibleForTesting
