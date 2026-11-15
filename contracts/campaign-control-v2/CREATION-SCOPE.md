@@ -412,6 +412,9 @@ prefs keep transferring as today (no contract change).
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable
   native shared prefs) into the quarantine (an
   unreadable secure value is recorded as unreadable; no values in logs/SR_U2), then reset those keys;
+  (review F6 P3-3) a secure catalog value is never written as plaintext to a file: it is copied inside the
+  secure storage under the quarantine-scoped key `sr_transfer_quarantine_v1:<quarantine id>:<key>` (copy read
+  back and compared before the record is written) and the quarantine record names that key, never the value;
   with no shared file present (D248) T3 quarantines and resets only those shared catalog keys; then start a new
   installation genesis (existing allocators only, NEW genesis record, never-bound ledger) and the
   map-tab link flow. **Quarantined files are not "retained secure/exchange/history" or residue for
