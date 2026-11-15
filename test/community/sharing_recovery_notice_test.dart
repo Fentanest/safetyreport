@@ -11,6 +11,7 @@ import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/widgets/sharing_recovery_notice.dart';
@@ -61,6 +62,9 @@ class _FakeGate extends CommunityGate {
 class _FakeProvider extends ReportProvider {
   @override
   String get standaloneUsername => 'user1';
+
+  @override
+  AppMode get appMode => AppMode.standalone;
 }
 
 Future<void> _settle(WidgetTester tester) async {
@@ -212,9 +216,15 @@ void main() {
     final login = find.widgetWithText(FilledButton, '안전신문고 로그인하기');
     expect(login, findsOneWidget);
     await tester.tap(login);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
     expect(find.byType(SettingsScreen), findsOneWidget, reason: '앱의 재로그인 화면');
+    expect(
+      find.text('안전신문고 재로그인'),
+      findsOneWidget,
+      reason: '열자마자 재로그인 창이 실제로 뜬다',
+    );
     // 열린 설정 화면의 상태 확인 타이머를 흘려 보낸다.
     await tester.pumpWidget(Container());
     await tester.pump(const Duration(seconds: 6));
@@ -248,5 +258,17 @@ void main() {
     expect(find.text('지금은 서버를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.'), findsOneWidget);
     expect(find.byKey(const Key('sharingRecoveryConfirm')), findsOneWidget);
     expect(find.byKey(const Key('sharingRecoveryOpenSetup')), findsNothing);
+  });
+
+  testWidgets('a gate still checking says so instead of the generic text', (
+    tester,
+  ) async {
+    gate.blockedState = 'verification_required';
+    await confirmCard(tester);
+    expect(
+      find.text('공유 상태를 아직 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('지금은 공유를 시작할 수 없는 상태예요'), findsNothing);
   });
 }
