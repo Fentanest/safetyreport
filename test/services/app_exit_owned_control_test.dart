@@ -115,102 +115,151 @@ void main() {
     },
   );
 
-  // Review P3-2: the blocked notice never traps the user behind a barrier.
-  testWidgets(
-    'blocked notice: "계속 쓰기" returns to the app, the cleanup stays untouched',
-    (t) async {
-      var disposals = 0;
-      AppExit.ownedControlDisposal = (onStage) async {
-        disposals++;
-        onStage(OwnedControlDisposalStage.blocked);
-        return false;
-      };
-      var tapped = 0;
-      await t.pumpWidget(
-        MaterialApp(
-          home: AppExitCleanupOverlay(
-            child: Scaffold(
-              body: Align(
-                alignment: Alignment
-                    .topLeft, // away from the centred notice and its buttons
-                child: ElevatedButton(
-                  onPressed: () => tapped++,
-                  child: const Text('app'),
-                ),
-              ),
+  // Review P3-2 / round-2 P1: the blocked notice never traps the user, and "계속 쓰기" really cancels the exit.
+  // The fake has the PRODUCTION meaning: one shared operation, each waiting flow listens to its stages, and
+  // `done` completes only on actual completion (it never answers false while blocked).
+  group('blocked notice actions over the real operation semantics', () {
+    // Created inside each widget test (its fake-async zone), like the real operation inside the app.
+    late _Operation op;
+    void operation() {
+      op = _Operation();
+      AppExit.ownedControlDisposal = op.wait;
+    }
+
+    Future<void> app(WidgetTester t, void Function() onTap) => t.pumpWidget(
+      MaterialApp(
+        home: AppExitCleanupOverlay(
+          child: Scaffold(
+            body: Align(
+              alignment: Alignment
+                  .topLeft, // away from the centred notice and its buttons
+              child: ElevatedButton(onPressed: onTap, child: const Text('app')),
             ),
           ),
         ),
-      );
-      await AppExit.closeThenPop();
-      await t.pump();
-      expect(find.text(AppExit.blockedText), findsOneWidget);
-      expect(find.text(AppExit.continueLabel), findsOneWidget);
-      expect(find.text(AppExit.retryLabel), findsOneWidget);
-      await t.tap(find.text('app'), warnIfMissed: false);
-      expect(
-        tapped,
-        0,
-        reason: 'the barrier covers the app while the notice shows',
-      );
-      await t.tap(find.byKey(const Key('appExitContinue')));
-      await t.pump();
-      expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
-      await t.tap(find.text('app'));
-      expect(tapped, 1, reason: 'back in the app');
-      expect(
-        calls,
-        isEmpty,
-        reason: 'no DB close, no pop: the app did not close',
-      );
-      expect(disposals, 1);
-    },
-  );
+      ),
+    );
 
-  testWidgets(
-    'blocked notice: "다시 닫기" runs the same exit again and closes once cleanup completes',
-    (t) async {
-      var complete = false;
-      AppExit.ownedControlDisposal = (onStage) async {
-        onStage(
-          complete
-              ? OwnedControlDisposalStage.complete
-              : OwnedControlDisposalStage.blocked,
+    testWidgets(
+      '"계속 쓰기" cancels this exit: cleanup completing later closes nothing',
+      (t) async {
+        operation();
+        var tapped = 0;
+        await app(t, () => tapped++);
+        unawaited(AppExit.closeThenPop());
+        await t.pump();
+        op.emit(OwnedControlDisposalStage.blocked);
+        await t.pump();
+        expect(find.text(AppExit.blockedText), findsOneWidget);
+        await t.tap(find.text('app'), warnIfMissed: false);
+        expect(
+          tapped,
+          0,
+          reason: 'the barrier covers the app while the notice shows',
         );
-        return complete;
-      };
-      await t.pumpWidget(
-        const MaterialApp(home: AppExitCleanupOverlay(child: Text('app'))),
-      );
-      await AppExit.closeThenPop();
-      await t.pump();
-      expect(find.text(AppExit.blockedText), findsOneWidget);
-      complete = true;
-      await t.tap(find.byKey(const Key('appExitRetry')));
-      await t.pumpAndSettle();
-      expect(calls, ['close', 'pop']);
-      expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
-    },
-  );
+        await t.tap(find.byKey(const Key('appExitContinue')));
+        await t.pump();
+        expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
+        await t.tap(find.text('app'));
+        expect(tapped, 1, reason: 'back in the app');
+        op.emit(OwnedControlDisposalStage.waitingNative);
+        await t.pump();
+        expect(
+          find.byKey(const Key('appExitCleanupText')),
+          findsNothing,
+          reason: 'a cancelled exit shows nothing',
+        );
+        op.finish();
+        await t.pumpAndSettle();
+        expect(
+          calls,
+          isEmpty,
+          reason: 'no DB close, no pop: the user is still using the app',
+        );
+      },
+    );
 
-  testWidgets(
-    '"다시 닫기" while still blocked shows the notice again (no loop, no close)',
-    (t) async {
-      var disposals = 0;
-      AppExit.ownedControlDisposal = (onStage) async {
-        disposals++;
-        return false;
-      };
-      await t.pumpWidget(
-        const MaterialApp(home: AppExitCleanupOverlay(child: Text('app'))),
-      );
-      await AppExit.closeThenPop();
-      await t.pump();
-      await t.tap(find.byKey(const Key('appExitRetry')));
-      await t.pumpAndSettle();
-      expect(disposals, 2);
-      expect(find.text(AppExit.blockedText), findsOneWidget);
-      expect(calls, isEmpty);
-    },
-  );
+    testWidgets(
+      '"다시 닫기" keeps ONE exit flow on the same operation and closes once when it completes',
+      (t) async {
+        operation();
+        await app(t, () {});
+        unawaited(AppExit.closeThenPop());
+        await t.pump();
+        op.emit(OwnedControlDisposalStage.blocked);
+        await t.pump();
+        await t.tap(find.byKey(const Key('appExitRetry')));
+        await t.pump();
+        expect(find.text(AppExit.cleaningText), findsOneWidget);
+        op.emit(OwnedControlDisposalStage.blocked);
+        await t.pump();
+        expect(find.text(AppExit.blockedText), findsOneWidget);
+        await t.tap(find.byKey(const Key('appExitRetry')));
+        await t.pump();
+        // A second "다시 닫기" and the app's own close again join the same flow.
+        AppExit.retryBlockedExit();
+        unawaited(AppExit.closeThenPop());
+        await t.pump();
+        expect(op.waiters, 1, reason: 'one exit flow, never one per tap');
+        op.finish();
+        await t.pumpAndSettle();
+        expect(calls, ['close', 'pop']);
+      },
+    );
+
+    testWidgets(
+      'after "계속 쓰기", closing again starts one new flow on the same operation',
+      (t) async {
+        operation();
+        await app(t, () {});
+        unawaited(AppExit.closeThenPop());
+        await t.pump();
+        op.emit(OwnedControlDisposalStage.blocked);
+        await t.pump();
+        await t.tap(find.byKey(const Key('appExitContinue')));
+        await t.pump();
+        unawaited(AppExit.closeThenPop());
+        unawaited(AppExit.closeThenPop());
+        await t.pump();
+        expect(
+          op.waiters,
+          2,
+          reason: 'the cancelled flow plus exactly one new flow',
+        );
+        op.finish();
+        await t.pumpAndSettle();
+        expect(calls, [
+          'close',
+          'pop',
+        ], reason: 'only the live flow closes, once');
+      },
+    );
+  });
+}
+
+/// Production meaning of `beginOwnedControlDisposal`: one operation, stages to every waiting flow, `done`
+/// completes only when the cleanup actually completed.
+class _Operation {
+  final _done = Completer<bool>();
+  final _listeners = <void Function(OwnedControlDisposalStage)>[];
+  var _stage = OwnedControlDisposalStage.waitingNative;
+  var waiters = 0;
+  Future<bool> wait(void Function(OwnedControlDisposalStage) onStage) {
+    waiters++;
+    _listeners.add(onStage);
+    onStage(_stage);
+    return _done.future;
+  }
+
+  void emit(OwnedControlDisposalStage stage) {
+    _stage = stage;
+    for (final l in List.of(_listeners)) {
+      l(stage);
+    }
+  }
+
+  void finish() {
+    emit(OwnedControlDisposalStage.complete);
+    _done.complete(true);
+  }
 }

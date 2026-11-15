@@ -3,8 +3,9 @@ import 'package:flutter/material.dart';
 import '../services/app_exit.dart';
 
 /// ENGINE-ORPHAN 6: while the app closes itself and its owned control cleanup is still running (or could not
-/// finish), a plain notice covers the app so the user knows why it has not closed yet. When it could not finish,
-/// the notice offers "다시 닫기" (same exit again) and "계속 쓰기" (back to the app) — it never traps the user.
+/// finish), a plain notice covers the app so the user knows why it has not closed yet. While it is blocked the
+/// notice offers "다시 닫기" (keep the one exit waiting for the same cleanup) and "계속 쓰기" (cancel this exit and
+/// return to the app; the cleanup continues and closes nothing when it ends) — it never traps the user.
 class AppExitCleanupOverlay extends StatelessWidget {
   const AppExitCleanupOverlay({super.key, required this.child});
   final Widget child;

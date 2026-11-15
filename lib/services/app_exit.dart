@@ -41,27 +41,31 @@ class AppExit {
   static const retryLabel = '다시 닫기';
   static const continueLabel = '계속 쓰기';
 
-  /// The exit that was blocked, re-run as a whole by [retryBlockedExit] (review P3-2: the notice never traps).
-  static Future<void> Function()? _retryExit;
+  /// The ONE live exit flow (review round-2 P1). A blocked cleanup does not end the wait — the operation keeps
+  /// retrying on progress and `done` completes only on actual completion — so "blocked" is a stage event shown
+  /// by the notice, and the user's choices act on this flow, never on a return value.
+  static _ExitFlow? _flow;
 
-  /// "계속 쓰기": close the blocked notice and return to the app (the cleanup itself stays pending, untouched).
+  /// "계속 쓰기": cancel the waiting exit flow and return to the app. The cleanup operation itself stays
+  /// (it is shared and keeps retrying); when it completes later this cancelled flow closes nothing.
   static void dismissBlocked() {
-    if (_cleanup.value != AppExitCleanup.blocked) return;
-    _retryExit = null;
+    final flow = _flow;
+    _flow = null;
+    _closing =
+        null; // the cancelled closing never closes; a later close starts a new one
+    flow?.cancelled = true;
     _cleanup.value = null;
   }
 
-  /// "다시 닫기": run the same blocked exit again (it waits on the same owned cleanup operation).
-  static Future<void> retryBlockedExit() async {
-    if (_cleanup.value != AppExitCleanup.blocked) return;
-    final retry = _retryExit;
-    _retryExit = null;
-    if (retry == null) {
+  /// "다시 닫기": keep closing. If an exit flow is still waiting it is kept (one flow, never one per tap) and the
+  /// notice returns to "정리하는 중" until the next stage; a cancelled exit is not revived here.
+  static void retryBlockedExit() {
+    final flow = _flow;
+    if (flow == null || flow.cancelled) {
       _cleanup.value = null;
       return;
     }
     _cleanup.value = AppExitCleanup.cleaning;
-    await retry();
   }
 
   static final ValueNotifier<AppExitCleanup?> _cleanup = ValueNotifier(null);
@@ -72,7 +76,8 @@ class AppExit {
   @visibleForTesting
   static void debugResetCleanup() {
     _cleanup.value = null;
-    _retryExit = null;
+    _flow = null;
+    _closing = null;
   }
 
   /// Waits for the original owned control cleanup of this engine and reports whether it ACTUALLY completed;
@@ -99,31 +104,58 @@ class AppExit {
   /// The engine is disposed only after the original owned control cleanup actually completed. While it
   /// runs, [cleanup] says so; if it cannot finish, the app stays open (no time limit turns it into done).
   /// The 3-second personal DB close below is NOT control completion.
-  static Future<void> closeThenPop() async {
-    if (!await waitOwnedControlBeforeExit(retry: closeThenPop)) return;
-    await closeDatabaseBeforeExit();
-    await pop();
+  static Future<void> closeThenPop() {
+    final live = _closing;
+    if (live != null) return live; // one closing (close→pop) per live exit flow
+    late final Future<void> mine;
+    mine = () async {
+      try {
+        if (!await waitOwnedControlBeforeExit()) return;
+        await closeDatabaseBeforeExit();
+        await pop();
+      } finally {
+        if (identical(_closing, mine)) _closing = null;
+      }
+    }();
+    _closing = mine;
+    return mine;
   }
 
-  /// Every self-exit path (also main's startup failure exit) awaits this before ending the engine. Returns
-  /// true only after the owned control cleanup ACTUALLY completed; meanwhile [cleanup] drives "정리 중".
-  static Future<bool> waitOwnedControlBeforeExit({
-    Future<void> Function()? retry,
-  }) async {
-    final complete = await ownedControlDisposal((stage) {
-      _cleanup.value = switch (stage) {
-        OwnedControlDisposalStage.complete => null,
-        OwnedControlDisposalStage.blocked => AppExitCleanup.blocked,
-        _ => AppExitCleanup.cleaning,
-      };
-    });
-    if (!complete) {
-      _retryExit = retry;
-      _cleanup.value = AppExitCleanup.blocked;
-      return false;
-    }
-    _retryExit = null;
-    _cleanup.value = null;
-    return true;
+  static Future<void>? _closing;
+
+  /// Every self-exit path (also main's startup failure exit) awaits this before ending the engine. Returns true
+  /// only after the owned control cleanup ACTUALLY completed and this exit was not cancelled by "계속 쓰기";
+  /// meanwhile [cleanup] drives "정리 중" / the blocked notice from the operation's stage events. Concurrent
+  /// callers join the one live flow.
+  static Future<bool> waitOwnedControlBeforeExit() {
+    final live = _flow;
+    if (live != null && !live.cancelled) return live.result;
+    final flow = _ExitFlow();
+    _flow = flow;
+    flow.result = () async {
+      final complete = await ownedControlDisposal((stage) {
+        if (flow.cancelled) return;
+        _cleanup.value = switch (stage) {
+          OwnedControlDisposalStage.complete => null,
+          OwnedControlDisposalStage.blocked => AppExitCleanup.blocked,
+          _ => AppExitCleanup.cleaning,
+        };
+      });
+      if (identical(_flow, flow)) _flow = null;
+      if (flow.cancelled) return false;
+      if (!complete) {
+        // Not reachable with the production operation (`done` waits for completion); kept closed: never leave.
+        _cleanup.value = AppExitCleanup.blocked;
+        return false;
+      }
+      _cleanup.value = null;
+      return true;
+    }();
+    return flow.result;
   }
+}
+
+class _ExitFlow {
+  bool cancelled = false;
+  late final Future<bool> result;
 }
