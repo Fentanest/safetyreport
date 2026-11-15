@@ -804,8 +804,8 @@ class CommunityRebuild extends ChangeNotifier {
           final localAccess = await personalCheck?.call();
           if (localAccess != RebuildPersonalAccess.ready) {
             _notice = localAccess == null
-                ? '개인 재수집 확인이 연결되지 않았어요.'
-                : '개인 자료 범위를 확인하지 못했어요 (${localAccess.name}).';
+                ? '개인 자료 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요.'
+                : '개인 자료 범위를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
             return false;
           }
           await _refreshSharingProgress();
