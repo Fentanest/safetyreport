@@ -1,3 +1,9 @@
+## 2026-11-15 — 남은 실패 7건 수리(통합)
+
+- `notification_auth_entry_test`·`staging_auth_product_test`: 지워진 v1 가짜 native와 campaign·catch-up harness 기호를 쓰던 시험을 실제 typed host(`AuthProductHostFixture`)로 옮겼다. 요구는 값으로 그대로 확인한다. 등록만으로는 native 요청 0, 보호된 retirement는 `enterProtected`·`closeProtected`, staging 지연 설치·실패 뒤 재시도·native 장애 대기가 있다. v1의 "end Busy"는 v2에서 "원 bootstrap 확인이 native에 커밋된 뒤 응답 유실"로 옮겼다(native는 bind됐지만 Dart는 기다리고, 재시도는 같은 결과를 다시 관찰하며 bootstrap을 새로 하지 않음). staging 시험은 `--flavor staging`에서 5건 통과했다. 폐지된 campaign activation 정책 단언 1개는 대응(`retained_ap21`)을 밝혀 뺐다. 등록 누락 변이를 검출했다.
+- `rebuild_scope_generation_test` 4건: 시험이 D217 개인 확인 전제(공식 계정·저장 세션·개인 DB 주인)를 준비하지 않아 엔진 앞에서 거절되고 30초를 기다렸다. 실제 상태를 준비했고, 거절되면 안내와 함께 바로 실패하게 했다. 제품은 전제가 없으면 안내와 함께 거절한다(엔진 진입 0, 시험 추가).
+- `upload_control_test`: 실제 Timer가 끼는 경로의 고정 10초 상한을 조건 대기로 바꿨다(기대값 그대로).
+
 ## 2026-11-15 — 업로드 일시 중지 판독 실패를 '중지 없음'으로 바꾸지 않음
 
 - 원인: `UploadPause.read`가 깨진 JSON과 함께 저장소 읽기 실패까지 `catch (_)`로 '중지 없음'으로 바꿨다. 서버가 중지를 지시한 상태에서도 저장소를 읽지 못하면 업로드가 나갈 수 있었다.

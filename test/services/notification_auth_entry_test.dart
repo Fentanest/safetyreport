@@ -1,6 +1,9 @@
 import '../support/sharing_fixture.dart';
 // Fresh Flutter test isolate: foreground main is never invoked. This exercises
 // the actual notification entry's callback wiring and real protected retirement.
+// Ported from the retired v1 FakeNative/CampaignSliceWiring harness onto the
+// actual typed Kotlin host (AuthProductHostFixture): every native request the
+// Dart side issues is recorded at the transport, never fabricated.
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -11,42 +14,49 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
-import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/services/app_version.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/notification_background.dart';
 import '../community/auth/auth_fence_fixture.dart';
-import '../community/campaign/control/control_harness.dart';
-import '../community/campaign/control/fake_native.dart';
+import '../support/auth_product_host_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
   final storage = FlutterSecureStorage();
   late FenceFixture f;
-  late CH control;
-  late FakeNative native;
+  late AuthProductHostFixture control;
+  // Transport-level record of actual requests: method names plus the business
+  // method of every staged request (enterProtected, closeProtected, ...).
+  final calls = <String>[];
   var httpCalls = 0;
   setUp(() async {
     bindSelectedSharingFixture();
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthCommitFenceBindings.sessionTransitions = null;
-    CampaignSliceWiring.activationPolicy = null;
     OwnershipBroker.resetEngineForTest();
     f = FenceFixture();
     await f.open();
-    await f.store.setMeta('db_incarnation', 'dbA');
+    const db = AuthProductHostFixture.dbUuid;
+    await f.store.setMeta('db_incarnation', db);
     await f.store.db.update('auth_authority', {
-      'db_incarnation': 'dbA',
+      'db_incarnation': db,
     }, where: 'id=1');
-    f.fence = AuthCommitFence(store: f.store, dbUuid: 'dbA');
+    f.fence = AuthCommitFence(store: f.store, dbUuid: db);
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(f.dir.path);
-    control = await CH.create();
-    native = FakeNative(control);
-    CampaignSliceWiring.invoker = native.invoke;
+    control = await AuthProductHostFixture.create();
+    calls.clear();
+    control.beforeCall = (method, args) {
+      calls.add(method);
+      if (method == 'stageRequest') {
+        calls.add((args['command'] as Map)['businessMethod'] as String);
+      }
+    };
+    AuthControlWiring.invoker = control.invoke;
     SharedPreferences.setMockInitialValues(
       {},
     ); // Early return after callback setup, before any DB/auth access.
@@ -63,8 +73,7 @@ void main() {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthCommitFenceBindings.sessionTransitions = null;
-    CampaignSliceWiring.activationPolicy = null;
-    CampaignSliceWiring.invoker = null;
+    AuthControlWiring.invoker = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
     await control.dispose();
@@ -123,14 +132,16 @@ void main() {
           await storage.read(key: CommunityAuthService.sessionKey),
           before,
         );
-        expect(native.calls, isEmpty);
+        expect(calls, isEmpty);
         httpCalls = 0;
         await runNotificationBackground();
         expect(AuthCommitFenceBindings.productBootstrap, isNotNull);
-        expect(CampaignSliceWiring.activationPolicy, isNotNull);
+        // The retired campaign activation policy is no longer registered by
+        // any entry (D185; retired_ap21_registration_test asserts the entry
+        // registers only the retained product).
         expect(AuthCommitFenceBindings.sessionTransitions, isNull);
         expect(
-          native.calls,
+          calls,
           isEmpty,
           reason: 'registering callbacks never opens/grants',
         );
@@ -148,8 +159,8 @@ void main() {
           (await f.fence.readAuthority())!.phase,
           AuthPhase.reauthRequired,
         );
-        expect(native.calls, contains('enterProtected'));
-        expect(native.calls, contains('closeProtected'));
+        expect(calls, contains('enterProtected'));
+        expect(calls, contains('closeProtected'));
         expect(httpCalls, mode == 'invalid_grant' ? 1 : 0);
         auth.state.dispose();
       },
@@ -173,7 +184,7 @@ void main() {
         CommunityTokenStatus.ok,
       );
       expect(httpCalls, 0);
-      expect(native.calls, isEmpty);
+      expect(calls, isEmpty);
       // Same identity, actual successful token rotation through the physical latch.
       final rotating = service('rotation');
       final saved =
@@ -191,7 +202,7 @@ void main() {
         CommunityTokenStatus.ok,
       );
       expect(httpCalls, 1);
-      expect(native.calls, isEmpty);
+      expect(calls, isEmpty);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       auth.state.dispose();
       rotating.state.dispose();
