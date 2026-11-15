@@ -62,8 +62,10 @@ final class ReceiptBindingVerified extends ReceiptBindingCheck {
 }
 
 /// 없음·불일치·legacy → 게시 안 함(fail-closed).
+/// [code]는 민팅 열기의 불변식 위반 시 던지는 typed 코드다.
 final class ReceiptBindingMismatched extends ReceiptBindingCheck {
-  const ReceiptBindingMismatched();
+  const ReceiptBindingMismatched(this.code);
+  final CreationScopeFailure code;
 }
 
 /// 읽기 실패(잠김·IO·루트 미해결) → 미루고 다음 open이 재시도한다.
@@ -253,8 +255,8 @@ abstract final class CreationScope {
     required ReceiptBindingCheck binding,
     required bool minted,
   }) async {
-    Never fail(String message, CreationScopeFailure code) =>
-        throw CreationScopeException(code, message);
+    Never fail(CreationScopeFailure code, [Object? detail]) =>
+        throw CreationScopeException(code, detail);
     PublicationDeferred defer(Object cause) => PublicationDeferred(
           cause is CreationScopeException
               ? cause
@@ -263,15 +265,29 @@ abstract final class CreationScope {
                   cause,
                 ),
         );
-    final String canonical;
-    try {
-      canonical = await CreationScopeRecord.canonicalize(target);
-    } catch (e) {
-      if (minted) rethrow;
-      return defer(e);
+    // 판정은 verify가 내린다. complete는 가독성을 다시 판정하지 않는다 —
+    // 읽기 실패는 verify의 Transient 하나로 모인다(중복 판정 금지).
+    switch (binding) {
+      case ReceiptBindingVerified():
+        break;
+      case ReceiptBindingMismatched(:final code):
+        if (minted) fail(code);
+        return const PublicationSkipped();
+      case ReceiptBindingTransient(:final cause):
+        if (minted) {
+          if (cause is CreationScopeException) throw cause;
+          throw CreationScopeException(
+            CreationScopeFailure.recordUnreadable,
+            cause,
+          );
+        }
+        return defer(cause);
     }
+    // 여기부터는 Verified 경로다. 파일 읽기가 실패하면 일시 실패다.
+    final String canonical;
     final File file;
     try {
+      canonical = await CreationScopeRecord.canonicalize(target);
       file = await CreationScopeRecord.fileFor(
         canonical,
         scopeRoot: scopeRoot,
@@ -288,10 +304,11 @@ abstract final class CreationScope {
       return defer(e);
     }
     if (!exists) {
+      // 검증은 됐는데 슬롯이 없다 — 경합 소실. 민팅이면 불변식 위반.
       if (minted) {
         fail(
-          '게시할 record가 없어요: $canonical',
           CreationScopeFailure.recordUnreadable,
+          '게시할 record가 없어요: $canonical',
         );
       }
       return const PublicationSkipped();
@@ -306,13 +323,11 @@ abstract final class CreationScope {
       return defer(e);
     }
     if (decoded == null) {
-      if (minted) fail('게시할 record가 깨졌어요', CreationScopeFailure.recordMalformed);
+      if (minted) fail(CreationScopeFailure.recordMalformed);
       return const PublicationSkipped();
     }
     if (decoded['logicalStore'] != canonical) {
-      if (minted) {
-        fail('다른 저장소의 record는 게시하지 않아요', CreationScopeFailure.recordForeign);
-      }
+      if (minted) fail(CreationScopeFailure.recordForeign);
       return const PublicationSkipped();
     }
     final phase = decoded['phase'];
@@ -322,31 +337,8 @@ abstract final class CreationScope {
       return const PublicationCompleted();
     }
     if (phase != 'PREPARED' && phase != 'SQL_PREPARED') {
-      if (minted) {
-        fail('예상 밖 phase는 게시하지 않아요', CreationScopeFailure.recordMalformed);
-      }
+      if (minted) fail(CreationScopeFailure.recordMalformed);
       return const PublicationSkipped();
-    }
-    switch (binding) {
-      case ReceiptBindingVerified():
-        break;
-      case ReceiptBindingMismatched():
-        if (minted) {
-          fail(
-            '바인딩 없이 게시하지 않아요',
-            CreationScopeFailure.recordMalformed,
-          );
-        }
-        return const PublicationSkipped();
-      case ReceiptBindingTransient(:final cause):
-        if (minted) {
-          if (cause is CreationScopeException) throw cause;
-          throw CreationScopeException(
-            CreationScopeFailure.recordUnreadable,
-            cause,
-          );
-        }
-        return defer(cause);
     }
     try {
       if (phase == 'PREPARED') {
@@ -354,7 +346,6 @@ abstract final class CreationScope {
       }
       await markRecordPublished(target, scopeRoot: scopeRoot);
     } catch (e) {
-      // 쓰기 실패: minted면 그대로 던지고, 아니면 미룬다(다음 open 재시도).
       if (minted) rethrow;
       return defer(e);
     }

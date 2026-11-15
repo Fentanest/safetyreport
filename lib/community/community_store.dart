@@ -346,6 +346,10 @@ class CommunityStore {
     String resolved, {
     String? scopeRoot,
   }) async {
+    // recordUnreadable: 슬롯 없음(legacy·unknown).
+    // recordMalformed: 파손·필드 위조·영수증 없음/v1/파손/불일치.
+    // recordForeign: 다른 저장소의 record.
+    // 읽기 실패(잠김·IO·루트 미해결)는 Transient으로 보존한다(P3).
     try {
       final canonical = await CreationScopeRecord.canonicalize(resolved);
       final file = await CreationScopeRecord.fileFor(
@@ -353,11 +357,18 @@ class CommunityStore {
         scopeRoot: scopeRoot,
       );
       if (!await CreationScopeRecord.slotExists(file)) {
-        return const ReceiptBindingMismatched();
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordUnreadable,
+        );
       }
       final decoded = CreationScopeRecord.decode(await file.readAsString());
-      if (decoded == null || decoded['logicalStore'] != canonical) {
-        return const ReceiptBindingMismatched();
+      if (decoded == null) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      if (decoded['logicalStore'] != canonical) {
+        return const ReceiptBindingMismatched(CreationScopeFailure.recordForeign);
       }
       final op = decoded['creationOperationId'];
       final dbUuid = decoded['dbUuid'];
@@ -365,7 +376,9 @@ class CommunityStore {
           op.isEmpty ||
           dbUuid is! String ||
           dbUuid.isEmpty) {
-        return const ReceiptBindingMismatched();
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
       }
       final rows = await db.query(
         'meta',
@@ -373,17 +386,29 @@ class CommunityStore {
         where: 'key = ?',
         whereArgs: ['creation_receipt'],
       );
-      if (rows.isEmpty) return const ReceiptBindingMismatched();
+      if (rows.isEmpty) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
       final raw = rows.single['value'];
-      if (raw is! String) return const ReceiptBindingMismatched();
+      if (raw is! String) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
       final receipt = CommunityCreationReceipt.parse(raw);
       if (receipt == null || receipt.creationOperationId == null) {
-        return const ReceiptBindingMismatched();
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
       }
       if (receipt.creationOperationId != op ||
           receipt.dbUuid != dbUuid ||
           receipt.logicalStore != canonical) {
-        return const ReceiptBindingMismatched();
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
       }
       return const ReceiptBindingVerified();
     } catch (e) {

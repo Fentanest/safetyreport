@@ -88,6 +88,16 @@ void main() {
     return (result.stdout as String).trim();
   }
 
+  Future<int> recordRevision(String path) async {
+    final canonical = await CreationScopeRecord.canonicalize(path);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot.path,
+    );
+    return CreationScopeRecord.decode(await file.readAsString())!['revision']
+        as int;
+  }
+
   Future<void> writeScopeRecord(String path, {bool published = false}) async {
     final canonical = await CreationScopeRecord.canonicalize(path);
     final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot.path);
@@ -182,6 +192,8 @@ void main() {
       seen = await guard.pinActivating(_binding());
       expect(seen.phase, CreationRecordPhase.activating);
       expect(seen.binding, _binding());
+      // 단조 revision (계약 §3 ¶104): ACTIVATING 전이도 1씩 오른다.
+      expect(await recordRevision(path), 2);
       seen = await guard.commitSqlActivated();
       expect(seen.sqlPhase, CreationSqlPhase.activated);
       // SQL이 먼저여도 다시 부르면 같은 값이 확인된다(멱등).
@@ -191,6 +203,7 @@ void main() {
       expect(seen.phase, CreationRecordPhase.activated);
       expect(seen.binding, _binding());
       expect(seen.sqlPhase, CreationSqlPhase.activated);
+      expect(await recordRevision(path), 3);
     } finally {
       await guard.release();
       await guard.release();

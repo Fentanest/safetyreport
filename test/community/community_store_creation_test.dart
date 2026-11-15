@@ -866,10 +866,15 @@ void main() {
       final path =
           '${dir.path}/unit-${DateTime.now().microsecondsSinceEpoch}.db';
       await Directory(path).parent.create(recursive: true);
-      // 비-민팅: 루트 미해결 → deferred(던지지 않음).
+      // 비-민팅: 일시 실패(루트 미해결) → deferred(던지지 않음).
       final nonMint = await CreationScope.completeRecordPublication(
         path,
-        binding: const ReceiptBindingMismatched(),
+        binding: const ReceiptBindingTransient(
+          CreationScopeException(
+            CreationScopeFailure.rootUnavailable,
+            'test-no-root',
+          ),
+        ),
         minted: false,
       );
       expect(nonMint, isA<PublicationDeferred>());
@@ -877,11 +882,25 @@ void main() {
         (nonMint as PublicationDeferred).cause.code,
         CreationScopeFailure.rootUnavailable,
       );
-      // 민팅: 루트 미해결 → typed 그대로 던진다.
+      // 비-민팅: 불일치는 조용 스킵(루트를 건드리지 않는다).
+      final skipped = await CreationScope.completeRecordPublication(
+        path,
+        binding: const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        ),
+        minted: false,
+      );
+      expect(skipped, isA<PublicationSkipped>());
+      // 민팅: 일시 실패도 typed 그대로 던진다.
       await expectLater(
         CreationScope.completeRecordPublication(
           path,
-          binding: const ReceiptBindingMismatched(),
+          binding: const ReceiptBindingTransient(
+            CreationScopeException(
+              CreationScopeFailure.rootUnavailable,
+              'test-no-root',
+            ),
+          ),
           minted: true,
         ),
         throwsA(isA<CreationScopeException>()),
