@@ -11,6 +11,7 @@ import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
+import '../creation_scope_record.dart' show CreationScopeException;
 
 enum RuntimeDiagEvent {
   authTransition,
@@ -314,6 +315,8 @@ class RuntimeDiagnostics {
     StateError() => 'state',
     ArgumentError() => 'argument',
     FormatException() => 'format',
+    // OWNER typed 실패는 코드까지 남긴다(자체 enum이라 안전, 외부 입력 아님).
+    CreationScopeException(:final code) => 'creation_scope_${code.name}',
     _ => 'other',
   };
 
@@ -431,6 +434,7 @@ class RuntimeDiagnostics {
     'gate_owner',
     'gate_adopt',
     'gate_refresh',
+    'publish_deferred',
   };
   static const _localDbMethods = {
     'dbConnect',

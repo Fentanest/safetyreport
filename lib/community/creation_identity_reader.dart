@@ -30,7 +30,7 @@ final class FileCreationIdentityReader implements CreationIdentityReader {
   /// The community DB path this reader inspects.
   final String logicalStore;
 
-  /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+  /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
   final String? scopeRoot;
 
   @override

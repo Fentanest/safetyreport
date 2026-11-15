@@ -8,6 +8,8 @@ import '../services/sqlite_connection.dart';
 import 'campaign/control/creation_activation.dart';
 import 'creation_scope_record.dart';
 
+import '../services/file_storage.dart';
+
 export 'campaign/control/creation_activation.dart'
     show
         CreationActivationBinding,
@@ -117,7 +119,7 @@ CreationActivationBinding? _parseBinding(Object? raw) {
 final class FileCreationActivationPort implements CreationActivationPort {
   const FileCreationActivationPort({this.scopeRoot});
 
-  /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+  /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
   final String? scopeRoot;
 
   @override
@@ -352,13 +354,14 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
       operation: current['operation'] as String,
       installationId: current['installationId'] as String?,
       origin: current['origin'] as String,
-      revision: current['revision'] as int,
+      // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
+      revision: (current['revision'] as int) + 1,
       phase: phase,
       activation: jsonEncode(activation),
     );
-    final tmp = File('${recordFile.path}.tmp');
-    await tmp.writeAsString(raw, flush: true);
-    await tmp.rename(recordFile.path);
+    // 파일 쓰기 경계: 원자적 쓰기는 app_file_storage가 맡는다.
+    // (guard 잠금 fd는 별도 파일에 유지 — 쓰기 잠금과 무관, P1-1.)
+    await PrivateFiles.writeText(recordFile, raw);
     // read-back: 방금 쓴 값이 그대로 읽혀야 전진이 확정된다.
     final back = CreationScopeRecord.decode(
       await recordFile.readAsString(),

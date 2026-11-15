@@ -110,7 +110,7 @@ void main() {
     SharedScopeReader Function(CommunityStore store)? scopeReader,
   }) async {
     try {
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
         scopeReader: scopeReader,
@@ -123,7 +123,7 @@ void main() {
 
   test('판정기 없이 부르면 fail-closed로 거절한다', () async {
     await expectLater(
-      LocalDbService.prepareOfficialAccountChange(
+      LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-local',
       ),

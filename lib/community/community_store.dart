@@ -1,5 +1,6 @@
 import 'backfill_store.dart' show backfillSchema;
 import 'creation_scope.dart';
+import 'diagnostics/runtime_diagnostics.dart';
 import 'creation_scope_record.dart';
 import 'installation_identity_port.dart';
 // 커뮤니티 공유용 로컬 저장소 `community.db` (contracts/community-ingest/local-store.md).
@@ -192,7 +193,7 @@ class CommunityStore {
     DatabaseFactory? factory,
     CommunityCreation? creation,
 
-    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
     final resolved =
@@ -209,7 +210,10 @@ class CommunityStore {
         // 부모 디렉터리를 먼저 만든다(실패는 typed). 그래도 부모가 없으면
         // canonicalize가 거절한다 — 폴백 키 0 (P1-2).
         try {
-          await Directory(p.dirname(resolved)).create(recursive: true);
+          // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다.
+          await PrivateFiles.ensureDirectory(
+            Directory(p.dirname(resolved)),
+          );
         } catch (e) {
           throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
         }
@@ -333,6 +337,113 @@ class CommunityStore {
     }
   }
 
+  /// record 바인딩(record op/D/논리저장소)과 SQL 영수증 v2를 대조한다.
+  ///
+  /// - 짝이 맞으면 [ReceiptBindingVerified].
+  /// - record 없음·파손·외부·영수증 없음/v1/파손·불일치면
+  ///   [ReceiptBindingMismatched](fail-closed, 재시도해도 같음).
+  /// - 읽기 실패(잠김·IO·루트 미해결 등)면 [ReceiptBindingTransient]로
+  ///   원인을 보존한다 — 일시 실패를 "바인딩 없음"으로 합치지 않는다(P3).
+  ///   던지지 않는다(열기는 _completeRecordPublication이 결과로 판단한다).
+  Future<ReceiptBindingCheck> _verifyReceiptBinding(
+    String resolved, {
+    String? scopeRoot,
+  }) async {
+    // recordUnreadable: 슬롯 없음(legacy·unknown).
+    // recordMalformed: 파손·필드 위조·영수증 없음/v1/파손/불일치.
+    // recordForeign: 다른 저장소의 record.
+    // 읽기 실패(잠김·IO·루트 미해결)는 Transient으로 보존한다(P3).
+    try {
+      final canonical = await CreationScopeRecord.canonicalize(resolved);
+      final file = await CreationScopeRecord.fileFor(
+        canonical,
+        scopeRoot: scopeRoot,
+      );
+      if (!await CreationScopeRecord.slotExists(file)) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordUnreadable,
+        );
+      }
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      if (decoded == null) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      if (decoded['logicalStore'] != canonical) {
+        return const ReceiptBindingMismatched(CreationScopeFailure.recordForeign);
+      }
+      final op = decoded['creationOperationId'];
+      final dbUuid = decoded['dbUuid'];
+      if (op is! String ||
+          op.isEmpty ||
+          dbUuid is! String ||
+          dbUuid.isEmpty) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      final rows = await db.query(
+        'meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: ['creation_receipt'],
+      );
+      if (rows.isEmpty) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      final raw = rows.single['value'];
+      if (raw is! String) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      final receipt = CommunityCreationReceipt.parse(raw);
+      if (receipt == null || receipt.creationOperationId == null) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      if (receipt.creationOperationId != op ||
+          receipt.dbUuid != dbUuid ||
+          receipt.logicalStore != canonical) {
+        return const ReceiptBindingMismatched(
+          CreationScopeFailure.recordMalformed,
+        );
+      }
+      return const ReceiptBindingVerified();
+    } catch (e) {
+      return ReceiptBindingTransient(e);
+    }
+  }
+
+  /// 게시 확정. record phase와 바인딩 검증을 대조해 [CreationScope]로 넘긴다.
+  /// 열기를 막지 않는다: 결과는 버리지 않고 deferred면 typed 사유를 진단에
+  /// 남긴다(삼킴 0, 다음 open이 다시 시도한다).
+  Future<PublicationCompletion> _completeRecordPublication(
+    String resolved, {
+    String? scopeRoot,
+    required bool minted,
+  }) async {
+    final binding = await _verifyReceiptBinding(
+      resolved,
+      scopeRoot: scopeRoot,
+    );
+    final completion = await CreationScope.completeRecordPublication(
+      resolved,
+      scopeRoot: scopeRoot,
+      binding: binding,
+      minted: minted,
+    );
+    final deferred = completion;
+    if (deferred is PublicationDeferred) {
+      RuntimeDiagnostics.localDb('publish_deferred', deferred.cause);
+    }
+    return completion;
+  }
+
   /// v1 표를 만든 뒤 번호 붙은 단계로 올린다(각 단계 한 트랜잭션, 기존 행 보존).
   ///
   /// receipt v2는 record가 있을 때만 민팅한다(없으면 legacy·unknown으로 두고
@@ -389,6 +500,14 @@ class CommunityStore {
         scopeRoot: scopeRoot,
       );
     }
+    // 게시 확정: SQL_PREPARED + 검증된 바인딩이면 PUBLISHED까지 이어간다.
+    // 새 설치의 첫 열기에서 끝나고, 중간에 끊겼으면 다음 open이 이어 간다
+    // (CS02와 같은 구간 규칙). 바인딩 미검증이면 조용히 둔다(fail-closed).
+    await _completeRecordPublication(
+      resolved,
+      scopeRoot: scopeRoot,
+      minted: mintedV2,
+    );
     for (var step = version + 1; step <= communityStoreSchemaVersion; step++) {
       await transaction((tx) async {
         // 다른 isolate 가 먼저 올렸으면 건너뛴다(같은 파일을 앱·백그라운드가 함께 연다).

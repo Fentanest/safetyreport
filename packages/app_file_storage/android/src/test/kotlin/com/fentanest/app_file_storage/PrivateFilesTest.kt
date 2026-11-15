@@ -102,4 +102,26 @@ class PrivateFilesTest {
         assertArrayEquals(bytes, target.readBytes())
         assertFalse(File(target.path + ".file-storage-part").exists())
     }
+
+    @Test fun ensureDirectory_rejectsDatabasesDir() {
+        // P1 root-cause pin (community_store open parent mkdir): the
+        // private-files boundary only allows privateRoots, and the
+        // databases dir is outside them — so DB parent creation must go
+        // through a DB-side entry, never PrivateFiles. A private root
+        // stays allowed (control).
+        val dbRoot = app.getDatabasePath("community.db").parentFile!!
+        try {
+            PrivateFiles.ensureDirectory(app, dbRoot.path)
+            fail("databases dir must be refused by the private-files boundary")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("허용된 저장 위치가 아니에요.", e.message)
+        }
+        val allowed = File(app.noBackupFilesDir, "creation-scope-probe")
+        try {
+            PrivateFiles.ensureDirectory(app, allowed.path)
+            assertTrue(allowed.isDirectory)
+        } finally {
+            allowed.deleteRecursively()
+        }
+    }
 }

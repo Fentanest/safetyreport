@@ -725,6 +725,9 @@ class LocalDbService {
     void Function()? checkMemoryScope,
     Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
     SharedScopeReader Function(CommunityStore store)? scopeReader,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) => runZoned(
     () => _OfficialAccountChange.run(
       resetRequired: resetRequired,
@@ -736,6 +739,7 @@ class LocalDbService {
       checkMemoryScope: checkMemoryScope,
       releaseBinding: releaseBinding,
       scopeReader: scopeReader,
+      scopeRoot: scopeRoot,
     ),
     zoneValues: {_realDatabaseKey: true},
   );
@@ -963,7 +967,7 @@ class LocalDbService {
     String reason, {
     String? thenOwner,
 
-    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
     _refuseDuringBackgroundWork('신고 내역을 지울');
@@ -1246,7 +1250,7 @@ class LocalDbService {
     String path, {
     Future<void> Function()? beforeReset,
 
-    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
     if (!File(path).existsSync()) return null;
@@ -5804,7 +5808,7 @@ class LocalDbService {
     String serverDbPath, {
     required ImportOwnerTicket? ticket,
 
-    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
     requireProductionSource();
@@ -6275,7 +6279,7 @@ class LocalDbService {
     required ImportOwnerTicket? ticket,
     ImportPurpose purpose = ImportPurpose.backupRestore,
 
-    /// 시험용 명시 루트. 없으면 플랫폼 확정 루트를 쓴다(전역 가변 정적 없음).
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
     _refuseDuringBackgroundWork('백업 복원을');

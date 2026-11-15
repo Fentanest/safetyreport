@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import '../support/community_test_scope.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -165,8 +166,8 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     dir = Directory.systemTemp.createTempSync('sr_migration_test_');
     await databaseFactory.setDatabasesPath(dir.path);
-    // 명시 주입: 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
-    LocalDbService.communityScopeRootForTest = '${dir.path}/scope';
+    // 명시 주입(강제 복원): 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
+    await useCommunityScopeRoot(dir);
   });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -174,7 +175,6 @@ void main() {
   });
   tearDownAll(() async {
     await _reset();
-    LocalDbService.communityScopeRootForTest = null;
     dir.deleteSync(recursive: true);
   });
 

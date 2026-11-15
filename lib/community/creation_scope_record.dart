@@ -133,7 +133,7 @@ abstract final class CreationScopeRecord {
 
   /// 고정 루트 아래의 슬롯 파일. 루트는 플랫폼 확정 값만 쓴다
   /// ([CreationScopeRoots.resolve] — 추정 규칙 없음, 디렉터리 생성 없음).
-  /// 시험은 [scopeRoot]로 명시 주입한다(전역 가변 정적 없음).
+  /// 시험은 [scopeRoot]로 명시 주입한다(인자·생성자로만 주입한다).
   static Future<File> fileFor(
     String canonicalTarget, {
     String? scopeRoot,
@@ -144,6 +144,24 @@ abstract final class CreationScopeRecord {
           fileName(keyFor(canonicalTarget)),
         ),
       );
+
+  /// 슬롯 존재 확인. 없으면 false, 읽을 수 없으면 typed 실패.
+  ///
+  /// `exists()`는 권한 실패를 없음으로 뭉개므로 부모 목록화로 증명한다
+  /// (reader와 같은 규칙). 목록에 이름이 보여도 stat·read가 실패하면
+  /// 그건 "없음"이 아니라 "읽기 실패"다(P2-1/P3).
+  static Future<bool> slotExists(File file) async {
+    final String base = p.basename(file.path);
+    final List<FileSystemEntity> names;
+    try {
+      names = await file.parent.list().toList();
+    } on PathNotFoundException {
+      return false;
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+    }
+    return names.any((e) => p.basename(e.path) == base);
+  }
 
   /// 정식 경로 정규화: 존재하는 부모 디렉터리를 풀고 basename을 붙인다.
   /// 파일 유무와 무관하게 같은 키가 나온다(leaf 자체를 풀면 생성 전후로
