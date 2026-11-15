@@ -183,12 +183,24 @@
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
         "read actual healthy native bound D/canonical UUID/independent sources",
-        "creation receipt absent,do NOT backfill or synthesize lineage"
+        "creation receipt absent,do NOT backfill or synthesize lineage",
+        "variant (D257, R9-1, S20 measured): a v2.7.5 bound row (bound/bootstrapVerified from the first start) whose user did Kakao login + server consent and never linked — no stored connection — also after a v2.7.5 restart that cleared the control rows (CampaignLedger.kt:66, barrierGeneration >= 1)",
+        "variant (R9-1): a stored connection (community_connection_v1) present → the existing stored-connection/verification path",
+        "variant (R9-1): no stored connection but another value — a consent revoke that deleted the connection, a processing identity left alone, an unknown value → the first-link flow under the gate checks (consent, official login)"
       ],
       "expect": {
         "existingVerifiedAllowed": true,
         "freshReceiptBackfillCount": 0,
-        "newDbUuidCount": 0
+        "newDbUuidCount": 0,
+        "connectionInferredFromBindingCount": 0,
+        "boundStoredConnectionExistingPath": true,
+        "boundNoStoredConnectionFirstLinkFlow": true,
+        "boundNoStoredConnectionFirstLinkAfterRestart": true,
+        "boundOtherTraceWithoutStoredConnectionFirstLinkFlow": true,
+        "firstLinkOnlyByUserRunFlow": true,
+        "connectionReusedWithoutStoredConnectionCount": 0,
+        "alreadySharingNoticeWithoutStoredConnectionCount": 0,
+        "consentedNotLinkedRulesConsultedOnBoundRowCount": 0
       }
     },
     {
@@ -359,7 +371,12 @@
         "first selection",
         "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)",
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
-        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)"
+        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
+        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
+        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
+        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection) — two paths: the writer_conflict confirmation, and the claim set by completing Kakao login or consent on this device; app start and a periodic check never take over",
+        "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
+        "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -368,7 +385,15 @@
         "acceptedWithLeftoverBootstrapKey": true,
         "nativeApprovalNoticePasses": true,
         "acceptedWithOnlyGateMarkers": true,
-        "acceptedWithOnlyAppStartNativeWork": true
+        "acceptedWithOnlyAppStartNativeWork": true,
+        "ownAdoptionWritesReadAsTraceCount": 0,
+        "firstLinkByActualFlow": true,
+        "acceptedConsentedNotLinked": true,
+        "acceptedWithMeasuredAppStartValues": true,
+        "acceptedWithMeasuredLoginResidue": true,
+        "serverOnlyConnectionLinkedByWriterConflictConfirmation": true,
+        "serverOnlyConnectionLinkedByClaimAfterUserLoginOrConsent": true,
+        "takeoverAtAppStartOrPeriodicCheckCount": 0
       }
     },
     {
@@ -381,7 +406,11 @@
         "same row",
         "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt",
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
-        "variants (D251): one executed run, one unknown task/unique name"
+        "variants (D251): one executed run, one unknown task/unique name",
+        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
+        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with g1_seeded, reset_completed_at or local_revoke (last_g1 alone is D252-neutral, S3), an unknown consent-history key",
+        "variant (S2): one completed schedule work-log row (executed)",
+        "variants (S2 round 2): an auth_authority row of another kind (logout/reauth) or a pending phase, a preparation row not paired with it, ingest_status with an extra key or a revoked consent, an ownership_upload blocked/revision>0/non-empty snapshot, community-diagnostics-retry-v2 without the account diagnostics keys, a barrier/permit on the never-bound row, and the first-consent-on-this-phone attestation artifacts (key, sequence, v3-attestation lease)"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -389,7 +418,17 @@
         "acceptedWithUnknownGateValueCount": 0,
         "acceptedWithRevisionPairMismatchCount": 0,
         "acceptedWithExecutedRunCount": 0,
-        "acceptedWithUnknownNativeTaskCount": 0
+        "acceptedWithUnknownNativeTaskCount": 0,
+        "acceptedAfterRevokeWithoutContextRowCount": 0,
+        "acceptedWithLinkTraceCount": 0,
+        "acceptedWithUploadTraceCount": 0,
+        "acceptedWithUnknownConsentKeyCount": 0,
+        "acceptedWithConsentSeedResetOrRevokeCount": 0,
+        "acceptedWithCompletedScheduleRowCount": 0,
+        "acceptedWithNonLoginAuthorityCount": 0,
+        "acceptedWithOwnershipControlNotInitialCount": 0,
+        "acceptedWithUnpairedLoginResidueCount": 0,
+        "acceptedWithFirstConsentAttestationCount": 0
       }
     },
     {
@@ -405,7 +444,8 @@
       "expect": {
         "acceptedWithReadFailureCount": 0,
         "acceptedWithGateMarkerReadFailureCount": 0,
-        "acceptedWithNativeWorkReadFailureCount": 0
+        "acceptedWithNativeWorkReadFailureCount": 0,
+        "acceptedWithConsentHistoryReadFailureCount": 0
       }
     },
     {
@@ -535,14 +575,27 @@
         "zero other traces, all reads succeed",
         "first selection",
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
-        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)"
+        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
+        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
+        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
+        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection) — two paths: the writer_conflict confirmation, and the claim set by completing Kakao login or consent on this device; app start and a periodic check never take over",
+        "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
+        "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "boundD": "existing_incarnation",
         "newUuidMintedCount": 0,
         "acceptedWithOnlyGateMarkers": true,
-        "acceptedWithOnlyAppStartNativeWork": true
+        "acceptedWithOnlyAppStartNativeWork": true,
+        "ownAdoptionWritesReadAsTraceCount": 0,
+        "firstLinkByActualFlow": true,
+        "acceptedConsentedNotLinked": true,
+        "acceptedWithMeasuredAppStartValues": true,
+        "acceptedWithMeasuredLoginResidue": true,
+        "serverOnlyConnectionLinkedByWriterConflictConfirmation": true,
+        "serverOnlyConnectionLinkedByClaimAfterUserLoginOrConsent": true,
+        "takeoverAtAppStartOrPeriodicCheckCount": 0
       }
     },
     {
@@ -554,7 +607,11 @@
       "steps": [
         "same, plus exactly one upload/consent/link trace in turn",
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
-        "variants (D251): one executed run, one unknown task/unique name"
+        "variants (D251): one executed run, one unknown task/unique name",
+        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
+        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with g1_seeded, reset_completed_at or local_revoke (last_g1 alone is D252-neutral, S3), an unknown consent-history key",
+        "variant (S2): one completed schedule work-log row (executed)",
+        "variants (S2 round 2): an auth_authority row of another kind (logout/reauth) or a pending phase, a preparation row not paired with it, ingest_status with an extra key or a revoked consent, an ownership_upload blocked/revision>0/non-empty snapshot, community-diagnostics-retry-v2 without the account diagnostics keys, a barrier/permit on the never-bound row, and the first-consent-on-this-phone attestation artifacts (key, sequence, v3-attestation lease)"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -562,7 +619,17 @@
         "acceptedWithUnknownGateValueCount": 0,
         "acceptedWithRevisionPairMismatchCount": 0,
         "acceptedWithExecutedRunCount": 0,
-        "acceptedWithUnknownNativeTaskCount": 0
+        "acceptedWithUnknownNativeTaskCount": 0,
+        "acceptedAfterRevokeWithoutContextRowCount": 0,
+        "acceptedWithLinkTraceCount": 0,
+        "acceptedWithUploadTraceCount": 0,
+        "acceptedWithUnknownConsentKeyCount": 0,
+        "acceptedWithConsentSeedResetOrRevokeCount": 0,
+        "acceptedWithCompletedScheduleRowCount": 0,
+        "acceptedWithNonLoginAuthorityCount": 0,
+        "acceptedWithOwnershipControlNotInitialCount": 0,
+        "acceptedWithUnpairedLoginResidueCount": 0,
+        "acceptedWithFirstConsentAttestationCount": 0
       }
     },
     {
@@ -590,7 +657,8 @@
       "expect": {
         "acceptedWithReadFailureCount": 0,
         "acceptedWithGateMarkerReadFailureCount": 0,
-        "acceptedWithNativeWorkReadFailureCount": 0
+        "acceptedWithNativeWorkReadFailureCount": 0,
+        "acceptedWithConsentHistoryReadFailureCount": 0
       }
     }
   ],
@@ -612,6 +680,12 @@
     "gate_marker_value_counted_as_trace",
     "unknown_gate_value_treated_neutral",
     "app_start_native_work_counted_as_trace",
-    "unknown_native_task_treated_neutral"
+    "unknown_native_task_treated_neutral",
+    "own_adoption_writes_read_as_traces",
+    "missing_context_row_treated_absent",
+    "consent_record_counted_as_trace_with_zero_link",
+    "link_trace_neutral_under_d252",
+    "diagnostics_next_counted_as_trace",
+    "completed_schedule_row_treated_neutral"
   ]
 }

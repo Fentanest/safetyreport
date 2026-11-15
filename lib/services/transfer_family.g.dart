@@ -27,6 +27,8 @@ const List<String> transferSharedFiles = [
 /// encrypted; shared secure keys follow T-c).
 const List<String> transferSecureStorageFiles = [
   'shared_prefs/FlutterSecureKeyStorage.xml',
+  'shared_prefs/FlutterSecureKeyStorage:FlutterSecureStorage.xml',
+  'shared_prefs/FlutterSecureKeyStorage:staging.xml',
   'shared_prefs/FlutterSecureStorage.xml',
   'shared_prefs/FlutterSecureStorageConfiguration.xml',
   'shared_prefs/FlutterSecureStorageConfiguration:FlutterSecureStorage.xml',
@@ -48,6 +50,8 @@ const List<(String, bool)> transferSharedPrefsKeys = [
   ('setup_progress.last', false),
   ('setup_progress.rejected', false),
   ('sharing_had_valid_consent_v1', false),
+  ('sharing_recovery_confirmed_v1', false),
+  ('sharing_recovery_grant_v1', false),
   ('sharing_selected_v1', false),
   ('user_action.gate_action', false),
   ('user_action.items', false),

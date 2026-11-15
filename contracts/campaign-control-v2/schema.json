@@ -6048,7 +6048,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D251_TRANSFER_BOUNDARY",
+  "x-reviewStatus": "FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E2",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6905,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "1c3fad3c0b7e75270ea7846fa99d296d7c4bf23a74437e1dcd4b72923524dff2",
+      "catalogSha256": "24b00ed5ee2a6d6380ffa3d8869e874dcea5e5274733d794d8259a6d9d13fbe9",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7104,7 +7104,7 @@
           },
           {
             "id": "meta.access",
-            "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1"
+            "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta"
           },
           {
             "id": "meta.progress",

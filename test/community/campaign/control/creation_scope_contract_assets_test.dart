@@ -20,7 +20,7 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(18));
+    expect(vectors['killsMutations'], hasLength(24));
     expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
@@ -75,6 +75,42 @@ void main() {
     expect(e('CS22')['acceptedWithExecutedRunCount'], 0);
     expect(e('CS32')['acceptedWithUnknownNativeTaskCount'], 0);
     expect((boundary['prefsClassification'] as Map)['decisionNeeded'], isEmpty);
+    // Q1/Q3: no context row is a trace; this installation's own login/consent writes are expected transitions.
+    expect('${(values['context'] as Map)['noRow']}', startsWith('TRACE'));
+    expect(e('CS21')['ownAdoptionWritesReadAsTraceCount'], 0);
+    expect(e('CS32')['acceptedAfterRevokeWithoutContextRowCount'], 0);
+    // D252: consented-not-linked accepted strictly; link/upload/revoke/unknown/read failure still rejected.
+    final consented = values['consentedNotLinked'] as Map;
+    expect(consented['decision'], 'D252');
+    expect(consented['traceLink'], contains('secure:community_connection_v1'));
+    expect(e('CS21')['acceptedConsentedNotLinked'], isTrue);
+    expect(e('CS22')['acceptedWithLinkTraceCount'], 0);
+    expect(e('CS32')['acceptedWithUploadTraceCount'], 0);
+    expect(e('CS34')['acceptedWithConsentHistoryReadFailureCount'], 0);
+    // D257: a native binding alone is never a link trace; on the bound (R1) row D252 decides only consented-not-linked.
+    expect(consented['appliesTo'], contains('R1'));
+    expect((consented['traceLink'] as List).any((x) => '$x'.contains('boundDbUuid')), isFalse);
+    expect(e('CS11')['connectionInferredFromBindingCount'], 0);
+    expect(e('CS11')['consentedNotLinkedRulesConsultedOnBoundRowCount'], 0);
+    // S2 round 2: the measured login residue is neutral only paired/exact; first consent on this phone is not included.
+    final residue = consented['loginResidue'] as Map;
+    expect('${residue['condition']}', contains('ONLY under the consentedNotLinked condition'));
+    expect('${(residue['controlRows'] as Map)['with']}', contains('BOUND'));
+    expect('${(consented['firstConsentOnThisPhone'] as Map)['decision']}', startsWith('NOT included'));
+    expect(e('CS21')['acceptedWithMeasuredLoginResidue'], isTrue);
+    expect(e('CS22')['acceptedWithNonLoginAuthorityCount'], 0);
+    expect(e('CS32')['acceptedWithFirstConsentAttestationCount'], 0);
+    // Review 8: control rows cleared by a v2.7.5 restart keep the bound user consented-not-linked (R8-1); the
+    // consumer is the existing first-link flow with no already-sharing notice (R8-3); S1 needs a user action (R8-2).
+    expect('${(residue['controlRows'] as Map)['exact']}', contains('either ABSENT'));
+    // R9-1: on a bound row the path follows the stored connection alone.
+    expect(e('CS11')['boundNoStoredConnectionFirstLinkAfterRestart'], isTrue);
+    expect(e('CS11')['boundOtherTraceWithoutStoredConnectionFirstLinkFlow'], isTrue);
+    expect(e('CS11')['boundStoredConnectionExistingPath'], isTrue);
+    expect(e('CS11')['alreadySharingNoticeWithoutStoredConnectionCount'], 0);
+    expect('${consented['serverOnlyConnection']}', contains('never by app start or a periodic check'));
+    expect(e('CS21')['takeoverAtAppStartOrPeriodicCheckCount'], 0);
+    expect((consented['neverBoundRow'] as Map)['status'], 'NOT_RUN');
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);

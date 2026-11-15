@@ -13,8 +13,10 @@ This is a static inventory, not a runtime reader. It never decides shared/person
 classification lives in contracts/campaign-control-v2/prefs-key-classification.json.
 
 Usage:
-  python3 tool/prefs_key_inventory.py                 # scan the working tree, print JSON
-  python3 tool/prefs_key_inventory.py --rev <rev>...  # scan git revisions (union)
+  python3 tool/prefs_key_inventory.py                       # scan this working tree, print JSON
+  python3 tool/prefs_key_inventory.py --root <worktree>     # scan another working tree (e.g. the release branch)
+  python3 tool/prefs_key_inventory.py --rev <rev>...        # scan git revisions (union)
+  ... --check                                               # exit 1 unless every finding is classified (Q2 gate)
 """
 import json
 import re
@@ -211,7 +213,41 @@ def merge(inventories):
     return out
 
 
+def unclassified(inv, table):
+    """Everything the scan found that the classification table does not list (must be empty)."""
+    listed = {f"{e['match']}:{e['key']}" for e in table['flutterKeys']}
+    return {
+        'keys': sorted(set(inv['keys']) - listed),
+        'unresolvedSites': sorted(set(inv['unresolvedSites']) - {e['site'] for e in table['unresolvedSites']}),
+        'nativePrefsFiles': sorted(set(inv['nativePrefsFiles']) - {e['file'] for e in table['nativePrefsFiles']}),
+    }
+
+
 if __name__ == '__main__':
-    revs = sys.argv[sys.argv.index('--rev') + 1:] if '--rev' in sys.argv else []
-    inv = merge(scan_sources(rev_sources(r)) for r in revs) if revs else scan_sources(worktree_sources())
-    print(json.dumps(inv, indent=1, sort_keys=True, ensure_ascii=False))
+    args = sys.argv[1:]
+    def option(name):
+        if name not in args:
+            return None
+        i = args.index(name)
+        values = []
+        for a in args[i + 1:]:
+            if a.startswith('--'):
+                break
+            values.append(a)
+        return values
+    revs = option('--rev') or []
+    root = option('--root')
+    if revs:
+        inv = merge(scan_sources(rev_sources(r)) for r in revs)
+    else:
+        inv = scan_sources(worktree_sources(Path(root[0]).resolve() if root else ROOT))
+    if '--check' in args:
+        # Q2 release gate: the actual release code (a release worktree or rev) against the contract table.
+        table = json.loads((ROOT / 'contracts/campaign-control-v2/prefs-key-classification.json').read_text())
+        missing = unclassified(inv, table)
+        if any(missing.values()):
+            print('UNCLASSIFIED prefs inventory ' + json.dumps(missing, ensure_ascii=False))
+            sys.exit(1)
+        print('PASS prefs inventory: unclassified 0')
+    else:
+        print(json.dumps(inv, indent=1, sort_keys=True, ensure_ascii=False))

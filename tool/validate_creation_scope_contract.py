@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==18 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
+assert len(v['killsMutations'])==24 and {'diagnostics_next_counted_as_trace','completed_schedule_row_treated_neutral'}<=set(v['killsMutations']) and {'consent_record_counted_as_trace_with_zero_link','link_trace_neutral_under_d252'}<=set(v['killsMutations']) and {'own_adoption_writes_read_as_traces','missing_context_row_treated_absent'}<=set(v['killsMutations']) and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -95,12 +95,79 @@ assert sorted(tb['prefsClassification']['decisionNeeded'])==sorted([e['key'] for
 # Unclassified 0: re-scan THIS working tree; every key/pattern, unresolved call site and native prefs file must be listed.
 import sys as _sys
 _sys.path.insert(0,str(root/'tool'))
-from prefs_key_inventory import scan_sources, worktree_sources
+from prefs_key_inventory import scan_sources, worktree_sources, unclassified
 inv=scan_sources(worktree_sources(root))
-listed={f"{e['match']}:{e['key']}" for e in pk['flutterKeys']}
-assert not set(inv['keys'])-listed, ('unclassified prefs keys', sorted(set(inv['keys'])-listed))
-assert not set(inv['unresolvedSites'])-{e['site'] for e in pk['unresolvedSites']}, ('unclassified prefs call sites', sorted(set(inv['unresolvedSites'])-{e['site'] for e in pk['unresolvedSites']}))
-assert not set(inv['nativePrefsFiles'])-{e['file'] for e in pk['nativePrefsFiles']}, ('unclassified native prefs files', sorted(set(inv['nativePrefsFiles'])-{e['file'] for e in pk['nativePrefsFiles']}))
+_missing=unclassified(inv,pk)
+assert not any(_missing.values()), ('unclassified prefs inventory', _missing)
+# Q2: this branch's lib/ is not the release code; the release HEAD scan is a release-blocking gate.
+assert any(g.startswith('Release HEAD prefs scan (Q2, release-blocking)') for g in a['remainingGates'])
+# Q1/Q3.
+_iv=a['intakeValueRules']
+assert 'TRACE' in _iv['context']['noRow'] and 'soft_reset.dart:282' in _iv['context']['noRow']
+assert 'BEFORE this installation' in _iv['intakeTiming']['rule'] and 'sharing_had_valid_consent_v1' in _iv['intakeTiming']['ownWrites']
+assert cs['CS21']['ownAdoptionWritesReadAsTraceCount']==0 and cs['CS31']['ownAdoptionWritesReadAsTraceCount']==0
+assert cs['CS21']['firstLinkByActualFlow'] is True and cs['CS31']['firstLinkByActualFlow'] is True
+assert cs['CS22']['acceptedAfterRevokeWithoutContextRowCount']==0 and cs['CS32']['acceptedAfterRevokeWithoutContextRowCount']==0
+assert '(Q3) The D228/D244/D246 initial intake snapshot is taken at the first selection BEFORE' in d and '(Q1) No context row is a TRACE' in d
+# D252: consented-not-linked is neutral ONLY with every link/upload/revoke trace absent; those traces stay traces.
+cn=_iv['consentedNotLinked']
+assert cn['decision']=='D252' and 'ONLY while every link, upload and revoke trace' in cn['condition']
+assert 'connection_registered' in ' '.join(cn['traceLink']) and 'secure:community_connection_v1' in cn['traceLink'] and any('processing_identity' in x for x in cn['traceLink'])
+assert any('no context row' in x for x in cn['traceRevoke']) and any('v3_corr' in x for x in cn['traceUpload'])
+assert 'connection_registered' not in cn['setupProgressStages'] and set(cn['consentHistory']['traceKeys'])=={'g1_seeded','reset_completed_at'}
+assert 'revoked' in cn['consentHistory']['consentStateNot'] and cn['consentHistory']['local_revoke'] is False and cn['consentHistory']['suspended'] is False
+assert not any(r.startswith('writer:') and r.split(':',1)[1] in ('writer_conflict','official_account_taken','official_account_mismatch') for r in cn['contextInactiveReasons'])
+assert 'consent_revoked' not in cn['denials'] and 'revoke_pending' not in cn['denials']
+assert all(x.startswith('V275:') for x in cn['v275Sources']) and 'No server change' in ' '.join(cn['serverRelation'].split())
+assert cs['CS21']['acceptedConsentedNotLinked'] is True and cs['CS31']['acceptedConsentedNotLinked'] is True
+for k in ['CS22','CS32']:
+    for f in ['acceptedWithLinkTraceCount','acceptedWithUploadTraceCount','acceptedWithConsentSeedResetOrRevokeCount','acceptedWithUnknownConsentKeyCount']: assert cs[k][f]==0,(k,f)
+    assert not any('last_g1 or' in s for s in [r for r in v['cases'] if r['id']==k][0]['steps'])
+assert cs['CS23']['acceptedWithConsentHistoryReadFailureCount']==0 and cs['CS34']['acceptedWithConsentHistoryReadFailureCount']==0
+assert '(D252, user decision)' in d and 'Server relation (206, from code reading only' in d
+# S1 (R8-2): server-only connection → accepted, taken over only by an explicit user action on this device (confirmation or claim), never at app start/periodic check.
+assert 'explicit user action on this device' in cn['serverOnlyConnection'] and 'never by app start or a periodic check' in cn['serverOnlyConnection'] and '(S1) A v2.7.5 install whose server registration succeeded' in d
+for k in ['CS21','CS31']: assert cs[k]['serverOnlyConnectionLinkedByWriterConflictConfirmation'] is True and cs[k]['serverOnlyConnectionLinkedByClaimAfterUserLoginOrConsent'] is True and cs[k]['takeoverAtAppStartOrPeriodicCheckCount']==0
+assert not any('user-only' in g for g in a['remainingGates'])
+# S2 round 1 (S20 measured): app-start values that are not traces; executed/completed stays a trace.
+assert any(p.startswith('community-diagnostics-next-v2:') for p in _iv['nativeWork']['workdbUniqueNamePatterns'])
+assert _iv['nativeWork']['workLogs']['traceResults']==['completed'] and 'completed' not in _iv['nativeWork']['workLogs']['neutralResults']
+assert _iv['pendingLogin']['key']=='secure:community_pending_login_v1'
+for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredAppStartValues'] is True
+for k in ['CS22','CS32']: assert cs[k]['acceptedWithCompletedScheduleRowCount']==0
+assert 'written by every v2.7.5 status run' not in d and 'never writes it' in d
+assert any(g.startswith('Real device (release-blocking, D252)') for g in a['remainingGates'])
+# D257: bound alone is never a link trace; D252 applies to the bound (R1) row and decides only consented-not-linked there.
+assert 'R1' in cn['appliesTo'] and not any('boundDbUuid' in x or 'bootstrapVerified' in x for x in cn['traceLink'])
+assert cn['boundRow']['decision']=='D257' and 'ALONE is never a link trace' in cn['boundRow']['rule'] and 'path follows the stored connection alone' in cn['boundRow']['rule'] and 'not consulted on a bound row' in cn['boundRow']['rule'] and 'ordinary existing-user path' not in cn['boundRow']['rule']
+assert '(D257, orchestrator decision; S20 measured) D252 is not limited to the never-bound rows' in d and '- Still TRACES: link — a bound native row' not in d
+assert cs['CS11']['boundStoredConnectionExistingPath'] is True and cs['CS11']['boundNoStoredConnectionFirstLinkFlow'] is True and cs['CS11']['boundOtherTraceWithoutStoredConnectionFirstLinkFlow'] is True and cs['CS11']['connectionInferredFromBindingCount']==0 and cs['CS11']['consentedNotLinkedRulesConsultedOnBoundRowCount']==0
+# S2 round 2: login residue is neutral ONLY paired and exact; first consent on this phone stays a trace until measured.
+lr=cn['loginResidue']
+assert 'ONLY under the consentedNotLinked condition' in lr['condition'] and all(lr[k]['with'] for k in ['authAuthority','authPreparation','ingestStatus','ownershipUpload','diagnosticsRetry','workLogOwner','controlRows'])
+assert 'last_completed_descriptor {kind login' in lr['authAuthority']['exact'] and 'logout' in lr['authAuthority']['trace']
+assert lr['ownershipUpload']['exact']['ownership_upload:<hex64>'].startswith('{state allowed') and 'blocked' in lr['ownershipUpload']['trace']
+assert 'BOUND' in lr['controlRows']['with'] and 'personal_destructive' in lr['controlRows']['trace']
+assert 'community-diagnostics-retry-v2 is neutral ONLY under' in _iv['nativeWork']['rule']
+assert lr['v275Sources'] and all(x.startswith('V275:') for x in lr['v275Sources'])
+assert cn['firstConsentOnThisPhone']['status'].startswith('NOT_RUN') and cn['firstConsentOnThisPhone']['decision'].startswith('NOT included')
+assert _iv['consumedCallback']['key']=='secure:community_consumed_callback_v1' and 'deleted when the Kakao callback is consumed' in _iv['pendingLogin']['measured']
+_src={x['id']:x for x in c['sources']}
+assert 'ownership_upload:<hex64>' in _src['meta.access']['locator'] and 'loginResidue.authAuthority' in _src['sql.auth_authority']['neutral']
+assert 'loginResidue.ingestStatus' in _src['meta.capture_processing']['neutral'] and 'BOUND (R1) ledger only' in _src['native.original_control_rows']['neutral']
+assert 'EMPTY community_attestation directory' in _src['native.sequence_inventory']['neutral'] and 'intakeValueRules.consumedCallback' in _src['secure.consumed_callback']['neutral']
+for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredLoginResidue'] is True
+for k in ['CS22','CS32']:
+    for f in ['acceptedWithNonLoginAuthorityCount','acceptedWithOwnershipControlNotInitialCount','acceptedWithUnpairedLoginResidueCount','acceptedWithFirstConsentAttestationCount']: assert cs[k][f]==0,(k,f)
+assert '(S2 round 2, S20 measured after Kakao login' in d and 'NOT_RUN and NOT included: a consent submitted on THIS phone' in d
+# Review 8: R8-1 restart-cleared control rows, R8-3 consumer, R8-4b never-bound NOT_RUN, R8-5 setup_progress shape, first-consent criteria.
+assert 'either ABSENT' in lr['controlRows']['exact'] and 'CampaignLedger.kt:66' in lr['controlRows']['exact'] and 'barrierGeneration >= the barrier row count' in lr['controlRows']['exact']
+assert 'ready(), CampaignLedger.kt:369' in lr['controlRows']['note'] and not any(x.endswith('CampaignLedger.kt:442') for x in lr['v275Sources'])
+assert 'No new reader' in cn['boundRow']['consumer'] and 'by the stored connection alone' in cn['boundRow']['consumer'] and 'first-link flow' in cn['boundRow']['consumer'] and 'No new user-facing text' in cn['boundRow']['consumer'] and 'No runtime reader consults consentedNotLinked' in cn['boundRow']['effectThisRelease']
+assert cs['CS11']['boundNoStoredConnectionFirstLinkAfterRestart'] is True and cs['CS11']['alreadySharingNoticeWithoutStoredConnectionCount']==0 and cs['CS11']['connectionReusedWithoutStoredConnectionCount']==0
+assert cn['neverBoundRow']['status']=='NOT_RUN' and '(R8-4b) D252 values on a never-bound' in d
+assert 'exactly four items [stage, reason, mode, client]' in cn['setupProgressShape']['last'] and '(R8-5) whose value is exactly the four-item array' in d
+assert len([x for x in cn['firstConsentOnThisPhone']['admissionCriteria'] if x[0].isdigit()])==5 and 'Admission rules fixed now (never-bound only' in d and cn['firstConsentOnThisPhone']['values'] is None and 'never-bound only' in cn['firstConsentOnThisPhone']['status'] and '(R9-1) On a bound' in d
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']
 tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}
@@ -110,7 +177,7 @@ assert all(e.get('intakeTrace') in ('positive','positive_owner','value','neutral
 assert 'sharing_selected_v1' not in tokens and 'community_bootstrap_failure' not in tokens  # own first selection / own bootstrap: neutral
 # D250: gate markers judged by value; only cited v2.7.5 values are neutral.
 iv=a['intakeValueRules']
-assert iv['decision']=='D250+D251' and set(iv['appliesTo'])=={'D228','D244','D246'}
+assert iv['decision']=='D250+D251+D252' and set(iv['appliesTo'])=={'D228','D244','D246'}
 assert iv['gateCache']['neutralStates']==['mode_unselected','kakao_required','demo_mode'] and iv['gateCache']['owner'] is None and iv['gateCache']['last_success_at'] is None
 assert iv['denial']['neutralValues']==['kakao_required'] and 'same decimal integer' in iv['denial']['pair']
 assert iv['context']['neutralInactiveReasons']==['mode_unselected','demo_mode','gate:kakao_required'] and len(iv['context']['identityColumns'])==10
