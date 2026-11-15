@@ -70,6 +70,11 @@ const _present = BootstrapItem(BootstrapItemState.present);
 /// v3_client_state·v3_source_queue·v3_source_cursor(v3/persistence.dart,
 /// v3/source_queue.dart), campaign retired 표(campaign/campaign_store.dart,
 /// campaign/reconcile_rec_store.dart).
+///
+/// intake 판독(`community/campaign/control/legacy_adoption_intake.dart`)이
+/// 같은 집합을 쓴다 — 계약 `intake-source-coverage.json` inventory.unclassified의
+/// 정본은 여기 하나다. 이 별칭은 읽기 전용이다.
+const knownCommunityTablesForIntake = _knownCommunityTables;
 const _knownCommunityTables = {
   'meta',
   'context',
@@ -110,6 +115,9 @@ const _knownCommunityTables = {
 };
 
 /// community.db meta에 코드·계약이 적는 키(정확히 일치).
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownCommunityMetaKeysForIntake = _knownCommunityMetaKeys;
 const _knownCommunityMetaKeys = {
   'schema_version',
   'local_dataset_id',
@@ -140,6 +148,9 @@ const _knownCommunityMetaKeys = {
 };
 
 /// community.db meta 키 접두사(계약 meta.capture_processing 행 + 홑키들).
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownCommunityMetaPrefixesForIntake = _knownCommunityMetaPrefixes;
 const _knownCommunityMetaPrefixes = [
   'consent_catchup:',
   'ccm:',
@@ -153,6 +164,14 @@ const _knownCommunityMetaPrefixes = [
 ];
 
 /// secure community_* 키(Dart/OWNER 쪽, 정확한 키).
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownSecureKeysForIntake = _knownSecureKeys;
+
+/// secure community_* 키 접두사.
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownSecurePrefixesForIntake = _knownSecurePrefixes;
 const _knownSecureKeys = {
   'community_session_v1',
   'community_pending_login_v1',
