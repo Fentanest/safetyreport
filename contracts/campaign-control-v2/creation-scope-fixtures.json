@@ -1,0 +1,359 @@
+{
+  "revision": "optlink-4.9",
+  "kind": "required actual artifact/OS-cut test specification;NOT a runtime runner or native verdict input",
+  "mainScenariosChanged": false,
+  "cases": [
+    {
+      "id": "CS01",
+      "name": "personal_preselection_creation",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "open actual original first creator before selection",
+        "inspect persisted raw record and SQL,actual native root/RPC counters"
+      ],
+      "expect": {
+        "controlBootstrapCalls": 0,
+        "recoveryRpcCalls": 0,
+        "sharedJournalIssuanceCount": 0,
+        "government206Calls": 0,
+        "originalScopePairMatches": true
+      }
+    },
+    {
+      "id": "CS02",
+      "name": "kill_after_prepared_first_stage_create",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "halt original creator after durable PREPARED",
+        "halt exclusive fixed stage create before recorded inode,at zero/header/schema0",
+        "new OS process acquires original owner lock and resumes SAME op/D"
+      ],
+      "expect": {
+        "changedCreationOperationCount": 0,
+        "changedDbUuidCount": 0,
+        "foreignFileAdoptionCount": 0,
+        "supportedFirstCreateCutsRecover": true
+      }
+    },
+    {
+      "id": "CS03",
+      "name": "actual_sql_publish_crashes",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "real SQLite genesis commit before external advance",
+        "kill actual no-clobber link,target fsync,unlink,journal commit cuts",
+        "read same original record/op/target under original guard"
+      ],
+      "expect": {
+        "newOperationOnRestartCount": 0,
+        "unknownBytesOverwrittenCount": 0,
+        "originalPublishedResultPreserved": true
+      }
+    },
+    {
+      "id": "CS04",
+      "name": "A_sql_receipt_only_restore",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "backup actual SQL receipt",
+        "restore SQL without external OWNER record",
+        "strict-read existing installation only and evaluate source"
+      ],
+      "expect": {
+        "freshApprovalCount": 0,
+        "newIdentityDuringInspectionCount": 0,
+        "externalRecordStampedOntoRestoredSqlCount": 0
+      }
+    },
+    {
+      "id": "CS05",
+      "name": "C_other_phone_scope_restore",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "create two actual independent installation identities and creator records",
+        "copy DB and attempted external provenance across fixtures",
+        "read destination original native ID + file/op binding"
+      ],
+      "expect": {
+        "freshApprovalCount": 0,
+        "destinationInstallationIdReplacedCount": 0,
+        "sameIdAloneSkipsDbIdentityCheckCount": 0
+      }
+    },
+    {
+      "id": "CS06",
+      "name": "B_new_namespace_reinstall_vs_remnants",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "new app-storage fixture with no restored SQL creates original genesis",
+        "repeat with retained secure/exchange/install witnesses",
+        "OS uninstall/restore behavior requires separate real device evidence"
+      ],
+      "expect": {
+        "cleanFixtureOriginalGenesisCount": 1,
+        "residualUnknownApprovedFreshCount": 0,
+        "deviceBehaviorInferredFromAllowBackupCount": 0
+      }
+    },
+    {
+      "id": "CS07",
+      "name": "activation_sql_external_native_cuts",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "kill before SQL activated,after SQL commit,before external fsync,after external commit,before first native bind",
+        "resume SAME original candidate/install/op/D",
+        "native final bind checks original actual source lease"
+      ],
+      "expect": {
+        "normalGrantBeforeBothActivatedCount": 0,
+        "candidateEpochReplacedCount": 0,
+        "activatedRollbackCount": 0
+      }
+    },
+    {
+      "id": "CS08",
+      "name": "stale_prepared_backup_after_activation",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "keep actual ACTIVATED external record and bound native continuity",
+        "restore earlier prepared SQL/attempt older external record",
+        "evaluate same original owner source snapshot"
+      ],
+      "expect": {
+        "preparedDowngradeAcceptedCount": 0,
+        "freshReuseOfActivatedOperationCount": 0
+      }
+    },
+    {
+      "id": "CS09",
+      "name": "first_binding_response_lost",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "commit actual native first bind",
+        "drop RPC reply and restart source/process at supported cut",
+        "reobserve same immutable original bind/result"
+      ],
+      "expect": {
+        "bindingEffectCount": 1,
+        "newOperationCount": 0,
+        "newDbUuidCount": 0
+      }
+    },
+    {
+      "id": "CS10",
+      "name": "historical_no_writer_successful_absence_vs_unknown",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "compiled exact supported old+current writer/path registry enumerates actual absent namespace",
+        "repeat with missing registered root,read error,unknown reserved remnant,current receipt present",
+        "legacy D228 path consumes ORIGINAL intake before own adoption"
+      ],
+      "expect": {
+        "completeLegacyEmptyInputD228Eligible": true,
+        "unfixedPathApprovedD228Count": 0,
+        "readFailureApprovedD228Count": 0,
+        "currentReceiptApprovedD228Count": 0
+      }
+    },
+    {
+      "id": "CS11",
+      "name": "healthy_existing_without_creation_receipt",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "read actual healthy native bound D/canonical UUID/independent sources",
+        "creation receipt absent,do NOT backfill or synthesize lineage"
+      ],
+      "expect": {
+        "existingVerifiedAllowed": true,
+        "freshReceiptBackfillCount": 0,
+        "newDbUuidCount": 0
+      }
+    },
+    {
+      "id": "CS12",
+      "name": "strict_install_existing_inspection",
+      "executor": "native_only",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "inspect empty native install family,raw supported UUID,partial new/creation marker,unreadable and conflicting evidence",
+        "compare all original bytes/names and native allocation counters before/after"
+      ],
+      "expect": {
+        "identityAllocationCount": 0,
+        "identityRepairRenameDeleteCount": 0,
+        "callMutatingIdOrCheckedReadCount": 0,
+        "ambiguousEvidenceReturnedAbsentCount": 0
+      }
+    },
+    {
+      "id": "CS13",
+      "name": "backup_import_export_exclusion",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "actual DB backup/export retains SQL but excludes all external OWNER/install/publication provenance",
+        "import package with attempted external entries",
+        "preserve existing local activated/history;never enroll incoming record"
+      ],
+      "expect": {
+        "externalProvenanceImportCount": 0,
+        "localActivatedRollbackCount": 0,
+        "freshFromSqlOnlyCount": 0
+      }
+    },
+    {
+      "id": "CS14",
+      "name": "work_log_allocated_id_then_A_and_B",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "let NativeWorkLogStore/AttestationRuntime allocate the installation ID first",
+        "restore a v2-receipt DB (A)",
+        "separately run a genuine new namespace genesis (B)"
+      ],
+      "expect": {
+        "freshApprovalCountA": 0,
+        "provenanceFromIdPresenceCount": 0,
+        "genesisRecordsB": 1
+      }
+    },
+    {
+      "id": "CS15",
+      "name": "d228_crash_between_id_allocation_and_intake_persist",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "strict intake reads with install Absent",
+        "allocate ID at adoption boundary",
+        "kill before intake record persist",
+        "restart and re-read"
+      ],
+      "expect": {
+        "idReadAsPriorInstallHistoryCount": 0,
+        "sameAdoptionResumed": true,
+        "secondIdAllocatedCount": 0
+      }
+    },
+    {
+      "id": "CS16",
+      "name": "pre49_never_bound_upgrade_first_link",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "open a pre-4.9 DB (no receipt/v1, no OWNER record)",
+        "first selection on a never-bound ledger",
+        "kill at each adoption cut and restart"
+      ],
+      "expect": {
+        "firstLinkSucceeded": true,
+        "retroactiveCreationReceiptCount": 0,
+        "resumedSameAdoptionAtEveryCut": true,
+        "permanentFaultCount": 0
+      }
+    },
+    {
+      "id": "CS17",
+      "name": "never_bound_ledger_with_moved_v2_db",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "fresh never-bound native ledger",
+        "move in a v2-receipt DB without its local paired record"
+      ],
+      "expect": {
+        "firstBindCount": 0,
+        "existingVerifiedCount": 0
+      }
+    },
+    {
+      "id": "CS18",
+      "name": "plugin_detach_after_activating_resumes_same_record",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "reach ACTIVATING and SQL activated (separately)",
+        "production plugin-only detach (4.8)",
+        "B obtains a new capability for the same candidate"
+      ],
+      "expect": {
+        "sameRecordResumed": true,
+        "bindingRewrittenCount": 0,
+        "otherOwnerFaultCount": 0
+      }
+    },
+    {
+      "id": "CS19",
+      "name": "recovery_source_rotation_keeps_pinned_check",
+      "executor": "native_only",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "recovery source S1 authorizes publication",
+        "rotate to S2 (4.8 §7)",
+        "approve activation"
+      ],
+      "expect": {
+        "activationCheckedAgainstS1": true,
+        "programRefReplacedCount": 0
+      }
+    },
+    {
+      "id": "CS20",
+      "name": "successor_op_on_activated_slot",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "existing ACTIVATED slot",
+        "attempt a new PREPARED without and with a native programRef / verified B"
+      ],
+      "expect": {
+        "successorWithoutAuthorityCount": 0,
+        "priorHistoryRetained": true
+      }
+    }
+  ],
+  "killsMutations": [
+    "inspection_calls_mutating_id",
+    "receipt_only_fresh",
+    "install_id_skips_file_and_op_binding",
+    "missing_writer_defaults_absent",
+    "write_record_after_first_open",
+    "native_bind_before_external_activated",
+    "stale_prepared_rewinds_activation",
+    "import_enrolls_external_provenance",
+    "retry_mints_new_operation",
+    "unselected_bootstraps_control",
+    "persist_capability_in_activation_binding",
+    "never_bound_ledger_existing_verified"
+  ]
+}
