@@ -58,6 +58,33 @@ final class NeverBoundLedgerBinding extends CreationActivationBinding {
       dbUuid,
     );
   }
+
+  /// The binding persisted in the OWNER record at ACTIVATING, read back. Not a
+  /// candidate from Dart: the value was pinned from the original native
+  /// observation ([fromNativeStatus]) and only that exact shape is accepted —
+  /// kind never_bound_ledger, exactly these four keys, three contract UUIDs.
+  /// Anything else is `creation_malformed` (never a partial binding).
+  factory NeverBoundLedgerBinding.fromRecordValue(Object? value) {
+    if (value is! Map ||
+        value.length != 4 ||
+        value['kind'] != 'never_bound_ledger') {
+      throw const CreationActivationRefused('creation_malformed');
+    }
+    final epoch = value['ledgerEpoch'];
+    final op = value['creationOperationId'];
+    final db = value['dbUuid'];
+    if (epoch is! String || op is! String || db is! String) {
+      throw const CreationActivationRefused('creation_malformed');
+    }
+    try {
+      for (final uuid in [epoch, op, db]) {
+        ControlV2Contract.instance.validate('uuid', uuid);
+      }
+    } on ControlV2ProtocolError {
+      throw const CreationActivationRefused('creation_malformed');
+    }
+    return NeverBoundLedgerBinding._(epoch, op, db);
+  }
   final String ledgerEpoch;
   @override
   final String creationOperationId;

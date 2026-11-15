@@ -5,7 +5,19 @@ import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 
 import '../services/sqlite_connection.dart';
+import 'campaign/control/creation_activation.dart';
 import 'creation_scope_record.dart';
+
+export 'campaign/control/creation_activation.dart'
+    show
+        CreationActivationBinding,
+        NeverBoundLedgerBinding,
+        CreationRecordPhase,
+        CreationSqlPhase,
+        CreationRecordObservation,
+        CreationActivationPort,
+        OwnerCreationGuard,
+        CreationActivationRefused;
 
 /// 원 record 옆의 고정 guard 잠금 파일 (optlink-4.9 §4 freeze).
 /// record 파일 자체가 tmp+rename으로 교체되므로 잠금은 교체되지 않는 이
@@ -19,9 +31,9 @@ File creationScopeLockFile(File recordFile) =>
 ///
 /// CONTROL Dart (`activateThenFirstBind`, 통합 브랜치
 /// `creation_activation.dart` @ecbce26e)가 소비하는 typed 경계다.
-/// 이 파일은 OWNER 쪽 복사본이다: 이름·시그니처·전이 규칙을 CONTROL 쪽과
-/// 1:1로 맞추고, 통합 때 한쪽(Control 소유)의 선언만 남기고 이쪽은
-/// `implements`로 바꾼다. caller bool·문자열로 권한을 만들지 않는다.
+/// 선언은 CONTROL `campaign/control/creation_activation.dart` 한 곳이고(2026-11-15
+/// 통합에서 OWNER 사본 삭제), 이 파일은 그 타입을 `implements`하는 파일 구현만
+/// 둔다. caller bool·문자열로 권한을 만들지 않는다.
 ///
 /// - `acquire`가 원 target/source guard(잠금 파일 flock)를 잡고,
 ///   `release`까지 동결한다. freeze 뒤 첫 bind 전에 해제하지 않는다.
@@ -31,22 +43,9 @@ File creationScopeLockFile(File recordFile) =>
 ///   않는다(F4). activation binding = candidate/ledgerEpoch UUID (+recovery용
 ///   recoveryId·원 sourceCheckId) + creationOperationId + D뿐이다.
 
-/// 네이티브 보유 activation binding (§3 F4). Dart가 합성하지 않는다.
-sealed class CreationActivationBinding {
-  const CreationActivationBinding();
-  String get creationOperationId;
-  String get dbUuid;
-  Map<String, Object?> toRecordValue();
-
-  @override
-  bool operator ==(Object other) =>
-      other is CreationActivationBinding &&
-      _canonicalJson(toRecordValue()) ==
-          _canonicalJson(other.toRecordValue());
-
-  @override
-  int get hashCode => _canonicalJson(toRecordValue()).hashCode;
-}
+// The port declarations (binding, phases, observation, port, guard, refusal) are CONTROL's
+// `campaign/control/creation_activation.dart`; this file keeps only the OWNER file implementation
+// and re-exports those types for its callers (one declaration set, integration 2026-11-15).
 
 String _canonicalJson(Map<String, Object?>? value) {
   if (value == null) return 'null';
@@ -70,113 +69,6 @@ String _canonicalValue(Object? v) {
   return jsonEncode(v);
 }
 
-/// 건강한 never-bound ledger의 첫 바인딩: 후보 = ledgerEpoch.
-final class NeverBoundLedgerBinding extends CreationActivationBinding {
-  const NeverBoundLedgerBinding._(
-    this.ledgerEpoch,
-    this.creationOperationId,
-    this.dbUuid,
-  );
-
-  /// [status]는 원 native observation. 이미 D를 묶은 ledger는 never-bound가
-  /// 아니다(ExistingVerified·recovery이지 첫 activation이 아님).
-  factory NeverBoundLedgerBinding.fromNativeStatus(
-    Map<String, Object?> status, {
-    required String creationOperationId,
-    required String dbUuid,
-  }) {
-    if (status['boundDbUuid'] != null) {
-      throw const CreationActivationRefused('native_already_bound');
-    }
-    final epoch = status['ledgerEpoch'];
-    if (epoch is! String || epoch.isEmpty) {
-      throw const CreationActivationRefused('native_observation_invalid');
-    }
-    _requireUuid(creationOperationId);
-    _requireUuid(dbUuid);
-    return NeverBoundLedgerBinding._(epoch, creationOperationId, dbUuid);
-  }
-
-  final String ledgerEpoch;
-  @override
-  final String creationOperationId;
-  @override
-  final String dbUuid;
-
-  @override
-  Map<String, Object?> toRecordValue() => {
-    'kind': 'never_bound_ledger',
-    'ledgerEpoch': ledgerEpoch,
-    'creationOperationId': creationOperationId,
-    'dbUuid': dbUuid,
-  };
-}
-
-void _requireUuid(String value) {
-  if (!RegExp(
-    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-  ).hasMatch(value)) {
-    throw const CreationActivationRefused('native_observation_invalid');
-  }
-}
-
-/// 외부 record phase (§3). SQL 커밋 전 단계는 creation이지 activation이 아니다.
-enum CreationRecordPhase {
-  prepared,
-  sqlPrepared,
-  published,
-  activating,
-  activated,
-}
-
-/// SQL meta.creation_receipt phase (activation 관점).
-enum CreationSqlPhase { beforeActivated, activated }
-
-/// 특정 시점에 OWNER guard가 실제로 읽은 값. binding은 ACTIVATING 이전에
-/// null이다.
-final class CreationRecordObservation {
-  const CreationRecordObservation({
-    required this.phase,
-    required this.sqlPhase,
-    required this.binding,
-    required this.creationOperationId,
-    required this.dbUuid,
-  });
-  final CreationRecordPhase phase;
-  final CreationSqlPhase sqlPhase;
-  final CreationActivationBinding? binding;
-  final String creationOperationId;
-  final String dbUuid;
-}
-
-/// OWNER port (구현은 OWNER 갈래만). [acquire]는 [logicalStore]의 원
-/// target/source guard를 [controlBootstrap] 기록 lease에 묶어 잡는다.
-/// 읽을 수 없음·unknown·partial·foreign은 던진다. 없음은 성공이 아니다.
-abstract interface class CreationActivationPort {
-  Future<OwnerCreationGuard> acquire({
-    required String logicalStore,
-    required String controlBootstrap,
-  });
-}
-
-/// 모든 전이는 persist 뒤 다시 읽은 observation을 돌린다. 확인할 수 없는
-/// 전이는 던지고 성공으로 보고하지 않는다.
-abstract interface class OwnerCreationGuard {
-  Future<CreationRecordObservation> observe();
-  Future<CreationRecordObservation> pinActivating(
-    CreationActivationBinding binding,
-  );
-  Future<CreationRecordObservation> commitSqlActivated();
-  Future<CreationRecordObservation> persistExternalActivated();
-  Future<void> release();
-}
-
-final class CreationActivationRefused implements Exception {
-  const CreationActivationRefused(this.reason);
-  final String reason;
-  @override
-  String toString() => 'CreationActivationRefused($reason)';
-}
 
 CreationRecordPhase _parsePhase(String raw) {
   switch (raw) {
@@ -213,20 +105,9 @@ CreationActivationBinding? _parseBinding(Object? raw) {
   } else {
     throw const CreationActivationRefused('creation_malformed');
   }
-  final kind = map['kind'];
-  final op = map['creationOperationId'];
-  final db = map['dbUuid'];
-  if (op is! String || op.isEmpty || db is! String || db.isEmpty) {
-    throw const CreationActivationRefused('creation_malformed');
-  }
-  if (kind == 'never_bound_ledger') {
-    final epoch = map['ledgerEpoch'];
-    if (epoch is! String || epoch.isEmpty) {
-      throw const CreationActivationRefused('creation_malformed');
-    }
-    return NeverBoundLedgerBinding._(epoch, op, db);
-  }
-  throw const CreationActivationRefused('creation_malformed');
+  // Exact persisted shape only (CONTROL validator); anything else is
+  // creation_malformed.
+  return NeverBoundLedgerBinding.fromRecordValue(map);
 }
 
 /// 파일 기반 OWNER guard 구현. 잠금 파일 flock을 acquire부터 release까지

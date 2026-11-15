@@ -335,11 +335,51 @@ void main() {
     );
     final value = binding as NeverBoundLedgerBinding;
     expect(value.ledgerEpoch, bound['ledgerEpoch']);
-    expect(value.toRecordValue().keys, {
-      'kind',
-      'ledgerEpoch',
-      'creationOperationId',
-      'dbUuid',
-    }, reason: 'no capability/session/checkId is persisted');
+    expect(
+      value.toRecordValue().keys,
+      {'kind', 'ledgerEpoch', 'creationOperationId', 'dbUuid'},
+      reason: 'no capability/session/checkId is persisted',
+    );
+  });
+
+  group('a persisted binding is read back only in its exact shape', () {
+    test('round trip of the native-observed binding', () {
+      final value = binding.toRecordValue();
+      final read = NeverBoundLedgerBinding.fromRecordValue(value);
+      expect(read, binding);
+      expect(read.toRecordValue(), value);
+    });
+    for (final (name, mutate)
+        in <(String, Map<String, Object?> Function(Map<String, Object?>))>[
+          ('another kind', (v) => {...v, 'kind': 'recovery'}),
+          (
+            'an extra key (capability is never persisted)',
+            (v) => {...v, 'capability': _cap},
+          ),
+          ('a missing key', (v) => {...v}..remove('dbUuid')),
+          ('a non-UUID epoch', (v) => {...v, 'ledgerEpoch': 'epoch-1'}),
+          ('a non-string D', (v) => {...v, 'dbUuid': 7}),
+        ]) {
+      test('$name is creation_malformed', () {
+        expect(
+          () => NeverBoundLedgerBinding.fromRecordValue(
+            mutate(binding.toRecordValue()),
+          ),
+          throwsA(
+            isA<CreationActivationRefused>().having(
+              (e) => e.reason,
+              'reason',
+              'creation_malformed',
+            ),
+          ),
+        );
+      });
+    }
+    test('not a map is creation_malformed', () {
+      expect(
+        () => NeverBoundLedgerBinding.fromRecordValue('{}'),
+        throwsA(isA<CreationActivationRefused>()),
+      );
+    });
   });
 }

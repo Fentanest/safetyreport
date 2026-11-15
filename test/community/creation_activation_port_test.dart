@@ -2,18 +2,39 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_codec.dart'
+    show ControlV2ProtocolError;
+import 'package:safetyreport/community/campaign/control/creation_activation.dart'
+    as control;
 import 'package:safetyreport/community/creation_activation_port.dart';
 import 'package:safetyreport/community/creation_scope.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/control_v2_test_native.dart';
+
 const _op = '00000000-0000-4000-8000-000000000001';
 const _db = '00000000-0000-4000-8000-000000000002';
 
-NeverBoundLedgerBinding _binding() =>
+// A binding is built only from an original native status observation (CONTROL
+// NeverBoundLedgerBinding.fromNativeStatus validates observationReply), so the
+// fixture takes a real contract-valid status from the test native.
+late Map<String, Object?> _neverBoundStatus;
+late Map<String, Object?> _boundStatus;
+
+Future<Map<String, Object?>> _status({required bool bound}) async {
+  final native = ControlV2TestNative();
+  if (!bound) native.boundDbUuid = null;
+  return (await native.invoke('status', {'protocol': 2}))!
+      .cast<String, Object?>();
+}
+
+NeverBoundLedgerBinding _binding({String? op, String? epoch}) =>
     NeverBoundLedgerBinding.fromNativeStatus(
-      {'ledgerEpoch': 'epoch-1'},
-      creationOperationId: _op,
+      epoch == null
+          ? _neverBoundStatus
+          : {..._neverBoundStatus, 'ledgerEpoch': epoch},
+      creationOperationId: op ?? _op,
       dbUuid: _db,
     );
 
@@ -24,6 +45,8 @@ void main() {
   late Directory scopeRoot;
 
   setUpAll(() async {
+    _neverBoundStatus = await _status(bound: false);
+    _boundStatus = await _status(bound: true);
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_activation_');
@@ -206,11 +229,7 @@ void main() {
       controlBootstrap: 'bootstrap-1',
     );
     try {
-      final other = NeverBoundLedgerBinding.fromNativeStatus(
-        {'ledgerEpoch': 'epoch-1'},
-        creationOperationId: '00000000-0000-4000-8000-000000000099',
-        dbUuid: _db,
-      );
+      final other = _binding(op: '00000000-0000-4000-8000-000000000099');
       await expectLater(
         guard.pinActivating(other),
         throwsA(
@@ -302,9 +321,10 @@ void main() {
   });
 
   test('fromNativeStatus 검증', () {
+    // A bound ledger is not never-bound: no first-activation binding.
     expect(
       () => NeverBoundLedgerBinding.fromNativeStatus(
-        {'ledgerEpoch': 'e', 'boundDbUuid': 'd'},
+        _boundStatus,
         creationOperationId: _op,
         dbUuid: _db,
       ),
@@ -316,36 +336,46 @@ void main() {
         ),
       ),
     );
+    // A creation operation id that is not a contract UUID never yields a
+    // binding (one declaration set: CONTROL validates against the contract).
     expect(
       () => NeverBoundLedgerBinding.fromNativeStatus(
-        {'ledgerEpoch': 'e'},
+        _neverBoundStatus,
         creationOperationId: 'not-a-uuid',
         dbUuid: _db,
       ),
-      throwsA(isA<CreationActivationRefused>()),
+      throwsA(isA<ControlV2ProtocolError>()),
     );
-    final a = NeverBoundLedgerBinding.fromNativeStatus(
-      {'ledgerEpoch': 'e1'},
-      creationOperationId: _op,
-      dbUuid: _db,
-    );
-    final b = NeverBoundLedgerBinding.fromNativeStatus(
-      {'ledgerEpoch': 'e1'},
-      creationOperationId: _op,
-      dbUuid: _db,
-    );
-    expect(a, b);
+    // A partial observation is not a native status.
     expect(
-      a,
-      isNot(
-        NeverBoundLedgerBinding.fromNativeStatus(
-          {'ledgerEpoch': 'e2'},
-          creationOperationId: _op,
-          dbUuid: _db,
-        ),
+      () => NeverBoundLedgerBinding.fromNativeStatus(
+        {'ledgerEpoch': _neverBoundStatus['ledgerEpoch']},
+        creationOperationId: _op,
+        dbUuid: _db,
       ),
+      throwsA(isA<ControlV2ProtocolError>()),
+    );
+    expect(_binding(), _binding());
+    expect(
+      _binding(),
+      isNot(_binding(epoch: '99999999-9999-4999-8999-999999999999')),
     );
   });
 
 
+
+  // One declaration set (CONTROL creation_activation.dart): the OWNER file
+  // implements those types, so its port is what activateThenFirstBind takes.
+  test('the OWNER file port implements the CONTROL port types', () {
+    final port = FileCreationActivationPort(scopeRoot: scopeRoot.path);
+    expect(port, isA<control.CreationActivationPort>());
+    expect(
+      identical(CreationActivationRefused, control.CreationActivationRefused),
+      isTrue,
+    );
+    expect(
+      identical(NeverBoundLedgerBinding, control.NeverBoundLedgerBinding),
+      isTrue,
+    );
+  });
 }
