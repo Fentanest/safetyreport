@@ -138,20 +138,19 @@ final class FileCreationActivationPort implements CreationActivationPort {
     // 잠금은 교체되지 않는 별도 파일에 건다. record 파일 자체에 걸면
     // observe의 읽기(open+close)가 같은 프로세스 잠금을 풀어 버리고,
     // tmp+rename 교체 뒤에는 옛 inode의 잠금이 된다(P1-1).
-    final lockFile = creationScopeLockFile(file);
-    final handle = await lockFile.open(mode: FileMode.append);
+    // 파일 쓰기 경계: 잠금 파일은 app_file_storage만 연다. 프로세스 전역 1 보유자, 다른 프로세스는
+    // 기다리지 않고 거절(busy), 전이마다 파일 identity 대조(hold.verify).
+    final PrivateFileHold hold;
     try {
-      await handle.lock();
-    } catch (_) {
-      await handle.close();
-      rethrow;
+      hold = await PrivateFiles.holdExclusiveLock(creationScopeLockFile(file));
+    } on PrivateFileHoldBusy {
+      throw const CreationActivationRefused('creation_lock_busy');
     }
     final guard = _FileOwnerCreationGuard(
       canonical: canonical,
       recordFile: file,
-      handle: handle,
+      hold: hold,
       controlBootstrap: controlBootstrap,
-      lockFile: lockFile,
     );
     try {
       // acquire 시점에 슬롯 identity를 고정한다(foreign 기록은 여기서 거른다).
@@ -168,33 +167,25 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
   _FileOwnerCreationGuard({
     required this.canonical,
     required this.recordFile,
-    required this.handle,
+    required this.hold,
     required this.controlBootstrap,
-    required File lockFile,
-  }) : _lockPath = lockFile.path,
-       _lockSnapshot = _snapshot(lockFile);
-
-  /// 잠금 파일 identity 스냅샷 (P1-1의 fd 잠금 + P3 삭제 감지).
-  /// Dart에는 dev/ino가 없어 type·size·mode·mtime으로 대조한다.
-  /// 잠금 파일은 acquire 뒤 절대 바뀌지 않으므로(쓰기 0), 다르면 누군가
-  /// 삭제·교체한 것이다. 정밀한 dev/ino 대조는 네이티브 몫으로 남긴다.
-  static FileStat _snapshot(File file) => FileStat.statSync(file.path);
+  });
 
   final String canonical;
   final File recordFile;
-  final RandomAccessFile handle;
+
+  /// The exclusive hold on the fixed lock file next to the record (app_file_storage). It is never written, so
+  /// its identity changes only if someone deleted or replaced it (P1-1 fd lock + P3 deletion detection; dev/ino
+  /// on Android).
+  final PrivateFileHold hold;
   final String controlBootstrap;
-  final String _lockPath;
-  final FileStat _lockSnapshot;
   bool _open = true;
 
   /// 작업 전 잠금 파일 identity 재확인. 다르면 typed 실패 (P3).
-  void _verifyLock() {
-    final now = FileStat.statSync(_lockPath);
-    if (now.type != _lockSnapshot.type ||
-        now.size != _lockSnapshot.size ||
-        now.mode != _lockSnapshot.mode ||
-        now.modified != _lockSnapshot.modified) {
+  Future<void> _verifyLock() async {
+    try {
+      await hold.verify();
+    } on PrivateFileHoldChanged {
       throw const CreationActivationRefused('creation_lock_changed');
     }
   }
@@ -249,7 +240,7 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
   @override
   Future<CreationRecordObservation> observe() async {
     _requireOpen();
-    _verifyLock();
+    await _verifyLock();
     final record = await _readRecord();
     final phase = _parsePhase(record['phase'] as String);
     final binding = _parseBinding(record['activation']);
@@ -434,12 +425,7 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
   Future<void> release() async {
     if (!_open) return;
     _open = false;
-    try {
-      await handle.unlock();
-    } catch (_) {}
-    try {
-      await handle.close();
-    } catch (_) {}
+    await hold.release();
   }
 
   void _requireOpen() {

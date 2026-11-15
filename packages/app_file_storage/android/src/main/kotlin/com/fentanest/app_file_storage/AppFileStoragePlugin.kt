@@ -86,6 +86,9 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     } else when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
                         "ensurePrivateDirectory" -> { PrivateFiles.ensureDirectory(app, call.argument<String>("path")!!); null }
+                        "holdExclusiveLock" -> PrivateFiles.holdExclusive(app, call.argument<String>("path")!!)
+                        "verifyExclusiveLock" -> { PrivateFiles.verifyHold(call.argument<String>("id")!!); null }
+                        "releaseExclusiveLock" -> { PrivateFiles.releaseHold(call.argument<String>("id")!!); null }
                         "createPrivateTemp" -> {
                             val directory = PrivateFiles.temp(app, call.argument<String>("path")!!, call.argument<String>("prefix")!!)
                             ownedStaging.add(directory.path)
@@ -112,6 +115,9 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     // report names the holder: self / other live engine / detached engine.
                     // A publication refusal is a typed value (every byte preserved), not a generic failure.
                     if (error is PublishRefused) { main.post { result.error("PUBLISH_REFUSED", "파일을 저장하지 못했어요.", error.code) }; return@execute }
+                    // Exclusive-hold outcomes are typed values (the guard refuses with them), not generic failures.
+                    if (error is PrivateFiles.HoldBusy) { main.post { result.error("HOLD_BUSY", "파일을 사용 중이에요.", null) }; return@execute }
+                    if (error is PrivateFiles.HoldChanged) { main.post { result.error("HOLD_CHANGED", "파일이 바뀌었어요.", null) }; return@execute }
                     // The original failure kind is never dropped: every other error names its method and exception
                     // class (no message — it may hold paths), and the same goes to logcat for the device diagnosis.
                     val cause: Map<String, Any?> = mapOf("method" to call.method, "error" to error.javaClass.name) +
