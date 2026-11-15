@@ -55,7 +55,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         TransferDecisiveEvidence.install()
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        TransferDecisiveEvidence.uninstall()
+        // The decisive reader is process lifetime: detaching one engine must not clear it.
         campaignChannel?.detach(); campaignChannel = null
         channel?.setMethodCallHandler(null); channel = null
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }

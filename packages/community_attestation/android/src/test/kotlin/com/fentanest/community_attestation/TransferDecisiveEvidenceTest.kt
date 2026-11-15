@@ -15,7 +15,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
+import io.flutter.plugin.common.BinaryMessenger
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.file.Files
 
 /** F6 T2 결정 묶음 native 판독. Fail-first: read()는 스텁이라 전부 실패한다. */
@@ -23,6 +25,7 @@ import java.nio.file.Files
 @Config(sdk=[28],manifest=Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class TransferDecisiveEvidenceTest {
+    private val app:Context=RuntimeEnvironment.getApplication()
     private class World:AutoCloseable {
         val base=RuntimeEnvironment.getApplication()
         val root=Files.createTempDirectory("transfer-decisive-").toFile()
@@ -163,8 +166,29 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferRead.ABSENT,it.read().nativeWorkState)
         }
     }
-    @Test fun installUninstallWiresReader() {
-        assertEquals(null,TransferDecisive.reader)
+    @Test fun readerSurvivesOneEngineDetach() {
+        TransferDecisive.reader=null
+        val messenger=object:BinaryMessenger {
+            override fun send(channel:String,message:ByteBuffer?) {}
+            override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {}
+            override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?) {}
+        }
+        val plugin1=CommunityAttestationPlugin();val plugin2=CommunityAttestationPlugin()
+        try {
+            plugin1.onAttachedToEngine(FakeBinding(app, messenger))
+            assertNotNull(TransferDecisive.reader)
+            plugin2.onAttachedToEngine(FakeBinding(app, messenger))
+            plugin1.onDetachedFromEngine(FakeBinding(app, messenger))
+            assertNotNull("process lifetime: one engine detach must not clear the reader",TransferDecisive.reader)
+            plugin2.onDetachedFromEngine(FakeBinding(app, messenger))
+            assertNotNull(TransferDecisive.reader)
+        } finally {
+            try {plugin1.onDetachedFromEngine(FakeBinding(app, messenger))}catch(_:Exception){}
+            try {plugin2.onDetachedFromEngine(FakeBinding(app, messenger))}catch(_:Exception){}
+            TransferDecisive.reader=null
+        }
+    }
+    @Test fun installUninstallWiresReader() {        assertEquals(null,TransferDecisive.reader)
         TransferDecisiveEvidence.install()
         try {assertTrue(TransferDecisive.reader is TransferDecisiveEvidence)}
         finally {TransferDecisiveEvidence.uninstall()}
