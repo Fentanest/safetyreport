@@ -472,6 +472,12 @@ prefs keep transferring as today (no contract change).
   (review F6 P3-3) a secure catalog value is never written as plaintext to a file: it is copied inside the
   secure storage under the quarantine-scoped key `sr_transfer_quarantine_v1:<quarantine id>:<key>` (copy read
   back and compared before the record is written) and the quarantine record names that key, never the value;
+  (review F6 P3-C) those secure copies are part of the quarantine and follow its retention: never deleted and
+  never read back as input, like the quarantined files — the record names them, so deleting one would leave the
+  record pointing at nothing. They stay Keystore-protected, are bounded (one set per quarantine, one quarantine
+  per transfer), never move again (T1 excludes the secure-storage files) and go only with the app's data. The keys
+  record is format 2 only (prefs values + secure copy names); native refuses any other format, so a record that
+  carries a secure value can never be written;
   with no shared file present (D248) T3 quarantines and resets only those shared catalog keys; then start a new
   installation genesis (existing allocators only, NEW genesis record, never-bound ledger) and the
   map-tab link flow. **Quarantined files are not "retained secure/exchange/history" or residue for
