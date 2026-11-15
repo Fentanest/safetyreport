@@ -405,6 +405,96 @@
         "acceptedWithBoundTraceCount": 0,
         "acceptedWithoutFingerprintCount": 0
       }
+    },
+    {
+      "id": "CS25",
+      "name": "t_old_source_d2d_all_files",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "copy every app file except no-backup (old source without rules)",
+        "first start of the new release"
+      ],
+      "expect": {
+        "transferredInDetected": true,
+        "quarantinedFamilyDeletedCount": 0,
+        "faultCount": 0,
+        "autoLinkCount": 0,
+        "newGenesisRecords": 1
+      }
+    },
+    {
+      "id": "CS26",
+      "name": "t_new_source_d2d_rules",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "device-transfer with T1 rules (shared family excluded)",
+        "first start"
+      ],
+      "expect": {
+        "quarantineCount": 0,
+        "newGenesisRecords": 1
+      }
+    },
+    {
+      "id": "CS27",
+      "name": "t_not_for_c_with_bound_or_inflight",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "copied DB with C mismatch but native ledger bound or an in-flight op"
+      ],
+      "expect": {
+        "transferredInDetected": false
+      }
+    },
+    {
+      "id": "CS28",
+      "name": "t_not_on_read_failure",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "fail each native/no-backup read in turn"
+      ],
+      "expect": {
+        "transferredInDetected": false,
+        "absentFromReadFailureCount": 0
+      }
+    },
+    {
+      "id": "CS29",
+      "name": "t_quarantine_crash_resume",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "kill before manifest / mid-move / after move",
+        "restart"
+      ],
+      "expect": {
+        "sameQuarantineResumed": true,
+        "doubleGenesisCount": 0,
+        "quarantinedFilesReadAsInputCount": 0
+      }
+    },
+    {
+      "id": "CS30",
+      "name": "t_not_for_same_phone_d244",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same-phone v2.7.5 never-bound row with legacyRowFingerprint + pre-4.9 DB"
+      ],
+      "expect": {
+        "transferredInDetected": false,
+        "routedTo": "D244"
+      }
     }
   ],
   "killsMutations": [

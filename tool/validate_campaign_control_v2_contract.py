@@ -98,6 +98,12 @@ legacy_row = old_defs['observationReply']['properties'].pop('legacyRow')
 assert legacy_row['anyOf'] == [{'const': 'v275_never_bound'}, {'type': 'null'}]
 assert 'legacyRow' not in old_defs['observationReply']['required']
 assert asset_digest(old_defs['observationReply']) == baseline['changedDefinitions']['observationReply']['originalSha256']
+# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence).
+codes = old_defs['error']['properties']['code']['enum']
+assert codes[-1] == 'Busy' and codes.count('Busy') == 1
+codes.pop()
+assert asset_digest(old_defs['error']) == baseline['changedDefinitions']['error']['originalSha256']
+assert validator.is_valid({'code': 'Busy', 'accepted': None, 'retryable': True})
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
 # original handle branch before the unchanged-core compatibility digest.
 cancel_args = old_defs['args_cancelUnaccepted']

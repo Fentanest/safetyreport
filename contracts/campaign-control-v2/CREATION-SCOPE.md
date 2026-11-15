@@ -199,7 +199,7 @@ valid control/UUID/source continuation (ExistingVerified).
 | Native bind commit,response lost | Reobserve same original native operation/result;do not mint scope/op,D or set phase backward. |
 | A: SQL receipt-only backup restored on same phone | Missing original external pair/install/file/op identity→Fresh0. New install ID or recreated record cannot stamp it local. (F5) ExistingVerified only when the native ledger is ALREADY bound to this exact D/incarnation (continuity). A never-bound ledger never makes a v2-receipt DB without its local paired record ExistingVerified; its first binding requires §4's local record path. Otherwise verified recovery/Fault. |
 | C: other-phone DB or external receipt copied | Installation identity+managed target/file/op mismatch→Fresh0. Even SQL/external copied together must not replace local install identity or be auto-enrolled. |
-| B: actual app-data deletion/reinstall,new DB | Only genuinely new full namespace+no retained secure/exchange/history allows original creator to allocate/reuse current install ID and NEW genesis record. Restored SQL is A/C,not B. No recommendation to clear user data. OS/keychain survival needs real-device check. |
+| B: actual app-data deletion/reinstall,new DB | (F6) Files quarantined by T3 with a manifest are not retained history. Only genuinely new full namespace+no retained secure/exchange/history allows original creator to allocate/reuse current install ID and NEW genesis record. Restored SQL is A/C,not B. No recommendation to clear user data. OS/keychain survival needs real-device check. |
 | Legacy v1/no receipt, native ledger ALREADY bound to this exact D/incarnation (R1) | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. A healthy but never-bound control row is NOT this row. |
 | Actual legacy D228 input | Only original legacy identity+ALL required reads success+no other history/current receipt/artifact. No current-v2/record loss,unreadable or restored receipt waiver. Keep original intake before own adoption changes. |
 | (F3, R1) Pre-4.9 DB (no receipt, no OWNER record), EMPTY control file (D228 input), first selection | Via D228 adoption (or existing verification/recovery when any trace exists). The adoption creates the FIRST record slot for that logical store with origin=legacy_empty_exception, creationOperationId=adoptionOperationId, bound to the intake digest instead of preOpenInventory, then ACTIVATING→SQL v2 adoption receipt(phase activated)→external ACTIVATED→first bind. This is not FreshCreation and not a retroactive creation receipt; ordinary open/migration still attaches nothing. |
@@ -251,16 +251,39 @@ shared creator/receipt DTO/unsupported build handling remains explicit,not presu
 (F9) iOS release-blocking (same standing as D227 DEFERRED_IOS, but NOT the D227
 deferral itself): iOS first binding is unavailable until the Swift identity/record/
 activation path passes CS01–13 on iOS.
-(F6, USER DECISION PENDING — release-blocking) Android D2D (targetSdk≥31) ignores
-allowBackup=false. The shared community family (community.db, -wal/-shm/-journal,
-PublishPaths siblings) transfer policy MUST be fixed explicitly (dataExtractionRules
-device-transfer + fullBackupContent), and the resulting new-phone outcome MUST be a
-defined user path, not an unexplained permanent Fault. (R3) The new-phone outcome is its
-own row (decision pending), NOT B: even when the shared family is excluded, D2D carries
-personal DB/prefs traces while secure storage becomes unreadable, so it is never a
-genuine new namespace. Choosing between (a) excluding the shared family and (b) keeping
-it with a user-confirmed shared restart is a product decision (D243 design under study);
-it is pending and no decision row is written here. Until decided this is release-blocking.
+(F6, D245) **Transferred-in shared files = new install; server restore is the NEXT release.**
+Android D2D (targetSdk≥31) ignores allowBackup=false, and source-side rules never bind transfers
+from older app versions, so this release decides at RUNTIME (T2–T4). The personal DB and ordinary
+prefs keep transferring as today (no contract change).
+- T1 Transfer policy (newer sources): Android `dataExtractionRules` `<device-transfer>` excludes the
+  shared family generated from intake-source-coverage (community.db + every registered sibling
+  incl. -wal/-shm/-journal and PublishPaths journal/journal.tmp/stage/lock, registered shared files)
+  and the secure-storage file; noBackup stays OS-excluded. The exclusion list is generated from the
+  catalog, not hand-written.
+- T2 TRANSFERRED_IN (positive evidence only): after strict intake, the shared family has content
+  AND either (a) EVERY registered native/no-backup family read succeeded and is Absent, or (b) the C
+  row holds (installation/managed target/op identity mismatch) and the native ledger is never-bound
+  with no pending/in-flight operation. An unreadable/partial native or no-backup read is never
+  Absent and follows the existing Fault/recovery rows. T2 is evaluated before D228/F3/D244.
+- T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
+  manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
+  reset the shared prefs/meta/secure catalog keys recorded in the manifest; then start a new
+  installation genesis (existing allocators only, NEW genesis record, never-bound ledger) and the
+  map-tab link flow. **Quarantined files are not "retained secure/exchange/history" or residue for
+  the new installation.** No Fault, no auto-link, no ExistingVerified, no enrollment of copied
+  receipts/records (C row unchanged). The quarantine I/O is a 4.8 §7 coverage row under the record
+  owner's lease; a crash resumes the same quarantine (manifest first), never a second genesis.
+- T4 Personal account-change catalog rows (official_account_change_phase/restart/pending,
+  .exchange*) present at T2 are never silently reset; OWNER-defined explained state. Personal reports
+  are never quarantined.
+- D244 boundary: a same-phone upgrade user holds the native control row in no-backup (never moved
+  by D2D) with its first-open `legacyRowFingerprint`; that is never T2(a), and a pre-4.9 local DB
+  without receipt is never the C row of T2(b). Such input stays on the D244/D228/§5 rows. Only
+  positive transfer evidence routes to T.
+- Server restore (D243) is the NEXT release (D245) — outside this contract; no restore row here.
+- Release-blocking real-device item: whether a v2.7.5 user who never linked has app-created
+  no-backup entries (bounds T2(a) misclassification), and the D2D simulation on S20 (old-source with
+  all files, new-source with rules) → T → quarantine → new install → map-tab link.
 
 ## 7. Ownership / first vertical evidence / no new control wire
 
@@ -293,7 +316,11 @@ genesis (F1);CS15 D228 crash between the adoption boundary and intake persist, a
 another allocator between intake reads and the boundary → reused, not history (F2/R2);
 CS16 pre-4.9 upgrade in three inputs: empty control file → first link succeeds and every
 cut resumes the same adoption; valid never-bound v2.7.5 row → D244 path (CS21–CS24); v1
-receipt → not D228 (F3/R1);CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces →
+receipt → not D228 (F3/R1);CS25 old-source D2D (all files copied, no-backup empty) → T: quarantine+new genesis, no Fault;
+CS26 new-source D2D (shared excluded by T1) → new genesis, no quarantine;CS27 C + bound ledger or
+in-flight op → existing rows, not T;CS28 native/no-backup read failure → not T (Fault/recovery);
+CS29 crash before manifest / mid-move / after move → same quarantine resumes, no double genesis;
+CS30 same-phone D244 upgrade row → not T (D244 path);CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces →
 first link on the original row, row not deleted/overwritten;CS22 one trace (any single OWNER/
 native/shared trace) → rejected;CS23 any required read failure → rejected;CS24 bound trace
 (boundDbUuid/bootstrapVerified/reset/candidate stamp, or fingerprint missing/shape other) →

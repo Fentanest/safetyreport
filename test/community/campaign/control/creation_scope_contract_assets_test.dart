@@ -15,7 +15,7 @@ void main() {
     expect((catalog['sources'] as List).length, 68);
     expect(scope['remainingGates'], isNotEmpty);
     final cases = vectors['cases'] as List;
-    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 24; i++) 'CS${i.toString().padLeft(2, '0')}']);
+    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 30; i++) 'CS${i.toString().padLeft(2, '0')}']);
     expect(cases.every((c) => c['android'] == 'ACTUAL_REQUIRED_NOT_RUN'), isTrue);
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
@@ -35,6 +35,11 @@ void main() {
     expect(e('CS22')['acceptedWithAnyTraceCount'], 0);
     expect(e('CS23')['acceptedWithReadFailureCount'], 0);
     expect(e('CS24')['acceptedWithBoundTraceCount'], 0);
+    // F6/D245 runtime T: copied shared files are quarantined (never deleted/linked) and never read as input.
+    expect(e('CS25')['quarantinedFamilyDeletedCount'], 0);
+    expect(e('CS28')['absentFromReadFailureCount'], 0);
+    expect(e('CS29')['doubleGenesisCount'], 0);
+    expect(e('CS30')['routedTo'], 'D244');
     expect(e('CS17')['firstBindCount'], 0);
     expect(e('CS18')['bindingRewrittenCount'], 0);
     expect(e('CS19')['programRefReplacedCount'], 0);

@@ -3185,7 +3185,8 @@
             "CompletionRequired",
             "CompletionMismatch",
             "CompletionPending",
-            "CompletionUnavailable"
+            "CompletionUnavailable",
+            "Busy"
           ]
         },
         "accepted": {
@@ -5503,7 +5504,8 @@
     "CompletionRequired",
     "CompletionMismatch",
     "CompletionPending",
-    "CompletionUnavailable"
+    "CompletionUnavailable",
+    "Busy"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -6864,6 +6866,10 @@
       "observationReply": {
         "originalSha256": "fc2baf4023fa504fe6ab6ed4ef9080006f3a9b00131a1892c2fe0d2a6e8c301f",
         "rule": "optlink-4.9 D244: only an optional properties.legacyRow added; strip it to compare"
+      },
+      "error": {
+        "originalSha256": "2237cb1d75c0d4d90cafbbffeb45ad8c05353f879631b5a7a29f0a6d811eba55",
+        "rule": "optlink-4.9: only error code 'Busy' appended (awaitBootstrapAvailability W3 fence: another wait generation of this session pending); strip it to compare"
       }
     }
   },
@@ -6899,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "88861a20dea5665281a960e0c36225591896a7767523695c1e31af29573f9736",
+      "catalogSha256": "0e1a29ad1c5bb55630298ff9e7ad71156e99cd88790613dc1f88a86d6bfcb9ff",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7994,7 +8000,13 @@
           "no_discard_after_attempts",
           "same_waiterId_generation"
         ]
-      }
+      },
+      "errors": [
+        "Busy",
+        "Retired",
+        "CompletionUnavailable",
+        "Invalid"
+      ]
     },
     "recoverySourceCoverageRows": 6,
     "coverageWaiting": "INCOMPLETE_release_blocking",

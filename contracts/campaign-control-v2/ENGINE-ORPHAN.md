@@ -254,7 +254,8 @@ reclaim released > 0", which misses another claimant's or A's own late release).
      with a different waiterId, is `Retired` and registers nothing; a late old request can
      never become a fresh waiter or overwrite the newer result. A higher generation is
      accepted only after the slot's outcome exists (consumed by the gateway); while the
-     slot is pending it is `Busy`. The fence is the single monotone number per session
+     slot is pending it is `Busy` (error code `Busy`, added to the error enum for this
+     lifecycle only; it means "another wait generation of this session is still pending"). The fence is the single monotone number per session
      (bounded), not a history of IDs.
    - **Dart attempts (W3-b):** the gateway keeps the logical waiter (generation/waiterId)
      apart from delivery attempts; a replaced attempt's late success or error (including
@@ -413,6 +414,7 @@ permanent WAITING is never reported as D236 repaired or same-process recovery do
 | creator/publication writes (PublishNoReplace journal) | app_file_storage file queue + publish journal (OWNER) | storage owner left its `detachAfterQueue` barrier AND journal op terminal/resumable by the original op id |
 | OWNER no-backup creation record transitions (CREATION-SCOPE PREPARED…ACTIVATED) | app_file_storage file queue under original target lock, bound to the same controlBootstrap/controlRecoverySource lease | transition fsync+read-back complete and queue drained; a durable phase is never rolled back by seal/orphan rollback |
 | native installation ID strict read (CREATION-SCOPE §2) | **read-only result fenced/discarded** | same conditions as the read-only rows: no side write, no continuation starting a write through another channel |
+| T3 transferred-in quarantine move + manifest (CREATION-SCOPE F6/D245) | app_file_storage file queue under the record owner's lease | manifest durable and move complete (or resumed by the same manifest); queue drained; never rolled back by seal/orphan rollback |
 
 The two "read-only result fenced/discarded" rows never record that a file handle or lease
 closed because the source was lost; any source step with a side effect moves to a
