@@ -56,18 +56,20 @@ void backgroundTaskDispatcher() {
     onTaskStopped: (task, _) async {
       if (isRetiredCommunityWork(task)) return;
       await stopLegacyTask(
-        disposalDone: () async =>
-            (await legacyOwnedDisposal(broker: OwnershipBroker.engine).done)
-                .complete,
+        disposalDone: () =>
+            legacyOwnedDisposalDone(broker: OwnershipBroker.engine),
       );
     },
   );
 }
 
-/// Test seam for the owned disposal operation of a legacy task (production: the CONTROL operation).
+/// Test seam: awaits the legacy task's owned disposal and reports whether it ACTUALLY completed
+/// (production: the CONTROL operation's `done`, which succeeds only on actual completion).
 @visibleForTesting
-OwnedControlDisposalOperation Function({OwnershipBroker? broker})
-legacyOwnedDisposal = beginOwnedControlDisposal;
+Future<bool> Function({OwnershipBroker? broker}) legacyOwnedDisposalDone =
+    _legacyOwnedDisposalDone;
+Future<bool> _legacyOwnedDisposalDone({OwnershipBroker? broker}) async =>
+    (await beginOwnedControlDisposal(broker: broker).done).complete;
 
 /// Persisted product tasks are retired before auth registration, logs or DB I/O.
 /// The engine is handed back only after the original owned cleanup actually completed (true, false and
@@ -80,8 +82,7 @@ Future<bool> runLegacyBackgroundTask(String task) async {
   return completeLegacyTask(
     dispatch: () =>
         broker.runOwnedSource(() => dispatchFixedBackgroundTask(task)),
-    disposalDone: () async =>
-        (await legacyOwnedDisposal(broker: broker).done).complete,
+    disposalDone: () => legacyOwnedDisposalDone(broker: broker),
     onDispatchError: (error) => RuntimeDiagnostics.emit(
       RuntimeDiagEvent.channel,
       RuntimeDiagStage.error,
