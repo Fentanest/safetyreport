@@ -1,3 +1,9 @@
+## 2026-11-15 — 생성 범위 §5: D228·D244·D246 adoption 판정 (CONTROL)
+
+- `judgeLegacyAdoption`: native `status.legacyRow`(native가 첫 open 지문에서 계산한 값만), native read 4개(D244 중립 규칙은 native가 적용), OWNER read 10개와 원 `meta.db_incarnation` 값, F6 이전·격리 manifest 근거를 합쳐 판정한다. 결과는 D228(빈 제어 파일), D244(v2.7.5 never-bound 행), D246(v2.7.5가 쓴 incarnation, D 유지) 가운데 하나이고, wire kind는 모두 `legacy_empty_exception_D228`이다.
+- 읽기 실패·형식 오류는 어느 key든 먼저 거절하고(absent로 내리지 않음), 양성 흔적은 하나만 있어도 거절한다. 지문 없는 incarnation, 이전 흔적, 같은 값이 든 manifest도 거절한다. 받아들인 경우 보고 read set은 14개 모두 absent이고 계약 schema로 검증한다.
+- 판정 시험 54건 통과. 변이 4종(manifest 무시, 지문 없는 incarnation 수용, 읽기 실패를 absent로, D246 F6 검사 생략)을 모두 검출했다. 실제 native 지문·`legacyRow`(Kotlin 갈래)와 OWNER inspection 연결 수직 시험은 아직 돌리지 않았다.
+
 ## 2026-11-15 — 생성 범위 §4: 활성화 순서와 첫 bind 동결 (CONTROL)
 
 - `activateThenFirstBind`: OWNER 원 guard 아래에서 ACTIVATING 고정(native binding) → SQL activated → 외부 ACTIVATED 순서를 강제한다. 둘 다 activated로 다시 읽힌 뒤에만 첫 native bind 콜백을 열고, bind가 끝나면 성공이든 실패든 guard를 푼다. §5 끊김 지점(ACTIVATING에서 SQL 전, SQL 뒤 외부 전, ACTIVATED 고정)은 같은 기록을 앞으로 이어 간다. 다른 binding·연산·D, 생성 미완료, 순서를 알 수 없는 상태는 bind 없이 거절한다.
