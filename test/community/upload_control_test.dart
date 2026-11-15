@@ -430,13 +430,16 @@ void main() {
     expect(h.requests.length, 1, reason: '시각 전에는 깨지 않는다');
     expect(controller.scheduledAt, due);
     h.now = due!.add(const Duration(seconds: 1));
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    // The controller's wake is a real Timer (about 2.5s here; measured 2.6~5.4s
+    // under parallel load). Wait for the condition itself; the generous cap
+    // only turns a real hang into a failure, it is not a performance budget.
+    final deadline = DateTime.now().add(const Duration(seconds: 90));
     while (await h.row(id) != null && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     controller.stop();
     expect(await h.row(id), isNull, reason: '재시도 시각이 되면 새 수집 없이 복구한다');
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('midnight success does not block later recovery', () async {
     final first = await h.capture('R1');
