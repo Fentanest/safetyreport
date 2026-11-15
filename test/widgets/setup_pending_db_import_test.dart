@@ -245,6 +245,17 @@ void main() {
       for (final f in dbDir.listSync()) {
         f.deleteSync(recursive: true);
       }
+      // OWNER: a NEW community store needs its original creation record under a
+      // confirmed root, which a host test has no platform root for
+      // (rootUnavailable). Create it here with an explicit test root, as OWNER's
+      // own tests do, and close it; the import's default open then reopens the
+      // existing file (no root needed), like a phone after its first start.
+      final community = '${dbDir.path}/community.db';
+      await CommunityStore.open(
+        path: community,
+        scopeRoot: '${dbDir.path}/creation-scope',
+      );
+      await CommunityStore.closeForTest(community);
     });
   }
 
