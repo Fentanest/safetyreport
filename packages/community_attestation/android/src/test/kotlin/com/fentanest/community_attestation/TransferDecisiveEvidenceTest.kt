@@ -203,6 +203,13 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferLedger.NEVER_BOUND,it.read().ledger)
         }
     }
+    @Test fun zeroByteBaseWithJournalIsUnreadable() {
+        World().use {
+            File(it.root,"campaign_control_v1.db").writeBytes(ByteArray(0))
+            File(it.root,"campaign_control_v1.db-journal").writeBytes(ByteArray(64))
+            assertEquals(TransferLedger.UNREADABLE,it.read().ledger)
+        }
+    }
     @Test fun installUninstallWiresReader() {        assertEquals(null,TransferDecisive.reader)
         TransferDecisiveEvidence.install()
         try {assertTrue(TransferDecisive.reader is TransferDecisiveEvidence)}

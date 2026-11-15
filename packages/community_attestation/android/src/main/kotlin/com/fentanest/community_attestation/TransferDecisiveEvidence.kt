@@ -80,7 +80,13 @@ private fun TransferDecisiveEvidence.ledgerState(root:File,scratch:File):Transfe
     try { if(file.canonicalFile.name!=file.name)return TransferLedger.UNREADABLE } catch(e:java.io.IOException){return TransferLedger.UNREADABLE}
     if(!file.exists())return TransferLedger.NEVER_BOUND
     if(!file.isFile)return TransferLedger.UNREADABLE
-    if(file.length()==0L)return TransferLedger.NEVER_BOUND
+    if(file.length()==0L) {
+        // An empty main file with non-empty WAL/journal siblings is a torn family:
+        // undecidable without guessing, never Absent. (Empty siblings are harmless.)
+        val torn=listOf("-wal","-journal").map {File(file.path+it)}.any {it.exists() && (!it.isFile || it.length()>0)}
+        if(torn)return TransferLedger.UNREADABLE
+        return TransferLedger.NEVER_BOUND
+    }
     val copy=try {copyDbFamily(file,scratch)} catch(e:Exception){return TransferLedger.UNREADABLE}
     try {
         SQLiteDatabase.openDatabase(copy.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
