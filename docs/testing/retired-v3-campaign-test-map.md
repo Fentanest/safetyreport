@@ -63,3 +63,16 @@ D185(캠페인·신고 유효성 검사 제거)·D206(동의 뒤 전체 동기�
 - `challenge/m1e_join_test.dart` 10개를 제거하고 store 수준 5개(트랜잭션 원자성·비SQL 거부·write-once·S4'·qack)는 유지했다. V3Upload는 d9ad53b2부터 join을 받지 않으며(`Object? challenge` 무시), 대응은 `v3/retired_product_upload_test`(정상 ACK이 옛 challenge 바이트는 보존하되 소비·queue 0, 폐지 envelope는 효과 전 `feature_retired`)이다.
 - `challenge/m1e_recovery_test.dart`의 온라인 경로 결합 1개만 제거하고 sweep 11개는 유지했다. sweep 운용자의 호출자 제거는 CONTROL의 폐지 runner 정리 몫이다.
 - `campaign/control/product_activation_test` 3개·`product_registry_test` 2개는 손대지 않았다. `CampaignSliceWiring`·slice runner의 CONTROL 소유 동작이며, 폐지 lane 위에서 slice가 retry를 잡지 못해 실패한다. 통합에서 CONTROL이 판정한다.
+
+## iOS v1 session flow 하네스 보존 (2026-11-15, D261)
+
+이번 출시는 Android(Google Play)만이다. iOS native 제어 v2는 D227 iOS B와 같은 iOS 출시 차단 항목이다
+(`contracts/campaign-control-v2/README.md` 「D227 iOS B — selected execution/release profile」의 DEFERRED_IOS 목록).
+`test/native/ios_campaign/session_flow.dart`는 Swift host(`protocol 1`, `campaign_control_v1` 채널)를
+`CampaignSliceWiring`(v1, `aec58c30`에서 폐지)으로 몰던 하네스라, Dart가 v2 채널만 쓰는 지금 설계로는 컴파일될 수 없다
+(`flutter analyze` undefined_identifier 5건). 원문은 `test/native/ios_campaign/.reference/session_flow.dart.reference`에
+byte 그대로 보존했고(cmp 확인), 이 파일만 부르던 `tool/ios_s2/run_review_host.py session-flow` 단계도 함께 뺐다.
+
+| 원 시험 | 처리 / 대응 |
+|---|---|
+| iOS v2 session flow (Swift native 제어+실제 SQLite+합성 인증: 로그인 확정→refresh→계정 전환→logout, auth_authority logged_out) | iOS native를 v2로 옮길 때 `AuthControlWiring.invoker` 위의 v2 하네스로 다시 작성한다. 그 전까지 **iOS 출시 차단(DEFERRED_IOS)**. Android에서 같은 요구(로그인 확정·refresh·계정 전환·logout·보호 진입/종료)는 `test/community/auth/auth_session_producer_test.dart`(확정·refresh·계정 전환·disconnect), `test/services/community_auth_service_test.dart`, `test/community/auth/auth_reset_producer_test.dart`(logout 단계), 실제 Kotlin host 위의 `test/services/notification_auth_entry_test.dart`·`test/staging/staging_auth_product_test.dart`가 값으로 지킨다. Android 통과를 iOS 통과로 옮겨 세지 않는다 |
