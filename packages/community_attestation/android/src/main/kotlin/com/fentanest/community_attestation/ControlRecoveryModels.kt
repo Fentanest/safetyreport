@@ -93,7 +93,7 @@ internal enum class RecoveryJournalPhase(val wire:String){PLANNED("planned"),ARC
 /** Metadata only. No caller path, account, HTTP body or guessed verification result. */
 internal data class RecoveryPlan(val recoveryId:String,val candidateEpoch:String,val stageBasename:String,val archiveOperation:String,
     val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val origin:RecoveryOrigin,
-    val phase:RecoveryJournalPhase=RecoveryJournalPhase.PLANNED,val candidateHash:String?=null,val approvalNonce:String?=null,val verifiedRevision:String?=null,val nativeAudit:String?=null) {
+    val phase:RecoveryJournalPhase=RecoveryJournalPhase.PLANNED,val candidateHash:String?=null,val approvalNonce:String?=null,val verifiedRevision:String?=null,val legacyEvidence:String?=null,val legacyProgram:String?=null,val nativeAudit:String?=null) {
     init {
         listOf(recoveryId,candidateEpoch,archiveOperation).forEach(::requireRecoveryUuid)
         require(stageBasename=="campaign_control_v1.db.stage-$recoveryId")
@@ -105,19 +105,21 @@ internal data class RecoveryPlan(val recoveryId:String,val candidateEpoch:String
         require(phase!=RecoveryJournalPhase.APPROVED || approvalNonce!=null)
     }
     fun json()=obj("format" to 1,"recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"stageBasename" to stageBasename,"archiveOperation" to archiveOperation,
-        "inventory" to JSONArray().apply {inventory.forEach {put(it.json())}},"continuity" to continuity?.json(),"origin" to origin.wire,"phase" to phase.wire,"candidateHash" to candidateHash,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision,"nativeAudit" to nativeAudit?.let {JSONObject(it)})
+        "inventory" to JSONArray().apply {inventory.forEach {put(it.json())}},"continuity" to continuity?.json(),"origin" to origin.wire,"phase" to phase.wire,"candidateHash" to candidateHash,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision,
+        "legacyEvidence" to legacyEvidence?.let {JSONObject(it)},"legacyProgram" to legacyProgram?.let {JSONObject(it)},"nativeAudit" to nativeAudit?.let {JSONObject(it)})
     companion object {
         fun planned(inventory:List<RecoveryFamilyPart>,continuity:RecoveryContinuity?,origin:RecoveryOrigin):RecoveryPlan {
             val id=uuid();return RecoveryPlan(id,uuid(),"campaign_control_v1.db.stage-$id",uuid(),inventory.toList(),continuity,origin)
         }
         fun parse(value:JSONObject):RecoveryPlan {
             require(value.number("format")==1L)
-            val exact=setOf("format","recoveryId","candidateEpoch","stageBasename","archiveOperation","inventory","continuity","origin","phase","candidateHash","approvalNonce","verifiedRevision","nativeAudit")
+            val exact=setOf("format","recoveryId","candidateEpoch","stageBasename","archiveOperation","inventory","continuity","origin","phase","candidateHash","approvalNonce","verifiedRevision","legacyEvidence","legacyProgram","nativeAudit")
             require(value.keys().asSequence().toSet()==exact)
             val parts=value.getJSONArray("inventory");require(parts.length()==4)
             fun nullable(k:String)=if(value.isNull(k))null else value.text(k)
+            fun canonicalOrNull(k:String)=if(value.isNull(k))null else canonical(value.getJSONObject(k))
             return RecoveryPlan(value.text("recoveryId"),value.text("candidateEpoch"),value.text("stageBasename"),value.text("archiveOperation"),(0 until parts.length()).map {RecoveryFamilyPart.parse(parts.getJSONObject(it))},
-                if(value.isNull("continuity"))null else RecoveryContinuity.parse(value.getJSONObject("continuity")),RecoveryOrigin.entries.single {it.wire==value.text("origin")},RecoveryJournalPhase.entries.single {it.wire==value.text("phase")},nullable("candidateHash"),nullable("approvalNonce"),nullable("verifiedRevision"),if(value.isNull("nativeAudit"))null else canonical(value.getJSONObject("nativeAudit")))
+                if(value.isNull("continuity"))null else RecoveryContinuity.parse(value.getJSONObject("continuity")),RecoveryOrigin.entries.single {it.wire==value.text("origin")},RecoveryJournalPhase.entries.single {it.wire==value.text("phase")},nullable("candidateHash"),nullable("approvalNonce"),nullable("verifiedRevision"),canonicalOrNull("legacyEvidence"),canonicalOrNull("legacyProgram"),if(value.isNull("nativeAudit"))null else canonical(value.getJSONObject("nativeAudit")))
         }
     }
 }

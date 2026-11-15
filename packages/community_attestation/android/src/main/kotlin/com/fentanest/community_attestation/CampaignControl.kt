@@ -79,16 +79,43 @@ internal object CampaignControl {
         failed?.let {throw ControlError(it)}
         instance?.let {return it}
         if(recovery?.blocksOrdinaryGet==true)throw ControlError("BootstrapRequired")
+        val app=context.applicationContext
+        val lock=try {owner ?: CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }.also {owner=it}}
+        catch(_:Exception){failed="Unavailable";throw ControlError("Unavailable")}
+        owner=lock
+        afterOwnerForTest?.invoke()
+        // K: pin the pre-open original intake (first open wins; every later observe
+        // reuses it) before any open/migration of the original family. A pending
+        // adoption/recovery plan routes to observe first instead of opening.
+        // Routing is state-dependent and never sticky: approval/journal progress
+        // must be able to unblock a later call in this same process.
+        val recoveryIo=ControlRecoveryIo(app,app.noBackupFilesDir){lock.storageProof().check()}
+        var probeForRouting:RecoveryProbeResult?=null
+        val pin=try {
+            ControlRecoveryOriginAudit(recoveryIo).load() ?: run {
+                val probe=ControlRecoveryProbe(recoveryIo).inspect()
+                probeForRouting=probe
+                ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(ControlRecoveryInventory(app,recoveryIo,probe).capture().also {it.intake()},probe.legacyRow))
+            }
+        }catch(e:ControlError){throw e}
+        catch(e:java.io.IOException){throw ControlError("Fault")}
+        catch(e:android.database.SQLException){throw ControlError("Fault")}
+        catch(e:java.sql.SQLException){throw ControlError("Fault")}
+        val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
+        if(retained!=null) {
+            if(!(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))throw ControlError("BootstrapRequired")
+        }else {
+            if(pin.legacyRow=="v275_never_bound")throw ControlError("BootstrapRequired")
+            // Empty (0-byte or eligible-shape) control input routes to observe first;
+            // a genuinely absent family is fresh genesis and opens normally.
+            val routing=probeForRouting
+            if(routing!=null && routing.kind==RecoveryProbeKind.NEEDS_SOURCE && routing.inventory.any {it.present})throw ControlError("BootstrapRequired")
+        }
         try {
-            val app=context.applicationContext
-            val lock=owner ?: CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }
-            owner=lock
-            afterOwnerForTest?.invoke()
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
             val quarantine=NativeStorage.quarantineFiles(app,file.path)
-            // No automatic reconstruction/quarantine moves while the recovery decision is pending.
-            // A missing main next to a recovery artifact is not a fresh installation.
-            if(quarantine.inspectBeforeOpen().status!="clean")throw ControlError("Fault")
+            // A completed preservation archive is expected lineage residue, not dirt.
+            if(quarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
             if(!file.exists() && listOf("-wal","-shm","-journal").any {File(file.path+it).exists()})throw ControlError("Fault")
             if(file.exists())inspectExistingControlReadOnly(file,lock)
             var opened:SQLiteDatabase?=null
