@@ -84,17 +84,28 @@ internal object CampaignControl {
         catch(_:Exception){failed="Unavailable";throw ControlError("Unavailable")}
         owner=lock
         afterOwnerForTest?.invoke()
+        // Quarantine first: a disputed directory is refused before any probe or
+        // pin write touches it (interrupted manifests stay byte-identical).
+        val recoveryIo=ControlRecoveryIo(app,app.noBackupFilesDir){lock.storageProof().check()}
+        try {
+            val earlyFile=File(app.noBackupFilesDir,"campaign_control_v1.db")
+            val earlyQuarantine=NativeStorage.quarantineFiles(app,earlyFile.path)
+            if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
+            if(!earlyFile.exists() && listOf("-wal","-shm","-journal").any {File(earlyFile.path+it).exists()})throw ControlError("Fault")
+        }catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
         // K: pin the pre-open original intake (first open wins; every later observe
         // reuses it) before any open/migration of the original family. A pending
         // adoption/recovery plan routes to observe first instead of opening.
         // Routing is state-dependent and never sticky: approval/journal progress
-        // must be able to unblock a later call in this same process.
-        val recoveryIo=ControlRecoveryIo(app,app.noBackupFilesDir){lock.storageProof().check()}
+        // must be able to unblock a later call in this same process. A FAULT
+        // family is never pinned (its open is about to fail; no adoption reads it).
         var probeForRouting:RecoveryProbeResult?=null
-        val pin=try {
-            ControlRecoveryOriginAudit(recoveryIo).load() ?: run {
+        var pin:OriginAuditPin?=null
+        try {
+            pin=ControlRecoveryOriginAudit(recoveryIo).load() ?: run {
                 val probe=ControlRecoveryProbe(recoveryIo).inspect()
                 probeForRouting=probe
+                if(probe.kind==RecoveryProbeKind.FAULT)return@run null
                 ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(ControlRecoveryInventory(app,recoveryIo,probe).capture().also {it.intake()},probe.legacyRow))
             }
         }catch(e:ControlError){throw e}
@@ -105,7 +116,7 @@ internal object CampaignControl {
         if(retained!=null) {
             if(!(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))throw ControlError("BootstrapRequired")
         }else {
-            if(pin.legacyRow=="v275_never_bound")throw ControlError("BootstrapRequired")
+            if(pin?.legacyRow=="v275_never_bound")throw ControlError("BootstrapRequired")
             // Empty (0-byte or eligible-shape) control input routes to observe first;
             // a genuinely absent family is fresh genesis and opens normally.
             val routing=probeForRouting
