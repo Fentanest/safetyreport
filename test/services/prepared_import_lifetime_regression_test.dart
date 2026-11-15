@@ -11,7 +11,13 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
+
+/// 시험용 티켓. override가 실제 claim을 우회하므로 값 내용은 쓰지 않는다.
+class _LifetimeTestTicket extends ImportOwnerTicket {
+  const _LifetimeTestTicket();
+}
 
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
@@ -56,7 +62,7 @@ void main() {
   test('applied import deletes only the app-owned preparation', () async {
     await PendingDbImportAction.save(ConvertServerDbAction(input.path));
     final outcome = await PendingDbImportAction.applyPending(
-      ticket: null,
+      ticket: const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
     );
     expect(outcome.status, PendingDbImportStatus.applied);
@@ -67,7 +73,7 @@ void main() {
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
-      ticket: null,
+      ticket: const _LifetimeTestTicket(),
       onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
     );
     expect(outcome.status, PendingDbImportStatus.discarded);
@@ -91,7 +97,7 @@ void main() {
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
-      ticket: null,
+      ticket: const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
     );
     expect(outcome.status, PendingDbImportStatus.kept);
@@ -107,7 +113,7 @@ void main() {
       await PendingDbImportAction.save(
         DetectAndApplyDbFileAction(original.path),
       );
-      await PendingDbImportAction.applyPending(ticket: null, onFailure: (_, _) async => null);
+      await PendingDbImportAction.applyPending(ticket: const _LifetimeTestTicket(), onFailure: (_, _) async => null);
       expect(original.readAsStringSync(), 'user');
     },
   );
@@ -163,7 +169,7 @@ void main() {
       '${databases.path}/standalone_reports.db.exchange.json',
     ).writeAsStringSync('unknown');
     await PendingDbImportAction.save(ConvertServerDbAction(input.path));
-    await PendingDbImportAction.applyPending(ticket: null, onFailure: (_, _) async => null);
+    await PendingDbImportAction.applyPending(ticket: const _LifetimeTestTicket(), onFailure: (_, _) async => null);
     expect(input.existsSync(), isTrue);
   });
 }

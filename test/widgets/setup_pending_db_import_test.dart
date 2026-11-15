@@ -12,12 +12,18 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/selfhost_client_fixture.dart';
 
 const _path = '/storage/emulated/0/Documents/mysafetyreport/server_db_1.db';
+
+/// 시험용 티켓. FLOW의 verifyForImport 민팅 자리를 대신한다.
+class _WidgetTestTicket extends ImportOwnerTicket {
+  const _WidgetTestTicket();
+}
 
 class _RecordingProvider extends ReportProvider {
   _RecordingProvider(this.events);
@@ -59,6 +65,8 @@ void main() {
       AppPrefsKeys.pendingDbImport: 'convert:$_path',
     });
     SetupScreen.standaloneLoginOverride = (u, p) async => events.add('login');
+    SetupScreen.mintImportTicketOverride =
+        () async => const _WidgetTestTicket();
     PendingDbImportAction.applyOverride = (action) async {
       attempts++;
       events.add('import#$attempts');
@@ -69,6 +77,7 @@ void main() {
 
   tearDown(() {
     SetupScreen.standaloneLoginOverride = null;
+    SetupScreen.mintImportTicketOverride = null;
     PendingDbImportAction.applyOverride = null;
   });
 

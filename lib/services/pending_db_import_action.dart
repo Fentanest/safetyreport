@@ -29,11 +29,19 @@ sealed class PendingDbImportAction {
   static Future<String?> _runApply(
     PendingDbImportAction action, {
     required ImportOwnerTicket? ticket,
-  }) =>
-      PreparedDbImports.applying(
-        action.path,
-        () => (applyOverride ?? (a) => a.apply(ticket: ticket))(action),
+  }) {
+    // 티켓 없이는 override든 실제 적용이든 돌지 않는다: 취소·만료·분실이면
+    // 진입부터 typed 거절로 onFailure(보류·다시 묻기)로 간다.
+    if (ticket == null) {
+      throw ForeignDatabaseException(
+        '카카오 로그인을 확인하지 못해 DB를 가져올 수 없어요. 다시 로그인한 뒤 시도해 주세요.',
       );
+    }
+    return PreparedDbImports.applying(
+      action.path,
+      () => (applyOverride ?? (a) => a.apply(ticket: ticket))(action),
+    );
+  }
 
   String encode();
 

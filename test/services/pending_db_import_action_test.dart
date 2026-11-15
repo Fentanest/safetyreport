@@ -1,7 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// 시험용 티켓. `_runApply`는 null 여부만 보고, 실제 claim은 override가
+/// 우회하므로 값 내용은 쓰지 않는다.
+class _UnitTestTicket extends ImportOwnerTicket {
+  const _UnitTestTicket();
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -99,9 +107,27 @@ void main() {
       expect(attempts, 0);
     });
 
-    test('success removes the action', () async {
+    test('null ticket rejects before the override runs', () async {
+      // 취소했는데 import#1 적용이 기록되면 안 된다: 티켓 없이는 override든
+      // 실제 적용이든 돌지 않고 typed 거절이 onFailure로 간다.
+      final errors = <Object>[];
       final outcome = await PendingDbImportAction.applyPending(
         ticket: null,
+        onFailure: (_, e) async {
+          errors.add(e);
+          return null;
+        },
+      );
+      expect(attempts, 0, reason: '티켓 없이는 override도 돌지 않는다');
+      expect(errors.single, isA<ForeignDatabaseException>());
+      expect(outcome.status, PendingDbImportStatus.kept);
+      expect(outcome.error, isA<ForeignDatabaseException>());
+      expect(await stored(), 'convert:/tmp/server_db_1.db');
+    });
+
+    test('success removes the action', () async {
+      final outcome = await PendingDbImportAction.applyPending(
+        ticket: const _UnitTestTicket(),
         onFailure: (_, _) async => fail('no failure expected'),
       );
       expect(outcome.status, PendingDbImportStatus.applied);
@@ -113,7 +139,7 @@ void main() {
       failUntil = 1;
       final asked = <String?>[];
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: null,
+        ticket: const _UnitTestTicket(),
         onFailure: (action, error) async {
           asked.add(await stored());
           expect(action.path, '/tmp/server_db_1.db');
@@ -130,7 +156,7 @@ void main() {
     test('discard removes the action', () async {
       failUntil = 99;
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: null,
+        ticket: const _UnitTestTicket(),
         onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
       );
       expect(outcome.status, PendingDbImportStatus.discarded);
@@ -141,7 +167,7 @@ void main() {
     test('no decision keeps the action for the next login', () async {
       failUntil = 99;
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: null,
+        ticket: const _UnitTestTicket(),
         onFailure: (_, _) async => null,
       );
       expect(outcome.status, PendingDbImportStatus.kept);
@@ -156,7 +182,7 @@ void main() {
         return null;
       };
       await PendingDbImportAction.applyPending(
-      ticket: null,
+      ticket: const _UnitTestTicket(),
       onFailure: (_, _) async => null,
     );
       expect(await stored(), 'copy:/tmp/newer.db');
