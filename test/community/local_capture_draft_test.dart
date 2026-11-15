@@ -143,6 +143,7 @@ void main() {
           .toList();
       expect(failed, hasLength(1), reason: '원래 오류를 진단에 한 번 남긴다');
       expect(failed.single, contains('"error":"sqlite"'));
+      expect(failed.single, contains('"code":"personal_save_mark_failed"'));
       expect(
         await CaptureRetryStore.captureRetryIds(
           File('${f.dir.path}/retry.json'),
@@ -459,7 +460,7 @@ void main() {
         ),
       );
       expect(
-        lines.where((l) => l.contains('"code":"store_unavailable"')),
+        lines.where((l) => l.contains('"code":"community_db_open_failed"')),
         hasLength(1),
         reason: '원래 오류를 진단에 남긴다',
       );
@@ -470,7 +471,7 @@ void main() {
       );
       expect(draft.hasKnownGrant, isFalse);
       expect(draft.sharingSettled, isFalse, reason: '연동 안 함으로 정하지 않는다');
-      expect(draft.sharingStopReason, 'store_unavailable');
+      expect(draft.sharingStopReason, 'community_db_open_failed');
     });
   });
 }

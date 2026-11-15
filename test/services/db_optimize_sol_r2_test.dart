@@ -524,6 +524,7 @@ void main() {
     final failed = lines.where((l) => l.contains('"stage":"error"')).toList();
     expect(failed, hasLength(1));
     expect(failed.single, contains('"error":"state"'));
+    expect(failed.single, contains('"code":"deferred_start_failed"'));
     final job = DbOptimizeState.jobForStatus()!;
     expect(
       (job['log'] as List).where(

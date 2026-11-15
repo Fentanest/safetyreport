@@ -701,11 +701,10 @@ void main() {
         detail['next_attempt_at'] =
             DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
         detail['hold_count'] = 1;
-        await store.db.update(
-          'raw_backfill_items',
-          {'state': 'hold', 'detail_json': jsonEncode(detail)},
-          where: "report_id='R1'",
-        );
+        await store.db.update('raw_backfill_items', {
+          'state': 'hold',
+          'detail_json': jsonEncode(detail),
+        }, where: "report_id='R1'");
       }
 
       await holdR1();
@@ -736,7 +735,15 @@ void main() {
       final failed = lines.where((l) => l.contains('"stage":"error"')).toList();
       expect(failed, hasLength(1), reason: '예약 실패를 진단에 한 번 남긴다');
       expect(failed.single, contains('"error":"platform"'));
-      expect(failed.single, contains('"code_ref"'));
+      expect(
+        failed.single,
+        contains('"code":"raw_backfill_wake_schedule_failed"'),
+      );
+      expect(
+        failed.single,
+        isNot(contains('"code_ref"')),
+        reason: '허용 목록의 이름으로 남는다',
+      );
       // lease는 풀려 다음 run이 들어올 수 있다.
       expect(
         await store.acquireLease(

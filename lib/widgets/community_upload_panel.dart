@@ -1,6 +1,10 @@
 import '../community/sharing/sharing_status.dart';
 import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/community_assembly.dart';
+import '../community/gate/community_gate.dart';
+import '../providers/report_provider.dart';
+import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
@@ -246,7 +250,8 @@ final class UploadPanelSharingReady extends UploadPanelSharing {
   final SharingStatusService service;
 }
 
-/// 판정 서비스가 설치되지 않았다. 진단에는 허용 code `store_unavailable`로 남긴다.
+/// 판정 서비스가 설치되지 않았다(앱 시작 때 공용 저장소를 열지 못함). '다시 보내기'를 누르면
+/// 앱 안에서 저장소를 다시 열어 시작과 같은 조립을 하고 이어서 보낸다(검수 3회차 P2).
 final class UploadPanelSharingUnavailable extends UploadPanelSharing {
   const UploadPanelSharingUnavailable();
 }
@@ -258,10 +263,15 @@ class CommunityUploadPanelHost extends StatefulWidget {
     this.serverClient,
     required this.sharing,
     this.loader = loadCommunityPanelData,
+    this.recover,
   });
 
   final CommunityServerUploadClient? serverClient;
   final UploadPanelSharing sharing;
+
+  /// 앱 안 회복. 비우면 제품 회복([CommunityAssembly.recoverInApp] — 앱의 게이트·공유 작업
+  /// 시작을 쓴다). 시험은 이 인자로 회복 결과를 넣는다.
+  final Future<CommunityRecovery> Function(BuildContext context)? recover;
   final Future<CommunityPanelData> Function({
     CommunityServerUploadClient? serverClient,
   })
@@ -306,25 +316,69 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     return _running || active.contains(data.rawBackfill?['state']);
   }
 
+  /// 지금 판정. 처음엔 위젯 값, 앱 안 회복 뒤에는 설치된 값을 다시 읽는다.
+  late UploadPanelSharing _sharing = widget.sharing;
+
+  @override
+  void didUpdateWidget(covariant CommunityUploadPanelHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sharing != widget.sharing) _sharing = widget.sharing;
+  }
+
   /// 업로드 쪽 기존 계약(`buildDefaultUploader`의 선택 인자)에 넘기는 값. 그 계약의
   /// 선택형은 UPLOAD 갈래 소유라 여기서는 형을 그대로 옮긴다.
-  SharingStatusService? get _serviceForUploader => switch (widget.sharing) {
+  SharingStatusService? get _serviceForUploader => switch (_sharing) {
     UploadPanelSharingReady(:final service) => service,
     UploadPanelSharingUnavailable() => null,
   };
 
-  /// '신고 내용 다시 보내기'. 판정이 없으면 막아 두지 않고 사유를 보인다. 실패도 보인다.
+  Future<CommunityRecovery> _recover() {
+    final override = widget.recover;
+    if (override != null) return override(context);
+    return CommunityAssembly.recoverInApp(
+      gate: context.read<CommunityGate>(),
+      startSharingWork: context.read<ReportProvider>().startSharingWork,
+    );
+  }
+
+  /// '신고 내용 다시 보내기'. 판정이 없으면 앱 안에서 회복해 이어서 보낸다. 회복하지 못하면
+  /// 실제 상태를 보인다(재시작을 처방하지 않는다). 보내기 실패도 보인다.
   Future<void> _retryRaw() async {
-    switch (widget.sharing) {
+    if (_sharing is UploadPanelSharingUnavailable) {
+      setState(() {
+        _running = true;
+        _notice = null;
+      });
+      final CommunityRecovery recovery;
+      try {
+        recovery = await _recover();
+      } finally {
+        if (mounted) setState(() => _running = false);
+      }
+      if (!mounted) return;
+      switch (recovery) {
+        case CommunityRecovered():
+          setState(() => _sharing = UploadPanelSharing.installed());
+        case CommunityStoreStillUnavailable():
+          setState(
+            () => _notice =
+                '휴대폰 안의 공유 저장소를 열지 못했어요. 신고 내용은 그대로예요. '
+                "문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+          );
+          return;
+        case CommunityRecoveryGateStorePresent():
+          setState(
+            () => _notice =
+                '공유 기능을 다시 준비하지 못했어요. 신고 내용은 그대로예요. '
+                "문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+          );
+          return;
+      }
+    }
+    switch (_sharing) {
       case UploadPanelSharingUnavailable():
-        RuntimeDiagnostics.emit(
-          RuntimeDiagEvent.channel,
-          RuntimeDiagStage.error,
-          code: 'store_unavailable',
-        );
-        setState(
-          () => _notice = '공유 기능을 준비하지 못해 지금은 다시 보낼 수 없어요. 앱을 다시 열어 주세요.',
-        );
+        // 회복했다고 했는데 설치된 판정이 없다: 조립 결과와 맞지 않는 상태를 드러낸다.
+        throw StateError('sharing_not_installed_after_recovery');
       case UploadPanelSharingReady(:final service):
         setState(() {
           _running = true;

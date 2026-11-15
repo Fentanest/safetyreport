@@ -17,8 +17,6 @@ import 'services/cache_hygiene.dart';
 import 'services/db_failure.dart';
 import 'services/notification_background.dart';
 import 'community/upload_hooks.dart';
-import 'community/cloud_availability.dart';
-import 'services/community_auth_config.dart';
 import 'widgets/cloud_delay_banner.dart';
 import 'services/client_compatibility.dart';
 import 'services/server_contract.dart';
@@ -60,7 +58,7 @@ import 'services/db_optimize_state.dart';
 import 'services/permission_service.dart';
 import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
-import 'community/community_wiring.dart';
+import 'community/community_assembly.dart';
 import 'community/gate/community_gate.dart';
 import 'community/sharing/sharing_assembly.dart';
 import 'community/sharing/sharing_recovery.dart';
@@ -70,7 +68,6 @@ import 'services/app_version.dart';
 import 'community/upload_pause.dart';
 import 'community/raw_backfill_runtime.dart';
 import 'widgets/sr_snack_bar.dart';
-import 'community/backfill_progress.dart';
 import 'community/notify/user_action_notifier.dart';
 import 'announcements/announcement_presenter.dart';
 import 'screens/update_required_screen.dart';
@@ -148,28 +145,11 @@ Future<void> _mainWithoutWorkLog() async {
   // 아래 네 준비는 서로 기다릴 필요가 없어 함께 기다린다(SQ-P12). 순서가 필요한 보안 저장소 확인과 DB 엔진 초기화는 위에서 먼저 끝냈다.
   // 각 단계의 실패 처리는 예전과 같다(카카오 세션 복원 실패만 시작을 멈춘다).
   final communityAuth = CommunityAuthService.instance;
-  final communityStoreFuture = CommunityStore.open().then<CommunityStore?>(
-    (store) {
-      unawaited(
-        SharedPreferences.getInstance().then(
-          (p) => p.remove('community_bootstrap_failure'),
-        ),
-      );
-      return store;
-    },
-    onError: (Object _) {
-      _bootstrapLogResult = WorkResult.bootstrapFailed;
-      unawaited(
-        SharedPreferences.getInstance().then(
-          (p) => p.setString(
-            'community_bootstrap_failure',
-            'community_db_open_failed',
-          ),
-        ),
-      );
-      return null;
-    },
-  );
+  // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함).
+  final communityStoreFuture = CommunityAssembly.openStore().then((store) {
+    if (store == null) _bootstrapLogResult = WorkResult.bootstrapFailed;
+    return store;
+  });
   await Future.wait<void>([
     // Standalone 하루 1회 로그인 점검(BackgroundLoginCheck). 등록/해제는 ReportProvider 가 모드에 따라 한다.
     () async {
@@ -195,11 +175,7 @@ Future<void> _mainWithoutWorkLog() async {
   await reportProvider.init();
   final preparedStore = await communityStoreFuture;
   if (preparedStore != null) {
-    CloudAvailability.shared = CloudAvailability(
-      preparedStore,
-      CommunityAuthConfig.fromEnvironment.supabaseUrl,
-    );
-    await CloudAvailability.shared!.deadline();
+    await CommunityAssembly.prepareStoreServices(preparedStore);
   }
   CommunityAuthLinkChannel.start((link) async {
     if (!reportProvider.isStandaloneDemo) {
@@ -257,21 +233,8 @@ Future<void> _mainWithoutWorkLog() async {
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
-    // 공유 상태 조립(FLOW 단일 입구): gate의 새 판정을 서버 확인으로 잇는다.
-    // 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
-    await installSharingScope(
-      store: communityStore,
-      requireFreshSharing: () => gate.requireFresh(),
-    );
-    // 조립된 서비스를 wire에 넘긴다 — wire가 설치·bind·starter를 붙인다.
-    // (먼저 wire하면 service가 없어 bind·starter가 빠진다.)
-    CommunityWiring.wire(
-      communityGate: gate,
-      store: communityStore,
-      assembledSharingStatus: SharingScope.service,
-    );
-    // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
-    unawaited(BackfillProgress.report(communityStore, start: true));
+    // 공유 조립(시작). 시작 때 열지 못했으면 공유 카드가 같은 함수로 앱 안에서 회복한다.
+    await CommunityAssembly.assembleSharing(store: communityStore, gate: gate);
   }
   unawaited(WorkLog.initialize());
   runApp(
