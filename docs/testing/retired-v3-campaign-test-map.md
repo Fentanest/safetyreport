@@ -76,3 +76,17 @@ byte 그대로 보존했고(cmp 확인), 이 파일만 부르던 `tool/ios_s2/ru
 | 원 시험 | 처리 / 대응 |
 |---|---|
 | iOS v2 session flow (Swift native 제어+실제 SQLite+합성 인증: 로그인 확정→refresh→계정 전환→logout, auth_authority logged_out) | iOS native를 v2로 옮길 때 `AuthControlWiring.invoker` 위의 v2 하네스로 다시 작성한다. 그 전까지 **iOS 출시 차단(DEFERRED_IOS)**. Android에서 같은 요구(로그인 확정·refresh·계정 전환·logout·보호 진입/종료)는 `test/community/auth/auth_session_producer_test.dart`(확정·refresh·계정 전환·disconnect), `test/services/community_auth_service_test.dart`, `test/community/auth/auth_reset_producer_test.dart`(logout 단계), 실제 Kotlin host 위의 `test/services/notification_auth_entry_test.dart`·`test/staging/staging_auth_product_test.dart`가 값으로 지킨다. Android 통과를 iOS 통과로 옮겨 세지 않는다 |
+
+## 실스택 수직 시험 live_stack_test 정리 (2026-11-15)
+
+`test/community/live_stack_test.dart`는 기본 실행에서 건너뛰는 실제 로컬 스택 시험이다(지도 레포
+`scripts/integration/compose_supabase.mjs`로 만든 일회용 합성 Supabase `ci0926-int`+mock Kakao). 2026-11-15 일회용 스택으로
+실행했다. 원문은 `test/community/.reference/live_stack_test.dart.reference`에 byte 그대로 보존했다(cmp 확인).
+
+- 시험 2(동의문 정본·해시 동의·게이트 통과)와 시험 3(GoTrue identity의 카카오 회원번호·옛 세션 보충)은 유지했다. 4bc266f3이
+  setUp에 인증 프로토콜 어댑터(MethodChannel 목)를 넣은 뒤 이 파일은 시험 바인딩을 초기화하지 않아 실행하면 바로 실패했다(기본
+  skip이라 드러나지 않음). 바인딩을 초기화하고 바인딩의 HTTP 차단만 걷어 고쳤고, 일회용 스택에서 2/2 PASS.
+
+| 원 시험 | 처리 / 대응 |
+|---|---|
+| standalone capture → upload ACK → public → manifest → remote revoke blocks | v3 전환 뒤 업로더는 `V3AppRuntime` 경로이고(Play Integrity 증명, `v3CloudProject` 설정 필요) 시험은 옛 원장 `private.community_ingest_events`를 단언해 요구 모양이 바뀌었다. 폐지. 앱 쪽 부분 요구는 기본 실행의 가짜 서버 시험이 지킨다: ACK·영수증·공개 = `v3/upload_test`('signed upload durable ACK/receipt and restart loss', 'wrong ACK never commits; wrong receipt cannot publish'), `v3/normal_app_runtime_test`('... obtains actual ACK and receipt'); 철회 뒤 차단 = `upload_background_test`('explicit refusal (consent revoked · re-login needed) is recorded and the context is turned off'). **실제 서버와의 끝단 연결(업로드 ACK → 공개 → manifest → 원격 철회 차단)을 v3 경로로 지키는 기본 실행 시험은 없다 → S20 실기기 E2E(스테이징, Play Integrity)에서 확인 — 출고 전 필수.** |
