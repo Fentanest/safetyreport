@@ -4,7 +4,7 @@
   "document": "CREATION-SCOPE.md §6 T2/T3 (D248), catalog prefs.shared_access (D249)",
   "scan": {
     "tool": "tool/prefs_key_inventory.py",
-    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD, and the in-flight release branches feat/optlink-owner 37f51008, feat/optlink-flow 89ff131d, hotfix/2.7.6-upload f50b7a1c, feat/optlink-backfill-scope 3497c85c, fix/engine-orphan-dart ef7a4bbb",
+    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD, and the in-flight release branches feat/optlink-owner 37f51008, feat/optlink-flow 89ff131d, hotfix/2.7.6-upload f50b7a1c, feat/optlink-backfill-scope 3497c85c, fix/engine-orphan-dart ef7a4bbb and 073f7afc (E2)",
     "rule": "every key/pattern the scan finds in ANY scanned revision is listed here; the validator re-scans the working tree and fails on any unlisted key, pattern, unresolved call site or native prefs file"
   },
   "classes": {
@@ -966,6 +966,16 @@
       "sites": [
         "android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:267@30ad44d6"
       ]
+    },
+    {
+      "key": "secureStorageUnreadableStarts",
+      "match": "exact",
+      "class": "app",
+      "reason": "보안 저장소 확인 불가로 끝난 연속 앱 시작 횟수(D256 탈출구, 정상으로 읽히면 지움, 값은 횟수뿐)",
+      "sites": [
+        "lib/services/app_prefs_keys.dart:29@073f7afc",
+        "lib/services/secure_storage_migration.dart:238@073f7afc"
+      ]
     }
   ],
   "unresolvedSites": [
@@ -1324,6 +1334,127 @@
       "reason": "파일 저장 안내 표식(export_storage_notice, staging은 별도 이름; _automatic_seen/_automatic_pending/_ios_saved)",
       "sites": [
         "packages/app_file_storage/lib/src/public_files.dart:64@30ad44d6"
+      ]
+    },
+    {
+      "site": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt|getSharedPreferences|keyFile",
+      "class": "secure_storage",
+      "carries": [
+        "file:FlutterSecureKeyStorage",
+        "file:FlutterSecureKeyStorage:FlutterSecureStorage",
+        "file:FlutterSecureKeyStorage:staging"
+      ],
+      "reason": "D256 검수 P1 열쇠 확인: 이 저장 공간·플러그인 대체 위치의 감싼 AES 키 항목이 있는지만 읽음(값 복호화 0)",
+      "sites": [
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:59@073f7afc"
+      ]
+    },
+    {
+      "site": "lib/services/transfer_intake_runner.dart|get|k",
+      "class": "shared",
+      "carries": [
+        "exact:communityOwnerQuarantined",
+        "exact:community_access_revision_v1",
+        "exact:community_bootstrap_failure",
+        "exact:community_client_account_lock_v1",
+        "exact:community_gate_cache_v1",
+        "exact:community_midnight_offset_seconds_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_schedule_failure",
+        "exact:community_server_consent_lock",
+        "exact:community_update_requirement_v1",
+        "exact:setup_progress.done",
+        "exact:setup_progress.last",
+        "exact:setup_progress.rejected",
+        "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_selected_v1",
+        "exact:user_action.gate_action",
+        "exact:user_action.items",
+        "exact:user_action.items_scope",
+        "exact:user_action.official_action",
+        "exact:user_action.writer_superseded",
+        "exact:user_action_alert",
+        "exact:work_log_writer_failure",
+        "prefix:attestation_issue_v3:",
+        "prefix:diagnostics_health_override:",
+        "prefix:diagnostics_health_pending:",
+        "prefix:diagnostics_last_attempt:",
+        "prefix:diagnostics_quota:",
+        "prefix:diagnostics_retry:",
+        "prefix:user_action.last_day.",
+        "prefix:user_action.last_scope.",
+        "prefix:v3_corr:"
+      ],
+      "reason": "F6 T-c: 생성된 transferSharedPrefsKeys(공유 catalog 키)만 원값 기록",
+      "sites": [
+        "lib/services/transfer_intake_runner.dart:185@073f7afc"
+      ]
+    },
+    {
+      "site": "lib/services/transfer_intake_runner.dart|remove|k",
+      "class": "shared",
+      "carries": [
+        "exact:communityOwnerQuarantined",
+        "exact:community_access_revision_v1",
+        "exact:community_bootstrap_failure",
+        "exact:community_client_account_lock_v1",
+        "exact:community_gate_cache_v1",
+        "exact:community_midnight_offset_seconds_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_schedule_failure",
+        "exact:community_server_consent_lock",
+        "exact:community_update_requirement_v1",
+        "exact:setup_progress.done",
+        "exact:setup_progress.last",
+        "exact:setup_progress.rejected",
+        "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_selected_v1",
+        "exact:user_action.gate_action",
+        "exact:user_action.items",
+        "exact:user_action.items_scope",
+        "exact:user_action.official_action",
+        "exact:user_action.writer_superseded",
+        "exact:user_action_alert",
+        "exact:work_log_writer_failure",
+        "prefix:attestation_issue_v3:",
+        "prefix:diagnostics_health_override:",
+        "prefix:diagnostics_health_pending:",
+        "prefix:diagnostics_last_attempt:",
+        "prefix:diagnostics_quota:",
+        "prefix:diagnostics_retry:",
+        "prefix:user_action.last_day.",
+        "prefix:user_action.last_scope.",
+        "prefix:v3_corr:"
+      ],
+      "reason": "F6 T-c: 기록 뒤 같은 공유 catalog 키만 초기화(개인 키 무접촉, D245)",
+      "sites": [
+        "lib/services/transfer_intake_runner.dart:217@073f7afc"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt|getSharedPreferences|it",
+      "class": "shared",
+      "carries": [
+        "file:UserActionPublication",
+        "file:attestation_spike",
+        "file:community_native_work"
+      ],
+      "reason": "F6 T3: 격리로 옮긴 공유 prefs 파일의 메모리 캐시 비우기",
+      "sites": [
+        "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt:307@073f7afc"
+      ]
+    },
+    {
+      "site": "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt|getSharedPreferences|name",
+      "class": "shared",
+      "carries": [
+        "file:UserActionPublication",
+        "file:attestation_spike",
+        "file:community_native_work"
+      ],
+      "reason": "F6 T3 재개: 초기화 뒤 다시 생긴 같은 이름의 공유 prefs 파일이 비었는지 확인(충돌 판정)",
+      "sites": [
+        "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/TransferQuarantine.kt:295@073f7afc"
       ]
     }
   ],

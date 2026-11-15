@@ -1373,7 +1373,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "675671954c5021952e5a4b84872a133573babc43ee79185b00007fdc2ea1c191",
+    "documentSha256": "32e70bae6fb0f454342b7a108467540cee885c26008466b2fe0b10e0615ff6c1",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1666,7 +1666,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "f5634dfd78af9d64b5806aa91683ec24e819a5cce12b19268e93b7d73c92834a",
+        "sha256": "cbc29c012f844acd2c2240f2d80154f984d096d2a7d4cffd5b6e4b07148087ff",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],
