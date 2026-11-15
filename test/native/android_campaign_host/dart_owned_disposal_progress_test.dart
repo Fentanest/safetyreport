@@ -10,6 +10,7 @@ import 'package:safetyreport/community/campaign/control/control_v2_transport.dar
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
 import '../../support/auth_product_host_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -53,6 +54,7 @@ void main() {
         try {
           expect(
             (await AuthControlBootstrap(
+              firstBind: FixtureFirstBind(),
               client: client,
               newId: controlV2NewNonce,
               bootstrapDb: () async => AuthProductHostFixture.dbUuid,
@@ -150,6 +152,7 @@ void main() {
       );
       try {
         await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: client,
           newId: controlV2NewNonce,
           bootstrapDb: () async => AuthProductHostFixture.dbUuid,

@@ -26,6 +26,7 @@ import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/services/worker_finish.dart';
 import '../../support/auth_product_host_fixture.dart';
 import '../../support/control_v2_native_process.dart';
+import '../../support/fixture_first_bind.dart';
 
 const _work = MethodChannel('com.fentanest.mysafetyreport/community_work');
 const _codec = StandardMethodCodec();
@@ -306,6 +307,7 @@ void main() {
           broker.observeWorkerReady(await readWorkerReady(_work));
           final session = broker.bindWorkerSession(WorkerMode.legacy)!;
           final bootstrap = await AuthControlBootstrap(
+            firstBind: FixtureFirstBind(),
             client: client,
             newId: controlV2NewNonce,
             bootstrapDb: () async => AuthProductHostFixture.dbUuid,
@@ -496,6 +498,7 @@ void main() {
       try {
         await host.control({'op': 'progress_subscribe'});
         await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: client,
           newId: controlV2NewNonce,
           bootstrapDb: () async => AuthProductHostFixture.dbUuid,

@@ -69,19 +69,19 @@ final class FileCreationIdentityReader implements CreationIdentityReader {
       final raw = await recordFile.readAsString();
       final parsed = CreationScopeRecord.decode(raw);
       if (parsed == null) {
-        return const CreationIdentityMalformed('creation_record_malformed');
+        return const CreationIdentityMalformed('creation_malformed');
       }
       decoded = parsed;
     } catch (e) {
       return CreationIdentityUnreadable(e);
     }
     if (decoded['logicalStore'] != canonical) {
-      return const CreationIdentityMalformed('creation_record_foreign');
+      return const CreationIdentityMalformed('creation_foreign');
     }
     final op = decoded['creationOperationId'];
     final db = decoded['dbUuid'];
     if (op is! String || op.isEmpty || db is! String || db.isEmpty) {
-      return const CreationIdentityMalformed('creation_record_malformed');
+      return const CreationIdentityMalformed('creation_malformed');
     }
     // SQL receipt v2 cross-check (same genesis binding). 영수증 문제는
     // 값으로 돌려준다 — 던지지 않는다(P1).

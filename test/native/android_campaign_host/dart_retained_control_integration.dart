@@ -12,6 +12,7 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../support/control_v2_native_process.dart';
+import '../../support/fixture_first_bind.dart';
 
 const _uuid = '30000000-0000-4000-8000-000000000002';
 void main() {
@@ -84,6 +85,7 @@ void main() {
     await directory.delete(recursive: true);
   });
   Future<ControlBootstrapResult> bootstrap() => AuthControlBootstrap(
+    firstBind: FixtureFirstBind(),
     client: client,
     broker: broker,
     newId: controlV2NewNonce,

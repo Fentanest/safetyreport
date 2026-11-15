@@ -19,6 +19,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/worker_finish.dart';
 import '../../support/auth_product_host_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -119,6 +120,7 @@ void main() {
     Completer<void>? release,
   }) async {
     final result = await AuthControlBootstrap(
+      firstBind: FixtureFirstBind(),
       client: native.client,
       newId: controlV2NewNonce,
       bootstrapDb: () async {

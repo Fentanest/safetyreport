@@ -18,6 +18,7 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
+import '../../support/fixture_first_bind.dart';
 
 const _hostId = 'abcdef12';
 const _rid = 7;
@@ -192,6 +193,7 @@ void main() {
       var opened = 0;
       ControlBootstrapResult? done;
       final run = AuthControlBootstrap(
+        firstBind: FixtureFirstBind(),
         client: client,
         newId: controlV2NewNonce,
         bootstrapDb: () async {

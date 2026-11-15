@@ -9,6 +9,9 @@ import '../campaign/control/ownership.dart';
 import 'auth_commit_fence.dart';
 import 'auth_control_bootstrap.dart';
 import 'auth_control_sharing.dart';
+import 'bootstrap_first_bind.dart';
+import '../creation_activation_port.dart';
+import '../creation_identity_reader.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 
 Future<ControlReply> _original(
@@ -788,6 +791,9 @@ void registerM1fAuthProduct({
         final result = await AuthControlBootstrap(
           client: client,
           newId: newUuidV4,
+          // D253: the first bind reads the creation record of the store this bootstrap opened (already open by
+          // the time the bind runs), under the creation root that store was opened with.
+          firstBind: _OpenedStoreFirstBind(open),
           bootstrapDb: () async {
             if (old == null) {
               return AuthControlWiring.ensureDbIncarnation(await open());
@@ -847,4 +853,33 @@ void registerM1fAuthProduct({
       throw AuthControlInstallationWait('native_Unavailable', error);
     }
   };
+}
+
+/// CREATION-SCOPE §4 first bind for the product gateway: [ActivationFirstBind] with OWNER's file port and reader
+/// for the community store that `bootstrapDb` opened (same path, same creation root).
+final class _OpenedStoreFirstBind implements BootstrapFirstBind {
+  const _OpenedStoreFirstBind(this._store);
+  final Future<CommunityStore> Function() _store;
+
+  @override
+  Future<T> bind<T>({
+    required String capability,
+    required String dbUuid,
+    required Future<Map<String, Object?>> Function() nativeStatus,
+    required Future<T> Function() verify,
+  }) async {
+    final store = await _store();
+    return ActivationFirstBind(
+      owner: FileCreationActivationPort(scopeRoot: store.creationScopeRoot),
+      identity: FileCreationIdentityReader(
+        logicalStore: store.path,
+        scopeRoot: store.creationScopeRoot,
+      ),
+    ).bind<T>(
+      capability: capability,
+      dbUuid: dbUuid,
+      nativeStatus: nativeStatus,
+      verify: verify,
+    );
+  }
 }

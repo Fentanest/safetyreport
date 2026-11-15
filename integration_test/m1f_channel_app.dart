@@ -29,6 +29,7 @@ import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/services/retired_community_work.dart';
 import 'package:safetyreport/services/worker_finish.dart' show readWorkerReady;
 import 'package:workmanager/workmanager.dart' show ExistingWorkPolicy;
+import '../test/support/fixture_first_bind.dart';
 
 class _Offline extends HttpOverrides {
   @override
@@ -346,6 +347,7 @@ Future<void> communityBackgroundMain() async {
       // store opened here is a related resource closed by the owned closure.
       await broker.runOwnedSource(() async {
         final boot = await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: CampaignControlClient(
             controlV2MethodChannelInvoker(),
             newRequestId: controlV2NewNonce,
@@ -819,6 +821,7 @@ Future<void> main() async {
         _check(initial.code == 'Recovering', 'fresh state ${initial.code}');
         final before = _opens;
         final result = await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: c,
           broker: broker,
           newId: controlV2NewNonce,
@@ -1801,6 +1804,7 @@ Future<void> main() async {
         bindSharing(active: true);
         final before = _opens;
         final result = await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: c,
           broker: broker,
           newId: controlV2NewNonce,

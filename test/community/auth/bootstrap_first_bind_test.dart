@@ -141,16 +141,17 @@ void main() {
   );
 
   for (final (name, read, reason) in <(String, CreationIdentityRead, String)>[
-    ('absent', const CreationIdentityAbsent(), 'creation_record_absent'),
+    ('absent', const CreationIdentityAbsent(), 'creation_absent'),
     (
       'unreadable',
       CreationIdentityUnreadable(StateError('io')),
-      'creation_record_unreadable',
+      'creation_unreadable',
     ),
     (
       'malformed',
-      const CreationIdentityMalformed('v1'),
-      'creation_record_malformed',
+      // The reader's specific reason passes through unchanged (port vocabulary).
+      const CreationIdentityMalformed('creation_binding_mismatch'),
+      'creation_binding_mismatch',
     ),
     (
       'another D',
@@ -178,36 +179,27 @@ void main() {
   }
 
   test(
-    'an already bound native ledger is not a first activation: refused before any guard',
+    'native already bound to this D (Recovering, contract R1 ExistingVerified): one verify, no activation, no record read',
     () async {
-      await expectLater(
-        bind(present, bound: _db),
-        throwsA(
-          isA<CreationActivationRefused>().having(
-            (e) => e.reason,
-            'reason',
-            'native_already_bound',
-          ),
-        ),
-      );
-      expect(log, isEmpty);
+      expect(await bind(const CreationIdentityAbsent(), bound: _db), 'Ready');
+      expect(log, ['verify'], reason: 'no guard, no transition; the record is not needed');
     },
   );
 
   test(
-    "today's product strategy is the direct verify only (product path unchanged until integration)",
+    'native bound to another D: refused before any guard or verify',
     () async {
-      var verified = 0;
-      final out = await const DirectFirstBind().bind<String>(
-        capability: 'cap-1',
-        dbUuid: _db,
-        nativeStatus: () => throw StateError('not read'),
-        verify: () async {
-          verified++;
-          return 'Ready';
-        },
+      await expectLater(
+        bind(present, bound: '77777777-7777-4777-8777-777777777777'),
+        throwsA(
+          isA<CreationActivationRefused>().having(
+            (e) => e.reason,
+            'reason',
+            'native_bound_other_db',
+          ),
+        ),
       );
-      expect((out, verified), ('Ready', 1));
+      expect(log, isEmpty);
     },
   );
 }

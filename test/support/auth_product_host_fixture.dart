@@ -3,6 +3,7 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'control_v2_native_process.dart';
+import 'fixture_first_bind.dart';
 
 /// Real typed v2 grant/receipt/SQLite fixture. A before-call hook may inject a
 /// transport failure, never a successful grant or an expected native result.
@@ -38,6 +39,7 @@ final class AuthProductHostFixture {
     final fixture = await createUnbound();
     try {
       final result = await AuthControlBootstrap(
+        firstBind: FixtureFirstBind(),
         client: fixture.client,
         bootstrapDb: () async => dbUuid,
         newId: controlV2NewNonce,

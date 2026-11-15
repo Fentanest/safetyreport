@@ -42,10 +42,10 @@ class AuthControlBootstrap {
     required this.bootstrapDb,
     required this.newId,
     OwnershipBroker? broker,
-    this.firstBind = const DirectFirstBind(),
+    required this.firstBind,
   }) : broker = broker ?? client.broker;
 
-  /// CREATION-SCOPE §4: becomes REQUIRED ([ActivationFirstBind]) at integration; see bootstrap_first_bind.dart.
+  /// CREATION-SCOPE §4 (D253): the first native bind goes through [ActivationFirstBind] only.
   final BootstrapFirstBind firstBind;
   final CampaignControlClient client;
   final Future<String> Function()? bootstrapDb;
@@ -257,12 +257,17 @@ class AuthControlBootstrap {
           return ControlConsumption.cleanupConfirmed;
         },
       );
-      op.closeIntent = confirm;
+      // The verify intent becomes this operation's close intent only when it is actually sent. A first bind that
+      // refuses before verifying (CREATION-SCOPE §4, D253) must leave nothing for cleanup to "resolve": otherwise
+      // cleanup would execute this never-sent verify and bind native to a D the first bind refused.
       final confirmed = await firstBind.bind(
         capability: capability!,
         dbUuid: uuid,
         nativeStatus: () => client.transport.status(),
-        verify: () => client.execute(confirm),
+        verify: () {
+          op.closeIntent = confirm;
+          return client.execute(confirm);
+        },
       );
       if (confirmed.code != 'Ready') {
         broker.markCleanupPending(op, 'bootstrap_not_verified');

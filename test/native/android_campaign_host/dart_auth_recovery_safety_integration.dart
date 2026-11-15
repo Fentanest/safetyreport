@@ -15,6 +15,7 @@ import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/v3/product_authority.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import '../../support/control_v2_native_process.dart';
+import '../../support/fixture_first_bind.dart';
 
 const _db = '30000000-0000-4000-8000-000000000041';
 void main() {
@@ -122,6 +123,7 @@ void main() {
   Future<void> seedExistingVerifiedDb() async {
     await sharing.markSharingSelected();
     final boot = await AuthControlBootstrap(
+      firstBind: FixtureFirstBind(),
       client: client,
       bootstrapDb: () async => _db,
       newId: controlV2NewNonce,

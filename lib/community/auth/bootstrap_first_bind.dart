@@ -1,20 +1,10 @@
-// optlink-4.9 CREATION-SCOPE §4 (Opus-dart `activateThenFirstBind`, integration ecbce26e): the original bootstrap
-// gateway's FIRST native bind runs only after the OWNER record and SQL receipt are both ACTIVATED.
-//
-// Integration plan (preparation commit; the product path is unchanged until then):
-// - `AuthControlBootstrap.firstBind` becomes REQUIRED and the product wiring passes [ActivationFirstBind] with the
-//   OWNER implementations of [CreationActivationPort] and [CreationIdentityReader]; [DirectFirstBind] (today's
-//   direct `bootstrapDbVerified`) is deleted in the same change. There is no runtime fallback between the two.
-// - The port types are the CONTROL declarations in `campaign/control/creation_activation.dart`. OWNER's
-//   `lib/community/creation_activation_port.dart` (feat/optlink-owner 8cb283fc:154-170) declares the same names and
-//   signatures for [CreationActivationPort], [OwnerCreationGuard] and [CreationActivationRefused] only; at integration
-//   OWNER keeps only its implementation (`implements` the CONTROL declarations) and its duplicate declarations are
-//   removed — this file then needs no import change.
-// - [CreationIdentityReader] (below) is a NEW interface with no OWNER counterpart yet: OWNER has to implement it
-//   (strict read of its creation record + SQL receipt v2). Until it exists, [ActivationFirstBind] cannot be wired.
-// - RELEASE BLOCKED until that wiring: `tool/release_gate_first_bind.py` exits 1 while [DirectFirstBind] exists in
-//   lib/ or `firstBind` is optional. CS07/CS09/CS18 stay INCOMPLETE until the OWNER implementation runs on the
-//   actual adapter.
+// optlink-4.9 CREATION-SCOPE §4 (D253): the original bootstrap gateway's FIRST native bind runs only through
+// [ActivationFirstBind] — after the OWNER record and SQL receipt are both ACTIVATED (`activateThenFirstBind`).
+// `AuthControlBootstrap.firstBind` is required and there is no direct-verify fallback (`tool/release_gate_first_bind.py`).
+// The OWNER implementations are FileCreationActivationPort and FileCreationIdentityReader; refusal reasons use the
+// port's vocabulary (creation_absent / creation_unreadable / creation_malformed / creation_foreign, plus the
+// reader's specific reasons such as creation_binding_mismatch, passed through unchanged).
+import '../campaign/control/control_v2_codec.dart';
 import '../campaign/control/creation_activation.dart';
 
 /// OWNER's strict read of the CURRENT creation record of the community logical store (closed result). The values
@@ -68,18 +58,6 @@ abstract interface class BootstrapFirstBind {
   });
 }
 
-/// Today's product behaviour (direct verify). Deleted at integration together with making firstBind required.
-final class DirectFirstBind implements BootstrapFirstBind {
-  const DirectFirstBind();
-  @override
-  Future<T> bind<T>({
-    required String capability,
-    required String dbUuid,
-    required Future<Map<String, Object?>> Function() nativeStatus,
-    required Future<T> Function() verify,
-  }) => verify();
-}
-
 /// §4: OWNER identity (required) → binding from the original native observation → ACTIVATING → SQL activated →
 /// external ACTIVATED → only then the first bind. Anything but a present, matching identity is a typed refusal
 /// and nothing is sent.
@@ -95,24 +73,33 @@ final class ActivationFirstBind implements BootstrapFirstBind {
     required Future<Map<String, Object?>> Function() nativeStatus,
     required Future<T> Function() verify,
   }) async {
+    // The original native observation decides first. A ledger already bound to THIS D (e.g. Recovering of an
+    // existing install) is contract row R1 ExistingVerified: the one verify, no activation, no record needed.
+    // Bound to another D is refused. Only a never-bound ledger takes the creation-record activation.
+    final status = await nativeStatus();
+    ControlV2Contract.instance.validate('observationReply', status);
+    final bound = status['boundDbUuid'];
+    if (bound != null) {
+      if (bound == dbUuid) return verify();
+      throw const CreationActivationRefused('native_bound_other_db');
+    }
     final read = await identity.readCurrent();
     final present = switch (read) {
       CreationIdentityPresent() => read,
       CreationIdentityAbsent() => throw const CreationActivationRefused(
-        'creation_record_absent',
+        'creation_absent',
       ),
       CreationIdentityUnreadable() => throw const CreationActivationRefused(
-        'creation_record_unreadable',
+        'creation_unreadable',
       ),
-      CreationIdentityMalformed() => throw const CreationActivationRefused(
-        'creation_record_malformed',
-      ),
+      CreationIdentityMalformed(:final reason) =>
+        throw CreationActivationRefused(reason),
     };
     if (present.dbUuid != dbUuid) {
       throw const CreationActivationRefused('creation_db_mismatch');
     }
     final binding = NeverBoundLedgerBinding.fromNativeStatus(
-      await nativeStatus(),
+      status,
       creationOperationId: present.creationOperationId,
       dbUuid: dbUuid,
     );

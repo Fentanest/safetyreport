@@ -169,7 +169,7 @@ String newUuidV4([Random? random]) {
 }
 
 class CommunityStore {
-  CommunityStore._(this.db, this.path);
+  CommunityStore._(this.db, this.path, {this.creationScopeRoot});
 
   /// Borrow an existing connection for SQL helpers. No open/migration, UUID,
   /// session or permission is created; the caller retains connection ownership.
@@ -177,6 +177,11 @@ class CommunityStore {
 
   final Database db;
   final String path;
+
+  /// The creation-scope root this store was opened with (tests pass an explicit root; the product uses the
+  /// platform's confirmed root, null here). The first bind reads this store's creation record under the same
+  /// root (D253).
+  final String? creationScopeRoot;
   static final Map<String, Future<CommunityStore>> _open = {};
 
   /// `path` 를 주지 않으면 앱 DB 폴더의 `community.db`. 테스트는 databaseFactory(ffi)·임시 경로를 준다.
@@ -247,7 +252,7 @@ class CommunityStore {
           await d.execute('PRAGMA synchronous=FULL');
         },
       );
-      final store = CommunityStore._(db, resolved);
+      final store = CommunityStore._(db, resolved, creationScopeRoot: scopeRoot);
       try {
         await store._migrate(
           resolved: resolved,
