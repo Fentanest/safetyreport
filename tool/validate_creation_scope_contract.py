@@ -121,9 +121,14 @@ assert 'consent_revoked' not in cn['denials'] and 'revoke_pending' not in cn['de
 assert all(x.startswith('V275:') for x in cn['v275Sources']) and 'No server change' in ' '.join(cn['serverRelation'].split())
 assert cs['CS21']['acceptedConsentedNotLinked'] is True and cs['CS31']['acceptedConsentedNotLinked'] is True
 for k in ['CS22','CS32']:
-    for f in ['acceptedWithLinkTraceCount','acceptedWithUploadTraceCount','acceptedWithConsentG1OrRevokeCount','acceptedWithUnknownConsentKeyCount']: assert cs[k][f]==0,(k,f)
+    for f in ['acceptedWithLinkTraceCount','acceptedWithUploadTraceCount','acceptedWithConsentSeedResetOrRevokeCount','acceptedWithUnknownConsentKeyCount']: assert cs[k][f]==0,(k,f)
+    assert not any('last_g1 or' in s for s in [r for r in v['cases'] if r['id']==k][0]['steps'])
 assert cs['CS23']['acceptedWithConsentHistoryReadFailureCount']==0 and cs['CS34']['acceptedWithConsentHistoryReadFailureCount']==0
 assert '(D252, user decision)' in d and 'Server relation (206, from code reading only' in d
+# S1: server-only connection → accepted, first link only via user-confirmed takeover (never automatic).
+assert 'user-confirmed takeover' in cn['serverOnlyConnection'] and '(S1) A v2.7.5 install whose server registration succeeded' in d
+for k in ['CS21','CS31']: assert cs[k]['serverOnlyConnectionLinkedByUserConfirmedTakeover'] is True and cs[k]['automaticTakeoverCount']==0
+assert not any('user-only' in g for g in a['remainingGates'])
 assert any(g.startswith('Real device (release-blocking, D252)') for g in a['remainingGates'])
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']

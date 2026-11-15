@@ -278,6 +278,12 @@ every link, upload and revoke trace reads absent (catalog `intakeValueRules.cons
   `attestation_issue_v3:*`, native attestation key/sequence/issuance; revoke — no context row, `consent_revoked`,
   `revoke_pending`, a blocked outbox, local_revoke/suspended or a `revoked` consent state; any other value, unknown key
   or read failure.
+- (S1) A v2.7.5 install whose server registration succeeded but whose local write never happened (the server
+  holds an active connection, the phone holds no link trace) is accepted under D252 like any other. Its first
+  registration in the new version gets writer_conflict (community-auth official_account_binding.sql:102-109) and
+  continues only through the existing user-confirmed takeover path (community_gate.dart:2669-2680 and 2784
+  `takeover: true` @30ad44d6), which supersedes that server-only connection. No upload was possible through it
+  (its connection secret never reached the phone), so nothing is lost or duplicated; no automatic takeover.
 - Server relation (206, from code reading only; no server change is part of this contract):
   After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active
   consent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding
@@ -463,7 +469,7 @@ CS30 same-phone D244 upgrade row → not T (D244 path);CS25 variant: the new pho
 community_install.id/work logs itself → still T, first selection links;CS21 variants: a `bootstrap`
 key left by v2.7.5's last process → accepted, and the native approval notice actually passes;
 CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → the actual first selection, Kakao login, consent and first link keep that D (Q3) (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted; D252 variant: Kakao login + consent record only, link/upload 0 → accepted);CS32 one
-upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task, the post-revoke state with no context row (Q1); D252 variants: one link trace, one upload trace, a consent record with last_g1/local_revoke, an unknown consent-history key → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
+upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task, the post-revoke state with no context row (Q1); D252 variants: one link trace, one upload trace, a consent record with g1_seeded/reset_completed_at/local_revoke, an unknown consent-history key → rejected; S1 variant: server-only active connection → accepted, first link via user-confirmed takeover only);CS33 other-origin incarnation (lineage elsewhere, manifest,
 transfer evidence, no D244 fingerprint) → rejected;CS34 any required read failure → rejected;CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces → the actual first selection, Kakao login, consent and
 first link (own writes are expected transitions, Q3) on the original row, row not deleted/overwritten (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted; D252 variant: Kakao login + consent record only, link/upload 0 → accepted);CS22 one trace (any single OWNER/
 native/shared trace) → rejected;CS23 any required read failure → rejected;CS24 bound trace

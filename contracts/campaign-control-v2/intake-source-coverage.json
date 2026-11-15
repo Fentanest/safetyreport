@@ -1372,7 +1372,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "7d46eb8dfbe4895c7b4930a868676f4be4cdcd71a24b470e090a2f6108661169",
+    "documentSha256": "0266106000dade7434bc5676bf653b8f576830c6481b8d6bcb97b1894839cdff",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1432,7 +1432,7 @@
       "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter",
       "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader",
       "Release HEAD prefs scan (Q2, release-blocking): run tool/prefs_key_inventory.py --check --root <release worktree> (or --rev <release HEAD>) against contracts/campaign-control-v2/prefs-key-classification.json; unclassified keys, call sites and native prefs files must be 0 on the actual release code (the contract-branch check only scans this branch's lib/)",
-      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked; credentials are user-only",
+      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked",
       "D252 OWNER reader: consentedNotLinked values (secure session/consent history shape, setup_progress stages, extended gate/denial/context values) on the actual adapter, with every link/upload/revoke trace still read; CS21/CS31 D252 variants on the actual adapter"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
@@ -1991,7 +1991,8 @@
           "V275:lib/community/gate/community_gate.dart:1829",
           "V275:lib/community/gate/community_gate.dart:2522"
         ],
-        "serverRelation": "After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active\nconsent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding\n(official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the\ngrant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment\n(community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing\nre-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,\nno device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict\nneeds an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op\nwithout an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),\nso adoption registers the user's own official dataset key under the existing official-account checks. No server\nchange is part of this contract; production policy values decide whether a re-consent screen appears."
+        "serverRelation": "After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active\nconsent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding\n(official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the\ngrant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment\n(community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing\nre-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,\nno device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict\nneeds an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op\nwithout an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),\nso adoption registers the user's own official dataset key under the existing official-account checks. No server\nchange is part of this contract; production policy values decide whether a re-consent screen appears.",
+        "serverOnlyConnection": "(S1) server active connection with no local link trace: accepted under D252; first registration gets writer_conflict and continues only via the existing user-confirmed takeover (V275/30ad44d6 community_gate.dart:2669-2680, 2784); no upload possible through it, no automatic takeover"
       }
     }
   }

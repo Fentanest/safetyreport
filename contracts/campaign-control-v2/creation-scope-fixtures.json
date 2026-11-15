@@ -361,7 +361,8 @@
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
         "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
-        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0"
+        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
+        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -373,7 +374,9 @@
         "acceptedWithOnlyAppStartNativeWork": true,
         "ownAdoptionWritesReadAsTraceCount": 0,
         "firstLinkByActualFlow": true,
-        "acceptedConsentedNotLinked": true
+        "acceptedConsentedNotLinked": true,
+        "serverOnlyConnectionLinkedByUserConfirmedTakeover": true,
+        "automaticTakeoverCount": 0
       }
     },
     {
@@ -388,7 +391,7 @@
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
         "variants (D251): one executed run, one unknown task/unique name",
         "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
-        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with last_g1 or local_revoke, an unknown consent-history key"
+        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with g1_seeded, reset_completed_at or local_revoke (last_g1 alone is D252-neutral, S3), an unknown consent-history key"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -400,8 +403,8 @@
         "acceptedAfterRevokeWithoutContextRowCount": 0,
         "acceptedWithLinkTraceCount": 0,
         "acceptedWithUploadTraceCount": 0,
-        "acceptedWithConsentG1OrRevokeCount": 0,
-        "acceptedWithUnknownConsentKeyCount": 0
+        "acceptedWithUnknownConsentKeyCount": 0,
+        "acceptedWithConsentSeedResetOrRevokeCount": 0
       }
     },
     {
@@ -550,7 +553,8 @@
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
         "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
-        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0"
+        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
+        "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -560,7 +564,9 @@
         "acceptedWithOnlyAppStartNativeWork": true,
         "ownAdoptionWritesReadAsTraceCount": 0,
         "firstLinkByActualFlow": true,
-        "acceptedConsentedNotLinked": true
+        "acceptedConsentedNotLinked": true,
+        "serverOnlyConnectionLinkedByUserConfirmedTakeover": true,
+        "automaticTakeoverCount": 0
       }
     },
     {
@@ -574,7 +580,7 @@
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
         "variants (D251): one executed run, one unknown task/unique name",
         "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
-        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with last_g1 or local_revoke, an unknown consent-history key"
+        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with g1_seeded, reset_completed_at or local_revoke (last_g1 alone is D252-neutral, S3), an unknown consent-history key"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -586,8 +592,8 @@
         "acceptedAfterRevokeWithoutContextRowCount": 0,
         "acceptedWithLinkTraceCount": 0,
         "acceptedWithUploadTraceCount": 0,
-        "acceptedWithConsentG1OrRevokeCount": 0,
-        "acceptedWithUnknownConsentKeyCount": 0
+        "acceptedWithUnknownConsentKeyCount": 0,
+        "acceptedWithConsentSeedResetOrRevokeCount": 0
       }
     },
     {
