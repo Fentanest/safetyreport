@@ -9,10 +9,12 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/community_auth_config.dart';
+import '../services/file_storage.dart' show TransferQuarantinePending;
 import 'backfill_progress.dart';
 import 'cloud_availability.dart';
 import 'community_store.dart';
 import 'community_wiring.dart';
+import 'creation_scope_record.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import 'gate/community_gate.dart';
 import 'sharing/sharing_assembly.dart';
@@ -44,8 +46,27 @@ abstract final class CommunityAssembly {
   /// 시작 실패 표시(진단 전송이 읽는다). 값은 실패 원인 code.
   static const bootstrapFailureKey = 'community_bootstrap_failure';
 
-  /// 공용 저장소를 연다. 실패하면 원래 오류 종류를 진단(`community_db_open_failed`)에 남기고
-  /// 시작 실패 표시를 남긴다. 성공하면 표시를 지운다.
+  /// 열기 실패의 진단 코드. OWNER 원 생성 기록의 typed 실패와 F6 전송 격리 대기는 각자의
+  /// 코드로 남기고(하나의 열기 실패로 뭉치지 않는다), 그 밖의 오류만 `community_db_open_failed`다.
+  /// [CreationScopeFailure]는 빠짐없이 나눈다(새 값이 생기면 여기서 컴파일이 멈춘다).
+  static String openFailureCode(Object error) => switch (error) {
+    TransferQuarantinePending() => 'community_transfer_quarantine_pending',
+    CreationScopeException(:final code) => switch (code) {
+      CreationScopeFailure.rootUnavailable =>
+        'community_creation_root_unavailable',
+      CreationScopeFailure.parentMissing => 'community_creation_parent_missing',
+      CreationScopeFailure.recordUnreadable =>
+        'community_creation_record_unreadable',
+      CreationScopeFailure.recordMalformed =>
+        'community_creation_record_malformed',
+      CreationScopeFailure.recordForeign => 'community_creation_record_foreign',
+      CreationScopeFailure.writeFailed => 'community_creation_write_failed',
+    },
+    _ => 'community_db_open_failed',
+  };
+
+  /// 공용 저장소를 연다. 실패하면 오류 종류별 코드([openFailureCode])로 진단을 남기고, 같은 코드를
+  /// 시작 실패 표시([bootstrapFailureKey])에 싣는다. 성공하면 표시를 지운다.
   static Future<CommunityStore?> openStore({
     Future<CommunityStore> Function()? open,
   }) async {
@@ -53,15 +74,16 @@ abstract final class CommunityAssembly {
     try {
       store = await (open ?? CommunityStore.open)();
     } catch (error) {
+      final code = openFailureCode(error);
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.channel,
         RuntimeDiagStage.error,
-        code: 'community_db_open_failed',
+        code: code,
         error: error,
       );
       unawaited(
         SharedPreferences.getInstance().then(
-          (p) => p.setString(bootstrapFailureKey, 'community_db_open_failed'),
+          (p) => p.setString(bootstrapFailureKey, code),
         ),
       );
       return null;

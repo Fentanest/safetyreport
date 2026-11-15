@@ -17,6 +17,8 @@ import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -71,6 +73,11 @@ void main() {
     dir = await Directory.systemTemp.createTemp('assembly-recovery-');
     await databaseFactory.setDatabasesPath(dir.path);
     storePath = '${dir.path}/$communityStoreFileName';
+    // OWNER: a new community store needs its original creation record under a
+    // confirmed root; a host test has no platform root (rootUnavailable). Open
+    // the default store once with an explicit test root, as OWNER's own tests
+    // do; the product's later CommunityStore.open() joins this same open.
+    await CommunityStore.open(scopeRoot: '${dir.path}/creation-scope');
     lines = [];
     RuntimeDiagnostics.sink = lines.add;
     SharingScope.resetForTest();
@@ -156,7 +163,10 @@ void main() {
       await gate.attachStore(await CommunityStore.open()),
       GateStoreAttach.sameStore,
     );
-    final other = await CommunityStore.open(path: '${dir.path}/other.db');
+    final other = await CommunityStore.open(
+      path: '${dir.path}/other.db',
+      scopeRoot: '${dir.path}/creation-scope',
+    );
     addTearDown(() => CommunityStore.closeForTest('${dir.path}/other.db'));
     expect(await gate.attachStore(other), GateStoreAttach.otherStore);
   });
@@ -212,7 +222,12 @@ void main() {
   test('a gate that has another store is not re-assembled over', () async {
     final otherPath = '${dir.path}/other.db';
     addTearDown(() => CommunityStore.closeForTest(otherPath));
-    final gate = _Gate(store: await CommunityStore.open(path: otherPath));
+    final gate = _Gate(
+      store: await CommunityStore.open(
+        path: otherPath,
+        scopeRoot: '${dir.path}/creation-scope',
+      ),
+    );
     addTearDown(gate.dispose);
     var works = 0;
     final result = await CommunityAssembly.recoverInApp(
@@ -486,5 +501,51 @@ void main() {
     );
     expect(UploadPause.current.value, isNull);
     expect(works, 1);
+  });
+
+  // OWNER's typed creation-scope failures and the F6 fence are not one generic
+  // open failure: each keeps its own diagnostic code, and the start-up failure
+  // mark carries that same code (not a fixed string).
+  group('typed open failures keep their own code', () {
+    final cases = <(Object, String)>[
+      for (final failure in CreationScopeFailure.values)
+        (
+          CreationScopeException(failure),
+          CommunityAssembly.openFailureCode(CreationScopeException(failure)),
+        ),
+      (
+        const TransferQuarantinePending(),
+        'community_transfer_quarantine_pending',
+      ),
+      (const FileSystemException('disk fixture'), 'community_db_open_failed'),
+    ];
+    test('every creation-scope failure has its own code', () {
+      final codes = {
+        for (final f in CreationScopeFailure.values)
+          CommunityAssembly.openFailureCode(CreationScopeException(f)),
+      };
+      expect(codes, hasLength(CreationScopeFailure.values.length));
+      expect(codes, isNot(contains('community_db_open_failed')));
+      expect(
+        CommunityAssembly.openFailureCode(
+          const CreationScopeException(CreationScopeFailure.recordMalformed),
+        ),
+        'community_creation_record_malformed',
+      );
+    });
+    for (final (error, code) in cases) {
+      test('$error → $code (diagnostic and start-up mark)', () async {
+        expect(
+          await CommunityAssembly.openStore(
+            open: () => Future<CommunityStore>.error(error),
+          ),
+          isNull,
+        );
+        expect(errorsWithCode(code), hasLength(1));
+        await Future<void>.delayed(Duration.zero);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString(CommunityAssembly.bootstrapFailureKey), code);
+      });
+    }
   });
 }

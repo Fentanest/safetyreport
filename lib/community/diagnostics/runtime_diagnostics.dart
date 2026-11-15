@@ -216,6 +216,14 @@ class RuntimeDiagnostics {
     'store_unavailable',
     // 공용 저장소·보류 작업·원문 보충·개인 저장 표시의 실패(원인 수리 검수 3회차 P3).
     'community_db_open_failed',
+    // 공용 저장소 열기의 typed 실패(OWNER 원 생성 기록·F6 전송 격리 대기) — CommunityAssembly.openFailureCode.
+    'community_transfer_quarantine_pending',
+    'community_creation_root_unavailable',
+    'community_creation_parent_missing',
+    'community_creation_record_unreadable',
+    'community_creation_record_malformed',
+    'community_creation_record_foreign',
+    'community_creation_write_failed',
     'deferred_start_failed',
     'raw_backfill_retry_failed',
     'raw_backfill_wake_schedule_failed',
