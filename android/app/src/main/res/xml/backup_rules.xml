@@ -25,4 +25,6 @@
     <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
     <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration.xml" />
     <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:FlutterSecureStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:staging.xml" />
+    <exclude domain="sharedpref" path="staging.xml" />
 </full-backup-content>

@@ -32,6 +32,8 @@ const List<String> transferSecureStorageFiles = [
   'shared_prefs/FlutterSecureStorage.xml',
   'shared_prefs/FlutterSecureStorageConfiguration.xml',
   'shared_prefs/FlutterSecureStorageConfiguration:FlutterSecureStorage.xml',
+  'shared_prefs/FlutterSecureStorageConfiguration:staging.xml',
+  'shared_prefs/staging.xml',
 ];
 
 /// D248 shared FlutterSharedPreferences keys: (key, isPrefix).

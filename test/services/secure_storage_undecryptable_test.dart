@@ -311,6 +311,16 @@ void main() {
     },
   );
 
+  test(
+    'review 4 P3-2: a missing native channel is never a cleared counter — the read is not reported ready',
+    () async {
+      install(_Plugin(readable: {'a': 'x'}));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_native, null);
+      expect(await check(), SecureStorageReadiness.unavailable);
+    },
+  );
+
   group('established: the user-confirmed minimum reset is offered', () {
     for (final reason in [
       'removedCipher',

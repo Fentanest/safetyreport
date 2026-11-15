@@ -4,8 +4,7 @@ import '../community/auth/auth_commit_fence.dart';
 // never reinterpret a read failure as an empty account or erase it to proceed.
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
-import 'package:flutter/services.dart'
-    show MethodChannel, MissingPluginException, PlatformException;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -241,18 +240,12 @@ class SecureStorageMigration {
       await _channel.invokeMethod<int>('noteSecureStorageUnreadableStart') ??
       (throw StateError('secure_storage_unreadable_starts_missing'));
 
-  /// false = the noBackup counter could not be removed. A process without the native channel (host tests, non-Android)
-  /// has no counter to clear.
-  static Future<bool> _clearUnreadableStarts() async {
-    try {
-      return await _channel.invokeMethod<bool>(
-            'clearSecureStorageUnreadableStarts',
-          ) ==
-          true;
-    } on MissingPluginException {
-      return true;
-    }
-  }
+  /// false = the noBackup counter could not be removed. Review 4 P3-2: checkReady runs only in the UI engines
+  /// (main.dart, staging_main.dart and the recovery screen), all on MainActivity, which registers this channel —
+  /// so a missing channel is a wiring defect, never "nothing to clear": it propagates (checkReady → unavailable).
+  static Future<bool> _clearUnreadableStarts() async =>
+      await _channel.invokeMethod<bool>('clearSecureStorageUnreadableStarts') ==
+      true;
 
   static bool offersUserReset({
     required int unavailableStarts,

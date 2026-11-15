@@ -66,6 +66,9 @@ internal object SecureStorageRecovery {
 
     private const val STARTS_FILE = "secure_storage_unreadable_starts"
 
+    /** Test seam for the counter's commit rename (review 4 P3-1). */
+    @Volatile internal var renameForTest: ((java.io.File, java.io.File) -> Boolean)? = null
+
     /**
      * D256 escape counter (review 3 P3-3): consecutive app starts whose readiness ended unavailable. It lives in
      * noBackupFilesDir so a device transfer never carries it to a new phone. Missing = 0; anything but a decimal
@@ -79,7 +82,7 @@ internal object SecureStorageRecovery {
         val next = current + 1
         val tmp = java.io.File(dir, "$STARTS_FILE.tmp")
         java.io.RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(next.toString().toByteArray()); raf.fd.sync() }
-        check(tmp.renameTo(file)) { "secure_storage_unreadable_starts_write" }
+        check((renameForTest ?: { from, to -> from.renameTo(to) })(tmp, file)) { "secure_storage_unreadable_starts_write" }
         return next
     }
 
