@@ -66,6 +66,14 @@ class NativeSharedWorkNeutralTest {
         e.commit()
         assertEquals("absent",w.sharedWork())
     }
+    @Test fun retiredChainTrueIsNeutral()=World().use {w ->
+        neutralPrefs(prefs(w).edit()).putBoolean("diagnostics_retry_chain_retired_v2",true).commit()
+        assertEquals("absent",w.sharedWork())
+    }
+    @Test fun positiveLastEngineIsNeutral()=World().use {w ->
+        neutralPrefs(prefs(w).edit()).putLong("diagnostics_last_engine",5).commit()
+        assertEquals("absent",w.sharedWork())
+    }
     @Test fun registrationFailureRowIsNeutral()=World().use {w ->
         val e=neutralPrefs(prefs(w).edit())
         e.putString("last:community-diagnostics-v1",obj("task" to "community-diagnostics-v1","run_id" to "registration","outcome" to "schedule_registration_failed","at_ms" to 1L).toString())
@@ -105,7 +113,28 @@ class NativeSharedWorkNeutralTest {
         seedWorkDb(w,"community-status-check-v3","community-task:community-status-check-v3","com.example.OtherWorker")
         assertEquals("present",w.sharedWork())
     }
-    private fun seedWorkDb(w:World,unique:String,tag:String,worker:String="com.fentanest.community_attestation.CommunityBackgroundWorker") {
+    @Test fun orphanSpecWithoutWorkNameIsTrace()=World().use {w ->
+        seedWorkDb(w,"community-status-check-v3","community-task:community-status-check-v3")
+        SQLiteDatabase.openOrCreateDatabase(File(w.root,"androidx.work.workdb"),null).use {db ->
+            db.execSQL("INSERT INTO WorkSpec(id,worker_class_name) VALUES('${uuid()}','com.fentanest.community_attestation.CommunityBackgroundWorker')")
+        }
+        assertEquals("present",w.sharedWork())
+    }
+    @Test fun unknownNameSharingNeutralSpecIdIsTrace()=World().use {w ->
+        val id=seedWorkDb(w,"community-status-check-v3","community-task:community-status-check-v3")
+        SQLiteDatabase.openOrCreateDatabase(File(w.root,"androidx.work.workdb"),null).use {db ->
+            db.execSQL("INSERT INTO WorkName(name,work_spec_id) VALUES('community-upload-v1','$id')")
+        }
+        assertEquals("present",w.sharedWork())
+    }
+    @Test fun unknownTagOnNeutralSpecIsTrace()=World().use {w ->
+        val id=seedWorkDb(w,"community-status-check-v3","community-task:community-status-check-v3")
+        SQLiteDatabase.openOrCreateDatabase(File(w.root,"androidx.work.workdb"),null).use {db ->
+            db.execSQL("INSERT INTO WorkTag(tag,work_spec_id) VALUES('community-task:community-upload-v1','$id')")
+        }
+        assertEquals("present",w.sharedWork())
+    }
+    private fun seedWorkDb(w:World,unique:String,tag:String,worker:String="com.fentanest.community_attestation.CommunityBackgroundWorker"):String {
         val id=uuid();val file=File(w.root,"androidx.work.workdb")
         SQLiteDatabase.openOrCreateDatabase(file,null).use {db ->
             db.execSQL("PRAGMA user_version=24")
@@ -120,5 +149,6 @@ class NativeSharedWorkNeutralTest {
             db.execSQL("INSERT INTO WorkName(name,work_spec_id) VALUES('$unique','$id')")
             db.execSQL("INSERT INTO WorkTag(tag,work_spec_id) VALUES('$tag','$id')")
         }
+        return id
     }
 }

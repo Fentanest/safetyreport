@@ -99,7 +99,14 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 require(codes.getJSONObject("stages").has(row.text("stage")))
                 require(Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:\\+[0-9]+)?").matches(row.text("app_version")))
                 when(row.text("category")) {
-                    "upload","campaign","challenge","attestation","schedule"->positive=true
+                    "upload","campaign","challenge","attestation"->positive=true
+                    "schedule"->{
+                        // D251: only neutral schedule/schedule results are silent; a completed
+                        // row (= executed) is a trace, as is any other result or a non-schedule
+                        // stage. A result-less entry is an in-flight run that only started.
+                        val result=row.optString("result_code","started")
+                        if(row.text("stage")!="schedule" || result !in neutralWorkLogResults)positive=true
+                    }
                     "sync","rating"->Unit
                     "bootstrap"->require(row.text("stage")=="bootstrap") // actual main() producer is generic personal bootstrap
                     else->throw IllegalArgumentException("unclassified work-log category")
@@ -174,6 +181,9 @@ private val neutralWorkDefinitions=mapOf(
 private val neutralWorkSchemas=setOf("schema:community-status-check-v3","schema:community-diagnostics-periodic-v1","schema:community-diagnostics-v1")
 private val neutralWorkLast=setOf("last:community-status-check-v3","last:community-diagnostics-v1")
 private val neutralWorkOutcomes=setOf("started","deferred","not_eligible","bootstrap_required","bootstrap_failed","interrupted")
+/** D251 work-log rule (contract intake-source-coverage nativeWork.workLogs): only these
+ * schedule/schedule result_codes are neutral; completed (= executed) is a trace. */
+private val neutralWorkLogResults=setOf("started","not_eligible","deferred","bootstrap_failed","interrupted")
 private val neutralWorkNames=setOf("community-status-check-v3","community-diagnostics-periodic-v1","community-diagnostics-v1")
 private val neutralWorkTags=setOf("community-task:community-status-check-v3","community-task:community-diagnostics-v1","com.fentanest.community_attestation.CommunityBackgroundWorker")
 private val neutralWorkClass="com.fentanest.community_attestation.CommunityBackgroundWorker"
