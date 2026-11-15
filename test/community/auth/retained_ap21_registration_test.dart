@@ -25,9 +25,16 @@ void main() {
       );
       expect(opens, 0);
       expect(AuthCommitFenceBindings.productBootstrap, isNotNull);
+      // Every entry registers the retained product factory and NO entry
+      // registers the retired campaign product consumers any more:
+      // registerAuthProductConsumers was the activation/protocol/directive
+      // supplier removed with campaign_activation/product_slice_units
+      // (DESIGN-OPTLINK-CONTROL appendix A, OPTLINK-CONTROL-CLEANUP-boundaries
+      // row auth_product_adapters; auth_product_adapters no longer exports it).
       for (final file in [
         'lib/main.dart',
         'lib/services/notification_background.dart',
+        'lib/services/background_login_check.dart',
       ]) {
         final source = File(file).readAsStringSync();
         expect(
@@ -35,26 +42,18 @@ void main() {
           contains(
             'registerM1fAuthProduct(openStore: openCommunityStoreForBackground)',
           ),
+          reason: file,
         );
-        expect(source, contains('registerAuthProductConsumers();'));
+        expect(
+          source,
+          isNot(contains('registerAuthProductConsumers')),
+          reason: file,
+        );
       }
-      // Staging registers through its own opener but keeps both calls.
+      // Staging registers through its own opener, under the same rule.
       final staging = File('lib/staging_main.dart').readAsStringSync();
       expect(staging, contains('registerM1fAuthProduct('));
-      expect(staging, contains('registerAuthProductConsumers();'));
-      // background_login_check registers only the product factory: Dart's
-      // extraction 4 (aec58c30) deliberately removed the duplicate consumer
-      // scheduling from the headless path. The factory half is still wired.
-      final headless = File(
-        'lib/services/background_login_check.dart',
-      ).readAsStringSync();
-      expect(
-        headless,
-        contains(
-          'registerM1fAuthProduct(openStore: openCommunityStoreForBackground)',
-        ),
-      );
-      expect(headless, isNot(contains('registerAuthProductConsumers();')));
+      expect(staging, isNot(contains('registerAuthProductConsumers')));
     },
   );
 }

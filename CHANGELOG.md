@@ -1,3 +1,8 @@
+## 2026-11-15 — 진입 등록 시험을 폐지된 consumer 등록에 맞춤
+
+- 원인: `retained_ap21_registration_test`는 운영 진입이 `registerAuthProductConsumers();`를 부르는지 원문으로 확인했다. 그런데 이 함수는 폐지된 campaign 제품의 activation·protocol·directive 공급부로, 제품 파일과 함께 지워졌다(설계 부록 A, CLEANUP-boundaries). FLOW 병합으로 진입에서 그 호출이 빠지자 옛 기대값 때문에 실패했다.
+- 고친 기대: main·notification_background·background_login_check 모두 `registerM1fAuthProduct`로 보존 제품을 등록하고, 폐지 consumer 등록은 0이다. staging 진입도 같은 규칙으로 확인한다. staging_main은 아직 옛 호출이 남아 컴파일되지 않으며, 이 시험이 그것을 실패로 드러낸다(FLOW 담당에 보고).
+
 ## 2026-11-15 — D228 계열 판정에 F6 이전 판정·격리 manifest 대조를 넣음
 
 - F6(CREATION-SCOPE §6) 이전 판정이 먼저 정한다. 옮겨 온 상태(T)는 새 genesis라는 별도 경로이고, 판정 미해결과 격리 진행 중은 D228·D244·D246 판정을 하지 않는다.
