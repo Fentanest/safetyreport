@@ -494,6 +494,15 @@ class MainActivity : FlutterFragmentActivity() {
                 "resetSecureStorageForReauthentication" -> result.success(try {
                     SecureStorageRecovery.reset(this, call.argument<String>("namespace"))
                 } catch (_: Exception) { false })
+                // D256 escape counter in noBackup (never transfers).
+                "noteSecureStorageUnreadableStart" -> try {
+                    result.success(SecureStorageRecovery.noteUnreadableStart(this))
+                } catch (e: Exception) {
+                    result.error("secure_storage_unreadable_starts", e.javaClass.simpleName, null)
+                }
+                "clearSecureStorageUnreadableStarts" -> result.success(try {
+                    SecureStorageRecovery.clearUnreadableStarts(this)
+                } catch (_: Exception) { false })
                 // D256 review P1: does the key that decrypts the store still exist (KeyStore read without an exception)?
                 "secureStorageKeyMaterial" -> result.success(SecureStorageRecovery.keyMaterial(this, call.argument<String>("namespace")))
                 // Names only (no values, no plugin initialization) for the per-key undecryptable check.

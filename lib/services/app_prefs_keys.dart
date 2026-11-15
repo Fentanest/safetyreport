@@ -25,9 +25,6 @@ class AppPrefsKeys {
   /// v11 신규 설치 또는 Android 이외 저장소 확인. v10 이관 표시와 구분한다.
   static const secureStorageV11Initialized = 'secureStorageV11Initialized';
 
-  /// 앱 시작이 연달아 몇 번 "보안 저장소 확인 불가"로 끝났는지(D256 탈출구). 정상으로 읽히면 지운다. 값은 횟수뿐이다.
-  static const secureStorageUnreadableStarts = 'secureStorageUnreadableStarts';
-
   /// 서버 변경 기록의 기기별 읽은 위치에 쓰는 식별자(설치마다 한 번 만듦, 개인정보 아님 — 저장 계층 재설계 R5).
   static const deviceInstallId = 'deviceInstallId';
   static const standaloneKakaoRestApiKey = 'standaloneKakaoRestApiKey';

@@ -89,6 +89,21 @@ class SecureStorageRecoveryTest {
         assertEquals("staging namespace", "present", SecureStorageRecovery.keyMaterial(context, "staging"))
     }
 
+    /** D256 review 3 P3-3: the escape counter lives in noBackup (never transfers); malformed is an error, not 0. */
+    @Test
+    fun unreadableStartsCountInNoBackupAndAMalformedCountIsAnError() {
+        val file = java.io.File(context.noBackupFilesDir, "secure_storage_unreadable_starts")
+        assertEquals(1, SecureStorageRecovery.noteUnreadableStart(context))
+        assertEquals(2, SecureStorageRecovery.noteUnreadableStart(context))
+        assertEquals("2", file.readText())
+        assertTrue(SecureStorageRecovery.clearUnreadableStarts(context))
+        assertTrue(!file.exists())
+        assertTrue("clearing nothing is fine", SecureStorageRecovery.clearUnreadableStarts(context))
+        file.writeText("x")
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { SecureStorageRecovery.noteUnreadableStart(context) }
+        assertEquals("x", file.readText())
+    }
+
     @Test
     fun defaultResetKeepsAppSettings() {
         put("FlutterSecureStorage", "${prefix}_a", "x")

@@ -64,6 +64,30 @@ internal object SecureStorageRecovery {
         }
     }
 
+    private const val STARTS_FILE = "secure_storage_unreadable_starts"
+
+    /**
+     * D256 escape counter (review 3 P3-3): consecutive app starts whose readiness ended unavailable. It lives in
+     * noBackupFilesDir so a device transfer never carries it to a new phone. Missing = 0; anything but a decimal
+     * count is an error (never read as 0). Written atomically (temporary file + rename).
+     */
+    fun noteUnreadableStart(context: Context): Int {
+        val dir = context.applicationContext.noBackupFilesDir
+        val file = java.io.File(dir, STARTS_FILE)
+        val current = if (file.exists()) file.readText().trim().toIntOrNull()?.takeIf { it >= 0 }
+            ?: throw IllegalStateException("secure_storage_unreadable_starts_malformed") else 0
+        val next = current + 1
+        val tmp = java.io.File(dir, "$STARTS_FILE.tmp")
+        java.io.RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(next.toString().toByteArray()); raf.fd.sync() }
+        check(tmp.renameTo(file)) { "secure_storage_unreadable_starts_write" }
+        return next
+    }
+
+    fun clearUnreadableStarts(context: Context): Boolean {
+        val file = java.io.File(context.applicationContext.noBackupFilesDir, STARTS_FILE)
+        return !file.exists() || file.delete()
+    }
+
     /** The key names the plugin's readAll would decrypt (same prefix rule as readAllUnsafe); values untouched. */
     fun keyNames(context: Context, namespace: String?): List<String> =
         context.getSharedPreferences(namespace ?: DEFAULT_DATA, Context.MODE_PRIVATE).all.keys

@@ -4,7 +4,8 @@ import '../community/auth/auth_commit_fence.dart';
 // never reinterpret a read failure as an empty account or erase it to proceed.
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
-import 'package:flutter/services.dart' show MethodChannel, PlatformException;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -49,6 +50,7 @@ class SecureStorageMigration {
     @visibleForTesting Future<int> Function()? storedEntries,
     @visibleForTesting Future<List<String>> Function()? keyNames,
     @visibleForTesting Future<String> Function()? keyMaterial,
+    @visibleForTesting Future<bool> Function()? clearUnreadableStarts,
     @visibleForTesting bool? isAndroid,
   }) async {
     try {
@@ -104,8 +106,9 @@ class SecureStorageMigration {
           return SecureStorageReadiness.unavailable;
         }
       }
-      if (prefs.containsKey(AppPrefsKeys.secureStorageUnreadableStarts) &&
-          !await prefs.remove(AppPrefsKeys.secureStorageUnreadableStarts)) {
+      // D256 escape: a ready read ends the run of unavailable starts (noBackup counter, Android).
+      if (android &&
+          !await (clearUnreadableStarts ?? _clearUnreadableStarts)()) {
         return SecureStorageReadiness.unavailable;
       }
       return SecureStorageReadiness.ready;
@@ -231,15 +234,24 @@ class SecureStorageMigration {
   /// (not ready right after unlock, a failed side process) rarely survives a new process plus a manual recheck.
   static const userResetStarts = 2;
 
-  /// Called by main when an app start ends "unavailable"; returns the consecutive count (cleared on a ready read).
-  static Future<int> noteUnavailableStart() async {
-    final prefs = await SharedPreferences.getInstance();
-    final next =
-        (prefs.getInt(AppPrefsKeys.secureStorageUnreadableStarts) ?? 0) + 1;
-    if (!await prefs.setInt(AppPrefsKeys.secureStorageUnreadableStarts, next)) {
-      throw StateError('secure_storage_unreadable_starts_failed');
+  /// Counts an app start that ended "unavailable" and returns the consecutive count. The count lives in a noBackup
+  /// file (native `noteSecureStorageUnreadableStart`), so a device transfer never carries it to a new phone (review 3
+  /// P3-3); a ready read clears it. Errors propagate (the recovery screen shows them).
+  static Future<int> noteUnavailableStart() async =>
+      await _channel.invokeMethod<int>('noteSecureStorageUnreadableStart') ??
+      (throw StateError('secure_storage_unreadable_starts_missing'));
+
+  /// false = the noBackup counter could not be removed. A process without the native channel (host tests, non-Android)
+  /// has no counter to clear.
+  static Future<bool> _clearUnreadableStarts() async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'clearSecureStorageUnreadableStarts',
+          ) ==
+          true;
+    } on MissingPluginException {
+      return true;
     }
-    return next;
   }
 
   static bool offersUserReset({
@@ -257,7 +269,14 @@ class SecureStorageMigration {
     @visibleForTesting Future<List<String>> Function()? keyNames,
     @visibleForTesting Future<String> Function()? keyMaterial,
     @visibleForTesting Future<bool> Function()? clearAndroidStorage,
+    @visibleForTesting Future<bool> Function()? clearUnreadableStarts,
+    @visibleForTesting bool? isAndroid,
   }) async {
+    // Review 3 P3-4: the minimum scope is the plugin's own Android files; never rely on the screen alone.
+    if (!(isAndroid ??
+        (!kIsWeb && defaultTargetPlatform == TargetPlatform.android))) {
+      throw StateError('secure_storage_user_reset_android_only');
+    }
     final secure = storage ?? _storage;
     final prefs = await SharedPreferences.getInstance();
     Future<void> done() async {
@@ -265,7 +284,7 @@ class SecureStorageMigration {
             AppPrefsKeys.secureStorageV11Initialized,
             true,
           ) ||
-          !await prefs.remove(AppPrefsKeys.secureStorageUnreadableStarts)) {
+          !await (clearUnreadableStarts ?? _clearUnreadableStarts)()) {
         throw StateError('secure_storage_marker_failed');
       }
     }

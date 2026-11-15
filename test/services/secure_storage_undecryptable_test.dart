@@ -20,6 +20,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 
+/// The app's own secure-storage channel: the noBackup escape counter (MainActivity → SecureStorageRecovery).
+const _native = MethodChannel('com.fentanest.mysafetyreport/secure_storage');
+
 class _Plugin {
   _Plugin({
     Map<String, String>? readable,
@@ -37,6 +40,9 @@ class _Plugin {
 
   /// false = initialize fails (a KeyStore fault, transient or not): every call errors before touching a value.
   bool initializes;
+
+  /// Initialize fails this many more times, then succeeds (the state changes between two calls).
+  int initFailuresLeft = 0;
   final calls = <String>[];
   var cleared = 0;
 
@@ -52,6 +58,10 @@ class _Plugin {
 
   void _init() {
     if (!initializes) {
+      _fail('Keystore operation failed', 'android.security.KeyStoreException');
+    }
+    if (initFailuresLeft > 0) {
+      initFailuresLeft--;
       _fail('Keystore operation failed', 'android.security.KeyStoreException');
     }
   }
@@ -120,15 +130,29 @@ void main() {
         .setMockMethodCallHandler(_channel, p.handle);
   }
 
+  int? nativeStarts; // null = no counter file
   setUp(() {
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.secureStorageV11Initialized: true,
       'report_setting': 'kept',
     });
+    nativeStarts = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_native, (call) async {
+          switch (call.method) {
+            case 'noteSecureStorageUnreadableStart':
+              return nativeStarts = (nativeStarts ?? 0) + 1;
+            case 'clearSecureStorageUnreadableStarts':
+              nativeStarts = null;
+              return true;
+          }
+          throw MissingPluginException(call.method);
+        });
   });
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, null);
+      ..setMockMethodCallHandler(_channel, null)
+      ..setMockMethodCallHandler(_native, null);
   });
 
   Future<SecureStorageReadiness> check() => SecureStorageMigration.checkReady(
@@ -405,6 +429,7 @@ void main() {
             keyNames: () async => plugin.names,
             keyMaterial: () async => plugin.keyMaterial,
             clearAndroidStorage: plugin.clearFiles,
+            isAndroid: true,
           );
 
       test(
@@ -414,11 +439,7 @@ void main() {
           expect(await SecureStorageMigration.noteUnavailableStart(), 2);
           install(_Plugin(readable: {'a': 'x'}));
           expect(await check(), SecureStorageReadiness.ready);
-          final prefs = await SharedPreferences.getInstance();
-          expect(
-            prefs.containsKey(AppPrefsKeys.secureStorageUnreadableStarts),
-            isFalse,
-          );
+          expect(nativeStarts, isNull, reason: 'a ready read ends the run');
           expect(
             SecureStorageMigration.offersUserReset(
               unavailableStarts: 1,
@@ -462,13 +483,55 @@ void main() {
           expect(plugin.deletes, isEmpty);
           final prefs = await SharedPreferences.getInstance();
           expect(prefs.getString('report_setting'), 'kept');
-          expect(
-            prefs.containsKey(AppPrefsKeys.secureStorageUnreadableStarts),
-            isFalse,
-          );
+          expect(nativeStarts, isNull);
           expect(await check(), SecureStorageReadiness.ready);
         },
       );
+
+      test(
+        'review 3 P2: chosen with nothing established but the plugin initializes now → nothing deleted',
+        () async {
+          install(
+            _Plugin(
+                undecryptable: {'a'},
+                inspection: 'legacyDataUnreadable',
+                inspectionReason: 'missingKeyMaterial',
+                keyMaterial: 'unknown',
+              )
+              ..initFailuresLeft =
+                  1, // readAll fails, the later containsKey initializes
+          );
+          await expectLater(
+            userReset(),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                'secure_storage_state_changed',
+              ),
+            ),
+          );
+          expect(plugin.cleared, 0);
+          expect(plugin.deletes, isEmpty);
+          expect(plugin.undecryptable, {'a'});
+        },
+      );
+
+      test('review 3 P3-4: the deletion itself refuses off Android', () async {
+        install(_Plugin(undecryptable: {'a'}, initializes: false));
+        await expectLater(
+          SecureStorageMigration.resetUnreadableByUserChoice(
+            storage: storage,
+            keyNames: () async => plugin.names,
+            keyMaterial: () async => plugin.keyMaterial,
+            clearAndroidStorage: plugin.clearFiles,
+            isAndroid: false,
+          ),
+          throwsA(isA<StateError>()),
+        );
+        expect(plugin.calls, isEmpty);
+        expect(plugin.cleared, 0);
+      });
 
       test('chosen but the store reads now: nothing is deleted', () async {
         install(_Plugin(readable: {'a': 'x'}));
@@ -638,6 +701,26 @@ void main() {
         await tester.tap(find.text('지우고 다시 시작'));
         await tester.pumpAndSettle();
         expect(log, ['reset', 'main']);
+      },
+    );
+
+    testWidgets(
+      'review 3 P3-1: a failure to record this start is shown, never swallowed, and offers nothing',
+      (tester) async {
+        await tester.pumpWidget(
+          SecureStorageRecoveryApp(
+            readiness: SecureStorageReadiness.unavailable,
+            countThisStart: true,
+            noteStart: () async => throw StateError('io'),
+            resetByUserChoice: () async => fail('not offered'),
+            userResetSupported: true,
+            exit: () async {},
+            recheck: () async => SecureStorageReadiness.unavailable,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('확인 기록을 남기지 못했어요. 저장된 자료는 그대로예요.'), findsOneWidget);
+        expect(escape, findsNothing);
       },
     );
 
