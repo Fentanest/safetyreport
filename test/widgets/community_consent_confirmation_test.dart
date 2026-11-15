@@ -309,7 +309,13 @@ void main() {
 
     ConsentHistory.failAcceptedWritesForTest = false;
     await tester.tap(find.byKey(const Key('consentRecheck')));
-    await pumpReal(tester, 20);
+    // Wait for the re-check itself, not a fixed slice of real time: under machine load the
+    // store-backed record + gate re-check can outlast 20 slices (seen at 1be8df5b and later
+    // alike, line "not contains consent_record_pending"). Bounded: never true still fails below.
+    for (var i = 0; i < 100 && setup.gate.state.reasons.contains('consent_record_pending'); i++) {
+      await pumpReal(tester, 1);
+    }
+    await pumpReal(tester, 2);
     expect(server.count('/consent'), 1, reason: 'recording again never saves the consent again');
     expect(await tester.runAsync(() => store.meta('consent_record_pending_v1')), isNull);
     expect(setup.gate.state.reasons, isNot(contains('consent_record_pending')));

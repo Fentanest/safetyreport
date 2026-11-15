@@ -1,0 +1,185 @@
+// 공용 저장소(community.db)와 그 위의 공유 조립. 앱 시작과 앱 안 회복이 같은 함수를 쓴다.
+//
+// 검수 3회차 P2: 앱 시작 때 공용 저장소 열기가 실패하면 게이트(저장소 없음)·서버 대기 판정·
+// 업로드 일시정지·공유 판정·작업 배선·진행 보고·공유 작업 시작이 모두 빠진 채로 남았고, 앱 안에서
+// 다시 조립하는 길이 없었다(재시작 말고는 회복 불가). 여기 함수들이 시작과 회복의 유일한 조립이다.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../services/community_auth_config.dart';
+import 'backfill_progress.dart';
+import 'cloud_availability.dart';
+import 'community_store.dart';
+import 'community_wiring.dart';
+import 'diagnostics/runtime_diagnostics.dart';
+import 'gate/community_gate.dart';
+import 'sharing/sharing_assembly.dart';
+import 'upload_pause.dart';
+
+/// 앱 안 회복의 결과.
+sealed class CommunityRecovery {
+  const CommunityRecovery();
+}
+
+/// 공유 조립이 설치돼 있다(이미 있었거나 이번에 회복했다).
+final class CommunityRecovered extends CommunityRecovery {
+  const CommunityRecovered();
+}
+
+/// 공용 저장소를 다시 열지 못했다(원래 오류는 진단 `community_db_open_failed`에 남았다).
+final class CommunityStoreStillUnavailable extends CommunityRecovery {
+  const CommunityStoreStillUnavailable();
+}
+
+/// 게이트에 지금 연 것과 **다른** 저장소가 붙어 있다 — 덮어 조립하지 않는다
+/// (진단 `community_recovery_gate_store_present`). 같은 저장소가 붙어 있는 것은 중간에 멈춘
+/// 회복이므로 이 결과가 아니라 이어서 조립한다.
+final class CommunityRecoveryGateStorePresent extends CommunityRecovery {
+  const CommunityRecoveryGateStorePresent();
+}
+
+abstract final class CommunityAssembly {
+  /// 시작 실패 표시(진단 전송이 읽는다). 값은 실패 원인 code.
+  static const bootstrapFailureKey = 'community_bootstrap_failure';
+
+  /// 공용 저장소를 연다. 실패하면 원래 오류 종류를 진단(`community_db_open_failed`)에 남기고
+  /// 시작 실패 표시를 남긴다. 성공하면 표시를 지운다.
+  static Future<CommunityStore?> openStore({
+    Future<CommunityStore> Function()? open,
+  }) async {
+    final CommunityStore store;
+    try {
+      store = await (open ?? CommunityStore.open)();
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'community_db_open_failed',
+        error: error,
+      );
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.setString(bootstrapFailureKey, 'community_db_open_failed'),
+        ),
+      );
+      return null;
+    }
+    unawaited(
+      SharedPreferences.getInstance().then(
+        (p) => p.remove(bootstrapFailureKey),
+      ),
+    );
+    return store;
+  }
+
+  /// 저장소에 기대는 앱 전역 준비: 서버 대기 판정. 기록된 대기 시각을 읽은 뒤에 설치한다
+  /// (읽기가 실패하면 설치하지 않아, 앱 안 회복이 다시 시도한다).
+  static Future<void> prepareStoreServices(CommunityStore store) async {
+    final cloud = CloudAvailability(
+      store,
+      CommunityAuthConfig.fromEnvironment.supabaseUrl,
+    );
+    await cloud.deadline();
+    CloudAvailability.shared = cloud;
+  }
+
+  /// 공유 조립(FLOW 단일 입구): 판정 설치 → 작업 배선 → 진행 보고 시작.
+  /// 게이트의 새 판정을 서버 확인으로 잇는다. 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
+  static Future<void> assembleSharing({
+    required CommunityStore store,
+    required CommunityGate gate,
+  }) async {
+    // 판정 설치와 작업 배선(재전송·업로드·원문 보충 등)을 한 동기 구간에서 한다: wire가 넘겨받은
+    // 판정을 먼저 설치하고 이어서 hook을 붙인다(사이에 await 없음). 그래서 판정이 보이는 순간
+    // 공유 작업 연결도 끝나 있다 — 공유 작업 시작이 그 사이에 끼어 미연결 hook(예: 재전송의
+    // resend_fine_estimate_unwired)을 보는 순서가 없다.
+    //
+    // 앞 조립의 wire가 도중에 멈춰 판정만 설치돼 있으면 그 판정을 그대로 쓴다: 새 판정으로
+    // 바꾸면 앞 wire가 띄운 백그라운드 확인이 판정 교체(sharing_scope_changed)를 만난다.
+    final judge =
+        SharingScope.service ??
+        assembleSharingStatus(
+          store: store,
+          requireFreshSharing: () => gate.requireFresh(),
+        );
+    CommunityWiring.wire(
+      communityGate: gate,
+      store: store,
+      assembledSharingStatus: judge,
+    );
+    // wire가 돌아온 같은 동기 구간에서 완료를 표시한다 — wire 뒤에 던질 단계가 끼어 다음 회복이
+    // wire를 다시 도는 길이 없다.
+    _sharingAssembled = true;
+    // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
+    unawaited(BackfillProgress.report(store, start: true));
+  }
+
+  /// 공유 조립(판정 설치 + 작업 배선)이 끝났는가. 시작이든 회복이든 [assembleSharing]이 끝나야 참.
+  static bool _sharingAssembled = false;
+
+  /// 회복이 시작됐으나 끝까지 가지 못했다(중간 단계가 던짐). 다음 회복이 남은 단계를 잇는다.
+  static bool _recoveryUnfinished = false;
+
+  @visibleForTesting
+  static void resetForTest() {
+    _sharingAssembled = false;
+    _recoveryUnfinished = false;
+    _recovering = null;
+  }
+
+  static Future<CommunityRecovery>? _recovering;
+
+  /// 앱 안 회복: 시작 때 공용 저장소를 열지 못해 공유 조립이 없으면, 저장소를 다시 열어 시작과
+  /// 같은 순서·같은 함수로 조립하고 공유 작업을 시작한다. 동시에 여러 번 불려도 진행 중인 회복
+  /// 하나를 함께 기다린다(조립·작업 시작은 한 번).
+  ///
+  /// 되풀이할 수 있다(검수 4회차 P2): 단계가 중간에 던지면 그 예외를 호출자에게 그대로 내고,
+  /// 다음 회복이 끝난 단계는 건너뛰고 남은 단계를 잇는다. 게이트에 붙은 같은 저장소는 모순이
+  /// 아니라 멈춘 회복의 흔적이다(붙인 값 자체는 맞으므로 되돌리지 않는다).
+  static Future<CommunityRecovery> recoverInApp({
+    required CommunityGate gate,
+    required Future<void> Function() startSharingWork,
+    Future<CommunityStore> Function()? open,
+  }) => _recovering ??= _recover(
+    gate: gate,
+    startSharingWork: startSharingWork,
+    open: open,
+  ).whenComplete(() => _recovering = null);
+
+  static Future<CommunityRecovery> _recover({
+    required CommunityGate gate,
+    required Future<void> Function() startSharingWork,
+    Future<CommunityStore> Function()? open,
+  }) async {
+    if (_sharingAssembled && !_recoveryUnfinished) {
+      return const CommunityRecovered();
+    }
+    final store = await openStore(open: open);
+    if (store == null) return const CommunityStoreStillUnavailable();
+    _recoveryUnfinished = true;
+    if (CloudAvailability.shared == null) await prepareStoreServices(store);
+    switch (await gate.attachStore(store)) {
+      case GateStoreAttach.attached:
+      case GateStoreAttach.sameStore:
+        break;
+      case GateStoreAttach.otherStore:
+        return _gateStorePresent();
+    }
+    await UploadPause.read(store);
+    if (!_sharingAssembled) await assembleSharing(store: store, gate: gate);
+    await startSharingWork();
+    _recoveryUnfinished = false;
+    return const CommunityRecovered();
+  }
+
+  static CommunityRecovery _gateStorePresent() {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'community_recovery_gate_store_present',
+    );
+    return const CommunityRecoveryGateStorePresent();
+  }
+}
