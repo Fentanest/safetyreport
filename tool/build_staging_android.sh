@@ -11,7 +11,9 @@ trap 'rm -f "$TASK_DEFINES"' EXIT
 python3 "$TASK_ROOT/tool/staging_build_defines.py" --config "$TASK_CONFIG" --out "$TASK_DEFINES"
 cd "$TASK_ROOT"
 TASK_FLUTTER=/home/better0101/development/flutter-3.47.5/bin/flutter
-TASK_ARGS=(--flavor staging --target lib/staging_main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$TASK_CODE" --dart-define-from-file "$TASK_DEFINES")
+# 직접 카카오 로그인 키: 앱과 manifest가 같은 dart-define 값을 쓴다(없으면 Gradle이 패키징을 멈춘다).
+[[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]] || { echo 'KAKAO_NATIVE_APP_KEY required' >&2; exit 1; }
+TASK_ARGS=(--flavor staging --target lib/staging_main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$TASK_CODE" --dart-define-from-file "$TASK_DEFINES" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
 if [[ "$TASK_MODE" == debug ]]; then
   SR_STAGING_BUILD=1 "$TASK_FLUTTER" build apk --debug "${TASK_ARGS[@]}"
 elif [[ "$TASK_MODE" == release-check ]]; then

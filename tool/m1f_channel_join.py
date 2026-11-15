@@ -40,7 +40,8 @@ try:
     if not a.skip_build:
         env=os.environ|{'CI':'true','JAVA_HOME':str(JBR),'SR_TEST_APPLICATION_ID':PKG}
         with (OUT/'build.log').open('w') as log:
-            run([FLUTTER,'--suppress-analytics','build','apk','--debug','--no-pub','-t','integration_test/m1f_channel_app.dart'],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
+            # Kakao key: one source (dart-define) for the app and the manifest; Gradle refuses an empty one.
+            run([FLUTTER,'--suppress-analytics','build','apk','--debug','--no-pub','-t','integration_test/m1f_channel_app.dart',f"--dart-define=KAKAO_NATIVE_APP_KEY={os.environ['KAKAO_NATIVE_APP_KEY']}"],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
     apk=ROOT/'build/app/outputs/flutter-apk/app-debug.apk'
     adb('install','-r','-t',apk,stdout=(OUT/'install.log').open('w'))
     # Only a newly installed dedicated fixture package, never an account/device app.

@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -56,11 +57,25 @@ android {
     defaultConfig {
         // Fixture/profile APK uses a separate sandbox on the test emulator.
         applicationId = System.getenv("SR_TEST_APPLICATION_ID") ?: "com.fentanest.mysafetyreport"
-        // 직접 카카오 로그인 복귀 scheme(kakao<키>://oauth). 키 값은 환경 변수로만 받고 코드·레포에 두지 않는다.
-        // 앱을 패키징(assemble/bundle/install)할 때는 키가 반드시 있어야 한다.
-        // 키 없이 만든 APK에는 빈 scheme exported 액티비티가 들어가므로 Gradle에서 빌드를 중단한다.
-        // 단위 시험·lint 작업은 패키징이 아니라서 검사하지 않는다(CI verify).
-        val kakaoNativeAppKey = System.getenv("KAKAO_NATIVE_APP_KEY") ?: ""
+        // 직접 카카오 로그인 키의 원천은 하나다: Flutter `--dart-define=KAKAO_NATIVE_APP_KEY=…`.
+        // 앱(Dart)은 그 값을 String.fromEnvironment로 컴파일해 넣고, Gradle은 Flutter가 넘기는 같은 값
+        // (`-Pdart-defines`, base64 항목을 쉼표로 이은 것)을 읽어 복귀 scheme(kakao<키>://oauth)에 쓴다.
+        // 예전에는 Gradle만 환경 변수를 봐서, 환경 변수만 주고 dart-define을 빠뜨린 빌드가 manifest에는
+        // 키가 있고 앱에는 키가 없는 채로 조용히 성공했다(2026-11-15 S20 미리보기). 앱을 패키징
+        // (assemble/bundle/install)할 때 이 값이 비면 debug·release 모두 빌드를 멈춘다. 예외 설정은 없다.
+        // 단위 시험·lint 작업은 패키징이 아니라서 검사하지 않는다(CI verify). 값은 로그에 찍지 않는다.
+        val dartDefines: Map<String, String> =
+            (project.findProperty("dart-defines") as String?)
+                ?.split(",")
+                ?.filter { it.isNotEmpty() }
+                ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+                ?.mapNotNull { entry ->
+                    val at = entry.indexOf('=')
+                    if (at <= 0) null else entry.substring(0, at) to entry.substring(at + 1)
+                }
+                ?.toMap()
+                ?: emptyMap()
+        val kakaoNativeAppKey = dartDefines["KAKAO_NATIVE_APP_KEY"] ?: ""
         val packagingRequested = gradle.startParameter.taskNames.any { name ->
             val lower = name.lowercase()
             lower.contains("assemble") || lower.contains("bundle") ||
@@ -68,8 +83,9 @@ android {
                 lower == "build" || lower.endsWith(":build")
         }
         require(!packagingRequested || kakaoNativeAppKey.isNotEmpty()) {
-            "KAKAO_NATIVE_APP_KEY 환경 변수가 비어 있어 Android 패키징을 중단합니다. " +
-                "직접 카카오 로그인에 필요한 네이티브 앱 키를 환경 변수로 넘겨 주세요."
+            "KAKAO_NATIVE_APP_KEY dart-define이 비어 있어 Android 패키징을 중단합니다. " +
+                "직접 카카오 로그인에 필요한 네이티브 앱 키를 --dart-define=KAKAO_NATIVE_APP_KEY=… 로 넘겨 주세요 " +
+                "(앱과 manifest가 같은 값을 씁니다)."
         }
         manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey
         minSdk = flutter.minSdkVersion

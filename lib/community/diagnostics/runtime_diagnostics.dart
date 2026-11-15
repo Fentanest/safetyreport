@@ -224,6 +224,8 @@ class RuntimeDiagnostics {
     'community_creation_record_malformed',
     'community_creation_record_foreign',
     'community_creation_write_failed',
+    // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
+    'local_owner_not_configured',
     'deferred_start_failed',
     'raw_backfill_retry_failed',
     'raw_backfill_wake_schedule_failed',

@@ -169,13 +169,15 @@ jobs:
       env:
         FLUTTER_BIN: ${{ vars.FLUTTER_BIN || 'flutter' }}
         CHECK_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        KAKAO_NATIVE_APP_KEY: ${{ vars.KAKAO_NATIVE_APP_KEY }}
       run: |
         source ./build_android_common.sh
         resolve_pinned_flutter "$PWD"
         python3 tool/test_recover_staging_internal.py
         "$FLUTTER_BIN" test --flavor staging test/staging
         test ! -f android/key.properties
-        ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$CHECK_VERSION_CODE"
+        test -n "$KAKAO_NATIVE_APP_KEY"
+        ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$CHECK_VERSION_CODE" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY"
         python3 tool/check_staging_artifacts.py --production build/app/outputs/flutter-apk/app-release.apk
         # Flutter packaging creates the ignored Gradle wrapper on a fresh checkout.
         SR_STAGING_BUILD=1 bash android/gradlew -p android :app:testStagingDebugUnitTest --tests '*StagingStorageContextTest'
