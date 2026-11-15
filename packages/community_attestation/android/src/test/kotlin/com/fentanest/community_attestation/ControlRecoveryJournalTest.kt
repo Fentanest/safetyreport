@@ -5,7 +5,10 @@ import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
+import android.content.Context
+import android.content.ContextWrapper
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
@@ -16,9 +19,9 @@ import java.nio.file.Files
 class ControlRecoveryJournalTest {
     private lateinit var root:File;private lateinit var owner:CampaignOwnerLock;private lateinit var io:ControlRecoveryIo;private lateinit var journal:ControlRecoveryJournal
     @Before fun setup() {
-        installStorageHostIo();root=Files.createTempDirectory("native-recovery-journal-").toFile()
+        installStorageHostIo();root=Files.createTempDirectory("native-recovery-journal-").toFile();val app=object:ContextWrapper(RuntimeEnvironment.getApplication()){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=root}
         owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
-        io=ControlRecoveryIo(root){owner.storageProof().check()};journal=ControlRecoveryJournal(io)
+        io=ControlRecoveryIo(app,root){owner.storageProof().check()};journal=ControlRecoveryJournal(io)
         File(root,"campaign_control_v1.db").writeText("original-preserved-source")
     }
     @After fun cleanup() {
@@ -27,15 +30,15 @@ class ControlRecoveryJournalTest {
     }
     private fun plan()=RecoveryPlan.planned(io.inventory(),null,RecoveryOrigin.NONE)
     @Test fun actualCheckedWriteRoundTripsAndRejectsOperationOrApprovalRegression() {
-        val p=plan();journal.write(p);assertEquals(p,journal.read())
-        journal.write(p.copy(phase=RecoveryJournalPhase.ARCHIVED));assertEquals(RecoveryJournalPhase.ARCHIVED,journal.read()!!.phase)
-        assertThrows(ControlError::class.java){journal.write(p)}
-        assertThrows(ControlError::class.java){journal.write(plan())}
+        val p=plan();journal.commit(p);assertEquals(p,journal.read())
+        journal.commit(p.copy(phase=RecoveryJournalPhase.ARCHIVED));assertEquals(RecoveryJournalPhase.ARCHIVED,journal.read()!!.phase)
+        assertThrows(ControlError::class.java){journal.commit(p)}
+        assertThrows(ControlError::class.java){journal.commit(plan())}
         assertEquals("original-preserved-source",File(root,"campaign_control_v1.db").readText())
     }
     @Test fun onlyAnIntactPlannedNewWithUnchangedOriginalSetCanBecomeTheJournal() {
         val p=plan();io.cutForTest={if(it=="journal_before_rename")throw IOException("cut")}
-        assertThrows(IOException::class.java){journal.write(p)}
+        assertThrows(IOException::class.java){journal.commit(p)}
         assertFalse(File(root,"campaign_control_recovery_v1.json").exists())
         io.cutForTest=null;assertEquals(p,journal.read());assertEquals(p.candidateEpoch,journal.read()!!.candidateEpoch)
         assertFalse(File(root,"campaign_control_recovery_v1.json.new").exists())
@@ -49,11 +52,11 @@ class ControlRecoveryJournalTest {
     }
     @Test fun halfWriteAndActualOwnerLossFailWithoutTouchingOriginalFamily() {
         val p=plan();io.cutForTest={if(it=="journal_half_write")throw IOException("partial write")}
-        assertThrows(IOException::class.java){journal.write(p)};io.cutForTest=null
+        assertThrows(IOException::class.java){journal.commit(p)};io.cutForTest=null
         assertThrows(ControlError::class.java){journal.read()}
         assertEquals("original-preserved-source",File(root,"campaign_control_v1.db").readText())
         assertTrue(File(root,"campaign_owner.lock").renameTo(File(root,"displaced-owner.lock")));File(root,"campaign_owner.lock").writeText("")
-        assertThrows(IllegalStateException::class.java){journal.write(p)}
+        assertThrows(IllegalStateException::class.java){journal.commit(p)}
     }
     @Test fun strictParserRejectsDuplicateEscapedKeyUnsupportedFieldsAndInvalidUtf8() {
         for(raw in listOf("{\"x\":1,\"x\":2}","{\"x\":1,\"\\u0078\":2}","{\"x\":01}","{\"x\":1.0}","{\"x\":true,}","{\"x\":1} trailing"))assertThrows(Exception::class.java){ControlRecoveryJson.objectFrom(raw.toByteArray())}

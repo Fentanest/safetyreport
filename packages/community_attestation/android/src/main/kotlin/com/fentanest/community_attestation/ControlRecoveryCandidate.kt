@@ -56,7 +56,7 @@ internal class ControlRecoveryCandidate(private val io:ControlRecoveryIo,private
                     require(journal.read()==plan);archive(plan)
                     for(suffix in RecoveryFamilyPart.SUFFIXES) {
                         val owned=io.file(plan.stageBasename+suffix)
-                        if(owned.exists()){require(owned.isFile);require(owned.delete())}
+                        if(owned.exists())io.recovery.removeOwned(owned)
                     }
                     io.syncDirectory()
                 }

@@ -1,16 +1,18 @@
 package com.fentanest.community_attestation
 
+import android.content.Context
 import android.system.Os
 import android.system.OsConstants
 import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.RecoveryFileIo
+import com.fentanest.app_file_storage.SplitSyncPoints
 import java.io.File
-import java.io.FileOutputStream
-import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /** Limited to the fixed native control namespace; no public path or file-management ABI. */
-internal class ControlRecoveryIo(directory:File,private val proof:()->Unit) {
+internal class ControlRecoveryIo(app:Context,directory:File,private val proof:()->Unit) {
     val root=directory.canonicalFile
+    internal val recovery=RecoveryFileIo.open(app,root)
     internal var cutForTest:((String)->Unit)?=null
     fun check(){proof();require(root.isDirectory)}
     fun file(name:String):File {
@@ -21,10 +23,9 @@ internal class ControlRecoveryIo(directory:File,private val proof:()->Unit) {
     fun read(file:File):ByteArray {check();require(file==this.file(file.name));require(file.isFile && file.length() in 1..16384);return file.readBytes().also {check()}}
     fun writeSynced(file:File,bytes:ByteArray) {
         check();require(file==this.file(file.name));require(bytes.size in 1..16384)
-        FileOutputStream(file).use {out ->out.write(bytes,0,bytes.size/2);step("journal_half_write");out.write(bytes,bytes.size/2,bytes.size-bytes.size/2);step("journal_before_file_fsync");out.fd.sync();step("journal_after_file_fsync")}
-        step("journal_after_close")
+        recovery.writeSplitSynced(file,bytes,bytes.size/2,::step,SplitSyncPoints("journal_half_write","journal_before_file_fsync","journal_after_file_fsync","journal_after_close"))
     }
-    fun syncFile(file:File){check();require(file==this.file(file.name));RandomAccessFile(file,"r").use {it.fd.sync()};step("file_fsync")}
+    fun syncFile(file:File){check();require(file==this.file(file.name));recovery.syncFd(file);step("file_fsync")}
     fun syncDirectory() {
         check();step("directory_before_fsync")
         val host=NativeStorage.systemCallsForTest
@@ -73,7 +74,7 @@ internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
         io.syncFile(fresh);io.replaceJournal(fresh,base)
         return decode(base).also {if(it!=plan)throw ControlError("Fault")}
     }
-    fun write(plan:RecoveryPlan) {
+    fun commit(plan:RecoveryPlan) {
         io.check();val previous=read()
         if(previous!=null && (!sameOperation(previous,plan) || plan.phase.ordinal<previous.phase.ordinal || (previous.origin!=RecoveryOrigin.NONE && previous.origin!=plan.origin) || (previous.approvalNonce!=null && previous.approvalNonce!=plan.approvalNonce)))throw ControlError("Fault")
         if(previous==null && plan.phase!=RecoveryJournalPhase.PLANNED)throw ControlError("Fault")

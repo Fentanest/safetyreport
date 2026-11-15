@@ -36,7 +36,7 @@ class ControlRecoveryInventoryTest {
         val keys=KeyStore.getInstance("JKS").apply {load(null,null)}
         init {
             installStorageHostIo();owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
-            io=ControlRecoveryIo(root){owner.storageProof().check()};File(root,"campaign_control_v1.db").writeText("")
+            io=ControlRecoveryIo(app,root){owner.storageProof().check()};File(root,"campaign_control_v1.db").writeText("")
             runtime=AttestationRuntime.get(app);runtime.inspectionKeyStoreForTest={keys}
         }
         fun capture(fail:String?=null):NativeRecoveryAudit {
@@ -64,7 +64,7 @@ class ControlRecoveryInventoryTest {
                     val plan=q.captureForOwner(op,listOf("","-wal","-shm","-journal").map {File(w.root,"campaign_control_v1.db$it.corrupt.$op")},w.owner.storageProof())
                     q.persistForOwner(plan,w.owner.storageProof())
                 }
-                "native.creation","native.current_generation"->ControlRecoveryJournal(w.io).write(w.plan())
+                "native.creation","native.current_generation"->ControlRecoveryJournal(w.io).commit(w.plan())
                 "native.activation"->{
                     SQLiteDatabase.openOrCreateDatabase(File(w.root,"campaign_control_v1.db"),null).use {db ->db.disableWriteAheadLogging();val l=CampaignLedger(db,uuid(),{1000L},{1000L});val c=l.v2Read("control","1")!!.put("recoveryApproval",obj("recoveryId" to uuid(),"approvalNonce" to uuid(),"verifiedRevision" to uuid(),"candidateEpoch" to uuid()));db.execSQL("UPDATE control SET body=?",arrayOf(c.toString()))}
                 }

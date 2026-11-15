@@ -393,6 +393,18 @@ bool _nativeMutation(
           .endsWith('com.fentanest.app_file_storage.PublicFiles')) {
     return false;
   }
+  // java.io.File and java.nio.file.Path expose no copy() method: a bare .copy(
+  // is always an in-memory data-class/custom copy, never a file copy. The one
+  // real file copy with this spelling is java.nio.file.Files.copy, which stays
+  // a mutation (pinned by the NIO unit test below).
+  if (operation == 'copy') {
+    final prefix = code.substring(0, match.start);
+    final receiver = RegExp(r'(\w+)\s*$').firstMatch(prefix)?.group(1);
+    if (receiver != 'Files' && !prefix.endsWith('java.nio.file.Files')) {
+      return false;
+    }
+    return true;
+  }
   // Argument count does not distinguish SQLite.delete from Files.delete(Path).
   // Unknown receivers remain filesystem mutations. Only typed SQLite parameters
   // or the two audited native SQLite owners can opt out.

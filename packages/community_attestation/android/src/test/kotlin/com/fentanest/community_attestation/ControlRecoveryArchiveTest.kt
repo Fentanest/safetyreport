@@ -29,11 +29,11 @@ class ControlRecoveryArchiveTest {
         installStorageHostIo();directory=Files.createTempDirectory("native-recovery-archive-").toFile()
         app=object:ContextWrapper(RuntimeEnvironment.getApplication()) {override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=directory}
         owner=CampaignOwnerLock(File(directory,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
-        io=ControlRecoveryIo(directory){owner.storageProof().check()};journal=ControlRecoveryJournal(io)
+        io=ControlRecoveryIo(app,directory){owner.storageProof().check()};journal=ControlRecoveryJournal(io)
         for(suffix in RecoveryFamilyPart.SUFFIXES) {
             val bytes="original-physical-family:$suffix".toByteArray();original[suffix]=bytes;io.file("campaign_control_v1.db$suffix").writeBytes(bytes)
         }
-        plan=RecoveryPlan.planned(io.inventory(),RecoveryContinuity(2,uuid(),uuid(),"InProgress",uuid()),RecoveryOrigin.CONTROL);journal.write(plan)
+        plan=RecoveryPlan.planned(io.inventory(),RecoveryContinuity(2,uuid(),uuid(),"InProgress",uuid()),RecoveryOrigin.CONTROL);journal.commit(plan)
     }
     @After fun cleanup(){live?.db?.close();(owner.javaClass.getDeclaredField("descriptor").apply {isAccessible=true}.get(owner) as NativeFileLocks.Handle).close();directory.deleteRecursively();clearStorageHostIo()}
     private fun archive()=ControlRecoveryArchive(app,owner,io,journal){live}.preserve(plan)
