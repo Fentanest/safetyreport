@@ -6,8 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'v3/normal_source_fixture.dart';
+import '../support/capture_judge.dart';
 
 /// 로컬 선택 기록 읽기가 실패하는 판정.
 class _UnreadableSelection extends SharingStatusService {
@@ -114,6 +116,42 @@ void main() {
       },
     );
   }
+  // UPLOAD 검수 P3-1: 개인 저장 뒤 공유 관측의 '개인 저장됨' 표시가 실패하면 삼키지 않고
+  // 원래 오류 종류를 진단에 남기며, 공유 대기(sharingPending)로 돌려주고 재시도 의도를 둔다.
+  test(
+    'known final grant: a failed personal-save mark is recorded and leaves sharing pending',
+    () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      final fixed = await origin();
+      expect(fixed.hasKnownGrant, isTrue);
+      await f.store.db.execute(
+        "CREATE TRIGGER fail_mark BEFORE UPDATE OF personal_save_state ON source_journal "
+        "WHEN NEW.personal_save_state='saved' BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+      );
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final saved = await save(fixed);
+      expect(saved.capture!.eventId, isNotNull);
+      expect(saved.sharingPending, isTrue, reason: '공유는 다시 해야 한다');
+      expect(await f.personal.query('reports'), hasLength(1), reason: '개인 저장은 끝났다');
+      final row = (await f.store.db.query('source_journal')).single;
+      expect(row['personal_save_state'], isNot('saved'));
+      final failed = lines
+          .where((l) => l.contains('"stage":"error"'))
+          .toList();
+      expect(failed, hasLength(1), reason: '원래 오류를 진단에 한 번 남긴다');
+      expect(failed.single, contains('"error":"sqlite"'));
+      expect(
+        await CaptureRetryStore.captureRetryIds(
+          File('${f.dir.path}/retry.json'),
+        ),
+        contains('draft-report'),
+        reason: '공유 재시도 의도는 지우지 않는다',
+      );
+    },
+  );
   test(
     'known final grant: fresh raw preserved without cached capability; outbox promotion zero',
     () async {
@@ -286,7 +324,7 @@ void main() {
     test('판정 서비스 없음(개인만 돈 실행): 개인 저장은 하고 의도를 남긴다 → 다음 수집이 소비해 공유 관측을 만든다', () async {
       await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
       final personalOnly = await LocalCaptureDraft.beforeFetch(
-        sharing: null,
+        sharing: personalOnlyInTest,
         store: f.store,
         projectNamespace: f.scope.projectNamespace,
       );
@@ -392,7 +430,9 @@ void main() {
       expect(server, 0);
     });
 
-    test('collectionCaptureJudge: 설치된 서비스 우선, 없으면 좁은 판정, 저장소를 못 열면 null', () async {
+    // 검수 P2-2: 판정을 얻지 못하면 null이 아니라 이유를 가진 개인 전용 값이다. 그 값의
+    // 수집은 공유 쪽을 정하지 않는다(연동 안 함으로 추정하지 않음, 재시도 의도 보존).
+    test('collectionCaptureJudge: 설치된 서비스 우선, 없으면 좁은 판정, 저장소를 못 열면 이유를 가진 개인 전용 값', () async {
       SharingScope.resetForTest();
       addTearDown(SharingScope.resetForTest);
       SharingScope.install(sharing);
@@ -403,12 +443,34 @@ void main() {
       );
       expect(narrow, isNotNull);
       expect(narrow, isNot(isA<SharingStatusService>()));
-      expect(
-        await collectionCaptureJudge(
-          openStore: () async => throw StateError('store broken'),
-        ),
-        isNull,
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final broken = await collectionCaptureJudge(
+        openStore: () async => throw StateError('store broken'),
       );
+      expect(
+        broken,
+        isA<PersonalOnlyCapture>().having(
+          (j) => j.reason,
+          'reason',
+          PersonalOnlyReason.storeUnavailable,
+        ),
+      );
+      expect(
+        lines.where((l) => l.contains('"code":"store_unavailable"')),
+        hasLength(1),
+        reason: '원래 오류를 진단에 남긴다',
+      );
+      final draft = await LocalCaptureDraft.beforeFetch(
+        sharing: broken,
+        store: f.store,
+        projectNamespace: f.scope.projectNamespace,
+      );
+      expect(draft.hasKnownGrant, isFalse);
+      expect(draft.sharingSettled, isFalse, reason: '연동 안 함으로 정하지 않는다');
+      expect(draft.sharingStopReason, 'store_unavailable');
     });
   });
 }

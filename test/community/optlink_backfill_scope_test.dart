@@ -9,6 +9,8 @@ import 'dart:async';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
@@ -623,6 +625,118 @@ void main() {
       await store.db.execute('DROP TRIGGER fail_marker');
       await store.db.execute('DROP TRIGGER fail_marker_insert');
       expect(await store.meta('raw_backfill'), before, reason: '완료로 표시하지 않는다');
+      // lease는 풀려 다음 run이 들어올 수 있다.
+      expect(
+        await store.acquireLease(
+          'raw_backfill',
+          'probe',
+          const Duration(seconds: 5),
+        ),
+        isTrue,
+      );
+    });
+
+    // P3(검수 1회차): 보류만 남은 run의 깨우기 예약이 실패하면 삼키지 않는다.
+    // 원래 오류를 진단 기록(닫힌 오류 종류)에 남기고 run의 실패로 호출자에게 낸다.
+    // 대조: 예약이 되면 같은 상태에서 run은 'holds'를 돌려주고 예약은 정확히 1회.
+    test('보류 깨우기 예약 실패는 기록하고 run의 예외로 낸다', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await _seedRaw('R1');
+      await seedEvidence('R1');
+      RawBackfillRuntimeBackend.totalCountForTest = () async => 1;
+      StandaloneApiService.listForTest = (_, _) async => {
+        'totalCnt': 1,
+        'result': [
+          {'C_NO': 'R1', 'STTEMNT_NO': 'SPP-2512-R1', 'C_NOW': 10},
+        ],
+      };
+      addTearDown(() => StandaloneApiService.listForTest = null);
+      RawBackfillRuntimeBackend.projectNamespaceForTest = u.kNs;
+      addTearDown(
+        () => RawBackfillRuntimeBackend.projectNamespaceForTest = null,
+      );
+      RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
+          (score: null, cause: '', confirmed: true, exists: false);
+      await DbOptimize.writeMeta({
+        'target': mobileParserVersion,
+        'cursor': '',
+        'done': true,
+      });
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      final wakes = <Duration>[];
+      Object? wakeError;
+      RawBackfillRuntime.scheduleWakeForTest = (delay) async {
+        wakes.add(delay);
+        final e = wakeError;
+        if (e != null) throw e;
+      };
+      addTearDown(() => RawBackfillRuntime.scheduleWakeForTest = null);
+      Future<Map<String, dynamic>?> runOnce() => RawBackfillRuntime.run(
+        store: store,
+        verify: () async => true,
+        background: true,
+        sharing: sharing,
+      );
+      for (var i = 0; i < 5; i++) {
+        await runOnce();
+        final queued = await store.db.query(
+          'raw_backfill_items',
+          where: "report_id='R1' AND state='queued'",
+        );
+        if (queued.isNotEmpty) break;
+      }
+      // R1을 먼 시각까지 보류로 둔다(보류만 남은 run).
+      // (보류 시각은 항목 세부 기록(detail_json)에 있다.)
+      Future<void> holdR1() async {
+        final row = (await store.db.query(
+          'raw_backfill_items',
+          where: "report_id='R1'",
+        )).single;
+        final detail = (jsonDecode(row['detail_json'] as String) as Map)
+            .cast<String, Object?>();
+        detail['next_attempt_at'] =
+            DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
+        detail['hold_count'] = 1;
+        await store.db.update(
+          'raw_backfill_items',
+          {'state': 'hold', 'detail_json': jsonEncode(detail)},
+          where: "report_id='R1'",
+        );
+      }
+
+      await holdR1();
+      wakes.clear();
+      final held = await runOnce();
+      expect(held?['state'], 'holds');
+      expect(wakes, hasLength(1), reason: '대조: 보류만 남으면 깨우기를 한 번 예약한다');
+
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      wakeError = PlatformException(code: 'work_manager_down');
+      wakes.clear();
+      await holdR1();
+      await expectLater(
+        runOnce(),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'code',
+            'work_manager_down',
+          ),
+        ),
+        reason: '예약 실패를 삼키지 않는다',
+      );
+      expect(wakes, hasLength(1));
+      final failed = lines.where((l) => l.contains('"stage":"error"')).toList();
+      expect(failed, hasLength(1), reason: '예약 실패를 진단에 한 번 남긴다');
+      expect(failed.single, contains('"error":"platform"'));
+      expect(failed.single, contains('"code_ref"'));
       // lease는 풀려 다음 run이 들어올 수 있다.
       expect(
         await store.acquireLease(

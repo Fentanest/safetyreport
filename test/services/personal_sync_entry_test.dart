@@ -34,6 +34,7 @@ import 'package:safetyreport/services/maintenance_service.dart'
     show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import '../support/kakao_owner.dart';
+import '../support/capture_judge.dart';
 
 class _HeldSession implements auth.AuthSessionReader {
   @override
@@ -203,6 +204,7 @@ void main() {
     'actual SyncEngine.start completes private rows despite shared denial and mid-run sharing churn',
     () async {
       final result = await SyncEngine.start(
+        sharing: personalOnlyInTest,
         fullSync: true,
         preserveDataset: true,
         backgroundWorker: true,
@@ -228,7 +230,7 @@ void main() {
         for (final id in ids) number(id),
       ]);
       expect(
-        await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true),
+        await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true),
         isTrue,
       );
       final prefs = await SharedPreferences.getInstance();
@@ -599,7 +601,7 @@ void main() {
           'other',
           openStore: () async => store,
           projectNamespace: 'synthetic-namespace',
-          sharing: state == 'unwired' ? null : sharing,
+          sharing: state == 'unwired' ? personalOnlyInTest : sharing,
           tallyEvents: tally,
         );
         final saved = (await (await LocalDbService.db).query(

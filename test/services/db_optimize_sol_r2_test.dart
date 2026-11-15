@@ -28,6 +28,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import '../support/capture_judge.dart';
 
 Map<String, dynamic> envelopeFor(String id) => {
   'resultCode': '0000',
@@ -327,7 +328,7 @@ void main() {
       backgroundWorker: false,
     );
     SyncEngine.localAccessAllowed = () async => false;
-    final started = await SyncEngine.runDeferredManual(sharing: null);
+    final started = await SyncEngine.runDeferredManual(sharing: personalOnlyInTest);
     expect(started, isFalse);
     expect(await DbOptimize.peekManualSync(), isNotNull);
   });
@@ -351,7 +352,7 @@ void main() {
       busyResult,
     );
     try {
-      final started = await SyncEngine.runDeferredManual(sharing: null);
+      final started = await SyncEngine.runDeferredManual(sharing: personalOnlyInTest);
       expect(started, isFalse);
       expect(await DbOptimize.peekManualSync(), isNotNull);
     } finally {
@@ -368,7 +369,7 @@ void main() {
     );
     // 같은 소유권 구역에서 중지 요청 — 실제 취소 경로(_stopping)로 끝난다.
     final started = await SyncOperationAdmission.run<bool>(
-      () => SyncEngine.runDeferredManual(sharing: null),
+      () => SyncEngine.runDeferredManual(sharing: personalOnlyInTest),
       false,
       stopRequested: () => true,
     );
@@ -389,7 +390,7 @@ void main() {
     };
     // 게이트 거절로 끝나는 실제 동기화 — 종료 훅이 보류를 꺼내 시작한다.
     SyncEngine.localAccessAllowed = () async => false;
-    await SyncEngine.start();
+    await SyncEngine.start(sharing: personalOnlyInTest);
     expect(starts, 1);
     expect(await DbOptimize.peekManualSync(), isNull);
   });
@@ -529,6 +530,7 @@ void main() {
         throw CaptureStoreUnavailable('community_store_unavailable');
     // 실제 오류 경로: 최적화 실행 → 작업 예외 → error + 영속.
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       wait: true,
@@ -544,6 +546,7 @@ void main() {
     // 재시도 시작(실제 성공 경로)하면 해제된다.
     DbOptimize.captureForTest = fakeCapture();
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       wait: true,

@@ -24,6 +24,7 @@ import 'package:safetyreport/services/maintenance_service.dart'
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 const _channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
@@ -151,7 +152,7 @@ void main() {
     Set<String> prefer = const {},
     bool backgroundWorker = true,
   }) async {
-    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       backgroundWorker: backgroundWorker,
       prefer: prefer,
     );
@@ -280,7 +281,7 @@ void main() {
           );
         };
         StandaloneAutoSyncService.forgetOutcomes(reports.map((r) => r.number));
-        final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+        final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
           backgroundWorker: true,
           prefer: preferred ? reports.map((r) => r.number).toSet() : {},
         );

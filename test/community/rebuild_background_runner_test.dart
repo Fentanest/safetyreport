@@ -13,6 +13,7 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 class _Engine extends RebuildEngine {
   _Engine({this.gaps = const []});
@@ -230,7 +231,7 @@ void main() {
       expect(rebuild.isExecuting, isTrue);
       // 일반 동기화(수동·자동·개별 처리)는 같은 작업 소유권을 얻지 못한다.
       SyncEngine.openCommunityStoreForTest = () async => store;
-      final sync = await SyncEngine.start();
+      final sync = await SyncEngine.start(sharing: personalOnlyInTest);
       expect(sync.busy, isTrue);
       expect(
         await SyncOperationAdmission.run(

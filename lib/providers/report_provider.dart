@@ -1327,9 +1327,8 @@ class ReportProvider with ChangeNotifier {
         _appMode == AppMode.standalone && !_isStandaloneDemo;
     // 보류 starter 는 미리 등록한다 — 앱 재시작 뒤(정적 상태 초기화)에도 기동 경로에서
     // 영속 보류를 꺼내 시작할 수 있게(서버 maybe_start 의 재시작 복구와 같음).
-    DbOptimize.manualStarter ??= () async => SyncEngine.runDeferredManual(
-      sharing: await collectionCaptureJudge(),
-    );
+    DbOptimize.manualStarter ??= () async =>
+        SyncEngine.runDeferredManual(sharing: await collectionCaptureJudge());
     DbOptimize.drainStarter ??= () async =>
         StandaloneAutoSyncService.runDeferredDrain(
           sharing: await collectionCaptureJudge(),
@@ -1340,15 +1339,17 @@ class ReportProvider with ChangeNotifier {
         await refreshAll();
       });
     }
-    unawaited(
-      DbOptimize.maybeStart(
+    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    unawaited(() async {
+      await DbOptimize.maybeStart(
+        sharing: await collectionCaptureJudge(),
         isSyncing: () =>
             SyncEngine.isRunning || StandaloneAutoSyncService.isRunning,
         rebuildPending: () async => SyncEngine.rebuildBlocks != null
             ? await SyncEngine.rebuildBlocks!()
             : false,
-      ),
-    );
+      );
+    }());
   }
 
   Future<void> setConfig(String url, String key) async {
@@ -1465,7 +1466,9 @@ class ReportProvider with ChangeNotifier {
               readLocal: LocalDbService.readLocalSharedEvidence,
             );
           } on AuthFenceWait {
-            throw ForeignDatabaseException('공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+            throw ForeignDatabaseException(
+              '공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+            );
           }
         },
       );

@@ -17,6 +17,7 @@ import 'package:safetyreport/services/maintenance_service.dart'
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import '../../support/kakao_owner.dart';
+import '../../support/capture_judge.dart';
 
 class _Reader implements auth.AuthSessionReader {
   String owner = 'B';
@@ -139,14 +140,14 @@ void main() {
       // D220: 개인 수집이 돌면 community.db 장부(lease·상태)에 쓰기가 생긴다.
       // 공유 자료(cursor·queue) 보존은 아래에서 따로 단언한다.
       // 엔진(start·drain)은 개인 수집을 그대로 돈다. 보류는 공유 진입만 막는다.
-      final result = await SyncEngine.start();
+      final result = await SyncEngine.start(sharing: personalOnlyInTest);
       expect(
         result.admissionReason,
         isNull,
         reason: 'D220: 보류는 공유만 막고 개인 동기화는 그대로 돈다',
       );
       expect(
-        await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true),
+        await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true),
         isTrue,
         reason: 'D220: 자동 수집도 개인은 돈다',
       );
@@ -181,7 +182,7 @@ void main() {
         throw const SocketException('offline fixture');
       };
       var ended = false;
-      final future = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+      final future = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
         backgroundWorker: true,
       ).whenComplete(() => ended = true);
       await entered.future;
@@ -216,7 +217,7 @@ void main() {
         details++;
         throw const SocketException('offline fixture');
       };
-      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
+      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true);
       expect(details, 2); // original queue entry is retried, not replaced/reset
       expect(await LocalDbService.getMeta('last_sync'), '2026-10-31T10:00:00');
       expect(await store.meta('sync-cursor-fixture'), 'original-cursor');
@@ -238,6 +239,7 @@ void main() {
       };
       var ended = false;
       final future = SyncEngine.start(
+        sharing: personalOnlyInTest,
         backgroundWorker: true,
       ).whenComplete(() => ended = true);
       await entered.future;
@@ -257,7 +259,7 @@ void main() {
         expect(await LocalDbService.getMeta('last_sync'), advanced);
         return {'totalCnt': 0, 'result': []};
       };
-      final resumed = await SyncEngine.start(backgroundWorker: true);
+      final resumed = await SyncEngine.start(sharing: personalOnlyInTest, backgroundWorker: true);
       expect(resumed.failed, isFalse, reason: resumed.errorMessage);
       expect(lists, 2);
       expect(resumed.listComplete, isTrue);
@@ -300,14 +302,14 @@ void main() {
         'auth_generation': 2,
       });
       await control('A', false);
-      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
+      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true);
       expect(details, 1);
       await store.db.delete(
         'meta',
         where: 'key=?',
         whereArgs: [ownershipUploadKey('db-sync', 'A')],
       );
-      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
+      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true);
       expect(details, 2);
       expect(
         (await store.meta(ownershipUploadKey('db-sync', 'B')))!,

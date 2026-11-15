@@ -28,6 +28,7 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 /// answers 가 없으면 파싱한 답변일은 '' 이다(진행 중 행과 새 활동 없음).
 Map<String, dynamic> envelopeFor(
@@ -238,6 +239,7 @@ void main() {
     Function(String id)?
     fetchFn,
   }) => DbOptimize.processAll(
+    sharing: personalOnlyInTest,
     fetchFn:
         fetchFn ?? (_) async => throw Exception('상세 조회 실패 (x, 404)'),
     isSyncing: () => false,
@@ -418,10 +420,10 @@ void main() {
     expect(DbOptimize.blocksSync, isFalse);
     expect(await DbOptimize.isProcessingPersisted(), isFalse);
     // 알림 동기화(빈 큐)는 바로 실행된다.
-    expect(await StandaloneAutoSyncService.drainIfPending(sharing: null), isTrue);
+    expect(await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest), isTrue);
     // 로그인(동기화 성공) 뒤 재개 — drain 성공이 wake 을 남겼으므로 재판단하면 끝난다.
     expired = false;
-    await DbOptimize.notifySyncSucceeded();
+    await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
     await waitForDone();
     expect((await DbOptimize.readMeta())!['done'], isTrue);
   });

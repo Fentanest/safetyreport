@@ -1,5 +1,6 @@
 import '../community/sharing/sharing_assembly.dart'
     show CaptureDatasetMoveResult, SharingScope, moveLocalCaptureDataset;
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/capture/local_capture_draft.dart';
 import '../community/sharing/sharing_status.dart';
 import 'safepeople_adapter.dart';
@@ -317,7 +318,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -357,7 +358,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -445,8 +446,7 @@ class SyncEngine {
     // The final HTTP drain belongs to the uploader, after personal admission.
     // Collection completion never joins its remote wait. A surrounding caller
     // (notification drain) still owning admission only receives a durable wake.
-    if (sharing != null &&
-        rebuildRunId == null &&
+    if (rebuildRunId == null &&
         !result.busy &&
         await _hasSharingDraft(sharing)) {
       unawaited(finishCollectionUpload(isRebuild: false));
@@ -467,7 +467,7 @@ class SyncEngine {
   /// 거절(게이트·초기화 대기)·취소도 시작하지 못한 것이므로 false — 보류를 유지한다.
   /// DbOptimize 가 true 일 때만 보류를 지운다.
   static Future<bool> runDeferredManual({
-    required LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     final params = await DbOptimize.peekManualSync();
     if (params == null) return true;
@@ -493,6 +493,8 @@ class SyncEngine {
   }
 
   static Future<bool> _hasSharingDraft(LocalCaptureJudge sharing) async {
+    // 이유를 가진 개인 전용 실행에는 공유 초안이 없다(세션도 열지 않는다).
+    if (sharing is PersonalOnlyCapture) return false;
     final session = await openCommunitySession();
     return (await LocalCaptureDraft.beforeFetch(
       sharing: sharing,
@@ -508,10 +510,10 @@ class SyncEngine {
   /// pump removes only FLOW's private owner zone before starting HTTP.
   static Future<T> withCollectionUploadPump<T>(
     Future<T> Function() body, {
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     final participation = SyncOperationAdmission.issueSqlParticipation();
-    if (sharing != null && await _hasSharingDraft(sharing)) {
+    if (await _hasSharingDraft(sharing)) {
       await CommunityUploadHooks.prepareCollectionUploadPump?.call();
     }
     return runZoned(body, zoneValues: {_collectionUploadKey: participation});
@@ -531,7 +533,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -683,13 +685,13 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
     required Set<int> errorStatuses,
   }) async {
-    var collectionSharing = sharing;
+    LocalCaptureJudge collectionSharing = sharing;
     var collectionStopped = false;
     Future<bool> proceed() async {
       if (_stopping) return false;
@@ -757,12 +759,11 @@ class SyncEngine {
     if (community.store == null) {
       throw CaptureStoreUnavailable('local_control_store_unavailable');
     }
-    if (collectionSharing != null &&
-        (await LocalCaptureDraft.beforeFetch(
-          sharing: collectionSharing,
-          store: community.store,
-          projectNamespace: community.projectNamespace,
-        )).hasKnownGrant) {
+    if ((await LocalCaptureDraft.beforeFetch(
+      sharing: collectionSharing,
+      store: community.store,
+      projectNamespace: community.projectNamespace,
+    )).hasKnownGrant) {
       await flushPendingUploadBeforeSync();
     }
     if (_stopping) {
@@ -778,7 +779,6 @@ class SyncEngine {
       if (fullSync &&
           !isRebuild &&
           !preserveDataset &&
-          collectionSharing != null &&
           (await LocalCaptureDraft.beforeFetch(
             sharing: collectionSharing,
             store: community.store,
@@ -787,10 +787,15 @@ class SyncEngine {
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        if (!await _rotateFullResyncDataset(community.store!)) {
-          collectionSharing = null;
+        if (await _rotateFullResyncDataset(community.store!)) {
+          _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
+        } else {
+          // 사본을 새로 만들지 못했다: 이번 실행은 개인만 저장하고 공유 재시도 의도를 남긴다.
+          collectionSharing = const PersonalOnlyCapture(
+            PersonalOnlyReason.datasetRotationFailed,
+          );
+          _log('공유할 사본을 새로 만들지 못했어요. 이번에는 내 신고만 저장하고, 공유는 다음에 다시 해요.');
         }
-        _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
       }
 
       _log('신고 내역이 없어요.$yearLabel');
@@ -800,12 +805,11 @@ class SyncEngine {
         await markRebuildListComplete(community.store!, rebuildRunId);
       }
       if (listYears == null) await _saveSyncTime();
-      if (collectionSharing != null &&
-          (await LocalCaptureDraft.beforeFetch(
-            sharing: collectionSharing,
-            store: community.store,
-            projectNamespace: community.projectNamespace,
-          )).hasKnownGrant) {
+      if ((await LocalCaptureDraft.beforeFetch(
+        sharing: collectionSharing,
+        store: community.store,
+        projectNamespace: community.projectNamespace,
+      )).hasKnownGrant) {
         await finishCollectionUpload(isRebuild: isRebuild);
       }
       _emit(SyncEvent(type: SyncEventType.done, total: 0));
@@ -890,7 +894,6 @@ class SyncEngine {
       if (fullSync &&
           !isRebuild &&
           !preserveDataset &&
-          collectionSharing != null &&
           (await LocalCaptureDraft.beforeFetch(
             sharing: collectionSharing,
             store: community.store,
@@ -899,10 +902,15 @@ class SyncEngine {
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        if (!await _rotateFullResyncDataset(community.store!)) {
-          collectionSharing = null;
+        if (await _rotateFullResyncDataset(community.store!)) {
+          _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
+        } else {
+          // 사본을 새로 만들지 못했다: 이번 실행은 개인만 저장하고 공유 재시도 의도를 남긴다.
+          collectionSharing = const PersonalOnlyCapture(
+            PersonalOnlyReason.datasetRotationFailed,
+          );
+          _log('공유할 사본을 새로 만들지 못했어요. 이번에는 내 신고만 저장하고, 공유는 다음에 다시 해요.');
         }
-        _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
       }
 
       final retryIds = await CaptureRetryStore.captureRetryIds(
@@ -1223,12 +1231,11 @@ class SyncEngine {
         null,
         statuses: errorStatuses,
       );
-      if (collectionSharing != null &&
-          (await LocalCaptureDraft.beforeFetch(
-            sharing: collectionSharing,
-            store: community.store,
-            projectNamespace: community.projectNamespace,
-          )).hasKnownGrant) {
+      if ((await LocalCaptureDraft.beforeFetch(
+        sharing: collectionSharing,
+        store: community.store,
+        projectNamespace: community.projectNamespace,
+      )).hasKnownGrant) {
         await finishCollectionUpload(isRebuild: isRebuild);
       }
       await reportProgress();
@@ -1461,7 +1468,7 @@ class SyncEngine {
   /// scope 가 다르면 [ensureManifestFresh](T5 연결)로 새로 받는다.
   static Future<bool> communityCaptureReady(
     CommunityStore store, {
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async => (await LocalCaptureDraft.beforeFetch(
     sharing: sharing,
     store: store,
@@ -1769,7 +1776,16 @@ class SyncEngine {
     if (cap?.eventId != null) {
       try {
         await markPersonalSave(cap!.eventId, true, store: communityStore);
-      } catch (_) {
+      } catch (error) {
+        // 개인 저장은 끝났고 공유 관측의 '개인 저장됨' 표시만 못 남겼다. 공유는 다시
+        // 해야 하므로 대기로 돌려주고(재시도 의도는 지우지 않는다), 원래 오류의 종류를
+        // 진단에 남긴다(닫힌 형, 메시지·경로 0).
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'personal_save_mark_failed',
+          error: error,
+        );
         sharingPending = true;
         emitLog('신고는 휴대폰에 저장했어요. 공유 저장 확인은 다시 시도해야 해요.');
       }

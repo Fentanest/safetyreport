@@ -5,6 +5,7 @@ import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import '../support/capture_judge.dart';
 
 void main() {
   tearDown(() => CommunityUploadHooks.uploadBeforeSync = null);
@@ -37,7 +38,7 @@ void main() {
           run: const UploadRunResult(runId: 'failed', result: 'cooldown', errorCode: 'offline'),
           remaining: 1,
         );
-    await StandaloneAutoSyncService.drainIfPending(sharing: null);
+    await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     expect(StandalonePendingQueueStore.read(prefs), ['R1']);

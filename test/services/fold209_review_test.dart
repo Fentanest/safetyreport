@@ -29,6 +29,7 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 const _channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
@@ -153,10 +154,10 @@ void main() {
       final d=_detail(_mine.id,_mine.number);return (result:d,envelope:{'result':d});
     };
     await StandalonePendingQueueStore.append([_old.number]);
-    final first=StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker:true);
+    final first=StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker:true);
     await entered.future.timeout(const Duration(seconds:10));
     await StandalonePendingQueueStore.append([_mine.number]);
-    final second=StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker:true,prefer:{_mine.number});
+    final second=StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker:true,prefer:{_mine.number});
     final summary=await StandaloneAutoSyncService.waitForOutcomes([_mine.number],second);
     release.complete();await first;
     print('busy request message=${summary.message} fetched=$fetched pending=${await queue()}');
@@ -189,7 +190,7 @@ void main() {
       fetched.add(id);if(id==_old.id)throw const SocketException('old failure');
       final d=_detail(_mine.id,_mine.number);return (result:d,envelope:{'result':d});
     };
-    await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker:true,prefer:{_mine.number});
+    await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker:true,prefer:{_mine.number});
     print('native batch 201 fetched=$fetched chosenStillPending=${records.any((r)=>r['value']==_mine.number)}');
     expect(fetched.first,_mine.id,reason:'manual selection must precede a repeatedly failing native head even beyond its batch window');
   });
@@ -214,10 +215,10 @@ void main() {
       return (result: d, envelope: {'result': d});
     };
     await StandalonePendingQueueStore.append([_old.number]);
-    final active = StandaloneAutoSyncService.drainIfPending(sharing: null);
+    final active = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
     await entered.future.timeout(const Duration(seconds: 10));
     await StandalonePendingQueueStore.append([_mine.number]);
-    await StandaloneAutoSyncService.drainIfPending(sharing: null, prefer: {_mine.number});
+    await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, prefer: {_mine.number});
     SyncEngine.stop();
     expect(SyncEngine.stopRequested, isTrue, reason: 'foreground FGS owns an active operation');
     release.complete();
@@ -238,7 +239,7 @@ void main() {
     await entered.future;
     try {
       await StandalonePendingQueueStore.append([_mine.number]);
-      final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, prefer: {_mine.number});
+      final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, prefer: {_mine.number});
       final summary = await StandaloneAutoSyncService.waitForOutcomes([_mine.number], drain);
       await drain;
       expect(summary.handedOver, isFalse);

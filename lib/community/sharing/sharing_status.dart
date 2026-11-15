@@ -54,8 +54,7 @@ final class LocalCaptureOrigin {
     this.revocationRevision = 0,
   });
 
-  const LocalCaptureOrigin.none()
-    : this._(kind: LocalCaptureOriginKind.none);
+  const LocalCaptureOrigin.none() : this._(kind: LocalCaptureOriginKind.none);
 
   const LocalCaptureOrigin.unavailable()
     : this._(kind: LocalCaptureOriginKind.unavailable);
@@ -198,6 +197,7 @@ Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
   if (rows.isEmpty) return const LocalCaptureOrigin.none();
   return LocalCaptureOrigin.parseStored(rows.single['value']);
 }
+
 /// 공유 상태 판정 결과.
 ///
 /// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
@@ -257,6 +257,50 @@ abstract interface class LocalCaptureJudge {
     LocalCaptureOrigin original, {
     DatabaseExecutor? executor,
   });
+}
+
+/// 수집 실행이 공유 판정 없이 개인만 저장하는 이유(닫힌 형, D235·검수 P2-2).
+/// 진단·작업 기록에는 [code]만 남긴다.
+enum PersonalOnlyReason {
+  /// 공용 저장소(community.db)를 열지 못해 이 isolate에서 판정 원천을 만들 수 없다.
+  storeUnavailable('store_unavailable'),
+
+  /// 전체 재동기화가 공유 사본을 새로 만들지 못했다. 이번 실행의 개인 저장은
+  /// 계속하고, 공유 관측은 남기지 않는다(재시도 의도는 남는다).
+  datasetRotationFailed('dataset_rotation_failed');
+
+  const PersonalOnlyReason(this.code);
+  final String code;
+}
+
+/// "이번 수집은 공유 판정 없이 개인만 저장한다"는 명시 값. 판정 인자가 비어
+/// 있을 수 없게 한 자리(non-null)에 null 대신 넘긴다 — 미배선은 컴파일 오류가 되고,
+/// 개인만 도는 실행은 반드시 이유를 갖는다.
+///
+/// 이 값의 실행은 공유 쪽을 정하지 않는다(`LocalCaptureDraft.undetermined`):
+/// 개인 저장은 하고 공유 재시도 의도는 남긴다. 연동 안 함으로 추정하지 않는다.
+/// 판정이 없으므로 판정 메서드를 부르면 오류다(부르는 쪽이 이 형을 먼저 가른다).
+final class PersonalOnlyCapture implements LocalCaptureJudge {
+  const PersonalOnlyCapture(this.reason);
+
+  final PersonalOnlyReason reason;
+
+  Never _noJudge() => throw StateError('personal_only_capture:${reason.code}');
+
+  @override
+  Future<bool> mayQueryServer() async => _noJudge();
+
+  @override
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  }) async => _noJudge();
+
+  @override
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  }) async => _noJudge();
 }
 
 class SharingStatusService implements LocalCaptureJudge {
@@ -363,9 +407,7 @@ class SharingStatusService implements LocalCaptureJudge {
   }) async {
     try {
       final reader = _captureOriginReader;
-      final origin = reader != null
-          ? await reader()
-          : await _readFromStore();
+      final origin = reader != null ? await reader() : await _readFromStore();
       if (!origin.isKnownGrant) return origin;
       if ((currentOwnerId != null && currentOwnerId != origin.ownerId) ||
           (currentLocalDatasetId != null &&

@@ -711,7 +711,7 @@ class DbOptimize {
     String? projectNamespace,
     File? retryFile,
     Map<String, Object?>? preRead,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     final capture = captureFn ?? captureForTest;
     CommunityStore? store;
@@ -878,16 +878,12 @@ class DbOptimize {
     String id, {
     required CommunityStore? store,
     required String projectNamespace,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     RawDetailUpsert? rawDetail,
     Map<String, Object?> rawFields = const {},
   }) async {
     void pending(String reason) =>
         DbOptimizeState.appendLog('$id 공유 준비가 필요해 개인 재파싱만 진행해요. ($reason)');
-    if (sharing == null) {
-      pending('sharing_unwired');
-      return null;
-    }
     try {
       final draft = await LocalCaptureDraft.beforeFetch(
         sharing: sharing,
@@ -996,7 +992,7 @@ class DbOptimize {
   /// 매 신고 처리 때 DB 정체를 확인해 복원·교체가 끼면 현재 신고를 끝내고 멈춘다
   /// (옛 ID 목록·커서·done 을 새 DB 에 쓰지 않음). closeDb 로 멈춰도 상태를 정리한다.
   static Future<OptimizeRunResult> processAll({
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
     Function(String id)?
     fetchFn,
@@ -1883,7 +1879,7 @@ class DbOptimize {
   static Future<bool> Function()? _lastRebuildPending;
 
   static Future<void> notifySyncSucceeded({
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     _syncSuccessWake = true;
     try {
@@ -2056,7 +2052,7 @@ class DbOptimize {
   /// 보류 재시도 시각(`next_retry_at`) 전이면 시작하지 않고 그 시각에 다시 판단한다 —
   /// 동기화 성공 뒤(`notifySyncSucceeded`)는 [ignoreBackoff] 로 바로 시작한다(서버와 같음).
   static Future<void>? maybeStart({
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     bool Function()? isSyncing,
     Future<bool> Function()? rebuildPending,
     Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
@@ -2114,7 +2110,7 @@ class DbOptimize {
   /// 돈다 — 종료됐다면 다음 실행·동기화 성공이 다시 판단한다.
   static void _scheduleRetry(
     DateTime due, {
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     bool Function()? isSyncing,
     Future<bool> Function()? rebuildPending,
     Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
@@ -2152,7 +2148,7 @@ class DbOptimize {
   }
 
   static Future<void>? _maybeStartAsync({
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     bool Function()? isSyncing,
     Future<bool> Function()? rebuildPending,
     Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
@@ -2197,7 +2193,7 @@ class DbOptimize {
           _restArmed = true;
           _scheduleRetry(
             due,
-            sharing:sharing,
+            sharing: sharing,
             isSyncing: isSyncing,
             rebuildPending: rebuildPending,
             fetchFn: fetchFn,

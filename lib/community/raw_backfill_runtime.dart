@@ -34,8 +34,10 @@ import 'capture/raw_capture_source.dart';
 import 'capture/raw_ingest.dart';
 import 'capture/report_adapter.dart';
 import 'community_store.dart';
+import 'diagnostics/runtime_diagnostics.dart';
 import 'raw_backfill.dart';
 import 'raw_backfill_unstick.dart';
+import 'sharing/sharing_assembly.dart' show collectionCaptureJudge;
 import 'sharing/sharing_status.dart';
 import 'update_requirement.dart';
 import 'upload_hooks.dart';
@@ -160,21 +162,20 @@ class RawBackfillRuntime {
   static Future<void> Function(Duration delay)? scheduleWakeForTest;
 
   /// 보류만 남은 run 을 다음 보류 시각에 깨운다(앱이 닫혀 있어도). 같은 이름이면 새 시각으로 바꾼다.
+  /// 예약 실패는 삼키지 않는다: 호출자([run])가 기록하고 다시 던진다.
   static Future<void> _scheduleHoldWake(Duration delay) async {
     final hook = scheduleWakeForTest;
     if (hook != null) {
       await hook(delay);
       return;
     }
-    try {
-      await const NativeWorkScheduler().registerOneOffTask(
-        rawBackfillWakeUniqueName,
-        rawBackfillWakeTaskName,
-        initialDelay: delay,
-        constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingWorkPolicy.replace,
-      );
-    } catch (_) {}
+    await const NativeWorkScheduler().registerOneOffTask(
+      rawBackfillWakeUniqueName,
+      rawBackfillWakeTaskName,
+      initialDelay: delay,
+      constraints: Constraints(networkType: NetworkType.connected),
+      existingWorkPolicy: ExistingWorkPolicy.replace,
+    );
   }
 
   /// 중지가 풀렸거나(점검 끝) 잠금이 풀렸을 때 포그라운드 run 을 바로 깨운다.
@@ -374,6 +375,9 @@ class RawBackfillRuntime {
     Map<String, dynamic>? outcome;
     var yielded = false;
     ({Object error, StackTrace stack})? failure;
+    // 보류 깨우기 예약 실패. 앱이 닫힌 동안 보류가 풀려도 아무도 깨우지 않게
+    // 되므로, 기록하고 run 의 실패로 호출자에게 알린다(run 자체 실패가 먼저다).
+    ({Object error, StackTrace stack})? wakeFailure;
     try {
       if (!await store.acquireLease(
         'raw_backfill',
@@ -456,11 +460,19 @@ class RawBackfillRuntime {
         try {
           final delay = await nextDelay(store, latest);
           if (delay != null) await _scheduleHoldWake(delay);
-        } catch (_) {}
+        } catch (error, stack) {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.error,
+            code: 'raw_backfill_wake_schedule_failed',
+            error: error,
+          );
+          wakeFailure = (error: error, stack: stack);
+        }
       }
       await BackfillProgress.report(store, background: background);
     } finally {
-      final f = failure;
+      final f = failure ?? wakeFailure;
       if (f != null) Error.throwWithStackTrace(f.error, f.stack);
     }
     return outcome;
@@ -644,15 +656,17 @@ class RawBackfillRuntimeBackend
   /// `_lastIsSyncing`/`_lastRebuildPending` 을 null 로 덮지 않는다). 시험에서 바꾼다.
   @visibleForTesting
   static void Function() optimizeStarter = () {
-    unawaited(
-      DbOptimize.maybeStart(
+    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    unawaited(() async {
+      await DbOptimize.maybeStart(
+        sharing: await collectionCaptureJudge(),
         isSyncing: () =>
             SyncEngine.isRunning || StandaloneAutoSyncService.isRunning,
         rebuildPending: () async => SyncEngine.rebuildBlocks != null
             ? await SyncEngine.rebuildBlocks!()
             : false,
-      ),
-    );
+      );
+    }());
   };
 
   @override

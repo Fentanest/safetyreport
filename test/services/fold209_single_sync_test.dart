@@ -22,6 +22,7 @@ import 'package:safetyreport/services/maintenance_service.dart'
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 const _channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
@@ -150,7 +151,7 @@ void main() {
     await StandalonePendingQueueStore.append([_old.number]);
     await StandalonePendingQueueStore.append([_mine.number]);
 
-    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       backgroundWorker: true,
       prefer: {_mine.number},
     );
@@ -176,7 +177,7 @@ void main() {
     };
     await StandalonePendingQueueStore.append([_old.number]);
     await StandalonePendingQueueStore.append([_mine.number]);
-    await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
+    await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true);
     expect(fetched, [_old.id]);
     expect(await queue(), [_old.number, _mine.number]);
   });
@@ -194,7 +195,7 @@ void main() {
     final sub = SyncEngine.events.listen((e) => logs.add(e.message));
     addTearDown(sub.cancel);
     await StandalonePendingQueueStore.append([_mine.number]);
-    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       backgroundWorker: true,
       prefer: {_mine.number},
     );
@@ -254,7 +255,7 @@ void main() {
       throw const SocketException('cut off by the stop');
     };
     await StandalonePendingQueueStore.append([_mine.number]);
-    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       prefer: {_mine.number},
     );
     await entered.future.timeout(const Duration(seconds: 10));
@@ -286,10 +287,10 @@ void main() {
       return (result: d, envelope: {'result': d});
     };
     await StandalonePendingQueueStore.append([_old.number]);
-    final active = StandaloneAutoSyncService.drainIfPending(sharing: null);
+    final active = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
     await entered.future.timeout(const Duration(seconds: 10));
     await StandalonePendingQueueStore.append([_mine.number]);
-    final handed = StandaloneAutoSyncService.drainIfPending(sharing: null, 
+    final handed = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       prefer: {_mine.number},
     );
     final first = await StandaloneAutoSyncService.waitForOutcomes([

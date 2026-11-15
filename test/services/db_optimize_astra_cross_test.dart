@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'db_optimize_sol_r7_test.dart' show envelopeFor, reportFor, resetDb, seedReports;
+import '../support/capture_judge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -88,6 +89,7 @@ void main() {
     await DbOptimize.writeMeta(midPassMeta(a, {a: 1}));
     final fetched = <String>[];
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: (rid) async {
         fetched.add(rid);
         return fetchOk(rid);
@@ -107,6 +109,7 @@ void main() {
     await seedReports([reportFor(a), reportFor(b), reportFor(c)]);
     await DbOptimize.writeMeta(midPassMeta(a, {a: 1}));
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: (rid) async => rid == a ? fetchFail(rid) : fetchOk(rid),
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -125,6 +128,7 @@ void main() {
       processingAtHook = await DbOptimize.isProcessingPersisted();
     });
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetchOk,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -156,6 +160,7 @@ void main() {
       return fetchOk(rid);
     }
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: spy,
@@ -168,6 +173,7 @@ void main() {
     expect(DbOptimize.pendingRetryAt(meta), isNotNull);
 
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: spy,
@@ -218,6 +224,7 @@ void main() {
     );
     final fetched = <String>[];
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
@@ -249,6 +256,7 @@ void main() {
     DbOptimize.startAllowed = () => allowed;
     final fetched = <String>[];
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
@@ -258,7 +266,7 @@ void main() {
       wait: true,
     );
     allowed = false;
-    await DbOptimize.notifySyncSucceeded();
+    await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
     await Future<void>.delayed(const Duration(milliseconds: 1200));
     expect(fetched, isEmpty);
     expect((await DbOptimize.readMeta())!['done'], isFalse);
@@ -278,6 +286,7 @@ void main() {
       return fetchOk(rid);
     }
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: spy,
@@ -287,7 +296,7 @@ void main() {
     // 실제 wake 경로는 기억한 확인 함수로 maybeStart(ignoreBackoff) 를 부른다 —
     // 시험은 fetch 주입점으로 같은 경로를 탄다.
     DbOptimize.fetchDetailForTest = (rid) async => spy(rid);
-    await DbOptimize.notifySyncSucceeded();
+    await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
     for (var i = 0; i < 100 && fetched.isEmpty; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
@@ -301,6 +310,7 @@ void main() {
     DbOptimize.startAllowed = () => allowed;
     final fetched = <String>[];
     final started = DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
@@ -332,6 +342,7 @@ void main() {
     });
     await lockHeld.future;
     final started = DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {

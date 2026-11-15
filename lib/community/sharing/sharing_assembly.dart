@@ -16,6 +16,7 @@ import 'dart:convert';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../community_store.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../consent_history.dart';
 import '../gate/gate_state.dart';
 import 'sharing_status.dart';
@@ -222,7 +223,9 @@ Future<bool> mayQuerySharingBackground({
 /// 사전 확인 자리에 넘긴다. 서버 판정(serverCheck)은 없다: `check()`는
 /// unknown으로 닫히므로 전송·업로드에는 쓰지 않는다. 실제 전송용 service는
 /// [installSharingScopeForBackground]가 설치한다.
-SharingStatusService backgroundPrecheckSharing({required CommunityStore store}) {
+SharingStatusService backgroundPrecheckSharing({
+  required CommunityStore store,
+}) {
   return _precheckService(store);
 }
 
@@ -271,9 +274,10 @@ final class _LocalOnlyCaptureJudge implements LocalCaptureJudge {
 }
 
 /// 수집(drain·동기화)에 넘길 판정: 이 isolate에 설치된 서비스가 있으면 그것, 없으면
-/// [backgroundCaptureJudge]. community 저장소를 열지 못하면 null — 판정 불가라
-/// 연동 여부를 추정하지 않는다(그 실행은 개인만 저장하고 공유 재시도 의도를 남긴다, D235).
-Future<LocalCaptureJudge?> collectionCaptureJudge({
+/// [backgroundCaptureJudge]. community 저장소를 열지 못하면 판정 원천이 없으므로
+/// 이유를 가진 [PersonalOnlyCapture]를 돌려준다 — 연동 여부를 추정하지 않는다(그 실행은
+/// 개인만 저장하고 공유 재시도 의도를 남긴다, D235). 원래 오류는 진단에 남긴다.
+Future<LocalCaptureJudge> collectionCaptureJudge({
   Future<CommunityStore?> Function()? openStore,
 }) async {
   final installed = SharingScope.service;
@@ -281,10 +285,24 @@ Future<LocalCaptureJudge?> collectionCaptureJudge({
   final CommunityStore? store;
   try {
     store = await (openStore?.call() ?? CommunityStore.open());
-  } catch (_) {
-    return null;
+  } catch (error) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'store_unavailable',
+      error: error,
+    );
+    return const PersonalOnlyCapture(PersonalOnlyReason.storeUnavailable);
   }
-  return store == null ? null : backgroundCaptureJudge(store: store);
+  if (store == null) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'store_unavailable',
+    );
+    return const PersonalOnlyCapture(PersonalOnlyReason.storeUnavailable);
+  }
+  return backgroundCaptureJudge(store: store);
 }
 
 /// worker isolate 진입에서 공유 service를 얻는 단일 접점. 순서를 지킨다:
@@ -549,8 +567,11 @@ Future<void> bumpSharingRevocation({
   } on CaptureOriginRecordCorrupt {
     next = at.millisecondsSinceEpoch;
   }
-  await store.setMeta(localCaptureOriginMetaKey, jsonEncode({
-    'revocation_revision': next,
-    'revoked_at': at.toIso8601String(),
-  }));
+  await store.setMeta(
+    localCaptureOriginMetaKey,
+    jsonEncode({
+      'revocation_revision': next,
+      'revoked_at': at.toIso8601String(),
+    }),
+  );
 }

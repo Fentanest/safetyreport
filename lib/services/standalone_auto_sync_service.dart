@@ -295,7 +295,7 @@ class StandaloneAutoSyncService {
   /// 의도 보존)이다. 연동 안 함과 다르다.
   static Future<bool> drainIfPending({
     bool backgroundWorker = false,
-    required LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
     Set<String> prefer = const {},
   }) async {
@@ -344,7 +344,7 @@ class StandaloneAutoSyncService {
 
   static Future<bool> _admittedDrain({
     required bool backgroundWorker,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
   }) async {
     SyncEngine.wireOfficialApiHooks();
@@ -403,7 +403,7 @@ class StandaloneAutoSyncService {
 
   /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
   static Future<bool> runDeferredDrain({
-    required LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     if (!await DbOptimize.isDrainDeferred()) return true;
     return drainIfPending(sharing: sharing);
@@ -411,7 +411,7 @@ class StandaloneAutoSyncService {
 
   static Future<bool> _drainIfPending({
     bool backgroundWorker = false,
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     final deadline = DateTime.now().add(const Duration(minutes: 6));
     if (_running || SyncEngine.isRunning) return false;
@@ -681,7 +681,7 @@ class StandaloneAutoSyncService {
   /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
   static Future<_FetchResult> _tryFetchSingle(
     String reportNumber, {
-    LocalCaptureJudge? sharing,
+    required LocalCaptureJudge sharing,
   }) async {
     _displayHttpStatuses.remove(reportNumber);
     SyncEngine.emitLog('개별 동기화: $reportNumber 확인 중...');
