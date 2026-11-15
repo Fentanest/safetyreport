@@ -47,6 +47,26 @@ Map<String, Object?> _evidence({
   },
 };
 
+/// Review F6 P3-B: a secure storage whose read-back of a quarantine copy returns another value than was written.
+class _MisreadingSecure extends FlutterSecureStorage {
+  const _MisreadingSecure();
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    final value = await super.read(key: key);
+    return key.startsWith('sr_transfer_quarantine_v1:')
+        ? '$value-other'
+        : value;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late List<String> calls;
@@ -70,6 +90,56 @@ void main() {
 
   TransferIntakeRunner runner() =>
       TransferIntakeRunner(newId: () => _id, android: true);
+
+  test(
+    'a quarantine copy that does not read back the same value stops T3 before the record: nothing reset, fence kept',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'community_processing_identity_v1': 'old-phone',
+      });
+      FlutterSecureStorage.setMockInitialValues({'community_session_v1': 's'});
+      answer = (m) => m == 'transferEvidence'
+          ? _evidence(present: {'databases/community.db'})
+          : (m == 'transferQuarantineBegin' ? {'state': 'moving'} : null);
+      final out = await TransferIntakeRunner(
+        newId: () => _id,
+        android: true,
+        secure: const _MisreadingSecure(),
+      ).run();
+      expect(
+        out.failure,
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'secure_quarantine_copy_unconfirmed',
+        ),
+      );
+      expect(out.communityAllowed, isFalse);
+      expect(
+        calls,
+        [
+          'transferFenceCommunity',
+          'transferEvidence',
+          'transferQuarantineBegin',
+          'transferQuarantineMove',
+        ],
+        reason:
+            'no record, no reset, no complete, and the fence is not released',
+      );
+      expect(
+        (await const FlutterSecureStorage().readAll())['community_session_v1'],
+        's',
+        reason:
+            'the original stays until a confirmed copy exists; the next start resumes',
+      );
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          'community_processing_identity_v1',
+        ),
+        'old-phone',
+      );
+    },
+  );
 
   test(
     'CS25 copied shared files: begin → move → raw keys → reset shared keys only → complete',
