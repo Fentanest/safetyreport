@@ -80,6 +80,9 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>,databaseOwner)
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value
+                    } else if (call.method.startsWith("transfer")) {
+                        // optlink-4.9.1 F6 T2/T3: transferred-in evidence and the shared family quarantine.
+                        TransferQuarantine.call(app, call.method, call.arguments as Map<*,*>)
                     } else when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
                         "ensurePrivateDirectory" -> { PrivateFiles.ensureDirectory(app, call.argument<String>("path")!!); null }
