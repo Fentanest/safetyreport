@@ -20,7 +20,7 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(14));
+    expect(vectors['killsMutations'], hasLength(16));
     expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
@@ -48,12 +48,25 @@ void main() {
     final boundary = scope['transferBoundary'] as Map;
     expect(boundary['decision'], 'D247+D248');
     // D248: transferred shared prefs keys are new-install content; the key list is generated from the catalog.
+    // D249: generated from the full-scan classification table (shared class), not only catalog prefs: sources.
+    final table = File('${prefix}prefs-key-classification.json');
+    expect(sha256.convert(table.readAsBytesSync()).toString(), (boundary['prefsClassification'] as Map)['sha256']);
+    final classified = jsonDecode(table.readAsStringSync()) as Map;
     final derived = [
-      for (final s in catalog['sources'] as List)
-        if ('${s['locator']}'.startsWith('prefs:'))
-          ...'${s['locator']}'.substring('prefs:'.length).split(',').map((k) => k.trim()),
+      for (final e in classified['flutterKeys'] as List)
+        if (e['class'] == 'shared') {'key': e['key'], 'match': e['match']},
     ];
     expect((boundary['sharedPrefsKeys'] as Map)['keys'], derived);
+    expect(derived.map((e) => e['key']), containsAll(['sharing_selected_v1', 'sharing_had_valid_consent_v1', 'community_processing_identity_v1']));
+    // D250: gate markers judged by value; use values, unknown values and read failures stay traces.
+    final values = scope['intakeValueRules'] as Map;
+    expect((values['gateCache'] as Map)['neutralStates'], ['mode_unselected', 'kakao_required', 'demo_mode']);
+    expect((values['denial'] as Map)['neutralValues'], ['kakao_required']);
+    expect(e('CS21')['acceptedWithOnlyGateMarkers'], isTrue);
+    expect(e('CS31')['acceptedWithOnlyGateMarkers'], isTrue);
+    expect(e('CS22')['acceptedWithUseGateValueCount'], 0);
+    expect(e('CS32')['acceptedWithUnknownGateValueCount'], 0);
+    expect(e('CS34')['acceptedWithGateMarkerReadFailureCount'], 0);
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);

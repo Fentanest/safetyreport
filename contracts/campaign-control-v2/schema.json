@@ -6048,7 +6048,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D248_TRANSFER_BOUNDARY",
+  "x-reviewStatus": "REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D250_TRANSFER_BOUNDARY",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6905,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "60329a0d30c8c55ed5ecfe34a2c463cb2ffaa4ee67ed4eddd0aa8dc90eaa8704",
+      "catalogSha256": "eaf97981371b402cfdb50c315848c78d768bebea2e267359c76d1a670545ab7b",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7100,7 +7100,7 @@
           },
           {
             "id": "prefs.shared_access",
-            "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined"
+            "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined;(D249) sharing_had_valid_consent_v1,setup_progress.last,setup_progress.done,setup_progress.rejected,attestation_issue_v3:*,v3_corr:*,diagnostics_last_attempt:*,diagnostics_retry:*,diagnostics_quota:*,diagnostics_health_pending:*,diagnostics_health_override:* (owner segment ≠ unbound)"
           },
           {
             "id": "meta.access",
@@ -7856,11 +7856,11 @@
     "host": "real same-production-serial task hold/release and actual event sink/ACK observation;release facade must not block behind held serial/stdin,no fake Pending/queue count/revision/completion bool",
     "ios": "same supported engine/worker lifetime actual,not D227 recovery13 deferred",
     "lockOrder": "record hints only inside ledger tx;offer after successful commit/ledger monitor release,dispatch asynchronously OUTSIDE session serial/locks;no ledger->session lock/callback. Mailbox delivery/ACK are memory-only outside owner-work queue/counter so they cannot create queued>1 or progress loops.",
-    "termination": "root/scope closed never disables worker delivery. finishReply absent stays progress armed;finishReply present but unconfirmed stays immutable result-delivery armed until original ResultReceived. Foreground likewise. Event Received/Closed are not result ACK. Actual engine loss stops delivery without synthesized completion;L1 is resolved by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240), never by synthesized completion. Keep native sink+source terminal dedup binding through ACK loss/normal teardown;no DB/root reopen.",
+    "termination": "root/scope closed never disables worker delivery. finishReply absent stays progress armed;finishReply present but unconfirmed stays immutable result-delivery armed until original ResultReceived. Foreground likewise. Event Received/Closed are not result ACK. Actual engine loss stops delivery without synthesized completion;engine loss: ENGINE-ORPHAN §5 disposes ONLY positively covered bootstrap-only roots; a completion/result-delivery root keeps its pending obligation (no synthesized completion, no source_lost). Keep native sink+source terminal dedup binding through ACK loss/normal teardown;no DB/root reopen.",
     "terminalResultDelivery": {
       "wire": "optional terminalResult {completionKind:worker|foreground,packetDigest:SHA256(UTF8 canonical ORIGINAL workerFinishArgs|args_finishOwnedScope),reply:exact cached workerFinishReply|ownedScopeCompletionReply};ResultReceived enum on same callback ACK",
       "source": "native binds committed original packet/reply+session/engine/run+terminal revision BEFORE response escapes;no public setter/no lookup/reset/new decision. Dart authenticates original session/completionKind/digest/completionId/reply semantics against private fixed original packet;foreign/mismatch never applies or confirms",
-      "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss L1 is resolved by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240)",
+      "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss: ENGINE-ORPHAN §5 disposes ONLY positively covered bootstrap-only roots; a completion/result-delivery root keeps its pending obligation (no synthesized completion, no source_lost).",
       "effect": "delivery timer copies ONLY committed result,not cached RPC request/state query/fresh finish/resource release/grant/revision. PureFault/CompletionPending with no committed result remains real-progress wait. Late RPC error cannot overwrite already accepted terminal result;already accepted same RPC result dedupes event result. No new teardown until original result confirmed;normal terminal application once only."
     }
   },

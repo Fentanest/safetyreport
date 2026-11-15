@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==14 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer'}<=set(v['killsMutations'])
+assert len(v['killsMutations'])==16 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -82,8 +82,47 @@ assert cs['CS25']['transferredInDetectedWithTransferredNativePrefs'] is True and
 assert '(D247, optlink-4.9.1) The DECISIVE' in d and 'set holds ONLY stores a device transfer never moves' in d
 # D248: the shared prefs key list is GENERATED from the catalog prefs: sources, never hand-picked.
 spk=tb['sharedPrefsKeys']
-derived=[k.strip() for x in c['sources'] if x['locator'].startswith('prefs:') for k in x['locator'][len('prefs:'):].split(',')]
-assert spk['decision']=='D248' and spk['keys']==derived and len(derived)>=6 and 'community_processing_identity_v1' in derived
+# D249: the D248 list is generated from the full-scan classification table, not from catalog prefs: sources.
+pk=json.loads((f/'prefs-key-classification.json').read_text())
+assert hashlib.sha256((f/'prefs-key-classification.json').read_bytes()).hexdigest()==tb['prefsClassification']['sha256']
+derived=[{'key':e['key'],'match':e['match']} for e in pk['flutterKeys'] if e['class']=='shared']
+assert spk['decision']=='D248' and spk['keys']==derived
+names={e['key'] for e in pk['flutterKeys'] if e['class']=='shared'}
+assert {'community_processing_identity_v1','sharing_selected_v1','sharing_had_valid_consent_v1','attestation_issue_v3:','setup_progress.last','community_bootstrap_failure'}<=names
+assert all(e['class'] in pk['classes'] for e in pk['flutterKeys']+pk['unresolvedSites']+[x for x in pk['nativePrefsFiles'] if x['class']])
+assert all(e['reason'] and e['sites'] for e in pk['flutterKeys']+pk['unresolvedSites']+pk['nativePrefsFiles'])
+assert sorted(tb['prefsClassification']['decisionNeeded'])==sorted([e['key'] for e in pk['flutterKeys'] if e['class']=='decision_needed']+[x['file'] for x in pk['nativePrefsFiles'] if x['class']=='decision_needed'])
+# Unclassified 0: re-scan THIS working tree; every key/pattern, unresolved call site and native prefs file must be listed.
+import sys as _sys
+_sys.path.insert(0,str(root/'tool'))
+from prefs_key_inventory import scan_sources, worktree_sources
+inv=scan_sources(worktree_sources(root))
+listed={f"{e['match']}:{e['key']}" for e in pk['flutterKeys']}
+assert not set(inv['keys'])-listed, ('unclassified prefs keys', sorted(set(inv['keys'])-listed))
+assert not set(inv['unresolvedSites'])-{e['site'] for e in pk['unresolvedSites']}, ('unclassified prefs call sites', sorted(set(inv['unresolvedSites'])-{e['site'] for e in pk['unresolvedSites']}))
+assert not set(inv['nativePrefsFiles'])-{e['file'] for e in pk['nativePrefsFiles']}, ('unclassified native prefs files', sorted(set(inv['nativePrefsFiles'])-{e['file'] for e in pk['nativePrefsFiles']}))
+# D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
+pa=srcs['prefs.shared_access']['locator']
+tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}
+traced={e['key'] for e in pk['flutterKeys'] if e['class']=='shared' and e.get('intakeTrace') in ('positive','positive_owner','value')}
+assert tokens==traced, (sorted(tokens^traced))
+assert all(e.get('intakeTrace') in ('positive','positive_owner','value','neutral') for e in pk['flutterKeys'] if e['class']=='shared')
+assert 'sharing_selected_v1' not in tokens and 'community_bootstrap_failure' not in tokens  # own first selection / own bootstrap: neutral
+# D250: gate markers judged by value; only cited v2.7.5 values are neutral.
+iv=a['intakeValueRules']
+assert iv['decision']=='D250' and set(iv['appliesTo'])=={'D228','D244','D246'}
+assert iv['gateCache']['neutralStates']==['mode_unselected','kakao_required','demo_mode'] and iv['gateCache']['owner'] is None and iv['gateCache']['last_success_at'] is None
+assert iv['denial']['neutralValues']==['kakao_required'] and 'same decimal integer' in iv['denial']['pair']
+assert iv['context']['neutralInactiveReasons']==['mode_unselected','demo_mode','gate:kakao_required'] and len(iv['context']['identityColumns'])==10
+assert all(x.startswith('U:lib/') for k in ['gateCache','denial','context'] for x in iv[k]['v275Sources'])
+for e in pk['flutterKeys']:
+    if e['key'] in ('community_gate_cache_v1','community_access_revision_v1'): assert e['intakeTrace']=='value'
+assert cs['CS21']['acceptedWithOnlyGateMarkers'] is True and cs['CS31']['acceptedWithOnlyGateMarkers'] is True
+for k in ['CS22','CS32']:
+    assert cs[k]['acceptedWithUseGateValueCount']==0 and cs[k]['acceptedWithUnknownGateValueCount']==0 and cs[k]['acceptedWithRevisionPairMismatchCount']==0
+assert cs['CS23']['acceptedWithGateMarkerReadFailureCount']==0 and cs['CS34']['acceptedWithGateMarkerReadFailureCount']==0
+assert '### 5.0 D250' in d and 'bound ≠ linked/uploaded' in d and 'two independent axes' in d and 'STILL NOT RUN' in d
+assert any('community_install.id.creation.json' in e['locator'] and '.unacknowledged-*' in e['reason'] for e in c['exclusions'])
 assert spk['file']=='shared_prefs/FlutterSharedPreferences.xml' and spk['storedKeyPrefix']=='flutter.'
 e26=cs['CS26']
 assert e26['fileQuarantineCount']==0 and e26['sharedPrefsKeysQuarantinedThenReset'] is True

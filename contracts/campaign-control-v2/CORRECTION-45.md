@@ -167,7 +167,7 @@ this never polls state or retries finish by time. Original private Dart listener
 installed before first attempt,single-flight per new revision,same packet,success
 unsubscribe,foreign/late/duplicate retry0. PureFault stays pending until real progress.
 Actual serial hold/release host facade required,no fake queue/Pending/completion bool.
-8min/onStopped is real stop progress,not finish;L1 engine loss stays unresolved. iOS [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+8min/onStopped is real stop progress,not finish;L1 engine loss stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)] iOS
 existing lifetime actual,not D227-deferred. New event needs Astra fixed-commit review.
 
 ### Item4 row-kind adjudication (Kotlin handoff18 rows)

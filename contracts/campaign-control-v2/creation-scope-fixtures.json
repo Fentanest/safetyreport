@@ -357,14 +357,16 @@
         "v2.7.5 app-start row (bootstrap failed, never bound) opened first by current native",
         "zero OWNER/native/shared traces, all reads succeed",
         "first selection",
-        "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)"
+        "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)",
+        "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "originalRowDeletedOrOverwrittenCount": 0,
         "originLabel": "legacy_never_bound_row_D244",
         "acceptedWithLeftoverBootstrapKey": true,
-        "nativeApprovalNoticePasses": true
+        "nativeApprovalNoticePasses": true,
+        "acceptedWithOnlyGateMarkers": true
       }
     },
     {
@@ -375,10 +377,14 @@
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
         "same row",
-        "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt"
+        "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt",
+        "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch"
       ],
       "expect": {
-        "acceptedWithAnyTraceCount": 0
+        "acceptedWithAnyTraceCount": 0,
+        "acceptedWithUseGateValueCount": 0,
+        "acceptedWithUnknownGateValueCount": 0,
+        "acceptedWithRevisionPairMismatchCount": 0
       }
     },
     {
@@ -392,7 +398,8 @@
         "fail each required read in turn"
       ],
       "expect": {
-        "acceptedWithReadFailureCount": 0
+        "acceptedWithReadFailureCount": 0,
+        "acceptedWithGateMarkerReadFailureCount": 0
       }
     },
     {
@@ -520,12 +527,14 @@
       "steps": [
         "D244-eligible row + community.db meta.db_incarnation written by v2.7.5 ensureDbIncarnation",
         "zero other traces, all reads succeed",
-        "first selection"
+        "first selection",
+        "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "boundD": "existing_incarnation",
-        "newUuidMintedCount": 0
+        "newUuidMintedCount": 0,
+        "acceptedWithOnlyGateMarkers": true
       }
     },
     {
@@ -535,10 +544,14 @@
       "android": "ACTUAL_REQUIRED_NOT_RUN",
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
-        "same, plus exactly one upload/consent/link trace in turn"
+        "same, plus exactly one upload/consent/link trace in turn",
+        "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch"
       ],
       "expect": {
-        "acceptedWithAnyTraceCount": 0
+        "acceptedWithAnyTraceCount": 0,
+        "acceptedWithUseGateValueCount": 0,
+        "acceptedWithUnknownGateValueCount": 0,
+        "acceptedWithRevisionPairMismatchCount": 0
       }
     },
     {
@@ -564,7 +577,8 @@
         "fail each required read in turn"
       ],
       "expect": {
-        "acceptedWithReadFailureCount": 0
+        "acceptedWithReadFailureCount": 0,
+        "acceptedWithGateMarkerReadFailureCount": 0
       }
     }
   ],
@@ -582,6 +596,8 @@
     "persist_capability_in_activation_binding",
     "never_bound_ledger_existing_verified",
     "transferable_store_decides_transfer",
-    "shared_prefs_keys_reused_after_transfer"
+    "shared_prefs_keys_reused_after_transfer",
+    "gate_marker_value_counted_as_trace",
+    "unknown_gate_value_treated_neutral"
   ]
 }

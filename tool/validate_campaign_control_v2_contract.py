@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D248_TRANSFER_BOUNDARY'
+    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D250_TRANSFER_BOUNDARY'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -428,6 +428,9 @@ for _section in ['x-unassignedTicketCancellation','x-originalCleanupConfirmation
     assert schema[_section]['L1'].startswith('RESOLVED by ENGINE-ORPHAN.md §5'), _section
 _schema_text=json.dumps(schema,ensure_ascii=False)
 assert 'L1 unresolved' not in _schema_text and 'L1 stays unresolved' not in _schema_text
+# L1 resolution covers ONLY bootstrap-only roots; completion/result-delivery roots keep their obligation.
+for _text in [schema['x-completionProgress']['termination'], schema['x-completionProgress']['terminalResultDelivery']['retention']]:
+    assert 'ONLY positively covered bootstrap-only roots' in _text and 'keeps its pending obligation' in _text
 rpc_methods = {o['properties']['method']['const'] for o in schema['$defs']['rpc']['oneOf']}
 assert not rpc_methods & {'bootstrapIoStart', 'bootstrapIoEnd', 'engineGone', 'orphanClaim'}
 for name in ['bootstrapIoStart', 'engineGone']:
