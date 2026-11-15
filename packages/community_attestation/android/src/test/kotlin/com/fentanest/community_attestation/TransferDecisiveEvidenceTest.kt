@@ -50,16 +50,20 @@ class TransferDecisiveEvidenceTest {
             if(body!=null)db.execSQL("INSERT INTO control(id,body) VALUES(?,?)",arrayOf("1",body.toString()))
         }
     }
-    private fun seedWorkDb(world:World,communityTag:Boolean) {
-        val file=File(world.root,"androidx.work.workdb")
+    private fun seedWorkDb(world:World,unique:String,tag:String,worker:String="com.fentanest.community_attestation.CommunityBackgroundWorker") {
+        val id=uuid();val file=File(world.root,"androidx.work.workdb")
         SQLiteDatabase.openOrCreateDatabase(file,null).use {db ->
             db.execSQL("PRAGMA user_version=24")
-            for(t in listOf("Dependency","WorkName","SystemIdInfo","WorkProgress","Preference"))db.execSQL("CREATE TABLE $t(x TEXT)")
-            db.execSQL("CREATE TABLE WorkSpec(worker_class_name TEXT)")
-            db.execSQL("CREATE TABLE WorkTag(tag TEXT)")
+            for(t in listOf("Dependency","WorkProgress","Preference"))db.execSQL("CREATE TABLE $t(x TEXT)")
+            db.execSQL("CREATE TABLE WorkSpec(id TEXT PRIMARY KEY,worker_class_name TEXT)")
+            db.execSQL("CREATE TABLE WorkTag(tag TEXT,work_spec_id TEXT)")
+            db.execSQL("CREATE TABLE WorkName(name TEXT PRIMARY KEY,work_spec_id TEXT)")
+            db.execSQL("CREATE TABLE SystemIdInfo(x TEXT)")
             db.execSQL("CREATE TABLE room_master_table(id INTEGER PRIMARY KEY,identity_hash TEXT)")
             db.execSQL("INSERT INTO room_master_table(id,identity_hash) VALUES(42,'08b926448d86528e697981ddd30459f7')")
-            db.execSQL("INSERT INTO WorkTag(tag) VALUES('${if(communityTag)"community-task:community-diagnostics-v1" else "other-tag"}')")
+            db.execSQL("INSERT INTO WorkSpec(id,worker_class_name) VALUES('$id','$worker')")
+            db.execSQL("INSERT INTO WorkName(name,work_spec_id) VALUES('$unique','$id')")
+            db.execSQL("INSERT INTO WorkTag(tag,work_spec_id) VALUES('$tag','$id')")
         }
     }
 
@@ -102,16 +106,32 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferRead.PRESENT,it.read().attestationSequence)
         }
     }
-    @Test fun communityWorkTagReadsPresent() {
+    @Test fun neutralWorkDbTagReadsAbsent() {
         World().use {
-            seedWorkDb(it,true)
-            assertEquals(TransferRead.PRESENT,it.read().nativeWorkState)
+            seedWorkDb(it,"community-diagnostics-periodic-v1","community-task:community-diagnostics-v1")
+            assertEquals(TransferRead.ABSENT,it.read().nativeWorkState)
         }
     }
-    @Test fun workDbWithoutCommunityTagReadsAbsent() {
+    @Test fun neutralWorkDbReadsAbsent() {
         World().use {
-            seedWorkDb(it,false)
+            val file=File(it.root,"androidx.work.workdb")
+            SQLiteDatabase.openOrCreateDatabase(file,null).use {db ->
+                db.execSQL("PRAGMA user_version=24")
+                for(t in listOf("Dependency","WorkProgress","Preference"))db.execSQL("CREATE TABLE $t(x TEXT)")
+                db.execSQL("CREATE TABLE WorkSpec(id TEXT PRIMARY KEY,worker_class_name TEXT)")
+                db.execSQL("CREATE TABLE WorkTag(tag TEXT,work_spec_id TEXT)")
+                db.execSQL("CREATE TABLE WorkName(name TEXT PRIMARY KEY,work_spec_id TEXT)")
+                db.execSQL("CREATE TABLE SystemIdInfo(x TEXT)")
+                db.execSQL("CREATE TABLE room_master_table(id INTEGER PRIMARY KEY,identity_hash TEXT)")
+                db.execSQL("INSERT INTO room_master_table(id,identity_hash) VALUES(42,'08b926448d86528e697981ddd30459f7')")
+            }
             assertEquals(TransferRead.ABSENT,it.read().nativeWorkState)
+        }
+    }
+    @Test fun unknownWorkDbTagReadsPresent() {
+        World().use {
+            seedWorkDb(it,"community-upload-v1","community-task:community-upload-v1")
+            assertEquals(TransferRead.PRESENT,it.read().nativeWorkState)
         }
     }
     @Test fun transferablePrefsDoNotCount() {

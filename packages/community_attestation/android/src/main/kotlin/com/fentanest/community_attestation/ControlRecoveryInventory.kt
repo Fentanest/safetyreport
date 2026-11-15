@@ -51,15 +51,22 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         val prefs=app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).all
         for((key,value) in prefs) {
             when {
-                key=="diagnostics_retry_chain_retired_v2"->{require(value is Boolean);if(value)positive=true}
-                key=="diagnostics_last_engine"->{require(value is Long && value>=0L);if(value>0L)positive=true}
-                key.startsWith("definition:")->{require(value is String && value.startsWith("fixed-entry-v1|"));positive=true}
-                key.startsWith("schema:")->{require(value is Number || value is String);positive=true}
-                key.startsWith("last:")->{require(value is String);val row=ControlRecoveryJson.objectFrom(value.toByteArray());require(row.text("task")==key.removePrefix("last:"));require(row.number("at_ms")>=0);positive=true}
-                else->throw IllegalArgumentException("unclassified native work preference")
+                key=="diagnostics_retry_chain_retired_v2"->require(value is Boolean)
+                key=="diagnostics_last_engine"->require(value is Number && value.toLong()>=0)
+                key in neutralWorkDefinitions->require(value==neutralWorkDefinitions.getValue(key))
+                key in neutralWorkSchemas->require((value as? Number)?.toLong()==1L)
+                key in neutralWorkLast->{
+                    require(value is String)
+                    val row=ControlRecoveryJson.objectFrom(value.toByteArray())
+                    require(row.text("task")==key.removePrefix("last:"))
+                    require(row.number("at_ms")>=0)
+                    val outcome=row.text("outcome")
+                    if(outcome !in neutralWorkOutcomes && !(outcome=="schedule_registration_failed" && row.optString("run_id")=="registration"))positive=true
+                }
+                else->positive=true
             }
         }
-        if(readCommunityWorkDbTags(app))positive=true
+        if(readCommunityWorkDbTagsFiles(workDbCandidates(app)))positive=true
         return found(positive)
     }
     private fun workLogs():NativeHistoryRead {
@@ -155,8 +162,22 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     }
 }
 /** Work DB community registration scan, shared by intake and the T2 decisive read.
- * Throws exactly as before (strict check failure, IO failure); true if any community
- * registration or worker is registered. Read-only: no WorkManager initializer/migration/status loader. */
+ * D251: only the neutral unique names/tags/worker class are silent; anything else
+ * (another unique name/task/tag/worker, an orphan spec) is a trace. Strict schema
+ * checks throw as before (unreadable/malformed, never absent). Read-only: no
+ * WorkManager initializer/migration/status loader. */
+/** D251 neutral set (contract intake-source-coverage nativeWork, optlink-4.9.1).
+ * Only these exact v2.7.5 app-start values are neutral; anything else is a trace. */
+private val neutralWorkDefinitions=mapOf(
+    "definition:community-status-check-v3" to "fixed-entry-v1|community-status-check-v3|900000|0|false",
+    "definition:community-diagnostics-periodic-v1" to "fixed-entry-v1|community-diagnostics-v1|900000|0|false")
+private val neutralWorkSchemas=setOf("schema:community-status-check-v3","schema:community-diagnostics-periodic-v1","schema:community-diagnostics-v1")
+private val neutralWorkLast=setOf("last:community-status-check-v3","last:community-diagnostics-v1")
+private val neutralWorkOutcomes=setOf("started","deferred","not_eligible","bootstrap_required","bootstrap_failed","interrupted")
+private val neutralWorkNames=setOf("community-status-check-v3","community-diagnostics-periodic-v1","community-diagnostics-v1")
+private val neutralWorkTags=setOf("community-task:community-status-check-v3","community-task:community-diagnostics-v1","com.fentanest.community_attestation.CommunityBackgroundWorker")
+private val neutralWorkClass="com.fentanest.community_attestation.CommunityBackgroundWorker"
+private val communityDiagnosticsNext=Regex("^community-diagnostics-next-v2:[0-9]+$")
 internal fun workDbCandidates(app:Context)=listOf(File(app.noBackupFilesDir,"androidx.work.workdb"),app.getDatabasePath("androidx.work.workdb")).distinctBy {it.canonicalPath}
 internal fun readCommunityWorkDbTags(app:Context):Boolean = readCommunityWorkDbTagsFiles(workDbCandidates(app))
 internal fun readCommunityWorkDbTagsFiles(files:List<File>):Boolean {
@@ -164,14 +185,17 @@ internal fun readCommunityWorkDbTagsFiles(files:List<File>):Boolean {
     for(file in files)if(file.exists()) {
         require(file.isFile && file.canonicalFile==file.absoluteFile)
         SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
-            db.rawQuery("PRAGMA user_version",null).use {require(it.moveToFirst() && it.getLong(0)==24L)} // work-runtime2.11.2 generated WorkDatabase schema
+            db.rawQuery("PRAGMA user_version",null).use {require(it.moveToFirst() && it.getLong(0)==24L)}
             db.rawQuery("PRAGMA quick_check",null).use {require(it.moveToFirst() && it.getString(0)=="ok")}
             val tables=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use {c ->buildSet {while(c.moveToNext())add(c.getString(0))}}
             require(tables.containsAll(setOf("WorkSpec","WorkTag","Dependency","WorkName","SystemIdInfo","WorkProgress","Preference","room_master_table")))
             db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {require(it.moveToFirst() && it.getString(0) in setOf("08b926448d86528e697981ddd30459f7","149fd8ad55885d3fe3549a37a0163243"))}
             db.rawQuery("PRAGMA foreign_key_check",null).use {require(!it.moveToFirst())}
-            db.rawQuery("SELECT tag FROM WorkTag",null).use {c ->while(c.moveToNext()){val tag=c.getString(0);if(tag.startsWith("community-task:") || tag.contains("community_attestation") || tag.startsWith("campaign-epoch:"))found=true}}
-            db.rawQuery("SELECT worker_class_name FROM WorkSpec",null).use {c ->while(c.moveToNext())if(c.getString(0).startsWith("com.fentanest.community_attestation."))found=true}
+            val nameToSpec=db.rawQuery("SELECT name,work_spec_id FROM WorkName",null).use {c ->buildList<Pair<String,String>> {while(c.moveToNext())add(c.getString(0) to c.getString(1))}}
+            if(nameToSpec.any {it.first !in neutralWorkNames && !communityDiagnosticsNext.matches(it.first)})found=true
+            val neutralIds=nameToSpec.filter {it.first in neutralWorkNames || communityDiagnosticsNext.matches(it.first)}.map {it.second}.toSet()
+            db.rawQuery("SELECT id,worker_class_name FROM WorkSpec",null).use {c ->while(c.moveToNext()) {if(c.getString(0) !in neutralIds || c.getString(1)!=neutralWorkClass)found=true}}
+            db.rawQuery("SELECT tag,work_spec_id FROM WorkTag",null).use {c ->while(c.moveToNext()) {if(c.getString(0) !in neutralWorkTags || c.getString(1) !in neutralIds)found=true}}
         }
     }
     return found
