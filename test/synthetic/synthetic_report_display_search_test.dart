@@ -48,7 +48,9 @@ List<Map<String, Object?>> _pagingRows(int count) => [
       '신고번호': 'SYN-${_pad(9000 + i)}',
       '신고명': '합성 페이징 제목 $i',
       '신고내용': '합성 페이징 본문 $i',
-      '처리내용': '합성 처리 "$i" 확인 완료',
+      '처리내용': i % 5 == 0
+          ? '합성 처리 "$i" 확인 완료 — 담당자 \'합성팀\' 메모'
+          : '합성 처리 "$i" 확인 완료',
       '별점사유': '합성 사유 $i',
       'category': 'traffic',
       '신고일': '2026-02-${_pad((i % 27) + 1).substring(2)}',
@@ -152,6 +154,9 @@ void main() {
     expect(total, expected.length);
     expect(readRows, rows.length);
     expect(maxPage, lessThanOrEqualTo(200));
+    // 250건을 읽을 때 첫 페이지는 200건이 차야 한다. 페이지 크기를 바꾸면
+    // 결과는 같아도 읽기 단위가 달라지므로 200건 단위 계약으로 고정한다.
+    expect(maxPage, 200);
     final matched = await db.rawQuery(
       'SELECT id FROM temp.sr_display_search_match',
     );
@@ -191,21 +196,37 @@ void main() {
       ),
       throwsA(isA<QueryCancelled>()),
     );
+    // 취소 뒤에는 작은따옴표가 들어간 실제 합성 행으로 새 질의를 처음부터
+    // 만들고 결과 집합을 값으로 비교한다(원본과 같은 강도).
     final next = ReportDisplaySearch(
-      const ReportFilter(processContent: "'zzz없는문구'"),
+      const ReportFilter(processContent: "'합성팀'"),
     );
+    expect(next.isActive, isTrue);
+    final nextExpected = rows.where((row) {
+      final raw = row['처리내용']?.toString() ?? '';
+      return ReportFilterSpec.matchesText(raw, "'합성팀'") ||
+          ReportFilterSpec.matchesText(reportDisplayText(raw), "'합성팀'");
+    }).toList();
+    expect(nextExpected.length, greaterThan(0));
+    expect(nextExpected.length, lessThan(rows.length));
     final nextCount = await rebuildDisplaySearchMatches(
       db,
       next,
       sourceTable: 'reports_effective',
       isCancelled: () => false,
     );
-    // 어떤 합성 행에도 없는 문구이므로 0건이며 표도 비어 있다.
-    expect(nextCount, 0);
+    expect(nextCount, nextExpected.length);
+    expect(nextCount, rows.where(next.matchesValues).length);
     final nextIds = await db.rawQuery(
       'SELECT id FROM temp.sr_display_search_match',
     );
-    expect(nextIds, isEmpty);
+    expect(
+      setEquals(
+        nextIds.map((r) => r['id']).toSet(),
+        nextExpected.map((r) => r['ID']).toSet(),
+      ),
+      isTrue,
+    );
 
     Future<ReportPage> read(
       String category, {
@@ -290,5 +311,27 @@ void main() {
     expect(ReportDisplaySearch(plain).isActive, isFalse);
     expect(ReportDisplaySearch(plain).rawFilter.processContent, '보도블록 파손');
     expect(ReportDisplaySearch(const ReportFilter(name: 'a"b')).isActive, isTrue);
+  });
+
+  test('합성: 빈 줄을 유지한 상세 제목으로도 검색된다', () {
+    // 목록은 빈 줄을 접지만 상세는 원래 빈 줄을 보여 준다. 어느 화면에서
+    // 복사했든 그 화면에 보인 문구 그대로 찾을 수 있어야 한다.
+    const raw = '합성 &quot;제목&quot;\n\n둘째 줄';
+    final detail = reportDisplayText(raw);
+    final preview = reportTitlePreview(raw);
+    expect(detail, '합성 "제목"\n\n둘째 줄');
+    expect(preview, '합성 "제목"\n둘째 줄');
+    expect(ReportDisplaySearch.needsDisplayMatch(detail), isTrue);
+    final search = ReportDisplaySearch(ReportFilter(name: detail));
+    expect(search.isActive, isTrue);
+    // 미리보기 형태나 원문으로는 잡히지 않는 모양이 상세 경로로 잡힌다.
+    expect(search.matchesValues({'신고명': raw}), isTrue);
+    final report = Report.fromJson({
+      'ID': 'SYN-M6',
+      '신고번호': 'SYN-9001',
+      '신고명': raw,
+      'category': 'traffic',
+    });
+    expect(search.matchesReport(report), isTrue);
   });
 }
