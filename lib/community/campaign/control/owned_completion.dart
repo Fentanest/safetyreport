@@ -95,6 +95,24 @@ final class OwnedScopeCompletionProof {
       controlV2Canonical(binding._root) ==
           controlV2Canonical(_broker._nativeBinding!._root);
 
+  /// Validate the already frozen original source while its own final response
+  /// delivery may still be pending. Other control work is never excluded.
+  void validateForTerminalDelivery(ControlV2Transport transport) {
+    if (!_broker._engineSealed ||
+        _broker._ownerRevision != ownerRevision ||
+        !_storageAck.belongsTo(_broker._relatedStorage) ||
+        !_broker._actualCompletionClear ||
+        transport.activeOwnerWorkCount != 0 ||
+        _broker._nativeBinding == null ||
+        !binding._sameSession(_broker._nativeBinding!) ||
+        controlV2Canonical(binding._root) !=
+            controlV2Canonical(_broker._nativeBinding!._root) ||
+        unused ||
+        !identical(_broker._transport, transport)) {
+      throw const ControlV2Wait('completion_source_changed');
+    }
+  }
+
   /// Only the bound transport consumes this private source proof.
   Map<String, Object?> encodeForTransport(ControlV2Transport transport) {
     if (!_current || unused || !identical(_broker._transport, transport)) {
@@ -150,11 +168,12 @@ final class OwnedScopeCompletionProof {
 
 extension _OwnedCompletionBroker on OwnershipBroker {
   bool get _completionClear =>
+      _actualCompletionClear && (_transport?.activeCallCount ?? 0) == 0;
+  bool get _actualCompletionClear =>
       _rootInvocations.isEmpty &&
       _finalizers.isEmpty &&
       !_requests.values.any((request) => request.unresolved) &&
       (_transport?.pendingCount ?? 0) == 0 &&
-      (_transport?.activeCallCount ?? 0) == 0 &&
       _bootstraps.isEmpty &&
       _pending.isEmpty &&
       !_byResource.values.any((op) => op.isOwner);

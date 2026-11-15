@@ -183,6 +183,17 @@ class OperationRecord {
   bool get isOwner => phase != OpPhase.observer && phase != OpPhase.unknown;
 }
 
+/// Read-only view of the EXISTING original bootstrap source. Observation creates
+/// neither a request nor an I/O lifetime; absent pre-grant slots stay absent.
+final class BootstrapSourceObservation {
+  BootstrapSourceObservation._(this._source);
+  final OperationRecord _source;
+  ControlRequestIntent? get originalRequest => _source.allocationIntent;
+  Future<void>? get actual => _source.actual;
+  int get actualWorkCount => _source.pendingWork;
+  bool get closed => _source.closed;
+}
+
 enum WorkerFinishPhase {
   active,
   completionReady,
@@ -296,6 +307,13 @@ class OwnershipBroker {
   Future<OwnedCompletionResult>? _completionFlight;
   OwnedCompletionResult? _ownedCompletion;
   ControlV2Transport? _transport;
+  bool _foregroundProgressArmed = false;
+
+  /// Receive-only registration; it cannot create a native root or grant work.
+  void armForegroundCompletionProgress() {
+    _foregroundProgressArmed = true;
+    _transport?.installForegroundCompletionProgress();
+  }
 
   /// Every client in this engine uses the same two lane queues and unresolved
   /// intent registry. NativeDispatcher shares the native arbiter, not this map.
@@ -306,12 +324,17 @@ class OwnershipBroker {
     if (_engineSealed && _transport == null) {
       throw const ControlV2Wait('engine_scope_closed');
     }
-    return _transport ??= ControlV2Transport(
+    final transport = _transport ??= ControlV2Transport(
       invoke ?? controlV2MethodChannelInvoker(),
       newNonce: newNonce ?? controlV2NewNonce,
       onStatus: _observeControlStatus,
       onRetired: _notifyCompletionProgress,
+      onNativeProgress: _notifyCompletionProgress,
     );
+    if (_foregroundProgressArmed) {
+      transport.installForegroundCompletionProgress();
+    }
+    return transport;
   }
 
   void observeWorkerReady(Map<String, Object?> ready) {
@@ -561,6 +584,8 @@ class OwnershipBroker {
       _worker?.finishPhase == WorkerFinishPhase.finishPending ? _worker : null;
   Map<String, String?> nativeIdentity = const {};
   final Set<OperationRecord> _bootstraps = {};
+  List<BootstrapSourceObservation> get bootstrapSources =>
+      List.unmodifiable(_bootstraps.map(BootstrapSourceObservation._));
   final Map<String, RequestRecord> _requests = {};
 
   /// Method, immutable arguments (including native identity), and original owner are fixed

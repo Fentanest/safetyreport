@@ -67,6 +67,23 @@ class CampaignControlClient implements CampaignRequestPort {
     onCancelled: onCancelled,
   );
 
+  /// D240 `purpose:"bootstrap"` intent for the original bootstrap gateway's
+  /// beginBootstrap/bootstrapDbVerified/bootstrapActualEnd only. Every other
+  /// caller uses [request], whose ticket is UNKNOWN (purpose absent).
+  ControlRequestIntent requestBootstrap({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+  }) => transport.bootstrapIntent(
+    method: method,
+    payload: payload,
+    consumerOwner: consumerOwner,
+    consume: consume,
+    onCancelled: onCancelled,
+  );
+
   @override
   Future<ControlV2Result> executeRequest(ControlRequestIntent request) async {
     try {

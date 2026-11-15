@@ -1,3 +1,75 @@
+## 2026-11-15 — D228 계열 판정에 F6 이전 판정·격리 manifest 대조를 넣음
+
+- F6(CREATION-SCOPE §6) 이전 판정이 먼저 정한다. 옮겨 온 상태(T)는 새 genesis라는 별도 경로이고, 판정 미해결과 격리 진행 중은 D228·D244·D246 판정을 하지 않는다.
+- 완료된 격리분은 남은 흔적이 아니다. D228·D244 경로는 격리 manifest가 있어도 막지 않는다. D246은 manifest에 기록된 incarnation과 대조해, 같은 값이면 거절하고 값을 읽을 수 없으면 대조할 수 없으므로 거절한다(§5.2(3)).
+- 판정 시험 57건 통과. 변이 6종(manifest 무시, 지문 없는 incarnation, 읽기 실패를 absent로, 대조 불가 manifest 수용, 격리 중 판정, 옮겨 온 상태를 D228로)을 모두 검출했다.
+
+## 2026-11-15 — 생성 범위 §5: D228·D244·D246 adoption 판정 (CONTROL)
+
+- `judgeLegacyAdoption`: native `status.legacyRow`(native가 첫 open 지문에서 계산한 값만), native read 4개(D244 중립 규칙은 native가 적용), OWNER read 10개와 원 `meta.db_incarnation` 값, F6 이전·격리 manifest 근거를 합쳐 판정한다. 결과는 D228(빈 제어 파일), D244(v2.7.5 never-bound 행), D246(v2.7.5가 쓴 incarnation, D 유지) 가운데 하나이고, wire kind는 모두 `legacy_empty_exception_D228`이다.
+- 읽기 실패·형식 오류는 어느 key든 먼저 거절하고(absent로 내리지 않음), 양성 흔적은 하나만 있어도 거절한다. 지문 없는 incarnation, 이전 흔적, 같은 값이 든 manifest도 거절한다. 받아들인 경우 보고 read set은 14개 모두 absent이고 계약 schema로 검증한다.
+- 판정 시험 54건 통과. 변이 4종(manifest 무시, 지문 없는 incarnation 수용, 읽기 실패를 absent로, D246 F6 검사 생략)을 모두 검출했다. 실제 native 지문·`legacyRow`(Kotlin 갈래)와 OWNER inspection 연결 수직 시험은 아직 돌리지 않았다.
+
+## 2026-11-15 — 생성 범위 §4: 활성화 순서와 첫 bind 동결 (CONTROL)
+
+- `activateThenFirstBind`: OWNER 원 guard 아래에서 ACTIVATING 고정(native binding) → SQL activated → 외부 ACTIVATED 순서를 강제한다. 둘 다 activated로 다시 읽힌 뒤에만 첫 native bind 콜백을 열고, bind가 끝나면 성공이든 실패든 guard를 푼다. §5 끊김 지점(ACTIVATING에서 SQL 전, SQL 뒤 외부 전, ACTIVATED 고정)은 같은 기록을 앞으로 이어 간다. 다른 binding·연산·D, 생성 미완료, 순서를 알 수 없는 상태는 bind 없이 거절한다.
+- binding은 native status의 never-bound ledgerEpoch에서만 만든다(Dart가 후보를 만들지 않고, capability·session·checkId는 기록에 넣지 않음). CONTROL은 순서만 맡고 기록·영수증 쓰기는 OWNER port 몫이다. 그 port의 OWNER 구현은 아직 통합에 없어(출고 차단 항목), 제품 경로는 아직 이 함수를 부르지 않는다.
+- 순서 시험 13건 통과. 변이 4종(SQL을 ACTIVATING 앞에, 외부 전에 bind, bind 전에 release, 다른 binding 수용)을 모두 검출했다.
+
+## 2026-11-15 — 동결 계약 optlink-4.9 반입
+
+- 계약 b7017413(optlink-4.9 동결: 4.6 통지·4.7 OWNER·4.8 engine-orphan·4.9 생성 범위·D244~D246)을 통합에 병합했다. 충돌은 없었고, 생성 schema는 동결본과 동등하다(parity PASS). 검사 도구 2종도 통과했다.
+- 시험 프로필 고정값을 동결본(optlink-4.9, FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE)으로 올렸다. 정책 2개·60개 사례·iOS 연기 13건은 그대로 확인한다. 출고 승인 표식은 L1 미해결과 CREATION-SCOPE의 미실행 항목(출고 차단) 때문에 계속 false다.
+- 동결 대기로 실패하던 waiter 9건(Busy 포함)과 purpose 2건이 녹색이다. control·4.6·barrier·C2 P3 묶음 273건이 통과했다(Kotlin c520a4d9 host).
+
+## 2026-11-15 — C2 P3 finish 시험을 실제 host ready로
+
+- 시험 mock이 worker `ready`에 null을 돌려줘서, 공유 finish encoder가 원 worker ready를 다시 확인하는 단계에서 멈췄다. 그래서 extra close·증명 없음·finish 1회 경로가 실제로는 한 번도 실행되지 않았다. 실제 host의 worker session과 ready·finish 응답을 쓰도록 바꿨다. 제품 순서는 그대로다.
+- 같은 원 worker·outcome·close 함수로: 닫기 I/O 실패 → close 1회·finish 0·증명 0·Pending, 다시 시도해 닫기 성공 → close 2회·finish 정확히 1회. 닫기 실패를 삼키는 변이를 검출했다. 닫기 실패는 실제 I/O 오류 형태로 둔다(Error는 제품이 프로그램 오류로 그대로 다시 던진다).
+
+## 2026-11-15 — barrier 시험의 permit 기대값을 계약 4.5 Item4에 맞춤
+
+- 원인: Kotlin 5b227df4(닫힌 permit을 원 정리 확인 전까지 유지)가 계약 CORRECTION-45 Item4를 구현한 뒤에도, barrier 시험 5건(T04, T34/R8 만료, T42 일반·보호, R7)은 자동 Closed 직후 행 0·Foreign을 기대하는 옛 값이었다. 7ab34e01 host에서 다른 3건(T03, T03b, reserved then stopped)이 실패한 것은 그 host에 참가자 수리 48394ea7과 permit 수리가 없어서다(둘 다 7ab34e01 이후 커밋).
+- 고친 기대: 늦은 enter는 `Closed`·grant false(SQL 없음), 행은 원 `abandonWrite`/`closeProtected`가 `Closed`를 받을 때까지 1로 남고 그 뒤 0, T04는 그 뒤 Foreign을 확인한다. "수거된다"는 요구는 값으로 그대로 단언한다.
+- c520a4d9·c5ccbd25 host에서 49건 통과, 수리 전 7ab34e01 host에서는 고친 5건이 모두 실패해 이른 GC를 잡는다.
+
+## 2026-11-15 — 4.8 Dart 몫: bootstrap 깨움 전송과 D240 purpose
+
+- `ControlV2Transport.awaitBootstrapAvailability(waiterId, generation)`: 한 번의 전달 시도만 보내고 `{disposition:BootstrapAvailable, grant:false}`의 waiterId·generation이 요청과 같을 때만 깨움 값을 돌려준다. 시간 상한·재전송·status 추정이 없고, 응답을 기다리는 동안 소유 작업으로 세지 않아 소유 정리를 막지 않는다(계약 W1). 시도 만료와 같은 ID 재관찰은 gateway 몫이다.
+- D240: bootstrap gateway 전용 `requestBootstrap`/`bootstrapIntent`가 bootstrap 세 단계에만 `purpose:"bootstrap"`을 싣는다. 기존 `request`는 purpose 없음(UNKNOWN) 그대로다. 서명 core·handle digest에는 purpose가 있을 때만 들어가고, native가 표식을 빼거나 더한 ticket·handle은 거절한다. 필드를 빼고 다시 보내는 경로는 없다.
+- Kotlin c520a4d9 host로 실제 purpose 5건 2회 통과(4.8 계약 schema 임시 적용 상태). 커밋한 생성 schema는 동결 SHA 때 갱신하므로, 그 전까지 새 시험은 계약 정의가 없어 실패한다. 계약 error 목록에 waiter의 `Busy`가 없어 그 시험 1건은 계약 보정 전까지 실패한다. 실제 native waiter 연결은 Android 채널 host가 필요해 아직 돌리지 않았다.
+
+## 2026-11-15 — 4.6 완료 진행을 실제 native 우편함과 실제 Dart source로 시험
+
+- Kotlin 갈래 c5ccbd25로 만든 host의 실제 serial 대기열·우편함(revision, 종결 결과 고정, 250ms→1s→5s 전달 만료, ACK 대조)을 실제 Dart worker·foreground 처리기에 이어 붙였다. 시험 쪽은 plugin이 하는 한 단계(이벤트를 Dart 처리기에 넘기고 그 ACK를 같은 전달의 native callback으로 돌려주기)만 대신하고, revision·결과·Pending·대기열 수는 만들지 않는다.
+- worker 4경우(응답 보류 뒤 늦은 오류, 응답·캐시 재응답 유실 뒤 Pending, 재시도까지 유실된 idle Pending, RPC 먼저 도착)와 foreground 1경우: 루트 닫힘 → finishPayload 저장 → 실제 serial로 Pending → 바뀐 packet 거절 → 실제 대기열 진행 → 첫 finishReply 저장 뒤 응답 유실, 이어서 종결 이벤트 미전달(callback 매달림)·ACK 유실·ResultReceived 유실을 거쳐 수신1·종결1, packet 하나, 전달 재시도로 revision 증가0, 수신 뒤 finish 재발행0을 확인했다. 3회 연속 5건 통과.
+- 시험 연결 도구 `ControlV2NativeProcess`가 host의 시험 제어 응답(`testOp`)을 일반 RPC 응답과 따로 받도록 했다(보류된 RPC 뒤에서도 serial 해제 가능). 일반 응답 순서는 그대로다.
+- 변이: Received 뒤 결과 미적용, worker 종결 전달이 finish 재시도를 예약 — 둘 다 검출 후 복원.
+
+## 2026-11-15 — 남은 R8의 typed 관측·wire 요구 이식
+
+- 기존 bootstrap source의 원 request와 actual future를 읽기 전용으로 관찰한다. pre-grant에는 I/O slot을 만들지 않고, 실제 source가 등록된 동안 premature completion을 막는다. ACK와 실제 I/O 끝의 수명을 분리했다.
+- v1 FakeNative 문법의 R8 원문을 reference로 보존하고, wire 오류7종을 실제 native 응답 전달 단계에서만 변조해 typed ProtocolUnknown/body0·원 intent 복구·새 같은lane 요청·최종 cleanup0으로 단언했다. 실제 source 수명2건을 포함해9건 통과, 선택 분석0.
+- import/호출0인 옛 product helper도 reference로 보존했다. 기존 lazy auth fence는 유지한다. 전체 분석은50건으로 줄었으며 남은 갈래 통합 전 출시 가능 판정은 아니다.
+
+## 2026-11-15 — 이식 시험의 원 cleanup·다음 lane 요청 보강
+
+- native483 pin에서 자동 Ended와 원 cleanup 확인을 구분하도록 예약 관측3곳을 바꿨다. 원 row를 남긴 뒤 같은 소비자의 end·ACK로0이 되는 전이를 추가했다. 계약 CORRECTION-45 item4에 따른 변경 전후표를 보존했다.
+- malformed/위조 해소 뒤 같은 lane의 새 요청이 실제 진행함을 단언하고, D1에 남은 원 예약도 최종 cleanup0까지 확인했다. 원 SQL/body를 재실행하지 않는다.
+- GC 후보 선별11건과 P3 추가8건이 통과했고 변경4파일 분석0을 확인했다. 전체 PORT 전수·아직 미수리인 permit 확인 flag·기기 시험의 완료로 세지 않는다.
+
+## 2026-11-15 — 보존 원 서명의 F 부분 연속성 검사
+
+- UPLOAD readonly snapshot/원 signing stream을 소비해 기존 공개 JWK로 P-256/SHA256/P1363 서명을 실제 검증한다. canonical JWK 지문·원 session scope·counter를 따로 확인하고 키와 원 A/F를 다시 대조한다. 키 생성·순번 할당·재서명·HTTP는 하지 않는다.
+- remoteUnknown은 실제 검증된 nonempty F 자료로만 남고 F0로 바꾸지 않는다. invalid/unsupported/unreadable·누락/변경 키·counter·서명·raw hash 오류는 차단한다. superseded-only 원문과 unsigned cursor 사용 흔적도 유지한다.
+- F 소비자/계약벡터/원 readonly hook 관련155건 통과, ECDSA 검증을 없애는 변이 검출·복원, 선택 분석0. 전체 source/program/원 intake/native 승인 연결과 실제 platform key port 통합은 별도 미완료 범위다.
+
+## 2026-11-15 — 원 완료 결과의 callback 인계와 중복 수신 방어
+
+- 4.6 completionProgress는 원 session/engine/run·revision을 검증하고, busy 중에도 재진입 책임을 기록한 뒤 Received를 반환한다. callback에서 native 완료 호출을 기다리지 않는다.
+- terminalResult는 원 packet digest·completionId·reply 의미와 원 source를 대조한 뒤 1회 인계한다. 이미 적용한 결과는 ResultReceived로 재확인하고, RPC/callback 경합·늦은 오류·이미 pending으로 끝난 시도도 새 finish 없이 같은 결과로 수렴한다.
+- callback으로 받은 최종 응답도 원 call/reply 관측을 한 쌍만 닫으며 식별자·packet·digest는 로그에 싣지 않는다. 관련106건 통과, busy 예약 책임·terminal 인계를 없앤 두 변이 검출 및 복원을 확인했다. Native4.6 mailbox 생산/전달의 실제 통합은 별도 미실행 관문이다.
+
 ## 2026-11-15 — 실제 종료를 기다리는 foreground disposal 공개 접점
 
 - 같은 broker의 beginOwnedControlDisposal은 같은 operation을 공유한다. done은 실제 source/manager/native 완료에서만 성공하고, 미확정 원인은 waiting/blocked 상태로 관찰한다. 시간 경과를 engine 파괴 허가로 바꾸지 않는다.

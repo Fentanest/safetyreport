@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
 
 import 'control_v2_codec.dart';
+import 'completion_progress_types.dart';
 import '../../diagnostics/runtime_diagnostics.dart';
 import 'ownership.dart'
     show OwnedScopeCompletionProof, OriginalDbObservationPermit;
@@ -54,6 +57,21 @@ final class ControlV2NativeError implements Exception {
   String toString() => 'ControlV2NativeError($code, accepted=$accepted)';
 }
 
+/// D240 ticket purpose. [unknown] is the contract's absent value, never a
+/// bootstrap default; only [ControlV2Transport.bootstrapIntent] labels a ticket.
+/// The label narrows what the ticket may stage; it proves no I/O ended.
+enum ControlIntentPurpose { unknown, bootstrap }
+
+/// Wake only (ENGINE-ORPHAN 4.1): retry the original preparation once. Carries
+/// no capability, grant, reservation or proof, and says nothing about status.
+final class BootstrapAvailability {
+  const BootstrapAvailability._(this.waiterId, this.generation);
+  final String waiterId;
+  final int generation;
+  @override
+  String toString() => 'BootstrapAvailability(generation=$generation)';
+}
+
 enum ControlConsumption {
   reservationOwned('reservation_owned'),
   freshEnterOwned('fresh_enter_owned'),
@@ -98,6 +116,7 @@ final class ControlRequestIntent {
     this.consumerOwner,
     this.command,
     this.lane,
+    this.purpose,
     this._reduce,
     this._cancel,
     this._dbObservation,
@@ -107,6 +126,7 @@ final class ControlRequestIntent {
   final String consumerOwner;
   final Map<String, Object?> command;
   final String lane;
+  final ControlIntentPurpose purpose;
   final ControlV2Reducer _reduce;
   final void Function(ControlRequestIntent)? _cancel;
   final OriginalDbObservationPermit? _dbObservation;
@@ -161,8 +181,10 @@ final class ControlV2Transport {
     required this.newNonce,
     this.onStatus,
     this.onRetired,
+    this.onNativeProgress,
   });
   final void Function()? onRetired;
+  final void Function()? onNativeProgress;
   final void Function(Map<String, Object?>)? onStatus;
   final ControlV2Invoker _invoke;
   final String Function() newNonce;
@@ -175,6 +197,122 @@ final class ControlV2Transport {
       _controlAttempted = false;
   final Set<Future<void>> _activeCalls = {};
   int get activeCallCount => _activeCalls.length;
+  final Set<Future<void>> _completionDeliveries = {};
+  int get activeOwnerWorkCount => _activeCalls
+      .where((call) => !_completionDeliveries.contains(call))
+      .length;
+  Map<String, Object?>? _completionDescriptor, _ownedFinishArgs, _terminalReply;
+  Completer<Map<String, Object?>>? _terminalReplyReady;
+  bool _progressInstalled = false, _terminalApplied = false;
+  int _nativeProgressRevision = 0;
+  String? _lastProgressDigest;
+  int? _terminalRevision;
+  int? _foregroundRpcCall;
+  bool _foregroundRpcObserved = false;
+  void _observeForegroundReply() {
+    final call = _foregroundRpcCall;
+    if (call == null || _foregroundRpcObserved) return;
+    _foregroundRpcObserved = true;
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.reply,
+      channel: RuntimeDiagChannel.campaignControlV2,
+      method: 'finishOwnedScope',
+      call: call,
+    );
+  }
+
+  void installForegroundCompletionProgress() {
+    if (_progressInstalled || _completionDescriptor?['kind'] == 'worker') {
+      return;
+    }
+    _progressInstalled = true;
+    const MethodChannel(campaignControlV2ChannelName).setMethodCallHandler((
+      call,
+    ) async {
+      if (call.method != 'completionProgress') throw MissingPluginException();
+      return _receiveForegroundProgress(
+        CompletionProgressEvent.fromWire(call.arguments),
+      );
+    });
+  }
+
+  Map<String, Object?> _receiveForegroundProgress(
+    CompletionProgressEvent event,
+  ) {
+    final descriptor = _completionDescriptor;
+    if (descriptor == null ||
+        descriptor['kind'] != 'engine' ||
+        event.sessionId != descriptor['sessionId'] ||
+        event.engineId != descriptor['engineId'] ||
+        event.runId != descriptor['runId']) {
+      return event.ack(CompletionProgressDisposition.ignored);
+    }
+    final digest = sha256
+        .convert(utf8.encode(controlV2Canonical(event.toWire())))
+        .toString();
+    if (event.revision == _nativeProgressRevision &&
+        _lastProgressDigest != digest) {
+      throw const ControlV2ProtocolError('progress_revision_rebound');
+    }
+    final terminal = event.terminalResult;
+    if (terminal != null) {
+      final args = _ownedFinishArgs, proof = _ownedFinishProof;
+      if (args == null ||
+          proof == null ||
+          terminal['completionKind'] != 'foreground') {
+        return event.ack(CompletionProgressDisposition.ignored);
+      }
+      final reply = terminal['reply'] as Map<String, Object?>;
+      if (terminal['packetDigest'] !=
+              sha256
+                  .convert(utf8.encode(controlV2Canonical(args)))
+                  .toString() ||
+          reply['sessionId'] != proof.binding.sessionId ||
+          reply['completionId'] != proof.completionId) {
+        throw const ControlV2ProtocolError('terminal_packet_mismatch');
+      }
+      if (_terminalRevision != null && _terminalRevision != event.revision) {
+        return event.ack(CompletionProgressDisposition.ignored);
+      }
+      if (_terminalReply != null && !_equal(_terminalReply, reply)) {
+        throw const ControlV2ProtocolError('terminal_result_rebound');
+      }
+      _terminalRevision ??= event.revision;
+      _terminalReply ??= reply;
+      if (_terminalApplied) {
+        return event.ack(CompletionProgressDisposition.resultReceived);
+      }
+      proof.validateForTerminalDelivery(this);
+      // Commit ownership of the handoff BEFORE Received. The handler never
+      // awaits an RPC or the original sender and busy cannot discard this reply.
+      final handoff = _terminalReplyReady ??= Completer<Map<String, Object?>>();
+      scheduleMicrotask(() {
+        if (!handoff.isCompleted) {
+          try {
+            _applyForegroundTerminal(proof, reply);
+            handoff.complete(reply);
+          } catch (error, stack) {
+            handoff.completeError(error, stack);
+          }
+        }
+      });
+      return event.ack(CompletionProgressDisposition.received);
+    }
+    if (event.revision == _terminalRevision) {
+      throw const ControlV2ProtocolError('progress_revision_rebound');
+    }
+    if (event.revision > _nativeProgressRevision) {
+      _nativeProgressRevision = event.revision;
+      _lastProgressDigest = digest;
+      onNativeProgress?.call(); // listener owns pending revision before ACK
+    }
+    return event.ack(
+      _terminalApplied
+          ? CompletionProgressDisposition.closed
+          : CompletionProgressDisposition.received,
+    );
+  }
 
   /// Snapshot of the immutable original local intents, never reconstructed IDs.
   /// Exposes no capability/handle or reducer and confers no new execution grant.
@@ -224,6 +362,11 @@ final class ControlV2Transport {
       },
       onError: (Object error, StackTrace stack) {
         _ownedFinishFlight = null;
+        final receipt = _ownedFinishAck;
+        if (receipt != null && receipt.matches(proof, this)) {
+          done.complete(receipt);
+          return;
+        }
         done.completeError(error, stack);
       },
     );
@@ -234,15 +377,30 @@ final class ControlV2Transport {
     OwnedScopeCompletionProof proof,
   ) async {
     final args = proof.encodeForTransport(this);
-    final reply = await _rpc(
-      'finishOwnedScope',
-      args,
-      'ownedScopeCompletionReply',
-    );
+    _ownedFinishArgs = controlV2Freeze(args) as Map<String, Object?>;
+    final rpc = _rpc('finishOwnedScope', args, 'ownedScopeCompletionReply');
+    final reply = proof.binding.kind == 'engine'
+        ? await Future.any([
+            rpc,
+            (_terminalReplyReady ??= Completer<Map<String, Object?>>()).future,
+          ])
+        : await rpc;
     if (reply['sessionId'] != proof.binding.sessionId ||
         reply['completionId'] != proof.completionId) {
       throw const ControlV2ProtocolError('owned_close_ack_mismatch');
     }
+    return _applyForegroundTerminal(proof, reply);
+  }
+
+  OwnedScopeCloseAck _applyForegroundTerminal(
+    OwnedScopeCompletionProof proof,
+    Map<String, Object?> reply,
+  ) {
+    final existing = _ownedFinishAck;
+    if (existing != null && existing.matches(proof, this)) return existing;
+    proof.validateForTerminalDelivery(this);
+    _activeCalls.removeAll(_completionDeliveries);
+    _completionDeliveries.clear();
     final ack = OwnedScopeCloseAck._(
       proof,
       this,
@@ -250,6 +408,12 @@ final class ControlV2Transport {
       reply['completionId'] as String,
     );
     proof.confirmNativeClosure(this, ack);
+    _ownedFinishAck = ack;
+    _terminalApplied = proof.binding.kind == 'engine';
+    if (_terminalApplied) {
+      _observeForegroundReply();
+      onNativeProgress?.call();
+    }
     return ack;
   }
 
@@ -270,6 +434,29 @@ final class ControlV2Transport {
       consumerOwner: consumerOwner,
       consume: consume,
       onCancelled: onCancelled,
+      purpose: ControlIntentPurpose.unknown,
+    );
+  }
+
+  /// The original bootstrap gateway's intents only. The method must be one the
+  /// contract lets a bootstrap ticket stage; native enforces the same set.
+  ControlRequestIntent bootstrapIntent({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+  }) {
+    if (!_contract.bootstrapPurposeMethods.contains(method)) {
+      throw ArgumentError.value(method, 'method', 'not a bootstrap stage');
+    }
+    return _intent(
+      method: method,
+      payload: payload,
+      consumerOwner: consumerOwner,
+      consume: consume,
+      onCancelled: onCancelled,
+      purpose: ControlIntentPurpose.bootstrap,
     );
   }
 
@@ -282,6 +469,7 @@ final class ControlV2Transport {
     consumerOwner: permit.consumerOwner,
     consume: consume,
     dbObservation: permit,
+    purpose: ControlIntentPurpose.unknown,
   );
 
   ControlRequestIntent _intent({
@@ -291,6 +479,7 @@ final class ControlV2Transport {
     required ControlV2Reducer consume,
     void Function(ControlRequestIntent)? onCancelled,
     OriginalDbObservationPermit? dbObservation,
+    required ControlIntentPurpose purpose,
   }) {
     if (_completionSealed) throw const ControlV2Wait('engine_scope_closed');
     final command = {'businessMethod': method, 'payload': payload};
@@ -308,6 +497,7 @@ final class ControlV2Transport {
       consumerOwner,
       controlV2Freeze(command) as Map<String, Object?>,
       lane,
+      purpose,
       consume,
       onCancelled,
       dbObservation,
@@ -318,6 +508,30 @@ final class ControlV2Transport {
     if (_controlAttempted && _identity == null && !_completionSealed) {
       await _readStatus(); // same observation args/engine invoker, never a new worker
     }
+  }
+
+  /// ENGINE-ORPHAN 4.1 wake-only lifecycle call: ONE delivery attempt for the
+  /// gateway's logical waiter [waiterId]/[generation]. Deferred natively, so no
+  /// time limit here and no retry: attempt expiry/re-observation of the SAME
+  /// IDs belongs to the gateway. It is outside counted owner work (W1): a
+  /// pending wait never holds owned disposal. It does not read or update the
+  /// status identity, and its reply authorizes nothing.
+  Future<BootstrapAvailability> awaitBootstrapAvailability({
+    required String waiterId,
+    required int generation,
+  }) async {
+    if (_completionSealed || _admissionSealed) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw('awaitBootstrapAvailability', {
+      'protocol': 2,
+      'waiterId': waiterId,
+      'generation': generation,
+    }, 'bootstrapAvailabilityReply');
+    if (reply['waiterId'] != waiterId || reply['generation'] != generation) {
+      throw const ControlV2ProtocolError('bootstrap_waiter_binding');
+    }
+    return BootstrapAvailability._(waiterId, generation);
   }
 
   Future<Map<String, Object?>> status() async {
@@ -339,6 +553,7 @@ final class ControlV2Transport {
       throw const ControlV2ProtocolError('attachment_changed');
     }
     _identity ??= Map.unmodifiable(identity);
+    _completionDescriptor = state['completionSession'] as Map<String, Object?>;
     onStatus?.call(state);
     return state;
   }
@@ -609,6 +824,9 @@ final class ControlV2Transport {
         'intentNonce': intent.nonce,
         'consumerOwner': intent.consumerOwner,
         'lane': intent.lane,
+        // Absent = UNKNOWN. Never retried without the field (D240).
+        if (intent.purpose == ControlIntentPurpose.bootstrap)
+          'purpose': 'bootstrap',
       });
     }
     intent._issueAttempted = true; // before the first asynchronous issue send
@@ -625,6 +843,12 @@ final class ControlV2Transport {
       if (ticket[e.key] != e.value) {
         throw const ControlV2ProtocolError('issuer_binding');
       }
+    }
+    // Native cannot add or drop the label: the signed core carries purpose
+    // exactly when it was requested.
+    if (ticket.containsKey('purpose') !=
+        intent._issueArgs!.containsKey('purpose')) {
+      throw const ControlV2ProtocolError('issuer_binding');
     }
     intent._ticket = ticket;
   }
@@ -695,6 +919,9 @@ final class ControlV2Transport {
       if (h[e.key] != e.value) {
         throw const ControlV2ProtocolError('handle_owner');
       }
+    }
+    if (h.containsKey('purpose') != intent._ticket!.containsKey('purpose')) {
+      throw const ControlV2ProtocolError('handle_owner');
     }
     if (h['seq'] != intent._expectedNext ||
         h['digest'] !=
@@ -771,10 +998,14 @@ final class ControlV2Transport {
     }
     final done = Completer<void>();
     _activeCalls.add(done.future);
+    if (method == 'finishOwnedScope' && _equal(args, _ownedFinishArgs)) {
+      _completionDeliveries.add(done.future);
+    }
     try {
       return await _rpcRaw(method, args, definition);
     } finally {
       _activeCalls.remove(done.future);
+      _completionDeliveries.remove(done.future);
       done.complete();
     }
   }
@@ -793,33 +1024,46 @@ final class ControlV2Transport {
       method: method,
       call: call,
     );
+    final finalDelivery =
+        method == 'finishOwnedScope' &&
+        _ownedFinishProof?.binding.kind == 'engine';
+    if (finalDelivery) {
+      _foregroundRpcCall = call;
+      _foregroundRpcObserved = false;
+    }
     try {
       final reply = await _rpcWire(method, args, replyDefinition);
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.reply,
-        channel: RuntimeDiagChannel.campaignControlV2,
-        method: method,
-        call: call,
-        code: reply['code'] is String ? reply['code'] as String : null,
-      );
+      if (!finalDelivery || !_foregroundRpcObserved) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.reply,
+          channel: RuntimeDiagChannel.campaignControlV2,
+          method: method,
+          call: call,
+          code: reply['code'] is String ? reply['code'] as String : null,
+        );
+      }
+      if (finalDelivery) _foregroundRpcObserved = true;
       return reply;
     } catch (error) {
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.error,
-        channel: RuntimeDiagChannel.campaignControlV2,
-        method: method,
-        call: call,
-        code: error is ControlV2NativeError
-            ? error.code
-            : error is PlatformException
-            ? error.code
-            : error is ControlV2ProtocolError
-            ? 'ProtocolUnknown'
-            : null,
-        error: error,
-      );
+      if (!finalDelivery || !_foregroundRpcObserved) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          channel: RuntimeDiagChannel.campaignControlV2,
+          method: method,
+          call: call,
+          code: error is ControlV2NativeError
+              ? error.code
+              : error is PlatformException
+              ? error.code
+              : error is ControlV2ProtocolError
+              ? 'ProtocolUnknown'
+              : null,
+          error: error,
+        );
+      }
+      if (finalDelivery) _foregroundRpcObserved = true;
       rethrow;
     }
   }

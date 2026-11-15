@@ -1,5 +1,10 @@
 part of 'control_v2_golden_driver.dart';
 
+// Frozen optlink-4.9 wire executes assignments, but release stays blocked: L1
+// source-lost disposition is still UNRESOLVED in the frozen schema
+// (x-originalCleanupConfirmation.L1) and CREATION-SCOPE.md §7 keeps every
+// unexecuted adapter/cut INCOMPLETE and release-blocking.
+const _contractReviewApproved = false;
 const _deferredIos = <int>{46, 47, 48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 59};
 Never _invalid() => throw const ControlV2ProtocolError('selected_profile');
 Map _map(Object? value) => value is Map ? value : _invalid();
@@ -15,9 +20,10 @@ final class ControlV2SelectedProfile {
     required Map schema,
     required Map vectors,
   }) {
-    if (schema['contractRevision'] != 'optlink-4.4' ||
-        vectors['contractRevision'] != 'optlink-4.4' ||
-        schema['x-reviewStatus'] != 'FROZEN_UNASSIGNED_TICKET_CANCEL') {
+    if (schema['contractRevision'] != 'optlink-4.9' ||
+        vectors['contractRevision'] != 'optlink-4.9' ||
+        schema['x-reviewStatus'] !=
+            'FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE') {
       _invalid();
     }
     final a = _map(schema['x-policyDecisions']),
@@ -224,13 +230,16 @@ final class ControlV2GoldenReport {
 
   /// This role's steps plus platform policy; other executors remain separate.
   bool get releaseReady =>
-      supportedCasesComplete && assignment.platformReleaseBlockerIds.isEmpty;
+      supportedCasesComplete &&
+      assignment.platformReleaseBlockerIds.isEmpty &&
+      _contractReviewApproved;
   void requireReleaseReady() {
     if (!releaseReady) throw StateError('control_profile_release_blocked');
   }
 
   Map<String, Object?> toJson() => {
-    'contractRevision': 'optlink-4.4',
+    'contractRevision': 'optlink-4.9',
+    'contractReviewApproved': _contractReviewApproved,
     'platform': assignment.platform,
     'executor': assignment.executor,
     'assigned': assignment.assignedIds,
