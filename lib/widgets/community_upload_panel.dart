@@ -352,6 +352,24 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
       final CommunityRecovery recovery;
       try {
         recovery = await _recover();
+      } catch (error) {
+        // 회복 중간 단계가 실패했다. 회복은 되풀이할 수 있으므로(남은 단계를 잇는다) 다시 누르면
+        // 이어서 준비한다. 원래 오류 종류는 진단에 남긴다.
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'community_recovery_failed',
+          error: error,
+        );
+        if (mounted) {
+          setState(() {
+            _running = false;
+            _notice =
+                '공유 기능을 준비하다 멈췄어요. 신고 내용은 그대로예요. 다시 누르면 이어서 준비해요. '
+                "계속되면 설정의 '버그 제보하기'로 알려 주세요.";
+          });
+        }
+        return;
       } finally {
         if (mounted) setState(() => _running = false);
       }

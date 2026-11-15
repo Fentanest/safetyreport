@@ -3,7 +3,12 @@
 // - 시작 실패 → 회복: 게이트에 저장소가 붙고, 공유 판정이 설치되고, 공유 작업 시작이 1회.
 // - 계속 실패: 회복하지 못했다는 typed 결과, 원래 오류 종류 진단, 아무것도 설치하지 않음.
 // - 동시에 두 번: 진행 중 회복을 함께 기다려 열기·조립·작업 시작이 1회.
-// - 이미 저장소가 붙은 게이트: 덮어 조립하지 않고 typed 결과로 드러낸다.
+// - 다른 저장소가 붙은 게이트: 덮어 조립하지 않고 typed 결과로 드러낸다.
+// - 중간 단계가 던지면(검수 4회차 P2): 예외가 호출자에게 가고, 다음 회복이 남은 단계를 이어
+//   끝낸다(같은 저장소가 붙은 게이트는 모순이 아니다).
+// - 붙인 뒤 확인은 진행 중 확인(저장소 없이 시작)에 합류하지 않는 새 확인이고, 업로드 일시정지
+//   기록과 서버 대기 알림도 회복이 다시 잇는다(검수 4회차 P3).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -17,6 +22,12 @@ import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload_pause.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+
+import 'fake_account.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -25,9 +36,16 @@ class _Gate extends CommunityGate {
   _Gate({super.store}) : super(configStatus: () => 'ok');
   int refreshes = 0;
 
+  /// 다음 확인을 한 번 실패시킨다(붙인 뒤 확인이 던지는 경우).
+  bool failNextRefresh = false;
+
   @override
   Future<GateState> refreshNow({bool silent = false}) async {
     refreshes++;
+    if (failNextRefresh) {
+      failNextRefresh = false;
+      throw StateError('gate check broke');
+    }
     return const GateState(state: 'ok', canEnter: true);
   }
 
@@ -54,6 +72,7 @@ void main() {
     lines = [];
     RuntimeDiagnostics.sink = lines.add;
     SharingScope.resetForTest();
+    CommunityAssembly.resetForTest();
     CloudAvailability.shared = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -133,8 +152,11 @@ void main() {
     // 두 번째 붙이기는 조용히 넘어가지 않고 typed 결과로 드러난다.
     expect(
       await gate.attachStore(await CommunityStore.open()),
-      GateStoreAttach.alreadyAttached,
+      GateStoreAttach.sameStore,
     );
+    final other = await CommunityStore.open(path: '${dir.path}/other.db');
+    addTearDown(() => CommunityStore.closeForTest('${dir.path}/other.db'));
+    expect(await gate.attachStore(other), GateStoreAttach.otherStore);
   });
 
   test('a store that still cannot be opened returns a typed result and '
@@ -185,8 +207,10 @@ void main() {
     expect(gate.refreshes, 1);
   });
 
-  test('a gate that already has a store is not re-assembled over', () async {
-    final gate = _Gate(store: await CommunityStore.open());
+  test('a gate that has another store is not re-assembled over', () async {
+    final otherPath = '${dir.path}/other.db';
+    addTearDown(() => CommunityStore.closeForTest(otherPath));
+    final gate = _Gate(store: await CommunityStore.open(path: otherPath));
     addTearDown(gate.dispose);
     var works = 0;
     final result = await CommunityAssembly.recoverInApp(
@@ -200,5 +224,122 @@ void main() {
     );
     expect(SharingScope.service, isNull);
     expect(works, 0);
+  });
+
+  test('a step that throws reaches the caller; the next recovery finishes '
+      'the remaining steps (gate check after attach)', () async {
+    final gate = _Gate()..failNextRefresh = true;
+    addTearDown(gate.dispose);
+    var works = 0;
+    await expectLater(
+      CommunityAssembly.recoverInApp(
+        gate: gate,
+        startSharingWork: () async => works++,
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(gate.hasStore, isTrue, reason: '붙인 저장소는 맞는 값이라 남는다');
+    expect(SharingScope.service, isNull);
+    expect(works, 0);
+    // 다음 누름: 같은 저장소는 모순이 아니라 멈춘 회복 — 남은 단계를 잇는다.
+    expect(
+      await CommunityAssembly.recoverInApp(
+        gate: gate,
+        startSharingWork: () async => works++,
+      ),
+      isA<CommunityRecovered>(),
+    );
+    expect(SharingScope.service, isNotNull);
+    expect(works, 1);
+    expect(errorsWithCode('community_recovery_gate_store_present'), isEmpty);
+  });
+
+  test('a failing sharing-work start reaches the caller; the next recovery '
+      'starts it without assembling twice', () async {
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    var works = 0;
+    var failWork = true;
+    Future<void> work() async {
+      if (failWork) {
+        failWork = false;
+        throw StateError('work start broke');
+      }
+      works++;
+    }
+
+    await expectLater(
+      CommunityAssembly.recoverInApp(gate: gate, startSharingWork: work),
+      throwsA(isA<StateError>()),
+    );
+    final installed = SharingScope.service;
+    expect(installed, isNotNull, reason: '조립은 끝났다');
+    expect(works, 0);
+    expect(
+      await CommunityAssembly.recoverInApp(gate: gate, startSharingWork: work),
+      isA<CommunityRecovered>(),
+    );
+    expect(works, 1, reason: '다음 회복이 작업 시작을 잇는다');
+    expect(
+      identical(SharingScope.service, installed),
+      isTrue,
+      reason: '조립을 다시 하지 않는다',
+    );
+  });
+
+  test('recovery reads the stored upload pause before starting work and '
+      'lets cloud waits wake the gate', () async {
+    final store = await CommunityStore.open();
+    await store.setMeta(
+      UploadPause.metaKey,
+      jsonEncode({'paused': true, 'source': 'status'}),
+    );
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    UploadPause? pauseAtWork;
+    final result = await CommunityAssembly.recoverInApp(
+      gate: gate,
+      startSharingWork: () async => pauseAtWork = UploadPause.current.value,
+    );
+    expect(result, isA<CommunityRecovered>());
+    expect(pauseAtWork?.paused, isTrue, reason: '저장된 일시정지를 읽었다');
+    final before = gate.refreshes;
+    await CloudAvailability.shared!.failed(statusCode: 503);
+    expect(gate.refreshes, before + 1, reason: '서버 대기 변화가 붙인 게이트의 확인을 깨운다');
+  });
+
+  test('the check after attach is a new check that sees the store, not the '
+      'one already running without it', () async {
+    // 저장소를 시작 시점에 한 번 읽는 게이트 확인은, 서버 상태를 받은 뒤 그 저장소에 상태
+    // 기록(ingest_status)을 남긴다. 저장소 없이 시작한 확인은 남기지 못한다.
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    auth.connectedAt = DateTime.now().toUtc().toIso8601String();
+    final server = FakeAccountServer(status: () => statusJson());
+    final gate = CommunityGate(
+      checkDataOwner: ownerOk,
+      config: testAuthConfig(),
+      auth: auth,
+      accountClient: CommunityAccountClient(
+        supabaseUrl: 'https://proj.supabase.test',
+        publishableKey: 'sb_publishable_test',
+        client: server.client,
+        statusReads: StatusReadCache(),
+      ),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => null,
+    );
+    addTearDown(gate.dispose);
+    final store = await CommunityStore.open();
+    // 저장소 없이 시작한 확인이 진행 중일 때(기다림 없이 바로) 붙인다.
+    final running = gate.refreshNow(silent: true);
+    final attached = gate.attachStore(store);
+    await running;
+    expect(await attached, GateStoreAttach.attached);
+    expect(
+      await store.meta('ingest_status'),
+      isNotNull,
+      reason: '붙인 뒤의 새 확인이 저장소에 서버 상태를 남겼다',
+    );
   });
 }

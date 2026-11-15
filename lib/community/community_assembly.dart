@@ -5,6 +5,7 @@
 // 다시 조립하는 길이 없었다(재시작 말고는 회복 불가). 여기 함수들이 시작과 회복의 유일한 조립이다.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/community_auth_config.dart';
@@ -32,8 +33,9 @@ final class CommunityStoreStillUnavailable extends CommunityRecovery {
   const CommunityStoreStillUnavailable();
 }
 
-/// 공유 판정은 없는데 게이트에는 이미 저장소가 붙어 있다 — 시작 조립과 맞지 않는 상태라
-/// 다른 저장소로 덮어 조립하지 않는다(진단 `community_recovery_gate_store_present`).
+/// 게이트에 지금 연 것과 **다른** 저장소가 붙어 있다 — 덮어 조립하지 않는다
+/// (진단 `community_recovery_gate_store_present`). 같은 저장소가 붙어 있는 것은 중간에 멈춘
+/// 회복이므로 이 결과가 아니라 이어서 조립한다.
 final class CommunityRecoveryGateStorePresent extends CommunityRecovery {
   const CommunityRecoveryGateStorePresent();
 }
@@ -72,14 +74,15 @@ abstract final class CommunityAssembly {
     return store;
   }
 
-  /// 저장소에 기대는 앱 전역 준비: 서버 대기 판정.
+  /// 저장소에 기대는 앱 전역 준비: 서버 대기 판정. 기록된 대기 시각을 읽은 뒤에 설치한다
+  /// (읽기가 실패하면 설치하지 않아, 앱 안 회복이 다시 시도한다).
   static Future<void> prepareStoreServices(CommunityStore store) async {
     final cloud = CloudAvailability(
       store,
       CommunityAuthConfig.fromEnvironment.supabaseUrl,
     );
-    CloudAvailability.shared = cloud;
     await cloud.deadline();
+    CloudAvailability.shared = cloud;
   }
 
   /// 공유 조립(FLOW 단일 입구): 판정 설치 → 작업 배선 → 진행 보고 시작.
@@ -101,6 +104,20 @@ abstract final class CommunityAssembly {
     );
     // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(store, start: true));
+    _sharingAssembled = true;
+  }
+
+  /// 공유 조립(판정 설치 + 작업 배선)이 끝났는가. 시작이든 회복이든 [assembleSharing]이 끝나야 참.
+  static bool _sharingAssembled = false;
+
+  /// 회복이 시작됐으나 끝까지 가지 못했다(중간 단계가 던짐). 다음 회복이 남은 단계를 잇는다.
+  static bool _recoveryUnfinished = false;
+
+  @visibleForTesting
+  static void resetForTest() {
+    _sharingAssembled = false;
+    _recoveryUnfinished = false;
+    _recovering = null;
   }
 
   static Future<CommunityRecovery>? _recovering;
@@ -108,6 +125,10 @@ abstract final class CommunityAssembly {
   /// 앱 안 회복: 시작 때 공용 저장소를 열지 못해 공유 조립이 없으면, 저장소를 다시 열어 시작과
   /// 같은 순서·같은 함수로 조립하고 공유 작업을 시작한다. 동시에 여러 번 불려도 진행 중인 회복
   /// 하나를 함께 기다린다(조립·작업 시작은 한 번).
+  ///
+  /// 되풀이할 수 있다(검수 4회차 P2): 단계가 중간에 던지면 그 예외를 호출자에게 그대로 내고,
+  /// 다음 회복이 끝난 단계는 건너뛰고 남은 단계를 잇는다. 게이트에 붙은 같은 저장소는 모순이
+  /// 아니라 멈춘 회복의 흔적이다(붙인 값 자체는 맞으므로 되돌리지 않는다).
   static Future<CommunityRecovery> recoverInApp({
     required CommunityGate gate,
     required Future<void> Function() startSharingWork,
@@ -123,17 +144,24 @@ abstract final class CommunityAssembly {
     required Future<void> Function() startSharingWork,
     Future<CommunityStore> Function()? open,
   }) async {
-    if (SharingScope.service != null) return const CommunityRecovered();
-    if (gate.hasStore) return _gateStorePresent();
+    if (_sharingAssembled && !_recoveryUnfinished) {
+      return const CommunityRecovered();
+    }
     final store = await openStore(open: open);
     if (store == null) return const CommunityStoreStillUnavailable();
-    await prepareStoreServices(store);
-    if (await gate.attachStore(store) == GateStoreAttach.alreadyAttached) {
-      return _gateStorePresent();
+    _recoveryUnfinished = true;
+    if (CloudAvailability.shared == null) await prepareStoreServices(store);
+    switch (await gate.attachStore(store)) {
+      case GateStoreAttach.attached:
+      case GateStoreAttach.sameStore:
+        break;
+      case GateStoreAttach.otherStore:
+        return _gateStorePresent();
     }
     await UploadPause.read(store);
-    await assembleSharing(store: store, gate: gate);
+    if (!_sharingAssembled) await assembleSharing(store: store, gate: gate);
     await startSharingWork();
+    _recoveryUnfinished = false;
     return const CommunityRecovered();
   }
 

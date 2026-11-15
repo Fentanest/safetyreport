@@ -247,13 +247,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get hasStore => _storeSlot != null;
 
   /// 시작 때 공용 저장소를 열지 못해 저장소 없이 만들어진 게이트에, 앱 안 회복이 연 저장소를
-  /// 한 번 붙인다(검수 3회차 P2). 이미 붙어 있으면 바꾸지 않고 그 사실을 돌려준다(조용히 넘기지
-  /// 않는다). 붙인 뒤 서버 대기 알림을 듣고 조용히 다시 확인한다.
+  /// 한 번 붙인다(검수 3회차 P2). 이미 같은 저장소가 붙어 있으면 [GateStoreAttach.sameStore]
+  /// (중간에 멈춘 회복을 이어 가는 경우), 다른 저장소가 붙어 있으면 바꾸지 않고
+  /// [GateStoreAttach.otherStore]를 돌려준다(조용히 넘기지 않는다). 붙인 뒤 서버 대기 알림을 듣고,
+  /// 진행 중이던 확인(저장소 없이 시작)에 합류하지 않고 그 뒤에 저장소를 보는 새 확인을 한다.
   Future<GateStoreAttach> attachStore(CommunityStore store) async {
-    if (_storeSlot != null) return GateStoreAttach.alreadyAttached;
+    final current = _storeSlot;
+    if (current != null) {
+      return identical(current, store)
+          ? GateStoreAttach.sameStore
+          : GateStoreAttach.otherStore;
+    }
     _storeSlot = store;
     CloudAvailability.shared?.addListener(_cloudChanged);
-    if (!_disposed) await refreshNow(silent: true);
+    if (!_disposed) await _refreshAfterPending(silent: true);
     return GateStoreAttach.attached;
   }
 
@@ -1560,7 +1567,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 서버 상태를 바꾸는 요청(동의 저장 등)이 성공한 **뒤** 상태를 읽는다. 진행 중이던 확인은 저장 전에
   /// 시작했을 수 있어 그 결과에 합류하지 않고, 끝나길 기다린 뒤 새로 읽는다. 서버가 지시한 대기 중이면
   /// 읽지 않는다. 돌려주는 값: 저장 뒤에 시작한 읽기가 실제로 서버 응답을 받았는가.
-  Future<bool> refreshAfterChange() async {
+  Future<bool> refreshAfterChange() => _refreshAfterPending();
+
+  /// 진행 중인 확인에 합류하지 않고, 그 확인이 끝난 뒤 새 확인을 한다. 앞 확인의 결과·오류는
+  /// 그 확인을 부른 쪽이 받는다(여기서는 끝나기만 기다린다).
+  Future<bool> _refreshAfterPending({bool silent = false}) async {
     final pending = _inFlight;
     if (pending != null) {
       try {
@@ -1568,7 +1579,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     final before = _statusReadCount;
-    await refreshNow();
+    await refreshNow(silent: silent);
     return _statusReadCount > before;
   }
 
@@ -3204,6 +3215,9 @@ enum GateStoreAttach {
   /// 저장소 없이 만들어진 게이트에 붙였다.
   attached,
 
-  /// 이미 저장소가 붙어 있어 바꾸지 않았다.
-  alreadyAttached,
+  /// 같은 저장소가 이미 붙어 있다(중간에 멈춘 회복을 이어 간다).
+  sameStore,
+
+  /// 다른 저장소가 붙어 있어 바꾸지 않았다.
+  otherStore,
 }

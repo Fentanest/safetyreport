@@ -220,6 +220,7 @@ class RuntimeDiagnostics {
     'raw_backfill_wake_schedule_failed',
     'personal_save_mark_failed',
     'community_recovery_gate_store_present',
+    'community_recovery_failed',
     'sharing_status_unknown',
     'db_replaced',
     'db_unverified',
