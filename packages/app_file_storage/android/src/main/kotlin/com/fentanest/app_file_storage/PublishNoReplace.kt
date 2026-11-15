@@ -288,9 +288,11 @@ private val publishLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 private fun publishLock(key: String) = publishLocks.computeIfAbsent(key) { Any() }
 
 /** Fixed creation-scope record read (optlink-4.9 gate 1). The record file is
- * ground truth for the personal scope; any failure reads as null and the
- * scope-era paths fail closed on it. */
-private fun readCreationRecord(recordRoot: File, canonicalTarget: String): CreationScopeRecord.Record? {
+ * ground truth for the personal scope; anything but a parsed record reads as
+ * null (including an unresolvable canonical identity — never an inferred key).
+ * Scope-era paths fail closed on null. */
+private fun readCreationRecord(recordRoot: File, canonicalTarget: String?): CreationScopeRecord.Record? {
+    if (canonicalTarget == null) return null
     return try {
         val file = CreationScopeRecord.fileFor(recordRoot, canonicalTarget)
         if (!file.isFile) return null
@@ -436,6 +438,15 @@ internal fun publishNoReplaceInternal(
     }
 }
 
+/** Canonical identity without silent fallback (P1-2/P2-1): null means the
+ * parent does not exist yet and no key may be inferred. Callers fail closed. */
+private fun canonicalOrNull(path: String): String? =
+    try {
+        CreationScopeRecord.canonicalize(path)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
 private fun runPublish(
     entry: PublishEntry,
     writer: PublishPhaseWriter,
@@ -449,8 +460,10 @@ private fun runPublish(
     // The fixed creation-scope record is ground truth for personal scope
     // (optlink-4.9). Missing/unreadable/malformed all read as null here:
     // scope-era paths fail closed on null, legacy format1 paths are
-    // grandfathered by the journal check in reenter.
-    val record = readCreationRecord(recordRoot, CreationScopeRecord.canonicalize(target.path))
+    // grandfathered by the journal check in reenter. An unresolvable
+    // canonical identity is also null (explicit refusal downstream, never
+    // an inferred key).
+    val record = readCreationRecord(recordRoot, canonicalOrNull(target.path))
     val journal = try { writer.read() } catch (_: PublishJournalCorrupt) {
         return PublishOutcome.Refused(PublishRefusal.JOURNAL_CORRUPT)
     } catch (_: Exception) {
@@ -495,9 +508,12 @@ private fun freshPublish(
 ): PublishOutcome {
     // Fresh personal publication requires the creation-scope record: the
     // claim, the entry and the fixed record file must agree. No record (or a
-    // claim without ground truth) is never a first creation.
+    // claim without ground truth) is never a first creation. An unresolvable
+    // canonical identity refuses explicitly (no inferred key).
     if (proof is PersonalOwnerProof) {
-        if (!recordMatches(record, CreationScopeRecord.canonicalize(target.path), entry.creationOp)) {
+        val canonical = canonicalOrNull(target.path)
+            ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (!recordMatches(record, canonical, entry.creationOp)) {
             return PublishOutcome.Refused(PublishRefusal.CONFLICT)
         }
     }
@@ -693,8 +709,12 @@ private fun reenter(
             if (journal.format != 1 || entry.creationOp != null) {
                 return PublishOutcome.Refused(PublishRefusal.CONFLICT)
             }
-        } else if (!recordMatches(record, CreationScopeRecord.canonicalize(target.path), entry.creationOp)) {
-            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        } else {
+            val canonical = canonicalOrNull(target.path)
+                ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            if (!recordMatches(record, canonical, entry.creationOp)) {
+                return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            }
         }
     }
     val pair = stageId != null && targetId != null &&

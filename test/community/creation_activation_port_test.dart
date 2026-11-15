@@ -33,7 +33,10 @@ void main() {
   });
 
   Future<String> freshTarget(String name) async {
-    final path = '${dir.path}/$name.db';
+    // 시험 전용 격리 루트: record root가 이 시험의 임시 dir 아래에만 생긴다
+    // (머신 공유 경로를 건드리지 않는다 — 병렬 실행 안전).
+    final path = '${dir.path}/iso/databases/$name.db';
+    await Directory(path).parent.create(recursive: true);
     final f = File(path);
     if (await f.exists()) await f.delete();
     return path;
@@ -261,6 +264,36 @@ void main() {
       await guard.release();
     }
     expect(await tryExternalLock(lockFile.path), 'ACQUIRED');
+  });
+
+  test('잠금 파일이 사라지면 다음 작업에서 typed 실패한다', () async {
+    // P3: acquire 뒤 lock 파일을 지우면(다른 프로세스가 새 잠금을 조용히
+    // 잡을 수 있는 상태) 다음 observe가 creation_lock_changed로 거절한다.
+    final path = await freshTarget('lockgone');
+    await CreationScope.ensureForOpen(path);
+    final guard = await const FileCreationActivationPort().acquire(
+      logicalStore: path,
+      controlBootstrap: 'bootstrap-1',
+    );
+    final canonical = await CreationScopeRecord.canonicalize(path);
+    final recordFile = await CreationScopeRecord.fileFor(canonical);
+    final lockFile = creationScopeLockFile(recordFile);
+    try {
+      expect(await lockFile.exists(), isTrue);
+      await lockFile.delete();
+      await expectLater(
+        guard.observe(),
+        throwsA(
+          isA<CreationActivationRefused>().having(
+            (e) => e.reason,
+            'reason',
+            'creation_lock_changed',
+          ),
+        ),
+      );
+    } finally {
+      await guard.release();
+    }
   });
 
   test('fromNativeStatus 검증', () {

@@ -214,12 +214,9 @@ class CommunityStore {
           }
         }
         // 원 생성 record 확보 (optlink-4.9 §3: PREPARED persist 뒤에 첫 파일).
-        // 확보 못하면 시작하지 않는다(추정 생성 0). Opus open-path hunk에서
+        // 실패는 typed 그대로 던진다(추정 생성 0). Opus open-path hunk에서
         // 부르기로 한 호출을 OWNER 파일에서 이행한다(총괄 재배정).
-        final ensured = await CreationScope.ensureForOpen(resolved);
-        if (ensured == null) {
-          throw StateError('원 생성 기록을 확보하지 못해 처음 만들기를 시작하지 않았어요.');
-        }
+        await CreationScope.ensureForOpen(resolved);
       }
       await _recoverInterruptedPublication(resolved);
       final f = factory ?? databaseFactory;
@@ -325,6 +322,7 @@ class CommunityStore {
     for (final sql in [..._schema, ...backfillSchema]) {
       await db.execute(sql);
     }
+    var mintedV2 = false;
     final version = await db.transaction((tx) async {
       final rows = await tx.rawQuery(
         "SELECT value FROM meta WHERE key='schema_version'",
@@ -345,7 +343,7 @@ class CommunityStore {
           'key': 'dataset_history',
           'value': '[]',
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        await writeCreationReceiptOnce(
+        mintedV2 = await writeCreationReceiptOnce(
           tx,
           creation,
           logicalStore: resolved,
@@ -359,10 +357,9 @@ class CommunityStore {
       }
       return v;
     });
-    if (version == 1) {
-      // genesis가 끝난 record는 SQL_PREPARED로 전진한다(같은 op 확인).
-      // 실패해도 genesis 자체는 유효하므로 열기를 막지 않는다(판정은
-      // record 존재·binding으로 한다).
+    if (version == 1 && mintedV2) {
+      // 이 열기에서 v2를 민팅했을 때만 record를 SQL_PREPARED로 전진시킨다.
+      // legacy(바인딩 없음)는 건드리지 않는다. 실패는 그대로 던진다(P2-3).
       await _advanceRecordToSqlPrepared(resolved);
     }
     for (var step = version + 1; step <= communityStoreSchemaVersion; step++) {

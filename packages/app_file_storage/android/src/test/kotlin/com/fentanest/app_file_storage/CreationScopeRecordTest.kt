@@ -27,8 +27,7 @@ class CreationScopeRecordTest {
         )
     }
 
-    @Test fun canonicalize_resolvesSymlinkedParentWithoutFile() {
-        // P1-2: 존재하는 부모를 풀고 basename을 붙인다. 파일 유무와 무관하게
+    @Test fun canonicalize_resolvesSymlinkedParentWithoutFile() {        // P1-2: 존재하는 부모를 풀고 basename을 붙인다. 파일 유무와 무관하게
         // 같은 키여야 한다(Dart와 동일 규칙).
         val base = java.nio.file.Files.createTempDirectory("creation-scope-canonical-")
         try {
@@ -42,6 +41,26 @@ class CreationScopeRecordTest {
             val after = CreationScopeRecord.canonicalize(target)
             org.junit.Assert.assertEquals(before, after)
             org.junit.Assert.assertEquals(CreationScopeRecord.keyFor(before), CreationScopeRecord.keyFor(after))
+        } finally {
+            base.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun missingParentDirectory_refusesWithoutInferredKey() {
+        // P2-1: 부모가 없으면 폴백 키가 아니라 명시 거절이다.
+        val base = java.nio.file.Files.createTempDirectory("creation-scope-noparent-")
+        try {
+            val target = base.resolve("late/a/b.db").toString()
+            try {
+                CreationScopeRecord.canonicalize(target)
+                fail("missing parent must refuse")
+            } catch (e: IllegalArgumentException) {
+                assertEquals("creation_scope_no_parent", e.message)
+            }
+            // 부모를 만든 뒤에는 같은 규칙으로 키가 나온다.
+            java.nio.file.Files.createDirectories(base.resolve("late/a"))
+            val key = CreationScopeRecord.canonicalize(target)
+            assertTrue(key.endsWith("late/a/b.db"))
         } finally {
             base.toFile().deleteRecursively()
         }

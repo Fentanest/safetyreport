@@ -25,20 +25,18 @@ internal object CreationScopeRecord {
         File(context.applicationContext.noBackupFilesDir, "creation-scope")
 
     /**
-     * Canonical identity independent of file existence (optlink-4.9 P1-2):
-     * resolve the EXISTING parent directory, then append the basename.
-     * Resolving the leaf itself fails before creation and would split the
-     * key into pre/post-creation variants. Dart uses the same rule.
+     * Canonical identity independent of file existence (optlink-4.9 P1-2/P2-1):
+     * resolve the EXISTING parent directory and append the basename. Never
+     * fall back to an unresolved absolute path (that splits the key into
+     * pre/post-creation variants). Dart uses the same rule. A missing parent
+     * is an explicit refusal, never an inferred key.
      */
     fun canonicalize(target: String): String {
         val abs = File(target).absoluteFile.normalize()
         val parent = abs.parentFile
-        return try {
-            if (parent != null && parent.exists()) File(parent.canonicalPath, abs.name).path
-            else abs.path
-        } catch (_: Exception) {
-            abs.path
-        }
+            ?: throw IllegalArgumentException("creation_scope_no_parent")
+        if (!parent.exists()) throw IllegalArgumentException("creation_scope_no_parent")
+        return File(parent.canonicalPath, abs.name).path
     }
 
     fun keyFor(canonicalTarget: String): String {

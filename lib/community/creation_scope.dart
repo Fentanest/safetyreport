@@ -41,32 +41,54 @@ abstract final class CreationScope {
   }
 
   /// open 경로용 record 확보 port. 자세한 규칙은 위 문서 참조.
-  /// [target]은 정식 경로가 아니어도 된다 — 안에서 정규화한다.
-  static Future<CreationGenesisBinding?> ensureForOpen(String target) async {
+  /// [target]은 정식 경로가 아니어도 된다 — 안에서 정규화한다(부모 부재는
+  /// typed 거절, 추정 키 0). 실패는 모두 typed로 던진다(null 합침 0).
+  static Future<CreationGenesisBinding> ensureForOpen(String target) async {
+    final canonical = await CreationScopeRecord.canonicalize(target);
+    final root = CreationScopeRecord.rootFor(canonical);
     try {
-      final canonicalTarget = await CreationScopeRecord.canonicalize(target);
-      final root = CreationScopeRecord.rootFor(canonicalTarget);
       await root.create(recursive: true);
-      final file = CreationScopeRecord.fileFor(canonicalTarget);
-      if (await file.exists()) {
-        final decoded = CreationScopeRecord.decode(await file.readAsString());
-        if (decoded == null) return null;
-        if (decoded['logicalStore'] != canonicalTarget) return null;
-        return CreationGenesisBinding(
-          creationOperationId: decoded['creationOperationId'] as String,
-          dbUuid: decoded['dbUuid'] as String,
-        );
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
+    }
+    final file = CreationScopeRecord.fileFor(canonical);
+    final bool exists;
+    try {
+      exists = await file.exists();
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
+    }
+    if (exists) {
+      final Map<String, Object?>? decoded;
+      try {
+        decoded = CreationScopeRecord.decode(await file.readAsString());
+      } catch (e) {
+        throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
       }
-      final binding = CreationGenesisBinding(
-        creationOperationId: _newUuidV4(),
-        dbUuid: _newUuidV4(),
-      );
+      if (decoded == null) {
+        throw CreationScopeException(CreationScopeFailure.recordMalformed);
+      }
+      if (decoded['logicalStore'] != canonical) {
+        throw CreationScopeException(CreationScopeFailure.recordForeign);
+      }
+      final op = decoded['creationOperationId'];
+      final db = decoded['dbUuid'];
+      if (op is! String || op.isEmpty || db is! String || db.isEmpty) {
+        throw CreationScopeException(CreationScopeFailure.recordMalformed);
+      }
+      return CreationGenesisBinding(creationOperationId: op, dbUuid: db);
+    }
+    final binding = CreationGenesisBinding(
+      creationOperationId: _newUuidV4(),
+      dbUuid: _newUuidV4(),
+    );
+    try {
       final tmp = File('${file.path}.tmp');
       await tmp.writeAsString(
         CreationScopeRecord.encode(
           creationOperationId: binding.creationOperationId,
-          logicalStore: canonicalTarget,
-          stage: '$canonicalTarget.publish-stage',
+          logicalStore: canonical,
+          stage: '$canonical.publish-stage',
           dbUuid: binding.dbUuid,
           creator: 'community-store',
           operation: 'first-open',
@@ -74,9 +96,9 @@ abstract final class CreationScope {
         flush: true,
       );
       await tmp.rename(file.path);
-      return binding;
-    } catch (_) {
-      return null;
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.writeFailed, e);
     }
+    return binding;
   }
 }

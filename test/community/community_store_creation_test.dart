@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_scope.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
@@ -218,8 +219,8 @@ void main() {
   });
 
   test('심볼릭 링크 부모 아래에서 생성 전후 키가 같다', () async {
-    // P1-2 fail-first: canonicalize가 파일 부재 때 링크를 못 풀면 생성 전 키와
-    // 생성 후 키가 달라 record를 못 찾는다. 오늘은 달라서 실패한다.
+    // P1-2: canonicalize는 존재하는 부모를 풀고 basename을 붙인다.
+    // 파일 유무와 무관하게 같은 키가 나온다.
     final real = await Directory('${dir.path}/real').create();
     final link = Link('${dir.path}/link');
     await link.create(real.path);
@@ -254,11 +255,11 @@ void main() {
     expect(raw, isNotNull);
     expect(
       (jsonDecode(raw!) as Map)['creationOperationId'],
-      binding!.creationOperationId,
+      binding.creationOperationId,
     );
   });
 
-  test('새 파일 open은 record를 확보하고 v2를 민팅한다 (Opus 배선 전 fail-first)', () async {
+  test('새 파일 open은 record를 확보하고 v2를 민팅한다', () async {
     // P2-2 fail-first: open이 ensureForOpen을 부르지 않으면 새 파일에 v2가
     // 없다. 오늘은 null로 실패한다.
     final path =
@@ -282,9 +283,11 @@ void main() {
   });
 
   test('SQL_PREPARED 전진이 실패하면 열기를 실패한다', () async {
-    // P2-3 fail-first: advance 실패를 삼키면 열기가 성공한다. 오늘은 성공해서 실패한다.
+    // advance 실패를 삼키면 열기가 성공한다 — 실패가 위로 올라와야 한다.
+    // 시험 전용 격리 루트 아래에서만 chmod한다(공유 경로 금지).
     final path =
-        '${dir.path}/nowrite-${DateTime.now().microsecondsSinceEpoch}.db';
+        '${dir.path}/iso-${DateTime.now().microsecondsSinceEpoch}/databases/nowrite.db';
+    await Directory(path).parent.create(recursive: true);
     final binding = await CreationScope.ensureForOpen(path);
     expect(binding, isNotNull);
     final root = CreationScopeRecord.rootFor(
@@ -334,6 +337,24 @@ void main() {
       CommunityStore.open(path: path, factory: databaseFactoryFfi),
       throwsA(isA<StateError>()),
     );
+  });
+
+  test('부모가 나중에 생겨도 같은 키다 (P2-1 late-parent)', () async {
+    // 부모 디렉터리가 아직 없으면 추정 키가 아니라 명시 거절이다.
+    final target = '${dir.path}/late-${DateTime.now().microsecondsSinceEpoch}/sub/c.db';
+    await expectLater(
+      CreationScope.ensureForOpen(target),
+      throwsA(
+        isA<CreationScopeException>().having(
+          (e) => e.code,
+          'code',
+          CreationScopeFailure.parentMissing,
+        ),
+      ),
+    );
+    await Directory(p.dirname(target)).create(recursive: true);
+    final binding = await CreationScope.ensureForOpen(target);
+    expect(binding.creationOperationId, isNotEmpty);
   });
 
   test('format2 저널인데 record가 없으면 이어하지 않고 닫는다', () async {
@@ -386,7 +407,7 @@ void main() {
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     expect(decoded, isNotNull);
     expect(decoded!['phase'], 'SQL_PREPARED');
-    expect(decoded['creationOperationId'], binding!.creationOperationId);
+    expect(decoded['creationOperationId'], binding.creationOperationId);
     await CommunityStore.closeForTest(path);
   });
 
@@ -414,7 +435,7 @@ void main() {
     expect(raw, isNotNull);
     final decoded = jsonDecode(raw!) as Map;
     expect(decoded['v'], 2, reason: '새 기록은 v2 모양이다');
-    expect(decoded['creationOperationId'], binding!.creationOperationId);
+    expect(decoded['creationOperationId'], binding.creationOperationId);
     expect(
       decoded['dbUuid'],
       await store.meta('local_dataset_id'),

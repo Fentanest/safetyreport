@@ -188,7 +188,9 @@ final class CommunityCreationReceipt {
 /// 없던 파일의 첫 genesis면 Opus open 경로의 ensureForOpen이 record를 먼저
 /// 두었고, 있던 파일의 중단된 genesis면 record를 재사용한다. record가
 /// 없으면(legacy·unknown) 민팅하지 않는다 — 사후 부착 금지.
-Future<void> writeCreationReceiptOnce(
+/// genesis receipt v2를 민팅한다. 실제로 기록했을 때만 true.
+/// (이미 있으면 손대지 않음, creator 비어 있음, binding 없음 → false.)
+Future<bool> writeCreationReceiptOnce(
   Transaction tx,
   CommunityCreation creation, {
   required String logicalStore,
@@ -200,10 +202,11 @@ Future<void> writeCreationReceiptOnce(
     where: 'key = ?',
     whereArgs: ['creation_receipt'],
   );
-  if (existing.isNotEmpty) return;
-  if (creation.creator.isEmpty || creation.operation.isEmpty) return;
-  if (binding == null) return;
+  if (existing.isNotEmpty) return false;
+  if (creation.creator.isEmpty || creation.operation.isEmpty) return false;
+  if (binding == null) return false;
   await _insertV2(tx, creation, binding, logicalStore);
+  return true;
 }
 
 /// record에서 읽은 genesis binding(op+D)으로 v2를 민팅한다.
@@ -243,8 +246,15 @@ Future<void> _insertV2(
 Future<void> _advanceRecordToSqlPrepared(String logicalStore) async {
   final canonical = await CreationScopeRecord.canonicalize(logicalStore);
   final file = CreationScopeRecord.fileFor(canonical);
-  // record가 없으면 전진할 것이 없다(legacy·중립). 그 밖의 실패는 던진다.
-  if (!await file.exists()) return;
+  // 호출자(_migrate)는 v2를 민팅했을 때만 부른다. 그 순간 record가 없다는
+  // 것은 방금 만든 record가 사라진 이상 사태다 — legacy 중립이 아니므로
+  // 조용히 넘기지 않고 typed로 올린다 (P2-3).
+  if (!await file.exists()) {
+    throw CreationScopeException(
+      CreationScopeFailure.recordUnreadable,
+      'SQL_PREPARED로 올릴 record가 없어요: $canonical',
+    );
+  }
   final decoded = CreationScopeRecord.decode(await file.readAsString());
   if (decoded == null) {
     throw StateError('원 생성 기록을 읽지 못해 SQL_PREPARED로 올리지 않았어요.');

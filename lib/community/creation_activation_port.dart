@@ -261,6 +261,7 @@ final class FileCreationActivationPort implements CreationActivationPort {
       recordFile: file,
       handle: handle,
       controlBootstrap: controlBootstrap,
+      lockFile: lockFile,
     );
     try {
       // acquire 시점에 슬롯 identity를 고정한다(foreign 기록은 여기서 거른다).
@@ -279,13 +280,34 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
     required this.recordFile,
     required this.handle,
     required this.controlBootstrap,
-  });
+    required File lockFile,
+  }) : _lockPath = lockFile.path,
+       _lockSnapshot = _snapshot(lockFile);
+
+  /// 잠금 파일 identity 스냅샷 (P1-1의 fd 잠금 + P3 삭제 감지).
+  /// Dart에는 dev/ino가 없어 type·size·mode·mtime으로 대조한다.
+  /// 잠금 파일은 acquire 뒤 절대 바뀌지 않으므로(쓰기 0), 다르면 누군가
+  /// 삭제·교체한 것이다. 정밀한 dev/ino 대조는 네이티브 몫으로 남긴다.
+  static FileStat _snapshot(File file) => FileStat.statSync(file.path);
 
   final String canonical;
   final File recordFile;
   final RandomAccessFile handle;
   final String controlBootstrap;
+  final String _lockPath;
+  final FileStat _lockSnapshot;
   bool _open = true;
+
+  /// 작업 전 잠금 파일 identity 재확인. 다르면 typed 실패 (P3).
+  void _verifyLock() {
+    final now = FileStat.statSync(_lockPath);
+    if (now.type != _lockSnapshot.type ||
+        now.size != _lockSnapshot.size ||
+        now.mode != _lockSnapshot.mode ||
+        now.modified != _lockSnapshot.modified) {
+      throw const CreationActivationRefused('creation_lock_changed');
+    }
+  }
 
   Future<Map<String, Object?>> _readRecord() async {
     Map<String, Object?> decoded;
@@ -333,6 +355,7 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
   @override
   Future<CreationRecordObservation> observe() async {
     _requireOpen();
+    _verifyLock();
     final record = await _readRecord();
     final phase = _parsePhase(record['phase'] as String);
     final binding = _parseBinding(record['activation']);

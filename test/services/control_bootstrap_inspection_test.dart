@@ -750,9 +750,20 @@ void main() {
 
   test('record 읽기 실패는 없음이 아니라 unreadable이다', () async {
     // record namespace 자체가 읽히지 않으면 부재로 뭉개지 않고 unreadable이다.
-    final path = await seedCommunity(auth: false, contextActive: false);
-    await seedMeta(path, {'creation_receipt': v2Receipt(path)});
-    final root = (CreationScopeRecord.fileFor(path)).parent;
+    // 시험 전용 격리 루트 아래에서만 chmod한다(공유 경로·seedCommunity 금지).
+    final nested = await Directory('${dir.path}/iso-r5').create();
+    final path = '${nested.path}/databases/c.db';
+    await Directory(path).parent.create(recursive: true);
+    final db = await openDatabase(path, singleInstance: false);
+    await db.execute(
+      'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
+    await db.insert('meta', {'key': 'local_dataset_id', 'value': 'local-1'});
+    await db.insert('meta', {'key': 'creation_receipt', 'value': v2Receipt(path)});
+    await db.close();
+    final root = CreationScopeRecord.rootFor(
+      await CreationScopeRecord.canonicalize(path),
+    );
     await root.create(recursive: true);
     await Process.run('chmod', ['000', root.path]);
     try {

@@ -18,6 +18,32 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+/// record 확보·검증 실패의 닫힌 typed 집합 (null 합침 0 — P1).
+/// 호출자(open·FLOW 회복)는 코드로 분기한다. `main.dart`는 손대지 않는다
+/// (부트스트랩 실패 값으로 흡수되되, 예외 객체에 코드가 남는다).
+enum CreationScopeFailure {
+  /// record 루트를 확정·생성하지 못함.
+  rootUnavailable,
+  /// 정식 경로의 부모가 없어 identity를 확정하지 못함.
+  parentMissing,
+  /// record를 읽지 못함.
+  recordUnreadable,
+  /// record 파손·형식 위반.
+  recordMalformed,
+  /// 다른 저장소의 record.
+  recordForeign,
+  /// record 쓰기 실패.
+  writeFailed,
+}
+
+final class CreationScopeException implements Exception {
+  const CreationScopeException(this.code, [this.detail]);
+  final CreationScopeFailure code;
+  final Object? detail;
+  @override
+  String toString() => 'CreationScopeException($code${detail == null ? '' : ', $detail'})';
+}
+
 abstract final class CreationScopeRecord {
   static const recordSuffix = '.creation-record.json';
   static const tmpSuffix = '.creation-record.json.tmp';
@@ -48,6 +74,7 @@ abstract final class CreationScopeRecord {
   /// 정식 경로 정규화: 존재하는 부모 디렉터리를 풀고 basename을 붙인다.
   /// 파일 유무와 무관하게 같은 키가 나온다(leaf 자체를 풀면 생성 전후로
   /// 달라진다 — P1-2). Kotlin도 같은 규칙이다.
+  /// 부모가 없으면 폴백하지 않고 명시 거절한다(추정 키 0).
   static Future<String> canonicalize(String target) async {
     final abs = File(target).absolute.path;
     final parent = p.dirname(abs);
@@ -56,7 +83,10 @@ abstract final class CreationScopeRecord {
       final resolvedParent = await Directory(parent).resolveSymbolicLinks();
       return p.normalize(p.join(resolvedParent, base));
     } catch (_) {
-      return abs;
+      throw CreationScopeException(
+        CreationScopeFailure.parentMissing,
+        '부모 폴더 없이 정식 경로를 확정하지 않겠어요: $target',
+      );
     }
   }
 
