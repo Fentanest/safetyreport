@@ -1,3 +1,26 @@
+## 2026-11-15 — active null 불일치 거절 시험 추가(제품 변경 없음)
+
+- `upload_scope`의 active 문맥 null 충돌 규칙을 지키는 시험이 없어, 그 규칙을 빼는 변이가 살아남았다. `local_capture_draft`에 active null dataset_key 거절 시험을 추가해 변이가 실패하게 했다. 제품 코드 변경0.
+- 새 시험 포함 22건 통과·분석0. 변이는 /tmp 사본에서만 확인하고 지웠다.
+
+## 2026-11-15 — 추정 재전송 미배선을 조용한 성공에서 드러나는 오류로
+
+- `resendFineEstimate` 콜백이 비어 있으면 진단 1건 뒤 조용히 반환하던 것을, 같은 진단을 남기고 `StateError(resend_fine_estimate_unwired)`를 던지도록 바꿨다. 배선이 빠지면 통합·운영에서 바로 드러난다.
+- 의도적인 "없음"은 명시 값 `resendFineEstimateNone`을 배선한다(null이 아님). 생산 배선 위치(`community_wiring`, CONTROL 소유)는 바꾸지 않았다.
+- 미배선 시험은 throw+진단을, 명시 none·정상 콜백·오류 분류 시험은 기존 값을 단언한다. 관련 8건 통과·분석0. 호출 쪽(`report_provider`의 unawaited)은 소유 밖이라 바꾸지 않았고, 통합에서 처리 방식을 확인해야 한다.
+
+## 2026-11-15 — 화면 문구에서 코드 이름 제거(진단은 유지)
+
+- 사용자에게 보이는 문구에 붙던 Dart 형 이름·내부 코드 3곳을 쉬운 한국어로 바꿨다. 진단은 닫힌 코드·원본 오류로 그대로 남는다(전/후 표는 status, 사용자 확인 대상).
+- `db_optimize` 재파싱 대기 로그의 `($reason)`, 재파싱 실패 로그의 `(${error.runtimeType})`, 다시 불러오기 확인 문구의 `(${localAccess.name})`·개발자 말투를 교체했다. markPersonalSave 분기·DB 교체 예외 등 타 담당 수리분은 손대지 않았다.
+- 관련 75건(reparse·review·db_optimize·rebuild 계약·상태) 통과·분석0. 문구를 단언하는 시험은 없어 깨진 기대가 없다.
+
+## 2026-11-15 — 폐지 lane·join·catchup 시험 43건 정리(.reference·대응표)
+
+- D185/D206/D211·서버 challenge/campaign 폐지·d9ad53b2(정상 업로드의 폐지 제품 소비 중단) 이후 `feature_retired`·`rejected`·chdisp 침묵으로 빨갛던 campaign lane 15·transport 12·target 2·authorized 1·catchup lane 2·challenge join 10·recovery 결합 1을 정리했다. 원문 7파일은 각 `.reference/*.dart.reference`에 byte 그대로 보존(cmp 확인)했다.
+- 요구 대응: lane 21개는 `docs/testing/normal-http-retained-contracts.md` 18+1행, 대응 5파일 91건을 이 브랜치에서 직접 실행해 전부 통과했다. transport 일반 불변 4개는 `upload_test`·`quarantine_barrier`·`frozen_body_validation` 대응이 값으로 남아 있고, 차량 8개·target 차량분·authorized 차량분·catchup 차량분은 결정으로 폐지됐다(대응: `personal_sync_entry` 34건·`retired_product_upload` 통과). 요구가 대응에 없는 것은 지우지 않았다(CONTROL slice 5건은 통합 판정으로 남김).
+- 삭제 파일 2개·삭제 시험 블록 41개, 유지 시험 25건(5파일) 전부 통과·변경 8파일 분석0. 시험을 지워서 통과시키지 않았다: 대응 없는 요구는 대응 시험이 먼저 있거나(위) 결정 폐지이거나(차량) 타 소유자 몫이다.
+
 ## 2026-11-15 — 사용되지 않는 captureActive 인자 제거
 
 - captureAndSaveDetail의 공유 관측은 원 grant 근거를 가진 LocalCaptureDraft가 정한다. 읽지 않던 captureActive 선언·호출 인자를 없애 호출자가 그 bool로 공유를 제어한다고 오인하지 않게 했다.

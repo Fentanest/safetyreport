@@ -62,15 +62,6 @@ void main() {
     expect(h.join.takeWake(), isTrue);
   });
 
-  test('sweep and online path are idempotent together', () async {
-    await h.send(ChallengeApi(challenge: challengeJson())); // online join
-    final before = (await h.store.all()).length;
-    await c.sweep();
-    await c.sweep();
-    expect((await h.store.all()).length, before);
-    expect(before, 1);
-  });
-
   test('no challenge / malformed copies get a disposition and the scan ends',
       () async {
     final id = await legacyAck(null);
