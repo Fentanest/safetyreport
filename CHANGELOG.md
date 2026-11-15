@@ -1,3 +1,9 @@
+## 2026-11-15 — 백그라운드 '확인 못 함'은 수집 판정에서 거부가 아니다 (D225·D235)
+
+- 원인: 백그라운드 확인은 명시 거부가 아닌 상태를 모두 `needs_foreground`로 공유 거부 표식에 남긴다. UPLOAD의 local draft 검사는 그 표식이 있기만 하면 draft를 보류해서, 연동 폰의 알림 수집이 공유 관측을 만들지 못했다(FLOW D235 시험 실패).
+- 수리: `access_evidence.dart`에 이름 있는 판정 `unconfirmedAccessDenial`(백그라운드 확인 못 함 = 모름)과 `confirmedAccessDenial`(진짜 거부)을 두었다. 수집 draft(`upload_scope.dart`)만 '모름'을 거부로 보지 않는다. 보내기 쪽 판정 `explicitAccessDenial`과 표식을 읽는 공유 입장·업로드 검사는 그대로라서 전송은 계속 막힌다.
+- 시험: `needs_foreground`(가져오기 전·응답 중)이면 journal 1·outbox 0·서버 0, 진짜 거부 6종은 journal 0, FLOW D235 시험 통과. 수리 전 실패 2건, 변이 2종(모든 거부를 모름으로, 보내기 쪽에서 모름 제외) 검출.
+
 ## 2026-11-15 — 진입 등록 시험을 폐지된 consumer 등록에 맞춤
 
 - 원인: `retained_ap21_registration_test`는 운영 진입이 `registerAuthProductConsumers();`를 부르는지 원문으로 확인했다. 그런데 이 함수는 폐지된 campaign 제품의 activation·protocol·directive 공급부로, 제품 파일과 함께 지워졌다(설계 부록 A, CLEANUP-boundaries). FLOW 병합으로 진입에서 그 호출이 빠지자 옛 기대값 때문에 실패했다.

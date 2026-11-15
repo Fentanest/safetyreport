@@ -538,4 +538,88 @@ void main() {
       expect(draft.sharingStopReason, 'store_unavailable');
     });
   });
+
+  // 총괄 결정(D225·D235, ③): `needs_foreground`는 "백그라운드에서 확인하지 못함"이라
+  // 서버 거부가 아니다. 보내기는 막힌 채로 두되(outbox·전송 0), 수집 판정은 원 grant의
+  // 로컬 관측을 남긴다. 진짜 거부(철회·로그아웃·계정 불일치 등)는 그대로 journal 0이다.
+  group('unconfirmed background check vs confirmed denial', () {
+    for (final boundary in ['before-fetch', 'during-response']) {
+      test(
+        'needs_foreground $boundary keeps the original grant draft: journal 1, outbox 0, server 0',
+        () async {
+          await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+          final evidence = AccessEvidence(
+            f.store,
+            await SharedPreferences.getInstance(),
+          );
+          if (boundary == 'before-fetch') {
+            await evidence.reject('needs_foreground');
+          }
+          final fixed = await origin();
+          expect(fixed.hasKnownGrant, isTrue);
+          if (boundary == 'during-response') {
+            await evidence.reject('needs_foreground');
+          }
+          expect(
+            await f.store.meta('access_explicit_denial_v1'),
+            'needs_foreground',
+          );
+          final result = await save(fixed);
+          expect(result.rawReady, true);
+          expect(await f.personal.query('reports'), hasLength(1));
+          final journal = await f.store.db.query('source_journal');
+          expect(journal, hasLength(1));
+          expect(journal.single['consent_grant_id'], recorded['grant_id']);
+          expect(await f.store.db.query('outbox'), isEmpty);
+          expect(server, 0);
+        },
+      );
+    }
+    for (final reason in [
+      'consent_revoked',
+      'logout',
+      'db_owner_mismatch',
+      'official_account_mismatch',
+      'reauth_required',
+      'suspended',
+    ]) {
+      test('confirmed $reason still stops the draft: journal 0', () async {
+        await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+        final evidence = AccessEvidence(
+          f.store,
+          await SharedPreferences.getInstance(),
+        );
+        await evidence.reject(reason);
+        final fixed = await origin();
+        expect(fixed.hasKnownGrant, isFalse);
+        final result = await save(fixed);
+        expect(result.rawReady, true);
+        expect(await f.personal.query('reports'), hasLength(1));
+        expect(await f.store.db.query('source_journal'), isEmpty);
+        expect(await f.store.db.query('outbox'), isEmpty);
+        expect(server, 0);
+      });
+    }
+    test('named judgments: unknown is a subset of the send-side denial union', () {
+      for (final stored in ['needs_foreground', 'gate:needs_foreground']) {
+        expect(unconfirmedAccessDenial(stored), isTrue, reason: stored);
+        expect(confirmedAccessDenial(stored), isFalse, reason: stored);
+        // Sending stays fail-closed: the union used by every send-side gate
+        // still contains the unknown reason.
+        expect(explicitAccessDenial(stored), isTrue, reason: stored);
+      }
+      for (final stored in [
+        'consent_revoked',
+        'gate:logout',
+        'db_owner_mismatch',
+        'ownership_blocked',
+      ]) {
+        expect(unconfirmedAccessDenial(stored), isFalse, reason: stored);
+        expect(confirmedAccessDenial(stored), isTrue, reason: stored);
+      }
+      // A stored value outside the known vocabulary is never "unknown":
+      // it stays a stop for the draft (fail-closed).
+      expect(unconfirmedAccessDenial('something_new'), isFalse);
+    });
+  });
 }

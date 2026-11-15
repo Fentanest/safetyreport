@@ -27,11 +27,30 @@ bool withinSuccessfulCheck(int? at, DateTime now, Duration lifetime) {
   return age >= 0 && age <= lifetime.inMilliseconds;
 }
 
+String _accessDenialReason(String reason) =>
+    reason.replaceFirst(RegExp(r'^(gate:|invalidated:|status:|writer:)'), '');
+
+/// Recorded only because a background path could not confirm access and needs
+/// the foreground app to check (community_gate maps every non-explicit state
+/// to this). It is D225 "unknown", not a server refusal: sending stays closed
+/// through [explicitAccessDenial], but a collection draft does not treat it as
+/// a decided denial (D235).
+const _unconfirmedAccessReasons = {'needs_foreground'};
+
+/// True only for the named unknown reasons above. A stored value outside the
+/// known vocabulary is never unknown.
+bool unconfirmedAccessDenial(String reason) =>
+    _unconfirmedAccessReasons.contains(_accessDenialReason(reason));
+
+/// A decided denial (logout, revocation, account mismatch, suspension, ...):
+/// the send-side union minus the unknown reasons.
+bool confirmedAccessDenial(String reason) =>
+    explicitAccessDenial(reason) && !unconfirmedAccessDenial(reason);
+
+/// Every reason that closes SENDING (upload, outbox, server admission). This
+/// union includes the unknown reasons on purpose (fail-closed).
 bool explicitAccessDenial(String reason) {
-  final r = reason.replaceFirst(
-    RegExp(r'^(gate:|invalidated:|status:|writer:)'),
-    '',
-  );
+  final r = _accessDenialReason(reason);
   return const {
     'logout',
     'kakao_required',
