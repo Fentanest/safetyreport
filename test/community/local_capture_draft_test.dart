@@ -195,6 +195,20 @@ void main() {
     },
   );
   test(
+    'active context null value still rejects a draft before private save',
+    () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      await f.store.setContext({...f.context, 'dataset_key': null});
+      final active = await f.store.context();
+      expect(active!['state'], 'active');
+      expect(active['dataset_key'], isNull);
+      await expectLater(origin(), throwsA(isA<CaptureStoreUnavailable>()));
+      expect(await f.personal.query('reports'), isEmpty);
+      expect(await f.store.db.query('source_journal'), isEmpty);
+      expect(server, 0);
+    },
+  );
+  test(
     'mid-response consent cannot relabel the original scope-less response',
     () async {
       final fixed = await origin();
