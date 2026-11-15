@@ -662,13 +662,13 @@ void main() {
     // 매핑에 없는 token: 사실 단정 없이 중립 문구 + 매핑 없음.
     expect(
       reparseNoteKoreanForTest('some_future_code_xyz'),
-      '원인 확인 중이에요',
+      '원인을 알 수 없어요',
     );
     expect(reparseNoteCodeForTest('some_future_code_xyz'), isNull);
     // 클래스명 섞인 미지 모양: 그대로 두지 않는다(fetch 경계에서도 같은 처리).
     expect(
       reparseNoteKoreanForTest('some_future: StateError(boom)'),
-      '원인 확인 중이에요',
+      '원인을 알 수 없어요',
     );
     expect(reparseNoteCodeForTest('some_future: StateError(boom)'), isNull);
   });

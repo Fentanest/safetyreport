@@ -107,7 +107,7 @@ String _reparseNoteKorean(String note) {
   if (note.startsWith('row_changed')) {
     return '다른 곳에서 먼저 저장했어요';
   }
-  if (_hasReparseClassName(note)) return '원인 확인 중이에요';
+  if (_hasReparseClassName(note)) return '원인을 알 수 없어요';
   switch (note) {
     case 'local_reparse_record_failed':
       return '재파싱 기록을 못 했어요';
@@ -132,7 +132,7 @@ String _reparseNoteKorean(String note) {
       !RegExp(r'[A-Za-z]').hasMatch(note)) {
     return note;
   }
-  return '원인 확인 중이에요';
+  return '원인을 알 수 없어요';
 }
 
 /// 원 note의 영문 클래스 이름(릴리스 난독화 대상·D123) 판별.
