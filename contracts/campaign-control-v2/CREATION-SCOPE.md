@@ -57,12 +57,13 @@ the strictly-read current ID is Fresh0, regardless of when the current ID was mi
 Present ID is reused. Identity initialization/repair needed for an independently
 verified old installation is not a fresh-creation shortcut. Original install creation
 crash recovery follows its checked native evidence only.
-(F2) D228 order: strict intake reads (install Absent recorded in the read vector) →
-original adoption boundary allocates the installation ID once under
-community_install.lock → persist the immutable intake record whose creationScopeId is
-that ID → first sourceVerified. A crash between allocation and intake persist re-reads
-the now-Present ID as this adoption's (FirstCreationEvidence role installation), never
-as prior-install history. This is not inspection-time creation or permission to stamp
+(F2, R2) D228 order: strict intake reads (the install read is recorded in the read
+vector) → at the original adoption boundary, under community_install.lock, the
+installation ID is allocated if absent and reused if present, whoever allocated it
+(F1: work logs/attestation may have minted it at any time) → persist the immutable
+intake record whose creationScopeId is that ID → first sourceVerified. A crash between
+the boundary and intake persist re-reads the same Present ID and reuses it; neither
+its presence nor who minted it is prior-install history or provenance. This is not inspection-time creation or permission to stamp
 a current/restored receipt. Preserve LegacyEmptyException origin rather than
 relabeling it FreshCreation.
 
@@ -199,9 +200,11 @@ valid control/UUID/source continuation (ExistingVerified).
 | A: SQL receipt-only backup restored on same phone | Missing original external pair/install/file/op identity→Fresh0. New install ID or recreated record cannot stamp it local. (F5) ExistingVerified only when the native ledger is ALREADY bound to this exact D/incarnation (continuity). A never-bound ledger never makes a v2-receipt DB without its local paired record ExistingVerified; its first binding requires §4's local record path. Otherwise verified recovery/Fault. |
 | C: other-phone DB or external receipt copied | Installation identity+managed target/file/op mismatch→Fresh0. Even SQL/external copied together must not replace local install identity or be auto-enrolled. |
 | B: actual app-data deletion/reinstall,new DB | Only genuinely new full namespace+no retained secure/exchange/history allows original creator to allocate/reuse current install ID and NEW genesis record. Restored SQL is A/C,not B. No recommendation to clear user data. OS/keychain survival needs real-device check. |
-| Legacy v1/no receipt,healthy native/control/UUID | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. |
+| Legacy v1/no receipt, native ledger ALREADY bound to this exact D/incarnation (R1) | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. A healthy but never-bound control row is NOT this row. |
 | Actual legacy D228 input | Only original legacy identity+ALL required reads success+no other history/current receipt/artifact. No current-v2/record loss,unreadable or restored receipt waiver. Keep original intake before own adoption changes. |
-| (F3) Pre-4.9 DB (no receipt/v1, no OWNER record), never-bound ledger, first selection | Via D228 adoption (or existing verification/recovery when any trace exists). The adoption creates the FIRST record slot for that logical store with origin=legacy_empty_exception, creationOperationId=adoptionOperationId, bound to the intake digest instead of preOpenInventory, then ACTIVATING→SQL v2 adoption receipt(phase activated)→external ACTIVATED→first bind. This is not FreshCreation and not a retroactive creation receipt; ordinary open/migration still attaches nothing. |
+| (F3, R1) Pre-4.9 DB (no receipt, no OWNER record), EMPTY control file (D228 input), first selection | Via D228 adoption (or existing verification/recovery when any trace exists). The adoption creates the FIRST record slot for that logical store with origin=legacy_empty_exception, creationOperationId=adoptionOperationId, bound to the intake digest instead of preOpenInventory, then ACTIVATING→SQL v2 adoption receipt(phase activated)→external ACTIVATED→first bind. This is not FreshCreation and not a retroactive creation receipt; ordinary open/migration still attaches nothing. |
+| (R1) Pre-4.9 DB (no receipt, no OWNER record), VALID but never-bound control row, first selection | USER DECISION PENDING (D228 scope) — release-blocking; no decision row here. v2.7.5 creates such rows before any sharing choice (app-start `communityAuth.load()` → productBootstrap → `client.status()`; bound when its bootstrap verified, never-bound when it did not). Until decided: no first binding without the §4 record path, no activation without record. |
+| (R1) DB with a v1 receipt (test builds only; v2.7.5 has no receipt writer) | Not D228. Existing verification/recovery only; otherwise Fault. |
 
 ## 6. Supported-old-writer absence / backup boundary
 
@@ -238,10 +241,12 @@ activation path passes CS01–13 on iOS.
 allowBackup=false. The shared community family (community.db, -wal/-shm/-journal,
 PublishPaths siblings) transfer policy MUST be fixed explicitly (dataExtractionRules
 device-transfer + fullBackupContent), and the resulting new-phone outcome MUST be a
-defined user path, not an unexplained permanent Fault. Choosing between (a) excluding
-the shared family so the new phone is a genuine B genesis and (b) keeping it and
-offering a user-confirmed shared restart is a product decision; it is pending and no
-decision row is written here. Until decided this is release-blocking.
+defined user path, not an unexplained permanent Fault. (R3) The new-phone outcome is its
+own row (decision pending), NOT B: even when the shared family is excluded, D2D carries
+personal DB/prefs traces while secure storage becomes unreadable, so it is never a
+genuine new namespace. Choosing between (a) excluding the shared family and (b) keeping
+it with a user-confirmed shared restart is a product decision (D243 design under study);
+it is pending and no decision row is written here. Until decided this is release-blocking.
 
 ## 7. Ownership / first vertical evidence / no new control wire
 
@@ -270,8 +275,11 @@ prepared restore after activated;CS09 original reply loss;CS10 legacy successful
 absence vs unknown/read failure/current receipt;CS11 healthy ExistingVerified without
 receipt;CS12 no key/id creation in strict inspection;CS13 explicit import exclusion;
 CS14 work log allocated the ID first, then A(v2 receipt restore)→Fresh0 and B→normal
-genesis (F1);CS15 D228 crash between ID allocation and intake persist (F2);CS16 pre-4.9
-never-bound upgrade → first link succeeds, every cut resumes the same adoption (F3);
+genesis (F1);CS15 D228 crash between the adoption boundary and intake persist, and an ID minted by
+another allocator between intake reads and the boundary → reused, not history (F2/R2);
+CS16 pre-4.9 upgrade in three inputs: empty control file → first link succeeds and every
+cut resumes the same adoption; valid never-bound row → decision pending, no binding
+without record; v1 receipt → not D228 (F3/R1);
 CS17 never-bound new ledger + moved v2 DB → first bind0 (F5);CS18 plugin-only detach
 after ACTIVATING/SQL activated → B resumes the SAME record with a new capability (F4,
 4.8 cross);CS19 recovery source rotated S1→S2 → activation still checks S1 (4.8 cross);

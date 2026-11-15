@@ -252,30 +252,36 @@
         "strict intake reads with install Absent",
         "allocate ID at adoption boundary",
         "kill before intake record persist",
-        "restart and re-read"
+        "restart and re-read",
+        "variant: another allocator (work log) mints the ID between intake reads and the adoption boundary"
       ],
       "expect": {
         "idReadAsPriorInstallHistoryCount": 0,
         "sameAdoptionResumed": true,
-        "secondIdAllocatedCount": 0
+        "secondIdAllocatedCount": 0,
+        "idMintedByOtherAllocatorTreatedAsHistoryCount": 0,
+        "presentIdReusedAtBoundary": true
       }
     },
     {
       "id": "CS16",
-      "name": "pre49_never_bound_upgrade_first_link",
+      "name": "pre49_upgrade_three_inputs",
       "executor": "dart_native",
       "android": "ACTUAL_REQUIRED_NOT_RUN",
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
-        "open a pre-4.9 DB (no receipt/v1, no OWNER record)",
-        "first selection on a never-bound ledger",
-        "kill at each adoption cut and restart"
+        "empty control file + pre-4.9 DB: first selection, kill at each adoption cut, restart",
+        "valid never-bound control row (as v2.7.5 leaves after a failed bootstrap) + pre-4.9 DB: first selection",
+        "v1-receipt DB (test build) + never-bound ledger: first selection"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "retroactiveCreationReceiptCount": 0,
         "resumedSameAdoptionAtEveryCut": true,
-        "permanentFaultCount": 0
+        "permanentFaultCount": 0,
+        "validNeverBoundRowBindingWithoutRecordCount": 0,
+        "validNeverBoundRowDecision": "USER_DECISION_PENDING",
+        "v1ReceiptD228AdoptionCount": 0
       }
     },
     {

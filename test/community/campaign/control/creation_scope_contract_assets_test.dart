@@ -27,6 +27,9 @@ void main() {
     expect(e('CS14')['freshApprovalCountA'], 0);
     expect(e('CS15')['secondIdAllocatedCount'], 0);
     expect(e('CS16')['permanentFaultCount'], 0);
+    expect(e('CS16')['validNeverBoundRowBindingWithoutRecordCount'], 0);
+    expect(e('CS16')['v1ReceiptD228AdoptionCount'], 0);
+    expect(e('CS15')['idMintedByOtherAllocatorTreatedAsHistoryCount'], 0);
     expect(e('CS17')['firstBindCount'], 0);
     expect(e('CS18')['bindingRewrittenCount'], 0);
     expect(e('CS19')['programRefReplacedCount'], 0);
