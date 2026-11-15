@@ -221,6 +221,7 @@ class RuntimeDiagnostics {
     'personal_save_mark_failed',
     'community_recovery_gate_store_present',
     'community_recovery_failed',
+    'sharing_recovery_blocked',
     'sharing_status_unknown',
     'db_replaced',
     'db_unverified',

@@ -1048,6 +1048,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get writerConnectionDelayed =>
       _writerConnectionFailure?.transient == true;
 
+  /// 쓰기 연결이 일시 오류가 아닌 이유로 막혔으면 그 code(예: `official_account_required`,
+  /// `writer_conflict`). 동의가 유효해도(`canEnter`) 이 값이 있으면 업로드는 진행되지 않는다.
+  String? get writerConnectionBlockCode {
+    final failure = _writerConnectionFailure;
+    if (failure == null || failure.transient) return null;
+    return failure.code;
+  }
+
   Timer? _pollTimer;
   Future<GateState>? _inFlight;
   bool _firstPassFired = false;
