@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==16 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral'}<=set(v['killsMutations'])
+assert len(v['killsMutations'])==18 and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -110,7 +110,7 @@ assert all(e.get('intakeTrace') in ('positive','positive_owner','value','neutral
 assert 'sharing_selected_v1' not in tokens and 'community_bootstrap_failure' not in tokens  # own first selection / own bootstrap: neutral
 # D250: gate markers judged by value; only cited v2.7.5 values are neutral.
 iv=a['intakeValueRules']
-assert iv['decision']=='D250' and set(iv['appliesTo'])=={'D228','D244','D246'}
+assert iv['decision']=='D250+D251' and set(iv['appliesTo'])=={'D228','D244','D246'}
 assert iv['gateCache']['neutralStates']==['mode_unselected','kakao_required','demo_mode'] and iv['gateCache']['owner'] is None and iv['gateCache']['last_success_at'] is None
 assert iv['denial']['neutralValues']==['kakao_required'] and 'same decimal integer' in iv['denial']['pair']
 assert iv['context']['neutralInactiveReasons']==['mode_unselected','demo_mode','gate:kakao_required'] and len(iv['context']['identityColumns'])==10
@@ -123,6 +123,25 @@ for k in ['CS22','CS32']:
 assert cs['CS23']['acceptedWithGateMarkerReadFailureCount']==0 and cs['CS34']['acceptedWithGateMarkerReadFailureCount']==0
 assert '### 5.0 D250' in d and 'bound ≠ linked/uploaded' in d and 'two independent axes' in d and 'STILL NOT RUN' in d
 assert any('community_install.id.creation.json' in e['locator'] and '.unacknowledged-*' in e['reason'] for e in c['exclusions'])
+# D251 (1): no undecided prefs entry remains; each user-action key decided shared with regeneration evidence (file:line@rev).
+assert tb['prefsClassification']['decisionNeeded']==[] and not any(e['class']=='decision_needed' for e in pk['flutterKeys']+pk['nativePrefsFiles']+pk['unresolvedSites'])
+for e in pk['flutterKeys']:
+    if e['key'].startswith('user_action') or e['key']=='work_log_writer_failure':
+        assert e['class']=='shared' and 'D251' in e['reason'] and '@30ad44d6' in e['reason'] or e['key']=='user_action_alert', e['key']
+assert [x for x in pk['nativePrefsFiles'] if x['file']=='UserActionPublication'][0]['class']=='shared'
+# D251 (2): native app-start work judged by value; executed runs, other tasks, unknown values and read failures stay traces.
+nw=iv['nativeWork']
+assert nw['decision']=='D251' and nw['workdbUniqueNames']==['community-status-check-v3','community-diagnostics-periodic-v1','community-diagnostics-v1']
+assert nw['traceRunOutcomes']==['executed'] and 'executed' not in nw['neutralRunOutcomes']
+assert nw['neutralExact']['definition:community-status-check-v3']=='fixed-entry-v1|community-status-check-v3|900000|0|false'
+assert all(x.startswith('V275:') for x in nw['v275Sources']) and any('CommunityBackgroundWorker.kt:133' in x for x in nw['v275Sources'])
+assert 'D251' in srcs['native.shared_work']['positive'] and 'D251' in srcs['native.shared_work']['neutral']
+assert any(e['locator'].startswith('community.meta:last_status_work_at') for e in c['exclusions'])
+assert cs['CS21']['acceptedWithOnlyAppStartNativeWork'] is True and cs['CS31']['acceptedWithOnlyAppStartNativeWork'] is True
+for k in ['CS22','CS32']:
+    assert cs[k]['acceptedWithExecutedRunCount']==0 and cs[k]['acceptedWithUnknownNativeTaskCount']==0
+assert cs['CS23']['acceptedWithNativeWorkReadFailureCount']==0 and cs['CS34']['acceptedWithNativeWorkReadFailureCount']==0
+assert '(D251) The same value rule applies to native shared work state' in d
 assert spk['file']=='shared_prefs/FlutterSharedPreferences.xml' and spk['storedKeyPrefix']=='flutter.'
 e26=cs['CS26']
 assert e26['fileQuarantineCount']==0 and e26['sharedPrefsKeysQuarantinedThenReset'] is True
