@@ -1257,7 +1257,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       return;
     }
     // ENGINE-ORPHAN 6: the engine ends only after its owned control cleanup actually completed.
-    if (!await AppExit.waitOwnedControlBeforeExit()) {
+    if (!await AppExit.waitOwnedControlBeforeExit(retry: _exit)) {
       if (mounted) setState(() => _exiting = false);
       return;
     }

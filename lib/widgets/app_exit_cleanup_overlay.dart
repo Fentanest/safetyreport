@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import '../services/app_exit.dart';
 
 /// ENGINE-ORPHAN 6: while the app closes itself and its owned control cleanup is still running (or could not
-/// finish), a plain notice covers the app so the user knows why it has not closed yet.
+/// finish), a plain notice covers the app so the user knows why it has not closed yet. When it could not finish,
+/// the notice offers "다시 닫기" (same exit again) and "계속 쓰기" (back to the app) — it never traps the user.
 class AppExitCleanupOverlay extends StatelessWidget {
   const AppExitCleanupOverlay({super.key, required this.child});
   final Widget child;
@@ -29,19 +30,46 @@ class AppExitCleanupOverlay extends StatelessWidget {
                 borderRadius: BorderRadius.circular(12),
                 child: Padding(
                   padding: const EdgeInsets.all(20),
-                  child: Row(
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (state == AppExitCleanup.cleaning) ...[
-                        const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        const SizedBox(width: 12),
-                      ],
-                      Flexible(
-                        child: Text(text, key: const Key('appExitCleanupText')),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (state == AppExitCleanup.cleaning) ...[
+                            const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 12),
+                          ],
+                          Flexible(
+                            child: Text(
+                              text,
+                              key: const Key('appExitCleanupText'),
+                            ),
+                          ),
+                        ],
                       ),
+                      if (state == AppExitCleanup.blocked) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              key: const Key('appExitContinue'),
+                              onPressed: AppExit.dismissBlocked,
+                              child: const Text(AppExit.continueLabel),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton(
+                              key: const Key('appExitRetry'),
+                              onPressed: AppExit.retryBlockedExit,
+                              child: const Text(AppExit.retryLabel),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),

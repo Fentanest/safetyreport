@@ -114,4 +114,103 @@ void main() {
       expect(AppExit.cleanup.value, isNull);
     },
   );
+
+  // Review P3-2: the blocked notice never traps the user behind a barrier.
+  testWidgets(
+    'blocked notice: "계속 쓰기" returns to the app, the cleanup stays untouched',
+    (t) async {
+      var disposals = 0;
+      AppExit.ownedControlDisposal = (onStage) async {
+        disposals++;
+        onStage(OwnedControlDisposalStage.blocked);
+        return false;
+      };
+      var tapped = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: AppExitCleanupOverlay(
+            child: Scaffold(
+              body: Align(
+                alignment: Alignment
+                    .topLeft, // away from the centred notice and its buttons
+                child: ElevatedButton(
+                  onPressed: () => tapped++,
+                  child: const Text('app'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await AppExit.closeThenPop();
+      await t.pump();
+      expect(find.text(AppExit.blockedText), findsOneWidget);
+      expect(find.text(AppExit.continueLabel), findsOneWidget);
+      expect(find.text(AppExit.retryLabel), findsOneWidget);
+      await t.tap(find.text('app'), warnIfMissed: false);
+      expect(
+        tapped,
+        0,
+        reason: 'the barrier covers the app while the notice shows',
+      );
+      await t.tap(find.byKey(const Key('appExitContinue')));
+      await t.pump();
+      expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
+      await t.tap(find.text('app'));
+      expect(tapped, 1, reason: 'back in the app');
+      expect(
+        calls,
+        isEmpty,
+        reason: 'no DB close, no pop: the app did not close',
+      );
+      expect(disposals, 1);
+    },
+  );
+
+  testWidgets(
+    'blocked notice: "다시 닫기" runs the same exit again and closes once cleanup completes',
+    (t) async {
+      var complete = false;
+      AppExit.ownedControlDisposal = (onStage) async {
+        onStage(
+          complete
+              ? OwnedControlDisposalStage.complete
+              : OwnedControlDisposalStage.blocked,
+        );
+        return complete;
+      };
+      await t.pumpWidget(
+        const MaterialApp(home: AppExitCleanupOverlay(child: Text('app'))),
+      );
+      await AppExit.closeThenPop();
+      await t.pump();
+      expect(find.text(AppExit.blockedText), findsOneWidget);
+      complete = true;
+      await t.tap(find.byKey(const Key('appExitRetry')));
+      await t.pumpAndSettle();
+      expect(calls, ['close', 'pop']);
+      expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '"다시 닫기" while still blocked shows the notice again (no loop, no close)',
+    (t) async {
+      var disposals = 0;
+      AppExit.ownedControlDisposal = (onStage) async {
+        disposals++;
+        return false;
+      };
+      await t.pumpWidget(
+        const MaterialApp(home: AppExitCleanupOverlay(child: Text('app'))),
+      );
+      await AppExit.closeThenPop();
+      await t.pump();
+      await t.tap(find.byKey(const Key('appExitRetry')));
+      await t.pumpAndSettle();
+      expect(disposals, 2);
+      expect(find.text(AppExit.blockedText), findsOneWidget);
+      expect(calls, isEmpty);
+    },
+  );
 }
