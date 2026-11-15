@@ -266,7 +266,9 @@ void main() {
     gate.blockedState = 'verification_required';
     await confirmCard(tester);
     expect(
-      find.text('공유 상태를 아직 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.'),
+      find.text(
+        "공유 상태를 아직 확인하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+      ),
       findsOneWidget,
     );
     expect(find.textContaining('지금은 공유를 시작할 수 없는 상태예요'), findsNothing);

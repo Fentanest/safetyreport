@@ -34,7 +34,10 @@ String serverErrorMessage(
   'contributor_suspended' ||
   'suspended' => '이 계정은 지금 공유할 수 없어요. 운영자에게 문의해 주세요.',
   // 게이트 상태(공유 다시 시작 안내가 막힌 이유로 보인다).
-  'verification_required' => '공유 상태를 아직 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
+  // 첫 확인 전·상태가 오래됨처럼 다시 누르면 풀리는 경우와, 로컬 DB를 못 엶·자료 주인 미확인·
+  // 서버의 신고자 상태처럼 계속되는 경우가 모두 이 상태라 둘 다 사실인 말로 쓴다.
+  'verification_required' =>
+    "공유 상태를 아직 확인하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
   'revoke_pending' => '공유 동의를 철회하는 중이에요. 철회가 끝나면 다시 동의할 수 있어요.',
   'sharing_unselected' => '공유를 켜지 않았어요. 공유 설정에서 공유를 켜 주세요.',
   'reconnect_preparation_failed' =>
