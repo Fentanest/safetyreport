@@ -60,6 +60,11 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun recoveryClosed()=control().optString("recoveryGatePhase").let {it.isNotEmpty() && it!="approved"}
     private fun reply(disposition:String,vararg fields:Pair<String,Any?>)=obj("disposition" to disposition,"grant" to false,*fields)
     private fun slot(root:String,lane:String)="$root:$lane"
+    private val ticketPurposes=setOf("bootstrap")
+    private val bootstrapMethods=setOf("beginBootstrap","bootstrapDbVerified","bootstrapActualEnd")
+    private fun setRootLatch(a:CampaignAttachment,key:String) {
+        val s=stream(a);if(!s.optBoolean(key)) {s.put(key,true);write("request_stream",a.rootId,s)}
+    }
     private fun read(table:String,id:String)=ledger.v2Read(table,id)
     private fun write(table:String,id:String,value:JSONObject)=ledger.v2Write(table,id,value)
     private fun copy(v:JSONObject)=JSONObject(v.toString())
@@ -167,7 +172,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(t.text("producer")!=caller || a.capabilities[caller]!=t.getString("producerCapability"))throw ControlError("IntentOwnerMismatch")
         return read("request_producer","${a.rootId}:$caller") ?: throw ControlError("Fault")
     }
-    private fun core(t:JSONObject)=obj(*listOf("protocol","ledgerEpoch","processEpoch","rootId","lane","producer","intentOrdinal","intentNonce","consumerOwner").map {it to t.get(it)}.toTypedArray())
+    private fun core(t:JSONObject)=obj(*listOf("protocol","ledgerEpoch","processEpoch","rootId","lane","producer","intentOrdinal","intentNonce","consumerOwner").plus(if(t.isNull("purpose"))emptyList() else listOf("purpose")).map {it to t.get(it)}.toTypedArray())
     private fun sign(c:JSONObject):String {
         val bytes=canonical(c).toByteArray(Charsets.UTF_8)
         val mac=Mac.getInstance("HmacSHA256").apply {init(SecretKeySpec(key,"HmacSHA256"))}.doFinal(bytes)
@@ -222,6 +227,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun issue(a:CampaignAttachment,t:JSONObject,caller:String):JSONObject {
         if(recoveryClosed())(recoveryGate ?: throw ControlError("StorageWait")).checkTicket(a,t.text("consumerOwner"),caller)
         val p=producer(a,t,caller);val lane=t.text("lane");val state=p.getJSONObject(lane);val ordinal=t.number("intentOrdinal")
+        if(t.has("purpose") && t.optString("purpose")!="bootstrap")throw ControlError("Invalid")
         val current=state.optJSONObject("current")
         if(ordinal<=state.number("retired"))throw ControlError("Retired")
         if(current!=null) {
@@ -274,6 +280,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         state.put("retired",ordinal).remove("current")
         state.put("unassignedCancel",obj("ticket" to copy(ticket),"acked" to false))
         write("request_producer","${a.rootId}:$caller",producer)
+        if(ticket.optString("purpose","")!="bootstrap")setRootLatch(a,"retiredUnknownLatch")
         beforeUnassignedCommitForTest?.invoke(phase)
         return response()
     }
@@ -282,6 +289,8 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(t.number("intentOrdinal")<=state.number("retired")){a.completionSession.noteCachedReply();return reply("RetiredMine","intentState" to "retired")}
         val current=state.optJSONObject("current") ?: return reply("UnknownDisposition","intentState" to "unknown")
         if(!sameTicket(t,current))throw ControlError("IntentOwnerMismatch")
+        val purpose=t.optString("purpose","")
+        if(purpose.isNotEmpty() && purpose !in ticketPurposes)throw ControlError("Invalid")
         val id=slot(a.rootId,lane);val head=read("request_head",id);val receipt=read("operation_receipt",id)
         val owned=(receipt ?: head)?.takeIf {sameTicket(it.getJSONObject("handle"),t)}
         if(owned!=null) {
@@ -300,11 +309,14 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(a.admissionClosed && lane=="work")throw ControlError("InvalidTransition")
         ledger.v2Collect()
         val command=args.getJSONObject("command");if(controlV2Lane(command.text("businessMethod"))!=lane)invalid()
+        val stagedMethod=command.text("businessMethod")
+        if(!resolve && purpose=="bootstrap" && stagedMethod !in bootstrapMethods)throw ControlError("InvalidTransition")
         val seq=args.number("expectedNext");val h=copy(t).put("seq",seq).put("requestId","r2:${a.rootId}:${if(lane=="work")"w" else "s"}:$seq")
             .put("digest",digest(canonical(obj("ticketCore" to core(t),"seq" to seq,"command" to command))))
         if(recoveryClosed())(recoveryGate ?: throw ControlError("StorageWait")).before(control(),a,h,command.text("businessMethod"),command.getJSONObject("payload"))
         write("request_head",id,obj("id" to id,"handle" to h,"command" to command))
         state.put("assignedSeq",seq);write("request_producer","${a.rootId}:$caller",p)
+        if(stagedMethod !in bootstrapMethods)setRootLatch(a,"nonBootstrapUse")
         return reply("PreparedMine","handle" to h,"accepted" to false)
     }
     private fun accepted(r:JSONObject,replayed:Boolean):JSONObject {
@@ -360,6 +372,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 if(r.flag("pinned")){a.completionSession.noteCachedReply();return reply("AckDeferred","accepted" to true)}
                 ledger.v2Delete("operation_receipt",id)
                 state.put("retired",ordinal).remove("current");state.remove("assignedSeq");write("request_producer","${a.rootId}:$caller",p)
+                if(h.optString("purpose","")!="bootstrap" && r.text("method") !in bootstrapMethods)setRootLatch(a,"retiredUnknownLatch")
                 ledger.progressRoot(a.rootId)
                 ledger.v2Collect()
                 beforeAckCommitForTest?.invoke()

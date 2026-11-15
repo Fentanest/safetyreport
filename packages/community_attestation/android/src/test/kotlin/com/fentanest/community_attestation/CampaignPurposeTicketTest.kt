@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
+import org.junit.Assume.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -43,6 +44,12 @@ class CampaignPurposeTicketTest {
     }
     private fun cancel(ticket:JSONObject,phase:String="cancel")=call("cancelUnaccepted",obj("ticket" to ticket,"unassignedPhase" to phase),ticket.text("producer"))
     private fun streamFlag(key:String)=ledger.v2Read("request_stream",root.rootId)!!.optBoolean(key)
+    // Gate: purpose-carrying calls need the 4.9 generated input projection
+    // (CampaignControlV2Input.kt, owned by the contract-merge side, pending freeze).
+    // Until it lands these requirements cannot run; fail-first record is ab321665.
+    private fun assumePurpose() {
+        assumeTrue(controlV2Schemas.getJSONObject("args_issueIntentTicket").toString().contains("\"purpose\""))
+    }
     private fun folder():File = generateSequence(File(System.getProperty("user.dir")!!)) { it.parentFile }
         .map { File(it,"contracts/campaign-control-v2") }.first { it.isDirectory }
 
@@ -82,6 +89,7 @@ class CampaignPurposeTicketTest {
     // ---- Group B: ledger behavior (needs the 4.8 input projection) ----
 
     @Test fun bootstrapPurposeIssueSignsPurposeIntoCore() {
+        assumePurpose()
         val args=issueArgs(purpose="bootstrap")
         val reply=call("issueIntentTicket",args)
         assertEquals("IssuedMine",reply.text("disposition"))
@@ -96,6 +104,7 @@ class CampaignPurposeTicketTest {
     }
 
     @Test fun bootstrapTicketRejectsNonBootstrapStageWithoutSideEffects() {
+        assumePurpose()
         val ticket=issue(issueArgs(purpose="bootstrap"))
         val before=ledger.v2Read("request_stream",root.rootId)!!.toString()
         error("InvalidTransition"){stage(ticket,"enterOrCoalesceDriver",obj("dbUuid" to uuid()))}
@@ -105,6 +114,7 @@ class CampaignPurposeTicketTest {
     }
 
     @Test fun bootstrapTicketStagesOnlyBootstrapFamily() {
+        assumePurpose()
         val work=issue(issueArgs(lane="work",purpose="bootstrap"))
         assertEquals("PreparedMine",stage(work,"beginBootstrap").text("disposition"))
         assertFalse(streamFlag("nonBootstrapUse"))
@@ -125,11 +135,13 @@ class CampaignPurposeTicketTest {
     }
 
     @Test fun classifiedCancelAndAckNeverSetUnknownLatch() {
+        assumePurpose()
         val purpose=issue(issueArgs(purpose="bootstrap"));cancel(purpose);cancel(purpose,"ack")
         assertFalse(streamFlag("retiredUnknownLatch"))
     }
 
     @Test fun retiredUnknownLatchIsMonotone() {
+        assumePurpose()
         val plain=issue();cancel(plain);cancel(plain,"ack")
         assertTrue(streamFlag("retiredUnknownLatch"))
         val second=issue(issueArgs(purpose="bootstrap"));cancel(second);cancel(second,"ack")
@@ -146,6 +158,7 @@ class CampaignPurposeTicketTest {
     }
 
     @Test fun bootstrapPurposeAckRetiresWithoutUnknownLatch() {
+        assumePurpose()
         val ticket=issue(issueArgs(purpose="bootstrap"))
         val handle=stage(ticket,"beginBootstrap").getJSONObject("handle")
         call("executeRequest",obj("handle" to handle))
@@ -154,19 +167,35 @@ class CampaignPurposeTicketTest {
         assertFalse(streamFlag("retiredUnknownLatch"))
     }
 
+    @Test fun nonBootstrapStagedTicketAcksWithUnknownLatch() {
+        val b=ledger.v2.nativeRequest(root,"beginBootstrap",JSONObject());val database=uuid()
+        ledger.v2.nativeRequest(root,"bootstrapDbVerified",obj("capability" to b.text("capability"),"dbUuid" to database))
+        val ticket=issue()
+        val handle=stage(ticket,"enterOrCoalesceDriver",obj("dbUuid" to database)).getJSONObject("handle")
+        call("executeRequest",obj("handle" to handle))
+        call("consumeRequest",obj("handle" to handle,"consumption" to "observed"))
+        call("ackRequest",obj("handle" to handle))
+        assertTrue(streamFlag("retiredUnknownLatch"))
+        assertTrue(streamFlag("nonBootstrapUse"))
+    }
+
     @Test fun removedOrChangedPurposeFailsSignatureNeverFallback() {
+        assumePurpose()
         val args=issueArgs(purpose="bootstrap")
         val ticket=issue(args)
         val stripped=JSONObject(ticket.toString()).apply {remove("purpose")}
         error("IntentOwnerMismatch"){cancel(stripped)}
         error("IntentOwnerMismatch"){stage(stripped,"beginBootstrap")}
         val changed=JSONObject(ticket.toString()).put("purpose","other")
-        error("IntentOwnerMismatch"){cancel(changed)}
+        // Unknown values never reach the signature: the 4.9 input projection rejects
+        // them with Invalid (contract 5.1.1 "unknown purpose rejected (Invalid)").
+        error("Invalid"){cancel(changed)}
         // Re-issue of the same ordinal without the field is a different core, never a silent replay.
         error("IntentOwnerMismatch"){issue(JSONObject(args.toString()).apply {remove("purpose")})}
     }
 
     @Test fun closingReplayComparesWholeArgsIncludingPurpose() {
+        assumePurpose()
         val args=issueArgs(purpose="bootstrap")
         val ticket=issue(args)
         assertTrue(ledger.v2.isCurrentIssueReplay(root,JSONObject(args.toString())))
