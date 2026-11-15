@@ -5,7 +5,10 @@ import com.fentanest.app_file_storage.NativeFileLocks
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
+import android.content.Context
+import android.content.ContextWrapper
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import java.io.File
@@ -17,7 +20,7 @@ import java.nio.file.Files
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class ControlRecoveryProbeTest {
     private lateinit var root:File;private lateinit var owner:CampaignOwnerLock;private lateinit var io:ControlRecoveryIo;private val main get()=File(root,"campaign_control_v1.db")
-    @Before fun setup(){installStorageHostIo();root=Files.createTempDirectory("recovery-probe-").toFile();owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()};io=ControlRecoveryIo(root){owner.storageProof().check()}}
+    @Before fun setup(){installStorageHostIo();root=Files.createTempDirectory("recovery-probe-").toFile();val app=object:ContextWrapper(RuntimeEnvironment.getApplication()){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=root};owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()};io=ControlRecoveryIo(app,root){owner.storageProof().check()}}
     @After fun cleanup(){(owner.javaClass.getDeclaredField("descriptor").apply {isAccessible=true}.get(owner) as NativeFileLocks.Handle).close();root.deleteRecursively();clearStorageHostIo()}
     private fun original(db:SQLiteDatabase):CampaignLedger=CampaignLedger(db,uuid(),{1000L},{1000L})
     @Test fun committedWalLatestTargetIsReadFromTheCopyWithoutCheckpointingOrChangingOriginalBytes() {

@@ -34,7 +34,7 @@ class NativeSharedWorkNeutralTest {
         val owner:CampaignOwnerLock;val io:ControlRecoveryIo
         init {
             installStorageHostIo();owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
-            io=ControlRecoveryIo(root){owner.storageProof().check()}
+            io=ControlRecoveryIo(app,root){owner.storageProof().check()}
         }
         fun sharedWork():String {
             val probe=ControlRecoveryProbe(io).inspect()

@@ -17,7 +17,7 @@ internal fun mapStorageFailure(e:Exception,storage:RecoveryReason,mapControlErro
 internal class ControlRecoveryCoordinator(private val app:Context,private val owner:CampaignOwnerLock,private val published:()->CampaignLedger?) {
     @Volatile var blocksOrdinaryGet=true
         private set
-    private val io=ControlRecoveryIo(app.noBackupFilesDir){owner.storageProof().check()}
+    private val io=ControlRecoveryIo(app,app.noBackupFilesDir){owner.storageProof().check()}
     private val journal=ControlRecoveryJournal(io)
     private var binding:ControlRecoveryBinding?=null
     private var plan:RecoveryPlan?=null
@@ -79,7 +79,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                     RecoveryProbeKind.FAULT->{failure=probe.reason;return reply(session)}
                     else->{
                         plan=RecoveryPlan.planned(probe.inventory,probe.continuity,if(probe.continuity!=null)RecoveryOrigin.CONTROL else RecoveryOrigin.NONE).copy(nativeAudit=originalAudit!!.encoded)
-                        journal.write(plan!!)
+                        journal.commit(plan!!)
                     }
                 }
             }
