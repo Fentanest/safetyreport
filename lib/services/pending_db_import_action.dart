@@ -20,7 +20,7 @@ sealed class PendingDbImportAction {
   ///
   /// [ticket]은 직전 직접 확인의 일회용 티켓이다. FLOW가 verifyForImport로
   /// 받아서 넘긴다. 없거나 무효하면 진입이 거절된다.
-  Future<String?> apply({ImportOwnerTicket? ticket});
+  Future<String?> apply({required ImportOwnerTicket? ticket});
 
   /// 테스트에서 실제 DB 교체 대신 쓰는 적용 함수. null 이면 [apply].
   @visibleForTesting
@@ -28,12 +28,20 @@ sealed class PendingDbImportAction {
 
   static Future<String?> _runApply(
     PendingDbImportAction action, {
-    ImportOwnerTicket? ticket,
-  }) =>
-      PreparedDbImports.applying(
-        action.path,
-        () => (applyOverride ?? (a) => a.apply(ticket: ticket))(action),
+    required ImportOwnerTicket? ticket,
+  }) {
+    // 티켓 없이는 override든 실제 적용이든 돌지 않는다: 취소·만료·분실이면
+    // 진입부터 typed 거절로 onFailure(보류·다시 묻기)로 간다.
+    if (ticket == null) {
+      throw ForeignDatabaseException(
+        '카카오 로그인을 확인하지 못해 DB를 가져올 수 없어요. 다시 로그인한 뒤 시도해 주세요.',
       );
+    }
+    return PreparedDbImports.applying(
+      action.path,
+      () => (applyOverride ?? (a) => a.apply(ticket: ticket))(action),
+    );
+  }
 
   String encode();
 
@@ -88,7 +96,7 @@ sealed class PendingDbImportAction {
       Object error,
     )
     onFailure,
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     final action = await read();
     if (action == null) return const PendingDbImportOutcome._none();
@@ -204,7 +212,7 @@ class ConvertServerDbAction extends PendingDbImportAction {
   String encode() => 'convert:$path';
 
   @override
-  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+  Future<String?> apply({required ImportOwnerTicket? ticket}) =>
       PreparedDbImports.applying(path, () async {
         final imported = await LocalDbService.importFromServerDb(
           path,
@@ -224,7 +232,7 @@ class CopyMobileBackupAction extends PendingDbImportAction {
   String encode() => 'copy:$path';
 
   @override
-  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+  Future<String?> apply({required ImportOwnerTicket? ticket}) =>
       PreparedDbImports.applying(path, () async {
         await LocalDbService.replaceFromBackup(path, ticket: ticket);
         return '백업 복원 완료: ${path.split('/').last}';
@@ -241,7 +249,7 @@ class DetectAndApplyDbFileAction extends PendingDbImportAction {
   String encode() => 'file:$path';
 
   @override
-  Future<String?> apply({ImportOwnerTicket? ticket}) =>
+  Future<String?> apply({required ImportOwnerTicket? ticket}) =>
       PreparedDbImports.applying(path, () async {
         final kind = await LocalDbService.detectDbKind(path);
         if (kind == 'server') {
