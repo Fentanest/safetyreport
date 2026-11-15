@@ -17,6 +17,7 @@ import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
@@ -366,5 +367,124 @@ void main() {
       reason: '판정이 보이는 순간 재전송도 연결돼 있다',
     );
     await assembling;
+  });
+
+  // 5회차 P3①: 조립 완료 표시는 wire가 돌아온 같은 동기 구간에서 선다 — 그 뒤에 던질 단계가
+  // 끼어 다음 회복이 wire를 다시 도는 길이 없다.
+  test('assembly is marked complete in the same step as wiring; a retry '
+      'never re-wires', () async {
+    final store = await CommunityStore.open();
+    final gate = _Gate(store: store);
+    addTearDown(gate.dispose);
+    final assembling = CommunityAssembly.assembleSharing(
+      store: store,
+      gate: gate,
+    );
+    final wired = CommunityUploadHooks.resendFineEstimate;
+    var opens = 0;
+    var works = 0;
+    // 조립의 동기 구간 직후 바로 회복을 부른다.
+    final result = await CommunityAssembly.recoverInApp(
+      gate: gate,
+      startSharingWork: () async => works++,
+      open: () async {
+        opens++;
+        return store;
+      },
+    );
+    await assembling;
+    expect(result, isA<CommunityRecovered>());
+    expect(opens, 0, reason: '이미 조립됐으면 다시 열지 않는다');
+    expect(works, 0);
+    expect(
+      identical(CommunityUploadHooks.resendFineEstimate, wired),
+      isTrue,
+      reason: 'wire 1회',
+    );
+  });
+
+  // 5회차 P3①: wire가 도중에 멈춰 판정만 설치된 상태에서 다시 조립하면, 같은 판정을 그대로
+  // 써서 앞 wire의 백그라운드 확인이 판정 교체를 만나지 않는다(처리되지 않은 오류 0).
+  test('a wire stopped part-way is completed with the same judge (no judge '
+      'swap, no unhandled error)', () async {
+    final store = await CommunityStore.open();
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    final partial = assembleSharingStatus(
+      store: store,
+      requireFreshSharing: () => gate.requireFresh(),
+    );
+    // 앞 조립의 wire가 판정 설치·배선 뒤 완료 표시 전에 멈춘 상태.
+    CommunityWiring.wire(
+      communityGate: gate,
+      store: store,
+      assembledSharingStatus: partial,
+    );
+    var works = 0;
+    final result = await CommunityAssembly.recoverInApp(
+      gate: gate,
+      startSharingWork: () async => works++,
+    );
+    await pumpEventQueue();
+    expect(result, isA<CommunityRecovered>());
+    expect(
+      identical(SharingScope.service, partial),
+      isTrue,
+      reason: '판정을 바꾸지 않는다',
+    );
+    expect(CommunityUploadHooks.resendFineEstimate, isNotNull);
+    expect(works, 1);
+  });
+
+  // 5회차 P3②: 서버 대기 기록을 읽지 못하면(준비 단계 실패) 예외가 호출자에게 가고, 다음 회복이
+  // 처음부터 이어 끝낸다. 실제 저장소의 기록 표를 잠시 못 읽게 해서 만든다.
+  test('a failing store-services step reaches the caller; the next recovery '
+      'finishes', () async {
+    final store = await CommunityStore.open();
+    await store.db.execute('ALTER TABLE meta RENAME TO meta_hidden');
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    var works = 0;
+    await expectLater(
+      CommunityAssembly.recoverInApp(
+        gate: gate,
+        startSharingWork: () async => works++,
+      ),
+      throwsA(isA<DatabaseException>()),
+    );
+    expect(CloudAvailability.shared, isNull, reason: '읽지 못하면 설치하지 않는다');
+    expect(gate.hasStore, isFalse);
+    expect(SharingScope.service, isNull);
+    await store.db.execute('ALTER TABLE meta_hidden RENAME TO meta');
+    expect(
+      await CommunityAssembly.recoverInApp(
+        gate: gate,
+        startSharingWork: () async => works++,
+      ),
+      isA<CommunityRecovered>(),
+    );
+    expect(CloudAvailability.shared, isNotNull);
+    expect(gate.hasStore, isTrue);
+    expect(SharingScope.service, isNotNull);
+    expect(works, 1);
+  });
+
+  // 업로드 일시정지 읽기는 계약상 던지지 않는다(깨진·못 읽은 기록은 "없음", upload_pause.dart).
+  // 회복은 그 단계에서 멈추지 않고 끝난다.
+  test('a broken upload-pause record does not stop the recovery', () async {
+    final store = await CommunityStore.open();
+    await store.setMeta(UploadPause.metaKey, '{not json');
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    var works = 0;
+    expect(
+      await CommunityAssembly.recoverInApp(
+        gate: gate,
+        startSharingWork: () async => works++,
+      ),
+      isA<CommunityRecovered>(),
+    );
+    expect(UploadPause.current.value, isNull);
+    expect(works, 1);
   });
 }

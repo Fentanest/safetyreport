@@ -95,17 +95,25 @@ abstract final class CommunityAssembly {
     // 판정을 먼저 설치하고 이어서 hook을 붙인다(사이에 await 없음). 그래서 판정이 보이는 순간
     // 공유 작업 연결도 끝나 있다 — 공유 작업 시작이 그 사이에 끼어 미연결 hook(예: 재전송의
     // resend_fine_estimate_unwired)을 보는 순서가 없다.
+    //
+    // 앞 조립의 wire가 도중에 멈춰 판정만 설치돼 있으면 그 판정을 그대로 쓴다: 새 판정으로
+    // 바꾸면 앞 wire가 띄운 백그라운드 확인이 판정 교체(sharing_scope_changed)를 만난다.
+    final judge =
+        SharingScope.service ??
+        assembleSharingStatus(
+          store: store,
+          requireFreshSharing: () => gate.requireFresh(),
+        );
     CommunityWiring.wire(
       communityGate: gate,
       store: store,
-      assembledSharingStatus: assembleSharingStatus(
-        store: store,
-        requireFreshSharing: () => gate.requireFresh(),
-      ),
+      assembledSharingStatus: judge,
     );
+    // wire가 돌아온 같은 동기 구간에서 완료를 표시한다 — wire 뒤에 던질 단계가 끼어 다음 회복이
+    // wire를 다시 도는 길이 없다.
+    _sharingAssembled = true;
     // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(store, start: true));
-    _sharingAssembled = true;
   }
 
   /// 공유 조립(판정 설치 + 작업 배선)이 끝났는가. 시작이든 회복이든 [assembleSharing]이 끝나야 참.
