@@ -51,6 +51,17 @@ object TransferQuarantine {
     private val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     private val lock = Any()
 
+    /** Process-wide (every engine of this process): the startup T2/T3 step has not finished normally. Set
+     * fail-closed BEFORE T2 and cleared only after a completed (or no-op) decision. */
+    @Volatile internal var processFence = false
+
+    /** A community family open is allowed only with no unfinished quarantine on disk and no process fence.
+     * An unreadable quarantine inventory is not "none": it refuses. */
+    fun communityOpenAllowed(context: Context): Boolean = synchronized(lock) {
+        if (processFence) return@synchronized false
+        try { manifests(context).none { it.getString("state") != "complete" } } catch (_: Exception) { false }
+    }
+
     internal fun dataRoot(context: Context): File = File(context.applicationInfo.dataDir).canonicalFile
 
     /** The Dart-generated shared family path, confined to the four supported roots; never a caller-chosen escape. */
@@ -324,6 +335,9 @@ object TransferQuarantine {
         "transferQuarantineMove" -> { move(context, args["id"] as String); null }
         "transferQuarantineRecordKeys" -> { recordKeys(context, args["id"] as String, args["keys"] as ByteArray); null }
         "transferQuarantineComplete" -> { complete(context, args["id"] as String); null }
+        "transferFenceCommunity" -> { processFence = true; null }
+        "transferReleaseCommunityFence" -> { processFence = false; null }
+        "transferCommunityOpenAllowed" -> communityOpenAllowed(context)
         else -> throw IllegalArgumentException("transfer_method")
     }
 }

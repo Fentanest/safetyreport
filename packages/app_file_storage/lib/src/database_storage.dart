@@ -21,6 +21,13 @@ import 'storage_platform.dart';
 
 part 'control_scope.dart';
 
+/// The community store stays closed until the transferred-in shared family is fully quarantined (F6 T3).
+class TransferQuarantinePending implements Exception {
+  const TransferQuarantinePending();
+  @override
+  String toString() => 'TransferQuarantinePending';
+}
+
 class DatabaseStorageBusy implements Exception {
   const DatabaseStorageBusy([this.detail]);
 
@@ -133,8 +140,7 @@ abstract final class PublishPaths {
   static String journalFor(String target) => '$target.publish-journal';
 
   /// `<target>.publish-journal.tmp`: journal commit staging file.
-  static String journalTmpFor(String target) =>
-      '${journalFor(target)}.tmp';
+  static String journalTmpFor(String target) => '${journalFor(target)}.tmp';
 
   /// `<target>.publish-stage`: the only stage location community creations
   /// may use (single fixed name; one publication per target at a time).
@@ -911,6 +917,14 @@ class DatabaseStorage {
   }) async {
     _listen();
     final resolved = await resolve(path);
+    // optlink-4.9.1 F6 (CREATION-SCOPE §6 T2/T3): while a transferred-in shared family is not fully quarantined
+    // (unfinished manifest on disk, or this process's startup step did not finish), NO path — startup, screen or
+    // background engine — opens the community store: it would read the copied files or create a second genesis.
+    if (DatabaseStorage._native &&
+        p.basename(resolved.path) == 'community.db' &&
+        await _call('transferCommunityOpenAllowed', const {}) != true) {
+      throw const TransferQuarantinePending();
+    }
     final named = const {
       'standalone_reports.db',
       'standalone_reports_demo.db',

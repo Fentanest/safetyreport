@@ -197,4 +197,26 @@ class TransferQuarantineTest {
         TransferQuarantine.call(app, "transferQuarantineComplete", mapOf("id" to id))
         assertThrows(Exception::class.java) { TransferQuarantine.call(app, "transferOther", emptyMap<String, Any>()) }
     }
+
+    @Test fun communityOpenIsRefusedUntilTheQuarantineCompletesOrWhileTheProcessIsFenced() {
+        try {
+            assertTrue(TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.processFence = true
+            assertFalse("startup step not finished in this process", TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.processFence = false
+            copyOldPhone()
+            val id = UUID.randomUUID().toString()
+            TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+            assertFalse("unfinished manifest on disk", TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.move(app, id)
+            TransferQuarantine.recordKeys(app, id, "{}".toByteArray())
+            assertFalse(TransferQuarantine.communityOpenAllowed(app))
+            TransferQuarantine.complete(app, id)
+            assertTrue(TransferQuarantine.communityOpenAllowed(app))
+            File(File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE), "not-a-quarantine").writeText("x")
+            assertFalse("an unreadable inventory is not 'none'", TransferQuarantine.communityOpenAllowed(app))
+        } finally {
+            TransferQuarantine.processFence = false
+        }
+    }
 }

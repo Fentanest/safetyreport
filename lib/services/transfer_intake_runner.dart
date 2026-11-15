@@ -58,6 +58,8 @@ class TransferIntakeRunner {
   static bool _matches(String key, List<(String, bool)> catalog) =>
       catalog.any((e) => e.$2 ? key.startsWith(e.$1) : key == e.$1);
 
+  /// Fail-closed: the process fence (every engine's community open) is set BEFORE T2 and released only when the
+  /// decision completed normally; any failure leaves it set.
   Future<TransferIntakeOutcome> run() async {
     if (!_android) {
       // CREATION-SCOPE §6 (F9): the iOS transfer boundary is not established; nothing is decided or moved.
@@ -65,6 +67,25 @@ class TransferIntakeRunner {
         TransferUnresolved('ios_transfer_boundary_not_established'),
       );
     }
+    try {
+      await _channel.invokeMethod<Object?>('transferFenceCommunity');
+    } catch (error) {
+      return TransferIntakeOutcome(
+        const TransferUnresolved('community fence unavailable'),
+        failure: error,
+      );
+    }
+    final outcome = await _decideAndQuarantine();
+    if (!outcome.communityAllowed) return outcome;
+    try {
+      await _channel.invokeMethod<Object?>('transferReleaseCommunityFence');
+    } catch (error) {
+      return TransferIntakeOutcome(outcome.decision, failure: error);
+    }
+    return outcome;
+  }
+
+  Future<TransferIntakeOutcome> _decideAndQuarantine() async {
     final SharedPreferences prefs;
     final TransferRead keysRead;
     try {

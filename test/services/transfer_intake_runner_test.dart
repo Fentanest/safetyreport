@@ -59,7 +59,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call.method);
-          args.add(call.arguments as Map);
+          args.add((call.arguments as Map?) ?? const {});
           return answer(call.method);
         });
   });
@@ -93,15 +93,17 @@ void main() {
       expect(out.communityAllowed, isTrue);
       expect(out.decision, isA<TransferredIn>());
       expect(calls, [
+        'transferFenceCommunity',
         'transferEvidence',
         'transferQuarantineBegin',
         'transferQuarantineMove',
         'transferQuarantineRecordKeys',
         'transferQuarantineComplete',
+        'transferReleaseCommunityFence',
       ]);
-      expect(args[1]['content'], 'sharedFiles');
+      expect(args[2]['content'], 'sharedFiles');
       final recorded =
-          jsonDecode(utf8.decode(args[3]['keys'] as Uint8List)) as Map;
+          jsonDecode(utf8.decode(args[4]['keys'] as Uint8List)) as Map;
       expect((recorded['prefs'] as Map).keys.toSet(), {
         'community_processing_identity_v1',
         'sharing_selected_v1',
@@ -135,7 +137,7 @@ void main() {
         (out.decision as TransferredIn).content,
         TransferContent.sharedPrefsKeysOnly,
       );
-      expect(args[1]['content'], 'sharedPrefsKeysOnly');
+      expect(args[2]['content'], 'sharedPrefsKeysOnly');
       expect((await SharedPreferences.getInstance()).getKeys(), {'appMode'});
     },
   );
@@ -150,7 +152,11 @@ void main() {
           : null;
       final out = await runner().run();
       expect(out.decision, isA<NotTransferred>());
-      expect(calls, ['transferEvidence']);
+      expect(calls, [
+        'transferFenceCommunity',
+        'transferEvidence',
+        'transferReleaseCommunityFence',
+      ]);
       expect((await SharedPreferences.getInstance()).getKeys(), {
         'community_gate_cache_v1',
       });
@@ -168,12 +174,14 @@ void main() {
         : null;
     await runner().run();
     expect(calls, [
+      'transferFenceCommunity',
       'transferEvidence',
       'transferQuarantineMove',
       'transferQuarantineRecordKeys',
       'transferQuarantineComplete',
+      'transferReleaseCommunityFence',
     ]);
-    expect(args.skip(1).map((a) => a['id']).toSet(), {_id});
+    expect(args.skip(2).take(3).map((a) => (a as Map)['id']).toSet(), {_id});
   });
 
   test(
@@ -191,7 +199,12 @@ void main() {
             )
           : null;
       await runner().run();
-      expect(calls, ['transferEvidence', 'transferQuarantineComplete']);
+      expect(calls, [
+        'transferFenceCommunity',
+        'transferEvidence',
+        'transferQuarantineComplete',
+        'transferReleaseCommunityFence',
+      ]);
       expect((await SharedPreferences.getInstance()).getKeys(), isEmpty);
     },
   );
@@ -211,7 +224,11 @@ void main() {
       final out = await runner().run();
       expect(out.communityAllowed, isFalse);
       expect(out.failure, isA<PlatformException>());
-      expect(calls.last, 'transferQuarantineMove');
+      expect(
+        calls.last,
+        'transferQuarantineMove',
+        reason: 'the fence is NOT released after a failure',
+      );
       expect((await SharedPreferences.getInstance()).getKeys(), {
         'community_gate_cache_v1',
       });
@@ -223,11 +240,13 @@ void main() {
     () async {
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});
-      answer = (_) => throw PlatformException(code: 'FILE_STORAGE');
+      answer = (m) => m == 'transferEvidence'
+          ? throw PlatformException(code: 'FILE_STORAGE')
+          : null;
       final failed = await runner().run();
       expect(failed.decision, isA<TransferUnresolved>());
       expect(failed.communityAllowed, isFalse);
-      answer = (_) => {'version': 2};
+      answer = (m) => m == 'transferEvidence' ? {'version': 2} : null;
       final malformed = await runner().run();
       expect(malformed.decision, isA<TransferUnresolved>());
       expect(malformed.communityAllowed, isFalse);
@@ -268,6 +287,37 @@ void main() {
         contains(
           'transfer.communityAllowed\n              ? CommunityStore.open()',
         ),
+      );
+    },
+  );
+
+  test(
+    'the community fence is set before T2 and stays when it cannot be set or released',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      answer = (m) => m == 'transferFenceCommunity'
+          ? throw PlatformException(code: 'FILE_STORAGE')
+          : null;
+      final noFence = await runner().run();
+      expect(noFence.communityAllowed, isFalse);
+      expect(calls, [
+        'transferFenceCommunity',
+      ], reason: 'no T2 read without the fence');
+      calls.clear();
+      answer = (m) => switch (m) {
+        'transferEvidence' => _evidence(decisive: 'present'),
+        'transferReleaseCommunityFence' => throw PlatformException(
+          code: 'FILE_STORAGE',
+        ),
+        _ => null,
+      };
+      final notReleased = await runner().run();
+      expect(notReleased.decision, isA<NotTransferred>());
+      expect(
+        notReleased.communityAllowed,
+        isFalse,
+        reason: 'an unreleased fence keeps the community side closed',
       );
     },
   );
