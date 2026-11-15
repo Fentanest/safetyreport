@@ -99,6 +99,14 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-waiter-') as directory, t
         send(dict(op='detach'))
         ended = wait_result(c_wait, c)
         assert ended.get('code') == 'CompletionUnavailable', ended
+        # W2: a live engine's own stopAdmission (deadline/onStopped) also ends its waiter.
+        d = send(dict(op='new_session', kind='engine'))['currentSession']['sessionId']
+        assert begin_bootstrap()['code'] == 'Busy'
+        d_wait = wait_send(str(uuid.uuid4()), 1)
+        assert wait_result(d_wait, d) == dict(pending=True)
+        send(dict(op='stop_admission'))
+        stopped = wait_result(d_wait, d)
+        assert stopped.get('code') == 'CompletionUnavailable', stopped
         print('PASS android waiter: non-blocking registration, attempt replacement, Retired/Busy fence, one wake from committed removal, re-observation, W2 unregister', flush=True)
     finally:
         process.stdin.close()

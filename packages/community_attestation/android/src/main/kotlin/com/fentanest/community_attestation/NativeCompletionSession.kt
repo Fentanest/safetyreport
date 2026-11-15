@@ -130,6 +130,7 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
     }
     @Synchronized fun stopAdmission() {
         closing=true
+        boundLedger?.bootstrapWaiters?.sessionEnded(this) // ENGINE-ORPHAN W2: B's own stop ends its waiter
         root?.let {a ->if(!a.closed) {boundLedger!!.v2.closeAdmission(a);boundLedger!!.detached(engineId)}}
     }
     @Synchronized fun sealDetached() {
