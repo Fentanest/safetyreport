@@ -5,9 +5,11 @@ import 'dart:async';
 
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/app_exit.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/widgets/app_exit_cleanup_overlay.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart'
     show OwnedControlDisposalStage;
 
@@ -15,6 +17,7 @@ void main() {
   late List<String> calls;
   setUp(() {
     calls = [];
+    AppExit.debugResetCleanup();
     AppExit.closeDatabase = () async => calls.add('close');
     AppExit.backgroundWork = () => false;
     AppExit.pop = () async => calls.add('pop');
@@ -72,4 +75,43 @@ void main() {
       },
     );
   });
+
+  testWidgets('the overlay shows 정리 중, then the blocked notice, over the app', (
+    t,
+  ) async {
+    late void Function(OwnedControlDisposalStage) stage;
+    AppExit.ownedControlDisposal = (onStage) {
+      stage = onStage;
+      onStage(OwnedControlDisposalStage.waitingNative);
+      return Completer<bool>().future;
+    };
+    await t.pumpWidget(
+      const MaterialApp(home: AppExitCleanupOverlay(child: Text('app'))),
+    );
+    expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
+    unawaited(AppExit.closeThenPop());
+    await t.pump();
+    expect(find.text(AppExit.cleaningText), findsOneWidget);
+    expect(find.text('app'), findsOneWidget);
+    stage(OwnedControlDisposalStage.blocked);
+    await t.pump();
+    expect(find.text(AppExit.blockedText), findsOneWidget);
+    expect(calls, isEmpty);
+  });
+
+  test(
+    'main startup-failure exit waits for the same completion (waitOwnedControlBeforeExit)',
+    () async {
+      final done = Completer<bool>();
+      AppExit.ownedControlDisposal = (onStage) => done.future;
+      var ok = false;
+      final w = AppExit.waitOwnedControlBeforeExit().then((v) => ok = v);
+      await pumpEventQueue();
+      expect(ok, isFalse);
+      done.complete(true);
+      await w;
+      expect(ok, isTrue);
+      expect(AppExit.cleanup.value, isNull);
+    },
+  );
 }

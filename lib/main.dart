@@ -95,6 +95,7 @@ import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
+import 'widgets/app_exit_cleanup_overlay.dart';
 import 'community/diagnostics/runtime_diagnostics.dart';
 
 @pragma('vm:entry-point')
@@ -505,14 +506,16 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      builder: (context, child) =>
-          context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-          ? (child ?? const SizedBox.shrink())
-          : ClientNoticeHost(
-              child: CommunityAuthPrompt(
-                child: child ?? const SizedBox.shrink(),
+      // ENGINE-ORPHAN 6: "정리 중" notice while the app closes itself (AppExit.cleanup).
+      builder: (context, child) => AppExitCleanupOverlay(
+        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+            ? (child ?? const SizedBox.shrink())
+            : ClientNoticeHost(
+                child: CommunityAuthPrompt(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
-            ),
+      ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,
@@ -1251,6 +1254,11 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     final injected = widget.exitApp;
     if (injected != null) {
       await injected();
+      return;
+    }
+    // ENGINE-ORPHAN 6: the engine ends only after its owned control cleanup actually completed.
+    if (!await AppExit.waitOwnedControlBeforeExit()) {
+      if (mounted) setState(() => _exiting = false);
       return;
     }
     await AppExit.closeDatabaseBeforeExit();

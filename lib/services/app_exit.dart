@@ -43,6 +43,9 @@ class AppExit {
   /// Drives the "정리 중" display while the app closes itself.
   static ValueListenable<AppExitCleanup?> get cleanup => _cleanup;
 
+  @visibleForTesting
+  static void debugResetCleanup() => _cleanup.value = null;
+
   /// Waits for the original owned control cleanup of this engine and reports whether it ACTUALLY completed;
   /// [onStage] receives each progress stage. Test seam; production uses the CONTROL operation (same broker →
   /// same operation, `done` succeeds only on actual completion, blocked keeps it pending).
@@ -68,6 +71,14 @@ class AppExit {
   /// runs, [cleanup] says so; if it cannot finish, the app stays open (no time limit turns it into done).
   /// The 3-second personal DB close below is NOT control completion.
   static Future<void> closeThenPop() async {
+    if (!await waitOwnedControlBeforeExit()) return;
+    await closeDatabaseBeforeExit();
+    await pop();
+  }
+
+  /// Every self-exit path (also main's startup failure exit) awaits this before ending the engine. Returns
+  /// true only after the owned control cleanup ACTUALLY completed; meanwhile [cleanup] drives "정리 중".
+  static Future<bool> waitOwnedControlBeforeExit() async {
     final complete = await ownedControlDisposal((stage) {
       _cleanup.value = switch (stage) {
         OwnedControlDisposalStage.complete => null,
@@ -77,10 +88,9 @@ class AppExit {
     });
     if (!complete) {
       _cleanup.value = AppExitCleanup.blocked;
-      return;
+      return false;
     }
     _cleanup.value = null;
-    await closeDatabaseBeforeExit();
-    await pop();
+    return true;
   }
 }
