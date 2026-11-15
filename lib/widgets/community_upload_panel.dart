@@ -1,4 +1,6 @@
 import '../community/sharing/sharing_status.dart';
+import '../community/sharing/sharing_assembly.dart' show SharingScope;
+import '../community/diagnostics/runtime_diagnostics.dart';
 import 'ownership_upload_card.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
@@ -119,7 +121,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
     }
     final uploader = await buildDefaultUploader(
       gate: CommunityWiring.gateCheck(),
-      sharing:sharing,
+      sharing: sharing,
     );
     final status = await uploader.uploadStatus();
     return CommunityPanelData(
@@ -158,7 +160,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
 Future<String> runCommunityUploadNow({SharingStatusService? sharing}) async {
   final uploader = await buildDefaultUploader(
     gate: CommunityWiring.gateCheck(),
-    sharing:sharing,
+    sharing: sharing,
   );
   return uploadRunMessage(await uploader.requestCommunityUpload('manual'));
 }
@@ -166,7 +168,7 @@ Future<String> runCommunityUploadNow({SharingStatusService? sharing}) async {
 Future<String> runCommunityReshareNow({SharingStatusService? sharing}) async {
   final uploader = await buildDefaultUploader(
     gate: CommunityWiring.gateCheck(),
-    sharing:sharing,
+    sharing: sharing,
   );
   return uploadRunMessage(await uploader.requestReshare());
 }
@@ -225,17 +227,41 @@ String uploadErrorText(String? code) {
   return '공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
 }
 
+/// 공유 카드가 쓰는 공유 판정. 비어 있을 수 없다(검수 2회차 P3): 이 isolate에 판정
+/// 서비스가 없으면 사유를 가진 값을 넘겨, 카드가 버튼을 조용히 막지 않고 사유를 보인다.
+sealed class UploadPanelSharing {
+  const UploadPanelSharing();
+
+  /// 이 isolate에 설치된 판정 서비스. 없으면(앱 시작 때 공유 저장소를 열지 못함) 사유 값.
+  factory UploadPanelSharing.installed() {
+    final service = SharingScope.service;
+    return service == null
+        ? const UploadPanelSharingUnavailable()
+        : UploadPanelSharingReady(service);
+  }
+}
+
+final class UploadPanelSharingReady extends UploadPanelSharing {
+  const UploadPanelSharingReady(this.service);
+  final SharingStatusService service;
+}
+
+/// 판정 서비스가 설치되지 않았다. 진단에는 허용 code `store_unavailable`로 남긴다.
+final class UploadPanelSharingUnavailable extends UploadPanelSharing {
+  const UploadPanelSharingUnavailable();
+}
+
 /// 필터 바 아래에 두는 접이식 카드 호스트 (스스로 로드·새로고침).
 class CommunityUploadPanelHost extends StatefulWidget {
   const CommunityUploadPanelHost({
     super.key,
     this.serverClient,
-    this.sharing,
+    required this.sharing,
     this.loader = loadCommunityPanelData,
   });
 
   final CommunityServerUploadClient? serverClient;
-  final SharingStatusService? sharing;
+  final UploadPanelSharing sharing;
   final Future<CommunityPanelData> Function({
     CommunityServerUploadClient? serverClient,
   })
@@ -280,10 +306,56 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     return _running || active.contains(data.rawBackfill?['state']);
   }
 
+  /// 업로드 쪽 기존 계약(`buildDefaultUploader`의 선택 인자)에 넘기는 값. 그 계약의
+  /// 선택형은 UPLOAD 갈래 소유라 여기서는 형을 그대로 옮긴다.
+  SharingStatusService? get _serviceForUploader => switch (widget.sharing) {
+    UploadPanelSharingReady(:final service) => service,
+    UploadPanelSharingUnavailable() => null,
+  };
+
+  /// '신고 내용 다시 보내기'. 판정이 없으면 막아 두지 않고 사유를 보인다. 실패도 보인다.
+  Future<void> _retryRaw() async {
+    switch (widget.sharing) {
+      case UploadPanelSharingUnavailable():
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'store_unavailable',
+        );
+        setState(
+          () => _notice = '공유 기능을 준비하지 못해 지금은 다시 보낼 수 없어요. 앱을 다시 열어 주세요.',
+        );
+      case UploadPanelSharingReady(:final service):
+        setState(() {
+          _running = true;
+          _notice = null;
+        });
+        try {
+          await RawBackfillRuntime.retry(sharing: service);
+        } catch (error) {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.error,
+            code: 'raw_backfill_retry_failed',
+            error: error,
+          );
+          if (mounted) {
+            setState(() => _notice = '신고 내용을 다시 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+          }
+        } finally {
+          if (mounted) setState(() => _running = false);
+        }
+        await _reload();
+    }
+  }
+
   Future<void> _reload() async {
     final data = await (widget.loader == loadCommunityPanelData
-          ? loadCommunityPanelData(serverClient:widget.serverClient,sharing:widget.sharing)
-          : widget.loader(serverClient: widget.serverClient));
+        ? loadCommunityPanelData(
+            serverClient: widget.serverClient,
+            sharing: _serviceForUploader,
+          )
+        : widget.loader(serverClient: widget.serverClient));
     if (!mounted) return;
     setState(() => _data = data);
     _refresh?.cancel();
@@ -303,7 +375,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
         await widget.serverClient!.run();
         result = runMessage('requested');
       } else {
-        result = await runCommunityUploadNow(sharing:widget.sharing);
+        result = await runCommunityUploadNow(sharing: _serviceForUploader);
       }
       if (!mounted) return;
       setState(() => _notice = result);
@@ -328,13 +400,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
           running: _running,
           notice: _notice,
           onUploadNow: _uploadNow,
-          // 원문 보충 다시 시도는 공유 판정 서비스가 있을 때만 누를 수 있다.
-          onRetryRaw: widget.sharing == null
-              ? null
-              : () async {
-                  await RawBackfillRuntime.retry(sharing: widget.sharing!);
-                  await _reload();
-                },
+          onRetryRaw: () => unawaited(_retryRaw()),
         ),
       ],
     );

@@ -1,5 +1,6 @@
 import '../community/upload_hooks.dart';
 import '../community/sharing/sharing_status.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/capture/local_capture_draft.dart';
 import '../community/capture/original_observation_scope.dart';
 import '../community/capture/raw_capture_source.dart';
@@ -1521,7 +1522,7 @@ class DbOptimize {
         DbOptimizeState.update(state: 'paused', stage: stage, message: message);
         DbOptimizeState.appendLog(log);
       }
-      await runDeferredStarters();
+      await _runDeferredStartersFromExit();
       return OptimizeRunResult(
         total: total,
         done: doneCount,
@@ -1795,7 +1796,7 @@ class DbOptimize {
         await hook();
       } catch (_) {}
     }
-    await runDeferredStarters();
+    await _runDeferredStartersFromExit();
   }
 
   /// 보류 요청 시작(수동 1건 합침 + drain 1회). 실제로 시작된 뒤에만 보류를 지운다
@@ -1808,25 +1809,63 @@ class DbOptimize {
     // 중첩 호출이 같은 보류를 두 번 시작하지 않게 — 유실이 아닌 중복 방지가 목적.)
     if (_dispatchingDeferred) return;
     _dispatchingDeferred = true;
+    final failed = <String>[];
+    Object? firstError;
+    StackTrace? firstStack;
+    // 한 시작점이 실패해도 다른 시작점은 시도한다. 실패는 삼키지 않는다: 원래 오류 종류를
+    // 진단에, 쉬운 말 한 줄을 작업 기록에 남기고 끝에 호출자에게 알린다. 보류 요청은 지우지
+    // 않으므로 다음 기회에 다시 시작한다.
+    Future<void> attempt(
+      String which,
+      Future<bool> Function()? starter,
+      Future<bool> Function() deferred,
+      String key,
+    ) async {
+      try {
+        if (starter != null && await deferred()) {
+          if (await starter()) await _clearDeferredLogged(key);
+        }
+      } catch (error, stack) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'deferred_start_failed',
+          error: error,
+        );
+        DbOptimizeState.appendLog('미뤄 둔 동기화를 시작하지 못했어요. 다음 기회에 다시 시작해요.');
+        failed.add(which);
+        firstError ??= error;
+        firstStack ??= stack;
+      }
+    }
+
     try {
-      try {
-        final starter = manualStarter;
-        if (starter != null && await hasDeferredManual()) {
-          if (await starter()) {
-            await _clearDeferredLogged(deferredManualKey);
-          }
-        }
-      } catch (_) {}
-      try {
-        final starter = drainStarter;
-        if (starter != null && await isDrainDeferred()) {
-          if (await starter()) {
-            await _clearDeferredLogged(deferredDrainKey);
-          }
-        }
-      } catch (_) {}
+      await attempt(
+        'manual',
+        manualStarter,
+        hasDeferredManual,
+        deferredManualKey,
+      );
+      await attempt('drain', drainStarter, isDrainDeferred, deferredDrainKey);
     } finally {
       _dispatchingDeferred = false;
+    }
+    if (failed.isNotEmpty) {
+      Error.throwWithStackTrace(
+        DeferredStartFailed(failed, firstError!),
+        firstStack!,
+      );
+    }
+  }
+
+  /// 내부 종료 경로(최적화 끝·오류·쉼, 동기화 끝 알림)에서 보류 시작점을 부른다. 시작점
+  /// 실패는 [runDeferredStarters]가 이미 기록했고 보류 요청은 남아 있으므로, 그 typed 실패만
+  /// 받아 종료 흐름을 이어 간다(다른 예외는 그대로 올라간다).
+  static Future<void> _runDeferredStartersFromExit() async {
+    try {
+      await runDeferredStarters();
+    } on DeferredStartFailed {
+      // 기록됨(진단·작업 기록). 보류는 다음 기회에 다시 시작한다.
     }
   }
 
@@ -1888,9 +1927,7 @@ class DbOptimize {
         '${DateTime.now().millisecondsSinceEpoch}',
       );
     } catch (_) {}
-    try {
-      await runDeferredStarters();
-    } catch (_) {}
+    await _runDeferredStartersFromExit();
     if (_running == null && _restArmed && _startAllowedNow) {
       _restArmed = false;
       var need = false;
@@ -1956,8 +1993,7 @@ class DbOptimize {
     if (blocksSync) return;
     _notifyingSyncFinished = true;
     try {
-      await runDeferredStarters();
-    } catch (_) {
+      await _runDeferredStartersFromExit();
     } finally {
       _notifyingSyncFinished = false;
     }
@@ -2042,7 +2078,7 @@ class DbOptimize {
   /// 작업 예외(error) 뒤: 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
   /// 최적화는 다음 기회에 다시 시도한다(메타는 done=false 그대로).
   static Future<void> _afterError() async {
-    await runDeferredStarters();
+    await _runDeferredStartersFromExit();
   }
 
   // ── 시작/종료 ──────────────────────────────────────────────────────────────
@@ -2177,7 +2213,7 @@ class DbOptimize {
         _restArmed = false;
         // 최적화는 done 이어도 미뤄 둔 보류 요청이 있으면 기동 경로에서 시작한다
         // (서버와 같음 — done=true 기록 직후 끝났어도 유실 없음).
-        await runDeferredStarters();
+        await _runDeferredStartersFromExit();
         return;
       }
       _lastIsSyncing = isSyncing;
@@ -2200,7 +2236,7 @@ class DbOptimize {
           );
           // 보류 요청 배출은 기다리지 않는다 — 배출한 동기화의 성공 wake 가 바로
           // 재판단할 수 있게(_running 이 그동안 남아 있으면 wake 가 사라진다).
-          unawaited(runDeferredStarters());
+          unawaited(_runDeferredStartersFromExit());
           return;
         }
       }
@@ -2309,4 +2345,15 @@ class DbOptimize {
     _retryTimer?.cancel();
     _retryTimer = null;
   }
+}
+
+/// 보류 시작점(수동 동기화·대기 목록 확인)을 시작하지 못했다. [failed]는 실패한 시작점
+/// (`manual`·`drain`), [cause]는 첫 원래 오류. 보류 요청은 남아 있다.
+class DeferredStartFailed implements Exception {
+  DeferredStartFailed(this.failed, this.cause);
+  final List<String> failed;
+  final Object cause;
+
+  @override
+  String toString() => 'DeferredStartFailed(${failed.join(',')})';
 }

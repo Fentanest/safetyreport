@@ -16,6 +16,7 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
@@ -485,6 +486,51 @@ void main() {
     await DbOptimize.runDeferredStarters();
     expect(starts, 2);
     expect(await DbOptimize.isDrainDeferred(), isTrue);
+  });
+
+  // 검수 2회차 P3: 보류 시작점의 실패를 삼키지 않는다. 두 시작점을 모두 시도하고, 실패마다
+  // 원래 오류 종류를 진단에, 쉬운 말 한 줄을 작업 기록에 남긴 뒤 호출자에게 typed 예외로 알린다.
+  // 보류 요청은 지우지 않는다(다음 기회에 다시 시작).
+  test('4d. 시작점 실패는 기록하고 호출자에게 알리며 다른 시작점과 보류는 그대로', () async {
+    await DbOptimize.deferManualSync(
+      fullSync: false,
+      preserveDataset: false,
+      backgroundWorker: false,
+    );
+    await DbOptimize.markDrainDeferred();
+    DbOptimize.manualStarter = () async => throw StateError('manual broke');
+    var drains = 0;
+    DbOptimize.drainStarter = () async {
+      drains++;
+      return true;
+    };
+    final lines = <String>[];
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    await expectLater(
+      DbOptimize.runDeferredStarters(),
+      throwsA(
+        isA<DeferredStartFailed>().having(
+          (e) => e.failed,
+          'failed',
+          ['manual'],
+        ),
+      ),
+    );
+    expect(drains, 1, reason: '앞 시작점이 실패해도 다음 시작점은 시도한다');
+    expect(await DbOptimize.isDrainDeferred(), isFalse);
+    expect(await DbOptimize.peekManualSync(), isNotNull, reason: '실패한 보류는 남는다');
+    final failed = lines.where((l) => l.contains('"stage":"error"')).toList();
+    expect(failed, hasLength(1));
+    expect(failed.single, contains('"error":"state"'));
+    final job = DbOptimizeState.jobForStatus()!;
+    expect(
+      (job['log'] as List).where(
+        (line) => '$line'.contains('미뤄 둔 동기화를 시작하지 못했어요'),
+      ),
+      hasLength(1),
+    );
   });
 
   testWidgets('5a. 처음 마운트돼도 오류와 로그가 보인다', (tester) async {
