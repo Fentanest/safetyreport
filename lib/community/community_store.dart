@@ -210,10 +210,9 @@ class CommunityStore {
         // 부모 디렉터리를 먼저 만든다(실패는 typed). 그래도 부모가 없으면
         // canonicalize가 거절한다 — 폴백 키 0 (P1-2).
         try {
-          // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다.
-          await PrivateFiles.ensureDirectory(
-            Directory(p.dirname(resolved)),
-          );
+          // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다. DB 부모는 private root가 아니라서
+          // DB 전용 입구로 만든다(OWNER 12회차 P1: Android 새 설치 첫 열기가 막히던 원인).
+          await DatabaseStorage.ensureDatabaseParent(resolved);
         } catch (e) {
           throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
         }

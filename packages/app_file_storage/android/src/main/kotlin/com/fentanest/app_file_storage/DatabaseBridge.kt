@@ -284,6 +284,16 @@ internal object DatabaseBridge {
             // Fixed no-backup root for the Dart creation-scope resolver
             // (optlink-4.9 P2): Dart never estimates this path itself.
             "dbNoBackupRoot" -> context.applicationContext.noBackupFilesDir.absolutePath
+            // OWNER 12th review P1: a new install's community open must create the app's databases directory.
+            // `ensurePrivateDirectory` refuses it (not a private root), so this DB-only entry creates exactly that
+            // one directory (compared canonically) and refuses every other path. Private roots are not widened.
+            "dbEnsureDatabaseParent" -> {
+                val requested=path().canonicalFile
+                val dbRoot=context.getDatabasePath(names.first()).parentFile!!.canonicalFile
+                if(requested!=dbRoot) throw SecurityException("database_parent_outside_db_root")
+                if(!dbRoot.isDirectory && !dbRoot.mkdirs() && !dbRoot.isDirectory) throw java.io.IOException("database_parent_create_failed")
+                true
+            }
             "dbPublishNoReplace" -> {
                 // journal은 target에서 파생된 고정 경로만 받는다. 임의 sibling
                 // journal 경로는 존재할 수 없으므로(계약 4.7 namespace),

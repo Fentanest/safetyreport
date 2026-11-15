@@ -943,6 +943,23 @@ class DatabaseStorage {
     }
   }
 
+  /// Creates the parent directory of a database file before its first open (OWNER 12th review P1). On the
+  /// coordinated Android bridge it goes through native `dbEnsureDatabaseParent`, which creates only the app's own
+  /// databases directory and refuses every other path (the private-directory entry refuses the databases
+  /// directory because it is not a private root). Elsewhere (desktop/iOS/tests) the directory is created here.
+  /// The branch follows the injectable storage platform ([debugNativeBridge]), never a direct platform check.
+  /// Failures are thrown unchanged.
+  static Future<void> ensureDatabaseParent(String databasePath) async {
+    final parent = p.dirname(p.absolute(databasePath));
+    if (DatabaseStorage._native) {
+      if (await _call('dbEnsureDatabaseParent', {'path': parent}) != true) {
+        throw StateError('database_parent_unconfirmed');
+      }
+      return;
+    }
+    await Directory(parent).create(recursive: true);
+  }
+
   static Future<Database> _open(
     DatabaseFactory backend,
     String path, {
