@@ -200,6 +200,13 @@ class CommunityStore {
       // 첫 파일 — 확보 못하면 시작하지 않는다).
       final filePreExists = File(resolved).existsSync();
       if (!filePreExists) {
+        // 부모 디렉터리를 먼저 만든다(실패는 typed). 그래도 부모가 없으면
+        // canonicalize가 거절한다 — 폴백 키 0 (P1-2).
+        try {
+          await Directory(p.dirname(resolved)).create(recursive: true);
+        } catch (e) {
+          throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
+        }
         // format2 저널이 있는데 record가 없으면, ensureForOpen이 record를
         // 만들기 전에 거절한다(새 record로 세탁하지 않는다 — 변조·미완성).
         // PUBLISHED 저널은 끊긴 것이 아니라 끝난 것이어서 제외한다.

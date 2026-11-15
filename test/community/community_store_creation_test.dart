@@ -415,6 +415,31 @@ void main() {
     expect(binding.creationOperationId, isNotEmpty);
   });
 
+  test('open은 부모 디렉터리를 먼저 만들고 진행한다', () async {
+    // P2-1: 없는 부모를 open이 직접 만든다(실패는 typed).
+    final path =
+        '${dir.path}/mkdir-${DateTime.now().microsecondsSinceEpoch}/deep/c.db';
+    expect(await File(path).exists(), isFalse);
+    expect(await Directory(p.dirname(path)).exists(), isFalse);
+    final store = await CommunityStore.open(
+      path: path,
+      factory: databaseFactoryFfi,
+      creation: const CommunityCreation(
+        creator: 'test-main',
+        operation: 'pre-choice-bootstrap',
+      ),
+    );
+    addTearDown(() async {
+      try {
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    });
+    expect(await File(path).exists(), isTrue);
+    final raw = await store.meta('creation_receipt');
+    expect(raw, isNotNull);
+    expect((jsonDecode(raw!) as Map)['v'], 2);
+  });
+
   test('format2 저널인데 record가 없으면 이어하지 않고 닫는다', () async {
     // 끊긴 format2 발행을 record 없이 재개하지 않는다(fail-closed).
     final path =

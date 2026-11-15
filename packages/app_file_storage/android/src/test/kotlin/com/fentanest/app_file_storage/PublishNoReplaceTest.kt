@@ -770,6 +770,7 @@ class PublishNoReplaceTest {
     @Test fun dispatch_freshWithoutCreationOp_refuses() {
         // The channel never opens a personal publication without the genesis
         // creationOp: typed refusal, no mutation.
+        // creationOp: typed refusal, no mutation.
         val target = dispatchTarget("dispatch-noop.db")
         val stage = File(target.path + ".publish-stage").apply { writeText("x") }
         val journal = File(target.path + ".publish-journal")
@@ -784,6 +785,13 @@ class PublishNoReplaceTest {
         }
         assertFalse(target.exists())
         assertFalse(journal.exists())
+    }
+
+    @Test fun dispatch_noBackupRoot_matchesRealDir() {
+        // The Dart resolver must read exactly this directory (P2 rootFor).
+        val root = DatabaseBridge.call(app, "dbNoBackupRoot", emptyMap<String, Any>(), owner) as String
+        assertEquals(app.noBackupFilesDir.absolutePath, File(root).absolutePath)
+        assertTrue(File(root).isDirectory)
     }
 
     @Test fun dispatch_refusesProgramRef() {
