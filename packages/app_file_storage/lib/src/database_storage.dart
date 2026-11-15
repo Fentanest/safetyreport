@@ -1,3 +1,4 @@
+import 'transfer_channel.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -922,7 +923,11 @@ class DatabaseStorage {
     // background engine — opens the community store: it would read the copied files or create a second genesis.
     if (DatabaseStorage._native &&
         p.basename(resolved.path) == 'community.db' &&
-        await _call('transferCommunityOpenAllowed', const {}) != true) {
+        await _call(
+              TransferChannel.communityOpenAllowed,
+              TransferChannel.arguments(TransferChannel.communityOpenAllowed),
+            ) !=
+            true) {
       throw const TransferQuarantinePending();
     }
     final named = const {

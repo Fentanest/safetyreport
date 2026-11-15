@@ -1,0 +1,116 @@
+package com.fentanest.app_file_storage
+
+import android.app.Application
+import android.os.Looper
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.FlutterException
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.StandardMethodCodec
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.nio.ByteBuffer
+
+/**
+ * S20 device defect (DEVICE-S20-PREVIEW-E2E): `transferFenceCommunity` sent with no arguments made the plugin cast null
+ * to Map and the catch replaced the cause with a bare FILE_STORAGE, so the community store never opened. These calls
+ * go through the REAL plugin handler and the Flutter standard codec (no fake channel): attach the plugin to a
+ * messenger that records the handler, encode a MethodCall exactly as Dart does and decode the reply envelope.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, application = Application::class, sdk = [29])
+class PluginTransferDispatchTest {
+    private lateinit var app: Application
+    private lateinit var plugin: AppFileStoragePlugin
+    private var handler: BinaryMessenger.BinaryMessageHandler? = null
+
+    private val messenger = object : BinaryMessenger {
+        override fun send(channel: String, message: ByteBuffer?) = Unit
+        override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) = Unit
+        override fun setMessageHandler(channel: String, handler: BinaryMessenger.BinaryMessageHandler?) {
+            if (channel == "com.fentanest.app_file_storage/files") this@PluginTransferDispatchTest.handler = handler
+        }
+    }
+
+    @Before fun attach() {
+        app = RuntimeEnvironment.getApplication()
+        TransferQuarantine.processFence = false
+        plugin = AppFileStoragePlugin()
+        val binding = FlutterPlugin.FlutterPluginBinding::class.java.constructors.single()
+            .newInstance(app, null, messenger, null, null, null, null) as FlutterPlugin.FlutterPluginBinding
+        plugin.onAttachedToEngine(binding)
+    }
+
+    @After fun reset() { TransferQuarantine.processFence = false }
+
+    /** Sends one call through the plugin handler; returns the success value or throws the decoded FlutterException. */
+    private fun invoke(method: String, arguments: Any?): Any? {
+        var reply: ByteBuffer? = null
+        var replied = false
+        // The codec leaves the position at the end; the engine delivers messages from position 0.
+        val message = StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method, arguments)).apply { flip() }
+        handler!!.onMessage(message) {
+            reply = it; replied = true
+        }
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!replied && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertTrue("$method replied", replied)
+        return StandardMethodCodec.INSTANCE.decodeEnvelope(reply!!.apply { rewind() })
+    }
+
+    @Test fun argumentFreeTransferMethodsAcceptNoArguments() {
+        assertEquals(null, invoke("transferFenceCommunity", null))
+        assertTrue(TransferQuarantine.processFence)
+        assertEquals(false, invoke("transferCommunityOpenAllowed", null))
+        assertEquals(null, invoke("transferReleaseCommunityFence", null))
+        assertEquals(true, invoke("transferCommunityOpenAllowed", null))
+        // An empty map is the same "no arguments".
+        assertEquals(null, invoke("transferFenceCommunity", emptyMap<String, Any>()))
+        assertEquals(null, invoke("transferReleaseCommunityFence", emptyMap<String, Any>()))
+    }
+
+    @Test fun aWrongArgumentShapeIsATypedErrorThatKeepsItsCause() {
+        for ((method, arguments) in listOf(
+            "transferQuarantineMove" to null,
+            "transferQuarantineMove" to mapOf("id" to 7),
+            "transferEvidence" to mapOf("sharedFiles" to "not-a-list"),
+            "transferFenceCommunity" to mapOf("unexpected" to true),
+            // The same contract for every method that requires a map: the DB bridge methods too.
+            "dbOwner" to null,
+        )) {
+            try {
+                invoke(method, arguments)
+                fail("$method $arguments must fail")
+            } catch (e: FlutterException) {
+                assertEquals("$method $arguments", "CHANNEL_ARGUMENTS", e.code)
+                val details = e.details as Map<*, *>
+                assertEquals(method, details["method"])
+                assertEquals("com.fentanest.app_file_storage.ChannelArgumentsInvalid", details["error"])
+            }
+        }
+    }
+
+    @Test fun anyOtherFailureNamesItsOriginalKindInsteadOfABareFileStorage() {
+        try {
+            invoke("transferQuarantineMove", mapOf("id" to "11111111-1111-4111-8111-111111111111"))
+            fail("moving a quarantine that does not exist must fail")
+        } catch (e: FlutterException) {
+            assertEquals("FILE_STORAGE", e.code)
+            val details = e.details as Map<*, *>
+            assertEquals("transferQuarantineMove", details["method"])
+            assertTrue("original kind kept: ${details["error"]}", (details["error"] as String).startsWith("java."))
+        }
+    }
+}
