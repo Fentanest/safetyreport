@@ -1,6 +1,7 @@
 // CREATION-SCOPE §4 preparation: the gateway's first bind through Opus-dart's `activateThenFirstBind`, with the OWNER
-// identity reader REQUIRED. The fakes implement the CONTROL port declarations (the same names/signatures OWNER's
-// creation_activation_port.dart implements); they are transition recorders, not the actual OWNER files/fsync.
+// identity reader REQUIRED. The port/guard fakes implement the CONTROL declarations (OWNER's creation_activation_port.dart
+// declares the same names/signatures for those); `_Reader` stands in for `CreationIdentityReader`, a NEW interface OWNER
+// has not implemented yet. They are transition recorders, not the actual OWNER files/fsync.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';

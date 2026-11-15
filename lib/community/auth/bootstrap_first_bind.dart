@@ -7,9 +7,14 @@
 //   direct `bootstrapDbVerified`) is deleted in the same change. There is no runtime fallback between the two.
 // - The port types are the CONTROL declarations in `campaign/control/creation_activation.dart`. OWNER's
 //   `lib/community/creation_activation_port.dart` (feat/optlink-owner 8cb283fc:154-170) declares the same names and
-//   signatures; at integration OWNER keeps only its implementation (`implements` the CONTROL declarations) and its
-//   duplicate declarations are removed — this file then needs no import change.
-// - CS07/CS09/CS18 stay INCOMPLETE and release-blocking until the OWNER implementation runs on the actual adapter.
+//   signatures for [CreationActivationPort], [OwnerCreationGuard] and [CreationActivationRefused] only; at integration
+//   OWNER keeps only its implementation (`implements` the CONTROL declarations) and its duplicate declarations are
+//   removed — this file then needs no import change.
+// - [CreationIdentityReader] (below) is a NEW interface with no OWNER counterpart yet: OWNER has to implement it
+//   (strict read of its creation record + SQL receipt v2). Until it exists, [ActivationFirstBind] cannot be wired.
+// - RELEASE BLOCKED until that wiring: `tool/release_gate_first_bind.py` exits 1 while [DirectFirstBind] exists in
+//   lib/ or `firstBind` is optional. CS07/CS09/CS18 stay INCOMPLETE until the OWNER implementation runs on the
+//   actual adapter.
 import '../campaign/control/creation_activation.dart';
 
 /// OWNER's strict read of the CURRENT creation record of the community logical store (closed result). The values
