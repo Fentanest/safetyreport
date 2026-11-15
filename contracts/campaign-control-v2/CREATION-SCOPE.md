@@ -410,8 +410,24 @@ prefs keep transferring as today (no contract change).
 - T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
   manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable
-  native shared prefs) into the quarantine (an
-  unreadable secure value is recorded as unreadable; no values in logs/SR_U2), then reset those keys;
+  native shared prefs) into the quarantine (no values in logs/SR_U2), then reset those keys;
+  (review F6 observation 3, corrects "an unreadable secure value is recorded as unreadable") the
+  Android secure store is readable only as a whole (flutter_secure_storage 11 `readAll` fails when any
+  one value cannot be decrypted) and the app's secure-storage readiness gate reads it whole BEFORE T2.
+  So T3 never meets a permanently undecryptable value: a store with an undecryptable value stops at
+  that gate, which offers the user-confirmed secure-storage reset and only after it T2/T3 run. A
+  secure read failure inside T3 is a transient fault: T3 stays open and resumes on the next start
+  (never recorded as a value, never Absent);
+  (secure-storage readiness, Android) "undecryptable" is established only by the plugin's read-only
+  pre-initialize inspection (legacyDataUnreadable: key material gone / trial decryption failed → the
+  whole store) or by per-key reads in which some keys read and the others fail (→ exactly those keys);
+  any other read failure is transient (retry only, nothing deleted, AuthStorageWait unchanged). After
+  explicit user confirmation the reset deletes only that scope (the plugin's own files of its storage
+  namespace, or the failing keys by name) — never the report DB, app prefs or other stores. An
+  undecryptable community session can be neither used nor logged out on this phone: deleting it is
+  not a logout and claims nothing about the server connection (re-linking follows the server-only
+  connection rule). A readable remaining session keeps `secure_reset_session_remaining`. Secure
+  storage is not T2 input, so this reset never changes the T2 decision;
   (review F6 P3-3) a secure catalog value is never written as plaintext to a file: it is copied inside the
   secure storage under the quarantine-scoped key `sr_transfer_quarantine_v1:<quarantine id>:<key>` (copy read
   back and compared before the record is written) and the quarantine record names that key, never the value;
