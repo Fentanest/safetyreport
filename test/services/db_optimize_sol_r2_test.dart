@@ -434,7 +434,9 @@ void main() {
     expect(await DbOptimize.peekManualSync(), isNotNull);
     final job = DbOptimizeState.jobForStatus()!;
     expect(
-      (job['log'] as List).any((line) => '$line'.contains('보류 삭제 실패')),
+      (job['log'] as List).any(
+        (line) => '$line'.contains('보류 기록을 지우지 못했어요'),
+      ),
       isTrue,
     );
     // 다음 훅·실행에서 다시 시작한다(드물게 한 번 더 시작될 수 있음 — 유실보다 낫다).

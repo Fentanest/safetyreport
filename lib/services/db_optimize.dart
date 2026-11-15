@@ -39,6 +39,7 @@ import 'package:flutter/foundation.dart';
 import '../community/capture/community_capture.dart';
 import '../community/capture/report_adapter.dart';
 import '../community/community_store.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../models/report.dart';
 import 'app_storage_paths.dart';
 import 'community_auth_config.dart';
@@ -81,6 +82,18 @@ class SaveTransient implements Exception {
   final Object? cause;
   @override
   String toString() => 'SaveTransient($note)';
+}
+
+/// 사용자 화면·상태·영속 로그에는 쉬운 말만 둔다(D123). 원 오류 종류는
+/// 닫힌 runtime_diagnostics 분류(`error`)로만 기록한다(릴리스 난독화 대비).
+/// 판정 로직은 건드리지 않는다 — 문구·진단만.
+void _emitReparseDiag(String code, Object error) {
+  RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.backgroundCheck,
+    RuntimeDiagStage.error,
+    code: code,
+    error: error,
+  );
 }
 
 /// lease 대기 중 중지·DB 닫기 — 라운드를 멈추라는 내부 신호(오류 아님).
@@ -669,9 +682,8 @@ class DbOptimize {
         supplementFiles: supplementAttachmentFiles(envelope),
       );
     } catch (e) {
-      DbOptimizeState.appendLog(
-        '$reportId 건너뜀(parse_failed: ${e.runtimeType})',
-      );
+      DbOptimizeState.appendLog('$reportId 내용을 읽지 못해 건너뛰었어요.');
+      _emitReparseDiag('skipped', e);
       return null;
     }
   }
@@ -832,7 +844,8 @@ class DbOptimize {
     } on _OptimizeStop {
       rethrow;
     } catch (e) {
-      DbOptimizeState.appendLog('${report.id} 저장 실패(${e.runtimeType})');
+      DbOptimizeState.appendLog('${report.id} 저장을 못 했어요. 다음에 다시 시도해요.');
+      _emitReparseDiag('failed', e);
       try {
         await markPersonalSave(
           capturedBeforePersonalSave?.eventId,
@@ -840,17 +853,15 @@ class DbOptimize {
           store: store,
         );
       } catch (_) {}
-      throw SaveTransient(
-        'local_reparse_record_failed:${e.runtimeType}',
-        cause: e,
-      );
+      throw SaveTransient('local_reparse_record_failed', cause: e);
     }
     try {
       await markPersonalSave(cap?.eventId, true, store: store);
     } catch (error) {
       DbOptimizeState.appendLog(
-        '${report.id} 개인 내용은 저장했어요. 공유 저장 확인에 실패해 다시 확인해야 해요. (${error.runtimeType})',
+        '${report.id} 개인 내용은 저장했어요. 공유 확인은 다음에 다시 해요.',
       );
+      _emitReparseDiag('pending', error);
       if (cap?.eventId != null) {
         CommunityUploadHooks.wakeCollectionUpload(trigger: 'realtime');
       }
@@ -1841,7 +1852,8 @@ class DbOptimize {
         await LocalDbService.deleteMeta(key);
       }
     } catch (e) {
-      DbOptimizeState.appendLog('보류 삭제 실패(다음에 다시 시작할 수 있음: ${e.runtimeType})');
+      DbOptimizeState.appendLog('보류 기록을 지우지 못했어요. 다음에 다시 시작할 수 있어요.');
+      _emitReparseDiag('deferred', e);
     }
   }
 
@@ -2243,14 +2255,17 @@ class DbOptimize {
             });
           } catch (e) {
             // 로그를 먼저 남기고 상태를 바꾼다 — 표시줄이 error 스냅샷에 로그를 함께 싣게.
-            DbOptimizeState.appendLog('오류로 멈춤(${e.runtimeType})');
+            // 화면·영속 글은 쉬운 말로, 원 종류는 진단으로만 남긴다(D123).
+            const stopped = '오류로 멈췄어요. 다음에 다시 시도해요.';
+            DbOptimizeState.appendLog(stopped);
+            _emitReparseDiag('failed', e);
             DbOptimizeState.update(
               state: 'error',
               stage: 'error',
-              message: e.runtimeType.toString(),
+              message: stopped,
             );
             // 새 프로세스에서도 표시줄에 보이도록 마지막 오류를 영속한다.
-            await persistLastError(e.runtimeType.toString());
+            await persistLastError(stopped);
             // 작업 예외(error) 뒤 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
             // 최적화는 다음 기회에 다시 시도한다. 표시줄은 error 를 '작업 완료'가 아닌 '오류'로 보인다.
             try {
