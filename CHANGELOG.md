@@ -1,3 +1,9 @@
+## 2026-11-15 — D228 계열 판정에 F6 이전 판정·격리 manifest 대조를 넣음
+
+- F6(CREATION-SCOPE §6) 이전 판정이 먼저 정한다. 옮겨 온 상태(T)는 새 genesis라는 별도 경로이고, 판정 미해결과 격리 진행 중은 D228·D244·D246 판정을 하지 않는다.
+- 완료된 격리분은 남은 흔적이 아니다. D228·D244 경로는 격리 manifest가 있어도 막지 않는다. D246은 manifest에 기록된 incarnation과 대조해, 같은 값이면 거절하고 값을 읽을 수 없으면 대조할 수 없으므로 거절한다(§5.2(3)).
+- 판정 시험 57건 통과. 변이 6종(manifest 무시, 지문 없는 incarnation, 읽기 실패를 absent로, 대조 불가 manifest 수용, 격리 중 판정, 옮겨 온 상태를 D228로)을 모두 검출했다.
+
 ## 2026-11-15 — 생성 범위 §5: D228·D244·D246 adoption 판정 (CONTROL)
 
 - `judgeLegacyAdoption`: native `status.legacyRow`(native가 첫 open 지문에서 계산한 값만), native read 4개(D244 중립 규칙은 native가 적용), OWNER read 10개와 원 `meta.db_incarnation` 값, F6 이전·격리 manifest 근거를 합쳐 판정한다. 결과는 D228(빈 제어 파일), D244(v2.7.5 never-bound 행), D246(v2.7.5가 쓴 incarnation, D 유지) 가운데 하나이고, wire kind는 모두 `legacy_empty_exception_D228`이다.

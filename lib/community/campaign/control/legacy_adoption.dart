@@ -53,22 +53,54 @@ final class OwnerLegacyIntake {
   final String? incarnation;
 }
 
-/// F6 inputs for D246 condition (2) and the manifest part of (3). Each is a
-/// reading; an unreadable/malformed manifest or transfer probe rejects.
-final class LegacyTransferEvidence {
-  LegacyTransferEvidence({
-    required this.transfer,
-    required this.manifests,
-    required Set<String> manifestIncarnations,
-  }) : manifestIncarnations = Set.unmodifiable(manifestIncarnations) {
-    if (manifests != RecoveryIntakeReadStatus.present &&
-        manifestIncarnations.isNotEmpty) {
+/// F6 (CREATION-SCOPE §6, D245/D247) result as the transfer intake judged it
+/// from the native/OWNER `transferEvidence` reading. Only [notTransferred]
+/// continues to D228/F3/D244/D246; a transferred-in state is T's own new
+/// genesis route, and unresolved stays the existing Fault/recovery row.
+enum LegacyTransferJudgment { notTransferred, transferred, unresolved }
+
+/// T3 quarantine manifests that exist on this device. Quarantined content is
+/// not retained history (§5 B row / §6 T3), but D246 §5.2(3) still requires
+/// that the incarnation appears in no quarantine/backup manifest.
+sealed class LegacyQuarantineManifests {
+  const LegacyQuarantineManifests();
+}
+
+final class NoQuarantineManifest extends LegacyQuarantineManifests {
+  const NoQuarantineManifest();
+}
+
+/// A move whose manifest is not complete yet: the same quarantine must resume
+/// first; nothing is judged meanwhile.
+final class QuarantineInProgress extends LegacyQuarantineManifests {
+  const QuarantineInProgress();
+}
+
+/// Complete manifests and the shared-DB incarnation values they recorded.
+/// [incarnationsRead] other than present/absent means the values cannot be
+/// compared, which rejects D246 (never assumed different).
+final class CompleteQuarantineManifests extends LegacyQuarantineManifests {
+  CompleteQuarantineManifests({
+    required this.incarnationsRead,
+    required Set<String> incarnations,
+  }) : incarnations = Set.unmodifiable(incarnations) {
+    if (incarnationsRead != RecoveryIntakeReadStatus.present &&
+        incarnations.isNotEmpty) {
       throw const ControlV2ProtocolError('manifest_values');
     }
   }
-  final RecoveryIntakeReadStatus transfer;
-  final RecoveryIntakeReadStatus manifests;
-  final Set<String> manifestIncarnations;
+  final RecoveryIntakeReadStatus incarnationsRead;
+  final Set<String> incarnations;
+}
+
+/// F6 inputs for every route; D246 additionally compares the manifests.
+final class LegacyTransferEvidence {
+  const LegacyTransferEvidence({
+    required this.judgment,
+    required this.quarantine,
+  });
+  final LegacyTransferJudgment judgment;
+  final LegacyQuarantineManifests quarantine;
 }
 
 const _ownerKeys = {
@@ -110,6 +142,19 @@ final class LegacyAdoptionAccepted extends LegacyAdoptionJudgment {
       ControlRecoveryOrigin.legacyEmptyException;
 }
 
+/// F6 decides first: transferred-in (T's own genesis), unresolved transfer
+/// evidence or an unfinished quarantine is not a D228-family input at all.
+enum LegacyAdoptionBlock {
+  transferred,
+  transferUnresolved,
+  quarantineInProgress,
+}
+
+final class LegacyAdoptionNotApplicable extends LegacyAdoptionJudgment {
+  const LegacyAdoptionNotApplicable._(this.block);
+  final LegacyAdoptionBlock block;
+}
+
 /// Not a D228 input. [source]/[status] use the closed diagnostic enums.
 final class LegacyAdoptionRejected extends LegacyAdoptionJudgment {
   const LegacyAdoptionRejected._(this.source, this.status);
@@ -123,6 +168,23 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
   required OwnerLegacyIntake owner,
   required LegacyTransferEvidence transfer,
 }) {
+  switch (transfer.judgment) {
+    case LegacyTransferJudgment.transferred:
+      return const LegacyAdoptionNotApplicable._(
+        LegacyAdoptionBlock.transferred,
+      );
+    case LegacyTransferJudgment.unresolved:
+      return const LegacyAdoptionNotApplicable._(
+        LegacyAdoptionBlock.transferUnresolved,
+      );
+    case LegacyTransferJudgment.notTransferred:
+      break;
+  }
+  if (transfer.quarantine is QuarantineInProgress) {
+    return const LegacyAdoptionNotApplicable._(
+      LegacyAdoptionBlock.quarantineInProgress,
+    );
+  }
   final reads = <String, RecoveryIntakeReadStatus>{
     ...owner.reads,
     ...native.reads,
@@ -161,19 +223,24 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
       RecoveryIntakeReadStatus.present,
     );
   }
-  if (route == LegacyAdoptionRoute.neverBoundIncarnationD246) {
-    for (final status in [transfer.transfer, transfer.manifests]) {
-      if (status == RecoveryIntakeReadStatus.unreadable ||
-          status == RecoveryIntakeReadStatus.malformed) {
-        return LegacyAdoptionRejected._('canonicalUuid', status);
-      }
-    }
-    if (transfer.transfer == RecoveryIntakeReadStatus.present ||
-        transfer.manifestIncarnations.contains(incarnation)) {
-      return const LegacyAdoptionRejected._(
-        'canonicalUuid',
-        RecoveryIntakeReadStatus.present,
-      );
+  final manifests = transfer.quarantine;
+  if (route == LegacyAdoptionRoute.neverBoundIncarnationD246 &&
+      manifests is CompleteQuarantineManifests) {
+    switch (manifests.incarnationsRead) {
+      case RecoveryIntakeReadStatus.unreadable:
+      case RecoveryIntakeReadStatus.malformed:
+        return LegacyAdoptionRejected._(
+          'canonicalUuid',
+          manifests.incarnationsRead,
+        );
+      case RecoveryIntakeReadStatus.present:
+      case RecoveryIntakeReadStatus.absent:
+        if (manifests.incarnations.contains(incarnation)) {
+          return const LegacyAdoptionRejected._(
+            'canonicalUuid',
+            RecoveryIntakeReadStatus.present,
+          );
+        }
     }
   }
   final readSet = {

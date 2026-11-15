@@ -49,10 +49,20 @@ OwnerLegacyIntake _owner({
   incarnation: incarnation,
 );
 
-LegacyTransferEvidence _clean() => LegacyTransferEvidence(
-  transfer: _absent,
-  manifests: _absent,
-  manifestIncarnations: const {},
+LegacyTransferEvidence _clean() => const LegacyTransferEvidence(
+  judgment: LegacyTransferJudgment.notTransferred,
+  quarantine: NoQuarantineManifest(),
+);
+
+LegacyTransferEvidence _manifests(
+  RecoveryIntakeReadStatus read,
+  Set<String> values,
+) => LegacyTransferEvidence(
+  judgment: LegacyTransferJudgment.notTransferred,
+  quarantine: CompleteQuarantineManifests(
+    incarnationsRead: read,
+    incarnations: values,
+  ),
 );
 
 LegacyAdoptionJudgment _judge({
@@ -175,74 +185,88 @@ void main() {
           'present',
         );
       });
-      test('transfer evidence present', () {
+      test('same incarnation recorded in a quarantine manifest', () {
         expectRejected(
           _judge(
             owner: _owner(incarnation: _d),
-            transfer: LegacyTransferEvidence(
-              transfer: _present,
-              manifests: _absent,
-              manifestIncarnations: const {},
-            ),
-          ),
-          'canonicalUuid',
-          'present',
-        );
-      });
-      test('same incarnation recorded in a backup/quarantine manifest', () {
-        expectRejected(
-          _judge(
-            owner: _owner(incarnation: _d),
-            transfer: LegacyTransferEvidence(
-              transfer: _absent,
-              manifests: _present,
-              manifestIncarnations: {_d},
-            ),
+            transfer: _manifests(_present, {_d}),
           ),
           'canonicalUuid',
           'present',
         );
       });
       for (final status in ['unreadable', 'malformed']) {
-        test('transfer/manifest probe $status', () {
-          for (final evidence in [
-            LegacyTransferEvidence(
-              transfer: RecoveryIntakeReadStatus.values.byName(status),
-              manifests: _absent,
-              manifestIncarnations: const {},
-            ),
-            LegacyTransferEvidence(
-              transfer: _absent,
-              manifests: RecoveryIntakeReadStatus.values.byName(status),
-              manifestIncarnations: const {},
-            ),
-          ]) {
-            expectRejected(
-              _judge(
-                owner: _owner(incarnation: _d),
-                transfer: evidence,
+        test('manifest incarnations $status cannot be compared', () {
+          expectRejected(
+            _judge(
+              owner: _owner(incarnation: _d),
+              transfer: _manifests(
+                RecoveryIntakeReadStatus.values.byName(status),
+                const {},
               ),
-              'canonicalUuid',
-              status,
-            );
-          }
+            ),
+            'canonicalUuid',
+            status,
+          );
         });
       }
       test('another manifest incarnation is not this value', () {
         expect(
           _judge(
             owner: _owner(incarnation: _d),
-            transfer: LegacyTransferEvidence(
-              transfer: _absent,
-              manifests: _present,
-              manifestIncarnations: {'77777777-7777-4777-8777-777777777777'},
-            ),
+            transfer: _manifests(_present, {
+              '77777777-7777-4777-8777-777777777777',
+            }),
           ),
           isA<LegacyAdoptionAccepted>(),
         );
       });
+      test('quarantined content is not history for D228/D244', () {
+        // A complete quarantine (readers exclude its namespace) does not
+        // block the routes that carry no incarnation.
+        for (final row in NativeLegacyRow.values) {
+          expect(
+            _judge(row: row, transfer: _manifests(_present, {_d})),
+            isA<LegacyAdoptionAccepted>(),
+          );
+        }
+      });
     },
   );
+
+  group('F6 decides before any D228-family judgment', () {
+    for (final (judgment, quarantine, block) in [
+      (
+        LegacyTransferJudgment.transferred,
+        const NoQuarantineManifest(),
+        LegacyAdoptionBlock.transferred,
+      ),
+      (
+        LegacyTransferJudgment.unresolved,
+        const NoQuarantineManifest(),
+        LegacyAdoptionBlock.transferUnresolved,
+      ),
+      (
+        LegacyTransferJudgment.notTransferred,
+        const QuarantineInProgress(),
+        LegacyAdoptionBlock.quarantineInProgress,
+      ),
+    ]) {
+      test('$block', () {
+        for (final incarnation in [null, _d]) {
+          final j = _judge(
+            owner: _owner(incarnation: incarnation),
+            transfer: LegacyTransferEvidence(
+              judgment: judgment,
+              quarantine: quarantine,
+            ),
+          );
+          expect(j, isA<LegacyAdoptionNotApplicable>());
+          expect((j as LegacyAdoptionNotApplicable).block, block);
+        }
+      });
+    }
+  });
 
   group('typed inputs cannot be faked from a bool or a partial set', () {
     test('legacyRow comes only from a native status observation', () async {
