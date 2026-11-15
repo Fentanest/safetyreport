@@ -1,3 +1,9 @@
+## 2026-11-15 — 생성 범위 §4: 활성화 순서와 첫 bind 동결 (CONTROL)
+
+- `activateThenFirstBind`: OWNER 원 guard 아래에서 ACTIVATING 고정(native binding) → SQL activated → 외부 ACTIVATED 순서를 강제한다. 둘 다 activated로 다시 읽힌 뒤에만 첫 native bind 콜백을 열고, bind가 끝나면 성공이든 실패든 guard를 푼다. §5 끊김 지점(ACTIVATING에서 SQL 전, SQL 뒤 외부 전, ACTIVATED 고정)은 같은 기록을 앞으로 이어 간다. 다른 binding·연산·D, 생성 미완료, 순서를 알 수 없는 상태는 bind 없이 거절한다.
+- binding은 native status의 never-bound ledgerEpoch에서만 만든다(Dart가 후보를 만들지 않고, capability·session·checkId는 기록에 넣지 않음). CONTROL은 순서만 맡고 기록·영수증 쓰기는 OWNER port 몫이다. 그 port의 OWNER 구현은 아직 통합에 없어(출고 차단 항목), 제품 경로는 아직 이 함수를 부르지 않는다.
+- 순서 시험 13건 통과. 변이 4종(SQL을 ACTIVATING 앞에, 외부 전에 bind, bind 전에 release, 다른 binding 수용)을 모두 검출했다.
+
 ## 2026-11-15 — 동결 계약 optlink-4.9 반입
 
 - 계약 b7017413(optlink-4.9 동결: 4.6 통지·4.7 OWNER·4.8 engine-orphan·4.9 생성 범위·D244~D246)을 통합에 병합했다. 충돌은 없었고, 생성 schema는 동결본과 동등하다(parity PASS). 검사 도구 2종도 통과했다.
