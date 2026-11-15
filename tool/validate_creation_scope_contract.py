@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==20 and {'own_adoption_writes_read_as_traces','missing_context_row_treated_absent'}<=set(v['killsMutations']) and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
+assert len(v['killsMutations'])==22 and {'consent_record_counted_as_trace_with_zero_link','link_trace_neutral_under_d252'}<=set(v['killsMutations']) and {'own_adoption_writes_read_as_traces','missing_context_row_treated_absent'}<=set(v['killsMutations']) and {'transferable_store_decides_transfer','shared_prefs_keys_reused_after_transfer','gate_marker_value_counted_as_trace','unknown_gate_value_treated_neutral','app_start_native_work_counted_as_trace','unknown_native_task_treated_neutral'}<=set(v['killsMutations'])
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -109,6 +109,22 @@ assert cs['CS21']['ownAdoptionWritesReadAsTraceCount']==0 and cs['CS31']['ownAdo
 assert cs['CS21']['firstLinkByActualFlow'] is True and cs['CS31']['firstLinkByActualFlow'] is True
 assert cs['CS22']['acceptedAfterRevokeWithoutContextRowCount']==0 and cs['CS32']['acceptedAfterRevokeWithoutContextRowCount']==0
 assert '(Q3) The D228/D244/D246 initial intake snapshot is taken at the first selection BEFORE' in d and '(Q1) No context row is a TRACE' in d
+# D252: consented-not-linked is neutral ONLY with every link/upload/revoke trace absent; those traces stay traces.
+cn=_iv['consentedNotLinked']
+assert cn['decision']=='D252' and 'ONLY while every link, upload and revoke trace' in cn['condition']
+assert 'connection_registered' in ' '.join(cn['traceLink']) and 'secure:community_connection_v1' in cn['traceLink'] and any('processing_identity' in x for x in cn['traceLink'])
+assert any('no context row' in x for x in cn['traceRevoke']) and any('v3_corr' in x for x in cn['traceUpload'])
+assert 'connection_registered' not in cn['setupProgressStages'] and set(cn['consentHistory']['traceKeys'])=={'g1_seeded','reset_completed_at'}
+assert 'revoked' in cn['consentHistory']['consentStateNot'] and cn['consentHistory']['local_revoke'] is False and cn['consentHistory']['suspended'] is False
+assert not any(r.startswith('writer:') and r.split(':',1)[1] in ('writer_conflict','official_account_taken','official_account_mismatch') for r in cn['contextInactiveReasons'])
+assert 'consent_revoked' not in cn['denials'] and 'revoke_pending' not in cn['denials']
+assert all(x.startswith('V275:') for x in cn['v275Sources']) and 'No server change' in ' '.join(cn['serverRelation'].split())
+assert cs['CS21']['acceptedConsentedNotLinked'] is True and cs['CS31']['acceptedConsentedNotLinked'] is True
+for k in ['CS22','CS32']:
+    for f in ['acceptedWithLinkTraceCount','acceptedWithUploadTraceCount','acceptedWithConsentG1OrRevokeCount','acceptedWithUnknownConsentKeyCount']: assert cs[k][f]==0,(k,f)
+assert cs['CS23']['acceptedWithConsentHistoryReadFailureCount']==0 and cs['CS34']['acceptedWithConsentHistoryReadFailureCount']==0
+assert '(D252, user decision)' in d and 'Server relation (206, from code reading only' in d
+assert any(g.startswith('Real device (release-blocking, D252)') for g in a['remainingGates'])
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']
 tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}
@@ -118,7 +134,7 @@ assert all(e.get('intakeTrace') in ('positive','positive_owner','value','neutral
 assert 'sharing_selected_v1' not in tokens and 'community_bootstrap_failure' not in tokens  # own first selection / own bootstrap: neutral
 # D250: gate markers judged by value; only cited v2.7.5 values are neutral.
 iv=a['intakeValueRules']
-assert iv['decision']=='D250+D251' and set(iv['appliesTo'])=={'D228','D244','D246'}
+assert iv['decision']=='D250+D251+D252' and set(iv['appliesTo'])=={'D228','D244','D246'}
 assert iv['gateCache']['neutralStates']==['mode_unselected','kakao_required','demo_mode'] and iv['gateCache']['owner'] is None and iv['gateCache']['last_success_at'] is None
 assert iv['denial']['neutralValues']==['kakao_required'] and 'same decimal integer' in iv['denial']['pair']
 assert iv['context']['neutralInactiveReasons']==['mode_unselected','demo_mode','gate:kakao_required'] and len(iv['context']['identityColumns'])==10

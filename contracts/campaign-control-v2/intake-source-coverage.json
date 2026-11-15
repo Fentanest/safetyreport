@@ -436,7 +436,7 @@
       "locator": "community.sql:context(all ids)",
       "readerOwner": "OWNER",
       "positive": "any actual active/inactive context/binding history row; (Q1) NO context row at all is also a trace (v2.7.5 consent-revoke deletes it)",
-      "neutral": "no rows; schema alone not context; (D250) ONLY the single id=1 inactive row with every identity column NULL and inactive_reason in creationScope49.intakeValueRules",
+      "neutral": "no rows; schema alone not context; (D250) ONLY the single id=1 inactive row with every identity column NULL and inactive_reason in creationScope49.intakeValueRules; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "U:lib/community/community_store.dart:23",
         "O:lib/community/auth/shared_scope_assessment.dart:206"
@@ -495,7 +495,7 @@
       "locator": "secure:community_consent_history_v1:* (all accounts)",
       "readerOwner": "OWNER",
       "positive": "any valid consent/denial/revoke/grant history slot",
-      "neutral": "no matching keys only",
+      "neutral": "no matching keys only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "U:lib/community/consent_history.dart:25"
       ],
@@ -509,7 +509,7 @@
       "locator": "secure:community_session_v1",
       "readerOwner": "OWNER",
       "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
-      "neutral": "raw key absent only",
+      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "O:lib/services/app_prefs_keys.dart:54",
         "O:lib/services/community_auth_service.dart:155"
@@ -524,7 +524,7 @@
       "locator": "secure:community_pending_login_v1",
       "readerOwner": "OWNER",
       "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
-      "neutral": "raw key absent only",
+      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "O:lib/services/app_prefs_keys.dart:54",
         "O:lib/services/community_auth_service.dart:155"
@@ -539,7 +539,7 @@
       "locator": "secure:community_consumed_callback_v1",
       "readerOwner": "OWNER",
       "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
-      "neutral": "raw key absent only",
+      "neutral": "raw key absent only; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "O:lib/services/app_prefs_keys.dart:54",
         "O:lib/services/community_auth_service.dart:155"
@@ -632,7 +632,7 @@
       "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined;(D249) sharing_had_valid_consent_v1,setup_progress.last,setup_progress.done,setup_progress.rejected,attestation_issue_v3:*,v3_corr:*,diagnostics_last_attempt:*,diagnostics_retry:*,diagnostics_quota:*,diagnostics_health_pending:*,diagnostics_health_override:* (owner segment ≠ unbound)",
       "readerOwner": "OWNER",
       "positive": "valid actual binding/decision/tombstone/denial or positive revision/lock; retained revoke counts; (D249) any recorded setup-progress stage/rejection, valid-consent history, per-account attestation issue, v3 run correlation, per-account diagnostics state; (D250) any gate-cache/access-revision value outside creationScope49.intakeValueRules",
-      "neutral": "absent/supported zero revision or false default only; invalid cache not absence; (D250) ONLY the exact gate-cache/access-revision values in creationScope49.intakeValueRules; (D249) diagnostics keys whose owner segment is 'unbound'",
+      "neutral": "absent/supported zero revision or false default only; invalid cache not absence; (D250) ONLY the exact gate-cache/access-revision values in creationScope49.intakeValueRules; (D249) diagnostics keys whose owner segment is 'unbound'; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "U:lib/community/gate/access_evidence.dart:17",
         "U:lib/community/gate/community_gate.dart:2012",
@@ -654,7 +654,7 @@
       "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1",
       "readerOwner": "OWNER",
       "positive": "actual denial/revoke/bound capture origin or advanced generation; a stored revocation tombstone is history even if LocalCaptureOrigin.none for current-use API",
-      "neutral": "absent/valid zero numeric revision or proven initial unbound-local default ONLY; revocation tombstone is NOT absent; (D250) access_explicit_denial_v1=kakao_required with its access_denial_revision_v1 integer pair, per creationScope49.intakeValueRules",
+      "neutral": "absent/valid zero numeric revision or proven initial unbound-local default ONLY; revocation tombstone is NOT absent; (D250) access_explicit_denial_v1=kakao_required with its access_denial_revision_v1 integer pair, per creationScope49.intakeValueRules; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent",
       "references": [
         "U:lib/community/gate/access_evidence.dart:21",
         "U:lib/community/soft_reset.dart:164",
@@ -1372,7 +1372,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "a008abb249b8cf28b6eb33623e131f610d1b87a06e31c323d6a9f354e619cee5",
+    "documentSha256": "7d46eb8dfbe4895c7b4930a868676f4be4cdcd71a24b470e090a2f6108661169",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1431,7 +1431,9 @@
       "Real device (release-blocking): S20 (API 33) never-logged-in first start and required-setup screen DONE (4.9.1); STILL NOT RUN: API<28, login on an older version then update to 2.7.5, the v2.7.5 bootstrap-failure path, and the S20 D2D simulation (old/new source) → T → quarantine → new install → map-tab link",
       "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter",
       "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader",
-      "Release HEAD prefs scan (Q2, release-blocking): run tool/prefs_key_inventory.py --check --root <release worktree> (or --rev <release HEAD>) against contracts/campaign-control-v2/prefs-key-classification.json; unclassified keys, call sites and native prefs files must be 0 on the actual release code (the contract-branch check only scans this branch's lib/)"
+      "Release HEAD prefs scan (Q2, release-blocking): run tool/prefs_key_inventory.py --check --root <release worktree> (or --rev <release HEAD>) against contracts/campaign-control-v2/prefs-key-classification.json; unclassified keys, call sites and native prefs files must be 0 on the actual release code (the contract-branch check only scans this branch's lib/)",
+      "Real device (release-blocking, D252): a never-linked v2.7.5 install that did Kakao login + consent (and, separately, one whose connection registration failed) — confirm the local values match intakeValueRules.consentedNotLinked; credentials are user-only",
+      "D252 OWNER reader: consentedNotLinked values (secure session/consent history shape, setup_progress stages, extended gate/denial/context values) on the actual adapter, with every link/upload/revoke trace still read; CS21/CS31 D252 variants on the actual adapter"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
     "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes",
@@ -1671,7 +1673,7 @@
       }
     },
     "intakeValueRules": {
-      "decision": "D250+D251",
+      "decision": "D250+D251+D252",
       "document": "CREATION-SCOPE.md §5.0",
       "appliesTo": [
         "D228",
@@ -1823,6 +1825,173 @@
           "sharing_recovery_confirmed_v1",
           "sharing_recovery_grant_v1"
         ]
+      },
+      "consentedNotLinked": {
+        "decision": "D252",
+        "appliesTo": [
+          "D228",
+          "D244",
+          "D246"
+        ],
+        "condition": "neutral ONLY while every link, upload and revoke trace (traceLink/traceUpload/traceRevoke) reads absent; any other value, unknown key or read failure is a trace",
+        "securePresence": [
+          "community_session_v1",
+          "community_pending_login_v1",
+          "community_consumed_callback_v1"
+        ],
+        "consentHistory": {
+          "key": "secure:community_consent_history_v1:<account>",
+          "allowedKeys": [
+            "result",
+            "consent_state",
+            "grant_id",
+            "local_revoke",
+            "suspended",
+            "catchup_grant",
+            "catchup_lineage_changed",
+            "accepted_explicitly",
+            "transitions",
+            "status"
+          ],
+          "also": [
+            "last_g1 {at,member,dataset,session}",
+            "last_success_at"
+          ],
+          "local_revoke": false,
+          "suspended": false,
+          "catchup_grant": "null or equal to grant_id",
+          "consentStateNot": [
+            "revoked"
+          ],
+          "resultAndTransitionStates": [
+            "kakao_required",
+            "kakao_reauth_required",
+            "session_unreadable",
+            "consent_required",
+            "verification_required",
+            "config_invalid",
+            "update_required",
+            "mode_unselected",
+            "demo_mode",
+            "ok"
+          ],
+          "statusContributor": [
+            "none",
+            "active"
+          ],
+          "traceKeys": [
+            "g1_seeded",
+            "reset_completed_at"
+          ]
+        },
+        "setupProgressStages": [
+          "kakao_ok",
+          "consent_ok",
+          "client_server_checked",
+          "official_login_started",
+          "official_login_failed",
+          "official_login_ok"
+        ],
+        "gateCacheStates": [
+          "kakao_required",
+          "kakao_reauth_required",
+          "session_unreadable",
+          "consent_required",
+          "verification_required",
+          "config_invalid",
+          "update_required",
+          "mode_unselected",
+          "demo_mode"
+        ],
+        "gateCacheOkWithoutConnection": "state ok with owner = the consented account fingerprint and an integer last_success_at (V275:lib/community/gate/community_gate.dart:1882)",
+        "denials": [
+          "kakao_required",
+          "kakao_reauth_required",
+          "auth_required",
+          "login_required",
+          "kakao_missing",
+          "reauth_required",
+          "consent_required",
+          "consent_outdated",
+          "update_required",
+          "client_upgrade_required",
+          "needs_foreground",
+          "logout"
+        ],
+        "denialPrefixes": [
+          "",
+          "gate:",
+          "status:"
+        ],
+        "contextInactiveReasons": [
+          "mode_unselected",
+          "demo_mode",
+          "login",
+          "logout",
+          "gate:kakao_required",
+          "gate:kakao_reauth_required",
+          "gate:auth_required",
+          "gate:login_required",
+          "gate:kakao_missing",
+          "gate:reauth_required",
+          "gate:consent_required",
+          "gate:consent_outdated",
+          "gate:update_required",
+          "gate:client_upgrade_required",
+          "gate:needs_foreground",
+          "gate:logout",
+          "writer:official_account_required",
+          "writer:kakao_required",
+          "writer:consent_required",
+          "writer:consent_outdated",
+          "writer:client_upgrade_required"
+        ],
+        "diagnostics": "per-account diagnostics_*:<the consented account> keys",
+        "traceLink": [
+          "native boundDbUuid/bootstrapVerified",
+          "secure:community_connection_v1",
+          "prefs:setup_progress.done",
+          "setup_progress stage connection_registered",
+          "context row active or any identity column",
+          "prefs:community_processing_identity_v1 (written only after the connection)",
+          "consent history g1_seeded/reset_completed_at",
+          "context writer:<any other code>"
+        ],
+        "traceUpload": [
+          "sharedJournal/sharedReceipt sources",
+          "v3 queue/client state",
+          "prefs:v3_corr:*",
+          "prefs:attestation_issue_v3:*",
+          "native attestation key/sequence/issuance"
+        ],
+        "traceRevoke": [
+          "no context row",
+          "consent_revoked",
+          "revoke_pending",
+          "blocked outbox",
+          "consent history local_revoke/suspended/consent_state revoked"
+        ],
+        "v275Sources": [
+          "V275:lib/community/consent_history.dart:72",
+          "V275:lib/community/consent_history.dart:162",
+          "V275:lib/community/consent_history.dart:214",
+          "V275:lib/community/consent_history.dart:237",
+          "V275:lib/community/consent_history.dart:254",
+          "V275:lib/community/gate/gate_state.dart:103",
+          "V275:lib/community/gate/gate_state.dart:153",
+          "V275:lib/community/gate/access_evidence.dart:30",
+          "V275:lib/community/gate/community_gate.dart:2652",
+          "V275:lib/community/gate/community_gate.dart:2663",
+          "V275:lib/community/report/setup_progress_reporter.dart:161",
+          "V275:lib/community/report/setup_progress_reporter.dart:194",
+          "V275:lib/community/report/setup_progress_reporter.dart:201",
+          "V275:lib/community/soft_reset.dart:282",
+          "V275:lib/community/v3/app_runtime.dart:614",
+          "V275:lib/community/gate/community_gate.dart:1752",
+          "V275:lib/community/gate/community_gate.dart:1829",
+          "V275:lib/community/gate/community_gate.dart:2522"
+        ],
+        "serverRelation": "After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active\nconsent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding\n(official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the\ngrant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment\n(community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing\nre-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,\nno device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict\nneeds an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op\nwithout an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),\nso adoption registers the user's own official dataset key under the existing official-account checks. No server\nchange is part of this contract; production policy values decide whether a re-consent screen appears."
       }
     }
   }

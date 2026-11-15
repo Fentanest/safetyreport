@@ -1,4 +1,4 @@
-# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247–D251)
+# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247–D252)
 
 This is the scoped replacement for auto-recovery design §3.6/4.7's unresolved
 creator inventory. No second creation-scope-v1 nonce. Three requirements remain:
@@ -250,6 +250,47 @@ An `executed` outcome (gate ok = linked), any other unique name/task (upload, ca
 an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
 (the D244/D246 population) would still be rejected by its own app start.
 
+(D252, user decision) A v2.7.5 user who signed in with Kakao and accepted the sharing consent but never
+registered a connection and never uploaded is ALSO accepted, strictly: the values below are neutral ONLY while
+every link, upload and revoke trace reads absent (catalog `intakeValueRules.consentedNotLinked`, v2.7.5 file:line).
+- Neutral: secure `community_session_v1`, `community_pending_login_v1`, `community_consumed_callback_v1` (present,
+  valid JSON); secure `community_consent_history_v1:<account>` whose key set is within {result, consent_state,
+  grant_id, local_revoke, suspended, catchup_grant, catchup_lineage_changed, accepted_explicitly, transitions, status},
+  plus `last_g1` {at, member, dataset, session} and `last_success_at`, with local_revoke false, suspended false,
+  catchup_grant null or equal to grant_id, consent_state not `revoked`, result and every transition state among the
+  not-linked gate states below or `ok`, and status.contributor.status `none` or `active` when present (the server
+  creates the contributor at consent, registry.sql:245, so the gate can pass with no connection); prefs `setup_progress.last` / `setup_progress.rejected.sig` whose stage (first element) is one of
+  kakao_ok, consent_ok, client_server_checked, official_login_started, official_login_failed, official_login_ok;
+  gate cache states extended to {kakao_required, kakao_reauth_required, session_unreadable, consent_required,
+  verification_required, config_invalid, update_required, mode_unselected, demo_mode} with owner and last_success_at
+  null, or `ok` with owner = the consented account and an integer last_success_at (v2.7.5 applies gate ok and marks
+  G1 even when the writer connection then fails, community_gate.dart:1752-1882); denial values (after an optional `gate:`/`status:` prefix) extended to {kakao_required,
+  kakao_reauth_required, auth_required, login_required, kakao_missing, reauth_required, consent_required,
+  consent_outdated, update_required, client_upgrade_required, needs_foreground, logout} with the same revision pair;
+  context inactive reasons extended to {login, logout}, `gate:<those denials>` and `writer:<code>` for the
+  registration failures that create no connection (official_account_required, kakao_required, consent_required,
+  consent_outdated, client_upgrade_required) (identity columns still NULL, context never activated);
+  per-account `diagnostics_*:<that account>` keys.
+- Still TRACES: link — a bound native row, secure `community_connection_v1`, `setup_progress.done` or a
+  `connection_registered` stage, a context row that is active or has any identity column, `community_processing_identity_v1`
+  (written only after the connection, AccessEvidence.confirm), a consent history with `g1_seeded` or
+  `reset_completed_at`, any other `writer:` code (writer_conflict, connection_<status>, official_account_*); upload — every sharedJournal/sharedReceipt source, v3 queue/state, `v3_corr:*`,
+  `attestation_issue_v3:*`, native attestation key/sequence/issuance; revoke — no context row, `consent_revoked`,
+  `revoke_pending`, a blocked outbox, local_revoke/suspended or a `revoked` consent state; any other value, unknown key
+  or read failure.
+- Server relation (206, from code reading only; no server change is part of this contract):
+  After Kakao login + consent the server holds the auth user/identity/session, one contributor profile and ONE active
+  consent grant per user (community-auth registry.sql:57-58, 245-264); no connection and no official-account binding
+  (official_account_binding.sql:56-120). The new phone's first `connections` registration neither reads nor writes the
+  grant (official_account_binding.sql:74-120); when consent proof is required it checks the common consent judgment
+  (community-map v3 consent_status.sql:128-142), so an outdated grant returns consent_outdated and the app's existing
+  re-consent creates the successor grant in the same lineage (registry.sql:247-264). No duplicate grant, no overwrite,
+  no device/installation identity bound to the grant (granted_session_id is stored, never compared). writer_conflict
+  needs an active connection (none here); rebind needs an existing connection (not this path); takeover is a no-op
+  without an active writer. The first registered dataset_key binds permanently (official_account_binding.sql:97-101),
+  so adoption registers the user's own official dataset key under the existing official-account checks. No server
+  change is part of this contract; production policy values decide whether a re-consent screen appears.
+
 ### 5.1 D244 legacy row fingerprint (native, immutable)
 
 The first open of a schemaVersion-1 control row by the current native records, in the SAME
@@ -421,10 +462,10 @@ CS29 crash before manifest / mid-move / after move → same quarantine resumes, 
 CS30 same-phone D244 upgrade row → not T (D244 path);CS25 variant: the new phone first created
 community_install.id/work logs itself → still T, first selection links;CS21 variants: a `bootstrap`
 key left by v2.7.5's last process → accepted, and the native approval notice actually passes;
-CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → the actual first selection, Kakao login, consent and first link keep that D (Q3) (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS32 one
-upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task, the post-revoke state with no context row (Q1) → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
+CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → the actual first selection, Kakao login, consent and first link keep that D (Q3) (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted; D252 variant: Kakao login + consent record only, link/upload 0 → accepted);CS32 one
+upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task, the post-revoke state with no context row (Q1); D252 variants: one link trace, one upload trace, a consent record with last_g1/local_revoke, an unknown consent-history key → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
 transfer evidence, no D244 fingerprint) → rejected;CS34 any required read failure → rejected;CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces → the actual first selection, Kakao login, consent and
-first link (own writes are expected transitions, Q3) on the original row, row not deleted/overwritten (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS22 one trace (any single OWNER/
+first link (own writes are expected transitions, Q3) on the original row, row not deleted/overwritten (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted; D252 variant: Kakao login + consent record only, link/upload 0 → accepted);CS22 one trace (any single OWNER/
 native/shared trace) → rejected;CS23 any required read failure → rejected;CS24 bound trace
 (boundDbUuid/bootstrapVerified/reset/candidate stamp, or fingerprint missing/shape other) →
 rejected;

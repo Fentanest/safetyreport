@@ -360,7 +360,8 @@
         "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)",
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
         "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
-        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes"
+        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
+        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -371,7 +372,8 @@
         "acceptedWithOnlyGateMarkers": true,
         "acceptedWithOnlyAppStartNativeWork": true,
         "ownAdoptionWritesReadAsTraceCount": 0,
-        "firstLinkByActualFlow": true
+        "firstLinkByActualFlow": true,
+        "acceptedConsentedNotLinked": true
       }
     },
     {
@@ -385,7 +387,8 @@
         "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt",
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
         "variants (D251): one executed run, one unknown task/unique name",
-        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked"
+        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
+        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with last_g1 or local_revoke, an unknown consent-history key"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -394,7 +397,11 @@
         "acceptedWithRevisionPairMismatchCount": 0,
         "acceptedWithExecutedRunCount": 0,
         "acceptedWithUnknownNativeTaskCount": 0,
-        "acceptedAfterRevokeWithoutContextRowCount": 0
+        "acceptedAfterRevokeWithoutContextRowCount": 0,
+        "acceptedWithLinkTraceCount": 0,
+        "acceptedWithUploadTraceCount": 0,
+        "acceptedWithConsentG1OrRevokeCount": 0,
+        "acceptedWithUnknownConsentKeyCount": 0
       }
     },
     {
@@ -410,7 +417,8 @@
       "expect": {
         "acceptedWithReadFailureCount": 0,
         "acceptedWithGateMarkerReadFailureCount": 0,
-        "acceptedWithNativeWorkReadFailureCount": 0
+        "acceptedWithNativeWorkReadFailureCount": 0,
+        "acceptedWithConsentHistoryReadFailureCount": 0
       }
     },
     {
@@ -541,7 +549,8 @@
         "first selection",
         "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
         "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)",
-        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes"
+        "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
+        "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -550,7 +559,8 @@
         "acceptedWithOnlyGateMarkers": true,
         "acceptedWithOnlyAppStartNativeWork": true,
         "ownAdoptionWritesReadAsTraceCount": 0,
-        "firstLinkByActualFlow": true
+        "firstLinkByActualFlow": true,
+        "acceptedConsentedNotLinked": true
       }
     },
     {
@@ -563,7 +573,8 @@
         "same, plus exactly one upload/consent/link trace in turn",
         "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
         "variants (D251): one executed run, one unknown task/unique name",
-        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked"
+        "variant (Q1): post-revoke state — no context row, neutral-shaped gate cache, outbox blocked",
+        "variants (D252): one link trace (community_connection_v1, connection_registered, processing identity or an identity context column), one upload trace, a consent history with last_g1 or local_revoke, an unknown consent-history key"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
@@ -572,7 +583,11 @@
         "acceptedWithRevisionPairMismatchCount": 0,
         "acceptedWithExecutedRunCount": 0,
         "acceptedWithUnknownNativeTaskCount": 0,
-        "acceptedAfterRevokeWithoutContextRowCount": 0
+        "acceptedAfterRevokeWithoutContextRowCount": 0,
+        "acceptedWithLinkTraceCount": 0,
+        "acceptedWithUploadTraceCount": 0,
+        "acceptedWithConsentG1OrRevokeCount": 0,
+        "acceptedWithUnknownConsentKeyCount": 0
       }
     },
     {
@@ -600,7 +615,8 @@
       "expect": {
         "acceptedWithReadFailureCount": 0,
         "acceptedWithGateMarkerReadFailureCount": 0,
-        "acceptedWithNativeWorkReadFailureCount": 0
+        "acceptedWithNativeWorkReadFailureCount": 0,
+        "acceptedWithConsentHistoryReadFailureCount": 0
       }
     }
   ],
@@ -624,6 +640,8 @@
     "app_start_native_work_counted_as_trace",
     "unknown_native_task_treated_neutral",
     "own_adoption_writes_read_as_traces",
-    "missing_context_row_treated_absent"
+    "missing_context_row_treated_absent",
+    "consent_record_counted_as_trace_with_zero_link",
+    "link_trace_neutral_under_d252"
   ]
 }

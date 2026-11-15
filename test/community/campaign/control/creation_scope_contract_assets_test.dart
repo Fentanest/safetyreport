@@ -20,7 +20,7 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(20));
+    expect(vectors['killsMutations'], hasLength(22));
     expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
@@ -79,6 +79,14 @@ void main() {
     expect('${(values['context'] as Map)['noRow']}', startsWith('TRACE'));
     expect(e('CS21')['ownAdoptionWritesReadAsTraceCount'], 0);
     expect(e('CS32')['acceptedAfterRevokeWithoutContextRowCount'], 0);
+    // D252: consented-not-linked accepted strictly; link/upload/revoke/unknown/read failure still rejected.
+    final consented = values['consentedNotLinked'] as Map;
+    expect(consented['decision'], 'D252');
+    expect(consented['traceLink'], contains('secure:community_connection_v1'));
+    expect(e('CS21')['acceptedConsentedNotLinked'], isTrue);
+    expect(e('CS22')['acceptedWithLinkTraceCount'], 0);
+    expect(e('CS32')['acceptedWithUploadTraceCount'], 0);
+    expect(e('CS34')['acceptedWithConsentHistoryReadFailureCount'], 0);
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);
