@@ -184,22 +184,23 @@
       "steps": [
         "read actual healthy native bound D/canonical UUID/independent sources",
         "creation receipt absent,do NOT backfill or synthesize lineage",
-        "variant (D257, S20 measured): a v2.7.5 bound row (bound/bootstrapVerified from the first start) whose user did Kakao login + server consent and never linked, with the loginResidue values (auth_authority login row, preparation row, ingest_status, initial ownership_upload trio, diagnostics retry, account-owned schedule rows, Released barrier + Closed community_prepare permit)",
-        "variant (D257): the same with one link/upload/revoke trace, a permit of another kind or a non-terminal barrier/permit",
-        "variant (D257, R8-1): v2.7.5 restarted after the login — control barrier/permit/receipt rows cleared (CampaignLedger.kt:66), barrierGeneration >= 1 — still consented-not-linked",
-        "variant (D257, R8-3): consented-not-linked → the first link only through the user-run gate flow (official login, fresh registration), no notice for someone already sharing; one link trace → the existing stored-connection path"
+        "variant (D257, R9-1, S20 measured): a v2.7.5 bound row (bound/bootstrapVerified from the first start) whose user did Kakao login + server consent and never linked — no stored connection — also after a v2.7.5 restart that cleared the control rows (CampaignLedger.kt:66, barrierGeneration >= 1)",
+        "variant (R9-1): a stored connection (community_connection_v1) present → the existing stored-connection/verification path",
+        "variant (R9-1): no stored connection but another value — a consent revoke that deleted the connection, a processing identity left alone, an unknown value → the first-link flow under the gate checks (consent, official login)"
       ],
       "expect": {
         "existingVerifiedAllowed": true,
         "freshReceiptBackfillCount": 0,
         "newDbUuidCount": 0,
-        "boundConsentedNotLinkedRecognized": true,
         "connectionInferredFromBindingCount": 0,
-        "consentedNotLinkedWithAnyTraceCount": 0,
-        "boundConsentedNotLinkedAfterRestart": true,
+        "boundStoredConnectionExistingPath": true,
+        "boundNoStoredConnectionFirstLinkFlow": true,
+        "boundNoStoredConnectionFirstLinkAfterRestart": true,
+        "boundOtherTraceWithoutStoredConnectionFirstLinkFlow": true,
         "firstLinkOnlyByUserRunFlow": true,
-        "alreadySharingNoticeForConsentedNotLinkedCount": 0,
-        "connectionReusedForConsentedNotLinkedCount": 0
+        "connectionReusedWithoutStoredConnectionCount": 0,
+        "alreadySharingNoticeWithoutStoredConnectionCount": 0,
+        "consentedNotLinkedRulesConsultedOnBoundRowCount": 0
       }
     },
     {

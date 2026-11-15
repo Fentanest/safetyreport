@@ -200,7 +200,7 @@ valid control/UUID/source continuation (ExistingVerified).
 | A: SQL receipt-only backup restored on same phone | Missing original external pair/install/file/op identity→Fresh0. New install ID or recreated record cannot stamp it local. (F5) ExistingVerified only when the native ledger is ALREADY bound to this exact D/incarnation (continuity). A never-bound ledger never makes a v2-receipt DB without its local paired record ExistingVerified; its first binding requires §4's local record path. Otherwise verified recovery/Fault. |
 | C: other-phone DB or external receipt copied | Installation identity+managed target/file/op mismatch→Fresh0. Even SQL/external copied together must not replace local install identity or be auto-enrolled. |
 | B: actual app-data deletion/reinstall,new DB | (F6/T-b) Files quarantined by T3 with a manifest are not retained history; T3's own new genesis is a separate route and is not judged by this row. Only genuinely new full namespace+no retained secure/exchange/history allows original creator to allocate/reuse current install ID and NEW genesis record. Restored SQL is A/C,not B. No recommendation to clear user data. OS/keychain survival needs real-device check. |
-| Legacy v1/no receipt, native ledger ALREADY bound to this exact D/incarnation (R1) | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. A healthy but never-bound control row is NOT this row. (4.9.1, S20 measured) A v2.7.5 first start whose bootstrap succeeded leaves a Ready, bound row whose bound D equals community.db `meta.db_incarnation`, even with no login and no link: **bound ≠ linked/uploaded**. Those users take THIS row; D244/D246 cover only rows that v2.7.5's bootstrap did not bind. (D257) D252 applies to this row too: a bound row whose user signed in with Kakao and consented but never linked is consented-not-linked — no connection is inferred from the binding, its consented values are judged by `consentedNotLinked` (with `loginResidue`) and its first link runs through the actual flow. |
+| Legacy v1/no receipt, native ledger ALREADY bound to this exact D/incarnation (R1) | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. A healthy but never-bound control row is NOT this row. (4.9.1, S20 measured) A v2.7.5 first start whose bootstrap succeeded leaves a Ready, bound row whose bound D equals community.db `meta.db_incarnation`, even with no login and no link: **bound ≠ linked/uploaded**. Those users take THIS row; D244/D246 cover only rows that v2.7.5's bootstrap did not bind. (D257, R9-1) A bound row whose user signed in with Kakao and consented but never linked stays on this row; nothing classifies it at runtime — with no stored connection its first link runs through the actual flow, and no connection is inferred from the binding. |
 | Actual legacy D228 input | Only original legacy identity+ALL required reads success+no other history/current receipt/artifact. No current-v2/record loss,unreadable or restored receipt waiver. Keep original intake before own adoption changes. |
 | (F3, R1) Pre-4.9 DB (no receipt, no OWNER record), EMPTY control file (D228 input), first selection | Via D228 adoption (or existing verification/recovery when any trace exists). The adoption creates the FIRST record slot for that logical store with origin=legacy_empty_exception, creationOperationId=adoptionOperationId, bound to the intake digest instead of preOpenInventory, then ACTIVATING→SQL v2 adoption receipt(phase activated)→external ACTIVATED→first bind. This is not FreshCreation and not a retroactive creation receipt; ordinary open/migration still attaches nothing. |
 | (R1, D244) Pre-4.9 DB (no receipt, no OWNER record), VALID never-bound control row left by v2.7.5 app start, first selection | ACCEPTED as D228 adoption input ONLY when ALL of: (1) the native row carries the immutable `legacyRowFingerprint` written by the FIRST current-native open in the same transaction as its schema upgrade (section 5.1) and that fingerprint says `v275_app_start_shape`; (2) native POSITIVELY proves never-bound from that fingerprint: no `boundDbUuid`, no `bootstrapVerified`, no `resetTargetUuid`, `resetState=Ready`, `barrierGeneration=0`, v2.7.5 business tables intent/delivery/unit_retry 0 at first open, and no current binding/activation/candidate/recovery stamp since; "no record" is never inferred as never-bound; (3) every required intake read succeeds and the OWNER three rows and native rows show zero shared trace (unchanged D228 conditions), with no unexplained residue other than that row itself; (4) the row is the original managed family under the held owner lock on this device (not restored/transferred). Then adoption runs ON the original row (never deleted or overwritten): first record slot (origin `legacy_never_bound_row_D244`) → ACTIVATING → SQL v2 adoption receipt (phase activated) → external ACTIVATED → first bind (ordinary bootstrap on this ledger). Any judgment failure, read failure, missing/foreign fingerprint, a 4.9+-created or rewritten row, or any single trace rejects (default 0). (D1) For an accepted row the intake reports `nativeValidControlRow=absent` (catalog `native.control_valid_row` D244 neutral rule) and the source notice uses the existing kind `legacy_empty_exception_D228` — wire unchanged; the D244 distinction lives only in the native fingerprint and the OWNER record origin. |
@@ -312,25 +312,27 @@ ledger at its first successful bootstrap, before any login (S20: bound, bootstra
 first start; the consented user then fails only at the connection step, `writer:official_account_required`
 because v2.7.5 never stored the official account id, community_gate.dart:2532-2534). A native
 boundDbUuid/bootstrapVerified ALONE is therefore never a link trace (R1: bound ≠ linked); link traces are only the
-actual connection/upload/revoke evidence. The bound row keeps the R1 decision (ExistingVerified); there the D252
-judgment does not decide acceptance, only whether the user is consented-not-linked (first link through the actual
-flow, nothing inferred from the binding) — any trace, unknown value or read failure means the ordinary existing-user
-path, never consented-not-linked by inference. (R8-3) What each outcome does: there is no new reader and no stored
-or passed classification; both run the existing app code and differ by the local state that code reads.
-Consented-not-linked: no stored connection (`community_connection_v1` absent, community_gate.dart:411), so the
-gate's writer step runs the actual first-link flow (official account login when its id is missing, then a fresh
-`connections` registration, `_ensureWriterConnection` :2522 / :2642 @30ad44d6), and the FLOW consented-but-blocked
-notice (sharing_recovery.dart :30, consent evidence sharing_assembly.dart:114 @5ecf73a9) may offer to start sharing
-under the existing consent; no notice meant for someone who was already sharing appears, because nothing reads a
-connection. Ordinary existing-user path: the stored-connection/verification path a linked v2.7.5 user gets today.
-Neither registers on its own, reuses or infers a connection from the binding; both keep the binding. No new
-user-facing text. CS11 asserts the difference on the actual adapter (catalog `boundRow.test`). D244/D246 keep never-bound as their row condition (§5.1
+actual connection/upload/revoke evidence. The bound row keeps the R1 decision (ExistingVerified). (R9-1) On a bound
+row nothing classifies at runtime: there is no new reader and no stored or passed classification, and the path
+follows the stored connection alone — present (`community_connection_v1`, community_gate.dart:411) → the existing
+stored-connection/verification path a linked v2.7.5 user gets today; absent → the actual first-link flow with the
+gate's own checks (consent when the server grant is not active, official account login when its id is missing,
+then a fresh `connections` registration, `_ensureWriterConnection` :2522 / :2642 @30ad44d6), whatever other values
+exist (Kakao login + consent with no link, a revoke that deleted the connection, a processing identity left alone,
+an unknown value); the FLOW consented-but-blocked notice (sharing_recovery.dart :30, consent evidence
+sharing_assembly.dart:114 @5ecf73a9) may offer to start sharing under an active consent. No connection is reused or
+inferred from the binding; the binding stays. The consentedNotLinked value rules are not consulted on a bound row;
+they apply to never-bound intake only. No new user-facing text. CS11 asserts this on the actual adapter (catalog
+`boundRow.test`). Effect in this release: no runtime reader consults consentedNotLinked (bound rows follow R1 + the
+stored connection, never-bound D252 is NOT_RUN); D252 is served by R1 + the existing gate flow + the FLOW notice. D244/D246 keep never-bound as their row condition (§5.1
 fingerprint), which is not a trace rule. Strictness is unchanged: acceptance needs every
 listed link/upload/revoke trace read absent.
 
 (S2 round 2, S20 measured after Kakao login + an existing server consent, no connection, four natural cycles) The
-values v2.7.5 writes at that point are neutral ONLY under the D252 condition and together with the paired evidence
-named in `consentedNotLinked.loginResidue` (exact shapes there, v2.7.5 file:line):
+values v2.7.5 writes at that point are recorded as exact shapes in `consentedNotLinked.loginResidue` (v2.7.5
+file:line): neutral ONLY under the D252 condition and with the paired evidence named there. They were measured on a
+bound row, where they are not consulted (R9-1); they stand for never-bound intake, where D252 is NOT_RUN, so no
+admission in this release depends on them:
 - `auth_authority`: the single row with phase stable and last_completed `login` (paired with a present
   `community_session_v1`); `auth_transition_preparation`: the single row with that generation and descriptor.
   logout/reauth/modeClear shapes and any pending/transitioning phase stay traces (not measured);
@@ -362,13 +364,14 @@ NOT_RUN and NOT included: a consent submitted on THIS phone. v2.7.5 then first b
 AndroidKeyStore attestation key, `community_attestation/sequence-*`, attestation work logs and the in-flight
 attestation pending slot — all upload traces that cannot be told apart from an upload proof without a
 measurement. Those users stay rejected (default 0) until measured (`consentedNotLinked.firstConsentOnThisPhone`).
-Admission rules fixed now, values after the third measurement: (1) value by value — presence alone is never neutral
+Admission rules fixed now (never-bound only; the third measurement was stopped because bound rows never consult
+these rules and never-bound D252 is NOT_RUN — values stay empty): (1) value by value — presence alone is never neutral
 (count, state, kind, purpose fixed from the measurement); (2) only when a stored value tells a consent proof from an
 upload proof — without such a field nothing is added (no upload trace is never taken as proof of consent-only use);
 (3) paired — `consent_ok`, the consent-history grant and `ingest_status.consent.grant_id` agree, with every
 link/upload/revoke trace absent; (4) failure paths (`attestation_issue_v3:<account>`, server refusal, an
 interrupted pending slot) are measured and classified separately, unmeasured shapes are traces; (5) bound and
-never-bound are separate — never-bound stays NOT_RUN.
+never-bound are separate — a future measurement must be on a never-bound row.
 
 ### 5.1 D244 legacy row fingerprint (native, immutable)
 

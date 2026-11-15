@@ -91,7 +91,7 @@ void main() {
     expect(consented['appliesTo'], contains('R1'));
     expect((consented['traceLink'] as List).any((x) => '$x'.contains('boundDbUuid')), isFalse);
     expect(e('CS11')['connectionInferredFromBindingCount'], 0);
-    expect(e('CS11')['consentedNotLinkedWithAnyTraceCount'], 0);
+    expect(e('CS11')['consentedNotLinkedRulesConsultedOnBoundRowCount'], 0);
     // S2 round 2: the measured login residue is neutral only paired/exact; first consent on this phone is not included.
     final residue = consented['loginResidue'] as Map;
     expect('${residue['condition']}', contains('ONLY under the consentedNotLinked condition'));
@@ -103,8 +103,11 @@ void main() {
     // Review 8: control rows cleared by a v2.7.5 restart keep the bound user consented-not-linked (R8-1); the
     // consumer is the existing first-link flow with no already-sharing notice (R8-3); S1 needs a user action (R8-2).
     expect('${(residue['controlRows'] as Map)['exact']}', contains('either ABSENT'));
-    expect(e('CS11')['boundConsentedNotLinkedAfterRestart'], isTrue);
-    expect(e('CS11')['alreadySharingNoticeForConsentedNotLinkedCount'], 0);
+    // R9-1: on a bound row the path follows the stored connection alone.
+    expect(e('CS11')['boundNoStoredConnectionFirstLinkAfterRestart'], isTrue);
+    expect(e('CS11')['boundOtherTraceWithoutStoredConnectionFirstLinkFlow'], isTrue);
+    expect(e('CS11')['boundStoredConnectionExistingPath'], isTrue);
+    expect(e('CS11')['alreadySharingNoticeWithoutStoredConnectionCount'], 0);
     expect('${consented['serverOnlyConnection']}', contains('never by app start or a periodic check'));
     expect(e('CS21')['takeoverAtAppStartOrPeriodicCheckCount'], 0);
     expect((consented['neverBoundRow'] as Map)['status'], 'NOT_RUN');

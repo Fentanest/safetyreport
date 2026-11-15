@@ -139,9 +139,9 @@ assert 'written by every v2.7.5 status run' not in d and 'never writes it' in d
 assert any(g.startswith('Real device (release-blocking, D252)') for g in a['remainingGates'])
 # D257: bound alone is never a link trace; D252 applies to the bound (R1) row and decides only consented-not-linked there.
 assert 'R1' in cn['appliesTo'] and not any('boundDbUuid' in x or 'bootstrapVerified' in x for x in cn['traceLink'])
-assert cn['boundRow']['decision']=='D257' and 'ALONE is never a link trace' in cn['boundRow']['rule'] and 'ordinary existing-user path' in cn['boundRow']['rule']
+assert cn['boundRow']['decision']=='D257' and 'ALONE is never a link trace' in cn['boundRow']['rule'] and 'path follows the stored connection alone' in cn['boundRow']['rule'] and 'not consulted on a bound row' in cn['boundRow']['rule'] and 'ordinary existing-user path' not in cn['boundRow']['rule']
 assert '(D257, orchestrator decision; S20 measured) D252 is not limited to the never-bound rows' in d and '- Still TRACES: link — a bound native row' not in d
-assert cs['CS11']['boundConsentedNotLinkedRecognized'] is True and cs['CS11']['connectionInferredFromBindingCount']==0 and cs['CS11']['consentedNotLinkedWithAnyTraceCount']==0
+assert cs['CS11']['boundStoredConnectionExistingPath'] is True and cs['CS11']['boundNoStoredConnectionFirstLinkFlow'] is True and cs['CS11']['boundOtherTraceWithoutStoredConnectionFirstLinkFlow'] is True and cs['CS11']['connectionInferredFromBindingCount']==0 and cs['CS11']['consentedNotLinkedRulesConsultedOnBoundRowCount']==0
 # S2 round 2: login residue is neutral ONLY paired and exact; first consent on this phone stays a trace until measured.
 lr=cn['loginResidue']
 assert 'ONLY under the consentedNotLinked condition' in lr['condition'] and all(lr[k]['with'] for k in ['authAuthority','authPreparation','ingestStatus','ownershipUpload','diagnosticsRetry','workLogOwner','controlRows'])
@@ -163,11 +163,11 @@ assert '(S2 round 2, S20 measured after Kakao login' in d and 'NOT_RUN and NOT i
 # Review 8: R8-1 restart-cleared control rows, R8-3 consumer, R8-4b never-bound NOT_RUN, R8-5 setup_progress shape, first-consent criteria.
 assert 'either ABSENT' in lr['controlRows']['exact'] and 'CampaignLedger.kt:66' in lr['controlRows']['exact'] and 'barrierGeneration >= the barrier row count' in lr['controlRows']['exact']
 assert 'ready(), CampaignLedger.kt:369' in lr['controlRows']['note'] and not any(x.endswith('CampaignLedger.kt:442') for x in lr['v275Sources'])
-assert 'No new reader' in cn['boundRow']['consumer'] and 'first-link flow' in cn['boundRow']['consumer'] and 'No new user-facing text' in cn['boundRow']['consumer']
-assert cs['CS11']['boundConsentedNotLinkedAfterRestart'] is True and cs['CS11']['alreadySharingNoticeForConsentedNotLinkedCount']==0 and cs['CS11']['connectionReusedForConsentedNotLinkedCount']==0
+assert 'No new reader' in cn['boundRow']['consumer'] and 'by the stored connection alone' in cn['boundRow']['consumer'] and 'first-link flow' in cn['boundRow']['consumer'] and 'No new user-facing text' in cn['boundRow']['consumer'] and 'No runtime reader consults consentedNotLinked' in cn['boundRow']['effectThisRelease']
+assert cs['CS11']['boundNoStoredConnectionFirstLinkAfterRestart'] is True and cs['CS11']['alreadySharingNoticeWithoutStoredConnectionCount']==0 and cs['CS11']['connectionReusedWithoutStoredConnectionCount']==0
 assert cn['neverBoundRow']['status']=='NOT_RUN' and '(R8-4b) D252 values on a never-bound' in d
 assert 'exactly four items [stage, reason, mode, client]' in cn['setupProgressShape']['last'] and '(R8-5) whose value is exactly the four-item array' in d
-assert len([x for x in cn['firstConsentOnThisPhone']['admissionCriteria'] if x[0].isdigit()])==5 and 'Admission rules fixed now' in d
+assert len([x for x in cn['firstConsentOnThisPhone']['admissionCriteria'] if x[0].isdigit()])==5 and 'Admission rules fixed now (never-bound only' in d and cn['firstConsentOnThisPhone']['values'] is None and 'never-bound only' in cn['firstConsentOnThisPhone']['status'] and '(R9-1) On a bound' in d
 # D249 intake: prefs.shared_access reads exactly the shared keys whose trace axis is positive/positive_owner/value.
 pa=srcs['prefs.shared_access']['locator']
 tokens={t.strip().split(' ')[0].rstrip('*') for part in pa.replace('prefs:','').replace('(D249)','').split(';') for t in part.split(',') if t.strip()}
