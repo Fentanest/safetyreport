@@ -7,6 +7,17 @@ import com.fentanest.app_file_storage.NativeStorage
 import com.fentanest.app_file_storage.NativeFileLocks
 
 object NativeInstallation {
+    /** Strict read-existing port (D241 / CREATION-SCOPE §2). Typed, never allocates,
+     * never writes, never repairs. Maps to the contract outcomes: Present / Absent /
+     * Unreadable / UnsupportedOrConflict (Corrupt + LockUnavailable project to the last). */
+    sealed interface InstallationRead {
+        data class Present(val id:String,val source:String,val pendingNew:Boolean,val markerPhase:String?) : InstallationRead
+        data object Absent : InstallationRead
+        data object Unreadable : InstallationRead
+        data object Corrupt : InstallationRead
+        data object LockUnavailable : InstallationRead
+    }
+    fun inspectExisting(context:Context):InstallationRead = throw UnsupportedOperationException("D241 not implemented")
     @Synchronized fun id(context:Context):String {
         val root=context.noBackupFilesDir
         NativeFileLocks.acquire(root,"community_install.lock").use {descriptor->
