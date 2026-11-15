@@ -1,0 +1,55 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('D241 scope assets bind actual inventory and preserve unresolved gates', () {
+    const prefix = 'contracts/campaign-control-v2/';
+    final catalog = jsonDecode(File('${prefix}intake-source-coverage.json').readAsStringSync()) as Map;
+    final scope = catalog['creationScope49'] as Map;
+    final vectors = jsonDecode(File('${prefix}creation-scope-fixtures.json').readAsStringSync()) as Map;
+    expect(scope['revision'], 'optlink-4.9');
+    expect(scope['decision'], 'D241');
+    expect(sha256.convert(File('$prefix${scope['document']}').readAsBytesSync()).toString(), scope['documentSha256']);
+    expect((catalog['sources'] as List).length, 68);
+    expect(scope['remainingGates'], isNotEmpty);
+    final cases = vectors['cases'] as List;
+    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 34; i++) 'CS${i.toString().padLeft(2, '0')}']);
+    expect(cases.every((c) => c['android'] == 'ACTUAL_REQUIRED_NOT_RUN'), isTrue);
+    expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
+    expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
+    expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
+    expect(vectors['killsMutations'], hasLength(12));
+    // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
+    Map<String, dynamic> e(String id) =>
+        (cases.firstWhere((c) => c['id'] == id) as Map)['expect'] as Map<String, dynamic>;
+    expect(e('CS14')['freshApprovalCountA'], 0);
+    expect(e('CS15')['secondIdAllocatedCount'], 0);
+    expect(e('CS16')['permanentFaultCount'], 0);
+    expect(e('CS16')['validNeverBoundRowBindingWithoutRecordCount'], 0);
+    expect(e('CS16')['v1ReceiptD228AdoptionCount'], 0);
+    expect(e('CS15')['idMintedByOtherAllocatorTreatedAsHistoryCount'], 0);
+    // D244: strict acceptance of a v2.7.5 never-bound row; any trace/read failure/bound trace rejects.
+    expect(e('CS21')['originalRowDeletedOrOverwrittenCount'], 0);
+    expect(e('CS22')['acceptedWithAnyTraceCount'], 0);
+    expect(e('CS23')['acceptedWithReadFailureCount'], 0);
+    expect(e('CS24')['acceptedWithBoundTraceCount'], 0);
+    // F6/D245 runtime T: copied shared files are quarantined (never deleted/linked) and never read as input.
+    expect(e('CS25')['quarantinedFamilyDeletedCount'], 0);
+    expect(e('CS28')['absentFromReadFailureCount'], 0);
+    expect(e('CS29')['doubleGenesisCount'], 0);
+    expect(e('CS30')['routedTo'], 'D244');
+    // D246: only the v2.7.5-written incarnation is excluded; any trace/other origin/read failure rejects.
+    expect(e('CS21')['nativeApprovalNoticePasses'], isTrue);
+    expect(e('CS31')['newUuidMintedCount'], 0);
+    expect(e('CS32')['acceptedWithAnyTraceCount'], 0);
+    expect(e('CS33')['acceptedOtherOriginCount'], 0);
+    expect(e('CS34')['acceptedWithReadFailureCount'], 0);
+    expect(e('CS17')['firstBindCount'], 0);
+    expect(e('CS18')['bindingRewrittenCount'], 0);
+    expect(e('CS19')['programRefReplacedCount'], 0);
+    expect(e('CS20')['successorWithoutAuthorityCount'], 0);
+    expect((scope['remainingGates'] as List).any((g) => '$g'.contains('D2D')), isTrue);
+  });
+}

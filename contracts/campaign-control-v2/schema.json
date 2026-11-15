@@ -84,6 +84,9 @@
         "digest": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "purpose": {
+          "$ref": "#/$defs/intentPurpose"
         }
       },
       "required": [
@@ -2508,6 +2511,9 @@
             "work",
             "settle"
           ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/intentPurpose"
         }
       },
       "required": [
@@ -2568,6 +2574,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -2655,6 +2664,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -2777,6 +2789,9 @@
                 },
                 "intentTicket": {
                   "$ref": "#/$defs/intentTicket"
+                },
+                "purpose": {
+                  "$ref": "#/$defs/intentPurpose"
                 }
               },
               "required": [
@@ -3081,6 +3096,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -3167,7 +3185,8 @@
             "CompletionRequired",
             "CompletionMismatch",
             "CompletionPending",
-            "CompletionUnavailable"
+            "CompletionUnavailable",
+            "Busy"
           ]
         },
         "accepted": {
@@ -3276,6 +3295,17 @@
         },
         "completionSession": {
           "$ref": "#/$defs/completionSession"
+        },
+        "legacyRow": {
+          "anyOf": [
+            {
+              "const": "v275_never_bound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "optlink-4.9 D244: native-computed from the immutable first-open legacyRowFingerprint; never a caller bool. Optional."
         }
       },
       "required": [
@@ -5085,6 +5115,74 @@
         "disposition"
       ],
       "additionalProperties": false
+    },
+    "args_awaitBootstrapAvailability": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "waiterId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "protocol",
+        "waiterId",
+        "generation"
+      ],
+      "additionalProperties": false,
+      "description": "optlink-4.9 ENGINE-ORPHAN 4.1: wake-only waiter on the current bootstrap row of THIS session's ledger; grants nothing."
+    },
+    "bootstrapAvailabilityRpc": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "awaitBootstrapAvailability"
+        },
+        "args": {
+          "$ref": "#/$defs/args_awaitBootstrapAvailability"
+        }
+      },
+      "required": [
+        "method",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "bootstrapAvailabilityReply": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "const": "BootstrapAvailable"
+        },
+        "grant": {
+          "const": false
+        },
+        "waiterId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "disposition",
+        "grant",
+        "waiterId",
+        "generation"
+      ],
+      "additionalProperties": false,
+      "description": "Wake only: retry the original preparation operation once. No capability, no grant, no proof."
+    },
+    "intentPurpose": {
+      "enum": [
+        "bootstrap"
+      ],
+      "description": "optlink-4.9 D240: narrows the ticket to beginBootstrap/bootstrapDbVerified/bootstrapActualEnd; absent = UNKNOWN; signed in the ct2 core only when present."
     }
   },
   "oneOf": [
@@ -5123,6 +5221,12 @@
     },
     {
       "$ref": "#/$defs/completionProgressAck"
+    },
+    {
+      "$ref": "#/$defs/bootstrapAvailabilityRpc"
+    },
+    {
+      "$ref": "#/$defs/bootstrapAvailabilityReply"
     }
   ],
   "x-businessMethods": {
@@ -5400,7 +5504,8 @@
     "CompletionRequired",
     "CompletionMismatch",
     "CompletionPending",
-    "CompletionUnavailable"
+    "CompletionUnavailable",
+    "Busy"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -5507,7 +5612,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.6",
+  "contractRevision": "optlink-4.9",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5943,7 +6048,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_P1_P2_L1_PENDING",
+  "x-reviewStatus": "FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6713,11 +6818,15 @@
   "x-compatibilityBaseline": {
     "baseCommit": "1a92ac902148015dcbf0c17aa4a05c52576b6b8b",
     "newDefinitionNames": [
+      "args_awaitBootstrapAvailability",
       "args_recoverControl",
+      "bootstrapAvailabilityReply",
+      "bootstrapAvailabilityRpc",
       "completionProgressAck",
       "completionProgressEvent",
       "existingPublicKeyJwk",
       "intakeReadSet",
+      "intentPurpose",
       "nativeIntakeReadSet",
       "recoveryProgram",
       "recoveryReply",
@@ -6731,7 +6840,36 @@
     "changedDefinitions": {
       "args_cancelUnaccepted": {
         "originalSha256": "7822de53bf6d92ba01e8cbf4d694b1e3ff37c893eb925186b3294f5808646fbe",
-        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase"
+        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase; optlink-4.9 adds optional ticket purpose (strip it to compare)",
+        "purposeStrippedSha256": "8b48341aa33aaa888382c24a4442597f77479f5b3e0cfbcac22bfeded9990656"
+      },
+      "requestHandle": {
+        "originalSha256": "4fe3c0741997b3fda5f67ac5be733f81f5f016d47c4072124f9da6f779206648",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_issueIntentTicket": {
+        "originalSha256": "f78732d1066568186ae56f4675cb9baea8ee6bfd57e035178e2bbfa90de07858",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_stageRequest": {
+        "originalSha256": "65ae84d4c1d1da46347792b7629f2b97f8f81531e5e6981e06aee3843fb4506a",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_resolveRequest": {
+        "originalSha256": "a145f30584b3fdf6405dca1854230fd9889ee934384cde34e255a7bea23d539c",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "transportReply": {
+        "originalSha256": "ef3d4394ba56439265478b1812fc16030c6041f4b30864e7ab9756bbdcd2ebfc",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "observationReply": {
+        "originalSha256": "fc2baf4023fa504fe6ab6ed4ef9080006f3a9b00131a1892c2fe0d2a6e8c301f",
+        "rule": "optlink-4.9 D244: only an optional properties.legacyRow added; strip it to compare"
+      },
+      "error": {
+        "originalSha256": "2237cb1d75c0d4d90cafbbffeb45ad8c05353f879631b5a7a29f0a6d811eba55",
+        "rule": "optlink-4.9: only error code 'Busy' appended (awaitBootstrapAvailability W3 fence: another wait generation of this session pending); strip it to compare"
       }
     }
   },
@@ -6767,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "0f1eb83c86ed2f9660e0204d34abcfe3c4565046eeb062044427ad804a253e5e",
+      "catalogSha256": "c869b2ee1aaca1958a6f7387ffaef8fd9ba2a10f247f9f27fc0304d8ff9dcdad",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7004,7 +7142,7 @@
         "creatorReceipt": [
           {
             "id": "owner.creation",
-            "locator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage"
+            "locator": "OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.creation",
@@ -7018,7 +7156,7 @@
           },
           {
             "id": "owner.activation",
-            "locator": "OWNER SQL/external activation receipts and immutable native-generation link"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.activation",
@@ -7056,7 +7194,7 @@
         "currentGenerationTrace": [
           {
             "id": "owner.current_generation",
-            "locator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.current_generation",
@@ -7128,7 +7266,14 @@
           ]
         }
       },
-      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
+      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
+      "ownerCreatorInventory47": "historical59077fb8 audit only;creationScope49 selects current fixed OWNER14f1ff50 paths and pending no-backup requirements",
+      "creationScopeContract": {
+        "revision": "optlink-4.9",
+        "document": "CREATION-SCOPE.md",
+        "decision": "D241",
+        "wireChange": false
+      }
     }
   },
   "x-publicationContract": {
@@ -7717,6 +7862,191 @@
       "source": "native binds committed original packet/reply+session/engine/run+terminal revision BEFORE response escapes;no public setter/no lookup/reset/new decision. Dart authenticates original session/completionKind/digest/completionId/reply semantics against private fixed original packet;foreign/mismatch never applies or confirms",
       "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss L1 unresolved",
       "effect": "delivery timer copies ONLY committed result,not cached RPC request/state query/fresh finish/resource release/grant/revision. PureFault/CompletionPending with no committed result remains real-progress wait. Late RPC error cannot overwrite already accepted terminal result;already accepted same RPC result dedupes event result. No new teardown until original result confirmed;normal terminal application once only."
+    }
+  },
+  "x-engineOrphan": {
+    "document": "ENGINE-ORPHAN.md",
+    "controlWireChange": true,
+    "bootstrapIoStates": [
+      "ReservedNoIo",
+      "ActiveIo",
+      "IoDrained"
+    ],
+    "terminalTransitions": [
+      "bootstrapDbVerified",
+      "bootstrapActualEnd",
+      "DetachedBootstrapDrained"
+    ],
+    "storageBridge": {
+      "owner": "app_file_storage",
+      "methods": [
+        "dbConnect",
+        "dbBorrow"
+      ],
+      "argument": "controlBootstrap",
+      "argumentType": "uuid",
+      "allowedRoles": [
+        "pending",
+        "activity+scopeReservation"
+      ],
+      "family": "community.db",
+      "rejections": [
+        "database_bootstrap_sealed",
+        "database_bootstrap_foreign",
+        "database_bootstrap_unprovable"
+      ],
+      "recoveryArgument": "controlRecoverySource",
+      "admissionProof": "same_engine_binarymessenger_identity",
+      "abort": "abortAdmit"
+    },
+    "admissibleRelease": [
+      "live_dbRelease_after_raw_join",
+      "dbReclaimFinish_helper_scope_quiescent",
+      "dbReclaimFinish_helper_exit_scope_terminated"
+    ],
+    "notRelease": [
+      "caller_supplied_rid",
+      "detachAfterQueue",
+      "engine_detach",
+      "helper_ping_failure",
+      "kill_request",
+      "open_reservation_cancelled",
+      "open_reservation_reused",
+      "other_engine_beginBootstrap",
+      "plugin_detach",
+      "timeout"
+    ],
+    "sourceLostDisposition": {
+      "appliesTo": "bootstrap_only_root",
+      "clears": [
+        "proven_unassigned_current",
+        "pendingCancel",
+        "ackedCancelCache",
+        "terminal_bootstrap_receipts"
+      ],
+      "recordedAs": "source_lost",
+      "neverRecordedAs": "Acked",
+      "neverSets": [
+        "originalCloseConfirmed",
+        "originalEndConfirmed"
+      ]
+    },
+    "requiredMutations": [
+      "detach_deletes_capability",
+      "skip_storage_registration",
+      "drained_before_actual_close",
+      "remove_original_capability_cas",
+      "restore_pending_false_return",
+      "remove_legacy_stop_handler",
+      "ignore_root_refs",
+      "epoch_rewrite"
+    ],
+    "iosDeferred": false,
+    "controlWireNote": "result, not goal: one wake-only lifecycle method awaitBootstrapAvailability (channel 12->13); business24 unchanged; storage lease API changes",
+    "lifecycleMethodsAdded": [
+      "awaitBootstrapAvailability"
+    ],
+    "bootstrapOnlyEligibility": [
+      "nonBootstrapUse_false",
+      "retiredUnknownLatch_false",
+      "current_ticket_classified",
+      "owners_drained",
+      "no_resource_rows",
+      "heads_receipts_terminal_proven"
+    ],
+    "openDecisions": [],
+    "ticketPurpose": {
+      "decision": "D240",
+      "field": "purpose",
+      "values": [
+        "bootstrap"
+      ],
+      "absent": "UNKNOWN",
+      "signedCoreOnlyWhenPresent": true,
+      "stageAllowed": [
+        "beginBootstrap",
+        "bootstrapDbVerified",
+        "bootstrapActualEnd"
+      ],
+      "rootSummary": [
+        "nonBootstrapUse",
+        "retiredUnknownLatch"
+      ],
+      "changedDefinitions": [
+        "args_cancelUnaccepted",
+        "args_issueIntentTicket",
+        "args_resolveRequest",
+        "args_stageRequest",
+        "requestHandle",
+        "transportReply"
+      ]
+    },
+    "waiter": {
+      "method": "awaitBootstrapAvailability",
+      "identity": "waiterId",
+      "lossRecovery": "reobserve_retained_outcome",
+      "slotsPerSession": 1,
+      "generationFence": "single_monotone_per_session",
+      "retiredOnLowerGeneration": "Retired",
+      "pendingHigherGeneration": "Busy",
+      "deliveryAttemptBackoff": {
+        "initialSeconds": 30,
+        "factor": 2,
+        "capSeconds": 600,
+        "scope": "same_waiterId_generation_only",
+        "status": "implementation_operating_default",
+        "obligations": [
+          "finite_cap",
+          "no_discard_after_attempts",
+          "same_waiterId_generation"
+        ]
+      },
+      "errors": [
+        "Busy",
+        "Retired",
+        "CompletionUnavailable",
+        "Invalid"
+      ],
+      "busyRetryable": false
+    },
+    "recoverySourceCoverageRows": 6,
+    "coverageWaiting": "INCOMPLETE_release_blocking",
+    "helperScope": {
+      "file": "third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart",
+      "method": "srSettleScope",
+      "states": [
+        "open",
+        "sealed",
+        "quiescent",
+        "busy",
+        "unknown"
+      ],
+      "binds": [
+        "db_handle",
+        "transaction",
+        "cursor",
+        "child_worker"
+      ],
+      "rollback": "exclusively_owned_uncommitted_after_permanent_seal_with_native_claim",
+      "evidenceKinds": [
+        "raw_join",
+        "orphan_scope_quiescent",
+        "helper_exit_scope_terminated"
+      ]
+    },
+    "d244": {
+      "decision": "D244",
+      "statusField": "legacyRow",
+      "value": "v275_never_bound",
+      "fingerprint": "legacyRowFingerprint",
+      "origin": "legacy_never_bound_row_D244",
+      "wireKind": "legacy_empty_exception_D228"
+    },
+    "d246": {
+      "decision": "D246",
+      "excludedTrace": "community.meta:db_incarnation (single value)",
+      "origin": "legacy_never_bound_incarnation_D246",
+      "wireKind": "legacy_empty_exception_D228"
     }
   }
 }

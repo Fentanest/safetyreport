@@ -1,0 +1,60 @@
+"""Scoped4.9 assets only; never an original-source reader or runtime PASS."""
+import hashlib
+import json
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+f=root/'contracts/campaign-control-v2'
+s=json.loads((f/'schema.json').read_text())
+c=json.loads((f/'intake-source-coverage.json').read_text())
+v=json.loads((f/'creation-scope-fixtures.json').read_text())
+a=c['creationScope49']
+assert a['revision']==v['revision']=='optlink-4.9'
+assert a['decision']=='D241'
+assert a['ownerAudit']['commit']=='14f1ff50e4eac4b60182518d7433e685493e916d'
+assert hashlib.sha256((f/a['document']).read_bytes()).hexdigest()==a['documentSha256']
+assert s['x-sourceEvidenceRules']['coverage']['catalogSha256']==hashlib.sha256((f/'intake-source-coverage.json').read_bytes()).hexdigest()
+assert a['publication']['readFormats']==[1,2] and a['publication']['writeFormat']==2
+assert a['creationRecord']['storageFormatVersion']==1 and a['creationRecord']['sqlNewReceiptVersion']==2
+assert a['creationRecord']['phases']==['PREPARED','SQL_PREPARED','PUBLISHED','ACTIVATING','ACTIVATED']
+assert a['remainingGates']  # physical namespace/wiring not falsely claimed implemented
+assert len(c['sources'])==68 and len(s['x-sourceEvidenceRules']['readKeys'])==14
+assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==60
+assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
+assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
+assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
+assert len(v['killsMutations'])==12
+# Fixed required values must not silently weaken as the assets are handed off.
+assert v['cases'][3]['expect']['freshApprovalCount']==0
+assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
+assert v['cases'][9]['expect']['unfixedPathApprovedD228Count']==0
+assert v['cases'][11]['expect']['callMutatingIdOrCheckedReadCount']==0
+assert v['cases'][12]['expect']['externalProvenanceImportCount']==0
+# optlink-4.9 review corrections (RV-CREATION-SCOPE F1-F10): values fixed, not weakened.
+cs={r['id']:r['expect'] for r in v['cases']}
+assert cs['CS14']['freshApprovalCountA']==0 and cs['CS14']['provenanceFromIdPresenceCount']==0
+assert cs['CS15']['secondIdAllocatedCount']==0 and cs['CS16']['permanentFaultCount']==0 and cs['CS16']['retroactiveCreationReceiptCount']==0
+assert cs['CS17']['firstBindCount']==0 and cs['CS18']['bindingRewrittenCount']==0 and cs['CS19']['programRefReplacedCount']==0
+assert cs['CS20']['successorWithoutAuthorityCount']==0
+assert cs['CS15']['idMintedByOtherAllocatorTreatedAsHistoryCount']==0 and cs['CS15']['presentIdReusedAtBoundary'] is True
+assert cs['CS16']['validNeverBoundRowBindingWithoutRecordCount']==0 and cs['CS16']['v1ReceiptD228AdoptionCount']==0
+assert cs['CS16']['validNeverBoundRowRoutedToD244'] is True
+assert cs['CS21']['originalRowDeletedOrOverwrittenCount']==0 and cs['CS22']['acceptedWithAnyTraceCount']==0
+assert cs['CS23']['acceptedWithReadFailureCount']==0 and cs['CS24']['acceptedWithBoundTraceCount']==0 and cs['CS24']['acceptedWithoutFingerprintCount']==0
+assert cs['CS25']['quarantinedFamilyDeletedCount']==0 and cs['CS25']['faultCount']==0 and cs['CS25']['autoLinkCount']==0
+assert cs['CS27']['transferredInDetected'] is False and cs['CS28']['absentFromReadFailureCount']==0
+assert cs['CS29']['doubleGenesisCount']==0 and cs['CS29']['quarantinedFilesReadAsInputCount']==0 and cs['CS30']['routedTo']=='D244'
+assert any(g.startswith('F6/D245 runtime T') for g in a['remainingGates']) and any(g.startswith('Real device') for g in a['remainingGates'])
+assert any(g.startswith('D244:') for g in a['remainingGates']) and any(g.startswith('D246:') for g in a['remainingGates'])
+assert cs['CS21']['nativeApprovalNoticePasses'] is True and cs['CS24']['acceptedWithBootstrapVerifiedCount']==0
+assert cs['CS25']['transferredInDetectedWithNeutralNoBackupEntries'] is True
+assert cs['CS31']['newUuidMintedCount']==0 and cs['CS32']['acceptedWithAnyTraceCount']==0
+assert cs['CS33']['acceptedOtherOriginCount']==0 and cs['CS34']['acceptedWithReadFailureCount']==0
+assert 'decision pending' not in a['releaseBlocking']
+srcs={x['id']:x for x in c['sources']}
+assert 'D244' in srcs['native.control_valid_row']['neutral'] and 'D246' in srcs['sql.uuid']['neutral'] and not any('USER DECISION PENDING (R1)' in g for g in a['remainingGates'])
+d=(f/a['document']).read_text()
+for anchor in ['Allocation or presence of an ID is never provenance','D228 order:','Capability, sessionId, current checkId and BootstrapIoOwner are per-attempt admission',
+               'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','(R1, D244)','legacyRowFingerprint','never inferred as never-bound','reused if present, whoever allocated it','Transferred-in shared files = new install','not "retained secure/exchange/history"','NEXT release (D245)','D244 boundary','(D2) The shape is evaluated after removing','### 5.2 D246','Residual limit','DECISIVE set','(T-b)','(T-c)','release-blocking','IS the 4.8 §3.2 bound record lease']:
+    assert anchor in d, anchor
+assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
+print('PASS optlink-4.9 creation-scope assets:34 vertical specifications;actual runtime NOT_RUN')

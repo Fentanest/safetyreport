@@ -1,3 +1,7 @@
+> **Current: optlink-4.9 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE).
+> [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
+> (design review re-check 4) are confirmed and normative together with the corrections below.
+
 > **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
 > and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
 > required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
@@ -288,7 +292,9 @@ no valid control row (0B/literal catalog0/business-table0/control row0/supported
 schema) and ALL required sources readable with NO positive old-use trace: canonical
 UUID, personal account-change phase/pending, shared journal/receipt/context/auth/access,
 exchange/recovery history. A trace routes to existing verification/recovery/Fault.
-Unreadable/malformed is not absence. Valid control row, any current-generation or
+Unreadable/malformed is not absence. (optlink-4.9) D244 (CREATION-SCOPE §5/§5.1) is the only
+exception to the valid-control-row exclusion, and D246 (§5.2) the only exception to the canonical
+UUID trace; both use this same evidence kind. Valid control row, any current-generation or
 activation/receipt trace, corrupt/mismatched current receipt, or unknown origin after
 a current creator attempt excludes the exception. Receipt absence alone does not
 reclassify a current creation: original intake/lineage is checked under the owner.
@@ -369,3 +375,18 @@ ResultReceived confirms original private source acceptance. Until then keep resu
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
 reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+
+## optlink-4.9 engine loss holding the original bootstrap
+
+[ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) is normative. Detach seals admission only; native
+BootstrapIoOwner (ReservedNoIo/ActiveIo/IoDrained) binds the capability to the actual
+storage lease admitted BEFORE first I/O (optional `controlBootstrap` on existing storage
+dbConnect/dbBorrow, first admit proven on the same engine's BinaryMessenger identity).
+Native DetachedBootstrapDrained CAS-removes it after real release; B continues in the same
+process/epochs and waits through ONE wake-only lifecycle method awaitBootstrapAvailability
+(channel 12→13, business24/case60 unchanged; control wire0 was never the goal). Source-lost
+root disposition needs positive bootstrap coverage (rows0 is not sufficient); L1 closes
+under it with D240's optional signed ticket `purpose:"bootstrap"` (narrows stage to the
+three bootstrap methods; absent=UNKNOWN; old signed bytes unchanged). The waiter carries a
+gateway waiterId; a lost reply re-observes the same retained outcome. D221 sources bind
+every phase's owner by controlRecoverySource=sourceCheckId before its first I/O (R1 table).

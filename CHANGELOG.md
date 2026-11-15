@@ -1,3 +1,9 @@
+## 2026-11-15 — 동결 계약 optlink-4.9 반입
+
+- 계약 b7017413(optlink-4.9 동결: 4.6 통지·4.7 OWNER·4.8 engine-orphan·4.9 생성 범위·D244~D246)을 통합에 병합했다. 충돌은 없었고, 생성 schema는 동결본과 동등하다(parity PASS). 검사 도구 2종도 통과했다.
+- 시험 프로필 고정값을 동결본(optlink-4.9, FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE)으로 올렸다. 정책 2개·60개 사례·iOS 연기 13건은 그대로 확인한다. 출고 승인 표식은 L1 미해결과 CREATION-SCOPE의 미실행 항목(출고 차단) 때문에 계속 false다.
+- 동결 대기로 실패하던 waiter 9건(Busy 포함)과 purpose 2건이 녹색이다. control·4.6·barrier·C2 P3 묶음 273건이 통과했다(Kotlin c520a4d9 host).
+
 ## 2026-11-15 — C2 P3 finish 시험을 실제 host ready로
 
 - 시험 mock이 worker `ready`에 null을 돌려줘서, 공유 finish encoder가 원 worker ready를 다시 확인하는 단계에서 멈췄다. 그래서 extra close·증명 없음·finish 1회 경로가 실제로는 한 번도 실행되지 않았다. 실제 host의 worker session과 ready·finish 응답을 쓰도록 바꿨다. 제품 순서는 그대로다.
