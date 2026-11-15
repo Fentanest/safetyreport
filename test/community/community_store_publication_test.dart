@@ -133,6 +133,11 @@ void main() {
         .setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
           seen.add(call);
           if (call.method == 'dbPublishNoReplace') return 'published';
+          if (call.method == 'dbEnsureDatabaseParent') {
+            // Native creates the app's databases directory (9cb3d2ee DB-parent entry).
+            Directory((call.arguments as Map)['path'] as String).createSync(recursive: true);
+            return true;
+          }
           if (call.method == 'dbResolve') {
             final p = (call.arguments as Map)['path'] as String;
             return {'path': p, 'family': ''};
@@ -175,6 +180,10 @@ void main() {
               final path = (call.arguments as Map)['path'] as String;
               return {'path': path, 'family': ''};
             case 'transferCommunityOpenAllowed':
+              return true;
+            case 'dbEnsureDatabaseParent':
+              // Native creates the app's databases directory (9cb3d2ee DB-parent entry).
+              Directory((call.arguments as Map)['path'] as String).createSync(recursive: true);
               return true;
             case 'dbPublishNoReplace':
               throw PlatformException(
