@@ -87,6 +87,13 @@ class NativeWorkLogsNeutralTest {
         w.scheduleRow("checkpoint")
         assertEquals("present",w.worklogs())
     }
+    @Test fun scheduleCategoryWithNonScheduleStageIsTrace()=World().use {w ->
+        val codes=JSONObject(w.app.assets.open("diagnostics-v1/codes.json").bufferedReader().use {it.readText()})
+        val store=NativeWorkLogStore(File(w.root,"work_logs"),codes,installId=uuid(),context=w.app)
+        val h=store.begin("unbound","unbound",null,"schedule","auth","2.7.5","test-producer")
+        store.finish(h["execution_id"] as String,"not_eligible",JSONObject().put("succeeded",1))
+        assertEquals("present",w.worklogs())
+    }
     @Test fun uploadRowStaysTrace()=World().use {w ->
         val codes=JSONObject(w.app.assets.open("diagnostics-v1/codes.json").bufferedReader().use {it.readText()})
         val store=NativeWorkLogStore(File(w.root,"work_logs"),codes,installId=uuid(),context=w.app)
