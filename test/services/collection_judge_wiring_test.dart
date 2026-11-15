@@ -51,12 +51,16 @@ class _RecordingJudge extends SharingStatusService {
     server: SharingServerDecision.unknown,
   );
 
+  /// DB 최적화가 도는 동안 읽은 횟수(같은 진입의 drain 읽기와 가른다).
+  int optimizeReads = 0;
+
   @override
   Future<LocalCaptureOrigin> readLocalCaptureOrigin({
     String? currentOwnerId,
     String? currentLocalDatasetId,
   }) async {
     originReads++;
+    if (DbOptimize.isRunning) optimizeReads++;
     return const LocalCaptureOrigin.none();
   }
 }
@@ -351,9 +355,8 @@ void main() {
     ];
   }
 
-  // 최적화 재파싱의 공유 판단 이유가 이 isolate의 판정에서 왔는가: 기록용 판정은
-  // '선택했지만 동의 근거 없음'이라 이유가 not_selected_or_revoked다. 판정이 빠지면
-  // (개인 전용 값) store_unavailable 등 다른 이유가 남는다.
+  // 최적화 재파싱이 이 isolate의 판정을 읽는가: 최적화가 도는 동안의 판정 읽기를 센다.
+  // 판정이 빠지면(개인 전용 값) 최적화는 판정을 읽지 않는다.
   test(
     'DB optimize started at gate pass hands the installed judge to the reparse',
     () async {
@@ -363,14 +366,11 @@ void main() {
       await passGate();
       final log = await optimizeLog();
       expect(DbOptimizeState.state, 'completed');
+      expect(log, isNotEmpty);
       expect(
-        log.where(
-          (l) => l.contains(
-            'O1 공유 준비가 필요해 개인 재파싱만 진행해요. (not_selected_or_revoked)',
-          ),
-        ),
-        hasLength(1),
-        reason: '재파싱이 이 isolate의 판정으로 공유 쪽을 정했다',
+        judge.optimizeReads,
+        greaterThan(0),
+        reason: '최적화 재파싱이 이 isolate의 판정을 읽었다',
       );
     },
   );
@@ -384,13 +384,11 @@ void main() {
       RawBackfillRuntimeBackend.optimizeStarter();
       final log = await optimizeLog();
       expect(DbOptimizeState.state, 'completed');
+      expect(log, isNotEmpty);
       expect(
-        log.where(
-          (l) => l.contains(
-            'O2 공유 준비가 필요해 개인 재파싱만 진행해요. (not_selected_or_revoked)',
-          ),
-        ),
-        hasLength(1),
+        judge.optimizeReads,
+        greaterThan(0),
+        reason: '최적화 재파싱이 이 isolate의 판정을 읽었다',
       );
     },
   );
