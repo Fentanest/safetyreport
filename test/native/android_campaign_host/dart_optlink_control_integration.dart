@@ -37,12 +37,14 @@ import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/normal_writer.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/worker_finish.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
 
 import '../../support/control_v2_int14_harness.dart';
 import '../../support/sharing_fixture.dart';
@@ -306,6 +308,350 @@ void main() {
 
   Future<int> settleAccepted() async =>
       Int14Host.laneCursors(await host.snapshot(), 'settle')['acceptedThrough']!;
+
+  // Golden 15: unselected phone. CONTROL-side reading of the five golden
+  // entrances — every entrance that could touch sharing is driven through a
+  // real product gate, plus one real personal unit through the personal
+  // admission gate (personal work needs no sharing). Mapping (explicit):
+  //   startup → AuthProductLifecycle.ensureInstalled (real M1f bootstrap reg)
+  //   resume → AuthProductLifecycle.start
+  //   personal_notification → SyncOperationAdmission.runPersonal (personal gate)
+  //   old_shared_work → legacy shared worker finish attempt (real worker path)
+  //   personal_secure_reset → scope re-install after reset + gate re-check
+  // Full notification/worker-dispatch app entries need app channels and are
+  // out of this harness; the gates they must pass are all exercised here.
+  test(
+    'case15 unselected_phone_all_three_native_gates',
+    () async {
+      await withHost(() async {
+        int14GoldenExpects(15);
+        sqfliteFfiInit();
+        SharedPreferences.setMockInitialValues({});
+        var opens = 0;
+        var serverQueries = 0;
+        final nativeCalls = <String>[];
+        AuthControlWiring.invoker = (method, args) async {
+          nativeCalls.add(method);
+          return host.process.invoke(method, args);
+        };
+        final directory = await Directory.systemTemp.createTemp('int14-w15-');
+        CommunityStore? store;
+        CommunityStore? personalStore;
+        const channel =
+            MethodChannel('com.fentanest.mysafetyreport/community_work');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        Future<void> installUnselectedScope() async {
+          await installSharingScope(
+            store: store,
+            requireFreshSharing: () async {
+              serverQueries++;
+              throw StateError('must_not_query_server');
+            },
+            dbOwner: () async => null,
+            sessionFingerprint: () async => null,
+          );
+          final sharing = SharingScope.service!;
+          AuthControlSharing.bind(
+            service: sharing,
+            mayQueryServer: sharing.mayQueryServer,
+            isSharingActive: sharing.isSharingActive,
+          );
+        }
+
+        try {
+          OwnershipBroker.resetEngineForTest();
+          store = await CommunityStore.open(
+            path: '${directory.path}/community.db',
+            factory: databaseFactoryFfi,
+          );
+          await installUnselectedScope();
+          registerM1fAuthProduct(
+            openStore: () async {
+              opens++;
+              throw StateError('must_not_open');
+            },
+          );
+          bool sharingNotAllowed(Object e) =>
+              e is AuthFenceWait && e.code == 'sharing_not_allowed';
+          // 1. startup. 2. resume.
+          await expectLater(
+            AuthProductLifecycle.ensureInstalled(),
+            throwsA(predicate(sharingNotAllowed)),
+          );
+          await expectLater(
+            AuthProductLifecycle.start(readSession: () async => null),
+            throwsA(predicate(sharingNotAllowed)),
+          );
+          expect(opens, 0, reason: 'golden bootstrapCount: 0');
+          expect(nativeCalls, isEmpty);
+          expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+          // 3. personal_notification: one real personal unit, no sharing.
+          personalStore = await CommunityStore.open(
+            path: '${directory.path}/personal.db',
+            factory: databaseFactoryFfi,
+          );
+          await personalStore.db.execute(
+            'CREATE TABLE personal_probe(k TEXT PRIMARY KEY)',
+          );
+          final personalResult = await SyncOperationAdmission.runPersonal(
+            () async {
+              await personalStore!.db.insert('personal_probe', {'k': 'p1'});
+              return 'done';
+            },
+            'busy',
+            openStore: () async => personalStore!,
+          );
+          expect(personalResult, 'done');
+          expect(
+            await personalStore.db.query('personal_probe'),
+            hasLength(1),
+            reason: 'golden personalWorkCompleted: 1',
+          );
+          // 4. old_shared_work: a legacy finish attempt on the unselected
+          // broker completes only as UNUSED (same as case28) — no owned work
+          // exists to complete, no root is created, nothing attaches.
+          var finishes = 0;
+          final packets = <Map<String, Object?>>[];
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'finish') {
+              finishes++;
+              packets.add(Map<String, Object?>.from(call.arguments as Map));
+            }
+            return host.process.command({
+              'op': 'worker.${call.method}',
+              if (call.arguments != null) 'args': call.arguments,
+            });
+          });
+          final workerBroker = OwnershipBroker();
+          await host.process.command({
+            'op': 'new_session',
+            'kind': 'worker',
+            'task': 'community-upload-wake-v3',
+          });
+          workerBroker.observeWorkerReady(
+            (await channel.invokeMapMethod<String, Object?>('ready'))!,
+          );
+          final worker = workerBroker.bindWorkerSession(WorkerMode.legacy)!;
+          expect(
+            await sendWorkerFinish(
+              channel,
+              worker,
+              const OwnedDispatchOutcome('executed'),
+              broker: workerBroker,
+            ),
+            OwnedWorkerFinishState.sent,
+          );
+          expect(finishes, 1);
+          expect(
+            (packets.single['completion'] as Map)['control'],
+            'unused',
+          );
+          expect(
+            Int14Host.intField(await host.snapshot(), 'rootCount'),
+            -1,
+            reason: 'no root created for unselected work',
+          );
+          // 5. personal_secure_reset: fresh scope, gates still closed.
+          SharingScope.resetForTest();
+          AuthControlSharing.unbind();
+          await installUnselectedScope();
+          await expectLater(
+            AuthProductLifecycle.ensureInstalled(),
+            throwsA(predicate(sharingNotAllowed)),
+          );
+          expect(opens, 0, reason: 'golden bootstrapCount: 0');
+          // End-state projections.
+          expect(serverQueries, 0, reason: 'golden http206Count: 0');
+          final snap = await host.snapshot();
+          expect(snap['rows'], isNull,
+              reason: 'golden nativeAttachDbRows: 0');
+          expect(
+            host.process.directory.listSync().whereType<File>().where(
+                  (f) => f.path.endsWith('.db'),
+                ),
+            isEmpty,
+            reason: 'golden nativeAttachDbRows: 0',
+          );
+          expect(
+            nativeCalls,
+            isEmpty,
+            reason: 'golden sharedWorkScheduled: 0 (no shared worker work)',
+          );
+        } finally {
+          messenger.setMockMethodCallHandler(channel, null);
+          AuthControlSharing.unbind();
+          SharingScope.resetForTest();
+          AuthCommitFenceBindings.productBootstrap = null;
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthControlWiring.invoker = null;
+          OwnershipBroker.resetEngineForTest();
+          if (store != null && store.db.isOpen) {
+            await CommunityStore.closeForTest(store.path);
+          }
+          if (personalStore != null && personalStore.db.isOpen) {
+            await CommunityStore.closeForTest(personalStore.path);
+          }
+          await directory.delete(recursive: true);
+        }
+      });
+    },
+  );
+
+  // Golden 16: selected phone without active consent. Preparation installs
+  // (authPreparationCount 1) on may-query alone; the business and normal
+  // entries refuse without active sharing; one server check runs with no
+  // recursion and schedules nothing.
+  test(
+    'case16 auth_preparation_does_not_require_active_consent',
+    () async {
+      await withHost(() async {
+        int14GoldenExpects(16);
+        sqfliteFfiInit();
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.sharingSelected: true,
+        });
+        var opens = 0;
+        var freshCalls = 0;
+        var recursion = 0;
+        var depth = 0;
+        final nativeCalls = <String>[];
+        AuthControlWiring.invoker = (method, args) async {
+          nativeCalls.add(method);
+          return host.process.invoke(method, args);
+        };
+        final directory = await Directory.systemTemp.createTemp('int14-w16-');
+        CommunityStore? store;
+        try {
+          OwnershipBroker.resetEngineForTest();
+          store = await CommunityStore.open(
+            path: '${directory.path}/community.db',
+            factory: databaseFactoryFfi,
+          );
+          await store.setMeta('db_incarnation', _database);
+          await store.db.execute(AuthCommitFence.schema);
+          await store.db.insert('auth_authority', {
+            'id': 1,
+            'format_version': 1,
+            'db_incarnation': _database,
+            'auth_generation': 1,
+            'phase': 'stable',
+            'owner_id': 'A',
+            'login_instance': 'A-1',
+          });
+          await installSharingScope(
+            store: store,
+            requireFreshSharing: () async {
+              freshCalls++;
+              depth++;
+              if (depth > 1) recursion++;
+              try {
+                await Future<void>.delayed(Duration.zero);
+                return const GateState(
+                  state: 'consent_required',
+                  canEnter: false,
+                );
+              } finally {
+                depth--;
+              }
+            },
+            dbOwner: () async => null,
+            sessionFingerprint: () async => null,
+          );
+          final sharing = SharingScope.service!;
+          AuthControlSharing.bind(
+            service: sharing,
+            mayQueryServer: sharing.mayQueryServer,
+            isSharingActive: sharing.isSharingActive,
+          );
+          registerM1fAuthProduct(
+            openStore: () async {
+              opens++;
+              return store!;
+            },
+          );
+          await AuthProductLifecycle.ensureInstalled();
+          expect(opens, 1, reason: 'golden authPreparationCount: 1');
+          expect(
+            freshCalls,
+            0,
+            reason: 'preparation must not query the server',
+          );
+          expect(AuthCommitFenceBindings.sessionTransitions, isNotNull);
+          // The shared business entry refuses without active sharing.
+          var bodies = 0;
+          await expectLater(
+            AuthCommitFenceBindings.businessUnits!.withUnit(
+              _database,
+              (_) async {
+                bodies++;
+              },
+            ),
+            throwsA(
+              predicate(
+                (Object e) =>
+                    e is AuthFenceWait && e.code == 'sharing_not_allowed',
+              ),
+            ),
+          );
+          expect(bodies, 0, reason: 'golden sharedBusinessCount: 0');
+          // Each gate evaluates the server decision at most once: the
+          // business refusal above queried once, preparation queried zero
+          // times (asserted above).
+          expect(freshCalls, 1);
+          // The normal writer entry refuses the same way.
+          var normalBodies = 0;
+          await expectLater(
+            NormalV3Writer.run(
+              store: store,
+              sharing: sharing,
+              owner: 'A',
+              readSession: () async => null,
+              body: (_) async {
+                normalBodies++;
+              },
+            ),
+            throwsA(
+              predicate(
+                (Object e) =>
+                    e is V3Failure && e.code == 'sharing_not_allowed',
+              ),
+            ),
+          );
+          expect(normalBodies, 0, reason: 'golden normalJsonCount: 0');
+          // Explicit server checks, one evaluation each, no recursion,
+          // still inactive, nothing scheduled.
+          final decision = await sharing.check();
+          expect(decision.server, SharingServerDecision.denied);
+          expect(freshCalls, 3);
+          expect(recursion, 0, reason: 'golden serverCheckRecursion: 0');
+          expect(await sharing.isSharingActive(), isFalse);
+          expect(freshCalls, 4);
+          expect(recursion, 0, reason: 'golden serverCheckRecursion: 0');
+          expect(
+            nativeCalls.where(
+              (m) => m == 'finishOwnedScope' || m == 'worker.finish',
+            ),
+            isEmpty,
+            reason: 'golden sharedWorkScheduled: 0',
+          );
+        } finally {
+          AuthControlSharing.unbind();
+          SharingScope.resetForTest();
+          AuthCommitFenceBindings.productBootstrap = null;
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthControlWiring.invoker = null;
+          OwnershipBroker.resetEngineForTest();
+          if (store != null && store.db.isOpen) {
+            await CommunityStore.closeForTest(store.path);
+          }
+          await directory.delete(recursive: true);
+        }
+      });
+    },
+  );
 
   test('case17 release_stop_reply_loss_retains_original_cleanup', () async {
     await withHost(() async {
@@ -2508,20 +2854,6 @@ void main() {
       }
     });
   });
-
-  for (final entry in const [
-    (15, 'unselected_phone_all_three_native_gates',
-        'NOT_IMPLEMENTED(통합 뒤 실행): 실제 FLOW SharingStatusService의 미선택 판정 + '
-        'lazy attach 배선 필요 — FLOW 갈래 소유이므로 이 브랜치로 가져오지 않음'),
-    (16, 'auth_preparation_does_not_require_active_consent',
-        'NOT_IMPLEMENTED(통합 뒤 실행): 실제 FLOW 서비스의 mayQueryServer/isSharingActive '
-        '구분 + typed-v2 위 auth 준비 제품 경로 필요 — FLOW 갈래 소유이므로 이 브랜치로 가져오지 않음'),
-  ]) {
-    test('case${entry.$1} ${entry.$2}', () {
-      int14GoldenExpects(entry.$1);
-      markTestSkipped(entry.$3);
-    });
-  }
 
   test(
     'case44 normal and db-observed root lifetimes close cleanly',
