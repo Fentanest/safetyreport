@@ -1,3 +1,10 @@
+## 2026-11-15 — 4.6 완료 진행을 실제 native 우편함과 실제 Dart source로 시험
+
+- Kotlin 갈래 c5ccbd25로 만든 host의 실제 serial 대기열·우편함(revision, 종결 결과 고정, 250ms→1s→5s 전달 만료, ACK 대조)을 실제 Dart worker·foreground 처리기에 이어 붙였다. 시험 쪽은 plugin이 하는 한 단계(이벤트를 Dart 처리기에 넘기고 그 ACK를 같은 전달의 native callback으로 돌려주기)만 대신하고, revision·결과·Pending·대기열 수는 만들지 않는다.
+- worker 4경우(응답 보류 뒤 늦은 오류, 응답·캐시 재응답 유실 뒤 Pending, 재시도까지 유실된 idle Pending, RPC 먼저 도착)와 foreground 1경우: 루트 닫힘 → finishPayload 저장 → 실제 serial로 Pending → 바뀐 packet 거절 → 실제 대기열 진행 → 첫 finishReply 저장 뒤 응답 유실, 이어서 종결 이벤트 미전달(callback 매달림)·ACK 유실·ResultReceived 유실을 거쳐 수신1·종결1, packet 하나, 전달 재시도로 revision 증가0, 수신 뒤 finish 재발행0을 확인했다. 3회 연속 5건 통과.
+- 시험 연결 도구 `ControlV2NativeProcess`가 host의 시험 제어 응답(`testOp`)을 일반 RPC 응답과 따로 받도록 했다(보류된 RPC 뒤에서도 serial 해제 가능). 일반 응답 순서는 그대로다.
+- 변이: Received 뒤 결과 미적용, worker 종결 전달이 finish 재시도를 예약 — 둘 다 검출 후 복원.
+
 ## 2026-11-15 — 남은 R8의 typed 관측·wire 요구 이식
 
 - 기존 bootstrap source의 원 request와 actual future를 읽기 전용으로 관찰한다. pre-grant에는 I/O slot을 만들지 않고, 실제 source가 등록된 동안 premature completion을 막는다. ACK와 실제 I/O 끝의 수명을 분리했다.
