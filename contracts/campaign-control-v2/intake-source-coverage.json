@@ -1171,6 +1171,13 @@
       "references": [
         "V275:lib/services/background_login_check.dart:403"
       ]
+    },
+    {
+      "locator": "noBackup/secure_storage_unreadable_starts (decimal count of consecutive app starts whose secure-storage readiness ended unavailable; D256 escape, correction E2)",
+      "reason": "local readiness counter of this installation: no account, sharing, consent, link or binding content; written and cleared only by the secure-storage readiness gate before T2; never transfers (noBackup), never a trace, never Absent proof",
+      "references": [
+        "K:android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:74"
+      ]
     }
   ],
   "auditedHeads": {
@@ -1373,7 +1380,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "32e70bae6fb0f454342b7a108467540cee885c26008466b2fe0b10e0615ff6c1",
+    "documentSha256": "02906e08e2e106dd8452560772f61782e0f023fc06548ba04ecd9d6e72a2c557",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1666,7 +1673,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "cbc29c012f844acd2c2240f2d80154f984d096d2a7d4cffd5b6e4b07148087ff",
+        "sha256": "2e22aec2439deb6097dc92650b9a2efd5a3e618ab26178cb17d3df86f2394da8",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],

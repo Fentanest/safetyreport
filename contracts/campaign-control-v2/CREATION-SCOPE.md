@@ -489,9 +489,13 @@ prefs keep transferring as today (no contract change).
   (secure-storage readiness, Android; correction E1, D256 review P1) "undecryptable" only on deterministic
   evidence: permanent inspection reasons; missingKeyMaterial with the KeyStore read and no key; values failing
   after the plugin initialized — otherwise retry-only (nothing deleted, AuthStorageWait unchanged); (correction E2)
-  after the same not-established failure persisted across two app starts and a failed recheck, the user may
+  after the same not-established failure persisted across two app starts (counted in the no-backup file
+  `secure_storage_unreadable_starts`, which never transfers; cleared by a ready read) and a failed recheck — the
+  two starts are the filter that matters, the recheck has no time bound — the user may
   explicitly choose to delete the plugin's own files of this namespace (never automatic, never the report DB or
-  app settings). After
+  app settings); at the moment of that choice the store is re-checked — readable now → nothing deleted;
+  deterministic evidence established then → only the D256 minimum; the plugin already initialized → nothing
+  deleted; Android only. After
   explicit user confirmation the reset deletes only that scope (the plugin's own files of its storage
   namespace, or the failing keys by name) — never the report DB, app prefs or other stores. An
   undecryptable community session can be neither used nor logged out on this phone: deleting it is

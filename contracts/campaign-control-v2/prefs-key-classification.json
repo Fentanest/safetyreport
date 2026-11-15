@@ -4,7 +4,7 @@
   "document": "CREATION-SCOPE.md §6 T2/T3 (D248), catalog prefs.shared_access (D249)",
   "scan": {
     "tool": "tool/prefs_key_inventory.py",
-    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD, and the in-flight release branches feat/optlink-owner 37f51008, feat/optlink-flow 89ff131d, hotfix/2.7.6-upload f50b7a1c, feat/optlink-backfill-scope 3497c85c, fix/engine-orphan-dart ef7a4bbb and 073f7afc (E2)",
+    "revisions": "every release tag v1.0.1..v2.7.5, integration 30ad44d6, contract branch HEAD, and the in-flight release branches feat/optlink-owner 37f51008, feat/optlink-flow 89ff131d, hotfix/2.7.6-upload f50b7a1c, feat/optlink-backfill-scope 3497c85c, fix/engine-orphan-dart ef7a4bbb and 073f7afc and a9c1c80f (E2)",
     "rule": "every key/pattern the scan finds in ANY scanned revision is listed here; the validator re-scans the working tree and fails on any unlisted key, pattern, unresolved call site or native prefs file"
   },
   "classes": {
@@ -971,7 +971,7 @@
       "key": "secureStorageUnreadableStarts",
       "match": "exact",
       "class": "app",
-      "reason": "보안 저장소 확인 불가로 끝난 연속 앱 시작 횟수(D256 탈출구, 정상으로 읽히면 지움, 값은 횟수뿐)",
+      "reason": "073f7afc에만 있던 앱 prefs 위치(기기 이전 때 따라가는 문제로 E2에서 noBackup 파일 secure_storage_unreadable_starts로 옮김). 그 판의 분류로만 남김",
       "sites": [
         "lib/services/app_prefs_keys.dart:29@073f7afc",
         "lib/services/secure_storage_migration.dart:238@073f7afc"
@@ -1367,6 +1367,8 @@
         "exact:setup_progress.last",
         "exact:setup_progress.rejected",
         "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_recovery_confirmed_v1",
+        "exact:sharing_recovery_grant_v1",
         "exact:sharing_selected_v1",
         "exact:user_action.gate_action",
         "exact:user_action.items",
@@ -1408,6 +1410,8 @@
         "exact:setup_progress.last",
         "exact:setup_progress.rejected",
         "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_recovery_confirmed_v1",
+        "exact:sharing_recovery_grant_v1",
         "exact:sharing_selected_v1",
         "exact:user_action.gate_action",
         "exact:user_action.items",
