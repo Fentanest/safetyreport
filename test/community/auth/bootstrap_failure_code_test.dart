@@ -30,6 +30,14 @@ const creationRefusalReasons = [
   'sql_activation_unconfirmed',
   'native_already_bound',
   'native_bound_other_db',
+  // CREATION-SCOPE §5 legacy adoption gateway (D265).
+  'legacy_transferred',
+  'legacy_transfer_unresolved',
+  'legacy_quarantine_in_progress',
+  'legacy_trace_present',
+  'legacy_read_unreadable',
+  'legacy_read_malformed',
+  'legacy_native_intake_unavailable',
 ];
 
 void main() {

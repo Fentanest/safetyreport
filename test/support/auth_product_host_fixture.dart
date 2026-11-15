@@ -25,10 +25,19 @@ final class AuthProductHostFixture {
     return host.invoke(method, args);
   }
 
-  static Future<AuthProductHostFixture> createUnbound() async {
-    final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+  static Future<AuthProductHostFixture> createUnbound() =>
+      _start('SR_CONTROL_V2_HOST');
+
+  /// The actual Android-channel host (real CampaignControl plugin under Robolectric, built by
+  /// test/native/android_campaign_host/build_recovery_host.py). Needed where the call goes through the plugin
+  /// channel itself, such as `recoverControl`, which the JDBC v2 host does not route.
+  static Future<AuthProductHostFixture> createUnboundAndroidChannel() =>
+      _start('SR_CONTROL_RECOVERY_HOST');
+
+  static Future<AuthProductHostFixture> _start(String variable) async {
+    final executable = Platform.environment[variable];
     if (executable == null || !File(executable).existsSync()) {
-      throw StateError('actual_native_host_required');
+      throw StateError('actual_native_host_required: $variable');
     }
     return AuthProductHostFixture._(
       await ControlV2NativeProcess.start(executable),

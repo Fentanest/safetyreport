@@ -105,6 +105,7 @@ class RuntimeDiagnostics {
   }
 
   static const _methods = {
+    'recoverControl',
     'status',
     'processIncarnation',
     'issueIntentTicket',
@@ -248,6 +249,14 @@ class RuntimeDiagnostics {
     'sql_activation_unconfirmed',
     'native_already_bound',
     'native_bound_other_db',
+    // CREATION-SCOPE §5 legacy adoption gateway 거절 사유(D265, legacyAdoptionRefusalReason).
+    'legacy_transferred',
+    'legacy_transfer_unresolved',
+    'legacy_quarantine_in_progress',
+    'legacy_trace_present',
+    'legacy_read_unreadable',
+    'legacy_read_malformed',
+    'legacy_native_intake_unavailable',
     'deferred_start_failed',
     'raw_backfill_retry_failed',
     'raw_backfill_wake_schedule_failed',

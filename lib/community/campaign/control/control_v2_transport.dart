@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
+import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'completion_progress_types.dart';
 import '../../diagnostics/runtime_diagnostics.dart';
@@ -532,6 +533,21 @@ final class ControlV2Transport {
       throw const ControlV2ProtocolError('bootstrap_waiter_binding');
     }
     return BootstrapAvailability._(waiterId, generation);
+  }
+
+  /// `recoverControl` observe (CREATION-SCOPE §5): the native recovery state and its immutable original
+  /// `nativeIntake` snapshot (the 4 native intake read keys, or null while no original inspection is ready).
+  /// Read-only: it authorizes nothing and never approves a candidate. The D228-family adoption judgment reads
+  /// the native intake only from this original observation, never from a caller bool.
+  Future<ControlRecoveryReply> observeRecovery() async {
+    if (_completionSealed || (_admissionSealed && _identity == null)) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw('recoverControl', {
+      'protocol': 2,
+      'action': 'observe',
+    }, 'recoveryReply');
+    return ControlRecoveryReply.fromWire(reply);
   }
 
   Future<Map<String, Object?>> status() async {
