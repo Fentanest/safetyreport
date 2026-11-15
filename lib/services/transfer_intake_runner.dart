@@ -23,11 +23,31 @@ import 'transfer_family.g.dart';
 import 'transfer_intake.dart';
 
 class TransferIntakeOutcome {
-  const TransferIntakeOutcome(this.decision, {this.failure});
+  const TransferIntakeOutcome(
+    this.decision, {
+    this.failure,
+    this.evidence,
+    this.manifestIncarnations = const [],
+    this.manifestFailure,
+  });
   final TransferDecision decision;
 
   /// The T2 read or the T3 step that failed (kept as is; never folded into "not transferred").
   final Object? failure;
+
+  /// The evidence the decision was made from (null when it could not be read;
+  /// the decision is TransferUnresolved then). The D246 gateway input.
+  final TransferEvidence? evidence;
+
+  /// The recorded incarnation of every complete quarantine manifest
+  /// (`transferManifestIncarnations` wire values), read next to the decision
+  /// and never re-read later. Only filled when the evidence names a complete
+  /// quarantine; a transport failure lands in [manifestFailure] and the
+  /// community side stays open (legacy-adoption input only, not a T2/T3 fault).
+  final List<Object?> manifestIncarnations;
+
+  /// The manifest read itself failed: D246 cannot compare, with this cause.
+  final Object? manifestFailure;
 
   /// False while a transfer quarantine could not finish: the community side stays closed this session.
   bool get communityAllowed => failure == null;
@@ -124,6 +144,21 @@ class TransferIntakeRunner {
       );
     }
     final decision = decideTransfer(evidence);
+    // D246 lineage input, read next to the decision (never re-read later):
+    // every complete manifest's recorded incarnation. A failed read is kept
+    // as a failure for the gateway (D246 rejects without it); it never
+    // closes the community side and never becomes Absent.
+    List<Object?> manifests = const [];
+    Object? manifestFailure;
+    if (evidence.quarantine == TransferQuarantineState.complete) {
+      try {
+        final raw = await _transfer(TransferChannel.manifestIncarnations);
+        if (raw is! List) throw StateError('transfer_manifest_incarnations');
+        manifests = List<Object?>.from(raw);
+      } catch (error) {
+        manifestFailure = error;
+      }
+    }
     try {
       switch (decision) {
         case TransferredIn(:final route, :final content):
@@ -147,9 +182,20 @@ class TransferIntakeRunner {
           break;
       }
     } catch (error) {
-      return TransferIntakeOutcome(decision, failure: error);
+      return TransferIntakeOutcome(
+        decision,
+        failure: error,
+        evidence: evidence,
+        manifestIncarnations: manifests,
+        manifestFailure: manifestFailure,
+      );
     }
-    return TransferIntakeOutcome(decision);
+    return TransferIntakeOutcome(
+      decision,
+      evidence: evidence,
+      manifestIncarnations: manifests,
+      manifestFailure: manifestFailure,
+    );
   }
 
   Future<void> _moveRecordReset(SharedPreferences prefs, String id) async {

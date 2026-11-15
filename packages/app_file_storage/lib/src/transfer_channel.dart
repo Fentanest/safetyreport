@@ -11,6 +11,7 @@ abstract final class TransferChannel {
   static const fenceCommunity = 'transferFenceCommunity';
   static const releaseCommunityFence = 'transferReleaseCommunityFence';
   static const communityOpenAllowed = 'transferCommunityOpenAllowed';
+  static const manifestIncarnations = 'transferManifestIncarnations';
 
   static const Map<String, Set<String>> argumentKeys = {
     evidence: {'sharedFiles'},
@@ -21,6 +22,7 @@ abstract final class TransferChannel {
     fenceCommunity: {},
     releaseCommunityFence: {},
     communityOpenAllowed: {},
+    manifestIncarnations: {},
   };
 
   /// The arguments for [method], checked against [argumentKeys]: an unknown method, a missing or an extra key is a

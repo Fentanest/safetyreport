@@ -150,6 +150,27 @@ class TransferQuarantineTest {
         assertEquals(incarnation, TransferQuarantine.manifestIncarnations(app).single().getString("value"))
     }
 
+    @Test fun manifestIncarnationsChannelReadsEveryCompleteManifestWithoutWriting() {
+        copyOldPhone()
+        // No quarantine: an empty list, through the real channel entry (null and map both mean "no arguments").
+        assertTrue((TransferQuarantine.call(app, "transferManifestIncarnations", null) as List<*>).isEmpty())
+        assertTrue((TransferQuarantine.call(app, "transferManifestIncarnations", emptyMap<String, Any>()) as List<*>).isEmpty())
+        assertEquals(emptySet<String>(), TransferQuarantine.argumentKeys["transferManifestIncarnations"])
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        TransferQuarantine.move(app, id)
+        TransferQuarantine.recordKeys(app, id, keysV2(id))
+        TransferQuarantine.complete(app, id)
+        val wires = TransferQuarantine.call(app, "transferManifestIncarnations", null) as List<*>
+        assertEquals(1, wires.size)
+        val entry = wires.single() as Map<*, *>
+        assertEquals(setOf("state", "value", "reason"), entry.keys)
+        assertEquals("present", entry["state"]); assertEquals(incarnation, entry["value"]); assertEquals("read", entry["reason"])
+        // Read-only: the manifest still parses and is still complete (no state touched by the read).
+        val dir = File(File(app.noBackupFilesDir, TransferQuarantine.NAMESPACE), id)
+        assertEquals("complete", TransferQuarantine.parse(File(dir, "manifest.json").readText(), id).getString("state"))
+    }
+
     @Test fun crashAfterManifestOrMidMoveResumesTheSameQuarantine() {
         copyOldPhone()
         val id = UUID.randomUUID().toString()

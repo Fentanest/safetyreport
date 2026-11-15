@@ -6,6 +6,9 @@ import 'dart:io' show File;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
+import 'package:safetyreport/services/legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/transfer_family.g.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
@@ -418,6 +421,82 @@ void main() {
         notReleased.communityAllowed,
         isFalse,
         reason: 'an unreleased fence keeps the community side closed',
+      );
+    },
+  );
+
+  test(
+    'complete quarantine: the outcome keeps the decided evidence and the manifest records read next to it',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      const manifests = [
+        {'state': 'absent', 'value': null, 'reason': 'noSharedDb'},
+      ];
+      answer = (m) => switch (m) {
+        'transferEvidence' => _evidence(
+          decisive: 'present',
+          quarantine: {'state': 'complete', 'id': _id, 'phase': null},
+        ),
+        'transferManifestIncarnations' => manifests,
+        _ => null,
+      };
+      final out = await runner().run();
+      expect(out.decision, isA<NotTransferred>());
+      expect(out.failure, isNull);
+      expect(out.communityAllowed, isTrue);
+      expect(out.evidence, isNotNull);
+      expect(out.evidence!.quarantine, TransferQuarantineState.complete);
+      expect(out.manifestIncarnations, manifests);
+      expect(out.manifestFailure, isNull);
+      expect(calls, [
+        'transferFenceCommunity',
+        'transferEvidence',
+        'transferManifestIncarnations',
+        'transferReleaseCommunityFence',
+      ]);
+      expect(args[2], isEmpty, reason: 'no-argument call is still a map');
+      // The outcome feeds the adapter directly (no re-read): D246 sees absent.
+      final transfer = legacyTransferEvidenceFromF6(
+        decision: out.decision,
+        evidence: out.evidence,
+        manifestIncarnations: out.manifestIncarnations,
+        manifestFailure: out.manifestFailure,
+      );
+      expect(
+        (transfer.quarantine as CompleteQuarantineManifests).incarnationsRead,
+        RecoveryIntakeReadStatus.absent,
+      );
+    },
+  );
+
+  test(
+    'a failing manifest read keeps the community open but rejects D246',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      answer = (m) => switch (m) {
+        'transferEvidence' => _evidence(
+          quarantine: {'state': 'complete', 'id': _id, 'phase': null},
+        ),
+        'transferManifestIncarnations' => throw PlatformException(
+          code: 'FILE_STORAGE',
+        ),
+        _ => null,
+      };
+      final out = await runner().run();
+      expect(out.communityAllowed, isTrue, reason: 'legacy-adoption input only');
+      expect(out.manifestFailure, isA<PlatformException>());
+      expect(out.manifestIncarnations, isEmpty);
+      final transfer = legacyTransferEvidenceFromF6(
+        decision: out.decision,
+        evidence: out.evidence,
+        manifestIncarnations: out.manifestIncarnations,
+        manifestFailure: out.manifestFailure,
+      );
+      expect(
+        (transfer.quarantine as CompleteQuarantineManifests).incarnationsRead,
+        RecoveryIntakeReadStatus.unreadable,
       );
     },
   );

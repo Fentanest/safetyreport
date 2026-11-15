@@ -81,6 +81,12 @@ class PluginTransferDispatchTest {
         assertEquals(null, invoke("transferReleaseCommunityFence", emptyMap<String, Any>()))
     }
 
+    @Test fun manifestIncarnationsDispatchReadsWithoutArguments() {
+        // No quarantine on this device: an empty list through the real plugin + codec.
+        assertTrue((invoke("transferManifestIncarnations", null) as List<*>).isEmpty())
+        assertTrue((invoke("transferManifestIncarnations", emptyMap<String, Any>()) as List<*>).isEmpty())
+    }
+
     @Test fun aWrongArgumentShapeIsATypedErrorThatKeepsItsCause() {
         for ((method, arguments) in listOf(
             "transferQuarantineMove" to null,

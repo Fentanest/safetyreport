@@ -362,6 +362,13 @@ object TransferQuarantine {
         manifests(context).map { it.getJSONObject("sharedDbIncarnation") }
     }
 
+    /** Read-only channel view of [manifestIncarnations] (D246): the recorded incarnation of every quarantine
+     * manifest, oldest first is NOT guaranteed — callers treat the list as a set. A read failure propagates to
+     * Dart (never folded); Dart strict-parses each entry and treats a malformed one as malformed. */
+    fun manifestIncarnationWires(context: Context): JSONArray = synchronized(lock) {
+        JSONArray(manifests(context).map { it.getJSONObject("sharedDbIncarnation") })
+    }
+
     /** JSON → StandardMessageCodec values for the channel. */
     internal fun plain(value: Any?): Any? = when (value) {
         null, JSONObject.NULL -> null
@@ -385,6 +392,7 @@ object TransferQuarantine {
         "transferFenceCommunity" to emptySet(),
         "transferReleaseCommunityFence" to emptySet(),
         "transferCommunityOpenAllowed" to emptySet(),
+        "transferManifestIncarnations" to emptySet(),
     )
 
     fun call(context: Context, method: String, arguments: Any?): Any? {
@@ -409,6 +417,7 @@ object TransferQuarantine {
             "transferFenceCommunity" -> { processFence = true; null }
             "transferReleaseCommunityFence" -> { processFence = false; null }
             "transferCommunityOpenAllowed" -> communityOpenAllowed(context)
+            "transferManifestIncarnations" -> plain(manifestIncarnationWires(context))
             else -> throw IllegalArgumentException("transfer_method")
         }
     }
