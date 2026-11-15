@@ -1,3 +1,7 @@
+> **Current: optlink-4.9 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE).
+> [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
+> (design review re-check 4) are confirmed and normative together with the corrections below.
+
 > **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
 > and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
 > required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.

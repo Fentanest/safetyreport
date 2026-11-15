@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_OWNER_LOCATORS_CREATION_SCOPE'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)

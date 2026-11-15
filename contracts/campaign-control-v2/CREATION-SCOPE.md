@@ -230,7 +230,8 @@ never a Dart-supplied bool, and native rechecks the same fingerprint at the firs
 
 v2.7.5's bootstrap writes exactly one shared-identity value before its verify step: community.db
 `meta.db_incarnation` via `ensureDbIncarnation` (v2.7.5 slice_wiring.dart:51–58, called at
-auth_product_adapters.dart:509 only when native `boundDbUuid` is null). Other meta rows
+auth_product_adapters.dart:509 only when native `boundDbUuid` is null, and from the second v2.7.5
+path `runBootstrapOnly` at slice_wiring.dart:278). Other meta rows
 (schema_version, local_dataset_id, next_revision, dataset_history) come from ordinary store
 open/migration and are already catalog-neutral. EXCLUDED from the D228 traces under D246: only that
 `db_incarnation` value. Everything else stays a trace.
