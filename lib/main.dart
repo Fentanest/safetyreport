@@ -38,6 +38,7 @@ import 'screens/report_list_screen.dart';
 import 'screens/report_management_screen.dart';
 import 'screens/statistics_screen.dart';
 import 'screens/setup_screen.dart';
+import 'services/local_owner/local_owner_identity.dart';
 import 'screens/rebuild_prepare_failure_screen.dart';
 import 'screens/official_account_start_screen.dart';
 import 'screens/notifications_screen.dart';
@@ -288,11 +289,19 @@ Future<void> _mainWithoutWorkLog() async {
 }
 
 class SafetyReportApp extends StatefulWidget {
-  const SafetyReportApp({super.key, this.serverVersionCheck});
+  const SafetyReportApp({
+    super.key,
+    this.serverVersionCheck,
+    this.localOwnerIdentity,
+  });
 
   /// 위젯 테스트에서는 네트워크 없이 버전 검사 결과를 주입한다.
   final Future<ServerConnectionResult> Function(String baseUrl, String apiKey)?
   serverVersionCheck;
+
+  /// 앱이 여는 설정 화면들의 직접 카카오 주인 확인자. 비우면 제품 확인자
+  /// ([DirectKakaoOwner.instance])를 쓴다. 시험은 여기로 가짜를 넣는다.
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   @override
   State<SafetyReportApp> createState() => _SafetyReportAppState();
@@ -590,6 +599,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       return SetupScreen(
         credentials: _pendingCredentials,
         onModeSelected: (mode) => setState(() => _initialModeChoice = mode),
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (!gate.isChecked) {
@@ -610,6 +620,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         accountRecovery: true,
         offerKakaoSwitch: gate.state.state == 'official_account_taken',
         initialNotice: gate.notice ?? LocalDbService.officialResetMessage,
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (!gate.canBrowse && provider.isConfigured) {
@@ -622,12 +633,14 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         initialNotice: gate.personalMessage.isNotEmpty
             ? gate.personalMessage
             : null,
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (!provider.isConfigured) {
       return _SetupFlow(
         initialMode: _initialModeChoice,
         credentials: _pendingCredentials,
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (provider.appMode == AppMode.server) {
@@ -644,10 +657,10 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     if (provider.appMode == AppMode.standalone) {
       return OfficialAccountStartScreen(
         key: ValueKey(provider.accountConfigEpoch),
-        child: const _PostGateFlow(),
+        child: _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity),
       );
     }
-    return const _PostGateFlow();
+    return _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity);
   }
 }
 
@@ -871,10 +884,15 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
 
 /// 게이트 통과 뒤 신규 설치 흐름: 모드 무관 권한(common) → 기존 SetupScreen.
 class _SetupFlow extends StatefulWidget {
-  const _SetupFlow({this.initialMode, this.credentials});
+  const _SetupFlow({
+    this.initialMode,
+    this.credentials,
+    this.localOwnerIdentity,
+  });
 
   final AppMode? initialMode;
   final PendingStandaloneCredentials? credentials;
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   @override
   State<_SetupFlow> createState() => _SetupFlowState();
@@ -895,13 +913,16 @@ class _SetupFlowState extends State<_SetupFlow> {
     return SetupScreen(
       initialMode: widget.initialMode,
       credentials: widget.credentials,
+      localOwnerIdentity: widget.localOwnerIdentity,
     );
   }
 }
 
 /// 설정 완료 사용자 흐름: Client 서비스 시작 → 초기화(필요 시) → 메인.
 class _PostGateFlow extends StatefulWidget {
-  const _PostGateFlow();
+  const _PostGateFlow({this.localOwnerIdentity});
+
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   @override
   State<_PostGateFlow> createState() => _PostGateFlowState();
@@ -965,6 +986,7 @@ class _PostGateFlowState extends State<_PostGateFlow> {
         onDone: () {
           if (mounted) setState(() => _rebuildDone = true);
         },
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     return const MainNavigationScreen();
@@ -1198,8 +1220,12 @@ class StandaloneRebuildGate extends StatefulWidget {
     this.cleanup,
     this.exitApp,
     this.lockRetryDelay = const Duration(seconds: 2),
+    this.localOwnerIdentity,
   });
   final VoidCallback onDone;
+
+  /// 다른 계정 DB로 막혔을 때 여는 설정 화면의 주인 확인자. 비우면 제품 확인자.
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   /// 시험용 판정 주입. 없으면 커뮤니티 저장소로 초기화가 필요한지 판정한다(필요하면 그 객체, 아니면 null).
   final Future<CommunityRebuild?> Function()? prepare;
@@ -1396,6 +1422,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
             initialMode: AppMode.standalone,
             initialNotice: snap.error.toString(),
             accountRecovery: true,
+            localOwnerIdentity: widget.localOwnerIdentity,
           );
         }
         if (snap.hasError) {

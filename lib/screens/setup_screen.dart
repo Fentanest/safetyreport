@@ -49,14 +49,10 @@ class SetupScreen extends StatefulWidget {
   /// official_account_taken: 다른 카카오 계정으로 다시 로그인하는 버튼을 보인다.
   final bool offerKakaoSwitch;
 
-  /// 직접 카카오 주인 확인. 시험에서는 가짜를 넣는다(206·카카오 SDK를 쓰지 않음).
-  /// 실제 구현(OWNER 갈래)이 붙기 전까지는 비워 둔다 — 비어 있으면 주인 단계에서
-  /// "준비 중"으로 멈추고, 건너뛰지 않는다.
+  /// 직접 카카오 주인 확인. 비우면 제품 확인자 [DirectKakaoOwner.instance]를 쓴다.
+  /// 시험은 이 인자로 가짜(또는 가짜 backend의 실제 확인자)를 넣는다. 주입 자리는
+  /// 이 인자 하나다.
   final LocalOwnerIdentity? localOwnerIdentity;
-
-  /// 테스트에서 실제 직접 확인 대신 쓰는 가짜. null 이면 [localOwnerIdentity].
-  @visibleForTesting
-  static LocalOwnerIdentity? localOwnerOverride;
 
   /// 테스트에서만: 폰 DB 주인 대조·기록을 바꿔 끼운다. null 이면 실제 [LocalDbService].
   /// 위젯 시험(FakeAsync zone)에서 실제 SQLite I/O가 멈추는 것을 피한다.
@@ -81,6 +77,10 @@ class SetupScreen extends StatefulWidget {
 
 class _SetupScreenState extends State<SetupScreen> {
   late _Step _step;
+
+  /// 주인 확인자: 위젯 인자, 없으면 제품 확인자.
+  LocalOwnerIdentity get _ownerIdentity =>
+      widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
 
   @override
   void initState() {
@@ -107,12 +107,12 @@ class _SetupScreenState extends State<SetupScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         try {
-            if (carried.officialLoginDone) {
-              await _applyCarriedLogin();
-            } else {
-              await _loginStandalone();
-            }
-          } finally {
+          if (carried.officialLoginDone) {
+            await _applyCarriedLogin();
+          } else {
+            await _loginStandalone();
+          }
+        } finally {
           carried.clear();
           if (mounted && _loading) setState(() => _loading = false);
         }
@@ -365,9 +365,7 @@ class _SetupScreenState extends State<SetupScreen> {
     final loginOverride = SetupScreen.standaloneLoginOverride;
     // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
     // 공유 판정 문 뒤에만 보낸다(P2-4a).
-    unawaited(
-      _reportSetupStage('official_login_started'),
-    );
+    unawaited(_reportSetupStage('official_login_started'));
     try {
       if (loginOverride != null) {
         await loginOverride(username, password);
@@ -383,9 +381,7 @@ class _SetupScreenState extends State<SetupScreen> {
       );
       rethrow;
     }
-    unawaited(
-      _reportSetupStage('official_login_ok'),
-    );
+    unawaited(_reportSetupStage('official_login_ok'));
   }
 
   /// 공식 로그인 성공 뒤: 직접 카카오 주인 확인 → 주인 기록 → 설정 적용(첫 화면이면 메모리 전달).
@@ -417,11 +413,10 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _applyCarriedLogin() async {
     final carried = widget.credentials;
     if (carried == null || carried.isEmpty) return;
-    final identity =
-        widget.localOwnerIdentity ?? SetupScreen.localOwnerOverride;
+    final identity = _ownerIdentity;
     String? current;
     try {
-      current = await identity?.currentKakaoId();
+      current = await identity.currentKakaoId();
     } catch (_) {
       current = null;
     }
@@ -443,14 +438,7 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 다시 시도한다.
   Future<String?> _verifyOwnerAndRecord(String username) async {
     final attempted = username.trim();
-    final identity =
-        widget.localOwnerIdentity ?? SetupScreen.localOwnerOverride;
-    if (identity == null) {
-      setState(
-        () => _ownerError = '카카오 확인 기능을 준비하고 있어요. 잠시 뒤 다시 눌러 주세요.',
-      );
-      return null;
-    }
+    final identity = _ownerIdentity;
     setState(() {
       _verifyingOwner = true;
       _ownerError = null;
@@ -652,15 +640,20 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Future<PendingDbImportOutcome> _applyPendingDbImport() async {
     if (mounted) setState(() => _importing = true);
-    // 티켓은 적용 직전에 민다(목적·원본 경로 확정 뒤). 취소·실패면 적용하지 않고
-    // 대기를 유지한다(kept) — 진입 거절(noTicket)이 부작용 없이 kept로 닫는다.
-    final pending = await PendingDbImportAction.read();
-    ImportOwnerTicket? ticket;
-    if (pending != null) {
-      final identity =
-          widget.localOwnerIdentity ??
-          SetupScreen.localOwnerOverride ??
-          DirectKakaoOwner.instance;
+    // 티켓은 적용 직전에 민다(목적·원본 경로 확정 뒤). 일회용이라 적용 한 번에
+    // 한 장을 쓴다: '다시 시도'는 다시 확인해 새 티켓으로 한 번 더 적용한다.
+    // 취소·실패면 적용하지 않고 대기를 유지한다(kept).
+    while (true) {
+      final pending = await PendingDbImportAction.read();
+      if (pending == null) {
+        // 대기가 없으면 적용 없이 none으로 끝난다(티켓을 쓰지 않는다).
+        return PendingDbImportAction.applyPending(
+          onFailure: (_, _) async => null,
+          ticket: null,
+        );
+      }
+      final identity = _ownerIdentity;
+      ImportOwnerTicket? ticket;
       String? note;
       try {
         ticket = await identity.verifyForImport(
@@ -680,56 +673,73 @@ class _SetupScreenState extends State<SetupScreen> {
             kind: SrSnackKind.error,
           );
         }
+        // 티켓이 없으면 적용은 진입에서 거절되고 대기는 남는다(kept).
         return PendingDbImportAction.applyPending(
           onFailure: (_, _) async => null,
           ticket: null,
         );
       }
+      var retry = false;
+      final outcome = await PendingDbImportAction.applyPending(
+        ticket: ticket,
+        onFailure: (action, error) async {
+          final choice = await _askImportFailure(action, error);
+          if (choice == PendingDbImportFailureChoice.retry) {
+            // 같은 티켓은 다시 쓸 수 없다: 여기서 끝내고(대기 유지) 새로 확인한다.
+            retry = true;
+            return null;
+          }
+          return choice;
+        },
+      );
+      if (!retry) return outcome;
     }
-    return PendingDbImportAction.applyPending(
-      onFailure: (action, error) async {
-        if (!mounted) return null;
-        return showDialog<PendingDbImportFailureChoice>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => PopScope(
-            canPop: false,
-            child: AlertDialog(
-              title: const Text('DB 가져오기 실패'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(error.toString().replaceFirst('Exception: ', '')),
-                    const SizedBox(height: 12),
-                    const Text('가져올 파일'),
-                    SelectableText(action.path),
-                    const SizedBox(height: 12),
-                    const Text(
-                      '다시 시도하면 같은 파일로 다시 가져와요. '
-                      '버리면 빈 DB로 시작해요. '
-                      '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () =>
-                      Navigator.pop(ctx, PendingDbImportFailureChoice.discard),
-                  child: const Text('버리고 빈 DB로 시작'),
-                ),
-                FilledButton(
-                  onPressed: () =>
-                      Navigator.pop(ctx, PendingDbImportFailureChoice.retry),
-                  child: const Text('다시 시도'),
+  }
+
+  Future<PendingDbImportFailureChoice?> _askImportFailure(
+    PendingDbImportAction action,
+    Object error,
+  ) async {
+    if (!mounted) return null;
+    return showDialog<PendingDbImportFailureChoice>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('DB 가져오기 실패'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(error.toString().replaceFirst('Exception: ', '')),
+                const SizedBox(height: 12),
+                const Text('가져올 파일'),
+                SelectableText(action.path),
+                const SizedBox(height: 12),
+                const Text(
+                  '다시 시도하면 카카오 확인을 한 번 더 하고 같은 파일로 다시 가져와요. '
+                  '버리면 빈 DB로 시작해요. '
+                  '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
                 ),
               ],
             ),
           ),
-        );
-      },
+          actions: [
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, PendingDbImportFailureChoice.discard),
+              child: const Text('버리고 빈 DB로 시작'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, PendingDbImportFailureChoice.retry),
+              child: const Text('다시 시도'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1149,9 +1159,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    _verifyingOwner
-                        ? '카카오로 자료 주인을 확인하고 있어요.'
-                        : error ?? '',
+                    _verifyingOwner ? '카카오로 자료 주인을 확인하고 있어요.' : error ?? '',
                     style: TextStyle(
                       fontSize: 13,
                       color: context.sr.textSecondary,

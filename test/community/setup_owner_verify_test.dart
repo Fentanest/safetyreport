@@ -95,7 +95,6 @@ void main() {
     SetupScreen.ownerAdoptOverride = db.adopt;
     addTearDown(() {
       SetupScreen.standaloneLoginOverride = null;
-      SetupScreen.localOwnerOverride = null;
       SetupScreen.ownerCheckOverride = null;
       SetupScreen.ownerAdoptOverride = null;
     });
@@ -189,7 +188,10 @@ void main() {
     expect(events.where((e) => e.startsWith('activate:')), isEmpty);
   });
 
-  testWidgets('missing owner check wiring stops without skipping', (
+  // 확인자 인자를 비우면 제품 확인자(DirectKakaoOwner.instance)가 쓰인다.
+  // 시험 빌드에는 카카오 앱 키가 없어 그 확인자가 '준비 중'으로 멈춘다 —
+  // 주인 단계를 건너뛰고 모드를 켜지 않는다.
+  testWidgets('default Kakao owner without an app key stops without skipping', (
     tester,
   ) async {
     SetupScreen.ownerCheckOverride = null;

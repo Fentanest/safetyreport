@@ -50,15 +50,10 @@ void main() {
     SetupScreen.standaloneLoginOverride = (u, p) async {
       logins.add(u);
     };
-    SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(
-      memberId: 'k1',
-      next: const LocalOwnerVerified('k1'),
-    );
     SetupScreen.ownerCheckOverride = (_) async => 'ok';
     SetupScreen.ownerAdoptOverride = (_) async => 'ok';
     addTearDown(() {
       SetupScreen.standaloneLoginOverride = null;
-      SetupScreen.localOwnerOverride = null;
       SetupScreen.ownerCheckOverride = null;
       SetupScreen.ownerAdoptOverride = null;
     });

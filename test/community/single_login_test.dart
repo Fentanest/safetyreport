@@ -63,6 +63,9 @@ class _Provider extends ReportProvider {
   Future<void> refreshAll() async {}
 }
 
+/// 앱에 넘길 주인 확인자(앱 위젯 인자). 비우면 제품 확인자가 쓰인다.
+LocalOwnerIdentity? _identity;
+
 Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
   providers: [
     ChangeNotifierProvider<ReportProvider>.value(value: p),
@@ -72,6 +75,7 @@ Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
   child: SafetyReportApp(
     serverVersionCheck: (_, _) async =>
         ServerConnectionResult.ok(normalizedUrl: 'http://test'),
+    localOwnerIdentity: _identity,
   ),
 );
 
@@ -104,7 +108,7 @@ void main() {
     SetupScreen.standaloneLoginOverride = (u, p) async =>
         events.add('login:$u:$p');
     // 주인 확인·기록은 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
-    SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(memberId: 'k1');
+    _identity = FakeLocalOwnerIdentity(memberId: 'k1');
     SetupScreen.ownerCheckOverride = (m) async =>
         memoryOwner == null ? 'empty' : (memoryOwner == m ? 'ok' : 'mismatch');
     SetupScreen.ownerAdoptOverride = (m) async {
@@ -123,7 +127,7 @@ void main() {
 
   tearDown(() {
     SetupScreen.standaloneLoginOverride = null;
-    SetupScreen.localOwnerOverride = null;
+    _identity = null;
     SetupScreen.ownerCheckOverride = null;
     SetupScreen.ownerAdoptOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

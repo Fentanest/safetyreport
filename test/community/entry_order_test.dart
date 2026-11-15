@@ -89,17 +89,19 @@ Widget _app(
     serverVersionCheck:
         serverVersionCheck ??
         (_, _) async => ServerConnectionResult.ok(normalizedUrl: 'http://test'),
+    localOwnerIdentity: _entryIdentity,
   ),
 );
 
 /// 직접 주인 확인·기록을 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
 String? _entryOwner;
 
+/// 앱에 넘길 주인 확인자(앱 위젯 인자). 비우면 제품 확인자가 쓰인다.
+LocalOwnerIdentity? _entryIdentity;
+
 void _installOwnerSeams({String memberId = 'k1'}) {
   _entryOwner = null;
-  SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(
-    memberId: memberId,
-  );
+  _entryIdentity = FakeLocalOwnerIdentity(memberId: memberId);
   SetupScreen.ownerCheckOverride = (m) async =>
       _entryOwner == null ? 'empty' : (_entryOwner == m ? 'ok' : 'mismatch');
   SetupScreen.ownerAdoptOverride = (m) async {
@@ -110,7 +112,7 @@ void _installOwnerSeams({String memberId = 'k1'}) {
     return _entryOwner == m ? 'ok' : 'mismatch';
   };
   addTearDown(() {
-    SetupScreen.localOwnerOverride = null;
+    _entryIdentity = null;
     SetupScreen.ownerCheckOverride = null;
     SetupScreen.ownerAdoptOverride = null;
   });
