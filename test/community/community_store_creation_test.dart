@@ -9,6 +9,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_scope.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -16,6 +18,7 @@ void main() {
   late Directory dir;
 
   setUpAll(() async {
+    databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr_creation_');
     await databaseFactoryFfi.setDatabasesPath(dir.path);
   });
@@ -30,6 +33,9 @@ void main() {
   }) async {
     final path =
         '${dir.path}/${name ?? 'c-${DateTime.now().microsecondsSinceEpoch}.db'}';
+    // F8: open 경로의 record 확보는 Opus 몫 — 시험은 port를 직접 불러
+    // 같은 순서를 재현한다(없으면 v2 민팅 없음).
+    await CreationScope.ensureForOpen(path);
     final store = await CommunityStore.open(
       path: path,
       factory: databaseFactoryFfi,
@@ -58,7 +64,8 @@ void main() {
     expect(receipt.operation, 'pre-choice-bootstrap');
     expect(receipt.createdAt, isNotEmpty);
     final decoded = jsonDecode(raw!) as Map;
-    expect(decoded['v'], 1);
+    expect(decoded['v'], 2, reason: '새 기록은 v2 모양이다');
+    expect(decoded['creationOperationId'], isNotEmpty);
     expect(await store.meta('local_dataset_id'), isNotEmpty);
   });
 
@@ -75,6 +82,7 @@ void main() {
   test('두 번째 open은 먼저 기록을 덮어쓰지 않는다', () async {
     final path =
         '${dir.path}/reopen-${DateTime.now().microsecondsSinceEpoch}.db';
+    await CreationScope.ensureForOpen(path);
     final first = await CommunityStore.open(
       path: path,
       factory: databaseFactoryFfi,
@@ -180,12 +188,20 @@ void main() {
         'logicalStore': store ?? dir.path,
         'phase': 'PREPARED',
         'revision': 1,
+        'activation': null,
       };
 
   test('v2 receipt는 새 필드와 함께 읽힌다', () {
     // fail-first: v2는 현행 모양이어야 한다. 오늘은 null로 버려진다.
     final receipt = CommunityCreationReceipt.parse(jsonEncode(v2Json()));
     expect(receipt, isNotNull, reason: 'v2는 현행 모양이다');
+    expect(receipt!.creationOperationId, '00000000-0000-4000-8000-000000000001');
+    expect(receipt.dbUuid, 'local-1');
+    expect(receipt.logicalStore, dir.path);
+    expect(receipt.phase, 'PREPARED');
+    expect(receipt.revision, 1);
+    expect(receipt.installationId, isNull);
+    expect(receipt.activation, isNull);
   });
 
   test('필수 새 필드가 빠진 v2는 파손이다', () {
@@ -201,18 +217,85 @@ void main() {
     );
   });
 
-  test('새 파일의 genesis는 receipt v2를 같은 트랜잭션의 D와 함께 남긴다', () async {
-    final store = await openFresh(
+  test('format2 저널인데 record가 없으면 이어하지 않고 닫는다', () async {
+    // 끊긴 format2 발행을 record 없이 재개하지 않는다(fail-closed).
+    final path =
+        '${dir.path}/norecord-${DateTime.now().microsecondsSinceEpoch}.db';
+    await File('$path.publish-stage').writeAsString('staged');
+    await File('$path.publish-journal').writeAsString(
+      jsonEncode({
+        'format': 2,
+        'op': 'op-1',
+        'stage': '$path.publish-stage',
+        'target': path,
+        'dev': 11,
+        'ino': 22,
+        'hash': 'c' * 64,
+        'epoch': 3,
+        'strategy': 'link_then_unlink',
+        'phase': 'PLANNED',
+        'programRef': null,
+      }),
+    );
+    await expectLater(
+      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      throwsA(isA<StateError>()),
+    );
+    expect(File(path).existsSync(), isFalse);
+  });
+
+  test('새 파일의 genesis 뒤 record는 SQL_PREPARED로 전진한다', () async {
+    final path =
+        '${dir.path}/sqlprep-${DateTime.now().microsecondsSinceEpoch}.db';
+    final binding = await CreationScope.ensureForOpen(path);
+    expect(binding, isNotNull);
+    final store = await CommunityStore.open(
+      path: path,
+      factory: databaseFactoryFfi,
       creation: const CommunityCreation(
         creator: 'test-main',
         operation: 'pre-choice-bootstrap',
       ),
     );
+    addTearDown(() async {
+      try {
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    });
+    final canonical = await CreationScopeRecord.canonicalize(path);
+    final file = await CreationScopeRecord.fileFor(canonical);
+    final decoded = CreationScopeRecord.decode(await file.readAsString());
+    expect(decoded, isNotNull);
+    expect(decoded!['phase'], 'SQL_PREPARED');
+    expect(decoded['creationOperationId'], binding!.creationOperationId);
+    await CommunityStore.closeForTest(path);
+  });
+
+  test('새 파일의 genesis는 receipt v2를 같은 트랜잭션의 D와 함께 남긴다', () async {
+    // F8: open 경로의 record 확보는 Opus 몫 — 시험은 port를 직접 불러
+    // 같은 순서를 재현한다(없으면 v2 민팅 없음).
+    final path =
+        '${dir.path}/v2-${DateTime.now().microsecondsSinceEpoch}.db';
+    final binding = await CreationScope.ensureForOpen(path);
+    expect(binding, isNotNull);
+    final store = await CommunityStore.open(
+      path: path,
+      factory: databaseFactoryFfi,
+      creation: const CommunityCreation(
+        creator: 'test-main',
+        operation: 'pre-choice-bootstrap',
+      ),
+    );
+    addTearDown(() async {
+      try {
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    });
     final raw = await store.meta('creation_receipt');
     expect(raw, isNotNull);
     final decoded = jsonDecode(raw!) as Map;
     expect(decoded['v'], 2, reason: '새 기록은 v2 모양이다');
-    expect(decoded['creationOperationId'], isNotEmpty);
+    expect(decoded['creationOperationId'], binding!.creationOperationId);
     expect(
       decoded['dbUuid'],
       await store.meta('local_dataset_id'),

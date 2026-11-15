@@ -258,7 +258,11 @@ internal object DatabaseBridge {
                 // The channel path is personal-only: it never carries a program
                 // binding. A ref here is rejected, not inferred or dropped.
                 if (refArg != null) throw IllegalArgumentException("publish_program_ref")
-                val proof = PublishOwnerProofs.forOriginalCreator(owner)
+                // Original-creation binding (optlink-4.9): the creationOp minted
+                // at genesis. Null is allowed through the bridge; the primitive
+                // refuses it on every personal path (fail-closed).
+                val creationOp=args["creationOp"] as? String
+                val proof = PublishOwnerProofs.forOriginalCreator(context, owner, targetArg, creationOp)
                 val outcome=NativeStorage.publishNoReplace(
                     context,
                     PublishEntry(
@@ -270,6 +274,7 @@ internal object DatabaseBridge {
                         strategy=(args["strategy"] as String?) ?: "link_then_unlink",
                         exchangeToken=args["exchangeToken"] as String?,
                         programRef=null,
+                        creationOp=creationOp,
                     ),
                     FilePublishPhaseWriter(
                         File(args["journal"] as String),

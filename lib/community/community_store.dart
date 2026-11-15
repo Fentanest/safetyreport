@@ -1,4 +1,7 @@
 import 'backfill_store.dart' show backfillSchema;
+import 'creation_scope.dart';
+import 'creation_scope_record.dart';
+import 'installation_identity_port.dart';
 // 커뮤니티 공유용 로컬 저장소 `community.db` (contracts/community-ingest/local-store.md).
 //
 // 개인 DB와 별도 파일이다. 일반 DB 백업·복원·clearAll은 이 파일을 건드리지 않는다.
@@ -211,6 +214,7 @@ class CommunityStore {
       final store = CommunityStore._(db, resolved);
       try {
         await store._migrate(
+          resolved: resolved,
           filePreExists: filePreExists,
           creation: creation ?? const CommunityCreation.unspecified(),
         );
@@ -239,8 +243,7 @@ class CommunityStore {
   /// owner primitive에 이어하기를 맡기고, 파손된 기록·거절이면 그대로
   /// throw한다(열지 않는다). 이 검사는 읽기 전용이며, 게시의 마무리는
   /// primitive가 같은 작업 기록으로만 한다.
-  static Future<void> _recoverInterruptedPublication(String resolved) async {
-    final journalPath = PublishPaths.journalFor(resolved);
+  static Future<void> _recoverInterruptedPublication(String resolved) async {    final journalPath = PublishPaths.journalFor(resolved);
     final record = await PublicationJournal.read(journalPath);
     if (record == null || record.phase == PublicationPhase.published) return;
     // 고정 namespace 강제: journal이 가리키는 target·stage가 이 파일의
@@ -248,6 +251,16 @@ class CommunityStore {
     if (record.target != resolved ||
         record.stage != PublishPaths.stageFor(resolved)) {
       throw StateError('발행 기록의 대상이 이 파일이 아니어서 열지 않았어요.');
+    }
+    // 원 생성 바인딩 (optlink-4.9): scope-era 저널(format2)은 record와 짝이어야
+    // 이어한다. record가 없으면 fail-closed로 거절한다(추정 재개 0). legacy
+    // format1 저널은 record 이전 시대의 것으로 기존 경로를 그대로 둔다.
+    String? creationOp;
+    if (record.format != 1) {
+      creationOp = await _creationOpFor(resolved);
+      if (creationOp == null) {
+        throw StateError('원 생성 기록 없이 끊긴 발행을 이어하지 않았어요.');
+      }
     }
     await DatabaseStorage.publishNoReplace(
       PublishEntry(
@@ -257,16 +270,34 @@ class CommunityStore {
         expectedHash: record.hash,
         epoch: record.epoch,
         strategy: record.strategy,
+        creationOp: creationOp,
       ),
     );
   }
 
+  /// record의 creationOperationId를 읽는다. 없거나·읽히지 않거나·위조면 null.
+  static Future<String?> _creationOpFor(String resolved) async {
+    try {
+      final canonical = await CreationScopeRecord.canonicalize(resolved);
+      final file = await CreationScopeRecord.fileFor(canonical);
+      if (!await file.exists()) return null;
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      if (decoded == null) return null;
+      if (decoded['logicalStore'] != canonical) return null;
+      final op = decoded['creationOperationId'];
+      return op is String && op.isNotEmpty ? op : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// v1 표를 만든 뒤 번호 붙은 단계로 올린다(각 단계 한 트랜잭션, 기존 행 보존).
   ///
-  /// [filePreExists]가 true이면 receipt를 민팅하지 않는다 — 이미 있던 파일에
-  /// 사후 부착하면 이번 버전 이전 파일을 신규로 착각하는 길이 된다. receipt와
-  /// incarnation 성격의 첫 기록은 같은 genesis 트랜잭션에서 함께 커밋한다.
+  /// receipt v2는 record가 있을 때만 민팅한다(없으면 legacy·unknown으로 두고
+  /// 손대지 않는다 — 사후 부착 금지). UUID D와 receipt는 같은 genesis
+  /// 트랜잭션에서 함께 커밋한다(계약 §3).
   Future<void> _migrate({
+    required String resolved,
     required bool filePreExists,
     required CommunityCreation creation,
   }) async {
@@ -279,9 +310,11 @@ class CommunityStore {
       );
       if (rows.isEmpty) {
         await tx.insert('meta', {'key': 'schema_version', 'value': '1'});
+        // UUID D는 record binding이 있으면 그것을 쓰고, 없으면 새로 민팅한다.
+        final binding = await _readScopeRecord(resolved);
         await tx.insert('meta', {
           'key': 'local_dataset_id',
-          'value': newUuidV4(),
+          'value': binding?.dbUuid ?? newUuidV4(),
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await tx.insert('meta', {
           'key': 'next_revision',
@@ -291,9 +324,12 @@ class CommunityStore {
           'key': 'dataset_history',
           'value': '[]',
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        if (!filePreExists) {
-          await writeCreationReceiptOnce(tx, creation);
-        }
+        await writeCreationReceiptOnce(
+          tx,
+          creation,
+          logicalStore: resolved,
+          binding: binding,
+        );
         return 1;
       }
       final v = int.parse(rows.first['value'] as String);
@@ -302,6 +338,12 @@ class CommunityStore {
       }
       return v;
     });
+    if (version == 1) {
+      // genesis가 끝난 record는 SQL_PREPARED로 전진한다(같은 op 확인).
+      // 실패해도 genesis 자체는 유효하므로 열기를 막지 않는다(판정은
+      // record 존재·binding으로 한다).
+      await _advanceRecordToSqlPrepared(resolved);
+    }
     for (var step = version + 1; step <= communityStoreSchemaVersion; step++) {
       await transaction((tx) async {
         // 다른 isolate 가 먼저 올렸으면 건너뛴다(같은 파일을 앱·백그라운드가 함께 연다).

@@ -58,6 +58,18 @@ interface ControlOwnerProof : PublishOwnerProof {
 }
 
 /**
+ * A personal original-creator proof: binds the claimed fixed target and the
+ * creation operation minted at genesis. The primitive matches the claim, the
+ * entry and the no-backup creation-scope record file (ground truth) against
+ * each other on fresh AND re-entry paths. Engine liveness alone (checkHeld)
+ * never authorizes a publication — see the P1-pending marker below.
+ */
+interface PersonalOwnerProof : PublishOwnerProof {
+    val boundTarget: File
+    val creationOp: String?
+}
+
+/**
  * The only construction site for owner proofs. Every factory wraps an
  * actually-held OS lock object or the live engine registry entry; the check
  * MUST revalidate on every call, never a cached bool.
@@ -85,19 +97,24 @@ object PublishOwnerProofs {
     }
 
     /**
-     * Personal original-creator publication (community creation). The fixed
-     * personal namespace is enforced by the primitive (unknown scope refused),
-     * which additionally requires a null programRef and the fixed journal and
-     * stage names for this path.
+     * Personal original-creator publication (community creation). Binds the
+     * claimed fixed target and the creationOperationId minted at genesis.
+     * Scope is enforced by the primitive against its fixed roots (testable);
+     * this factory only binds the claim, never authorizes.
      *
      * P1-pending (optlink-4.9 CREATION-SCOPE): the liveness check below is the
      * engine registry only, NOT storage rundown/ownership proof. The 4.9
-     * creator-registration + receipt-lineage binding lands here; until then
-     * this factory is usable but the proof is explicitly partial (see the
-     * marker inside). Engine survival alone is never presented as ownership.
+     * creator-registration + receipt-lineage binding lands in the primitive's
+     * record check; until then this factory is usable but the proof is
+     * explicitly partial (see the marker inside). Engine survival alone is
+     * never presented as ownership.
      */
-    fun forOriginalCreator(owner: String): PublishOwnerProof =
-        PersonalProof(owner)
+    fun forOriginalCreator(
+        context: Context,
+        owner: String,
+        target: File,
+        creationOp: String?,
+    ): PersonalOwnerProof = PersonalProof(owner, target, creationOp)
 
     private class ControlProof(
         override val ownerId: String,
@@ -110,7 +127,9 @@ object PublishOwnerProofs {
 
     private class PersonalProof(
         override val ownerId: String,
-    ) : PublishOwnerProof {
+        override val boundTarget: File,
+        override val creationOp: String?,
+    ) : PersonalOwnerProof {
         override val exchangeToken: String? = null
         override fun checkHeld() {
             // P1-pending (optlink-4.9 CREATION-SCOPE): engine-registry

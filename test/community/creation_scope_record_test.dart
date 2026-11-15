@@ -53,6 +53,7 @@ void main() {
     final raw = CreationScopeRecord.encode(
       creationOperationId: '00000000-0000-4000-8000-000000000001',
       logicalStore: '/d/community.db',
+      stage: '/d/community.db.publish-stage',
       dbUuid: 'db-1',
       creator: 'test-main',
       operation: 'pre-choice-bootstrap',
@@ -64,7 +65,9 @@ void main() {
       '00000000-0000-4000-8000-000000000001',
     );
     expect(decoded['logicalStore'], '/d/community.db');
+    expect(decoded['stage'], '/d/community.db.publish-stage');
     expect(decoded['installationId'], isNull);
+    expect(decoded['origin'], 'original_creation');
     expect(decoded['revision'], 1);
     expect(decoded['phase'], 'PREPARED');
     // 고정 모양 위반은 전부 null.
@@ -84,12 +87,13 @@ void main() {
       isNull,
       reason: '형식 위반은 파손이다',
     );
-    // unknown key가 있어도 고정 필드가 있으면 읽힌다(거절 대상은 모양 위반).
+    // unknown 키가 있으면 거절한다(버전은 format으로만 올린다).
     final withExtra = (jsonDecode(raw) as Map<String, dynamic>)
       ..['unknownFuture'] = 1;
     expect(
-      CreationScopeRecord.decode(jsonEncode(withExtra))!['phase'],
-      'PREPARED',
+      CreationScopeRecord.decode(jsonEncode(withExtra)),
+      isNull,
+      reason: 'extra 키는 거절이다',
     );
   });
 }

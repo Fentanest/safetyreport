@@ -27,6 +27,8 @@ import 'package:sqflite/sqflite.dart';
 import 'app_prefs_keys.dart';
 import 'app_storage_scope.dart';
 import '../community/community_store.dart';
+import '../community/creation_scope_record.dart';
+import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
 import 'file_storage.dart';
 import 'local_db_service.dart';
@@ -538,8 +540,14 @@ final class OwnerBootstrapInspection {
 ///
 /// [communityPath]의 파일을 읽기 전용으로 직접 연다. CommunityStore 싱글톤을
 /// 거치지 않으므로 마이그레이션·lease·close에 영향을 주지 않는다.
+///
+/// [installPort]는 시험 주입용 설치 ID 판독기다. 기본값은 네이티브 strict
+/// read-existing port다. F1: receipt·record의 installationId와 현재 ID가
+/// 둘 다 알려져 있고 다르면 Fresh0(malformed)으로 거절한다. 판독 불가면
+/// triple 판정에 맡기고 설치 ID만으로 승인하지 않는다.
 Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   required String communityPath,
+  Future<InstallationIdentityRead> Function()? installPort,
 }) async {
   var closeFailed = false;
   Future<void> closeQuietly(Future<void> Function() close) async {
@@ -783,6 +791,36 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         journalItem = _unreadable;
       }
 
+      // 원 생성 write-ahead 기록 (optlink-4.9 §3, gate 1 고정 resolver).
+      // 없음은 판독 성공 뒤 부재(absent), 읽기 실패는 unreadable, 파손·형식
+      // 위반은 malformed다.
+      BootstrapItem recordItem;
+      Map<String, Object?>? recordBindings;
+      try {
+        final canonical =
+            await CreationScopeRecord.canonicalize(communityPath);
+        final recordFile = await CreationScopeRecord.fileFor(canonical);
+        // namespace 자체가 읽히는지 먼저 확인한다: exists()는 권한 실패를
+        // 없음으로 뭉개므로, 디렉터리 목록화로 가독성을 증명한다.
+        await recordFile.parent.list().toList();
+        if (!await recordFile.exists()) {
+          recordItem = _absent;
+        } else {
+          final decoded =
+              CreationScopeRecord.decode(await recordFile.readAsString());
+          if (decoded == null) {
+            recordItem = _malformed;
+          } else {
+            recordBindings = decoded;
+            recordItem = const BootstrapItem(BootstrapItemState.present);
+          }
+        }
+      } on PathNotFoundException {
+        recordItem = _absent;
+      } catch (_) {
+        recordItem = _unreadable;
+      }
+
       // 고립 tmp: journal 없이 tmp만 있으면 중단된 게시의 흔적이라 malformed.
       // journal이 있으면 journal 판정을 따른다(tmp는 비권위 잔재).
       // FileStat은 오류를 던지므로, 없음과 읽기 실패를 구분한다.
@@ -818,13 +856,59 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
 
       final receiptPart = await receiptItem();
       final aliasPart = await controlAliasItem();
-      final combined = _combineEvidence({
+      // v2 receipt의 설치 ID 쌍방 대조 (F1). 둘 다 알려져 있고 현재 ID와
+      // 다르면 Fresh0이다. 판독 불가면 triple 판정에 맡긴다.
+      var installPairOk = true;
+      final receiptValues =
+          (receiptPart.value as Map<String, Object?>?) ?? {};
+      final receiptInstallId = receiptValues['installationId'];
+      final recordInstallId = recordBindings?['installationId'];
+      if ((receiptInstallId is String && receiptInstallId.isNotEmpty) ||
+          (recordInstallId is String && recordInstallId.isNotEmpty)) {
+        final current =
+            await (installPort ?? InstallationIdentityPort.inspectExisting)();
+        if (current is InstallationIdentityPresent) {
+          if ((receiptInstallId is String &&
+                  receiptInstallId.isNotEmpty &&
+                  receiptInstallId != current.installId) ||
+              (recordInstallId is String &&
+                  recordInstallId.isNotEmpty &&
+                  recordInstallId != current.installId) ||
+              (receiptInstallId is String &&
+                  receiptInstallId.isNotEmpty &&
+                  recordInstallId is String &&
+                  recordInstallId.isNotEmpty &&
+                  receiptInstallId != recordInstallId)) {
+            installPairOk = false;
+          }
+        }
+      }
+      var combined = _combineEvidence({
         'receipt': receiptPart,
         'control_alias': aliasPart,
         'journal': journalItem,
         'journal_tmp': tmpItem,
         'stage': stageItem,
+        'record': recordItem,
       });
+      // v2 receipt는 일치하는 원 기록과 짝이어야 현지 생성이다. record 없이
+      // v2만 돌아온 복원(A)·불일치 바인딩은 새 생성 승인이 아니다(malformed).
+      // record 읽기 실패(unreadable)는 판독 미완이므로 triple 판정을 따른다.
+      final receiptIsV2 = receiptValues.containsKey('creationOperationId');
+      if (receiptIsV2 &&
+          recordItem.state != BootstrapItemState.unreadable) {
+        final canonical =
+            await CreationScopeRecord.canonicalize(communityPath);
+        final matched = recordItem.state == BootstrapItemState.present &&
+            recordBindings != null &&
+            recordBindings['creationOperationId'] ==
+                receiptValues['creationOperationId'] &&
+            recordBindings['logicalStore'] == canonical &&
+            receiptValues['logicalStore'] == canonical &&
+            recordBindings['dbUuid'] == receiptValues['dbUuid'] &&
+            installPairOk;
+        if (!matched) combined = _malformed;
+      }
       // 세 행은 같은 snapshot의 보수적 중복 집계다(독립 저장소가 아니다).
       if (combined.state == BootstrapItemState.present &&
           receiptPart.state == BootstrapItemState.present) {

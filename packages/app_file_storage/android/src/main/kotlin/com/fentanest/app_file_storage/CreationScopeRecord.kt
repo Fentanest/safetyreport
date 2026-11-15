@@ -40,10 +40,12 @@ internal object CreationScopeRecord {
     data class Record(
         val creationOperationId: String,
         val logicalStore: String,
+        val stage: String,
         val dbUuid: String,
         val creator: String,
         val operation: String,
         val installationId: String?,
+        val origin: String,
         val revision: Int,
         val phase: String,
         val activation: String?,
@@ -52,10 +54,12 @@ internal object CreationScopeRecord {
     fun encode(
         creationOperationId: String,
         logicalStore: String,
+        stage: String,
         dbUuid: String,
         creator: String,
         operation: String,
         installationId: String? = null,
+        origin: String = "original_creation",
         revision: Int = 1,
         phase: String = "PREPARED",
         activation: String? = null,
@@ -63,12 +67,14 @@ internal object CreationScopeRecord {
         append("{\"format\":1,")
         append("\"creationOperationId\":${json(creationOperationId)},")
         append("\"logicalStore\":${json(logicalStore)},")
+        append("\"stage\":${json(stage)},")
         append("\"dbUuid\":${json(dbUuid)},")
         append("\"creator\":${json(creator)},")
         append("\"operation\":${json(operation)},")
         append("\"installationId\":")
         if (installationId == null) append("null") else append(json(installationId))
-        append(",\"revision\":$revision,")
+        append(",\"origin\":${json(origin)},")
+        append("\"revision\":$revision,")
         append("\"phase\":${json(phase)},")
         append("\"activation\":")
         if (activation == null) append("null") else append(json(activation))
@@ -90,27 +96,36 @@ internal object CreationScopeRecord {
         return out.append("\"").toString()
     }
 
-    /** Strict read: fixed shape or null. Never infers, never defaults. */
+    /** Strict read: exact fixed key set or null. Never infers, never defaults. */
+    private val FIXED_KEYS = setOf(
+        "format", "creationOperationId", "logicalStore", "stage", "dbUuid",
+        "creator", "operation", "installationId", "origin", "revision",
+        "phase", "activation",
+    )
+
     fun decode(raw: String?): Record? {
         if (raw.isNullOrEmpty()) return null
         return try {
             val map = parseObject(raw) ?: return null
             if (map["format"] != 1L) return null
+            if (map.keys != FIXED_KEYS) return null
             val op = map["creationOperationId"] as? String ?: return null
             val store = map["logicalStore"] as? String ?: return null
+            val stage = map["stage"] as? String ?: return null
             val db = map["dbUuid"] as? String ?: return null
             val creator = map["creator"] as? String ?: return null
             val operation = map["operation"] as? String ?: return null
+            val origin = map["origin"] as? String ?: return null
             val revision = map["revision"] as? Long ?: return null
             val phase = map["phase"] as? String ?: return null
-            if (op.isEmpty() || store.isEmpty() || db.isEmpty() ||
-                creator.isEmpty() || operation.isEmpty() || phase.isEmpty()
+            if (op.isEmpty() || store.isEmpty() || stage.isEmpty() || db.isEmpty() ||
+                creator.isEmpty() || operation.isEmpty() || origin.isEmpty() || phase.isEmpty()
             ) return null
-            val installId = map["installationId"] as? String?
-            if (map.containsKey("installationId") && map["installationId"] != null && installId == null) return null
-            val activation = map["activation"] as? String?
-            if (map.containsKey("activation") && map["activation"] != null && activation == null) return null
-            Record(op, store, db, creator, operation, installId, revision.toInt(), phase, activation)
+            val installId = map["installationId"]
+            if (installId != null && (installId !is String || installId.isEmpty())) return null
+            val activation = map["activation"]
+            if (activation != null && (activation !is String || activation.isEmpty())) return null
+            Record(op, store, stage, db, creator, operation, installId as? String, origin, revision.toInt(), phase, activation as? String)
         } catch (_: Exception) {
             null
         }

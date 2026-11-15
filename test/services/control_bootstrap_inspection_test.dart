@@ -17,6 +17,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -674,34 +675,46 @@ void main() {
   // optlink-4.9 fail-first: 원 생성 write-ahead 기록의 보수 집계.
   // v2 receipt + 일치하는 record + 발행 기록이 있어야 present다.
   // record 없이 v2만 돌아온 복원(A)은 새 생성 승인이 아니다(malformed).
-  Future<void> writeScopeRecord(String target, {required String op}) async {
-    final resolved = await File(target).resolveSymbolicLinks();
+  Future<void> writeScopeRecord(
+    String target, {
+    required String op,
+    String? installId,
+  }) async {
+    final resolved = await CreationScopeRecord.canonicalize(target);
     final file = await CreationScopeRecord.fileFor(resolved);
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
         creationOperationId: op,
         logicalStore: resolved,
+        stage: '$resolved.publish-stage',
         dbUuid: 'local-1',
         creator: 'test-main',
         operation: 'pre-choice-bootstrap',
+        installationId: installId,
       ),
       flush: true,
     );
   }
 
-  String v2Receipt(String target, {String op = 'op-scope-1'}) => jsonEncode({
-    'v': 2,
-    'creator': 'test-main',
-    'operation': 'pre-choice-bootstrap',
-    'created_at': '2026-11-16T00:00:00.000Z',
-    'creationOperationId': op,
-    'installationId': null,
-    'dbUuid': 'local-1',
-    'logicalStore': target,
-    'phase': 'PREPARED',
-    'revision': 1,
-  });
+  String v2Receipt(
+    String target, {
+    String op = 'op-scope-1',
+    String? installId,
+  }) =>
+      jsonEncode({
+        'v': 2,
+        'creator': 'test-main',
+        'operation': 'pre-choice-bootstrap',
+        'created_at': '2026-11-16T00:00:00.000Z',
+        'creationOperationId': op,
+        'installationId': installId,
+        'dbUuid': 'local-1',
+        'logicalStore': target,
+        'phase': 'PREPARED',
+        'revision': 1,
+        'activation': null,
+      });
 
   test('v2+record+발행 기록이 일치하면 세 행이 present다', () async {
     final path = await seedCommunity(auth: false, contextActive: false);
@@ -733,6 +746,57 @@ void main() {
     await writeScopeRecord(path, op: 'op-other');
     final found = await inspectControlBootstrapSources(communityPath: path);
     expect(found.creationReceipt.state, BootstrapItemState.malformed);
+  });
+
+  test('record 읽기 실패는 없음이 아니라 unreadable이다', () async {
+    // record namespace 자체가 읽히지 않으면 부재로 뭉개지 않고 unreadable이다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {'creation_receipt': v2Receipt(path)});
+    final root = (await CreationScopeRecord.fileFor(path)).parent;
+    await root.create(recursive: true);
+    await Process.run('chmod', ['000', root.path]);
+    try {
+      final found = await inspectControlBootstrapSources(communityPath: path);
+      expect(found.creationReceipt.state, BootstrapItemState.unreadable);
+      expect(found.activationTrace.state, BootstrapItemState.unreadable);
+      expect(found.currentGenerationTrace.state, BootstrapItemState.unreadable);
+    } finally {
+      await Process.run('chmod', ['755', root.path]);
+    }
+  });
+
+  test('일치하는 설치 ID만으로는 승인하지 않는다', () async {
+    // 설치 ID는 거절 근거(F1 mismatch)일 뿐, 승인 근거가 아니다.
+    // record 없이 v2만 있으면 설치 ID가 일치해도 malformed다.
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(
+      path,
+      {'creation_receipt': v2Receipt(path, installId: 'inst-1')},
+    );
+    final found = await inspectControlBootstrapSources(
+      communityPath: path,
+      installPort: () async =>
+          const InstallationIdentityPresent('inst-1'),
+    );
+    expect(found.creationReceipt.state, BootstrapItemState.malformed);
+  });
+
+  test('설치 ID가 다르면 record·receipt가 일치해도 거절한다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(
+      path,
+      {'creation_receipt': v2Receipt(path, installId: 'inst-A')},
+    );
+    await writeScopeRecord(path, op: 'op-scope-1', installId: 'inst-A');
+    await writeJournal(path, journalRecord(path, phase: 'PUBLISHED'));
+    final found = await inspectControlBootstrapSources(
+      communityPath: path,
+      installPort: () async =>
+          const InstallationIdentityPresent('inst-B'),
+    );
+    expect(found.creationReceipt.state, BootstrapItemState.malformed);
+    expect(found.activationTrace.state, BootstrapItemState.malformed);
+    expect(found.currentGenerationTrace.state, BootstrapItemState.malformed);
   });
 
 

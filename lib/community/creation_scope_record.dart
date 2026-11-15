@@ -42,14 +42,43 @@ abstract final class CreationScopeRecord {
   static Future<File> fileFor(String canonicalTarget) async =>
       File(p.join((await root()).path, fileName(keyFor(canonicalTarget))));
 
+  /// 정식 경로 정규화: 심볼릭 링크를 풀고, 실패하면 절대 경로로 둔다(없음 판독용).
+  static Future<String> canonicalize(String target) async {
+    try {
+      return await File(target).resolveSymbolicLinks();
+    } catch (_) {
+      return File(target).absolute.path;
+    }
+  }
+
   /// format1 인코딩. 정확히 고정된 키만, 순서 고정. 검증은 [decode]가 한다.
+  /// 키 집합(12): format, creationOperationId, logicalStore, stage, dbUuid,
+  /// creator, operation, installationId, origin, revision, phase, activation.
+  /// extra/unknown 키가 있으면 거절한다(계약 §3 — 버전은 format으로만 올린다).
+  static const Set<String> fixedKeys = {
+    'format',
+    'creationOperationId',
+    'logicalStore',
+    'stage',
+    'dbUuid',
+    'creator',
+    'operation',
+    'installationId',
+    'origin',
+    'revision',
+    'phase',
+    'activation',
+  };
+
   static String encode({
     required String creationOperationId,
     required String logicalStore,
+    required String stage,
     required String dbUuid,
     required String creator,
     required String operation,
     String? installationId,
+    String origin = 'original_creation',
     int revision = 1,
     String phase = 'PREPARED',
     String? activation,
@@ -57,10 +86,12 @@ abstract final class CreationScopeRecord {
       '{"format":1,'
       '"creationOperationId":${_q(creationOperationId)},'
       '"logicalStore":${_q(logicalStore)},'
+      '"stage":${_q(stage)},'
       '"dbUuid":${_q(dbUuid)},'
       '"creator":${_q(creator)},'
       '"operation":${_q(operation)},'
       '"installationId":${installationId == null ? 'null' : _q(installationId)},'
+      '"origin":${_q(origin)},'
       '"revision":$revision,'
       '"phase":${_q(phase)},'
       '"activation":${activation == null ? 'null' : _q(activation)}}';
@@ -74,40 +105,57 @@ abstract final class CreationScopeRecord {
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['format'] != 1) return null;
+      if (decoded is! Map) return null;
+      if (decoded['format'] != 1) return null;
+      if (decoded.keys.length != fixedKeys.length ||
+          !decoded.keys.every((k) => fixedKeys.contains('$k'))) {
+        return null;
+      }
       final op = decoded['creationOperationId'];
       final store = decoded['logicalStore'];
+      final stage = decoded['stage'];
       final db = decoded['dbUuid'];
       final creator = decoded['creator'];
       final operation = decoded['operation'];
+      final origin = decoded['origin'];
       final revision = decoded['revision'];
       final phase = decoded['phase'];
       if (op is! String ||
           op.isEmpty ||
           store is! String ||
           store.isEmpty ||
+          stage is! String ||
+          stage.isEmpty ||
           db is! String ||
           db.isEmpty ||
           creator is! String ||
           creator.isEmpty ||
           operation is! String ||
           operation.isEmpty ||
+          origin is! String ||
+          origin.isEmpty ||
           revision is! int ||
           phase is! String ||
           phase.isEmpty) {
         return null;
       }
       final installId = decoded['installationId'];
-      if (installId != null && installId is! String) return null;
+      if (installId != null && (installId is! String || installId.isEmpty)) {
+        return null;
+      }
       final activation = decoded['activation'];
-      if (activation != null && activation is! String) return null;
+      if (activation != null && (activation is! String || activation.isEmpty)) {
+        return null;
+      }
       return {
         'creationOperationId': op,
         'logicalStore': store,
+        'stage': stage,
         'dbUuid': db,
         'creator': creator,
         'operation': operation,
         'installationId': installId,
+        'origin': origin,
         'revision': revision,
         'phase': phase,
         'activation': activation,

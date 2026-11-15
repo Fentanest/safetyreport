@@ -37,6 +37,7 @@ class CreationScopeRecordTest {
         val raw = CreationScopeRecord.encode(
             creationOperationId = "00000000-0000-4000-8000-000000000001",
             logicalStore = "/d/community.db",
+            stage = "/d/community.db.publish-stage",
             dbUuid = "db-1",
             creator = "test-main",
             operation = "pre-choice-bootstrap",
@@ -45,7 +46,9 @@ class CreationScopeRecordTest {
         assertNotNull(decoded)
         assertEquals("00000000-0000-4000-8000-000000000001", decoded!!.creationOperationId)
         assertEquals("/d/community.db", decoded.logicalStore)
+        assertEquals("/d/community.db.publish-stage", decoded.stage)
         assertEquals(null, decoded.installationId)
+        assertEquals("original_creation", decoded.origin)
         assertEquals(1, decoded.revision)
         assertEquals("PREPARED", decoded.phase)
         assertNull(CreationScopeRecord.decode(null))
@@ -54,5 +57,7 @@ class CreationScopeRecordTest {
         assertNull(CreationScopeRecord.decode("{\"format\":2}"))
         assertNull(CreationScopeRecord.decode("{\"format\":1,\"creationOperationId\":\"x\"}"))
         assertNull(CreationScopeRecord.decode(raw.replace("\"revision\":1", "\"revision\":\"1\"")))
+        // Extra keys are rejected: versions move by format only.
+        assertNull(CreationScopeRecord.decode(raw.replaceFirst("}", ",\"unknownFuture\":1}")))
     }
 }
