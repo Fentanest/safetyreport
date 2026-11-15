@@ -117,3 +117,14 @@ not raw-finish proof or PASS. Required code consumers:
 All use existing Cancelled/Acked/RetiredMine/error envelopes. Missing/unknown phase or
 both handle+ticket is Invalid,no fallback. D229 diagnostics never dump ticket/capability/
 nonce/session/consumer IDs;method/phase/outcome fixed enums only.
+
+## optlink-4.5 L2; L1 explicitly unresolved [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+
+L1 is resolved by ENGINE-ORPHAN.md section 5 (optlink-4.9): after production detach and
+actual rundown, a bootstrap-only root's pendingCancel/acked cache/proven-unassigned current
+get native source_lost disposition (never Acked). Live sessions keep original-consumer ACK.
+
+L2 permits ONLY authenticated exact-current closing work issue re-observation:canonical
+current minus ONLY intentTicket equals whole original issue args,then original IssuedMine
+is retransmitted. No current/different identity passes0;fresh issue/stage remains denied.
+See CORRECTION-45.md for issue-commit/reply-loss→stopAdmission→requery→cancel/ack ordering.

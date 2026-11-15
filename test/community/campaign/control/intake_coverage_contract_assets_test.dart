@@ -45,13 +45,13 @@ void main() {
   test(
     'fixed source catalog covers14/version1 and orphan auth/secure anchors',
     () {
-    expect(schema['contractRevision'], 'optlink-4.4');
+      expect(schema['contractRevision'], 'optlink-4.9');
       expect(keys, hasLength(14));
       expect(
         schema[r'$defs']['intakeReadSet']['properties']['version']['const'],
         1,
       );
-      expect(baseline, hasLength(67));
+      expect(baseline, hasLength(68));
       expect(sources.map((s) => s['readKey']).toSet(), keys.toSet());
       expect(
         sources.singleWhere(
@@ -92,6 +92,11 @@ void main() {
           vector['expectedLegacyApproval'],
         );
       }
+      for (final vector in (fixture['owner47Variants'] as List? ?? [])) {
+        final reads = {...baseline, id: vector['sourceStatus'] as String};
+        expect(_eligible(_aggregate(catalog, reads, keys)), isFalse,
+            reason: vector['name'] as String);
+      }
       final missing = {...baseline}..remove(id);
       expect(
         _eligible(_aggregate(catalog, missing, keys)),
@@ -101,6 +106,7 @@ void main() {
       for (final control in [
         'retainedCursorSingleton',
         'emptySchemaNoCursor',
+        'personalRetrySingleton',
       ]) {
         if (fixture[control] != null) {
           final vector = fixture[control] as Map;

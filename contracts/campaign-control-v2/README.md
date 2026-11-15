@@ -1,3 +1,15 @@
+> **Current: optlink-4.9.1 under narrow review** (`x-reviewStatus` REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D250_TRANSFER_BOUNDARY):
+> D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
+> native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
+> (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog
+> prefs keys carried by the transferred FlutterSharedPreferences as shared content (keys only; personal keys untouched).
+> D249 classifies every app SharedPreferences key by full code scan (`prefs-key-classification.json`,
+> `tool/prefs_key_inventory.py`) and reads the shared-use prefs traces in intake; D250 judges gate markers by VALUE
+> (CREATION-SCOPE §5.0) so a never-linked setup-screen visit is not a trace. Everything else is optlink-4.9 as frozen at
+> `b70174132653acf6f3789832ae2d5de5af207808`.
+> [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
+> (design review re-check 4) are confirmed and normative together with the corrections below.
+
 > **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
 > and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
 > required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
@@ -288,7 +300,9 @@ no valid control row (0B/literal catalog0/business-table0/control row0/supported
 schema) and ALL required sources readable with NO positive old-use trace: canonical
 UUID, personal account-change phase/pending, shared journal/receipt/context/auth/access,
 exchange/recovery history. A trace routes to existing verification/recovery/Fault.
-Unreadable/malformed is not absence. Valid control row, any current-generation or
+Unreadable/malformed is not absence. (optlink-4.9) D244 (CREATION-SCOPE §5/§5.1) is the only
+exception to the valid-control-row exclusion, and D246 (§5.2) the only exception to the canonical
+UUID trace; both use this same evidence kind. Valid control row, any current-generation or
 activation/receipt trace, corrupt/mismatched current receipt, or unknown origin after
 a current creator attempt excludes the exception. Receipt absence alone does not
 reclassify a current creation: original intake/lineage is checked under the owner.
@@ -347,3 +361,40 @@ Native stopAdmission(deadline/onStopped) may precede alive Dart cleanup;ordinary
 stage stays closed. Assigned/result-won uses original handle cleanup/consume/ACK.
 Reply loss retries exact ticket/phase;unknown is not local success. Business24/channel12,
 original60/key/coverage unchanged. Swift lifetime cleanup is actual,not D227-deferred.
+
+## optlink-4.5 original terminal cleanup confirmation
+
+Participant AND permit auto Ended/Closed from stop/expiry is not original cleanup
+confirmation. Allocation ACK never permits early resource GC. Retain row until actual
+original authenticated end/finish→Ended or applicable abandon/actualTxnEnd/closeProtected
+→Closed confirmation in execute tx,then original receipt/cleanup refs clear via ACK.
+Native-only originalEndConfirmed/originalCloseConfirmed,false/unknown until that event.
+Foreign is not successful cleanup. ProcessGone/reset fence and L1 remain separate.
+See CORRECTION-45.md item4 and mandatory supplement;wire definitions/case60 unchanged.
+
+## optlink-4.6 item5 P1/P2 precedence
+
+COMPLETION-PROGRESS.md supersedes4.5 item5 delivery/termination ONLY. First original
+worker finishReply(or foreground final reply) commit is terminal progress exactly
+once even root closed;cached replay/failure/dequeue revision0. Received acknowledges
+scheduling responsibility,NOT original result receipt. Optional terminalResult carries
+ONLY already committed immutable reply+original packet digest through same callback;
+ResultReceived confirms original private source acceptance. Until then keep result
+delivery armed independently of event Received/Closed/root closure. No timer finish,
+state polling,new decision/grant/release/revision. Fault/Pending without terminal
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+
+## optlink-4.9 engine loss holding the original bootstrap
+
+[ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) is normative. Detach seals admission only; native
+BootstrapIoOwner (ReservedNoIo/ActiveIo/IoDrained) binds the capability to the actual
+storage lease admitted BEFORE first I/O (optional `controlBootstrap` on existing storage
+dbConnect/dbBorrow, first admit proven on the same engine's BinaryMessenger identity).
+Native DetachedBootstrapDrained CAS-removes it after real release; B continues in the same
+process/epochs and waits through ONE wake-only lifecycle method awaitBootstrapAvailability
+(channel 12→13, business24/case60 unchanged; control wire0 was never the goal). Source-lost
+root disposition needs positive bootstrap coverage (rows0 is not sufficient); L1 closes
+under it with D240's optional signed ticket `purpose:"bootstrap"` (narrows stage to the
+three bootstrap methods; absent=UNKNOWN; old signed bytes unchanged). The waiter carries a
+gateway waiterId; a lost reply re-observes the same retained outcome. D221 sources bind
+every phase's owner by controlRecoverySource=sourceCheckId before its first I/O (R1 table).

@@ -22,10 +22,27 @@ schema = json.loads((folder / 'schema.json').read_text())
 vectors = json.loads((folder / 'golden-transitions.json').read_text())
 jsonschema.Draft202012Validator.check_schema(schema)
 validator = jsonschema.Draft202012Validator(schema)
-for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []):
+for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []) + vectors.get('completionProgressWireExamples', []) + vectors.get('engineOrphanWireExamples', []):
     validator.validate(wire)
 for sample in vectors.get('lifecycleExamples', []):
     jsonschema.Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/' + sample['definition']}).validate(sample['value'])
+
+
+# Wire-only asset checks: bind exact cached result to original canonical packet.
+for binding in vectors['terminalResultBindings']:
+    packet, event = binding['packet'], binding['event']
+    jsonschema.Draft202012Validator({'$defs':schema['$defs'], '$ref':'#/$defs/'+binding['packetDefinition']}).validate(packet)
+    canonical = json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    assert hashlib.sha256(canonical.encode()).hexdigest() == event['terminalResult']['packetDigest']
+    completion = packet.get('completion', packet)
+    assert event['sessionId'] == completion['sessionId'] == event['terminalResult']['reply']['sessionId']
+    assert completion['completionId'] == event['terminalResult']['reply']['completionId']
+    invalid = copy.deepcopy(event)
+    invalid['terminalResult']['reply']['grant'] = True
+    assert not validator.is_valid(invalid), 'terminal copy must not manufacture grant'
+    invalid = copy.deepcopy(event)
+    invalid['terminalResult']['packetDigest'] = 'invalid'
+    assert not validator.is_valid(invalid)
 
 def validate_decisions(s, v):
     decisions = v['policyDecisions']
@@ -37,8 +54,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.4'
-    assert s['x-reviewStatus'] == 'FROZEN_UNASSIGNED_TICKET_CANCEL'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
+    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D250_TRANSFER_BOUNDARY'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -50,9 +67,45 @@ baseline = schema['x-compatibilityBaseline']
 assert baseline['baseCommit'] == '1a92ac902148015dcbf0c17aa4a05c52576b6b8b'
 assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recoveryRpc',
     'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
-    'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet'])
+    'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet',
+    'completionProgressEvent','completionProgressAck',
+    'args_awaitBootstrapAvailability','bootstrapAvailabilityRpc','bootstrapAvailabilityReply','intentPurpose'])
 old_defs = {k:copy.deepcopy(v) for k,v in schema['$defs'].items()
     if k not in baseline['newDefinitionNames']}
+# optlink-4.9 D240: the ONLY change to old ticket-shaped definitions is an optional
+# properties.purpose -> intentPurpose. Strip exactly that and the old digests must hold.
+def strip_purpose(o, found):
+    if isinstance(o, dict):
+        props = o.get('properties')
+        if isinstance(props, dict) and 'intentNonce' in props and 'purpose' in props:
+            assert props['purpose'] == {'$ref': '#/$defs/intentPurpose'}, props['purpose']
+            assert 'purpose' not in o.get('required', []), 'purpose must stay optional'
+            del props['purpose']; found.append(1)
+        for value in o.values(): strip_purpose(value, found)
+    elif isinstance(o, list):
+        for value in o: strip_purpose(value, found)
+purpose_defs = []
+for name, value in old_defs.items():
+    hits = []
+    strip_purpose(value, hits)
+    if hits: purpose_defs.append(name)
+assert sorted(purpose_defs) == schema['x-engineOrphan']['ticketPurpose']['changedDefinitions'], purpose_defs
+for name in purpose_defs:
+    if name != 'args_cancelUnaccepted':
+        assert asset_digest(old_defs[name]) == baseline['changedDefinitions'][name]['originalSha256'], name
+# optlink-4.9 D244: observationReply gains only an optional native-computed legacyRow.
+legacy_row = old_defs['observationReply']['properties'].pop('legacyRow')
+assert legacy_row['anyOf'] == [{'const': 'v275_never_bound'}, {'type': 'null'}]
+assert 'legacyRow' not in old_defs['observationReply']['required']
+assert asset_digest(old_defs['observationReply']) == baseline['changedDefinitions']['observationReply']['originalSha256']
+# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence).
+codes = old_defs['error']['properties']['code']['enum']
+assert codes[-1] == 'Busy' and codes.count('Busy') == 1
+codes.pop()
+assert asset_digest(old_defs['error']) == baseline['changedDefinitions']['error']['originalSha256']
+assert validator.is_valid({'code': 'Busy', 'accepted': None, 'retryable': False})
+assert schema['x-engineOrphan']['waiter']['busyRetryable'] is False  # B1: re-observe own slot, never timer-retry
+assert schema['x-engineOrphan']['d244']['wireKind'] == schema['x-engineOrphan']['d246']['wireKind'] == 'legacy_empty_exception_D228'
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
 # original handle branch before the unchanged-core compatibility digest.
 cancel_args = old_defs['args_cancelUnaccepted']
@@ -111,7 +164,7 @@ for case in vectors['scenarios']:
         else: validate_steps(case, policy.get('steps', base_steps))
 
 supplements = vectors['executionSupplements']
-assert len({s['id'] for s in supplements}) == len(supplements) == 10
+assert len({s['id'] for s in supplements}) == len(supplements) == 14
 for supplement in supplements:
     assert supplement['executor'] in ['native_only','dart_native']
     assert all(1 <= n <= 60 for n in supplement['caseIds'])
@@ -152,7 +205,7 @@ for fixture in fixtures:
     # Mutation: remove this mandatory raw reader. No absent default may save it.
     missing=dict(baseline_reads);missing.pop(sid)
     assert not legacy_eligible(aggregate(coverage,missing,read_keys)),sid
-    for control in ['retainedCursorSingleton','emptySchemaNoCursor']:
+    for control in ['retainedCursorSingleton','emptySchemaNoCursor','personalRetrySingleton']:
         if control in fixture:
             vector=fixture[control]
             reads={**baseline_reads,sid:vector['sourceStatus']}
@@ -162,6 +215,21 @@ for fixture in fixtures:
     try: check_catalog(damaged,read_keys)
     except AssertionError: pass
     else: raise AssertionError(f'coverage mutation removed {sid}')
+# Locator correction: three OWNER rows share actual inventory, not fictional stores.
+owner_rows = {x['id']:x for x in coverage['sources'] if x['id'] in ['owner.creation','owner.activation','owner.current_generation']}
+assert len(owner_rows)==3
+assert coverage['ownerCreatorInventory47']['auditedCommit']=='59077fb8d7d2b972da83efab47a78503e19a53ee'
+assert coverage['ownerCreatorInventory47']['publication']['format']==1
+assert coverage['ownerCreatorInventory47']['unsupportedUntilOwnerFixes']
+for sid in ['owner.activation','owner.current_generation']:
+    assert owner_rows[sid]['conservativeDuplicateOf']=='owner.creation'
+for f in fixtures:
+    if f['sourceId'] not in owner_rows: continue
+    assert f['artifactLocator']==owner_rows[f['sourceId']]['locator']
+    assert len(f['owner47Variants'])==6
+    for v in f['owner47Variants']:
+        reads={**baseline_reads,f['sourceId']:v['sourceStatus']}
+        assert not legacy_eligible(aggregate(coverage,reads,read_keys)),v['name']
 for state in ['unsupported','invalid','unknown',None]:
     assert not legacy_eligible(aggregate(coverage,{**baseline_reads,source_ids[0]:state},read_keys))
 assert schema['$defs']['intakeReadSet']['properties']['version']['const']==1
@@ -258,6 +326,25 @@ for vector in keys['cases']:
     assert eligible==vector['eligible'],vector['name']
     if 'signatureValid' in vector: assert verified==vector['signatureValid'],vector['name']
 key = bytes.fromhex(vectors['syntheticHmacKeyHex'])
+# D240: a purpose-bearing core is a NEW vector; old codec/HMAC vectors are untouched and the
+# absent-purpose core is byte-identical to the old canonical core.
+for case in vectors['purposeCodec']:
+    raw = json.dumps(case['core'], ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    assert raw.decode() == case['canonical']
+    mac = hmac.new(bytes.fromhex(vectors['syntheticHmacKeyHex']), raw, hashlib.sha256).hexdigest()
+    assert mac == case['hmacSha256'] and case['ticket'] == 'ct2.' + base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + mac
+    old = next(c for c in vectors['codec'] if c['name'] == case['absentEquals'])
+    stripped = {k: x for k, x in case['core'].items() if k != 'purpose'}
+    assert stripped == old['core'] and json.dumps(stripped, ensure_ascii=False, sort_keys=True, separators=(',', ':')) == old['canonical']
+    assert case['hmacSha256'] != old['hmacSha256'], 'purpose must be inside the signed core'
+issue_with_purpose = next(w for w in vectors['engineOrphanWireExamples'] if w.get('method') == 'issueIntentTicket')
+assert issue_with_purpose['args']['purpose'] == 'bootstrap'
+for bad in ['other', '', None, True]:
+    probe = copy.deepcopy(issue_with_purpose); probe['args']['purpose'] = bad
+    assert not validator.is_valid(probe), bad
+assert validator.is_valid({'method': 'issueIntentTicket', 'args': {k: x for k, x in issue_with_purpose['args'].items() if k != 'purpose'}})
+assert not validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': {'protocol': 2}})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False})
 for case in vectors['codec']:
     value = case.get('core', case.get('value'))
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
@@ -304,5 +391,49 @@ for name in ['closeRoot','decideBusinessBody','sealResourceScope','resourceSnaps
     assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name
 assert 'outcomeRequired' not in schema['$defs']['payload_reserveUnit']['properties']
 assert not any(p.exists() for p in [folder / 'resource-observation-port.json', folder / 'resource_observation_port.h'])
+# optlink-4.9 ENGINE-ORPHAN: no control wire; storage-lease binding; L1 resolved in the doc.
+orphan = schema['x-engineOrphan']
+assert orphan['controlWireChange'] is True and orphan['iosDeferred'] is False
+assert orphan['lifecycleMethodsAdded'] == ['awaitBootstrapAvailability']
+assert len(schema['$defs']['rpc']['oneOf']) == 11  # business transport unchanged; waiter is a separate lifecycle def
+for bad in [{'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1, 'capability': '00000000-0000-4000-8000-000000000000'}, {'protocol': 1, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1}, {'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1'}, {'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 0}, {}]:
+    assert not validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': bad}), bad
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': True, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'waiterId': '00000000-0000-4000-8000-0000000000a1'})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1, 'capability': 'x'})
+assert orphan['storageBridge']['admissionProof'] == 'same_engine_binarymessenger_identity'
+assert orphan['openDecisions'] == [] and orphan['ticketPurpose']['decision'] == 'D240'
+assert orphan['ticketPurpose']['absent'] == 'UNKNOWN' and orphan['ticketPurpose']['stageAllowed'] == ['beginBootstrap', 'bootstrapDbVerified', 'bootstrapActualEnd']
+assert orphan['waiter']['identity'] == 'waiterId' and orphan['waiter']['lossRecovery'] == 'reobserve_retained_outcome'
+assert orphan['waiter']['generationFence'] == 'single_monotone_per_session' and orphan['waiter']['retiredOnLowerGeneration'] == 'Retired'
+assert orphan['ticketPurpose']['rootSummary'] == ['nonBootstrapUse', 'retiredUnknownLatch']
+assert orphan['coverageWaiting'] == 'INCOMPLETE_release_blocking'
+assert {'open_reservation_cancelled', 'open_reservation_reused', 'caller_supplied_rid'} <= set(orphan['notRelease'])
+assert orphan['helperScope']['method'] == 'srSettleScope' and 'quiescent' in orphan['helperScope']['states']
+assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']
+assert 'DetachedBootstrapDrained' in orphan['terminalTransitions']
+assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['storageBridge']['family'] == 'community.db'
+assert {'engine_detach', 'timeout', 'other_engine_beginBootstrap'} <= set(orphan['notRelease'])
+assert not set(orphan['admissibleRelease']) & set(orphan['notRelease'])
+assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
+assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
+assert len(set(orphan['requiredMutations'])) == 8
+doc = (folder / orphan['document']).read_text()
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage', 'One waiterId identifies one wait generation', 'Retired fence', 'Transport retry trigger', 'Busy is retryable:false', 'INCOMPLETE and a release-blocking', 'read-only result fenced/discarded', 'retiredUnknownLatch', 'only on evidence covering ALL actual', 'STILL that\n  original transaction', 'Rollback does not require proving engine death']:
+    assert anchor in doc, anchor
+assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
+assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()
+# optlink-4.9.1: L1 is resolved by ENGINE-ORPHAN §5 (D236/D240); no machine-read marker may still call it open.
+for _section in ['x-unassignedTicketCancellation','x-originalCleanupConfirmation']:
+    assert schema[_section]['L1'].startswith('RESOLVED by ENGINE-ORPHAN.md §5'), _section
+_schema_text=json.dumps(schema,ensure_ascii=False)
+assert 'L1 unresolved' not in _schema_text and 'L1 stays unresolved' not in _schema_text
+# L1 resolution covers ONLY bootstrap-only roots; completion/result-delivery roots keep their obligation.
+for _text in [schema['x-completionProgress']['termination'], schema['x-completionProgress']['terminalResultDelivery']['retention']]:
+    assert 'ONLY positively covered bootstrap-only roots' in _text and 'keeps its pending obligation' in _text
+rpc_methods = {o['properties']['method']['const'] for o in schema['$defs']['rpc']['oneOf']}
+assert not rpc_methods & {'bootstrapIoStart', 'bootstrapIoEnd', 'engineGone', 'orphanClaim'}
+for name in ['bootstrapIoStart', 'engineGone']:
+    assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name  # no caller IO bool
 subprocess.run([sys.executable, str(root / 'tool/generate_control_v2_schema.py'), '--check'], check=True)
 print(f"PASS reduced schema/codec/assets: {len(vectors['scenarios'])} normative cases; runtime NOT_RUN")

@@ -84,6 +84,9 @@
         "digest": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "purpose": {
+          "$ref": "#/$defs/intentPurpose"
         }
       },
       "required": [
@@ -2508,6 +2511,9 @@
             "work",
             "settle"
           ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/intentPurpose"
         }
       },
       "required": [
@@ -2568,6 +2574,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -2655,6 +2664,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -2777,6 +2789,9 @@
                 },
                 "intentTicket": {
                   "$ref": "#/$defs/intentTicket"
+                },
+                "purpose": {
+                  "$ref": "#/$defs/intentPurpose"
                 }
               },
               "required": [
@@ -3081,6 +3096,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -3167,7 +3185,8 @@
             "CompletionRequired",
             "CompletionMismatch",
             "CompletionPending",
-            "CompletionUnavailable"
+            "CompletionUnavailable",
+            "Busy"
           ]
         },
         "accepted": {
@@ -3276,6 +3295,17 @@
         },
         "completionSession": {
           "$ref": "#/$defs/completionSession"
+        },
+        "legacyRow": {
+          "anyOf": [
+            {
+              "const": "v275_never_bound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "optlink-4.9 D244: native-computed from the immutable first-open legacyRowFingerprint; never a caller bool. Optional."
         }
       },
       "required": [
@@ -4904,6 +4934,255 @@
         "reads"
       ],
       "additionalProperties": false
+    },
+    "completionProgressEvent": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "completionProgress"
+        },
+        "protocol": {
+          "const": 2
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "engineId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/positive"
+        },
+        "terminalResult": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "completionKind": {
+                  "const": "worker"
+                },
+                "packetDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "reply": {
+                  "$ref": "#/$defs/workerFinishReply"
+                }
+              },
+              "required": [
+                "completionKind",
+                "packetDigest",
+                "reply"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "completionKind": {
+                  "const": "foreground"
+                },
+                "packetDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "reply": {
+                  "$ref": "#/$defs/ownedScopeCompletionReply"
+                }
+              },
+              "required": [
+                "completionKind",
+                "packetDigest",
+                "reply"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "protocol",
+        "sessionId",
+        "engineId",
+        "runId",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "terminalResult"
+            ],
+            "properties": {
+              "terminalResult": {
+                "properties": {
+                  "completionKind": {
+                    "const": "worker"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "runId": {
+                "$ref": "#/$defs/uuid"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "terminalResult"
+            ],
+            "properties": {
+              "terminalResult": {
+                "properties": {
+                  "completionKind": {
+                    "const": "foreground"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "runId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "completionProgressAck": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "completionProgressAck"
+        },
+        "protocol": {
+          "const": 2
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "engineId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/positive"
+        },
+        "disposition": {
+          "enum": [
+            "Received",
+            "Ignored",
+            "Closed",
+            "ResultReceived"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "protocol",
+        "sessionId",
+        "engineId",
+        "runId",
+        "revision",
+        "disposition"
+      ],
+      "additionalProperties": false
+    },
+    "args_awaitBootstrapAvailability": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "waiterId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "protocol",
+        "waiterId",
+        "generation"
+      ],
+      "additionalProperties": false,
+      "description": "optlink-4.9 ENGINE-ORPHAN 4.1: wake-only waiter on the current bootstrap row of THIS session's ledger; grants nothing."
+    },
+    "bootstrapAvailabilityRpc": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "awaitBootstrapAvailability"
+        },
+        "args": {
+          "$ref": "#/$defs/args_awaitBootstrapAvailability"
+        }
+      },
+      "required": [
+        "method",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "bootstrapAvailabilityReply": {
+      "type": "object",
+      "properties": {
+        "disposition": {
+          "const": "BootstrapAvailable"
+        },
+        "grant": {
+          "const": false
+        },
+        "waiterId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "disposition",
+        "grant",
+        "waiterId",
+        "generation"
+      ],
+      "additionalProperties": false,
+      "description": "Wake only: retry the original preparation operation once. No capability, no grant, no proof."
+    },
+    "intentPurpose": {
+      "enum": [
+        "bootstrap"
+      ],
+      "description": "optlink-4.9 D240: narrows the ticket to beginBootstrap/bootstrapDbVerified/bootstrapActualEnd; absent = UNKNOWN; signed in the ct2 core only when present."
     }
   },
   "oneOf": [
@@ -4936,6 +5215,18 @@
     },
     {
       "$ref": "#/$defs/recoverySequenceReply"
+    },
+    {
+      "$ref": "#/$defs/completionProgressEvent"
+    },
+    {
+      "$ref": "#/$defs/completionProgressAck"
+    },
+    {
+      "$ref": "#/$defs/bootstrapAvailabilityRpc"
+    },
+    {
+      "$ref": "#/$defs/bootstrapAvailabilityReply"
     }
   ],
   "x-businessMethods": {
@@ -5213,7 +5504,8 @@
     "CompletionRequired",
     "CompletionMismatch",
     "CompletionPending",
-    "CompletionUnavailable"
+    "CompletionUnavailable",
+    "Busy"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -5320,7 +5612,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.4",
+  "contractRevision": "optlink-4.9",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5756,7 +6048,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_UNASSIGNED_TICKET_CANCEL",
+  "x-reviewStatus": "REVIEW_REQUIRED_OPTLINK_4_9_1_D247_D250_TRANSFER_BOUNDARY",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6526,9 +6818,15 @@
   "x-compatibilityBaseline": {
     "baseCommit": "1a92ac902148015dcbf0c17aa4a05c52576b6b8b",
     "newDefinitionNames": [
+      "args_awaitBootstrapAvailability",
       "args_recoverControl",
+      "bootstrapAvailabilityReply",
+      "bootstrapAvailabilityRpc",
+      "completionProgressAck",
+      "completionProgressEvent",
       "existingPublicKeyJwk",
       "intakeReadSet",
+      "intentPurpose",
       "nativeIntakeReadSet",
       "recoveryProgram",
       "recoveryReply",
@@ -6542,7 +6840,36 @@
     "changedDefinitions": {
       "args_cancelUnaccepted": {
         "originalSha256": "7822de53bf6d92ba01e8cbf4d694b1e3ff37c893eb925186b3294f5808646fbe",
-        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase"
+        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase; optlink-4.9 adds optional ticket purpose (strip it to compare)",
+        "purposeStrippedSha256": "8b48341aa33aaa888382c24a4442597f77479f5b3e0cfbcac22bfeded9990656"
+      },
+      "requestHandle": {
+        "originalSha256": "4fe3c0741997b3fda5f67ac5be733f81f5f016d47c4072124f9da6f779206648",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_issueIntentTicket": {
+        "originalSha256": "f78732d1066568186ae56f4675cb9baea8ee6bfd57e035178e2bbfa90de07858",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_stageRequest": {
+        "originalSha256": "65ae84d4c1d1da46347792b7629f2b97f8f81531e5e6981e06aee3843fb4506a",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_resolveRequest": {
+        "originalSha256": "a145f30584b3fdf6405dca1854230fd9889ee934384cde34e255a7bea23d539c",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "transportReply": {
+        "originalSha256": "ef3d4394ba56439265478b1812fc16030c6041f4b30864e7ab9756bbdcd2ebfc",
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "observationReply": {
+        "originalSha256": "fc2baf4023fa504fe6ab6ed4ef9080006f3a9b00131a1892c2fe0d2a6e8c301f",
+        "rule": "optlink-4.9 D244: only an optional properties.legacyRow added; strip it to compare"
+      },
+      "error": {
+        "originalSha256": "2237cb1d75c0d4d90cafbbffeb45ad8c05353f879631b5a7a29f0a6d811eba55",
+        "rule": "optlink-4.9: only error code 'Busy' appended (awaitBootstrapAvailability W3 fence: another wait generation of this session pending); strip it to compare"
       }
     }
   },
@@ -6578,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "608dde6d6b2437d5476ce832f2c727cf0ce385c4ef42b32f1b57a43d47527aa9",
+      "catalogSha256": "eaf97981371b402cfdb50c315848c78d768bebea2e267359c76d1a670545ab7b",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -6694,6 +7021,10 @@
           {
             "id": "meta.capture_processing",
             "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*"
+          },
+          {
+            "id": "file.capture_retry",
+            "locator": "Documents/community_capture_retry.json (legacy list),community_capture_retry.json.events-v1/*.json (immutable add/ack),related incomplete publication remnants"
           }
         ],
         "sharedReceipt": [
@@ -6769,7 +7100,7 @@
           },
           {
             "id": "prefs.shared_access",
-            "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined"
+            "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined;(D249) sharing_had_valid_consent_v1,setup_progress.last,setup_progress.done,setup_progress.rejected,attestation_issue_v3:*,v3_corr:*,diagnostics_last_attempt:*,diagnostics_retry:*,diagnostics_quota:*,diagnostics_health_pending:*,diagnostics_health_override:* (owner segment ≠ unbound)"
           },
           {
             "id": "meta.access",
@@ -6811,7 +7142,7 @@
         "creatorReceipt": [
           {
             "id": "owner.creation",
-            "locator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage"
+            "locator": "OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.creation",
@@ -6825,7 +7156,7 @@
           },
           {
             "id": "owner.activation",
-            "locator": "OWNER SQL/external activation receipts and immutable native-generation link"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.activation",
@@ -6845,7 +7176,7 @@
           },
           {
             "id": "native.shared_work",
-            "locator": "community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations"
+            "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb"
           },
           {
             "id": "native.shared_worklogs",
@@ -6863,7 +7194,7 @@
         "currentGenerationTrace": [
           {
             "id": "owner.current_generation",
-            "locator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.current_generation",
@@ -6935,7 +7266,14 @@
           ]
         }
       },
-      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
+      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
+      "ownerCreatorInventory47": "historical59077fb8 audit only;creationScope49 selects current fixed OWNER14f1ff50 paths and pending no-backup requirements",
+      "creationScopeContract": {
+        "revision": "optlink-4.9",
+        "document": "CREATION-SCOPE.md",
+        "decision": "D241",
+        "wireChange": false
+      }
     }
   },
   "x-publicationContract": {
@@ -7254,6 +7592,171 @@
           ]
         }
       }
+    },
+    "ticket45_issue_commit_reply_lost_then_native_stop": {
+      "args": {
+        "const": {
+          "hostAction": "stop_admission"
+        }
+      }
+    },
+    "ticket45_requery_wrong_args_then_cancel_ack": {
+      "args": {
+        "const": {
+          "negative": [
+            "no_current",
+            "consumer",
+            "nonce",
+            "ordinal",
+            "capability",
+            "root",
+            "session"
+          ]
+        }
+      }
+    },
+    "publish45_original_program_ref_and_owner_checkpoints": {
+      "args": {
+        "const": {
+          "negative": [
+            "missing_control_ref",
+            "wrong_recovery",
+            "rotating_check_used",
+            "wrong_candidate",
+            "no_op_proof",
+            "owner_lost_before_commit",
+            "owner_lost_after_fsync",
+            "alias_replaced",
+            "personal_isAttached_only"
+          ]
+        }
+      }
+    },
+    "terminal45_reserved_stop_then_original_end": {
+      "args": {
+        "const": {}
+      }
+    },
+    "terminal45_granted_permit_auto_close_original_cleanup": {
+      "args": {
+        "const": {
+          "variants": [
+            "business_Granted_stop_abandonWrite",
+            "protected_Granted_expire_closeProtected",
+            "InUse_actualTxnEnd_after_actual_close"
+          ]
+        }
+      }
+    },
+    "terminal45_wrong_owner_and_confirm_reply_loss": {
+      "args": {
+        "const": {
+          "negative": [
+            "session",
+            "producer",
+            "consumer",
+            "resource"
+          ],
+          "losses": [
+            "confirm_reply",
+            "ack_reply"
+          ]
+        }
+      }
+    },
+    "progress45_deferred_then_actual_serial_release": {
+      "args": {
+        "const": {
+          "hostActions": [
+            "hold_serial_task",
+            "release_serial_task",
+            "completion_progress_events"
+          ]
+        }
+      }
+    },
+    "progress45_no_progress_duplicate_foreign_and_success": {
+      "args": {
+        "const": {
+          "variants": [
+            "no_progress",
+            "same_revision",
+            "foreign_session",
+            "after_success"
+          ]
+        }
+      }
+    },
+    "progress45_delivery_loss_and_deadline": {
+      "args": {
+        "const": {
+          "losses": [
+            "event_once",
+            "event_ack_once"
+          ],
+          "stopCauses": [
+            "worker_deadline",
+            "onStopped"
+          ]
+        }
+      }
+    },
+    "progress45_worker_finish_value_stored_before_pending": {
+      "args": {
+        "const": {
+          "boundary": "workerFinish stores fixed finish payload then queued>1 CompletionPending"
+        }
+      }
+    },
+    "progress46_arm_pending_race": {
+      "args": {
+        "const": {
+          "cuts": [
+            "before_arm",
+            "after_arm_before_pending",
+            "pending_decision"
+          ]
+        }
+      }
+    },
+    "progress46_revision_ack_and_active_idle": {
+      "args": {
+        "const": {
+          "races": [
+            "r_inflight_r_plus_1_then_late_r_ack",
+            "event_during_active_to_idle"
+          ]
+        }
+      }
+    },
+    "progress46_terminal_result_delivery": {
+      "args": {
+        "const": {
+          "completionKinds": [
+            "worker",
+            "foreground"
+          ],
+          "rpcResponseLossCounts": [
+            1,
+            3,
+            7
+          ],
+          "eventReceivedBeforeResultApplied": true,
+          "loseResultReceivedAckOnce": true,
+          "hangOneDeliveryFuture": true
+        }
+      }
+    },
+    "progress46_no_terminal_no_timer_finish": {
+      "args": {
+        "const": {
+          "nativeStates": [
+            "PureFault",
+            "CompletionPending"
+          ],
+          "noCommittedTerminalResult": true
+        }
+      }
     }
   },
   "x-unassignedTicketCancellation": {
@@ -7271,6 +7774,279 @@
     "digest": "canonical exact ticket+unassignedPhase per phase;phase transition is separate ack operation,same phase changed payload rejects;cancelled ticket/core cache pinned to original identity",
     "producerState": "retired ordinal advances,issued unchanged,lane acceptedThrough/nextSeq unchanged;other producers heads untouched. At most one unacked or acked cancellation cache per producer/lane,old acked cache collected on next issue/root close,limits unchanged",
     "nativeCause": "actual worker deadline8min/onStopped calls original stopAdmission same serial while Dart alive;not pending-ignoring collector finish",
-    "ios": "actual existing lifetime fix;not D227 recovery deferred"
+    "ios": "actual existing lifetime fix;not D227 recovery deferred",
+    "L1": "RESOLVED by ENGINE-ORPHAN.md §5 (optlink-4.9, user decision D236 + D240 purpose): after production detach and actual rundown, a bootstrap-only root's pendingCancel/acked cache/proven-unassigned current get native source_lost disposition (never Acked); unlabelled or latched roots are kept. Superseded 4.5 text: UNRESOLVED user decision"
+  },
+  "x-closingIssueReplay": {
+    "method": "issueIntentTicket",
+    "wireChange": false,
+    "guard": "read-only authentication of actual attachment/root/epochs/producer capability;canonical(native current minus ONLY intentTicket)==canonical(original complete issue args)",
+    "effect": "internal original issue returns original IssuedMine/ticket;no allocation/ordinal/grant;current absent/different consumer,nonce,ordinal,capability/root/session never pass closing work exception",
+    "scope": "closing WORK issue only exact current requery;fresh work issue/stage stay denied;settle cleanup allowance unchanged;guard plus inner actual issuer auth both apply"
+  },
+  "x-publicationProgramBinding": {
+    "programRef": "private PublishEntry/Record.programRef {recoveryId,sourceCheckId,candidateEpoch},nullable ONLY for positively identified non-control original creator scope",
+    "issuer": "native private coordinator projects held original publication authorization from RecoveryPlan;caller strings never mint it",
+    "sourceCheckId": "the ORIGINAL native-issued sourceCheckId authorizing this publication, durably pinned in plan BEFORE entry;not rotating current checkId/challenge;unchanged on notice/restart/reentry",
+    "candidateEpoch": "same native planned candidateEpoch in ref and plan;entry op/stage/target/epoch mapped to this specific held plan",
+    "preSourceCandidate": "if existing sequence permits candidate-only publication before source validation,the native plan must explicitly authorize only that physical candidate under its issued sourceCheckId;not business/source-success permission;otherwise wait. Never require a generic fresh grant or invent caller authorization",
+    "epoch": "PublishEntry.epoch is independent publisher-journal Long issued once by original phase writer under actual ownership;native candidateEpoch is UUID;not equal/not hash-derived;persist both mapping in original plan/entry",
+    "null": "native/creator knows target scope and physical namespace;null never turns control candidate into personal;missing/wrong/stale/revoked ref on control refuses before mutation",
+    "journalFormat": "new private publication records format2 carry explicit programRef (null personal);old control record without binding preserved/refused,no implicit personal fallback;legacy personal only existing verified creator/op/receipt/target-lock path",
+    "ownerProof": "private app_file_storage factory wraps actual HeldStateLock/Exchange/registry+target lock,not caller interface/no-op/bool;ownerId display only",
+    "checkTimes": [
+      "entry",
+      "before link/unlink",
+      "before every durable phase writer commit",
+      "after fsync"
+    ],
+    "aliasCheck": "same actual target OS lock,check actual expected dev/ino/hash immediately before link/unlink during in-progress publication;published target-only uses identity+nlink1,not old content hash",
+    "personal": "original private creator + journal op/receipt + actual target OS lock + live channel registry;engine/isAttached alone insufficient;detach serialized with actual queued IO/rundown"
+  },
+  "x-originalCleanupConfirmation": {
+    "scope": "participant AND permit native terminal state is not original consumer cleanup confirmation",
+    "participant": "new/internal stored originalEndConfirmed=false;native Reserved->Ended(never_entered) keepsfalse;authenticated applicable ordinary end/finish checks actual source/native children then sets true in same execute/result tx,returns Ended even already-native-ended",
+    "permit": "new/internal stored originalCloseConfirmed=false;native Granted->Closed from stop/revoke/expiry keepsfalse;authenticated applicable abandonWrite/actualTxnEnd/closeProtected after actual source suppress/join/SQL-close sets true same execute/result tx,returns Closed even already-native-closed",
+    "gc": "terminal Ended/Closed + original confirmation AND no head/result/receipt/child/permit/cleanup refs;allocation ACK alone never authorizes GC;confirmation reply/ACK loss pins/replays original intent",
+    "notConfirmation": [
+      "allocation consume/ACK",
+      "native automatic terminal state",
+      "entry observing Closed",
+      "TTL",
+      "engine detach",
+      "Foreign reply"
+    ],
+    "owner": "original session/root/producer/consumer/resource binding only;no public bool proof,new ID or Foreign-as-success",
+    "oldMissingFlag": "unknown/unconfirmed,never defaulttrue;ProcessGone separate proven OS end may recover without original confirmation",
+    "reset": "DB fence/bound/target preserved;confirmation is not reset authorization",
+    "L1": "RESOLVED by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240): same-process source_lost disposition only for positively covered bootstrap-only roots after drain;no orphan authority invented. Superseded text: unresolved pending engine-loss scope"
+  },
+  "x-completionProgress": {
+    "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
+    "direction": "native_to_dart",
+    "method": "completionProgress",
+    "clientRpcCount": 12,
+    "nativeCallbackCount": 1,
+    "authority": "ordinary event wakes only;optional terminalResult delivers ONLY already committed immutable original terminal reply,not new finish decision/grant/proof",
+    "binding": "actual sessionId/engineId/runId and monotone memory revision,never caller identities",
+    "subscription": "Dart listener before first attempt;native first arming baseline serialized BEFORE first pending decision;pre-arm progress observed by first attempt,post-arm progress remains dirty;never reset on retry",
+    "producers": [
+      "actual non-finish queued-task completion/decrement",
+      "actual native resource/ref decrease including successful real closure",
+      "original ACK mutation",
+      "actual stopAdmission progress",
+      "post-commit releaseCallbackReference/ref decrease",
+      "post-commit original ordinary end or permit close",
+      "first original worker finishReply absent->present or foreground final closureReply absent->present: terminal progress EXACTLY ONCE even root/ref absent;worker inner control closure is not worker-final result"
+    ],
+    "exclude": [
+      "failed finish",
+      "cached finish retransmission",
+      "mere enqueue without relevant progress",
+      "timer elapsed",
+      "duplicate ACK without mutation",
+      "completionProgress dispatch/transport-ACK/retry housekeeping",
+      "historical revision at first arming"
+    ],
+    "delivery": "single logical in-flight/latest revision;ackThrough(r) never clears latest r+1. Same event retries250ms/1s/5s maximum gap,NOT attempt limit;dirty never discarded by count. Lost/hung callback Future expires delivery attempt only;generation fences late ACK,never blocks next same-event delivery. terminal-result delivery remains armed beyond Received until ResultReceived.",
+    "ack": "Received confirms pending revision/result scheduling responsibility acquired in original Dart memory,NOT finish-result receipt. ResultReceived confirms exact offered terminal revision/result applied by original source;only then clear result-delivery responsibility. Closed/Received alone never clears an unresolved terminal result. Foreign/older ACK cannot clear newer revision.",
+    "dart": "record max pending revision and own scheduled reentry BEFORE Received;active->idle atomically drains pending. Ordinary duplicate revision never invokes finish again. terminalResult is validated and handed to same original completion source,applied once without invoke sendWorkerFinish;duplicate result delivery reACKs ResultReceived without reapply. Callback never awaits finish/native round trip.",
+    "unknown": "Fault/expired local retries remains original pending until actual source/native progress;timer cannot declare completion;native live transient event loss cannot drop final dirty revision;permanent unavailable channel stays pending;engine loss L1 is resolved by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240: seal→drain→source_lost only with positive bootstrap coverage)",
+    "deadline": "8min/onStopped calls original stopAdmission and emits actual progress,does not mint new packet/session,force finish or prove I/O ended",
+    "host": "real same-production-serial task hold/release and actual event sink/ACK observation;release facade must not block behind held serial/stdin,no fake Pending/queue count/revision/completion bool",
+    "ios": "same supported engine/worker lifetime actual,not D227 recovery13 deferred",
+    "lockOrder": "record hints only inside ledger tx;offer after successful commit/ledger monitor release,dispatch asynchronously OUTSIDE session serial/locks;no ledger->session lock/callback. Mailbox delivery/ACK are memory-only outside owner-work queue/counter so they cannot create queued>1 or progress loops.",
+    "termination": "root/scope closed never disables worker delivery. finishReply absent stays progress armed;finishReply present but unconfirmed stays immutable result-delivery armed until original ResultReceived. Foreground likewise. Event Received/Closed are not result ACK. Actual engine loss stops delivery without synthesized completion;engine loss: ENGINE-ORPHAN §5 disposes ONLY positively covered bootstrap-only roots; a completion/result-delivery root keeps its pending obligation (no synthesized completion, no source_lost). Keep native sink+source terminal dedup binding through ACK loss/normal teardown;no DB/root reopen.",
+    "terminalResultDelivery": {
+      "wire": "optional terminalResult {completionKind:worker|foreground,packetDigest:SHA256(UTF8 canonical ORIGINAL workerFinishArgs|args_finishOwnedScope),reply:exact cached workerFinishReply|ownedScopeCompletionReply};ResultReceived enum on same callback ACK",
+      "source": "native binds committed original packet/reply+session/engine/run+terminal revision BEFORE response escapes;no public setter/no lookup/reset/new decision. Dart authenticates original session/completionKind/digest/completionId/reply semantics against private fixed original packet;foreign/mismatch never applies or confirms",
+      "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss: ENGINE-ORPHAN §5 disposes ONLY positively covered bootstrap-only roots; a completion/result-delivery root keeps its pending obligation (no synthesized completion, no source_lost).",
+      "effect": "delivery timer copies ONLY committed result,not cached RPC request/state query/fresh finish/resource release/grant/revision. PureFault/CompletionPending with no committed result remains real-progress wait. Late RPC error cannot overwrite already accepted terminal result;already accepted same RPC result dedupes event result. No new teardown until original result confirmed;normal terminal application once only."
+    }
+  },
+  "x-engineOrphan": {
+    "document": "ENGINE-ORPHAN.md",
+    "controlWireChange": true,
+    "bootstrapIoStates": [
+      "ReservedNoIo",
+      "ActiveIo",
+      "IoDrained"
+    ],
+    "terminalTransitions": [
+      "bootstrapDbVerified",
+      "bootstrapActualEnd",
+      "DetachedBootstrapDrained"
+    ],
+    "storageBridge": {
+      "owner": "app_file_storage",
+      "methods": [
+        "dbConnect",
+        "dbBorrow"
+      ],
+      "argument": "controlBootstrap",
+      "argumentType": "uuid",
+      "allowedRoles": [
+        "pending",
+        "activity+scopeReservation"
+      ],
+      "family": "community.db",
+      "rejections": [
+        "database_bootstrap_sealed",
+        "database_bootstrap_foreign",
+        "database_bootstrap_unprovable"
+      ],
+      "recoveryArgument": "controlRecoverySource",
+      "admissionProof": "same_engine_binarymessenger_identity",
+      "abort": "abortAdmit"
+    },
+    "admissibleRelease": [
+      "live_dbRelease_after_raw_join",
+      "dbReclaimFinish_helper_scope_quiescent",
+      "dbReclaimFinish_helper_exit_scope_terminated"
+    ],
+    "notRelease": [
+      "caller_supplied_rid",
+      "detachAfterQueue",
+      "engine_detach",
+      "helper_ping_failure",
+      "kill_request",
+      "open_reservation_cancelled",
+      "open_reservation_reused",
+      "other_engine_beginBootstrap",
+      "plugin_detach",
+      "timeout"
+    ],
+    "sourceLostDisposition": {
+      "appliesTo": "bootstrap_only_root",
+      "clears": [
+        "proven_unassigned_current",
+        "pendingCancel",
+        "ackedCancelCache",
+        "terminal_bootstrap_receipts"
+      ],
+      "recordedAs": "source_lost",
+      "neverRecordedAs": "Acked",
+      "neverSets": [
+        "originalCloseConfirmed",
+        "originalEndConfirmed"
+      ]
+    },
+    "requiredMutations": [
+      "detach_deletes_capability",
+      "skip_storage_registration",
+      "drained_before_actual_close",
+      "remove_original_capability_cas",
+      "restore_pending_false_return",
+      "remove_legacy_stop_handler",
+      "ignore_root_refs",
+      "epoch_rewrite"
+    ],
+    "iosDeferred": false,
+    "controlWireNote": "result, not goal: one wake-only lifecycle method awaitBootstrapAvailability (channel 12->13); business24 unchanged; storage lease API changes",
+    "lifecycleMethodsAdded": [
+      "awaitBootstrapAvailability"
+    ],
+    "bootstrapOnlyEligibility": [
+      "nonBootstrapUse_false",
+      "retiredUnknownLatch_false",
+      "current_ticket_classified",
+      "owners_drained",
+      "no_resource_rows",
+      "heads_receipts_terminal_proven"
+    ],
+    "openDecisions": [],
+    "ticketPurpose": {
+      "decision": "D240",
+      "field": "purpose",
+      "values": [
+        "bootstrap"
+      ],
+      "absent": "UNKNOWN",
+      "signedCoreOnlyWhenPresent": true,
+      "stageAllowed": [
+        "beginBootstrap",
+        "bootstrapDbVerified",
+        "bootstrapActualEnd"
+      ],
+      "rootSummary": [
+        "nonBootstrapUse",
+        "retiredUnknownLatch"
+      ],
+      "changedDefinitions": [
+        "args_cancelUnaccepted",
+        "args_issueIntentTicket",
+        "args_resolveRequest",
+        "args_stageRequest",
+        "requestHandle",
+        "transportReply"
+      ]
+    },
+    "waiter": {
+      "method": "awaitBootstrapAvailability",
+      "identity": "waiterId",
+      "lossRecovery": "reobserve_retained_outcome",
+      "slotsPerSession": 1,
+      "generationFence": "single_monotone_per_session",
+      "retiredOnLowerGeneration": "Retired",
+      "pendingHigherGeneration": "Busy",
+      "deliveryAttemptBackoff": {
+        "initialSeconds": 30,
+        "factor": 2,
+        "capSeconds": 600,
+        "scope": "same_waiterId_generation_only",
+        "status": "implementation_operating_default",
+        "obligations": [
+          "finite_cap",
+          "no_discard_after_attempts",
+          "same_waiterId_generation"
+        ]
+      },
+      "errors": [
+        "Busy",
+        "Retired",
+        "CompletionUnavailable",
+        "Invalid"
+      ],
+      "busyRetryable": false
+    },
+    "recoverySourceCoverageRows": 6,
+    "coverageWaiting": "INCOMPLETE_release_blocking",
+    "helperScope": {
+      "file": "third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart",
+      "method": "srSettleScope",
+      "states": [
+        "open",
+        "sealed",
+        "quiescent",
+        "busy",
+        "unknown"
+      ],
+      "binds": [
+        "db_handle",
+        "transaction",
+        "cursor",
+        "child_worker"
+      ],
+      "rollback": "exclusively_owned_uncommitted_after_permanent_seal_with_native_claim",
+      "evidenceKinds": [
+        "raw_join",
+        "orphan_scope_quiescent",
+        "helper_exit_scope_terminated"
+      ]
+    },
+    "d244": {
+      "decision": "D244",
+      "statusField": "legacyRow",
+      "value": "v275_never_bound",
+      "fingerprint": "legacyRowFingerprint",
+      "origin": "legacy_never_bound_row_D244",
+      "wireKind": "legacy_empty_exception_D228"
+    },
+    "d246": {
+      "decision": "D246",
+      "excludedTrace": "community.meta:db_incarnation (single value)",
+      "origin": "legacy_never_bound_incarnation_D246",
+      "wireKind": "legacy_empty_exception_D228"
+    }
   }
 }

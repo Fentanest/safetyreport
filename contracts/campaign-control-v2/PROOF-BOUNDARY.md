@@ -224,3 +224,30 @@ Pending unassigned cancellation pins root until same-ticket ack;unknown phase re
 keeps original obligation. Fresh work stage remains denied after native stopAdmission.
 No public completion proof,local deletion,new IDs or forced close. Existing handle
 route unchanged;UNASSIGNED-CANCEL.md is normative. Existing iOS lifetime scope is actual.
+
+## optlink-4.5 participant/permit original cleanup boundary
+
+Terminal GC requires original consumer confirmation for BOTH Ended participants and
+Closed permits,plus all refs gone. Stop/expiry suppressing Reserved/Granted does not
+confirm end/close;allocation/stop ACK cannot collect them. Authenticated original cleanup
+must still return Ended/Closed and confirm in the same execute tx,not Foreign. Actual
+preparation/SQL/child join/kind checks stay. Native-only confirmation flags,no caller
+bool. Proven ProcessGone separate;source-lost L1 same-process disposition unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+
+## optlink-4.6 item5 P1/P2 precedence
+
+COMPLETION-PROGRESS.md supersedes4.5 item5 delivery/termination ONLY. First original
+worker finishReply(or foreground final reply) commit is terminal progress exactly
+once even root closed;cached replay/failure/dequeue revision0. Received acknowledges
+scheduling responsibility,NOT original result receipt. Optional terminalResult carries
+ONLY already committed immutable reply+original packet digest through same callback;
+ResultReceived confirms original private source acceptance. Until then keep result
+delivery armed independently of event Received/Closed/root closure. No timer finish,
+state polling,new decision/grant/release/revision. Fault/Pending without terminal
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+
+## optlink-4.9 detach is not actual end
+
+Detach ≠ bootstrapActualEnd ≠ ProcessGone. Scoped drained = sealed gate + every bootstrap-
+bound storage lease released by live raw-join release or helper close/exit evidence via
+reclaim finish (ENGINE-ORPHAN.md 3.3). ProcessGone remains the separate startup rule.

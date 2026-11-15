@@ -339,3 +339,41 @@ intent. Normal collector already checks pending. Direct original ticket cancella
 current clears on cancel,pending cancellation pins until ack,actual joins still required.
 Collector cannot produce finish proof while either phase unknown. No engine/detach/
 timeout substitute. See UNASSIGNED-CANCEL.md for exact wire,cache and close invariants.
+
+## optlink-4.5 original participant/permit cleanup
+
+Auto terminal state from stop/expiry is not original acknowledgment. Keep participant
+and permit rows until original ordinary end/finish or applicable permit cleanup returns
+Ended/Closed with native confirmation in the execute tx;then ACK/ref checks permit GC.
+The collector still owns suppress/join/SQL close and pending intent replay. Allocation
+ACK/Foreign/TTL/detach cannot close that obligation. ProcessGone and unresolved L1 are [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+separate;ticket cancellation cannot erase a related original resource cleanup.
+
+## optlink-4.5 native completion progress
+
+COMPLETION-PROGRESS.md fixes native→Dart wake shape/producer/retained-revision delivery.
+Private Dart listener before first attempt,same original packet and actual joins,
+one single-flight per new progress revision;no polling/self-failure loop. Memory
+callback is wake ONLY,not proof/grant. Last-event/ACK loss retains dirty revision for
+bounded-rate event delivery retry;no timer finish or source-lost disposition. Source
+success unsubscribes,late/foreign revisions replay0. L1 remains outside this notice.
+
+## optlink-4.6 item5 P1/P2 precedence
+
+COMPLETION-PROGRESS.md supersedes4.5 item5 delivery/termination ONLY. First original
+worker finishReply(or foreground final reply) commit is terminal progress exactly
+once even root closed;cached replay/failure/dequeue revision0. Received acknowledges
+scheduling responsibility,NOT original result receipt. Optional terminalResult carries
+ONLY already committed immutable reply+original packet digest through same callback;
+ResultReceived confirms original private source acceptance. Until then keep result
+delivery armed independently of event Received/Closed/root closure. No timer finish,
+state polling,new decision/grant/release/revision. Fault/Pending without terminal
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
+
+## optlink-4.9 controlled return/pop/onTaskStopped and bootstrap rundown
+
+ENGINE-ORPHAN.md sections 2–6 add: legacy dispatcher never returns false/exception while
+owned cleanup is Pending; executeTask registers onTaskStopped to seal and await the same
+collector; AppExit awaits closeOwnedControlBeforeEngineDisposal before a controllable pop.
+Forced loss is handled by native DetachedBootstrapDrained/source-lost disposition only
+after actual storage release; dead consumer ACK is never forged.
