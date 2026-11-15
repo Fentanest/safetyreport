@@ -2,10 +2,11 @@ package com.fentanest.community_attestation
 
 import android.database.sqlite.SQLiteDatabase
 import com.fentanest.app_file_storage.RecoveryFileIo
+import org.json.JSONObject
 import java.io.File
 
 internal enum class RecoveryProbeKind{HEALTHY,CONTROL_ONLY,NEEDS_SOURCE,FAULT}
-internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable")
+internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable",val legacyRow:String?=null)
 /** Read a coherent work copy, never checkpoint/migrate/open the original family. No source approval. */
 internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
@@ -47,7 +48,17 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
                 }catch(_:Exception){auxiliaryInvalid=true;priorRows="malformed"}
             }
             io.step("probe_after_read")
-            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows)
+            // D244 verdict on the same origin the upgrade/status judgment reads: the
+            // measured fingerprint first, otherwise the actual upgrade function
+            // predicted from this same pre-open row and its business counts.
+            // Unknown/unreadable never becomes absent (fail-closed null).
+            val verdict=try {
+                control.optJSONObject("legacyRowFingerprint")?.let {legacyRowStatus(control)} ?: run {
+                    val counts=mapOf("intent" to countOrZero(db,tables,"intent"),"delivery" to countOrZero(db,tables,"delivery"),"unit_retry" to countOrZero(db,tables,"unit_retry"))
+                    legacyRowStatus(JSONObject(control.toString()).put("legacyRowFingerprint",legacyRowFingerprintFor(control,counts)))
+                }
+            }catch(_:Exception){null}
+            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows,verdict)
         }catch(_:Exception) {
             return RecoveryProbeResult(RecoveryProbeKind.FAULT,before,null,RecoveryReason.UNKNOWN_METADATA)
         }finally {
@@ -72,6 +83,13 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             try {db.rawQuery("SELECT body FROM $table",null).use {c ->while(c.moveToNext()){if(priorRows=="absent")priorRows="present";CampaignLedger.validateStoredRecord(table,ControlRecoveryJson.objectFrom(c.getString(0).toByteArray()))}}}catch(_:Exception){priorRows="malformed"}
         }
         return RecoveryProbeResult(RecoveryProbeKind.NEEDS_SOURCE,before,null,RecoveryReason.UNKNOWN_METADATA,shape,null,priorRows)
+    }
+    private fun countOrZero(db:SQLiteDatabase,tables:Set<String>,table:String):Long {
+        if(table !in tables)return 0L
+        var count=-1L
+        db.rawQuery("SELECT count(*) FROM $table",null).use {c ->require(c.moveToFirst());count=c.getLong(0)}
+        require(count>=0)
+        return count
     }
     private class ProbeCloseFailure(cause:Exception):RuntimeException(cause)
 }

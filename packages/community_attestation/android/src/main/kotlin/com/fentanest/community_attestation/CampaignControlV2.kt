@@ -207,22 +207,8 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             "nextIntentOrdinal" to obj("work" to next(p.getJSONObject("work").number("issued")),"settle" to next(p.getJSONObject("settle").number("issued"))),
             "lanes" to obj("work" to laneState(a,"work"),"settle" to laneState(a,"settle")))
     }
-    /** D244 CREATION-SCOPE §5.1 observation: "v275_never_bound" only while the
-     * immutable first-open fingerprint says an eligible never-bound row and no
-     * binding/verification/target, recovery, activity or barrier stamp holds now.
-     * D246 rows (incarnation only in community.db meta) are indistinguishable here;
-     * the incarnation exclusion is OWNER intake's rule (§5.2), never a caller bool. */
-    private fun legacyRow(c:JSONObject):String? {
-        val fp=c.optJSONObject("legacyRowFingerprint") ?: return null
-        if(fp.optString("shape")!="v275_app_start_shape"||!fp.optBoolean("neverBoundAtFirstOpen"))return null
-        val business=fp.optJSONObject("businessRowsAtFirstOpen") ?: return null
-        if(business.optLong("intent",-1)!=0L||business.optLong("delivery",-1)!=0L||business.optLong("unit_retry",-1)!=0L)return null
-        if(c.has("boundDbUuid")||c.has("bootstrapVerified")||c.has("resetTargetUuid"))return null
-        if(c.optString("resetState")!="Ready"||c.optLong("barrierGeneration",-1)!=0L)return null
-        if(c.has("recoveryCandidate"))return null
-        if(c.has("bootstrap")||c.has("activeDriver")||c.has("planner"))return null
-        return "v275_never_bound"
-    }
+    /** D244 CREATION-SCOPE §5.1 observation; see shared legacyRowStatus. */
+    private fun legacyRow(c:JSONObject):String? = legacyRowStatus(c)
     fun call(a:CampaignAttachment,method:String,args:JSONObject,caller:String="dartRoot"):JSONObject {
         validateControlV2Input(method,args)
         if(method=="finishOwnedScope")return a.completionSession.finishOwnedScope(args)
