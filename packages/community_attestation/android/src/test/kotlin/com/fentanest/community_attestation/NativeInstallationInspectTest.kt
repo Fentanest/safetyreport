@@ -32,7 +32,7 @@ class NativeInstallationInspectTest {
     private fun unchanged():Boolean=sameBytes(before,snap())
     private fun uuid()=UUID.randomUUID().toString()
     private fun marker(phase:String)=JSONObject().put("format_version",1).put("writer","checked-return-v1").put("role","installation").put("file","community_install.id").put("operation_id",uuid()).put("phase",phase).toString().toByteArray(Charsets.UTF_8)
-    private fun read()=NativeInstallation.inspectExisting(app)
+    private fun read():NativeInstallation.InstallationRead {before=snap();return NativeInstallation.inspectExisting(app)}
 
     @Test fun absentWhenNamespaceEmpty() {
         assertEquals(NativeInstallation.InstallationRead.Absent,read())

@@ -17,7 +17,51 @@ object NativeInstallation {
         data object Corrupt : InstallationRead
         data object LockUnavailable : InstallationRead
     }
-    fun inspectExisting(context:Context):InstallationRead = throw UnsupportedOperationException("D241 not implemented")
+    /** Strict read-existing install ID (D241 / CREATION-SCOPE §2, F1·F2).
+     * Reads the committed value, marker family and remnants without generating,
+     * repairing, quarantining, deleting or acknowledging anything. Scope is
+     * authenticated with the install lock: an existing lock file is held with a
+     * non-blocking acquire (busy → LockUnavailable); when no lock file exists no
+     * lock is taken and the read is revalidated afterwards (a writer always
+     * creates the lock file first, so its continued absence proves no overlap).
+     * validated with the same canonical-UUID rule a writer enforces. */
+    fun inspectExisting(context:Context):InstallationRead {
+        val root=context.noBackupFilesDir
+        val lock=File(root,"community_install.lock")
+        if(!lock.exists()) {
+            val before=listNames(root) ?: return InstallationRead.Unreadable
+            val result=readPeek(root)
+            val after=listNames(root)
+            if(after==null||lock.exists()||before!=after)return InstallationRead.Unreadable
+            return result
+        }
+        val handle=try {NativeFileLocks.tryAcquire(root,"community_install.lock")}
+        catch(e:java.io.IOException) {return InstallationRead.Unreadable}
+            ?: return InstallationRead.LockUnavailable
+        try {return readPeek(root)} finally {try {handle.close()}catch(_:java.io.IOException){}}
+    }
+    private fun listNames(root:File):Set<String>? =
+        try {root.list()?.toSet()}catch(e:SecurityException){null}
+    private fun validateInstallId(bytes:ByteArray) {
+        val s=bytes.toString(Charsets.UTF_8);require(UUID.fromString(s).toString()==s)
+    }
+    private fun readPeek(root:File):InstallationRead {
+        val peek=com.fentanest.app_file_storage.CheckedAtomicState.forPeek(File(root,"community_install.id"),"installation")
+        val committed=peek.peekCommitted(::validateInstallId)
+        val marker=peek.peekMarker()
+        if(committed is com.fentanest.app_file_storage.ExistingPeek.IoFailed||marker is com.fentanest.app_file_storage.MarkerPeek.IoFailed)return InstallationRead.Unreadable
+        if(committed is com.fentanest.app_file_storage.ExistingPeek.Invalid||marker is com.fentanest.app_file_storage.MarkerPeek.Ambiguous||marker is com.fentanest.app_file_storage.MarkerPeek.Invalid)return InstallationRead.Corrupt
+        if(committed is com.fentanest.app_file_storage.ExistingPeek.LoneNew)return InstallationRead.Corrupt
+        if(committed is com.fentanest.app_file_storage.ExistingPeek.Absent) {
+            if(marker is com.fentanest.app_file_storage.MarkerPeek.Ok&&marker.phase=="publish_started")return InstallationRead.Corrupt
+            val orphans=try {root.listFiles {f ->f.name.startsWith("community_install.id.unacknowledged-")}}catch(e:SecurityException){return InstallationRead.Unreadable}
+                ?: return InstallationRead.Unreadable
+            if(orphans.isNotEmpty())return InstallationRead.Corrupt
+            return InstallationRead.Absent
+        }
+        committed as com.fentanest.app_file_storage.ExistingPeek.Committed
+        return InstallationRead.Present(committed.bytes.toString(Charsets.UTF_8),committed.source,committed.pendingNew,(marker as? com.fentanest.app_file_storage.MarkerPeek.Ok)?.phase)
+    }
     @Synchronized fun id(context:Context):String {
         val root=context.noBackupFilesDir
         NativeFileLocks.acquire(root,"community_install.lock").use {descriptor->
