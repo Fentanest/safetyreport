@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/worker_finish.dart';
-import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/app_storage_paths.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_ledger.dart';
