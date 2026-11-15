@@ -60,6 +60,7 @@ class SecureStorageRecoveryTest {
     @After
     fun tearDown() {
         SecureStorageRecovery.aliasProbeForTest = null
+        SecureStorageRecovery.renameForTest = null
     }
 
     private val wrapped = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"
@@ -102,6 +103,16 @@ class SecureStorageRecoveryTest {
         file.writeText("x")
         org.junit.Assert.assertThrows(IllegalStateException::class.java) { SecureStorageRecovery.noteUnreadableStart(context) }
         assertEquals("x", file.readText())
+    }
+
+    /** Review 4 P3-1: a failed commit rename is an error and never reports a new count. */
+    @Test
+    fun aFailedCounterRenameIsAnErrorAndKeepsTheCommittedCount() {
+        val file = java.io.File(context.noBackupFilesDir, "secure_storage_unreadable_starts")
+        assertEquals(1, SecureStorageRecovery.noteUnreadableStart(context))
+        SecureStorageRecovery.renameForTest = { _, _ -> false }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { SecureStorageRecovery.noteUnreadableStart(context) }
+        assertEquals("the committed count is unchanged", "1", file.readText())
     }
 
     @Test
