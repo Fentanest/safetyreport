@@ -97,19 +97,22 @@ void _emitReparseDiag(String code, [Object? error]) {
 }
 
 /// 화면 로그에 싣는 note의 쉬운 말. 한글이 이미 있으면 그대로 두고, 알려진
-/// 닫힌 token은 뜻을 풀고, 모르는 값·원 예외 텍스트는 일반 문구로 바꾼다.
+/// 닫힌 token은 뜻을 풀고, 모르는 값·원 예외 텍스트는 사실과 어긋나지 않는 중립 문구로 둔다.
 /// tally 키·throw reason 등 판정·통계 값은 건드리지 않는다.
 String _reparseNoteKorean(String note) {
-  if (note.isEmpty || RegExp(r'[가-힣]').hasMatch(note)) return note;
+  if (note.isEmpty) return note;
   if (note.startsWith('community_store_unavailable')) {
     return '공유 저장소를 열지 못했어요';
   }
   if (note.startsWith('row_changed')) {
     return '다른 곳에서 먼저 저장했어요';
   }
+  if (_hasReparseClassName(note)) return '원인 확인 중이에요';
   switch (note) {
     case 'local_reparse_record_failed':
       return '재파싱 기록을 못 했어요';
+    case 'lease_busy':
+      return '다른 작업이 처리 중이에요';
     case 'personal_saved_sharing_mark_pending':
       return '공유 확인은 다음에 다시 해요';
     case 'fetch_failed':
@@ -121,29 +124,49 @@ String _reparseNoteKorean(String note) {
       return '받은 내용이 비어 있어요';
     case 'timeout':
       return '시간이 초과됐어요';
-    case 'not_found':
-      return '서버에서 찾을 수 없어요';
-    case 'skipped':
-      return '건너뛰었어요';
     default:
-      return '저장을 못 했어요';
+      break;
+  }
+  // 순수 한글(영문 없음)만 그대로 둔다. 한글이 섞인 영문 token·원문은 버린다.
+  if (RegExp(r'[가-힣]').hasMatch(note) &&
+      !RegExp(r'[A-Za-z]').hasMatch(note)) {
+    return note;
+  }
+  return '원인 확인 중이에요';
+}
+
+/// 원 note의 영문 클래스 이름(릴리스 난독화 대상·D123) 판별.
+bool _hasReparseClassName(String s) => RegExp(
+  r'[A-Za-z_][A-Za-z0-9_]*Exception\b|[A-Za-z_][A-Za-z0-9_]*Error\b',
+).hasMatch(s);
+
+/// 위 note에 대응하는 진단 code(허용 어휘만, 없으면 null).
+/// null이면 호출 쪽이 결과에 맞는 일반 code를 둔다.
+String? _reparseNoteCode(String note) {
+  if (note.startsWith('community_store_unavailable')) {
+    return 'community_store_unavailable';
+  }
+  switch (note) {
+    case 'local_reparse_record_failed':
+    case 'personal_saved_sharing_mark_pending':
+    case 'lease_busy':
+    case 'fetch_failed':
+    case 'fetch_failed_retryable':
+    case 'missing_result':
+    case 'timeout':
+      return note;
+    default:
+      return null;
   }
 }
 
-/// 위 note에 대응하는 진단 code(허용 어휘만).
-String _reparseNoteCode(String note) {
-  if (note.startsWith('community_store_unavailable')) {
-    return 'store_unavailable';
-  }
-  switch (note) {
-    case 'personal_saved_sharing_mark_pending':
-      return 'pending';
-    case 'not_found':
-      return 'skipped';
-    default:
-      return 'failed';
-  }
-}
+/// 시험 전용: note 매핑의 누락을 단언한다(제품 동작 변경 없음).
+@visibleForTesting
+String reparseNoteKoreanForTest(String note) => _reparseNoteKorean(note);
+
+/// 시험 전용: null이면 매핑 누락(호출 쪽이 중립 code로 둔다).
+@visibleForTesting
+String? reparseNoteCodeForTest(String note) => _reparseNoteCode(note);
 
 /// lease 대기 중 중지·DB 닫기 — 라운드를 멈추라는 내부 신호(오류 아님).
 class _OptimizeStop implements Exception {}
@@ -655,9 +678,11 @@ class DbOptimize {
   // 새 진단만 코드로 만든다. 저장된 로그·note와 원래 오류 분류는 건드리지 않는다.
   static String _fetchFailureNote(Object error, String outcome) {
     final raw = error.toString();
-    // 이미 코드이거나 한글 안내인 값은 보존한다.
-    if (RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(raw) ||
-        RegExp(r'[가-힣]').hasMatch(raw)) {
+    // 닫힌 코드는 그대로 둔다.
+    if (RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(raw)) return raw;
+    // 한글 안내는 영문 token·예외 원문이 섞여 있지 않을 때만 그대로 둔다.
+    if (RegExp(r'[가-힣]').hasMatch(raw) &&
+        !RegExp(r'[A-Za-z]').hasMatch(raw)) {
       return raw;
     }
     return 'fetch_failed_$outcome';
@@ -732,7 +757,7 @@ class DbOptimize {
       );
     } catch (e) {
       DbOptimizeState.appendLog('$reportId 내용을 읽지 못해 건너뛰었어요.');
-      _emitReparseDiag('skipped', e);
+      _emitReparseDiag('parse_failed', e);
       return null;
     }
   }
@@ -880,7 +905,10 @@ class DbOptimize {
       }
     } on ReparseSkipped catch (e) {
       DbOptimizeState.appendLog('${report.id} 건너뛰었어요.');
-      _emitReparseDiag('skipped', e);
+      _emitReparseDiag(
+        e.reason == 'no_report' ? 'no_report' : 'skipped',
+        e,
+      );
       rethrow;
     } on ReparseConflict {
       rethrow;
@@ -890,7 +918,7 @@ class DbOptimize {
       rethrow;
     } catch (e) {
       DbOptimizeState.appendLog('${report.id} 저장을 못 했어요. 다음에 다시 시도해요.');
-      _emitReparseDiag('failed', e);
+      _emitReparseDiag('local_reparse_record_failed', e);
       try {
         await markPersonalSave(
           capturedBeforePersonalSave?.eventId,
@@ -906,7 +934,7 @@ class DbOptimize {
       DbOptimizeState.appendLog(
         '${report.id} 개인 내용은 저장했어요. 공유 확인은 다음에 다시 해요.',
       );
-      _emitReparseDiag('pending', error);
+      _emitReparseDiag('personal_saved_sharing_mark_pending', error);
       if (cap?.eventId != null) {
         CommunityUploadHooks.wakeCollectionUpload(trigger: 'realtime');
       }
@@ -1190,7 +1218,7 @@ class DbOptimize {
             ? '$reportId 다른 곳에서 먼저 저장해 다음 회차에 다시 시도해요.'
             : '$reportId 다음 회차에 다시 시도해요.',
       );
-      _emitReparseDiag(concurrent ? 'Stale' : 'deferred');
+      _emitReparseDiag(concurrent ? 'row_changed' : 'deferred');
     }
 
     Future<void> writeProgress(String cursorId) => writeMeta({
@@ -1273,7 +1301,10 @@ class DbOptimize {
         } on _OptimizeStop {
           rethrow;
         } on SaveTransient catch (e) {
-          _emitReparseDiag(_reparseNoteCode(e.note), e.cause ?? e);
+          _emitReparseDiag(
+            _reparseNoteCode(e.note) ?? 'failed',
+            e.cause ?? e,
+          );
           recordTransient(reportId, e.note);
           return 'deferred';
         }
@@ -1316,21 +1347,10 @@ class DbOptimize {
         return 'resolved';
       }
       if (fetched.outcome == 'retryable') {
-        _emitReparseDiag('backoff');
-        recordTransient(
-          reportId,
-          fetched.note.isEmpty ? 'fetch_failed' : fetched.note,
-        );
-        return 'deferred';
-      }
-      if (fetched.outcome != 'ok' || fetched.envelope == null) {
-        _emitReparseDiag(
-          fetched.outcome == 'retryable' ? 'backoff' : 'failed',
-        );
-        recordTransient(
-          reportId,
-          fetched.note.isEmpty ? fetched.outcome : fetched.note,
-        );
+        final note =
+            fetched.note.isEmpty ? 'fetch_failed' : fetched.note;
+        _emitReparseDiag(_reparseNoteCode(note) ?? 'backoff');
+        recordTransient(reportId, note);
         return 'deferred';
       }
       final data = fetched.envelope!;
@@ -1421,7 +1441,10 @@ class DbOptimize {
       } on _OptimizeStop {
         rethrow;
       } on SaveTransient catch (e) {
-        _emitReparseDiag(_reparseNoteCode(e.note), e.cause ?? e);
+        _emitReparseDiag(
+          _reparseNoteCode(e.note) ?? 'failed',
+          e.cause ?? e,
+        );
         recordTransient(reportId, e.note);
         return 'deferred';
       }

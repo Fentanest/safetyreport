@@ -209,7 +209,7 @@ void main() {
     expect(_hasCodeName(line), isFalse);
     final diags = _diags(diagLines);
     expect(diags, hasLength(1));
-    expect(diags.single['code'], 'skipped');
+    expect(diags.single['code'], 'parse_failed');
     expect(
       ['state', 'format', 'argument', 'sqlite', 'other'],
       contains(diags.single['error']),
@@ -274,7 +274,7 @@ void main() {
     expect(_hasCodeName(line), isFalse);
     final diags = _diags(diagLines);
     expect(diags, hasLength(1));
-    expect(diags.single['code'], 'failed');
+    expect(diags.single['code'], 'local_reparse_record_failed');
     expect(diags.single['error'], 'state');
   });
 
@@ -313,7 +313,7 @@ void main() {
     expect(_hasCodeName(line), isFalse);
     final diags = _diags(diagLines);
     expect(diags, hasLength(1));
-    expect(diags.single['code'], 'pending');
+    expect(diags.single['code'], 'personal_saved_sharing_mark_pending');
     expect(diags.single['error'], 'sqlite');
   });
 
@@ -396,7 +396,7 @@ void main() {
     expect(_hasCodeName(line), isFalse);
     final diags = _diags(diagLines);
     expect(diags, hasLength(1));
-    expect(diags.single['code'], 'skipped');
+    expect(diags.single['code'], 'no_report');
   });
 
   test('lease 경합의 화면 줄은 쉬운 말로, 종류는 진단에만 남는다', () async {
@@ -439,7 +439,14 @@ void main() {
     }
     final diags = _diags(diagLines);
     expect(diags, isNotEmpty);
-    expect(diags.every((d) => d['code'] == 'failed'), isTrue);
+    expect(
+      diags.every(
+        (d) =>
+            d['code'] == 'failed' ||
+            d['code'] == 'local_reparse_record_failed',
+      ),
+      isTrue,
+    );
   });
 
   test('공유 저장소 실패의 화면 줄은 쉬운 말로, note에 예외문이 없다', () async {
@@ -465,7 +472,9 @@ void main() {
     final diags = _diags(diagLines);
     expect(
       diags.any(
-        (d) => d['code'] == 'store_unavailable' && d['error'] == 'state',
+        (d) =>
+            d['code'] == 'community_store_unavailable' &&
+            d['error'] == 'state',
       ),
       isTrue,
     );
@@ -507,7 +516,7 @@ void main() {
       expect(_hasCodeName(line), isFalse);
     }
     final diags = _diags(diagLines);
-    expect(diags.any((d) => d['code'] == 'Stale'), isTrue);
+    expect(diags.any((d) => d['code'] == 'row_changed'), isTrue);
   });
 
   test('다시 받아오기 실패의 화면 줄은 쉬운 말로, 진단은 backed-off로 남는다',
@@ -530,7 +539,10 @@ void main() {
       expect(_hasCodeName(line), isFalse);
     }
     final diags = _diags(diagLines);
-    expect(diags.any((d) => d['code'] == 'backoff'), isTrue);
+    expect(
+      diags.any((d) => d['code'] == 'fetch_failed_retryable'),
+      isTrue,
+    );
   });
 
   test('서버에 없는 신고의 건너뜀은 쉬운 말로 남는다', () async {
@@ -593,5 +605,137 @@ void main() {
       lines.any((line) => line.contains('서버 점검 중이에요')),
       isTrue,
     );
+  });
+
+  test('note 매핑에 누락이 없고 모르는 token은 중립 문구로 둔다', () {
+    // 코드에서 전수한 실제 도달 note (출처 주석 = throw·분류 지점).
+    const known = <String, (String, String?)>{
+      // SaveTransient note:
+      'local_reparse_record_failed':
+          ('재파싱 기록을 못 했어요', 'local_reparse_record_failed'), // :843
+      'community_store_unavailable':
+          ('공유 저장소를 열지 못했어요', 'community_store_unavailable'), // :738
+      'personal_saved_sharing_mark_pending':
+          ('공유 확인은 다음에 다시 해요', 'personal_saved_sharing_mark_pending'), // :857
+      // 도달 불가 경로의 방어 매핑(화면에 나오지 않음):
+      'lease_busy': ('다른 작업이 처리 중이에요', 'lease_busy'), // :817→:834 전환
+      // fetch note (_fetchFailureNote):
+      'fetch_failed': ('다시 받아오지 못했어요', 'fetch_failed'),
+      'fetch_failed_retryable':
+          ('다시 받아오지 못했어요', 'fetch_failed_retryable'),
+      'fetch_failed_permanent': ('다시 받아오지 못했어요', null), // tally only
+      'fetch_failed_auth': ('다시 받아오지 못했어요', null), // paused 상태가 기록
+      'missing_result': ('받은 내용이 비어 있어요', 'missing_result'),
+      'timeout': ('시간이 초과됐어요', 'timeout'),
+      // carryNext 전용(방어: 직접 전달돼도 뜻이 맞다):
+      'row_changed:답변일': ('다른 곳에서 먼저 저장했어요', null),
+      // 고정 한글 note (그대로):
+      '대기 목록에 올리지 못했어요': ('대기 목록에 올리지 못했어요', null),
+    };
+    for (final entry in known.entries) {
+      expect(
+        reparseNoteKoreanForTest(entry.key),
+        entry.value.$1,
+        reason: entry.key,
+      );
+      expect(
+        reparseNoteCodeForTest(entry.key),
+        entry.value.$2,
+        reason: entry.key,
+      );
+      expect(_hasCodeName(entry.value.$1), isFalse, reason: entry.key);
+    }
+    // 동적 접미사(예외 원문·키)가 붙어도 종류만 남는다.
+    expect(
+      reparseNoteKoreanForTest('community_store_unavailable: SqfliteException(1)'),
+      '공유 저장소를 열지 못했어요',
+    );
+    expect(
+      reparseNoteCodeForTest('community_store_unavailable: x'),
+      'community_store_unavailable',
+    );
+    // 방어: 도달 불가 경로의 token도 뜻이 있으면 풀어 둔다.
+    expect(
+      reparseNoteKoreanForTest('lease_busy'),
+      '다른 작업이 처리 중이에요',
+    );
+    // 매핑에 없는 token: 사실 단정 없이 중립 문구 + 매핑 없음.
+    expect(
+      reparseNoteKoreanForTest('some_future_code_xyz'),
+      '원인 확인 중이에요',
+    );
+    expect(reparseNoteCodeForTest('some_future_code_xyz'), isNull);
+    // 클래스명 섞인 미지 모양: 그대로 두지 않는다(fetch 경계에서도 같은 처리).
+    expect(
+      reparseNoteKoreanForTest('some_future: StateError(boom)'),
+      '원인 확인 중이에요',
+    );
+    expect(reparseNoteCodeForTest('some_future: StateError(boom)'), isNull);
+  });
+
+  test('fetch 실패 note에 클래스명·원문이 섞이지 않는다', () async {
+    Future<String> noteOf(Object e) async {
+      final r = await DbOptimize.fetchEnvelope(
+        'R-9',
+        fetchFn: (_) async => throw e,
+        attempts: 1,
+      );
+      return r.note;
+    }
+    expect(await noteOf(StateError('boom')), 'fetch_failed_retryable');
+    expect(
+      await noteOf(Exception('Bad state: 한글 섞임 StateError: x')),
+      'fetch_failed_retryable',
+    );
+    expect(await noteOf('timeout'), 'timeout');
+    expect(await noteOf('순수 한글 안내'), '순수 한글 안내');
+    expect(
+      await noteOf(
+        const OfficialApiException(
+          operation: OfficialApiOperation.detail,
+          httpStatus: 404,
+          reportUnavailable: true,
+        ),
+      ),
+      'fetch_failed_permanent',
+    );
+  });
+
+  test('fetchEnvelope의 outcome과 envelope은 짝을 이룬다', () async {
+    // 'ok'면 envelope non-null, 그 외는 auth·permanent·retryable 중 하나.
+    // 1263 방어 분기가 도달 불가인 근거이며, 삭제 뒤에도 유지되어야 한다.
+    Future<void> check(
+      Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
+      Function(String)
+      fetchFn,
+      String outcome,
+      bool hasEnvelope,
+    ) async {
+      final r = await DbOptimize.fetchEnvelope(
+        'R-9',
+        fetchFn: fetchFn,
+        attempts: 1,
+      );
+      expect(r.outcome, outcome);
+      expect(r.envelope != null, hasEnvelope);
+    }
+    await check(
+      (_) async => (
+        result: <String, dynamic>{},
+        envelope: <String, dynamic>{'result': <String, dynamic>{}},
+      ),
+      'ok',
+      true,
+    );
+    await check(
+      (_) async => throw const OfficialApiException(
+        operation: OfficialApiOperation.detail,
+        httpStatus: 404,
+        reportUnavailable: true,
+      ),
+      'permanent',
+      false,
+    );
+    await check((_) async => throw StateError('x'), 'retryable', false);
   });
 }
