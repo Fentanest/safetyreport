@@ -11,6 +11,7 @@ class SecureStorageRecoveryApp extends StatelessWidget {
     this.reset,
     this.onRecovered,
     this.recheck,
+    this.resetUndecryptable,
     this.readiness = SecureStorageReadiness.unavailable,
   });
 
@@ -18,6 +19,7 @@ class SecureStorageRecoveryApp extends StatelessWidget {
   final Future<void> Function()? exit;
   final Future<SecureStorageReadiness> Function()? recheck;
   final Future<void> Function()? reset;
+  final Future<void> Function()? resetUndecryptable;
   final Future<void> Function()? onRecovered;
   final SecureStorageReadiness readiness;
 
@@ -33,6 +35,7 @@ class SecureStorageRecoveryApp extends StatelessWidget {
       reset: reset,
       onRecovered: onRecovered,
       recheck: recheck,
+      resetUndecryptable: resetUndecryptable,
     ),
   );
 }
@@ -44,9 +47,13 @@ class SecureStorageRecoveryScreen extends StatefulWidget {
     this.reset,
     this.onRecovered,
     this.recheck,
+    this.resetUndecryptable,
     this.readiness = SecureStorageReadiness.unavailable,
   });
   final Future<void> Function()? exit;
+
+  /// D256: 이 폰에서 풀 수 없는 값만 지운다(확인 뒤에만). 시험 주입용.
+  final Future<void> Function()? resetUndecryptable;
 
   /// 같은 자리에서 다시 확인한다(앱을 다시 열라고 하지 않는다). 시험 주입용.
   final Future<SecureStorageReadiness> Function()? recheck;
@@ -89,9 +96,7 @@ class _SecureStorageRecoveryScreenState
     } catch (_) {
       debugPrint('SECURE_STORAGE recheck=error');
       if (mounted) {
-        setState(
-          () => _error = '다시 확인하지 못했어요. 저장된 자료는 그대로예요.',
-        );
+        setState(() => _error = '다시 확인하지 못했어요. 저장된 자료는 그대로예요.');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -139,8 +144,52 @@ class _SecureStorageRecoveryScreenState
     }
   }
 
+  Future<void> _confirmResetUndecryptable() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('읽을 수 없는 로그인 정보를 지울까요?'),
+        content: const Text(
+          '이 폰에서 읽을 수 없는 로그인 정보만 지워요. '
+          '읽을 수 있는 정보와 신고 내용, 앱 설정, 휴대폰에 저장된 커뮤니티 자료는 그대로 남아요. '
+          '지운 뒤에는 안전신문고나 카카오에 다시 로그인하고, 커뮤니티를 다시 연결해야 할 수 있어요.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('지우기'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await (widget.resetUndecryptable ??
+          SecureStorageMigration.resetUndecryptable)();
+      await widget.onRecovered?.call();
+    } catch (_) {
+      debugPrint('SECURE_STORAGE resetUndecryptable=error');
+      if (mounted) {
+        setState(
+          () => _error = '읽을 수 없는 정보를 지우지 못했어요. 다시 시도해 주세요. 신고 내용과 설정은 그대로예요.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final undecryptable = _readiness == SecureStorageReadiness.undecryptable;
     return Scaffold(
       body: SafeArea(
         child: Padding(
@@ -155,16 +204,25 @@ class _SecureStorageRecoveryScreenState
                     children: [
                       const SizedBox(height: 24),
                       Text(
-                        _readiness ==
-                                SecureStorageReadiness.reauthenticationRequired
+                        undecryptable
+                            ? '저장된 로그인 정보를 이 폰에서 읽을 수 없어요'
+                            : _readiness ==
+                                  SecureStorageReadiness
+                                      .reauthenticationRequired
                             ? '다시 로그인하고 커뮤니티를 다시 연결해야 해요'
                             : '저장된 로그인 정보를 읽지 못했어요',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        _readiness ==
-                                SecureStorageReadiness.reauthenticationRequired
+                        undecryptable
+                            ? '로그인 정보 가운데 이 폰에서 풀 수 없는 것이 있어요. '
+                                  '다른 폰에서 앱 자료를 옮겨 왔을 때 주로 생기고, 다시 확인해도 풀리지 않아요. '
+                                  '읽을 수 없는 로그인 정보만 지우면 앱을 계속 쓸 수 있어요. '
+                                  '신고 내용, 앱 설정, 휴대폰에 저장된 커뮤니티 자료는 그대로 남아요.'
+                            : _readiness ==
+                                  SecureStorageReadiness
+                                      .reauthenticationRequired
                             ? '이전 버전의 로그인 정보를 이 버전에서 옮겨 올 수 없어요. '
                                   '카카오와 안전신문고에 다시 로그인하고 커뮤니티도 다시 연결해야 해요. '
                                   '아래 버튼으로 저장된 로그인 정보만 지운 뒤 다시 로그인해 주세요. '
@@ -178,12 +236,19 @@ class _SecureStorageRecoveryScreenState
               ),
               const SizedBox(height: 16),
               if (_error != null) Text(_error!),
-              if (_readiness ==
-                  SecureStorageReadiness.reauthenticationRequired)
+              if (_readiness == SecureStorageReadiness.reauthenticationRequired)
                 FilledButton(
                   onPressed: _busy ? null : _confirmReset,
                   child: Text(_busy ? '초기화 중…' : '저장된 로그인 정보 초기화하고 다시 로그인'),
                 ),
+              if (undecryptable) ...[
+                FilledButton(
+                  key: const Key('secureStorageResetUndecryptable'),
+                  onPressed: _busy ? null : _confirmResetUndecryptable,
+                  child: Text(_busy ? '지우는 중…' : '읽을 수 없는 로그인 정보 지우기'),
+                ),
+                const SizedBox(height: 8),
+              ],
               if (_readiness == SecureStorageReadiness.unavailable) ...[
                 FilledButton(
                   key: const Key('secureStorageRecheck'),

@@ -492,8 +492,14 @@ class MainActivity : FlutterFragmentActivity() {
                 // Explicit recovery confirmation only; never touch FlutterSharedPreferences
                 // or any database. Clear v9 ciphertext/keysets without initializing v11.
                 "resetSecureStorageForReauthentication" -> result.success(try {
-                    SecureStorageRecovery.reset(this)
+                    SecureStorageRecovery.reset(this, call.argument<String>("namespace"))
                 } catch (_: Exception) { false })
+                // Names only (no values, no plugin initialization) for the per-key undecryptable check.
+                "secureStorageKeyNames" -> try {
+                    result.success(SecureStorageRecovery.keyNames(this, call.argument<String>("namespace")))
+                } catch (e: Exception) {
+                    result.error("secure_storage_key_names", e.javaClass.simpleName, null)
+                }
                 "storedSecureEntries" -> result.success(try {
                     getSharedPreferences(SECURE_STORAGE_PREFS, MODE_PRIVATE).all.size
                 } catch (_: Exception) { -1 })
