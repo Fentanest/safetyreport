@@ -913,6 +913,25 @@ class PublishNoReplaceTest {
         }
     }
 
+    @Test fun productEntry_rejectsTestSeamProof() {
+        // The product entry point never accepts the test-only recording
+        // proof, even a live one: product authority comes only from the two
+        // product proof kinds.
+        val target = File(dir, "seam-target.db")
+        val stage = stageFor(target, "x")
+        val entry = entryFor(target, creationOp = "op-seam")
+        try {
+            NativeStorage.publishNoReplace(
+                app, entry, writerFor(target),
+                RecordingOwnerProofForTest(events = mutableListOf()),
+            )
+            fail("test seam must not authorize product publication")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("publish_proof_kind", e.message)
+        }
+        assertFalse(target.exists())
+    }
+
     @Test fun originalCreatorProof_bindsLiveRegistryOnly() {
         // The personal factory consults the live engine registry on every
         // check: a detached owner refuses before any I/O.

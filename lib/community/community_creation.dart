@@ -238,42 +238,44 @@ Future<void> _insertV2(
 
 
 /// genesis 커밋 뒤 record를 SQL_PREPARED로 전진한다. 같은 op·PREPARED일 때만.
-/// 실패해도 genesis 자체는 유효하므로 던지지 않는다(열기를 막지 않음).
+/// 실패하면 그대로 던진다(열기가 실패하고 다음 open에서 재시도한다 — 조용히
+/// 넘기면 순서가 깨진 채 성공으로 보인다, P2-3).
 Future<void> _advanceRecordToSqlPrepared(String logicalStore) async {
-  try {
-    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = await CreationScopeRecord.fileFor(canonical);
-    if (!await file.exists()) return;
-    final decoded = CreationScopeRecord.decode(await file.readAsString());
-    if (decoded == null) return;
-    if (decoded['logicalStore'] != canonical) return;
-    if (decoded['phase'] != 'PREPARED') return;
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(
-      CreationScopeRecord.encode(
-        creationOperationId: decoded['creationOperationId'] as String,
-        logicalStore: decoded['logicalStore'] as String,
-        stage: decoded['stage'] as String,
-        dbUuid: decoded['dbUuid'] as String,
-        creator: decoded['creator'] as String,
-        operation: decoded['operation'] as String,
-        installationId: decoded['installationId'] as String?,
-        origin: decoded['origin'] as String,
-        revision: decoded['revision'] as int,
-        phase: 'SQL_PREPARED',
-        activation: decoded['activation'] as String?,
-      ),
-      flush: true,
-    );
-    await tmp.rename(file.path);
-  } catch (_) {
-    // best effort: record phase는 정보성이다(판정은 존재·binding).
+  final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+  final file = CreationScopeRecord.fileFor(canonical);
+  // record가 없으면 전진할 것이 없다(legacy·중립). 그 밖의 실패는 던진다.
+  if (!await file.exists()) return;
+  final decoded = CreationScopeRecord.decode(await file.readAsString());
+  if (decoded == null) {
+    throw StateError('원 생성 기록을 읽지 못해 SQL_PREPARED로 올리지 않았어요.');
   }
+  if (decoded['logicalStore'] != canonical) {
+    throw StateError('다른 저장소의 기록으로 SQL_PREPARED로 올리지 않았어요.');
+  }
+  if (decoded['phase'] != 'PREPARED') return;
+  final tmp = File('${file.path}.tmp');
+  await tmp.writeAsString(
+    CreationScopeRecord.encode(
+      creationOperationId: decoded['creationOperationId'] as String,
+      logicalStore: decoded['logicalStore'] as String,
+      stage: decoded['stage'] as String,
+      dbUuid: decoded['dbUuid'] as String,
+      creator: decoded['creator'] as String,
+      operation: decoded['operation'] as String,
+      installationId: decoded['installationId'] as String?,
+      origin: decoded['origin'] as String,
+      revision: decoded['revision'] as int,
+      phase: 'SQL_PREPARED',
+      activation: decoded['activation'] as String?,
+    ),
+    flush: true,
+  );
+  await tmp.rename(file.path);
 }
 
 Future<CreationGenesisBinding?> _readScopeRecord(String logicalStore) async {  try {
     final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = CreationScopeRecord.fileFor(canonical);
     if (!await file.exists()) return null;
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     if (decoded == null) return null;

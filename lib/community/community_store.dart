@@ -196,8 +196,31 @@ class CommunityStore {
         path ?? p.join(await getDatabasesPath(), communityStoreFileName);
     final pending = _open.putIfAbsent(resolved, () async {
       // openAppDatabase가 파일을 만들기 전에 선재 여부를 확정한다.
-      // 이 값이 true이면 receipt를 민팅하지 않는다(기존 파일 사후 부착 금지).
+      // 없던 파일이면 먼저 원 생성 record를 확보한다(PREPARED persist 뒤에
+      // 첫 파일 — 확보 못하면 시작하지 않는다).
       final filePreExists = File(resolved).existsSync();
+      if (!filePreExists) {
+        // format2 저널이 있는데 record가 없으면, ensureForOpen이 record를
+        // 만들기 전에 거절한다(새 record로 세탁하지 않는다 — 변조·미완성).
+        // PUBLISHED 저널은 끊긴 것이 아니라 끝난 것이어서 제외한다.
+        final journal = await PublicationJournal.read(
+          PublishPaths.journalFor(resolved),
+        );
+        if (journal != null &&
+            journal.phase != PublicationPhase.published &&
+            journal.format != 1) {
+          if (await _creationOpFor(resolved) == null) {
+            throw StateError('원 생성 기록 없이 끊긴 발행을 이어하지 않았어요.');
+          }
+        }
+        // 원 생성 record 확보 (optlink-4.9 §3: PREPARED persist 뒤에 첫 파일).
+        // 확보 못하면 시작하지 않는다(추정 생성 0). Opus open-path hunk에서
+        // 부르기로 한 호출을 OWNER 파일에서 이행한다(총괄 재배정).
+        final ensured = await CreationScope.ensureForOpen(resolved);
+        if (ensured == null) {
+          throw StateError('원 생성 기록을 확보하지 못해 처음 만들기를 시작하지 않았어요.');
+        }
+      }
       await _recoverInterruptedPublication(resolved);
       final f = factory ?? databaseFactory;
       final db = await openAppDatabase(
@@ -215,7 +238,6 @@ class CommunityStore {
       try {
         await store._migrate(
           resolved: resolved,
-          filePreExists: filePreExists,
           creation: creation ?? const CommunityCreation.unspecified(),
         );
         return store;
@@ -279,7 +301,7 @@ class CommunityStore {
   static Future<String?> _creationOpFor(String resolved) async {
     try {
       final canonical = await CreationScopeRecord.canonicalize(resolved);
-      final file = await CreationScopeRecord.fileFor(canonical);
+      final file = CreationScopeRecord.fileFor(canonical);
       if (!await file.exists()) return null;
       final decoded = CreationScopeRecord.decode(await file.readAsString());
       if (decoded == null) return null;
@@ -298,7 +320,6 @@ class CommunityStore {
   /// 트랜잭션에서 함께 커밋한다(계약 §3).
   Future<void> _migrate({
     required String resolved,
-    required bool filePreExists,
     required CommunityCreation creation,
   }) async {
     for (final sql in [..._schema, ...backfillSchema]) {

@@ -82,7 +82,7 @@ void main() {
 
   Future<void> writeScopeRecord(String path, {bool published = false}) async {
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = CreationScopeRecord.fileFor(canonical);
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
@@ -253,8 +253,8 @@ void main() {
       controlBootstrap: 'bootstrap-1',
     );
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final recordFile = await CreationScopeRecord.fileFor(canonical);
-    final lockFile = File('${recordFile.path}.lock');
+    final recordFile = CreationScopeRecord.fileFor(canonical);
+    final lockFile = creationScopeLockFile(recordFile);
     try {
       expect(await tryExternalLock(lockFile.path), 'BLOCKED');
     } finally {

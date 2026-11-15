@@ -3,8 +3,9 @@
 // 계약 CREATION-SCOPE §3: 앱 no-backup 아래 OWNER 전용 자식 namespace에
 // 논리 DB당 1 슬롯. basename·임시·backup family·resolver·정확한 format1
 // 인코딩은 여기서 고정한다(코드 감사에 없음 — 이 파일이 정본).
-// - 루트(Android): `<getDatabasesPath()의 부모>/no_backup/creation-scope`
-//   (제품에서는 `<appDataDir>/no_backup/creation-scope`). caller가 고를 수 없고,
+// - 루트: 정식 target 경로의 부모(보통 databases dir)의 형제인
+//   `no_backup/creation-scope` (제품에서는 `<appDataDir>/no_backup/creation-scope`).
+//   caller가 고를 수 없고, 전역 팩토리에 의존하지 않는다.
 //   재시도마다 새 이름·op별 escape·빈 목록 기본값이 없다.
 // - 키: 정식(canonical) target 경로 UTF-8 바이트의 SHA-256 hex. 문자열 매칭이
 //   아니라 strict 원 경로 identity가 같은 논리 저장소를 묶는다.
@@ -16,7 +17,6 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart';
 
 abstract final class CreationScopeRecord {
   static const recordSuffix = '.creation-record.json';
@@ -31,23 +31,32 @@ abstract final class CreationScopeRecord {
   static String tmpName(String key) => '$key$tmpSuffix';
   static String bakName(String key) => '$key$bakSuffix';
 
-  /// 고정 루트. caller가 고를 수 없다.
-  static Future<Directory> root() async {
-    final databases = await getDatabasesPath();
+  /// 고정 루트: 정식 target 경로의 부모(보통 databases dir)의 형제인
+  /// no_backup 아래 OWNER 전용 자식 namespace. caller가 고를 수 없다.
+  /// 전역 팩토리에 의존하지 않는다 — 같은 target이면 어디서든 같은 루트다.
+  /// 제품에서는 `<appDataDir>/no_backup/creation-scope`와 같다.
+  static Directory rootFor(String canonicalTarget) {
+    final parent = p.dirname(canonicalTarget);
     return Directory(
-      p.join(p.dirname(databases), 'no_backup', 'creation-scope'),
+      p.join(p.dirname(parent), 'no_backup', 'creation-scope'),
     );
   }
 
-  static Future<File> fileFor(String canonicalTarget) async =>
-      File(p.join((await root()).path, fileName(keyFor(canonicalTarget))));
+  static File fileFor(String canonicalTarget) =>
+      File(p.join(rootFor(canonicalTarget).path, fileName(keyFor(canonicalTarget))));
 
-  /// 정식 경로 정규화: 심볼릭 링크를 풀고, 실패하면 절대 경로로 둔다(없음 판독용).
+  /// 정식 경로 정규화: 존재하는 부모 디렉터리를 풀고 basename을 붙인다.
+  /// 파일 유무와 무관하게 같은 키가 나온다(leaf 자체를 풀면 생성 전후로
+  /// 달라진다 — P1-2). Kotlin도 같은 규칙이다.
   static Future<String> canonicalize(String target) async {
+    final abs = File(target).absolute.path;
+    final parent = p.dirname(abs);
+    final base = p.basename(abs);
     try {
-      return await File(target).resolveSymbolicLinks();
+      final resolvedParent = await Directory(parent).resolveSymbolicLinks();
+      return p.normalize(p.join(resolvedParent, base));
     } catch (_) {
-      return File(target).absolute.path;
+      return abs;
     }
   }
 

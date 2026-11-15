@@ -52,8 +52,11 @@ sealed interface PublishOwnerProof {
  * A control publication proof: binds the actually-held owner lock and the
  * immutable plan-projected authorization. The primitive matches the entry
  * against this binding on fresh AND re-entry paths.
+ *
+ * Sealed like its parent: another module cannot implement this interface to
+ * forge a control proof (5회차 P2-1이 상위 봉인만으로 막지 못한 우회).
  */
-interface ControlOwnerProof : PublishOwnerProof {
+sealed interface ControlOwnerProof : PublishOwnerProof {
     val authorization: ControlPublishAuthorization
 }
 
@@ -63,8 +66,11 @@ interface ControlOwnerProof : PublishOwnerProof {
  * entry and the no-backup creation-scope record file (ground truth) against
  * each other on fresh AND re-entry paths. Engine liveness alone (checkHeld)
  * never authorizes a publication — see the P1-pending marker below.
+ *
+ * Sealed like its parent: another module cannot implement this interface to
+ * forge a personal proof (5회차 P2-1이 상위 봉인만으로 막지 못한 우회).
  */
-interface PersonalOwnerProof : PublishOwnerProof {
+sealed interface PersonalOwnerProof : PublishOwnerProof {
     val boundTarget: File
     val creationOp: String?
 }

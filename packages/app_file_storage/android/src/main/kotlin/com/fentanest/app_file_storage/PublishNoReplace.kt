@@ -326,6 +326,12 @@ fun NativeStorage.publishNoReplace(
     proof: PublishOwnerProof,
     fault: ((String) -> Unit)? = null,
 ): PublishOutcome {
+    // Product boundary: only the two product proof kinds enter. Test-only
+    // seams (e.g. the recording proof) call the internal entry point
+    // directly and can never authorize a product publication.
+    require(proof is PersonalOwnerProof || proof is ControlOwnerProof) {
+        "publish_proof_kind"
+    }
     val roots = StoragePaths.privateRoots(context.applicationContext) +
         listOf(context.applicationContext.getDatabasePath("placeholder").parentFile!!)
     val syscalls = NativeStorage.effectivePublishSyscalls()
@@ -444,7 +450,7 @@ private fun runPublish(
     // (optlink-4.9). Missing/unreadable/malformed all read as null here:
     // scope-era paths fail closed on null, legacy format1 paths are
     // grandfathered by the journal check in reenter.
-    val record = readCreationRecord(recordRoot, target.canonicalPath)
+    val record = readCreationRecord(recordRoot, CreationScopeRecord.canonicalize(target.path))
     val journal = try { writer.read() } catch (_: PublishJournalCorrupt) {
         return PublishOutcome.Refused(PublishRefusal.JOURNAL_CORRUPT)
     } catch (_: Exception) {
@@ -491,7 +497,7 @@ private fun freshPublish(
     // claim, the entry and the fixed record file must agree. No record (or a
     // claim without ground truth) is never a first creation.
     if (proof is PersonalOwnerProof) {
-        if (!recordMatches(record, target.canonicalPath, entry.creationOp)) {
+        if (!recordMatches(record, CreationScopeRecord.canonicalize(target.path), entry.creationOp)) {
             return PublishOutcome.Refused(PublishRefusal.CONFLICT)
         }
     }
@@ -687,7 +693,7 @@ private fun reenter(
             if (journal.format != 1 || entry.creationOp != null) {
                 return PublishOutcome.Refused(PublishRefusal.CONFLICT)
             }
-        } else if (!recordMatches(record, target.canonicalPath, entry.creationOp)) {
+        } else if (!recordMatches(record, CreationScopeRecord.canonicalize(target.path), entry.creationOp)) {
             return PublishOutcome.Refused(PublishRefusal.CONFLICT)
         }
     }

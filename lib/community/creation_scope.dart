@@ -45,9 +45,9 @@ abstract final class CreationScope {
   static Future<CreationGenesisBinding?> ensureForOpen(String target) async {
     try {
       final canonicalTarget = await CreationScopeRecord.canonicalize(target);
-      final root = await CreationScopeRecord.root();
+      final root = CreationScopeRecord.rootFor(canonicalTarget);
       await root.create(recursive: true);
-      final file = await CreationScopeRecord.fileFor(canonicalTarget);
+      final file = CreationScopeRecord.fileFor(canonicalTarget);
       if (await file.exists()) {
         final decoded = CreationScopeRecord.decode(await file.readAsString());
         if (decoded == null) return null;

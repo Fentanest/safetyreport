@@ -104,7 +104,9 @@ void main() {
   }
 
   // 이 브랜치의 실제 동작: setup이 null을 넘기면 진입에서 거절 → 보류 kept.
-  // FLOW 통합 때 실제 민팅으로 바뀜.
+  // FLOW 통합 때 실제 민팅으로 바뀜. 성공 경로(적용·재시도 성공·활성화)의
+  // 위젯 수준 시험은 FLOW 갈래(Opus de649100, 808de6ae)에 있다. 이 파일은
+  // 거절·보류·버리기 경로만 값으로 둔다.
   testWidgets('ticket 없이 진입하면 거절되고 대기 작업이 남는다', (tester) async {
     await login(tester);
 

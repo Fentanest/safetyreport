@@ -44,9 +44,16 @@ void main() {
     );
   });
 
-  test('root는 databases 형제 no_backup 아래 creation-scope다', () async {
-    final root = await CreationScopeRecord.root();
-    expect(root.path.endsWith('no_backup/creation-scope'), isTrue);
+  test('root는 target 부모의 형제 no_backup 아래 creation-scope다', () {
+    // 전역 팩토리에 의존하지 않는다 — 같은 target이면 어디서든 같은 루트다.
+    expect(
+      CreationScopeRecord.rootFor('/data/data/pkg/databases/community.db').path,
+      '/data/data/pkg/no_backup/creation-scope',
+    );
+    expect(
+      CreationScopeRecord.rootFor('/tmp/x.db').path,
+      '/no_backup/creation-scope',
+    );
   });
 
   test('format1 라운드트립 + 엄격 거절', () {

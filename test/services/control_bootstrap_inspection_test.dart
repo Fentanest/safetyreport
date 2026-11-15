@@ -681,7 +681,7 @@ void main() {
     String? installId,
   }) async {
     final resolved = await CreationScopeRecord.canonicalize(target);
-    final file = await CreationScopeRecord.fileFor(resolved);
+    final file = CreationScopeRecord.fileFor(resolved);
     await file.parent.create(recursive: true);
     await file.writeAsString(
       CreationScopeRecord.encode(
@@ -752,7 +752,7 @@ void main() {
     // record namespace 자체가 읽히지 않으면 부재로 뭉개지 않고 unreadable이다.
     final path = await seedCommunity(auth: false, contextActive: false);
     await seedMeta(path, {'creation_receipt': v2Receipt(path)});
-    final root = (await CreationScopeRecord.fileFor(path)).parent;
+    final root = (CreationScopeRecord.fileFor(path)).parent;
     await root.create(recursive: true);
     await Process.run('chmod', ['000', root.path]);
     try {

@@ -228,7 +228,8 @@ void main() {
     final before = await CreationScopeRecord.canonicalize(target);
     final binding = await CreationScope.ensureForOpen(target);
     expect(binding, isNotNull);
-    await File(target).writeAsBytes([1, 2, 3]);
+    // 파일 생성 뒤에도 같은 키여야 한다.
+    await File(target).writeAsBytes(const []);
     final after = await CreationScopeRecord.canonicalize(target);
     expect(after, before);
     expect(
@@ -286,7 +287,9 @@ void main() {
         '${dir.path}/nowrite-${DateTime.now().microsecondsSinceEpoch}.db';
     final binding = await CreationScope.ensureForOpen(path);
     expect(binding, isNotNull);
-    final root = await CreationScopeRecord.root();
+    final root = CreationScopeRecord.rootFor(
+      await CreationScopeRecord.canonicalize(path),
+    );
     await Process.run('chmod', ['555', root.path]);
     try {
       await expectLater(
@@ -303,6 +306,34 @@ void main() {
     } finally {
       await Process.run('chmod', ['755', root.path]);
     }
+  });
+
+  test('있는 파일의 format2 저널도 record 없이 이어하지 않는다', () async {
+    // 있던 파일 + format2 저널 + record 없음 → recovery 진입에서 거절한다
+    // (open 선행 검사는 없던 파일 전용이므로 여기는 recovery가 맡는다).
+    final path =
+        '${dir.path}/existing-${DateTime.now().microsecondsSinceEpoch}.db';
+    await File(path).writeAsBytes(const []);
+    await File('$path.publish-stage').writeAsString('staged');
+    await File('$path.publish-journal').writeAsString(
+      jsonEncode({
+        'format': 2,
+        'op': 'op-1',
+        'stage': '$path.publish-stage',
+        'target': path,
+        'dev': 11,
+        'ino': 22,
+        'hash': 'c' * 64,
+        'epoch': 3,
+        'strategy': 'link_then_unlink',
+        'phase': 'PLANNED',
+        'programRef': null,
+      }),
+    );
+    await expectLater(
+      CommunityStore.open(path: path, factory: databaseFactoryFfi),
+      throwsA(isA<StateError>()),
+    );
   });
 
   test('format2 저널인데 record가 없으면 이어하지 않고 닫는다', () async {
@@ -351,7 +382,7 @@ void main() {
       } catch (_) {}
     });
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = CreationScopeRecord.fileFor(canonical);
     final decoded = CreationScopeRecord.decode(await file.readAsString());
     expect(decoded, isNotNull);
     expect(decoded!['phase'], 'SQL_PREPARED');

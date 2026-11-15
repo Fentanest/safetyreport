@@ -6,6 +6,14 @@ import 'package:sqflite/sqflite.dart';
 
 import 'creation_scope_record.dart';
 
+/// 원 record 옆의 고정 guard 잠금 파일 (optlink-4.9 §4 freeze).
+/// record 파일 자체가 tmp+rename으로 교체되므로 잠금은 교체되지 않는 이
+/// 파일에 건다. fd를 release까지 열어 두고, 다른 fd로는 열지 않는다.
+/// POSIX record lock은 같은 프로세스가 같은 파일의 어느 fd든 닫으면 풀리므로,
+/// record 읽기·쓰기용 fd 개폐와 잠금 fd를 분리하는 것이 exclusion의 핵심이다.
+File creationScopeLockFile(File recordFile) =>
+    File('${recordFile.path}.lock');
+
 /// OWNER private port (optlink-4.9 §4·§7, CREATION-SCOPE).
 ///
 /// CONTROL Dart (`activateThenFirstBind`, 통합 브랜치
@@ -14,7 +22,7 @@ import 'creation_scope_record.dart';
 /// 1:1로 맞추고, 통합 때 한쪽(Control 소유)의 선언만 남기고 이쪽은
 /// `implements`로 바꾼다. caller bool·문자열로 권한을 만들지 않는다.
 ///
-/// - `acquire`가 원 target/source guard(레코드 파일 flock)를 잡고,
+/// - `acquire`가 원 target/source guard(잠금 파일 flock)를 잡고,
 ///   `release`까지 동결한다. freeze 뒤 첫 bind 전에 해제하지 않는다.
 /// - 모든 전이는 persist(fsync/read-back) 뒤 다시 읽은 observation을 돌린다.
 ///   확인할 수 없는 전이는 던진다(성공으로 보고하지 않는다).
@@ -220,8 +228,10 @@ CreationActivationBinding? _parseBinding(Object? raw) {
   throw const CreationActivationRefused('creation_malformed');
 }
 
-/// 파일 기반 OWNER guard 구현. record 파일 flock을 acquire부터 release까지
-/// 쥐고, 전이마다 fsync/read-back 뒤 다시 읽어 확인한다.
+/// 파일 기반 OWNER guard 구현. 잠금 파일 flock을 acquire부터 release까지
+/// 쥐고, 전이마다 fsync/read-back 뒤 다시 읽어 확인한다. record 읽기는 잠금
+/// 파일과 다른 fd로 하므로 잠금이 풀리지 않고, record 교체(tmp+rename)도
+/// 잠금 inode에 영향을 주지 않는다.
 final class FileCreationActivationPort implements CreationActivationPort {
   const FileCreationActivationPort();
 
@@ -231,11 +241,15 @@ final class FileCreationActivationPort implements CreationActivationPort {
     required String controlBootstrap,
   }) async {
     final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = await CreationScopeRecord.fileFor(canonical);
+    final file = CreationScopeRecord.fileFor(canonical);
     if (!await file.exists()) {
       throw const CreationActivationRefused('creation_absent');
     }
-    final handle = await file.open(mode: FileMode.append);
+    // 잠금은 교체되지 않는 별도 파일에 건다. record 파일 자체에 걸면
+    // observe의 읽기(open+close)가 같은 프로세스 잠금을 풀어 버리고,
+    // tmp+rename 교체 뒤에는 옛 inode의 잠금이 된다(P1-1).
+    final lockFile = creationScopeLockFile(file);
+    final handle = await lockFile.open(mode: FileMode.append);
     try {
       await handle.lock();
     } catch (_) {
