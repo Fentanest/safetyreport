@@ -79,7 +79,14 @@ class ControlRecoveryNativeHostFixture {
         fun snapshot():JSONObject {
             val ledger=published()
             val rows=ledger?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}}
-            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current().session.describe(),"activeSessionCount" to sessions.size,"controlState" to current().session.nativeControlSnapshot())
+            // Engine-orphan observation: actual control row facts only (no capability/consumer values).
+            val control=ledger?.let {l ->l.v2Transaction {l.v2Read("control","1")}}
+            val boot=control?.optJSONObject("bootstrap")
+            val ledgerFacts=control?.let {c ->obj("ledgerEpoch" to c.optString("ledgerEpoch"),"processEpoch" to c.optString("processEpoch"),"health" to c.optString("health"),
+                "bootstrapPresent" to (boot!=null),"bootstrapEngineId" to boot?.optString("engineId"))}
+            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current().session.describe(),"activeSessionCount" to sessions.size,"controlState" to current().session.nativeControlSnapshot(),
+                "hostPid" to File("/proc/self").canonicalFile.name.toLong(),"elapsedRealtime" to android.os.SystemClock.elapsedRealtime(),"ledger" to ledgerFacts,
+                "sessionDetached" to current().session.detached,"sessionClosing" to current().session.closing)
         }
         fun serial(body:()->JSONObject):JSONObject {
             val reply=java.util.concurrent.CompletableFuture<JSONObject>();current().session.submit {try{reply.complete(body())}catch(e:Throwable){reply.completeExceptionally(e)}}
@@ -98,7 +105,35 @@ class ControlRecoveryNativeHostFixture {
                         "use_session"->{selected.set(sessions[command.text("sessionId")] ?: throw ControlError("Foreign"));snapshot()}
                         "snapshot","currentSession","current_session"->snapshot()
                         "stop_admission"->serial {current().session.stopAdmission();snapshot()}
-                        "clock"->{shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(command.number("by")));obj("advanced" to command.number("by"))}
+                        // Looper idleFor advances SystemClock in paused mode; both test families read this reply.
+                        "clock"->{shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(command.number("by")));snapshot().put("advanced",command.number("by"))}
+                        // Production engine detach: the real CampaignControlChannel.detach(). Join twice: the seal task
+                        // itself enqueues the drain/disposition tasks behind the first join.
+                        "detach"->{
+                            val target=current();target.channel.detach()
+                            repeat(2) {
+                                val joined=java.util.concurrent.CompletableFuture<Unit>()
+                                try {target.session.submit {joined.complete(Unit)}}catch(_:java.util.concurrent.RejectedExecutionException){joined.complete(Unit)}
+                                joined.get(20,TimeUnit.SECONDS)
+                            }
+                            snapshot()
+                        }
+                        // ENGINE-ORPHAN vertical: the real storage plugin of the current engine (same messenger).
+                        "storage_attach"->{
+                            val ctor=io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding::class.java.constructors.single {it.parameterCount==7}
+                            val binding=ctor.newInstance(context,null,current().messenger,null,null,null,null) as io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding
+                            val plugin=com.fentanest.app_file_storage.AppFileStoragePlugin();plugin.onAttachedToEngine(binding)
+                            current().storage=plugin;current().storageBinding=binding;obj("attached" to true)
+                        }
+                        "storage_call"->current().messenger.invokeStorage(command.text("method"),command.getJSONObject("args"))
+                        "async_send"->obj("id" to current().messenger.sendAsync(command.text("method"),command.getJSONObject("args")))
+                        "async_result"->(command.optString("sessionId").takeIf {it.isNotEmpty()}?.let {sessions[it]} ?: current()).messenger.asyncResult(command.number("id").toInt())
+                        "storage_detach"->{
+                            current().storage!!.onDetachedFromEngine(current().storageBinding!!);current().storage=null;obj("detached" to true)
+                        }
+                        // A late drain of an OLD capability must never touch the current row (exact CAS).
+                        "stale_drain"->{published()!!.detachedBootstrapDrained(command.text("engineId"),command.text("capability"));snapshot()}
+                        "db_path"->obj("path" to File(context.getDatabasePath("standalone_reports.db").parentFile,command.text("name")).path)
                         "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)
                         "worker.ready","worker_ready"->{lifecycle=true;serial {current().session.ready(current().task ?: throw ControlError("CompletionMismatch"))}}
                         "worker.finish","worker_finish"->{lifecycle=true;serial {current().session.workerFinish(command.getJSONObject("args"))}}
@@ -135,7 +170,11 @@ class ControlRecoveryNativeHostFixture {
             published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
         }
     }
-    private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?)
+    private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?) {
+        // ENGINE-ORPHAN: the same engine's real app_file_storage plugin on the SAME messenger object.
+        var storage:com.fentanest.app_file_storage.AppFileStoragePlugin?=null
+        var storageBinding:io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding?=null
+    }
     private class Messenger(private val capture:(JSONObject,(JSONObject?)->Unit)->Unit):BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
         override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
@@ -144,11 +183,32 @@ class ControlRecoveryNativeHostFixture {
             capture(JSONObject(call.arguments as Map<*,*>)){ack ->callback!!.reply(StandardMethodCodec.INSTANCE.encodeSuccessEnvelope(codec(ack)).apply {flip()})}
         }
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
-        fun invoke(method:String,args:JSONObject):JSONObject {
+        fun invoke(method:String,args:JSONObject):JSONObject=invokeOn("com.fentanest.mysafetyreport/campaign_control_v2",method,args)
+        /** Storage replies are scalars/strings; wrap them so the JSON-lines host can print them. */
+        fun invokeStorage(method:String,args:JSONObject):JSONObject {
+            return try {invokeOn("com.fentanest.app_file_storage/files",method,args)}
+            catch(e:FlutterException) {obj("storageError" to e.code)}
+        }
+        /** Deferred replies (awaitBootstrapAvailability): send now, collect later without blocking the host. */
+        val asyncReplies=java.util.concurrent.ConcurrentHashMap<Int,ByteBuffer>()
+        var nextAsync=0
+        fun sendAsync(method:String,args:JSONObject):Int {
+            val id=++nextAsync
+            val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip()
+            handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(encoded){reply ->reply!!.flip();asyncReplies[id]=reply}
+            return id
+        }
+        fun asyncResult(id:Int):JSONObject {
+            repeat(20) {shadowOf(Looper.getMainLooper()).idle();Thread.sleep(5)}
+            val reply=asyncReplies[id] ?: return obj("pending" to true)
+            return try {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(reply.duplicate());JSONObject(value as Map<*,*>)}
+            catch(e:FlutterException) {obj("code" to e.code)}
+        }
+        fun invokeOn(name:String,method:String,args:JSONObject):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
-            handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
+            handlers.getValue(name).onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
-            while(System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(it);return JSONObject(value as Map<*,*>)}}
+            while(System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(it);return if(value is Map<*,*>)JSONObject(value) else JSONObject().put("value",JSONObject.wrap(value) ?: JSONObject.NULL)}}
             throw ControlError("StorageWait")
         }
     }

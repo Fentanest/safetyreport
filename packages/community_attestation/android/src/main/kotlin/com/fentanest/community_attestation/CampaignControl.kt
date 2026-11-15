@@ -41,7 +41,11 @@ internal object CampaignControl {
     internal fun sessionFor(messenger:BinaryMessenger):NativeCompletionSession=synchronized(sessionBindings) {
         val injected=completionContext.get()
         sessionBindings[messenger]?.let {if(injected!=null && injected !== it)throw ControlError("CompletionMismatch");return@synchronized it}
-        (injected ?: NativeCompletionSession.engine(engineIdentity.get() ?: uuid())).also {sessionBindings[messenger]=it}
+        (injected ?: NativeCompletionSession.engine(engineIdentity.get() ?: uuid())).also {
+            sessionBindings[messenger]=it
+            // ENGINE-ORPHAN B1: immutable messenger→engine binding for storage's first admission (leaf, no session lock).
+            BootstrapIoGate.bindEngine(messenger,it.engineId)
+        }
     }
     internal fun releaseSession(messenger:BinaryMessenger,session:NativeCompletionSession)=synchronized(sessionBindings) {
         if(sessionBindings[messenger] === session && (session.scopeClosed || !session.rootWasEverAttached) && session.pendingCalls<=1)sessionBindings.remove(messenger)
@@ -107,6 +111,8 @@ internal object CampaignControl {
                 throw (failure as? ControlError ?: ControlError("Fault"))
             }
             instance=ledger
+            // ENGINE-ORPHAN 3.2: storage binds community bootstrap leases to THIS ledger's capability gate.
+            com.fentanest.app_file_storage.ControlBootstrapIo.gate=ledger.bootstrapGate
             return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
     }
@@ -169,6 +175,8 @@ internal class CampaignControlChannel(private val app:Context, private val messe
             try {rejectLegacyControlV1()}catch(e:ControlError) {result.error(e.code,e.code,codec(controlV2ErrorEnvelope(e.code)))}
         }
         channel.setMethodCallHandler { call,result ->
+        // ENGINE-ORPHAN 4.1: deferred, wake-only waiter; never waits inside the session serial.
+        if(call.method=="awaitBootstrapAvailability") {val args=(call.arguments as? Map<*,*>)?.let {m ->if(m.keys.all {it is String})JSONObject(m) else null} ?: JSONObject();awaitBootstrapAvailability(completionSession,::ledger,args,{main.post(it)}) {v,code ->if(v!=null)result.success(codec(v)) else result.error(code!!,code,codec(controlV2ErrorEnvelope(code,true)))};return@setMethodCallHandler}
         val input=try {
             val args=call.arguments as? Map<*,*> ?: invalid()
             if(args.keys.any {it !is String})invalid()

@@ -157,12 +157,20 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
         if(stopApplied){noteCachedReply();return}
         stopApplied=true
         closing=true
+        boundLedger?.bootstrapWaiters?.sessionEnded(this) // ENGINE-ORPHAN W2: B's own stop ends its waiter
         root?.let {a ->if(!a.closed) {boundLedger!!.v2.closeAdmission(a);boundLedger!!.detached(engineId)}}
         completionMailbox.progress()
     }
     @Synchronized fun sealDetached() {
         detached=true;closing=true
         root?.let {a ->if(!a.closed)boundLedger!!.v2.closeAdmission(a)}
+        // ENGINE-ORPHAN: detach seals this engine's bootstrap I/O admission. It does NOT end the bootstrap; the
+        // ledger removes it only after every bound storage lease is actually released (drain on this serial).
+        boundLedger?.bootstrapGate?.seal(engineId) {task ->submit(task)}
+        // W2: this session's availability waiter (if any) is unregistered and told unavailable.
+        boundLedger?.bootstrapWaiters?.sessionEnded(this)
+        // ENGINE-ORPHAN §5: after the drain scheduled above, try the bootstrap-only root's source-lost disposition.
+        boundLedger?.let {l ->submit {l.v2.sourceLostDispositionFor(engineId)}}
     }
     fun releaseSerialIfTerminal() {if(scopeClosed || !rootWasEverAttached)serial.shutdown()}
 }

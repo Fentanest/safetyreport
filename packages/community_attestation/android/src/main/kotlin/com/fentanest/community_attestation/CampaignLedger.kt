@@ -52,6 +52,8 @@ internal class CampaignLedger private constructor(
 ) {
     constructor(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean={true}):this(db,processEpoch,elapsed,wall,ownerValid,null)
     private var fault=false
+    // ENGINE-ORPHAN afterCommit frames (one per nested tx); declared before init (init runs tx).
+    private val actionFrames=java.util.ArrayDeque<MutableList<()->Unit>>()
     private var mutationRevision=0L
     private val progressFrames=java.util.ArrayDeque<MutableSet<String>>()
     @Synchronized internal fun <T> callbackAdmission(body:()->T):T {checkOwner();return body()}
@@ -172,6 +174,8 @@ internal class CampaignLedger private constructor(
     }
     internal fun progressRoot(root:String) {if(root.isNotEmpty() && progressFrames.isNotEmpty())progressFrames.last.add(root)}
     internal fun v2Count(table:String)=count(table)
+    /** ENGINE-ORPHAN §5: does any row of [table] still belong to [engine]? (inside the caller's transaction) */
+    internal fun v2AnyForEngine(table:String,engine:String)=all(table).any {it.optString("engineId")==engine}
     @Synchronized internal fun <T> v2Transaction(body:()->T):T {checkOwner();return tx {expire();body()}}
     /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
     internal fun v2Execute(method:String,payload:JSONObject,engine:String,handle:JSONObject):JSONObject {
@@ -275,9 +279,12 @@ internal class CampaignLedger private constructor(
     }
     private fun control()=get("control","1") ?: throw ControlError("Fault")
     private fun save(c:JSONObject)=put("control","1",c)
+    /** ENGINE-ORPHAN: process-memory gate updates that must follow ONLY a committed ledger change. */
+    private fun afterCommit(action:()->Unit) {actionFrames.last().add(action)}
     private fun <T> tx(body:()->T):T {
         db.beginTransaction()
         val hints=linkedSetOf<String>();progressFrames.addLast(hints);var successful=false
+        val actions=mutableListOf<()->Unit>();actionFrames.addLast(actions)
         try { val r=body();db.setTransactionSuccessful();successful=true;return r }
         catch(e:ControlError) {if(e.code=="Fault")fault=true;throw e}
         catch(e:Exception) {fault=true;throw ControlError("Fault")}
@@ -285,9 +292,12 @@ internal class CampaignLedger private constructor(
             try {db.endTransaction()}catch(e:Exception){successful=false;fault=true;throw ControlError("Fault")}
             finally {
                 check(progressFrames.removeLast()===hints)
+                check(actionFrames.removeLast()===actions)
                 if(successful) {
                     if(progressFrames.isNotEmpty())progressFrames.last.addAll(hints)
                     else hints.forEach {v2.progressAfterCommit(it)}
+                    // ENGINE-ORPHAN afterCommit: nested frames hand up; only the outermost commit runs them.
+                    if(actionFrames.isNotEmpty())actionFrames.last.addAll(actions) else actions.forEach {it()}
                 }
             }
         }
@@ -388,8 +398,14 @@ internal class CampaignLedger private constructor(
     private fun execute(m:String,a:JSONObject,e:String,c:JSONObject):JSONObject {
         if(m=="beginBootstrap") {
             if(c.text("health")!="Recovering") throw ControlError("InvalidTransition")
-            if(c.has("bootstrap")) return result("Busy")
+            c.optJSONObject("bootstrap")?.let {held ->
+                // ENGINE-ORPHAN DetachedBootstrapDrained: only a sealed original scope whose every bootstrap-bound
+                // storage lease was actually released. Busy otherwise; time/retries/this request never release it.
+                if(!bootstrapGate.drainedOrphan(held.text("id"),held.text("engineId")))return result("Busy")
+                c.remove("bootstrap");afterCommit {bootstrapGate.forget(held.text("id"));bootstrapWaiters.rowRemoved(held.text("id"))}
+            }
             val b=bindOriginal(obj("id" to uuid(),"engineId" to e));c.put("bootstrap",b);save(c)
+            afterCommit {bootstrapGate.granted(b.text("id"),e)}
             return result("Granted",true,"capability" to b.text("id"))
         }
         if(m=="bootstrapActualEnd") {
@@ -405,7 +421,7 @@ internal class CampaignLedger private constructor(
                 if(b.text("engineId")!=e)throw ControlError("Foreign")
                 originalRequest?.let {if(b.optString("consumerOwner")!=it.text("consumerOwner") || b.optString("producer")!=it.text("producer"))throw ControlError("IntentOwnerMismatch")}
             }
-            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c)}
+            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability);bootstrapWaiters.rowRemoved(capability)}}
             return result("Ended")
         }
         if(m=="bootstrapDbVerified") {
@@ -423,6 +439,7 @@ internal class CampaignLedger private constructor(
             if(c.text("resetState")!="Ready" && c.has("resetTargetUuid") && c.text("resetTargetUuid")!=dbUuid)throw ControlError("StorageWait")
             c.put("bootstrapVerified",obj("engineId" to e,"requestId" to a.text("requestId"),"capability" to a.text("capability"),"dbUuid" to dbUuid))
             c.put("boundDbUuid",dbUuid).put("resetState","Ready").put("health","Ready");c.remove("bootstrap");c.remove("resetTargetUuid");save(c)
+            afterCommit {bootstrapGate.forget(b.text("id"));bootstrapWaiters.rowRemoved(b.text("id"))}
             return snapshot(e)
         }
         ready(c, m in setOf("end","heartbeat","revoke","actualTxnEnd","abandonWrite","closeProtected","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","dbResetBegin","dbResetComplete","dbResetObserved","finishDriverWithoutPlan"))
@@ -552,6 +569,26 @@ internal class CampaignLedger private constructor(
         val c=control()
         val b=c.optJSONObject("bootstrap")
         if(c.text("health")=="Recovering" && b?.optString("engineId")==engine) {c.remove("bootstrap");save(c)}
+    } }
+    /** ENGINE-ORPHAN 4.1 waiters of THIS ledger: woken only from committed bootstrap-row removals. */
+    internal val bootstrapWaiters=BootstrapAvailabilityWaiters()
+    /** Check the CURRENT row and register in the same ledger critical section (no lost transition). */
+    @Synchronized internal fun registerBootstrapWaiter(session:NativeCompletionSession,waiterId:String,generation:Long,delivery:BootstrapAvailabilityWaiters.Delivery):JSONObject? {
+        checkOwner()
+        return tx {
+            val b=control().optJSONObject("bootstrap")
+            val releasedNow=b==null || b.optString("engineId")==session.engineId || bootstrapGate.drainedOrphan(b.text("id"),b.text("engineId"))
+            bootstrapWaiters.register(session,waiterId,generation,b?.optString("id"),releasedNow,delivery)
+        }
+    }
+    /** ENGINE-ORPHAN gate of THIS ledger (process memory). Storage reaches it through ControlBootstrapIo. */
+    internal val bootstrapGate=BootstrapIoGate {engine,capability ->detachedBootstrapDrained(engine,capability);v2.sourceLostDispositionFor(engine)}
+    /** Native DetachedBootstrapDrained: exact original row CAS after actual rundown. Not bootstrapActualEnd: no
+     * request/receipt/ACK is created for the dead consumer and bound/reset/auth data is never written. */
+    @Synchronized internal fun detachedBootstrapDrained(engine:String,capability:String) {checkOwner();tx {
+        val c=control();val b=c.optJSONObject("bootstrap")
+        if(c.text("health")=="Recovering" && b!=null && b.optString("id")==capability && b.optString("engineId")==engine &&
+            bootstrapGate.drainedOrphan(capability,engine)) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability);bootstrapWaiters.rowRemoved(capability)}}
     } }
     @Synchronized fun detached(engine:String) { checkOwner();tx { all("participant").filter {it.optString("engineId")==engine}.forEach {revokeRow(it)} } }
 }
