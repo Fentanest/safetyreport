@@ -4,6 +4,14 @@ import android.content.Context
 import org.json.JSONObject
 
 /** Cold-owner orchestration. Publication/source application remains disabled until its actual OWNER port is bound. */
+/** Distinguishes storage IO failures from typed control errors and programming
+ * errors. IO/SQLite failures map to the given storage reason; typed ControlErrors
+ * and anything else propagate so a bug is never labeled a storage failure. */
+internal fun mapStorageFailure(e:Exception,storage:RecoveryReason):RecoveryReason {
+    if(e is ControlError)throw e
+    if(e is java.io.IOException||e is android.database.SQLException||e is java.sql.SQLException)return storage
+    throw e
+}
 internal class ControlRecoveryCoordinator(private val app:Context,private val owner:CampaignOwnerLock,private val published:()->CampaignLedger?) {
     @Volatile var blocksOrdinaryGet=true
         private set
@@ -49,7 +57,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         if(binding==null)published()?.let {ledger ->
             // An already published ordinary instance can only be observed, never rebuilt in this process.
             try {ledger.recoveryLiveObservation();idle=true;blocksOrdinaryGet=false}
-            catch(_:Exception){failure=RecoveryReason.LIVE_FAULT}
+            catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.LIVE_FAULT)}
             return reply(session)
         }
         if(binding!=null || idle)return reply(session)
@@ -75,6 +83,6 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
             }
             val p=plan!!;binding=ControlRecoveryBinding(session,p.recoveryId,p.candidateEpoch)
             return reply(session)
-        }catch(_:Exception){failure=RecoveryReason.STORAGE_IO;return reply(session)}
+        }catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.STORAGE_IO);return reply(session)}
     }
 }

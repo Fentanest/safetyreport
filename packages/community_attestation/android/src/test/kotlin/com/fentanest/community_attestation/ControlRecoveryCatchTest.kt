@@ -1,0 +1,72 @@
+package com.fentanest.community_attestation
+
+import android.content.Context
+import android.content.ContextWrapper
+import com.fentanest.app_file_storage.NativeFileLocks
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+import java.io.File
+import java.nio.file.Files
+
+/** P3-8: storage reads distinguish IO failures from typed/programming errors.
+ * Fail-first: malformed journal currently yields a storage_io fault reply. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28],manifest=Config.NONE)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class ControlRecoveryCatchTest {
+    private class World:AutoCloseable {
+        val base=RuntimeEnvironment.getApplication();val root=Files.createTempDirectory("native-recovery-catch-").toFile()
+        val app=object:ContextWrapper(base) {
+            override fun getApplicationContext():Context=this
+            override fun getNoBackupFilesDir()=root
+            override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
+            override fun getDatabasePath(name:String)=File(root,"databases/$name")
+            override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("crc-$name",mode)
+        }
+        val owner:CampaignOwnerLock;val io:ControlRecoveryIo
+        init {
+            installStorageHostIo();owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
+            io=ControlRecoveryIo(root){owner.storageProof().check()}
+        }
+        fun observe():JSONObject {
+            val session=NativeCompletionSession.engine()
+            try {
+                val coordinator=ControlRecoveryCoordinator(app,owner) {null}
+                return coordinator.call(session,ControlRecoveryRequest(RecoveryAction.OBSERVE,obj("protocol" to 2)))
+            } finally {session.serial.shutdownNow()}
+        }
+        override fun close(){
+            try {(owner.javaClass.getDeclaredField("descriptor").apply {isAccessible=true}.get(owner) as NativeFileLocks.Handle).close()}catch(_:Exception){}
+            root.deleteRecursively();clearStorageHostIo()
+        }
+    }
+
+    @Test fun storageMappingKeepsCausesApart() {
+        assertEquals(RecoveryReason.STORAGE_IO,mapStorageFailure(java.io.IOException("cut"),RecoveryReason.STORAGE_IO))
+        assertEquals(RecoveryReason.LIVE_FAULT,mapStorageFailure(android.database.SQLException("db"),RecoveryReason.LIVE_FAULT))
+        assertEquals(RecoveryReason.LIVE_FAULT,mapStorageFailure(java.sql.SQLException("sql"),RecoveryReason.LIVE_FAULT))
+        try {mapStorageFailure(ControlError("Fault"),RecoveryReason.STORAGE_IO);fail("ControlError must propagate")}catch(e:ControlError){assertEquals("Fault",e.code)}
+        try {mapStorageFailure(IllegalArgumentException("bug"),RecoveryReason.STORAGE_IO);fail("bugs must not be storage_io")}catch(_:IllegalArgumentException){}
+        try {mapStorageFailure(org.json.JSONException("bug"),RecoveryReason.STORAGE_IO);fail("bugs must not be storage_io")}catch(_:org.json.JSONException){}
+    }
+    @Test fun malformedJournalPropagatesTypedErrorInsteadOfStorageIo() {
+        World().use {w ->
+            File(w.root,"campaign_control_recovery_v1.json").writeText("not json{{{")
+            try {w.observe();fail("expected ControlError, not a storage_io fault reply")}
+            catch(e:ControlError){assertEquals("Fault",e.code)}
+        }
+    }
+    @Test fun unreadableJournalNamespaceIsNotLabeledStorageIo() {
+        World().use {w ->
+            File(w.root,"campaign_control_recovery_v1.json").mkdir()
+            try {w.observe();fail("expected an error, never a storage_io fault reply")}
+            catch(e:ControlError){/* typed journal fault propagates instead of storage_io */}
+        }
+    }
+}
