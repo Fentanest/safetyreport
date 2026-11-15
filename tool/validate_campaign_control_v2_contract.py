@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_OWNER_LOCATORS_CREATION_SCOPE'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -93,6 +93,19 @@ assert sorted(purpose_defs) == schema['x-engineOrphan']['ticketPurpose']['change
 for name in purpose_defs:
     if name != 'args_cancelUnaccepted':
         assert asset_digest(old_defs[name]) == baseline['changedDefinitions'][name]['originalSha256'], name
+# optlink-4.9 D244: observationReply gains only an optional native-computed legacyRow.
+legacy_row = old_defs['observationReply']['properties'].pop('legacyRow')
+assert legacy_row['anyOf'] == [{'const': 'v275_never_bound'}, {'type': 'null'}]
+assert 'legacyRow' not in old_defs['observationReply']['required']
+assert asset_digest(old_defs['observationReply']) == baseline['changedDefinitions']['observationReply']['originalSha256']
+# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence).
+codes = old_defs['error']['properties']['code']['enum']
+assert codes[-1] == 'Busy' and codes.count('Busy') == 1
+codes.pop()
+assert asset_digest(old_defs['error']) == baseline['changedDefinitions']['error']['originalSha256']
+assert validator.is_valid({'code': 'Busy', 'accepted': None, 'retryable': False})
+assert schema['x-engineOrphan']['waiter']['busyRetryable'] is False  # B1: re-observe own slot, never timer-retry
+assert schema['x-engineOrphan']['d244']['wireKind'] == schema['x-engineOrphan']['d246']['wireKind'] == 'legacy_empty_exception_D228'
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
 # original handle branch before the unchanged-core compatibility digest.
 cancel_args = old_defs['args_cancelUnaccepted']
@@ -406,7 +419,7 @@ assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
 assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
 assert len(set(orphan['requiredMutations'])) == 8
 doc = (folder / orphan['document']).read_text()
-for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage', 'One waiterId identifies one wait generation', 'Retired fence', 'Transport retry trigger', 'INCOMPLETE and a release-blocking', 'read-only result fenced/discarded', 'retiredUnknownLatch', 'only on evidence covering ALL actual', 'STILL that\n  original transaction', 'Rollback does not require proving engine death']:
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage', 'One waiterId identifies one wait generation', 'Retired fence', 'Transport retry trigger', 'Busy is retryable:false', 'INCOMPLETE and a release-blocking', 'read-only result fenced/discarded', 'retiredUnknownLatch', 'only on evidence covering ALL actual', 'STILL that\n  original transaction', 'Rollback does not require proving engine death']:
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()

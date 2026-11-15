@@ -37,7 +37,8 @@ recoveryHistory,creatorReceipt,activationTrace,currentGenerationTrace,nativeVali
 The statuses mean POSITIVE EXISTING-USE EVIDENCE, not mere file existence:
 present / absent(successfully read and no trace) / unreadable / malformed.
 Local failed records may hold failed statuses; an approval notice is schema-valid
-only with every initial status absent. Missing/extra key,unknown version,any present/
+only with every initial status absent (optlink-4.9: a D244 row reports nativeValidControlRow absent
+and a D246 incarnation reports canonicalUuid absent, only under CREATION-SCOPE §5.1/§5.2). Missing/extra key,unknown version,any present/
 unreadable/malformed gives native approval0. Native cross-checks fields it can see
 against its ORIGINAL intake snapshot before its own candidate/adoption side effects.
 It does not pretend it reread every OWNER source independently. observe returns

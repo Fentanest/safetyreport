@@ -3185,7 +3185,8 @@
             "CompletionRequired",
             "CompletionMismatch",
             "CompletionPending",
-            "CompletionUnavailable"
+            "CompletionUnavailable",
+            "Busy"
           ]
         },
         "accepted": {
@@ -3294,6 +3295,17 @@
         },
         "completionSession": {
           "$ref": "#/$defs/completionSession"
+        },
+        "legacyRow": {
+          "anyOf": [
+            {
+              "const": "v275_never_bound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "optlink-4.9 D244: native-computed from the immutable first-open legacyRowFingerprint; never a caller bool. Optional."
         }
       },
       "required": [
@@ -5492,7 +5504,8 @@
     "CompletionRequired",
     "CompletionMismatch",
     "CompletionPending",
-    "CompletionUnavailable"
+    "CompletionUnavailable",
+    "Busy"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -6035,7 +6048,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_OWNER_LOCATORS_CREATION_SCOPE",
+  "x-reviewStatus": "FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6849,6 +6862,14 @@
       "transportReply": {
         "originalSha256": "ef3d4394ba56439265478b1812fc16030c6041f4b30864e7ab9756bbdcd2ebfc",
         "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "observationReply": {
+        "originalSha256": "fc2baf4023fa504fe6ab6ed4ef9080006f3a9b00131a1892c2fe0d2a6e8c301f",
+        "rule": "optlink-4.9 D244: only an optional properties.legacyRow added; strip it to compare"
+      },
+      "error": {
+        "originalSha256": "2237cb1d75c0d4d90cafbbffeb45ad8c05353f879631b5a7a29f0a6d811eba55",
+        "rule": "optlink-4.9: only error code 'Busy' appended (awaitBootstrapAvailability W3 fence: another wait generation of this session pending); strip it to compare"
       }
     }
   },
@@ -6884,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "59d9f87a6f514f6f41b2baff70ffbc446beff24fad34f3a2a79ff8c174f88c42",
+      "catalogSha256": "c869b2ee1aaca1958a6f7387ffaef8fd9ba2a10f247f9f27fc0304d8ff9dcdad",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7979,7 +8000,14 @@
           "no_discard_after_attempts",
           "same_waiterId_generation"
         ]
-      }
+      },
+      "errors": [
+        "Busy",
+        "Retired",
+        "CompletionUnavailable",
+        "Invalid"
+      ],
+      "busyRetryable": false
     },
     "recoverySourceCoverageRows": 6,
     "coverageWaiting": "INCOMPLETE_release_blocking",
@@ -8005,6 +8033,20 @@
         "orphan_scope_quiescent",
         "helper_exit_scope_terminated"
       ]
+    },
+    "d244": {
+      "decision": "D244",
+      "statusField": "legacyRow",
+      "value": "v275_never_bound",
+      "fingerprint": "legacyRowFingerprint",
+      "origin": "legacy_never_bound_row_D244",
+      "wireKind": "legacy_empty_exception_D228"
+    },
+    "d246": {
+      "decision": "D246",
+      "excludedTrace": "community.meta:db_incarnation (single value)",
+      "origin": "legacy_never_bound_incarnation_D246",
+      "wireKind": "legacy_empty_exception_D228"
     }
   }
 }

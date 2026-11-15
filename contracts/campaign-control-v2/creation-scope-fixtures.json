@@ -252,30 +252,36 @@
         "strict intake reads with install Absent",
         "allocate ID at adoption boundary",
         "kill before intake record persist",
-        "restart and re-read"
+        "restart and re-read",
+        "variant: another allocator (work log) mints the ID between intake reads and the adoption boundary"
       ],
       "expect": {
         "idReadAsPriorInstallHistoryCount": 0,
         "sameAdoptionResumed": true,
-        "secondIdAllocatedCount": 0
+        "secondIdAllocatedCount": 0,
+        "idMintedByOtherAllocatorTreatedAsHistoryCount": 0,
+        "presentIdReusedAtBoundary": true
       }
     },
     {
       "id": "CS16",
-      "name": "pre49_never_bound_upgrade_first_link",
+      "name": "pre49_upgrade_three_inputs",
       "executor": "dart_native",
       "android": "ACTUAL_REQUIRED_NOT_RUN",
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
-        "open a pre-4.9 DB (no receipt/v1, no OWNER record)",
-        "first selection on a never-bound ledger",
-        "kill at each adoption cut and restart"
+        "empty control file + pre-4.9 DB: first selection, kill at each adoption cut, restart",
+        "valid never-bound control row (as v2.7.5 leaves after a failed bootstrap) + pre-4.9 DB: first selection",
+        "v1-receipt DB (test build) + never-bound ledger: first selection"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "retroactiveCreationReceiptCount": 0,
         "resumedSameAdoptionAtEveryCut": true,
-        "permanentFaultCount": 0
+        "permanentFaultCount": 0,
+        "validNeverBoundRowBindingWithoutRecordCount": 0,
+        "v1ReceiptD228AdoptionCount": 0,
+        "validNeverBoundRowRoutedToD244": true
       }
     },
     {
@@ -339,6 +345,218 @@
       "expect": {
         "successorWithoutAuthorityCount": 0,
         "priorHistoryRetained": true
+      }
+    },
+    {
+      "id": "CS21",
+      "name": "d244_v275_never_bound_row_accepted",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "v2.7.5 app-start row (bootstrap failed, never bound) opened first by current native",
+        "zero OWNER/native/shared traces, all reads succeed",
+        "first selection",
+        "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)"
+      ],
+      "expect": {
+        "firstLinkSucceeded": true,
+        "originalRowDeletedOrOverwrittenCount": 0,
+        "originLabel": "legacy_never_bound_row_D244",
+        "acceptedWithLeftoverBootstrapKey": true,
+        "nativeApprovalNoticePasses": true
+      }
+    },
+    {
+      "id": "CS22",
+      "name": "d244_single_trace_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same row",
+        "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt"
+      ],
+      "expect": {
+        "acceptedWithAnyTraceCount": 0
+      }
+    },
+    {
+      "id": "CS23",
+      "name": "d244_read_failure_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same row",
+        "fail each required read in turn"
+      ],
+      "expect": {
+        "acceptedWithReadFailureCount": 0
+      }
+    },
+    {
+      "id": "CS24",
+      "name": "d244_bound_trace_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "row with boundDbUuid/bootstrapVerified/resetTargetUuid/barrierGeneration>0/candidate stamp, or fingerprint missing/shape other/rewritten"
+      ],
+      "expect": {
+        "acceptedWithBoundTraceCount": 0,
+        "acceptedWithoutFingerprintCount": 0,
+        "acceptedWithBootstrapVerifiedCount": 0
+      }
+    },
+    {
+      "id": "CS25",
+      "name": "t_old_source_d2d_all_files",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "copy every app file except no-backup (old source without rules)",
+        "first start of the new release",
+        "variant: the new phone's first start created community_install.id and work logs before the T2 boundary"
+      ],
+      "expect": {
+        "transferredInDetected": true,
+        "quarantinedFamilyDeletedCount": 0,
+        "faultCount": 0,
+        "autoLinkCount": 0,
+        "newGenesisRecords": 1,
+        "transferredInDetectedWithNeutralNoBackupEntries": true,
+        "firstSelectionLinked": true
+      }
+    },
+    {
+      "id": "CS26",
+      "name": "t_new_source_d2d_rules",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "device-transfer with T1 rules (shared family excluded)",
+        "first start"
+      ],
+      "expect": {
+        "quarantineCount": 0,
+        "newGenesisRecords": 1
+      }
+    },
+    {
+      "id": "CS27",
+      "name": "t_not_for_c_with_bound_or_inflight",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "copied DB with C mismatch but native ledger bound or an in-flight op"
+      ],
+      "expect": {
+        "transferredInDetected": false
+      }
+    },
+    {
+      "id": "CS28",
+      "name": "t_not_on_read_failure",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "fail each native/no-backup read in turn"
+      ],
+      "expect": {
+        "transferredInDetected": false,
+        "absentFromReadFailureCount": 0
+      }
+    },
+    {
+      "id": "CS29",
+      "name": "t_quarantine_crash_resume",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "kill before manifest / mid-move / after move",
+        "restart"
+      ],
+      "expect": {
+        "sameQuarantineResumed": true,
+        "doubleGenesisCount": 0,
+        "quarantinedFilesReadAsInputCount": 0
+      }
+    },
+    {
+      "id": "CS30",
+      "name": "t_not_for_same_phone_d244",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same-phone v2.7.5 never-bound row with legacyRowFingerprint + pre-4.9 DB"
+      ],
+      "expect": {
+        "transferredInDetected": false,
+        "routedTo": "D244"
+      }
+    },
+    {
+      "id": "CS31",
+      "name": "d246_v275_incarnation_accepted",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "D244-eligible row + community.db meta.db_incarnation written by v2.7.5 ensureDbIncarnation",
+        "zero other traces, all reads succeed",
+        "first selection"
+      ],
+      "expect": {
+        "firstLinkSucceeded": true,
+        "boundD": "existing_incarnation",
+        "newUuidMintedCount": 0
+      }
+    },
+    {
+      "id": "CS32",
+      "name": "d246_upload_trace_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same, plus exactly one upload/consent/link trace in turn"
+      ],
+      "expect": {
+        "acceptedWithAnyTraceCount": 0
+      }
+    },
+    {
+      "id": "CS33",
+      "name": "d246_other_origin_incarnation_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "incarnation equal to a native/archive/candidate value, or in exchange/recovery history or a manifest, or with transfer evidence, or without a D244 fingerprint"
+      ],
+      "expect": {
+        "acceptedOtherOriginCount": 0
+      }
+    },
+    {
+      "id": "CS34",
+      "name": "d246_read_failure_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "fail each required read in turn"
+      ],
+      "expect": {
+        "acceptedWithReadFailureCount": 0
       }
     }
   ],

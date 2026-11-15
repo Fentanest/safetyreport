@@ -10,7 +10,7 @@
       "locator": "community.meta:db_incarnation",
       "readerOwner": "OWNER",
       "positive": "any valid existing canonical UUID",
-      "neutral": "supported virgin schema with no UUID; missing required-existing UUID is malformed",
+      "neutral": "supported virgin schema with no UUID; missing required-existing UUID is malformed; (optlink-4.9 D246) the single meta.db_incarnation written by this device's own failed v2.7.5 bootstrap, under ALL CREATION-SCOPE §5.2 conditions, is reported absent; any other lineage/trace → present",
       "references": [
         "O:lib/services/control_bootstrap_inspection.dart:234",
         "D:lib/community/auth/auth_commit_fence.dart:332"
@@ -974,7 +974,7 @@
       "locator": "original control main+committed WAL supported row1(snapshot for iOS)",
       "readerOwner": "Kotlin native inventory",
       "positive": "valid original native control row",
-      "neutral": "proven absent in original empty/supported partial input; malformed/unreadable never absent",
+      "neutral": "proven absent in original empty/supported partial input; malformed/unreadable never absent; (optlink-4.9 D244) a row whose immutable legacyRowFingerprint is v275_app_start_shape with CREATION-SCOPE §5.1 conditions (1)–(2) still holding is reported absent — no existing-use evidence; any later stamp → present",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt:98"
       ],
@@ -1316,7 +1316,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "ac0e759663a1a3eb0bc669c31ee4255bd7ee7d7bdfc8a8d9fe7b67db6ee3f931",
+    "documentSha256": "5ffcaf9ad0d7247e801627ed70004ebf1ea12c5dce1f3afb60893ec062d9bd4f",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1370,10 +1370,13 @@
       "backup/import/export concrete exclusion implementation + real-device transfer validation",
       "iOS actual existing installation identity/no-backup root/capability mapping",
       "successor-op admission on an existing slot: only native-authorized recovery plan (programRef) or verified B; prior op history retained (F10)",
-      "D2D on S20 (Android 13): verify community family/noBackup actual transfer; transfer policy is a pending USER DECISION (F6) and release-blocking"
+      "D244: native legacyRowFingerprint writer in the first current open (same tx as the schema upgrade) + status legacyRow + provenance adapter adoption path on the original row; CS21-CS24 on the actual adapter",
+      "F6/D245 runtime T: T1 generated device-transfer exclusion, T2 detection, T3 quarantine+manifest+catalog-key reset, T4 personal account-change rows; CS25-CS30 on the actual adapter",
+      "Real device (release-blocking): a never-linked v2.7.5 user's app-created no-backup entries (T2(a) misclassification bound) and the S20 D2D simulation (old/new source) → T → quarantine → new install → map-tab link",
+      "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
     "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes",
-    "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); D2D decision pending (F6)"
+    "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); F6 decided (D245): runtime T is release-blocking with its real-device items; D244/D246 implementation gates; server restore is the next release (D245)"
   }
 }

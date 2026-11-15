@@ -1,3 +1,7 @@
+> **Current: optlink-4.9 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE).
+> [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
+> (design review re-check 4) are confirmed and normative together with the corrections below.
+
 > **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
 > and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
 > required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
@@ -288,7 +292,9 @@ no valid control row (0B/literal catalog0/business-table0/control row0/supported
 schema) and ALL required sources readable with NO positive old-use trace: canonical
 UUID, personal account-change phase/pending, shared journal/receipt/context/auth/access,
 exchange/recovery history. A trace routes to existing verification/recovery/Fault.
-Unreadable/malformed is not absence. Valid control row, any current-generation or
+Unreadable/malformed is not absence. (optlink-4.9) D244 (CREATION-SCOPE §5/§5.1) is the only
+exception to the valid-control-row exclusion, and D246 (§5.2) the only exception to the canonical
+UUID trace; both use this same evidence kind. Valid control row, any current-generation or
 activation/receipt trace, corrupt/mismatched current receipt, or unknown origin after
 a current creator attempt excludes the exception. Receipt absence alone does not
 reclassify a current creation: original intake/lineage is checked under the owner.
