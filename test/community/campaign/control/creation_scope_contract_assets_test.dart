@@ -20,7 +20,7 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(16));
+    expect(vectors['killsMutations'], hasLength(18));
     expect(vectors['killsMutations'], contains('shared_prefs_keys_reused_after_transfer'));
     expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
@@ -67,6 +67,14 @@ void main() {
     expect(e('CS22')['acceptedWithUseGateValueCount'], 0);
     expect(e('CS32')['acceptedWithUnknownGateValueCount'], 0);
     expect(e('CS34')['acceptedWithGateMarkerReadFailureCount'], 0);
+    // D251: native app-start work judged by value; an executed run or unknown task stays a trace.
+    final native = values['nativeWork'] as Map;
+    expect(native['traceRunOutcomes'], ['executed']);
+    expect(native['workdbUniqueNames'], ['community-status-check-v3', 'community-diagnostics-periodic-v1', 'community-diagnostics-v1']);
+    expect(e('CS21')['acceptedWithOnlyAppStartNativeWork'], isTrue);
+    expect(e('CS22')['acceptedWithExecutedRunCount'], 0);
+    expect(e('CS32')['acceptedWithUnknownNativeTaskCount'], 0);
+    expect((boundary['prefsClassification'] as Map)['decisionNeeded'], isEmpty);
     expect(e('CS26')['fileQuarantineCount'], 0);
     expect(e('CS26')['sharedPrefsKeysQuarantinedThenReset'], isTrue);
     expect(e('CS26')['personalPrefsKeysChangedCount'], 0);

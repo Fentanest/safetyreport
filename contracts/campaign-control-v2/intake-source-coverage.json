@@ -932,12 +932,16 @@
       "readKey": "activationTrace",
       "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb",
       "readerOwner": "Kotlin native inventory",
-      "positive": "actual shared task definition/run/issued operation or positive diagnostics admission; retired task rows still history",
-      "neutral": "empty prefs; false retry-retired administrative marker alone neutral; WorkManager DB existence not shared-use proof",
+      "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed run, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
+      "neutral": "empty prefs; (D251) ONLY the exact v2.7.5 app-start values in creationScope49.intakeValueRules.nativeWork (three task registrations, their definitions/schema markers, retire flag, diagnostics admission time, no-op run outcomes); WorkManager DB existence not shared-use proof",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:63",
-        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:111"
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:111",
+        "V275:lib/main.dart:137",
+        "V275:lib/main.dart:262",
+        "V275:lib/services/work_log.dart:173",
+        "V275:lib/services/background_login_check.dart:406"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -1159,6 +1163,13 @@
         "D:lib/services/rating_service.dart:248",
         "D:lib/services/maintenance_service.dart:278"
       ]
+    },
+    {
+      "locator": "community.meta:last_status_work_at (ISO-8601 UTC)",
+      "reason": "(D251) written by every v2.7.5 status-check run before its gate result, linked or not; run evidence only, not consent/upload/link",
+      "references": [
+        "V275:lib/services/background_login_check.dart:403"
+      ]
     }
   ],
   "auditedHeads": {
@@ -1361,7 +1372,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "8e74718cc2506651165b7ac96ba7efaa3ece66751a795b0ed7ec0cd344cf8017",
+    "documentSha256": "0850cc528fcf7c557da77717d7ff1b5c3271b1358fbfb798ae3cd27f3165c4bf",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1419,7 +1430,7 @@
       "F6/D245 runtime T: T1 generated device-transfer exclusion, T2 detection, T3 quarantine+manifest+catalog-key reset, T4 personal account-change rows; CS25-CS30 on the actual adapter",
       "Real device (release-blocking): S20 (API 33) never-logged-in first start and required-setup screen DONE (4.9.1); STILL NOT RUN: API<28, login on an older version then update to 2.7.5, the v2.7.5 bootstrap-failure path, and the S20 D2D simulation (old/new source) → T → quarantine → new install → map-tab link",
       "D246: provenance adapter exclusion of the v2.7.5-written db_incarnation under CREATION-SCOPE §5.2 (lineage cross-check incl. native/archive/exchange/manifests) + CS31-CS34 on the actual adapter",
-      "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; prefs-key-classification decision_needed items decided before release"
+      "D249/D250 OWNER reader: prefs.shared_access extended keys and the exact intakeValueRules (gate cache, denial pair, context) on the actual adapter; D251 native.shared_work exact app-start values (intakeValueRules.nativeWork) in the Kotlin native reader"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
     "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes",
@@ -1575,6 +1586,34 @@
             "match": "exact"
           },
           {
+            "key": "user_action.gate_action",
+            "match": "exact"
+          },
+          {
+            "key": "user_action.items",
+            "match": "exact"
+          },
+          {
+            "key": "user_action.items_scope",
+            "match": "exact"
+          },
+          {
+            "key": "user_action.official_action",
+            "match": "exact"
+          },
+          {
+            "key": "user_action.writer_superseded",
+            "match": "exact"
+          },
+          {
+            "key": "user_action_alert",
+            "match": "exact"
+          },
+          {
+            "key": "work_log_writer_failure",
+            "match": "exact"
+          },
+          {
             "key": "attestation_issue_v3:",
             "match": "prefix"
           },
@@ -1599,6 +1638,14 @@
             "match": "prefix"
           },
           {
+            "key": "user_action.last_day.",
+            "match": "prefix"
+          },
+          {
+            "key": "user_action.last_scope.",
+            "match": "prefix"
+          },
+          {
             "key": "v3_corr:",
             "match": "prefix"
           }
@@ -1607,25 +1654,15 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "dc6f44760ddd7dda2041f27e7f67c39396c05960a0ee5e4f20861ee920bd4548",
+        "sha256": "aa870bf7736c862b25da12c2ad8e373622b22fb382fa5a8a7f5f0e7c0e045c09",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
-        "decisionNeeded": [
-          "user_action.gate_action",
-          "user_action.items",
-          "user_action.items_scope",
-          "user_action.official_action",
-          "user_action.writer_superseded",
-          "user_action_alert",
-          "work_log_writer_failure",
-          "user_action.last_day.",
-          "user_action.last_scope.",
-          "UserActionPublication"
-        ]
+        "decisionNeeded": [],
+        "decided": "D251: user_action.*, user_action_alert, UserActionPublication, work_log_writer_failure → shared (quarantined on transfer); regeneration evidence and the user-visible effect are in each entry's reason"
       }
     },
     "intakeValueRules": {
-      "decision": "D250",
+      "decision": "D250+D251",
       "document": "CREATION-SCOPE.md §5.0",
       "appliesTo": [
         "D228",
@@ -1699,7 +1736,71 @@
           "U:lib/community/gate/access_evidence.dart:284"
         ]
       },
-      "measured": "S20 (API 33) v2.7.5 required-setup screen without login: exactly these values (.team/reports/DEVICE-F6-V275-LOGIN-opus.md)"
+      "measured": "S20 (API 33) v2.7.5 required-setup screen without login: exactly these values (.team/reports/DEVICE-F6-V275-LOGIN-opus.md)",
+      "nativeWork": {
+        "decision": "D251",
+        "reader": "Kotlin native inventory (native.shared_work)",
+        "prefsFile": "community_native_work",
+        "neutralExact": {
+          "definition:community-status-check-v3": "fixed-entry-v1|community-status-check-v3|900000|0|false",
+          "definition:community-diagnostics-periodic-v1": "fixed-entry-v1|community-diagnostics-v1|900000|0|false",
+          "schema:community-status-check-v3": 1,
+          "schema:community-diagnostics-periodic-v1": 1,
+          "schema:community-diagnostics-v1": 1
+        },
+        "neutralShape": {
+          "diagnostics_retry_chain_retired_v2": "boolean",
+          "diagnostics_last_engine": "integer >= 0",
+          "last:community-status-check-v3": "JSON {task,run_id,outcome,at_ms}",
+          "last:community-diagnostics-v1": "JSON {task,run_id,outcome,at_ms}"
+        },
+        "neutralRunOutcomes": [
+          "started",
+          "deferred",
+          "not_eligible",
+          "bootstrap_required",
+          "bootstrap_failed",
+          "interrupted"
+        ],
+        "neutralRegistrationFailure": {
+          "run_id": "registration",
+          "outcome": "schedule_registration_failed"
+        },
+        "traceRunOutcomes": [
+          "executed"
+        ],
+        "workdbUniqueNames": [
+          "community-status-check-v3",
+          "community-diagnostics-periodic-v1",
+          "community-diagnostics-v1"
+        ],
+        "workdbTags": [
+          "community-task:community-status-check-v3",
+          "community-task:community-diagnostics-v1",
+          "com.fentanest.community_attestation.CommunityBackgroundWorker"
+        ],
+        "communityMeta": {
+          "last_status_work_at": "ISO-8601 UTC timestamp"
+        },
+        "rule": "anything else (another unique name/task, an executed outcome, an unknown definition/outcome/key, a read failure) is a trace",
+        "v275Sources": [
+          "V275:lib/main.dart:137",
+          "V275:lib/services/native_work_scheduler.dart:93",
+          "V275:lib/main.dart:262",
+          "V275:lib/services/work_log.dart:173",
+          "V275:lib/services/work_log.dart:184",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:43",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:53",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:71",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:97",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:108",
+          "V275:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:133",
+          "V275:lib/services/background_login_check.dart:403",
+          "V275:lib/services/background_login_check.dart:406",
+          "V275:lib/community/diagnostics/diagnostics_delivery.dart:410"
+        ],
+        "measured": "S20 (API 33) never-logged-in v2.7.5: exactly these three CommunityBackgroundWorker WorkSpecs (.team/reports/DEVICE-F6-V275-NOBACKUP-opus.md)"
+      }
     }
   }
 }

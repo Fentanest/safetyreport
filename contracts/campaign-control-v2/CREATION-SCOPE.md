@@ -1,4 +1,4 @@
-# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247–D250)
+# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247–D251)
 
 This is the scoped replacement for auto-recovery design §3.6/4.7's unresolved
 creator inventory. No second creation-scope-v1 nonce. Three requirements remain:
@@ -225,6 +225,24 @@ traces; it never makes a read optional. Separately (D248) the same prefs keys, w
 quarantined and reset: "is it a trace" and "is it quarantined on transfer" are two independent axes
 (`prefs-key-classification.json`).
 
+(D251) The same value rule applies to native shared work state (`native.shared_work`, read by the Kotlin
+native inventory). v2.7.5 app start, with no login, registers exactly three CommunityBackgroundWorker tasks
+(status check `main.dart:137`; diagnostics periodic and one-off `work_log.dart:173·184` via `main.dart:262`).
+Neutral ONLY (catalog `intakeValueRules.nativeWork`):
+- `community_native_work` prefs: `definition:community-status-check-v3` = `fixed-entry-v1|community-status-check-v3|900000|0|false`,
+  `definition:community-diagnostics-periodic-v1` = `fixed-entry-v1|community-diagnostics-v1|900000|0|false`,
+  `schema:<those three unique names>` = 1, `diagnostics_retry_chain_retired_v2` true/false, `diagnostics_last_engine` an
+  integer ≥ 0 (diagnostics run admission happens with no account), and `last:community-status-check-v3` /
+  `last:community-diagnostics-v1` = JSON {task, run_id, outcome, at_ms} whose outcome means the run did nothing shared:
+  started, deferred, not_eligible, bootstrap_required, bootstrap_failed, interrupted, or the registration-failure row;
+- workdb: WorkSpec/WorkName/WorkTag rows of those three unique names only (worker CommunityBackgroundWorker, tags
+  `community-task:<task>` and the worker class);
+- community.db meta `last_status_work_at` = an ISO-8601 UTC timestamp (written by every v2.7.5 status run before its
+  gate result, `background_login_check.dart:403`).
+An `executed` outcome (gate ok = linked), any other unique name/task (upload, campaign, attestation, retry chains),
+an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
+(the D244/D246 population) would still be rejected by its own app start.
+
 ### 5.1 D244 legacy row fingerprint (native, immutable)
 
 The first open of a schemaVersion-1 control row by the current native records, in the SAME
@@ -396,10 +414,10 @@ CS29 crash before manifest / mid-move / after move → same quarantine resumes, 
 CS30 same-phone D244 upgrade row → not T (D244 path);CS25 variant: the new phone first created
 community_install.id/work logs itself → still T, first selection links;CS21 variants: a `bootstrap`
 key left by v2.7.5's last process → accepted, and the native approval notice actually passes;
-CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → first link keeps that D (D250 variant: only the §5.0 gate markers present → still accepted);CS32 one
-upload/consent/link trace → rejected (D250 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
+CS31 D246 accepted (v2.7.5-written incarnation, zero traces) → first link keeps that D (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS32 one
+upload/consent/link trace → rejected (D250/D251 variants: one consent/selection gate value, an unknown gate value, a revision pair mismatch, one executed run, an unknown task → rejected);CS33 other-origin incarnation (lineage elsewhere, manifest,
 transfer evidence, no D244 fingerprint) → rejected;CS34 any required read failure → rejected;CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces →
-first link on the original row, row not deleted/overwritten (D250 variant: only the §5.0 gate markers present → still accepted);CS22 one trace (any single OWNER/
+first link on the original row, row not deleted/overwritten (D250/D251 variant: only the §5.0 gate markers and app-start native work present → still accepted);CS22 one trace (any single OWNER/
 native/shared trace) → rejected;CS23 any required read failure → rejected;CS24 bound trace
 (boundDbUuid/bootstrapVerified/reset/candidate stamp, or fingerprint missing/shape other) →
 rejected;

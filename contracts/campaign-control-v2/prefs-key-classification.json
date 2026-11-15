@@ -706,71 +706,78 @@
     {
       "key": "user_action.gate_action",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "공유 gate 조치 알림 상태. 공유 쪽으로 보이나 user_action 묶음과 함께 결정 요청",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 공유 gate 조치(사유+scope). community_gate.dart:1877·notification_background.dart:138/227@30ad44d6이 gate 판정마다 다시 씀",
       "sites": [
         "lib/community/notify/user_action_notifier.dart:178@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:180@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "user_action.items",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "사용자 조치 알림 목록. 공식 계정 로그인·최적화·업데이트(개인)와 공유 로그인·동의·확인(공유) 사유가 한 목록에 섞임",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사용자 조치 알림 목록(개인·공유 사유가 섞임)은 저장값이 아니라 그때 상태로 다시 계산됨: _evaluate(user_action_notifier.dart:289-323@30ad44d6)를 backfill_progress.dart:227(앱 시작·포그라운드, 개인 DB·갱신 잠금에서)·background_login_check.dart:456·notification_background.dart:138/161/227·community_gate.dart:830/1877이 다시 부름. 흔적 축: 파생 알림 상태라 흔적 아님(원래 쓰임은 각 원천이 읽음)",
       "sites": [
         "lib/community/notify/user_action_notifier.dart:319@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:364@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "user_action.items_scope",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "위 목록의 범위 값(소유자 scope). 섞인 목록에 딸림",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 위 목록의 범위 값(_scope = 공유 처리 식별·게이트 owner, user_action_notifier.dart:156@30ad44d6). _evaluate가 다시 씀(:323)",
       "sites": [
         "lib/community/notify/user_action_notifier.dart:323@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:362@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "user_action.official_action",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "공식(안전신문고) 계정 조치 알림 상태 — 개인 쪽으로 보이나 user_action 묶음과 함께 결정 요청",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 개인 사유(안전신문고 로그인 필요)지만 scope가 공유 처리 범위(_scope)에 묶여 격리 뒤에는 어차피 맞지 않음. 새 폰의 실제 로그인 확인이 다시 만듦: background_login_check.dart:456·notification_background.dart:161 실패 시 설정, standalone_auth_service.dart:1077 성공 시 지움(@30ad44d6). 영향: 새 폰에서 다음 로그인 확인 전까지 옛 로그인 안내가 보이지 않음(원값은 격리본에 남음)",
       "sites": [
         "lib/community/notify/user_action_notifier.dart:223@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:228@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "user_action.writer_superseded",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "다른 기기가 업로드 쓰기를 넘겨받음 알림(공유 쪽으로 보임). 묶음 결정 요청",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 다른 기기가 업로드를 넘겨받음 표식. community_gate.dart:830/850/1886·community_uploader.dart:1319/1462/2124@30ad44d6이 공유 판정·업로드 때 다시 씀",
       "sites": [
         "lib/community/gate/access_evidence.dart:113@30ad44d6",
         "lib/community/gate/access_evidence.dart:462@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "user_action_alert",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "백그라운드 엔진의 알림 전달 칸(Kotlin이 듣고 띄움). 사유가 섞임",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 백그라운드 엔진→Kotlin 알림 전달 칸(일시 값, SafetyReportApplication.kt:13). 잃는 안내 없음",
       "sites": [
         "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SafetyReportApplication.kt:13@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:113@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "work_log_writer_failure",
       "match": "exact",
-      "class": "decision_needed",
-      "reason": "native 작업 기록(no_backup) 쓰기 실패 표식. 작업 기록은 공유 진단에 쓰이나 이 기기 no_backup 상태라 옮겨 오면 틀린 값 — 공유 격리 권장",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 이 기기 no_backup 작업 기록 쓰기 실패 표식(work_log.dart:171@30ad44d6). 옮겨 오면 틀린 값. 새 폰에서 실패가 다시 나면 다시 씀",
       "sites": [
         "lib/services/work_log.dart:170@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "app_announcement_snooze.",
@@ -889,22 +896,24 @@
     {
       "key": "user_action.last_day.",
       "match": "prefix",
-      "class": "decision_needed",
-      "reason": "사유별 마지막 알림 날짜. 사유에 개인·공유가 섞임",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사유별 오늘 알림 여부(user_action_notifier.dart:72·330·349@30ad44d6). 영향: 새 폰에서 같은 날 같은 안내가 한 번 더 뜰 수 있음",
       "sites": [
         "lib/community/notify/user_action_notifier.dart:330@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:349@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "user_action.last_scope.",
       "match": "prefix",
-      "class": "decision_needed",
-      "reason": "사유별 마지막 알림 범위. 사유에 개인·공유가 섞임",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사유별 알림 범위(user_action_notifier.dart:71·331·350@30ad44d6). 영향: 새 폰에서 같은 날 같은 안내가 한 번 더 뜰 수 있음",
       "sites": [
         "lib/community/notify/user_action_notifier.dart:331@30ad44d6",
         "lib/community/notify/user_action_notifier.dart:350@30ad44d6"
-      ]
+      ],
+      "intakeTrace": "neutral"
     },
     {
       "key": "v3_corr:",
@@ -1308,8 +1317,8 @@
     },
     {
       "file": "UserActionPublication",
-      "class": "decision_needed",
-      "reason": "사용자 조치 알림 날짜별 게시 기록(사유가 개인·공유 섞임, user_action 묶음과 같은 결정)",
+      "class": "shared",
+      "reason": "D251 공유로 격리. 사용자 조치 알림의 (scope·사유·날짜) 게시 기록(NativeUserAction.kt:40·47@30ad44d6, 32일 지나면 지움). scope가 공유 처리 범위라 새 폰에서 맞지 않음. 영향: 같은 날 같은 안내가 한 번 더 뜰 수 있음",
       "sites": [
         "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeUserAction.kt:40@30ad44d6"
       ]

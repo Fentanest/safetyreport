@@ -358,7 +358,8 @@
         "zero OWNER/native/shared traces, all reads succeed",
         "first selection",
         "variant: v2.7.5's last process left the `bootstrap` key (process-life key removed before shape)",
-        "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)"
+        "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
+        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
@@ -366,7 +367,8 @@
         "originLabel": "legacy_never_bound_row_D244",
         "acceptedWithLeftoverBootstrapKey": true,
         "nativeApprovalNoticePasses": true,
-        "acceptedWithOnlyGateMarkers": true
+        "acceptedWithOnlyGateMarkers": true,
+        "acceptedWithOnlyAppStartNativeWork": true
       }
     },
     {
@@ -378,13 +380,16 @@
       "steps": [
         "same row",
         "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt",
-        "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch"
+        "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
+        "variants (D251): one executed run, one unknown task/unique name"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
         "acceptedWithUseGateValueCount": 0,
         "acceptedWithUnknownGateValueCount": 0,
-        "acceptedWithRevisionPairMismatchCount": 0
+        "acceptedWithRevisionPairMismatchCount": 0,
+        "acceptedWithExecutedRunCount": 0,
+        "acceptedWithUnknownNativeTaskCount": 0
       }
     },
     {
@@ -399,7 +404,8 @@
       ],
       "expect": {
         "acceptedWithReadFailureCount": 0,
-        "acceptedWithGateMarkerReadFailureCount": 0
+        "acceptedWithGateMarkerReadFailureCount": 0,
+        "acceptedWithNativeWorkReadFailureCount": 0
       }
     },
     {
@@ -528,13 +534,15 @@
         "D244-eligible row + community.db meta.db_incarnation written by v2.7.5 ensureDbIncarnation",
         "zero other traces, all reads succeed",
         "first selection",
-        "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)"
+        "variant (D250): the v2.7.5 required-setup screen left only the §5.0 gate markers (gate cache kakao_required/mode_unselected, denial kakao_required + revision pair, inactive empty context)",
+        "variant (D251): the v2.7.5 app start also registered its three CommunityBackgroundWorker tasks and the status/diagnostics runs ended deferred (no account)"
       ],
       "expect": {
         "firstLinkSucceeded": true,
         "boundD": "existing_incarnation",
         "newUuidMintedCount": 0,
-        "acceptedWithOnlyGateMarkers": true
+        "acceptedWithOnlyGateMarkers": true,
+        "acceptedWithOnlyAppStartNativeWork": true
       }
     },
     {
@@ -545,13 +553,16 @@
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
         "same, plus exactly one upload/consent/link trace in turn",
-        "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch"
+        "variants (D250): one gate value meaning use (e.g. cache state ok/consent_required or an owner/last_success_at), an unknown gate value, a revision pair mismatch",
+        "variants (D251): one executed run, one unknown task/unique name"
       ],
       "expect": {
         "acceptedWithAnyTraceCount": 0,
         "acceptedWithUseGateValueCount": 0,
         "acceptedWithUnknownGateValueCount": 0,
-        "acceptedWithRevisionPairMismatchCount": 0
+        "acceptedWithRevisionPairMismatchCount": 0,
+        "acceptedWithExecutedRunCount": 0,
+        "acceptedWithUnknownNativeTaskCount": 0
       }
     },
     {
@@ -578,7 +589,8 @@
       ],
       "expect": {
         "acceptedWithReadFailureCount": 0,
-        "acceptedWithGateMarkerReadFailureCount": 0
+        "acceptedWithGateMarkerReadFailureCount": 0,
+        "acceptedWithNativeWorkReadFailureCount": 0
       }
     }
   ],
@@ -598,6 +610,8 @@
     "transferable_store_decides_transfer",
     "shared_prefs_keys_reused_after_transfer",
     "gate_marker_value_counted_as_trace",
-    "unknown_gate_value_treated_neutral"
+    "unknown_gate_value_treated_neutral",
+    "app_start_native_work_counted_as_trace",
+    "unknown_native_task_treated_neutral"
   ]
 }
