@@ -219,6 +219,21 @@ Future<void> _insertV2(
 ) async {
   final install = await InstallationIdentityPort.inspectExisting();
   final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+  // D is the bound DB UUID, meta.db_incarnation (CREATION-SCOPE :203), committed with the receipt in this
+  // same genesis transaction (:125). The bootstrap's ensureDbIncarnation then returns it instead of minting
+  // another UUID. Genesis runs only for a new file with its creation record, so an existing incarnation here
+  // is never overwritten: the same D is accepted, a different one refuses the genesis.
+  final incarnation = await tx.query(
+    'meta',
+    columns: ['value'],
+    where: 'key = ?',
+    whereArgs: ['db_incarnation'],
+  );
+  if (incarnation.isEmpty) {
+    await tx.insert('meta', {'key': 'db_incarnation', 'value': binding.dbUuid});
+  } else if (incarnation.single['value'] != binding.dbUuid) {
+    throw StateError('genesis_db_incarnation_conflict');
+  }
   await tx.insert('meta', {
     'key': 'creation_receipt',
     'value': jsonEncode({
