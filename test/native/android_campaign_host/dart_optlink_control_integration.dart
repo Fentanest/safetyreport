@@ -1124,19 +1124,36 @@ void main() {
         // A stale completion from a new session cannot pass the sealed
         // product API: the transport cache returns the already-acked close
         // without putting any stale wire on native, and no new root is
-        // created. The native CompletionMismatch itself is native-kernel
-        // territory (not reachable through the sealed public path by
-        // design), so this case stays NOT_IMPLEMENTED below.
+        // created (contract `case29-sealed-source`, expects 3 keys, all 0).
+        // The native CompletionMismatch itself is native-kernel territory
+        // (`case29-native-step5`, native_only) — not reachable through the
+        // sealed public path by design.
+        final nativeFinishCallsBefore =
+            wire.methods.where((m) => m == 'finishOwnedScope').length;
         await host.process.command({'op': 'new_session', 'kind': 'engine'});
         final stale = await setup.client.transport.finishOwnedScope(proof);
         expect(identical(stale, ack), isTrue);
         expect(stale.completionId, proof.completionId);
+        final newNativeCompletionCallCount =
+            wire.methods.where((m) => m == 'finishOwnedScope').length -
+                nativeFinishCallsBefore;
+        expect(
+          newNativeCompletionCallCount,
+          0,
+          reason: 'golden newNativeCompletionCallCount: 0',
+        );
         expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
             reason: 'golden rootRecreatedCount: 0');
-        markTestSkipped(
-          'NOT_IMPLEMENTED: golden step-5의 native CompletionMismatch wire는 '
-          'sealed public API로 도달 불가(transport cache + proof 봉인) — native는 '
-          'case 25 등 kernel에서 검증. steps 1-4 + stale 거부 실측',
+        // The sealed boundary admits exactly one legal outcome for a stale
+        // proof: the cached ack with no new wire. A fresh ack object or any
+        // new native completion call would be a bypass — both are counted
+        // from real observations above.
+        final sealedBoundaryBypassedCount =
+            (identical(stale, ack) ? 0 : 1) + newNativeCompletionCallCount;
+        expect(
+          sealedBoundaryBypassedCount,
+          0,
+          reason: 'golden sealedBoundaryBypassedCount: 0',
         );
       } finally {
         await productTearDown(setup.store, setup.directory);
