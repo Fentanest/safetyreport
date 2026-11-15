@@ -1,0 +1,633 @@
+// optlink-4.9 CREATION-SCOPE §5 D228/D244/D246 OWNER adoption recorder (F).
+//
+// 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `LegacyAdoptionRecorder`
+// 포트와 같은 모양이다:
+// `Future<String> recordAdoption({required String logicalStore,
+// required LegacyAdoptionAccepted accepted})`.
+// 포트 선언 파일이 이 브랜치에 없으므로 `implements`는 병합 때 붙인다.
+//
+// recorder는 입양 판단(`accepted`, 게이트웨이가 원 판독으로 만든 것)만 받는다.
+// intake를 다시 읽지 않는다(Q3: 민팅된 값을 present로 읽지 않게 읽기 시점을
+// API로 분명히 — 판독은 `OwnerLegacyIntakeReader`(legacy_adoption_intake.dart)가
+// 번만 하고, recorder는 트랜잭션 안에서 incarnation 유무/일치만 단언한다).
+//
+// 만드는 것(§5 F3, :205–207):
+// - 그 논리 store의 첫 record 슬롯(origin=route origin,
+//   creationOperationId=adoptionOperationId, D; D246은 keptDbUuid 유지).
+// - SQL v2 입양 영수증(phase PREPARED) + 같은 트랜잭션 meta.db_incarnation=D
+//   (계약 §3·a980d4f8 genesis 규칙).
+// - record를 PUBLISHED까지 maturation시킨 뒤 D를 돌려준다. 그 뒤 통합의
+//   ActivationFirstBind가 ACTIVATING → SQL activated → ACTIVATED → 첫 bind를
+//   간다(계약 순서 준수 + port가 받는 phase).
+// bind는 부르지 않는다. record 슬롯 하나가 멱등키다: 어느 단계에서 끊겨도
+// 다시 시작하면 같은 op/D를 재사용하고 두 벌 만들지 않는다.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:sqflite/sqflite.dart';
+
+import '../../../services/file_storage.dart';
+import '../../../services/sqlite_connection.dart';
+import '../../community_store.dart'
+    show CommunityCreationReceipt, isoUtc, newUuidV4;
+import '../../creation_activation_port.dart' show creationScopeLockFile;
+import 'creation_activation.dart';
+import 'legacy_adoption.dart';
+import '../../creation_scope.dart';
+import '../../creation_scope_record.dart';
+import '../../installation_identity_port.dart';
+
+/// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
+final class FileLegacyAdoptionRecorder {
+  const FileLegacyAdoptionRecorder({this.scopeRoot, this.installPort});
+
+  /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+  final String? scopeRoot;
+
+  /// 설치 ID strict 판독기. 기본은 네이티브 port. Dart는 install ID를 민팅하지
+  /// 않는다(Kotlin 몫) — Absent면 record·영수증에 null로 둔다(genesis 선례).
+  final Future<InstallationIdentityRead> Function()? installPort;
+
+  /// 입양을 기록하고 D를 돌려준다. 거절은 typed `CreationActivationRefused`
+  /// (기존 creation_* 어휘만 — 새 사유 0):
+  /// - `creation_operation_changed`: non-legacy record가 슬롯을 차지함(입양 0),
+  ///   route 불일치 재개, recorder 단계에서 ACTIVATING/ACTIVATED 목격(게이트웨이 몫).
+  /// - `creation_receipt_legacy`: v1 영수증(입양 0).
+  /// - `creation_binding_mismatch`: record 없는 v2 영수증, op/D 불일치, D246
+  ///   기록 D와 kept 불일치, D228/D244에서 민팅된 incarnation 목격(순서 위반).
+  /// - `creation_malformed`: 발행 잔재(journal/tmp/stage), 알 수 없는 별칭,
+  ///   파손된 record·영수증.
+  /// - `creation_foreign`: 다른 저장소 record, 설치 ID가 바뀐 재개.
+  /// - `creation_unreadable`: DB 없음·읽기 실패·쓰기 실패·잠금 실패(재시도 가능).
+  /// - `creation_lock_busy` / `creation_lock_changed`: 잠금 경합·변경.
+  Future<String> recordAdoption({
+    required String logicalStore,
+    required LegacyAdoptionAccepted accepted,
+  }) async {
+    final String canonical;
+    try {
+      canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    final recordFile = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    // 슬롯 디렉터리부터 확보하고 잠금을 잡는다(신규 입양과 genesis open 경합).
+    try {
+      await PrivateFiles.ensureDirectory(recordFile.parent);
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    final PrivateFileHold hold;
+    try {
+      hold = await PrivateFiles.holdExclusiveLock(
+        creationScopeLockFile(recordFile),
+      );
+    } on PrivateFileHoldBusy {
+      throw const CreationActivationRefused('creation_lock_busy');
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    try {
+      await _verifyHold(hold);
+      final existing = await _readSlot(recordFile, canonical);
+      final routeOrigin = accepted.route.recordOrigin;
+      final kept = accepted.keptDbUuid;
+      if (existing != null) {
+        return await _resume(
+          hold: hold,
+          canonical: canonical,
+          record: existing,
+          routeOrigin: routeOrigin,
+          keptDbUuid: kept,
+        );
+      }
+      return await _fresh(
+        hold: hold,
+        canonical: canonical,
+        routeOrigin: routeOrigin,
+        keptDbUuid: kept,
+      );
+    } finally {
+      await hold.release();
+    }
+  }
+
+  Future<void> _verifyHold(PrivateFileHold hold) async {
+    try {
+      await hold.verify();
+    } on PrivateFileHoldChanged {
+      throw const CreationActivationRefused('creation_lock_changed');
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+  }
+
+  Future<_Slot?> _readSlot(File recordFile, String canonical) async {
+    try {
+      await recordFile.parent.list().toList();
+    } on PathNotFoundException {
+      return null;
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    final bool exists;
+    try {
+      exists = await recordFile.exists();
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    if (!exists) return null;
+    final Map<String, Object?> decoded;
+    try {
+      final parsed = CreationScopeRecord.decode(
+        await recordFile.readAsString(),
+      );
+      if (parsed == null) {
+        throw const CreationActivationRefused('creation_malformed');
+      }
+      decoded = parsed;
+    } on CreationActivationRefused {
+      rethrow;
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    if (decoded['logicalStore'] != canonical) {
+      throw const CreationActivationRefused('creation_foreign');
+    }
+    final op = decoded['operation'];
+    final db = decoded['dbUuid'];
+    final origin = decoded['origin'];
+    final phase = decoded['phase'];
+    if (op is! String ||
+        op.isEmpty ||
+        db is! String ||
+        db.isEmpty ||
+        origin is! String ||
+        origin.isEmpty ||
+        phase is! String) {
+      throw const CreationActivationRefused('creation_malformed');
+    }
+    return _Slot(
+      operationId: decoded['creationOperationId'] as String,
+      dbUuid: db,
+      origin: origin,
+      phase: phase,
+      installationId: decoded['installationId'] as String?,
+    );
+  }
+
+  Future<String> _fresh({
+    required PrivateFileHold hold,
+    required String canonical,
+    required String routeOrigin,
+    required String? keptDbUuid,
+  }) async {
+    await _verifyHold(hold);
+    await _checkFreshStore(canonical);
+    final install = await _readInstall();
+    final op = newUuidV4();
+    final d = keptDbUuid ?? newUuidV4();
+    await _writeRecord(
+      canonical: canonical,
+      operationId: op,
+      dbUuid: d,
+      origin: routeOrigin,
+      installationId: install,
+    );
+    await _writeAdoptionReceiptTx(
+      canonical: canonical,
+      operationId: op,
+      dbUuid: d,
+      installationId: install,
+      keptDbUuid: keptDbUuid,
+      routeOrigin: routeOrigin,
+    );
+    await _matureToPublished(canonical);
+    return d;
+  }
+
+  Future<String> _resume({
+    required PrivateFileHold hold,
+    required String canonical,
+    required _Slot record,
+    required String routeOrigin,
+    required String? keptDbUuid,
+  }) async {
+    if (record.origin != routeOrigin) {
+      // 다른 route의 슬롯: 다른 입양이 차지함(입양 0).
+      throw const CreationActivationRefused('creation_operation_changed');
+    }
+    if (keptDbUuid != null && record.dbUuid != keptDbUuid) {
+      throw const CreationActivationRefused('creation_db_mismatch');
+    }
+    if (record.phase == 'ACTIVATING' || record.phase == 'ACTIVATED') {
+      // 활성화 이후는 게이트웨이(ActivationFirstBind) 몫이다.
+      throw const CreationActivationRefused('creation_operation_changed');
+    }
+    if (record.phase != 'PREPARED' &&
+        record.phase != 'SQL_PREPARED' &&
+        record.phase != 'PUBLISHED') {
+      throw const CreationActivationRefused('creation_malformed');
+    }
+    await _verifyHold(hold);
+    // F1: record와 현재 install이 둘 다 알려져 있고 다르면 다른 설치다.
+    final install = await _readInstall();
+    if (record.installationId != null &&
+        record.installationId!.isNotEmpty &&
+        install != null &&
+        install != record.installationId) {
+      throw const CreationActivationRefused('creation_foreign');
+    }
+    await _ensureReceipt(
+      canonical: canonical,
+      operationId: record.operationId,
+      dbUuid: record.dbUuid,
+      installationId: record.installationId,
+      keptDbUuid: keptDbUuid,
+      routeOrigin: routeOrigin,
+    );
+    if (record.phase == 'PREPARED') {
+      await _matureToPublished(canonical);
+    } else if (record.phase == 'SQL_PREPARED') {
+      await _publishOnly(canonical);
+    }
+    return record.dbUuid;
+  }
+
+  /// 신규 입양 전제: DB 존재, v2 영수증 없음(v1이면 legacy 거절), 발행 잔재 0.
+  Future<void> _checkFreshStore(String canonical) async {
+    try {
+      await File(canonical).parent.list().toList();
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    Database? db;
+    try {
+      db = await openAppDatabase(
+        canonical,
+        readOnly: true,
+        singleInstance: false,
+      );
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    try {
+      List<Map<String, Object?>> rows;
+      try {
+        rows = await db.query(
+          'meta',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['creation_receipt'],
+        );
+      } catch (e) {
+        if (_isNoSuchTable(e)) {
+          throw const CreationActivationRefused('creation_malformed');
+        }
+        throw const CreationActivationRefused('creation_unreadable');
+      }
+      if (rows.isNotEmpty) {
+        final raw = rows.single['value'];
+        final receipt =
+            raw is String ? CommunityCreationReceipt.parse(raw) : null;
+        if (receipt == null) {
+          throw const CreationActivationRefused('creation_malformed');
+        }
+        if (receipt.creationOperationId == null) {
+          throw const CreationActivationRefused('creation_receipt_legacy');
+        }
+        // record 없이 v2 영수증만: 묶일 로컬 record가 없다.
+        throw const CreationActivationRefused('creation_binding_mismatch');
+      }
+      try {
+        final alias = await db.query(
+          'meta',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['control_creation_v1'],
+        );
+        if (alias.isNotEmpty) {
+          throw const CreationActivationRefused('creation_malformed');
+        }
+      } catch (e) {
+        if (e is CreationActivationRefused) rethrow;
+        throw const CreationActivationRefused('creation_unreadable');
+      }
+    } finally {
+      await db.close().catchError((_) {});
+    }
+    // 발행 잔재: journal/journal.tmp/stage 중 하나라도 있으면 artifact 거절.
+    for (final p in [
+      PublishPaths.journalFor(canonical),
+      PublishPaths.journalTmpFor(canonical),
+      PublishPaths.stageFor(canonical),
+    ]) {
+      if (await _siblingExists(canonical, p)) {
+        throw const CreationActivationRefused('creation_malformed');
+      }
+    }
+  }
+
+  Future<bool> _siblingExists(String canonical, String path) async {
+    try {
+      final names = await File(canonical).parent.list().toList();
+      return names.any((e) => e.path == path);
+    } on PathNotFoundException {
+      throw const CreationActivationRefused('creation_unreadable');
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+  }
+
+  Future<String?> _readInstall() async {
+    final read = await (installPort ?? InstallationIdentityPort.inspectExisting)();
+    return read is InstallationIdentityPresent ? read.installId : null;
+  }
+
+  Future<void> _writeRecord({
+    required String canonical,
+    required String operationId,
+    required String dbUuid,
+    required String origin,
+    required String? installationId,
+  }) async {
+    final recordFile = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    try {
+      await PrivateFiles.writeText(
+        recordFile,
+        CreationScopeRecord.encode(
+          creationOperationId: operationId,
+          logicalStore: canonical,
+          stage: '$canonical.publish-stage',
+          dbUuid: dbUuid,
+          creator: 'legacy-adoption',
+          operation: origin,
+          installationId: installationId,
+          origin: origin,
+          revision: 1,
+          phase: 'PREPARED',
+        ),
+      );
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+  }
+
+  /// SQL v2 입양 영수증 + db_incarnation을 같은 트랜잭션에 쓴다(genesis 규칙).
+  /// D246은 기존 incarnation을 유지(다르면 mismatch), D228/D244는 없으면 삽입·
+  /// 있으면 순서 위반으로 거절한다.
+  Future<void> _writeAdoptionReceiptTx({
+    required String canonical,
+    required String operationId,
+    required String dbUuid,
+    required String? installationId,
+    required String? keptDbUuid,
+    required String routeOrigin,
+  }) async {
+    Database? db;
+    try {
+      db = await openAppDatabase(canonical, singleInstance: false);
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    try {
+      await db.transaction((tx) async {
+        List<Map<String, Object?>> incarnation;
+        try {
+          incarnation = await tx.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: ['db_incarnation'],
+          );
+        } catch (e) {
+          if (_isNoSuchTable(e)) {
+            throw const CreationActivationRefused('creation_malformed');
+          }
+          throw const CreationActivationRefused('creation_unreadable');
+        }
+        if (keptDbUuid != null) {
+          // D246: intake가 본 incarnation이 그대로 있어야 한다.
+          if (incarnation.isEmpty ||
+              incarnation.single['value'] != keptDbUuid) {
+            throw const CreationActivationRefused('creation_db_mismatch');
+          }
+        } else {
+          // D228/D244: intake 뒤에 민팅된 값이 있으면 순서 위반이다.
+          if (incarnation.isNotEmpty) {
+            throw const CreationActivationRefused('creation_db_mismatch');
+          }
+          await tx.insert('meta', {
+            'key': 'db_incarnation',
+            'value': dbUuid,
+          });
+        }
+        try {
+          await tx.insert('meta', {
+            'key': 'creation_receipt',
+            'value': jsonEncode({
+              'v': 2,
+              // operation 라벨은 route origin이다(FreshCreation으로 다시 쓰지 않음).
+              'creator': 'legacy-adoption',
+              'operation': routeOrigin,
+              'created_at': isoUtc(DateTime.now()),
+              'creationOperationId': operationId,
+              'installationId': installationId,
+              'dbUuid': dbUuid,
+              'logicalStore': canonical,
+              'phase': 'PREPARED',
+              'revision': 1,
+              'activation': null,
+            }),
+          });
+        } catch (e) {
+          if (e is CreationActivationRefused) rethrow;
+          if (_isUniqueConflict(e)) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          throw const CreationActivationRefused('creation_unreadable');
+        }
+      });
+    } on CreationActivationRefused {
+      rethrow;
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    } finally {
+      await db.close().catchError((_) {});
+    }
+  }
+
+  /// 끊김 재개: 영수증이 없으면 쓴다. 있으면 op/D가 record와 같아야 한다.
+  Future<void> _ensureReceipt({
+    required String canonical,
+    required String operationId,
+    required String dbUuid,
+    required String? installationId,
+    required String? keptDbUuid,
+    required String routeOrigin,
+  }) async {
+    Database? db;
+    try {
+      db = await openAppDatabase(canonical, singleInstance: false);
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    }
+    try {
+      Map<String, Object?>? receipt;
+      try {
+        final rows = await db.query(
+          'meta',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['creation_receipt'],
+        );
+        if (rows.isNotEmpty) {
+          final raw = rows.single['value'];
+          final parsed =
+              raw is String ? CommunityCreationReceipt.parse(raw) : null;
+          if (parsed == null) {
+            throw const CreationActivationRefused('creation_malformed');
+          }
+          if (parsed.creationOperationId == null) {
+            throw const CreationActivationRefused('creation_receipt_legacy');
+          }
+          receipt = parsed.toValues();
+        }
+      } catch (e) {
+        if (e is CreationActivationRefused) rethrow;
+        if (_isNoSuchTable(e)) {
+          throw const CreationActivationRefused('creation_malformed');
+        }
+        throw const CreationActivationRefused('creation_unreadable');
+      }
+      if (receipt != null) {
+        if (receipt['creationOperationId'] != operationId ||
+            receipt['dbUuid'] != dbUuid) {
+          throw const CreationActivationRefused('creation_binding_mismatch');
+        }
+        return;
+      }
+      await db.transaction((tx) async {
+        List<Map<String, Object?>> incarnation;
+        try {
+          incarnation = await tx.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: ['db_incarnation'],
+          );
+        } catch (e) {
+          if (_isNoSuchTable(e)) {
+            throw const CreationActivationRefused('creation_malformed');
+          }
+          throw const CreationActivationRefused('creation_unreadable');
+        }
+        if (keptDbUuid != null) {
+          if (incarnation.isEmpty ||
+              incarnation.single['value'] != dbUuid) {
+            throw const CreationActivationRefused('creation_db_mismatch');
+          }
+        } else {
+          if (incarnation.isEmpty) {
+            await tx.insert('meta', {
+              'key': 'db_incarnation',
+              'value': dbUuid,
+            });
+          } else if (incarnation.single['value'] != dbUuid) {
+            throw const CreationActivationRefused('creation_db_mismatch');
+          }
+        }
+        try {
+          await tx.insert('meta', {
+            'key': 'creation_receipt',
+            'value': jsonEncode({
+              'v': 2,
+              'creator': 'legacy-adoption',
+              'operation': routeOrigin,
+              'created_at': isoUtc(DateTime.now()),
+              'creationOperationId': operationId,
+              'installationId': installationId,
+              'dbUuid': dbUuid,
+              'logicalStore': canonical,
+              'phase': 'PREPARED',
+              'revision': 1,
+              'activation': null,
+            }),
+          });
+        } catch (e) {
+          if (e is CreationActivationRefused) rethrow;
+          if (_isUniqueConflict(e)) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          throw const CreationActivationRefused('creation_unreadable');
+        }
+      });
+    } on CreationActivationRefused {
+      rethrow;
+    } catch (_) {
+      throw const CreationActivationRefused('creation_unreadable');
+    } finally {
+      await db.close().catchError((_) {});
+    }
+  }
+
+  Future<void> _matureToPublished(String canonical) async {
+    try {
+      await CreationScope.advanceRecordToSqlPrepared(
+        canonical,
+        scopeRoot: scopeRoot,
+      );
+      await CreationScope.markRecordPublished(canonical, scopeRoot: scopeRoot);
+    } on CreationScopeException catch (e) {
+      throw _scopeToRefused(e);
+    }
+  }
+
+  Future<void> _publishOnly(String canonical) async {
+    try {
+      await CreationScope.markRecordPublished(canonical, scopeRoot: scopeRoot);
+    } on CreationScopeException catch (e) {
+      throw _scopeToRefused(e);
+    }
+  }
+
+  CreationActivationRefused _scopeToRefused(CreationScopeException e) {
+    switch (e.code) {
+      case CreationScopeFailure.recordMalformed:
+        return const CreationActivationRefused('creation_malformed');
+      case CreationScopeFailure.recordForeign:
+        return const CreationActivationRefused('creation_foreign');
+      case CreationScopeFailure.rootUnavailable:
+      case CreationScopeFailure.parentMissing:
+      case CreationScopeFailure.recordUnreadable:
+      case CreationScopeFailure.writeFailed:
+        return const CreationActivationRefused('creation_unreadable');
+    }
+  }
+
+  bool _isNoSuchTable(Object e) =>
+      e.toString().contains('no such table');
+  bool _isUniqueConflict(Object e) =>
+      e.toString().contains('UNIQUE constraint failed');
+}
+
+final class _Slot {
+  const _Slot({
+    required this.operationId,
+    required this.dbUuid,
+    required this.origin,
+    required this.phase,
+    required this.installationId,
+  });
+  final String operationId;
+  final String dbUuid;
+  final String origin;
+  final String phase;
+  final String? installationId;
+}
