@@ -71,7 +71,8 @@ private fun TransferDecisiveEvidence.sequenceFamily(root:File):TransferRead {
     return if(present)TransferRead.PRESENT else TransferRead.ABSENT
 }
 private fun TransferDecisiveEvidence.workState(app:Context,scratch:File):TransferRead = try {
-    val copies=workDbCandidates(app).filter {it.exists()}.map {copyDbFamily(it,scratch)}
+    val candidates=listOf(File(app.noBackupFilesDir,"androidx.work.workdb")).distinctBy {it.canonicalPath}
+    val copies=candidates.filter {it.exists()}.map {copyDbFamily(it,scratch)}
     if(readCommunityWorkDbTagsFiles(copies))TransferRead.PRESENT else TransferRead.ABSENT
 } catch(e:Exception){TransferRead.UNREADABLE}
 private fun TransferDecisiveEvidence.ledgerState(root:File,scratch:File):TransferLedger {

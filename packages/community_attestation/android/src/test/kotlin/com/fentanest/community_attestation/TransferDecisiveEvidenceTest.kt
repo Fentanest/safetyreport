@@ -147,6 +147,22 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferRead.UNREADABLE,it.read().attestationSequence)
         }
     }
+    @Test fun transferableDatabasesWorkDbDoesNotCount() {
+        World().use {
+            val dbDir=File(it.root,"databases").also {d ->d.mkdirs()}
+            SQLiteDatabase.openOrCreateDatabase(File(dbDir,"androidx.work.workdb"),null).use {db ->
+                db.execSQL("PRAGMA user_version=24")
+                for(t in listOf("Dependency","WorkName","WorkProgress","Preference"))db.execSQL("CREATE TABLE $t(x TEXT)")
+                db.execSQL("CREATE TABLE WorkSpec(worker_class_name TEXT)")
+                db.execSQL("CREATE TABLE WorkTag(tag TEXT)")
+                db.execSQL("CREATE TABLE SystemIdInfo(x TEXT)")
+                db.execSQL("CREATE TABLE room_master_table(id INTEGER PRIMARY KEY,identity_hash TEXT)")
+                db.execSQL("INSERT INTO room_master_table(id,identity_hash) VALUES(42,'08b926448d86528e697981ddd30459f7')")
+                db.execSQL("INSERT INTO WorkTag(tag) VALUES('community-task:community-diagnostics-v1')")
+            }
+            assertEquals(TransferRead.ABSENT,it.read().nativeWorkState)
+        }
+    }
     @Test fun installUninstallWiresReader() {
         assertEquals(null,TransferDecisive.reader)
         TransferDecisiveEvidence.install()
