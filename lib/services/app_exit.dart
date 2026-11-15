@@ -46,7 +46,7 @@ class AppExit {
   /// by the notice, and the user's choices act on this flow, never on a return value.
   static _ExitFlow? _flow;
 
-  /// "계속 쓰기": cancel the waiting exit flow and return to the app. The cleanup operation itself stays
+  /// "계속 쓰기" (any stage, P3-D): cancel the waiting exit flow and return to the app. The cleanup operation itself stays
   /// (it is shared and keeps retrying); when it completes later this cancelled flow closes nothing.
   static void dismissBlocked() {
     final flow = _flow;

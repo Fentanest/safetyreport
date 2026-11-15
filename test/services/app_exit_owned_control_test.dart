@@ -234,6 +234,33 @@ void main() {
         ], reason: 'only the live flow closes, once');
       },
     );
+
+    testWidgets(
+      'P3-D: right after "다시 닫기" (정리하는 중) "계속 쓰기" is there and cancels the exit',
+      (t) async {
+        operation();
+        await app(t, () {});
+        unawaited(AppExit.closeThenPop());
+        await t.pump();
+        expect(
+          find.byKey(const Key('appExitContinue')),
+          findsOneWidget,
+          reason: 'even while cleaning',
+        );
+        op.emit(OwnedControlDisposalStage.blocked);
+        await t.pump();
+        await t.tap(find.byKey(const Key('appExitRetry')));
+        await t.pump();
+        expect(find.text(AppExit.cleaningText), findsOneWidget);
+        expect(find.byKey(const Key('appExitRetry')), findsNothing);
+        await t.tap(find.byKey(const Key('appExitContinue')));
+        await t.pump();
+        expect(find.byKey(const Key('appExitCleanupText')), findsNothing);
+        op.finish();
+        await t.pumpAndSettle();
+        expect(calls, isEmpty, reason: 'the cancelled exit never closes');
+      },
+    );
   });
 }
 
