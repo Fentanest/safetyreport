@@ -112,14 +112,36 @@ void main() {
         'community_session_v1',
         'community_consent_history_v1:acct',
       });
+      // Review F6 P3-3: no secret value in the on-disk record; the values stay Keystore-protected.
+      final recordText = utf8.decode(args[4]['keys'] as Uint8List);
+      expect(recordText, isNot(contains('"s"')));
+      expect(recordText, isNot(contains('"h"')));
+      expect((recorded['secure'] as Map)['community_session_v1'], {
+        'keptIn': 'secureStorage',
+        'key': TransferIntakeRunner.secureQuarantineKey(
+          _id,
+          'community_session_v1',
+        ),
+      });
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getKeys(), {
         'standaloneUsername',
         'themeMode',
       }, reason: 'personal prefs untouched (D245)');
-      expect(await const FlutterSecureStorage().readAll(), {
-        'standalone_password': 'personal-secure-kept',
-      });
+      expect(
+        await const FlutterSecureStorage().readAll(),
+        {
+          'standalone_password': 'personal-secure-kept',
+          TransferIntakeRunner.secureQuarantineKey(_id, 'community_session_v1'):
+              's',
+          TransferIntakeRunner.secureQuarantineKey(
+            _id,
+            'community_consent_history_v1:acct',
+          ): 'h',
+        },
+        reason:
+            'originals reset, raw values kept under the quarantine namespace, personal untouched',
+      );
     },
   );
 

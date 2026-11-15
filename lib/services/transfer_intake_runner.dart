@@ -156,7 +156,7 @@ class TransferIntakeRunner {
     await _channel.invokeMethod<Object?>('transferQuarantineRecordKeys', {
       'id': id,
       'keys': Uint8List.fromList(
-        utf8.encode(jsonEncode(await _rawKeys(prefs))),
+        utf8.encode(jsonEncode(await _rawKeys(prefs, id))),
       ),
     });
     await _resetKeys(prefs);
@@ -166,9 +166,19 @@ class TransferIntakeRunner {
   Future<void> _complete(String id) =>
       _channel.invokeMethod<Object?>('transferQuarantineComplete', {'id': id});
 
-  /// T-c: the raw values of the shared catalog prefs and secure keys (never logged). A secure read failure is
-  /// not folded to empty: it propagates (T3 stays open and resumes next start).
-  Future<Map<String, Object?>> _rawKeys(SharedPreferences prefs) async {
+  /// Secure raw values are kept INSIDE the Keystore-protected secure storage under this quarantine namespace
+  /// (review F6 P3-3: no secret is ever written as plaintext to disk). The prefix matches no catalog key, so the
+  /// shared-key reset never removes these copies.
+  static String secureQuarantineKey(String id, String key) =>
+      'sr_transfer_quarantine_v1:$id:$key';
+
+  /// T-c: the raw values of the shared catalog keys (never logged). Prefs values (already plaintext app files) go
+  /// into the no-backup quarantine record; secure values are copied within secure storage and the record keeps
+  /// only their names and where they were kept. A secure read failure propagates (T3 stays open, resumes).
+  Future<Map<String, Object?>> _rawKeys(
+    SharedPreferences prefs,
+    String id,
+  ) async {
     final prefsValues = <String, Object?>{};
     for (final k in prefs.getKeys().toList()..sort()) {
       if (!_matches(k, transferSharedPrefsKeys)) continue;
@@ -186,13 +196,19 @@ class TransferIntakeRunner {
       };
     }
     final secureAll = await _secure.readAll();
-    final secureValues = <String, Object?>{
-      for (final e
-          in (secureAll.entries.toList()
-            ..sort((a, b) => a.key.compareTo(b.key))))
-        if (_matches(e.key, transferSharedSecureKeys)) e.key: e.value,
-    };
-    return {'formatVersion': 1, 'prefs': prefsValues, 'secure': secureValues};
+    final secureKept = <String, Object?>{};
+    for (final e
+        in (secureAll.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key)))) {
+      if (!_matches(e.key, transferSharedSecureKeys)) continue;
+      final kept = secureQuarantineKey(id, e.key);
+      await _secure.write(key: kept, value: e.value);
+      if (await _secure.read(key: kept) != e.value) {
+        throw StateError('secure_quarantine_copy_unconfirmed');
+      }
+      secureKept[e.key] = {'keptIn': 'secureStorage', 'key': kept};
+    }
+    return {'formatVersion': 2, 'prefs': prefsValues, 'secure': secureKept};
   }
 
   /// Removes ONLY the shared catalog keys; personal keys stay exactly as transferred (D245).
