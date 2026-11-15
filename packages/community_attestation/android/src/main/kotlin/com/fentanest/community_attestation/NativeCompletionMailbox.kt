@@ -108,8 +108,12 @@ internal class NativeCompletionMailbox(private val sessionId:String,private val 
         }
         try {target.post {pump()}}catch(_:Exception) {
             synchronized(lock){pumpQueued=false}
-            // A rejected post must not leave a dirty mailbox without a wakeup. Re-arm once
-            // through the same scheduler; if that also fails the next state change re-arms.
+            // A rejected post must not leave a dirty mailbox without a wakeup. Re-arm
+            // through the same scheduler; a re-armed attempt that is rejected again re-arms
+            // the same way, so retries continue while the mailbox stays dirty on a live
+            // scheduler. Stops only when post and after both throw (a dead handler — then
+            // there is nothing to deliver to) or when dirty clears. No count/timeout cap
+            // on this wakeup path; the delivery backoff keeps its own.
             try {target.after(1000L){requestPump()}}catch(_:Exception){/* next event re-arms */}
         }
     }
