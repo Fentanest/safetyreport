@@ -110,8 +110,8 @@ void _productionOrder(String source) {
 
 void _stagingOrder(String source) {
   final installer = _body(source, 'registerStagingAuthProduct');
+  // 제품 진입(main.dart)과 같은 등록 하나. 캠페인 소비자 등록은 폐지됐다(aec58c30).
   expect(installer, contains('registerM1fAuthProduct('));
-  expect(installer, contains('registerAuthProductConsumers();'));
   final main = _body(source, 'main');
   for (final entrance in [
     'awaitauth.load();',
@@ -198,7 +198,6 @@ void main() {
       }
       for (final call in [
         'registerM1fAuthProduct(\n    openStore: openStore ?? openCommunityStoreForBackground,\n  );',
-        'registerAuthProductConsumers();',
       ]) {
         expect(
           () => _stagingOrder(staging.replaceFirst(call, '')),

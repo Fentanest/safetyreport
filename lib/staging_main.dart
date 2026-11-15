@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'main.dart' as production;
 import 'community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
+    show registerM1fAuthProduct;
 import 'community/upload/upload_background.dart'
     show openCommunityStoreForBackground;
 import 'community/community_store.dart';
@@ -30,10 +30,11 @@ void registerStagingAuthProduct({
   Future<CommunityStore?> Function()? openStore,
 }) {
   if (!isStagingBuild) throw StateError('staging_flavor_required');
+  // 제품 진입(main.dart·백그라운드·알림)과 같은 등록 하나. 캠페인 소비자 등록은
+  // 폐지됐다(aec58c30) — 진입은 공통 어댑터를 직접 쓴다.
   registerM1fAuthProduct(
     openStore: openStore ?? openCommunityStoreForBackground,
   );
-  registerAuthProductConsumers();
 }
 
 @pragma('vm:entry-point')
