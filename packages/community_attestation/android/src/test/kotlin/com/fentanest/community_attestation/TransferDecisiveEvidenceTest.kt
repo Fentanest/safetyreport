@@ -168,24 +168,39 @@ class TransferDecisiveEvidenceTest {
     }
     @Test fun readerSurvivesOneEngineDetach() {
         TransferDecisive.reader=null
-        val messenger=object:BinaryMessenger {
+        fun messenger()=object:BinaryMessenger {
             override fun send(channel:String,message:ByteBuffer?) {}
             override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?) {}
             override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?) {}
         }
         val plugin1=CommunityAttestationPlugin();val plugin2=CommunityAttestationPlugin()
         try {
-            plugin1.onAttachedToEngine(FakeBinding(app, messenger))
+            plugin1.onAttachedToEngine(FakeBinding(app,messenger()))
             assertNotNull(TransferDecisive.reader)
-            plugin2.onAttachedToEngine(FakeBinding(app, messenger))
-            plugin1.onDetachedFromEngine(FakeBinding(app, messenger))
+            plugin2.onAttachedToEngine(FakeBinding(app,messenger()))
+            plugin1.onDetachedFromEngine(FakeBinding(app,messenger()))
             assertNotNull("process lifetime: one engine detach must not clear the reader",TransferDecisive.reader)
-            plugin2.onDetachedFromEngine(FakeBinding(app, messenger))
+            plugin2.onDetachedFromEngine(FakeBinding(app,messenger()))
             assertNotNull(TransferDecisive.reader)
         } finally {
-            try {plugin1.onDetachedFromEngine(FakeBinding(app, messenger))}catch(_:Exception){}
-            try {plugin2.onDetachedFromEngine(FakeBinding(app, messenger))}catch(_:Exception){}
+            try {plugin1.onDetachedFromEngine(FakeBinding(app,messenger()))}catch(_:Exception){}
+            try {plugin2.onDetachedFromEngine(FakeBinding(app,messenger()))}catch(_:Exception){}
             TransferDecisive.reader=null
+        }
+    }
+    @Test fun zeroByteBaseWithWalIsUnreadable() {
+        World().use {
+            File(it.root,"campaign_control_v1.db").writeBytes(ByteArray(0))
+            File(it.root,"campaign_control_v1.db-wal").writeBytes(ByteArray(64))
+            assertEquals(TransferLedger.UNREADABLE,it.read().ledger)
+        }
+    }
+    @Test fun zeroByteBaseWithEmptyWalIsNeverBound() {
+        World().use {
+            File(it.root,"campaign_control_v1.db").writeBytes(ByteArray(0))
+            File(it.root,"campaign_control_v1.db-wal").writeBytes(ByteArray(0))
+            File(it.root,"campaign_control_v1.db-shm").writeBytes(ByteArray(0))
+            assertEquals(TransferLedger.NEVER_BOUND,it.read().ledger)
         }
     }
     @Test fun installUninstallWiresReader() {        assertEquals(null,TransferDecisive.reader)
