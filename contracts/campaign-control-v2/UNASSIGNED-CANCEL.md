@@ -120,7 +120,7 @@ nonce/session/consumer IDs;method/phase/outcome fixed enums only.
 
 ## optlink-4.5 L2; L1 explicitly unresolved
 
-L1 is resolved by ENGINE-ORPHAN.md section 5 (optlink-4.8): after production detach and
+L1 is resolved by ENGINE-ORPHAN.md section 5 (optlink-4.9): after production detach and
 actual rundown, a bootstrap-only root's pendingCancel/acked cache/proven-unassigned current
 get native source_lost disposition (never Acked). Live sessions keep original-consumer ACK.
 

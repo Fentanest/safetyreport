@@ -1,4 +1,4 @@
-# optlink-4.8 — engine loss while holding the original bootstrap (ENGINE-ORPHAN)
+# optlink-4.9 — engine loss while holding the original bootstrap (ENGINE-ORPHAN)
 
 Implements Astra RV-ENGINE-ORPHAN adopted option (다), RV-LANE-44 L1 and RV-CORRECTION-48
 (B1–B4, W1–W3, R1) with decision D240. Normative for Android now and for iOS (Darwin rules

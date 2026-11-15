@@ -5123,7 +5123,7 @@
         "generation"
       ],
       "additionalProperties": false,
-      "description": "optlink-4.8 ENGINE-ORPHAN 4.1: wake-only waiter on the current bootstrap row of THIS session's ledger; grants nothing."
+      "description": "optlink-4.9 ENGINE-ORPHAN 4.1: wake-only waiter on the current bootstrap row of THIS session's ledger; grants nothing."
     },
     "bootstrapAvailabilityRpc": {
       "type": "object",
@@ -5170,7 +5170,7 @@
       "enum": [
         "bootstrap"
       ],
-      "description": "optlink-4.8 D240: narrows the ticket to beginBootstrap/bootstrapDbVerified/bootstrapActualEnd; absent = UNKNOWN; signed in the ct2 core only when present."
+      "description": "optlink-4.9 D240: narrows the ticket to beginBootstrap/bootstrapDbVerified/bootstrapActualEnd; absent = UNKNOWN; signed in the ct2 core only when present."
     }
   },
   "oneOf": [
@@ -5599,7 +5599,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4.8",
+  "contractRevision": "optlink-4.9",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -6035,7 +6035,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "REVIEW_REQUIRED_OWNER_LOCATORS_ENGINE_ORPHAN",
+  "x-reviewStatus": "REVIEW_REQUIRED_OWNER_LOCATORS_CREATION_SCOPE",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6827,28 +6827,28 @@
     "changedDefinitions": {
       "args_cancelUnaccepted": {
         "originalSha256": "7822de53bf6d92ba01e8cbf4d694b1e3ff37c893eb925186b3294f5808646fbe",
-        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase; optlink-4.8 adds optional ticket purpose (strip it to compare)",
+        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase; optlink-4.9 adds optional ticket purpose (strip it to compare)",
         "purposeStrippedSha256": "8b48341aa33aaa888382c24a4442597f77479f5b3e0cfbcac22bfeded9990656"
       },
       "requestHandle": {
         "originalSha256": "4fe3c0741997b3fda5f67ac5be733f81f5f016d47c4072124f9da6f779206648",
-        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
       },
       "args_issueIntentTicket": {
         "originalSha256": "f78732d1066568186ae56f4675cb9baea8ee6bfd57e035178e2bbfa90de07858",
-        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
       },
       "args_stageRequest": {
         "originalSha256": "65ae84d4c1d1da46347792b7629f2b97f8f81531e5e6981e06aee3843fb4506a",
-        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
       },
       "args_resolveRequest": {
         "originalSha256": "a145f30584b3fdf6405dca1854230fd9889ee934384cde34e255a7bea23d539c",
-        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
       },
       "transportReply": {
         "originalSha256": "ef3d4394ba56439265478b1812fc16030c6041f4b30864e7ab9756bbdcd2ebfc",
-        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+        "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
       }
     }
   },
@@ -6884,7 +6884,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "21af16a3df2b2b540639b6208ce37da8daaeccb84f0d77b9fe1b6e4f61235e81",
+      "catalogSha256": "81c7cef1df3011f9f102b6aa09cafec0393c22d02959635f1f3df69b1b24aecf",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7121,7 +7121,7 @@
         "creatorReceipt": [
           {
             "id": "owner.creation",
-            "locator": "OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent"
+            "locator": "OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.creation",
@@ -7135,7 +7135,7 @@
           },
           {
             "id": "owner.activation",
-            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.activation",
@@ -7173,7 +7173,7 @@
         "currentGenerationTrace": [
           {
             "id": "owner.current_generation",
-            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw community.meta.creation_receipt (v1 creator/operation/created_at; no control_creation_v1 writer); original creator/publication inventory: resolved communityPath.publish-journal, .publish-journal.tmp, original record.stage/target; unlocated creator namespace is unsupported/unknown, never absent"
+            "locator": "CONSERVATIVE DUPLICATE of owner.creation: OWNER raw meta.creation_receipt(v1 historical,v2 required new creator) + fixed PublishPaths original target publication inventory(formats1/2) + original OWNER no-backup genesis/activation record; CREATION-SCOPE.md optlink-4.9 defines strict install-existing pairing; no-backup basename unresolved until OWNER fixes resolver,not absent"
           },
           {
             "id": "native.current_generation",
@@ -7246,7 +7246,13 @@
         }
       },
       "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
-      "ownerCreatorInventory47": "intake-source-coverage.json.ownerCreatorInventory47: same original inventory for OWNER3,not independent activation/native-generation sources;unknown namespace rejects"
+      "ownerCreatorInventory47": "historical59077fb8 audit only;creationScope49 selects current fixed OWNER14f1ff50 paths and pending no-backup requirements",
+      "creationScopeContract": {
+        "revision": "optlink-4.9",
+        "document": "CREATION-SCOPE.md",
+        "decision": "D241",
+        "wireChange": false
+      }
     }
   },
   "x-publicationContract": {

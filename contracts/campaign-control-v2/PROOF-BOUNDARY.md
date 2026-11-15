@@ -246,7 +246,7 @@ delivery armed independently of event Received/Closed/root closure. No timer fin
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
 reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
 
-## optlink-4.8 detach is not actual end
+## optlink-4.9 detach is not actual end
 
 Detach ≠ bootstrapActualEnd ≠ ProcessGone. Scoped drained = sealed gate + every bootstrap-
 bound storage lease released by live raw-join release or helper close/exit evidence via
