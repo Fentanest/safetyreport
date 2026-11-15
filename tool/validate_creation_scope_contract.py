@@ -22,7 +22,7 @@ assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
-assert len(v['killsMutations'])==12
+assert len(v['killsMutations'])==13 and 'transferable_store_decides_transfer' in v['killsMutations']
 # Fixed required values must not silently weaken as the assets are handed off.
 assert v['cases'][3]['expect']['freshApprovalCount']==0
 assert v['cases'][6]['expect']['normalGrantBeforeBothActivatedCount']==0
@@ -57,4 +57,27 @@ for anchor in ['Allocation or presence of an ID is never provenance','D228 order
                'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','(R1, D244)','legacyRowFingerprint','never inferred as never-bound','reused if present, whoever allocated it','Transferred-in shared files = new install','not "retained secure/exchange/history"','NEXT release (D245)','D244 boundary','(D2) The shape is evaluated after removing','### 5.2 D246','Residual limit','DECISIVE set','(T-b)','(T-c)','release-blocking','IS the 4.8 §3.2 bound record lease']:
     assert anchor in d, anchor
 assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
+# optlink-4.9.1 D247: the T2(a) DECISIVE set holds only stores a device transfer never moves.
+tb=a['transferBoundary']
+assert tb['revision']=='optlink-4.9.1' and tb['decision']=='D247'
+NON_TRANSFERABLE=('no_backup/',)
+for item in tb['decisive']:
+    assert item['storage']=='noBackup' and item['paths'] and item['sources'], item['name']
+    assert all(path.startswith(NON_TRANSFERABLE) for path in item['paths']), item
+decisive_paths={x for item in tb['decisive'] for x in item['paths']}
+transferable_paths={x for item in tb['transferredSharedNative'] for x in item['paths']}
+assert not decisive_paths & transferable_paths
+assert 'shared_prefs/community_native_work.xml' in transferable_paths and 'shared_prefs/attestation_spike.xml' in transferable_paths
+# Every transferable part declared on a catalog source is in the transferred family, never decisive.
+for x in c['sources']:
+    for part in x.get('storageParts',[]):
+        if part['storage']=='transferable':
+            assert set(part['paths'])<=transferable_paths, (x['id'],part)
+            assert f"{x['id']}#{part['part']}" not in {sid for item in tb['decisive'] for sid in item['sources']}
+        else:
+            assert part['storage']=='noBackup' and all(p.startswith(NON_TRANSFERABLE) for p in part['paths'])
+assert any('#workdb' in sid for item in tb['decisive'] for sid in item['sources'])
+assert 'WorkManager DB existence is not shared use' in [i for i in tb['decisive'] if '#workdb' in i['sources'][0]][0]['judgment']
+assert cs['CS25']['transferredInDetectedWithTransferredNativePrefs'] is True and cs['CS25']['transferredNativePrefsQuarantinedThenReset'] is True
+assert '(D247, optlink-4.9.1) The DECISIVE' in d and 'set holds ONLY stores a device transfer never moves' in d
 print('PASS optlink-4.9 creation-scope assets:34 vertical specifications;actual runtime NOT_RUN')

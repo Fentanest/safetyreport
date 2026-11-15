@@ -20,7 +20,8 @@ void main() {
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
     expect(cases[11]['expect']['callMutatingIdOrCheckedReadCount'], 0);
-    expect(vectors['killsMutations'], hasLength(12));
+    expect(vectors['killsMutations'], hasLength(13));
+    expect(vectors['killsMutations'], contains('transferable_store_decides_transfer'));
     // RV-CREATION-SCOPE corrections (F1-F5, F10, 4.8 cross): values fixed, never weakened.
     Map<String, dynamic> e(String id) =>
         (cases.firstWhere((c) => c['id'] == id) as Map)['expect'] as Map<String, dynamic>;
@@ -40,6 +41,17 @@ void main() {
     expect(e('CS28')['absentFromReadFailureCount'], 0);
     expect(e('CS29')['doubleGenesisCount'], 0);
     expect(e('CS30')['routedTo'], 'D244');
+    // optlink-4.9.1 D247: only non-transferable stores decide T2(a); copied native shared prefs are quarantined.
+    expect(e('CS25')['transferredInDetectedWithTransferredNativePrefs'], isTrue);
+    expect(e('CS25')['transferredNativePrefsQuarantinedThenReset'], isTrue);
+    final boundary = scope['transferBoundary'] as Map;
+    expect(boundary['decision'], 'D247');
+    for (final item in boundary['decisive'] as List) {
+      expect(item['storage'], 'noBackup');
+      expect((item['paths'] as List).every((p) => '$p'.startsWith('no_backup/')), isTrue, reason: '${item['name']}');
+    }
+    final moved = {for (final item in boundary['transferredSharedNative'] as List) ...(item['paths'] as List)};
+    expect(moved, containsAll(['shared_prefs/community_native_work.xml', 'shared_prefs/attestation_spike.xml']));
     // D246: only the v2.7.5-written incarnation is excluded; any trace/other origin/read failure rejects.
     expect(e('CS21')['nativeApprovalNoticePasses'], isTrue);
     expect(e('CS31')['newUuidMintedCount'], 0);

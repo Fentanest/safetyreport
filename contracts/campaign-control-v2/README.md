@@ -1,4 +1,8 @@
-> **Current: optlink-4.9 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE).
+> **Current: optlink-4.9.1 under narrow review** (`x-reviewStatus` REVIEW_REQUIRED_OPTLINK_4_9_1_D247_TRANSFER_BOUNDARY):
+> D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
+> native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
+> (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). Everything else is optlink-4.9 as frozen at
+> `b70174132653acf6f3789832ae2d5de5af207808`.
 > [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
 > (design review re-check 4) are confirmed and normative together with the corrections below.
 
@@ -374,7 +378,7 @@ ONLY already committed immutable reply+original packet digest through same callb
 ResultReceived confirms original private source acceptance. Until then keep result
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
-reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## optlink-4.9 engine loss holding the original bootstrap
 

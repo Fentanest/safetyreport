@@ -6048,7 +6048,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE",
+  "x-reviewStatus": "REVIEW_REQUIRED_OPTLINK_4_9_1_D247_TRANSFER_BOUNDARY",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6905,7 +6905,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "c869b2ee1aaca1958a6f7387ffaef8fd9ba2a10f247f9f27fc0304d8ff9dcdad",
+      "catalogSha256": "7ebc296c472dcb64b2b0dd9720eeaebab72114b47263c7d57b9c77ad5ec97de0",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7176,7 +7176,7 @@
           },
           {
             "id": "native.shared_work",
-            "locator": "community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations"
+            "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb"
           },
           {
             "id": "native.shared_worklogs",
@@ -7775,7 +7775,7 @@
     "producerState": "retired ordinal advances,issued unchanged,lane acceptedThrough/nextSeq unchanged;other producers heads untouched. At most one unacked or acked cancellation cache per producer/lane,old acked cache collected on next issue/root close,limits unchanged",
     "nativeCause": "actual worker deadline8min/onStopped calls original stopAdmission same serial while Dart alive;not pending-ignoring collector finish",
     "ios": "actual existing lifetime fix;not D227 recovery deferred",
-    "L1": "UNRESOLVED user decision: source-lost pendingCancel disposal waits ENGINE-ORPHAN scope decision;no new same-process recovery specified in4.5"
+    "L1": "RESOLVED by ENGINE-ORPHAN.md §5 (optlink-4.9, user decision D236 + D240 purpose): after production detach and actual rundown, a bootstrap-only root's pendingCancel/acked cache/proven-unassigned current get native source_lost disposition (never Acked); unlabelled or latched roots are kept. Superseded 4.5 text: UNRESOLVED user decision"
   },
   "x-closingIssueReplay": {
     "method": "issueIntentTicket",
@@ -7819,7 +7819,7 @@
     "owner": "original session/root/producer/consumer/resource binding only;no public bool proof,new ID or Foreign-as-success",
     "oldMissingFlag": "unknown/unconfirmed,never defaulttrue;ProcessGone separate proven OS end may recover without original confirmation",
     "reset": "DB fence/bound/target preserved;confirmation is not reset authorization",
-    "L1": "source-lost same-process disposition unresolved pending engine-loss scope;no orphan authority invented"
+    "L1": "RESOLVED by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240): same-process source_lost disposition only for positively covered bootstrap-only roots after drain;no orphan authority invented. Superseded text: unresolved pending engine-loss scope"
   },
   "x-completionProgress": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -7851,16 +7851,16 @@
     "delivery": "single logical in-flight/latest revision;ackThrough(r) never clears latest r+1. Same event retries250ms/1s/5s maximum gap,NOT attempt limit;dirty never discarded by count. Lost/hung callback Future expires delivery attempt only;generation fences late ACK,never blocks next same-event delivery. terminal-result delivery remains armed beyond Received until ResultReceived.",
     "ack": "Received confirms pending revision/result scheduling responsibility acquired in original Dart memory,NOT finish-result receipt. ResultReceived confirms exact offered terminal revision/result applied by original source;only then clear result-delivery responsibility. Closed/Received alone never clears an unresolved terminal result. Foreign/older ACK cannot clear newer revision.",
     "dart": "record max pending revision and own scheduled reentry BEFORE Received;active->idle atomically drains pending. Ordinary duplicate revision never invokes finish again. terminalResult is validated and handed to same original completion source,applied once without invoke sendWorkerFinish;duplicate result delivery reACKs ResultReceived without reapply. Callback never awaits finish/native round trip.",
-    "unknown": "Fault/expired local retries remains original pending until actual source/native progress;timer cannot declare completion;native live transient event loss cannot drop final dirty revision;permanent unavailable channel/engine loss L1 unresolved",
+    "unknown": "Fault/expired local retries remains original pending until actual source/native progress;timer cannot declare completion;native live transient event loss cannot drop final dirty revision;permanent unavailable channel stays pending;engine loss L1 is resolved by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240: seal→drain→source_lost only with positive bootstrap coverage)",
     "deadline": "8min/onStopped calls original stopAdmission and emits actual progress,does not mint new packet/session,force finish or prove I/O ended",
     "host": "real same-production-serial task hold/release and actual event sink/ACK observation;release facade must not block behind held serial/stdin,no fake Pending/queue count/revision/completion bool",
     "ios": "same supported engine/worker lifetime actual,not D227 recovery13 deferred",
     "lockOrder": "record hints only inside ledger tx;offer after successful commit/ledger monitor release,dispatch asynchronously OUTSIDE session serial/locks;no ledger->session lock/callback. Mailbox delivery/ACK are memory-only outside owner-work queue/counter so they cannot create queued>1 or progress loops.",
-    "termination": "root/scope closed never disables worker delivery. finishReply absent stays progress armed;finishReply present but unconfirmed stays immutable result-delivery armed until original ResultReceived. Foreground likewise. Event Received/Closed are not result ACK. Actual engine loss stops delivery without synthesized completion;L1 unresolved. Keep native sink+source terminal dedup binding through ACK loss/normal teardown;no DB/root reopen.",
+    "termination": "root/scope closed never disables worker delivery. finishReply absent stays progress armed;finishReply present but unconfirmed stays immutable result-delivery armed until original ResultReceived. Foreground likewise. Event Received/Closed are not result ACK. Actual engine loss stops delivery without synthesized completion;L1 is resolved by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240), never by synthesized completion. Keep native sink+source terminal dedup binding through ACK loss/normal teardown;no DB/root reopen.",
     "terminalResultDelivery": {
       "wire": "optional terminalResult {completionKind:worker|foreground,packetDigest:SHA256(UTF8 canonical ORIGINAL workerFinishArgs|args_finishOwnedScope),reply:exact cached workerFinishReply|ownedScopeCompletionReply};ResultReceived enum on same callback ACK",
       "source": "native binds committed original packet/reply+session/engine/run+terminal revision BEFORE response escapes;no public setter/no lookup/reset/new decision. Dart authenticates original session/completionKind/digest/completionId/reply semantics against private fixed original packet;foreign/mismatch never applies or confirms",
-      "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss L1 unresolved",
+      "retention": "native keeps original immutable result payload and resultDeliveryPending until original ResultReceived even if event Received/ackThrough advanced/root closed. Actual source records terminal/applies once before ResultReceived;lost ResultReceived resends SAME result/revision and duplicate source reACKs. Memory only;engine loss L1 is resolved by ENGINE-ORPHAN.md §5 (optlink-4.9, D236/D240)",
       "effect": "delivery timer copies ONLY committed result,not cached RPC request/state query/fresh finish/resource release/grant/revision. PureFault/CompletionPending with no committed result remains real-progress wait. Late RPC error cannot overwrite already accepted terminal result;already accepted same RPC result dedupes event result. No new teardown until original result confirmed;normal terminal application once only."
     }
   },

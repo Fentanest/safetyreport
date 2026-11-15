@@ -419,7 +419,8 @@
       "steps": [
         "copy every app file except no-backup (old source without rules)",
         "first start of the new release",
-        "variant: the new phone's first start created community_install.id and work logs before the T2 boundary"
+        "variant: the new phone's first start created community_install.id and work logs before the T2 boundary",
+        "variant (D247): the old source ran shared work, so community_native_work prefs and attestation_spike files/prefs were copied"
       ],
       "expect": {
         "transferredInDetected": true,
@@ -428,7 +429,9 @@
         "autoLinkCount": 0,
         "newGenesisRecords": 1,
         "transferredInDetectedWithNeutralNoBackupEntries": true,
-        "firstSelectionLinked": true
+        "firstSelectionLinked": true,
+        "transferredInDetectedWithTransferredNativePrefs": true,
+        "transferredNativePrefsQuarantinedThenReset": true
       }
     },
     {
@@ -572,6 +575,7 @@
     "retry_mints_new_operation",
     "unselected_bootstraps_control",
     "persist_capability_in_activation_binding",
-    "never_bound_ledger_existing_verified"
+    "never_bound_ledger_existing_verified",
+    "transferable_store_decides_transfer"
   ]
 }

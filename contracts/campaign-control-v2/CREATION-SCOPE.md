@@ -1,4 +1,4 @@
-# optlink-4.9 — creation scope minimum implementation (D241, review required)
+# optlink-4.9 — creation scope minimum implementation (D241; 4.9.1 D247 transfer boundary)
 
 This is the scoped replacement for auto-recovery design §3.6/4.7's unresolved
 creator inventory. No second creation-scope-v1 nonce. Three requirements remain:
@@ -286,15 +286,20 @@ from older app versions, so this release decides at RUNTIME (T2–T4). The perso
 prefs keep transferring as today (no contract change).
 - T1 Transfer policy (newer sources): Android `dataExtractionRules` `<device-transfer>` excludes the
   shared family generated from intake-source-coverage (community.db + every registered sibling
-  incl. -wal/-shm/-journal and PublishPaths journal/journal.tmp/stage/lock, registered shared files)
-  and the secure-storage file; noBackup stays OS-excluded. The exclusion list is generated from the
+  incl. -wal/-shm/-journal and PublishPaths journal/journal.tmp/stage/lock, registered shared files,
+  and (D247) the transferable native shared state) and the secure-storage file; noBackup stays OS-excluded. The exclusion list is generated from the
   catalog, not hand-written.
 - T2 TRANSFERRED_IN (positive evidence only): after strict intake, the shared family has content
   AND either (a) the DECISIVE set — native control family (campaign_control_v1.db + WAL/journal +
   quarantine manifests), OWNER creation record family, attestation sequence family and shared native
   work state — was all successfully read Absent, or (b) the C row holds (installation/managed
   target/op identity mismatch) and the native ledger is never-bound (a successfully-read absent
-  ledger counts as never-bound) with no pending/in-flight operation. (T-a) Catalog-neutral no-backup
+  ledger counts as never-bound) with no pending/in-flight operation. (D247, optlink-4.9.1) The DECISIVE
+  set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); its shared native work
+  state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
+  native shared state — `community_native_work` prefs and `attestation_spike` files/prefs — belongs to the
+  transferred shared family: T1 excludes it, T3 quarantines its raw values then resets it, and it never
+  defeats (a) nor is it decisive. (T-a) Catalog-neutral no-backup
   entries (community_install.id, generic work logs, lock files) never defeat (a); a new phone may
   create them on its first start. An empty (0B/literal) control file is PRESENT (D228 input), not
   Absent. T2 runs at the original creator/open boundary of the first start, before the copied shared
@@ -302,7 +307,8 @@ prefs keep transferring as today (no contract change).
   existing Fault/recovery rows. T2 is evaluated before D228/F3/D244/D246.
 - T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
   manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
-  (T-c) write the raw values of the shared prefs/meta/secure catalog keys into the quarantine (an
+  (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable
+  native shared prefs) into the quarantine (an
   unreadable secure value is recorded as unreadable; no values in logs/SR_U2), then reset those keys;
   then start a new
   installation genesis (existing allocators only, NEW genesis record, never-bound ledger) and the
@@ -357,7 +363,7 @@ genesis (F1);CS15 D228 crash between the adoption boundary and intake persist, a
 another allocator between intake reads and the boundary → reused, not history (F2/R2);
 CS16 pre-4.9 upgrade in three inputs: empty control file → first link succeeds and every
 cut resumes the same adoption; valid never-bound v2.7.5 row → D244 path (CS21–CS24); v1
-receipt → not D228 (F3/R1);CS25 old-source D2D (all files copied, no-backup empty) → T: quarantine+new genesis, no Fault;
+receipt → not D228 (F3/R1);CS25 old-source D2D (all files copied, no-backup empty) → T: quarantine+new genesis, no Fault (D247 variant: copied `community_native_work`/`attestation_spike` → still T, quarantined then reset);
 CS26 new-source D2D (shared excluded by T1) → new genesis, no quarantine;CS27 C + bound ledger or
 in-flight op → existing rows, not T;CS28 native/no-backup read failure → not T (Fault/recovery);
 CS29 crash before manifest / mid-move / after move → same quarantine resumes, no double genesis;

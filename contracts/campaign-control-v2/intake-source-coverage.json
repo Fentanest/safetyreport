@@ -899,12 +899,32 @@
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
-      "onUnsupportedOrMalformed": "malformed"
+      "onUnsupportedOrMalformed": "malformed",
+      "storageParts": [
+        {
+          "part": "files",
+          "storage": "transferable",
+          "paths": [
+            "files/attestation_spike.config.json",
+            "files/attestation_spike.outbox.json",
+            "files/attestation_spike.result.json",
+            "files/attestation_spike.token",
+            "files/attestation_spike.hash"
+          ]
+        },
+        {
+          "part": "prefs",
+          "storage": "transferable",
+          "paths": [
+            "shared_prefs/attestation_spike.xml"
+          ]
+        }
+      ]
     },
     {
       "id": "native.shared_work",
       "readKey": "activationTrace",
-      "locator": "community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations",
+      "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb",
       "readerOwner": "Kotlin native inventory",
       "positive": "actual shared task definition/run/issued operation or positive diagnostics admission; retired task rows still history",
       "neutral": "empty prefs; false retry-retired administrative marker alone neutral; WorkManager DB existence not shared-use proof",
@@ -915,7 +935,25 @@
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
-      "onUnsupportedOrMalformed": "malformed"
+      "onUnsupportedOrMalformed": "malformed",
+      "storageParts": [
+        {
+          "part": "prefs",
+          "storage": "transferable",
+          "paths": [
+            "shared_prefs/community_native_work.xml"
+          ]
+        },
+        {
+          "part": "workdb",
+          "storage": "noBackup",
+          "paths": [
+            "no_backup/androidx.work.workdb",
+            "no_backup/androidx.work.workdb-wal",
+            "no_backup/androidx.work.workdb-shm"
+          ]
+        }
+      ]
     },
     {
       "id": "native.shared_worklogs",
@@ -1316,7 +1354,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "5ffcaf9ad0d7247e801627ed70004ebf1ea12c5dce1f3afb60893ec062d9bd4f",
+    "documentSha256": "b5860a5554cb07165d7a0474070b483644bc527fb3d866454f8b9588a699fdd4",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1377,6 +1415,91 @@
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
     "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes",
-    "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); F6 decided (D245): runtime T is release-blocking with its real-device items; D244/D246 implementation gates; server restore is the next release (D245)"
+    "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); F6 decided (D245): runtime T is release-blocking with its real-device items; D244/D246 implementation gates; server restore is the next release (D245)",
+    "transferBoundary": {
+      "revision": "optlink-4.9.1",
+      "decision": "D247",
+      "document": "CREATION-SCOPE.md §6 T2 (D247)",
+      "rule": "the T2(a) DECISIVE set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); transferable native shared state belongs to the transferred shared family (T1 excluded, T3 raw values quarantined then reset) and never defeats T2(a)",
+      "decisive": [
+        {
+          "name": "native control family",
+          "sources": [
+            "file.control_history",
+            "native.control_valid_row",
+            "native.original_control_rows"
+          ],
+          "storage": "noBackup",
+          "paths": [
+            "no_backup/campaign_control_v1.db",
+            "no_backup/campaign_control_v1.db-wal",
+            "no_backup/campaign_control_v1.db-shm",
+            "no_backup/campaign_control_v1.db-journal",
+            "no_backup/campaign_control*: quarantine manifests/recovery journal/stage histories"
+          ],
+          "judgment": "any family file present, including an empty (0B/literal) control file, is PRESENT (D228 input), never Absent"
+        },
+        {
+          "name": "OWNER creation record family",
+          "sources": [
+            "owner.creation"
+          ],
+          "storage": "noBackup",
+          "paths": [
+            "no_backup/creation-scope/*.creation-record.json(+.tmp/.bak)"
+          ]
+        },
+        {
+          "name": "attestation sequence family",
+          "sources": [
+            "native.sequence_inventory"
+          ],
+          "storage": "noBackup",
+          "paths": [
+            "no_backup/community_attestation/sequence-*(+.bak/.new/.creation.json*/.unacknowledged-*)"
+          ]
+        },
+        {
+          "name": "shared native work state (noBackup part only)",
+          "sources": [
+            "native.shared_work#workdb"
+          ],
+          "storage": "noBackup",
+          "paths": [
+            "no_backup/androidx.work.workdb",
+            "no_backup/androidx.work.workdb-wal",
+            "no_backup/androidx.work.workdb-shm"
+          ],
+          "judgment": "present ONLY when known community-task registrations/workers exist in the workdb (native.shared_work neutral rule: WorkManager DB existence is not shared use); the new phone's own personal WorkManager DB never defeats T2(a)"
+        }
+      ],
+      "transferredSharedNative": [
+        {
+          "sources": [
+            "native.shared_work#prefs"
+          ],
+          "storage": "transferable",
+          "paths": [
+            "shared_prefs/community_native_work.xml"
+          ]
+        },
+        {
+          "sources": [
+            "native.issuance_probe#files",
+            "native.issuance_probe#prefs"
+          ],
+          "storage": "transferable",
+          "paths": [
+            "files/attestation_spike.config.json",
+            "files/attestation_spike.outbox.json",
+            "files/attestation_spike.result.json",
+            "files/attestation_spike.token",
+            "files/attestation_spike.hash",
+            "shared_prefs/attestation_spike.xml"
+          ]
+        }
+      ],
+      "intakeUnchanged": "D228 intake semantics of native.shared_work/native.issuance_probe are unchanged (both parts still activationTrace); only the T2 decisive membership changes; no wire $defs change"
+    }
   }
 }

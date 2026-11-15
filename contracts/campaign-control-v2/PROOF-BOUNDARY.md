@@ -232,7 +232,7 @@ Closed permits,plus all refs gone. Stop/expiry suppressing Reserved/Granted does
 confirm end/close;allocation/stop ACK cannot collect them. Authenticated original cleanup
 must still return Ended/Closed and confirm in the same execute tx,not Foreign. Actual
 preparation/SQL/child join/kind checks stay. Native-only confirmation flags,no caller
-bool. Proven ProcessGone separate;source-lost L1 same-process disposition unresolved.
+bool. Proven ProcessGone separate;source-lost L1 same-process disposition unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## optlink-4.6 item5 P1/P2 precedence
 
@@ -244,7 +244,7 @@ ONLY already committed immutable reply+original packet digest through same callb
 ResultReceived confirms original private source acceptance. Until then keep result
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
-reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## optlink-4.9 detach is not actual end
 
