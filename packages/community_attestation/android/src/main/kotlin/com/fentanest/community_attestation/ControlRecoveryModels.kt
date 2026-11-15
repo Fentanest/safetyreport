@@ -56,7 +56,7 @@ internal data class ControlRecoveryReply(val session:JSONObject,val state:Recove
         check(controlV2Matches(controlV2Schemas.getJSONObject("recoveryReply"),it)){"invalid native recovery DTO"}
     }
     companion object {
-        fun idle(session:NativeCompletionSession,nativeIntake:JSONObject?=null)=ControlRecoveryReply(session.describe(),RecoveryState.IDLE,RecoveryPhase.NONE,RecoveryReason.NONE,nativeIntake=nativeIntake)
+        fun idle(session:NativeCompletionSession)=ControlRecoveryReply(session.describe(),RecoveryState.IDLE,RecoveryPhase.NONE,RecoveryReason.NONE)
         fun fault(session:NativeCompletionSession,reason:RecoveryReason)=ControlRecoveryReply(session.describe(),RecoveryState.FAULT,RecoveryPhase.BLOCKED,reason)
     }
 }
@@ -104,10 +104,6 @@ internal data class RecoveryPlan(val recoveryId:String,val candidateEpoch:String
         require((approvalNonce==null)==(verifiedRevision==null))
         require(phase!=RecoveryJournalPhase.APPROVED || approvalNonce!=null)
     }
-    /** Named variants of data-class copies. File IO is never involved; explicit
-     * construction keeps the file-write boundary scan free of copy-shaped text. */
-    fun withPhase(phase:RecoveryJournalPhase)=RecoveryPlan(recoveryId,candidateEpoch,stageBasename,archiveOperation,inventory,continuity,origin,phase,candidateHash,approvalNonce,verifiedRevision,nativeAudit)
-    fun withNativeAudit(encoded:String)=RecoveryPlan(recoveryId,candidateEpoch,stageBasename,archiveOperation,inventory,continuity,origin,phase,candidateHash,approvalNonce,verifiedRevision,encoded)
     fun json()=obj("format" to 1,"recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"stageBasename" to stageBasename,"archiveOperation" to archiveOperation,
         "inventory" to JSONArray().apply {inventory.forEach {put(it.json())}},"continuity" to continuity?.json(),"origin" to origin.wire,"phase" to phase.wire,"candidateHash" to candidateHash,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision,"nativeAudit" to nativeAudit?.let {JSONObject(it)})
     companion object {

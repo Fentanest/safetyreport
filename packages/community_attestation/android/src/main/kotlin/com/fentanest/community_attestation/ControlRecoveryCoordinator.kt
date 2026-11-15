@@ -17,7 +17,7 @@ internal fun mapStorageFailure(e:Exception,storage:RecoveryReason,mapControlErro
 internal class ControlRecoveryCoordinator(private val app:Context,private val owner:CampaignOwnerLock,private val published:()->CampaignLedger?) {
     @Volatile var blocksOrdinaryGet=true
         private set
-    private val io=ControlRecoveryIo(app.noBackupFilesDir){owner.storageProof().check()}
+    private val io=ControlRecoveryIo(app,app.noBackupFilesDir){owner.storageProof().check()}
     private val journal=ControlRecoveryJournal(io)
     private var binding:ControlRecoveryBinding?=null
     private var plan:RecoveryPlan?=null
@@ -48,7 +48,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
     }
     private fun reply(session:NativeCompletionSession):JSONObject {
         failure?.let {return ControlRecoveryReply.fault(session,it).json()}
-        if(idle)return ControlRecoveryReply.idle(session,originalAudit?.intake()).json()
+        if(idle)return ControlRecoveryReply.idle(session).copy(nativeIntake=originalAudit?.intake()).json()
         val b=binding ?: throw ControlError("Fault");val p=plan ?: throw ControlError("Fault")
         return ControlRecoveryReply(session.describe(),RecoveryState.RECOVERING,RecoveryPhase.AWAITING_SOURCE,RecoveryReason.UNSUPPORTED_SOURCE,
             b.recoveryId,b.candidateEpoch,b.challenge,b.consumer,b.sourceCheckId,p.origin,originalAudit?.intake()).json()
@@ -78,8 +78,8 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                     RecoveryProbeKind.HEALTHY->{idle=true;blocksOrdinaryGet=false;return reply(session)}
                     RecoveryProbeKind.FAULT->{failure=probe.reason;return reply(session)}
                     else->{
-                        plan=RecoveryPlan.planned(probe.inventory,probe.continuity,if(probe.continuity!=null)RecoveryOrigin.CONTROL else RecoveryOrigin.NONE).withNativeAudit(originalAudit!!.encoded)
-                        journal.write(plan!!)
+                        plan=RecoveryPlan.planned(probe.inventory,probe.continuity,if(probe.continuity!=null)RecoveryOrigin.CONTROL else RecoveryOrigin.NONE).copy(nativeAudit=originalAudit!!.encoded)
+                        journal.commit(plan!!)
                     }
                 }
             }

@@ -57,6 +57,6 @@ internal class ControlRecoveryArchive(private val app:Context,private val owner:
         val manifest=inspected.operations.single {it.operation==plan.archiveOperation}
         checkManifest(manifest,plan);require(manifest.phase=="complete")
         completed(plan)
-        return plan.withPhase(RecoveryJournalPhase.ARCHIVED).also {journal.write(it);cold()}
+        return plan.copy(phase=RecoveryJournalPhase.ARCHIVED).also {journal.commit(it);cold()}
     }
 }

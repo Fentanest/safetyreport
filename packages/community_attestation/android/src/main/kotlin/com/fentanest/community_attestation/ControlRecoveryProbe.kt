@@ -1,8 +1,8 @@
 package com.fentanest.community_attestation
 
 import android.database.sqlite.SQLiteDatabase
+import com.fentanest.app_file_storage.RecoveryFileIo
 import java.io.File
-import java.io.FileOutputStream
 
 internal enum class RecoveryProbeKind{HEALTHY,CONTROL_ONLY,NEEDS_SOURCE,FAULT}
 internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable")
@@ -18,11 +18,8 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             for(part in before.filter {it.present}) {
                 val original=io.file("campaign_control_v1.db${part.suffix}");val copy=io.file(basename+part.suffix)
                 require(!copy.exists())
-                val digest=java.security.MessageDigest.getInstance("SHA-256")
-                original.inputStream().use {input ->FileOutputStream(copy).use {out ->
-                    val chunk=ByteArray(65536);while(true){val n=input.read(chunk);if(n<0)break;out.write(chunk,0,n);digest.update(chunk,0,n)}
-                }}
-                require(copy.length()==part.size && digest.digest().joinToString(""){"%02x".format(it)}==part.sha256)
+                val sha256=io.recovery.copyStreamedSha256(original,copy)
+                require(copy.length()==part.size && sha256==part.sha256)
                 io.step("probe_after_copy")
             }
             require(io.inventory()==before)
@@ -59,7 +56,7 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
                 io.step("probe_after_close")
                 require(io.inventory()==before){"original control family changed while probing"}
             }finally {
-                if(!closeUnknown)for(suffix in RecoveryFamilyPart.SUFFIXES){val copy=io.file(basename+suffix);if(copy.exists())require(copy.delete())}
+                if(!closeUnknown)for(suffix in RecoveryFamilyPart.SUFFIXES){val copy=io.file(basename+suffix);if(copy.exists())io.recovery.removeOwned(copy)}
             }
         }
     }

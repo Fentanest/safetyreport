@@ -5,7 +5,10 @@ import com.fentanest.app_file_storage.NativeFileLocks
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
+import android.content.Context
+import android.content.ContextWrapper
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import java.io.File
@@ -18,15 +21,15 @@ import java.nio.file.Files
 class ControlRecoveryCandidateTest {
     private lateinit var root:File;private lateinit var owner:CampaignOwnerLock;private lateinit var io:ControlRecoveryIo;private lateinit var journal:ControlRecoveryJournal;private lateinit var plan:RecoveryPlan
     @Before fun setup() {
-        installStorageHostIo();root=Files.createTempDirectory("recovery-unpublished-").toFile()
+        installStorageHostIo();root=Files.createTempDirectory("recovery-unpublished-").toFile();val app=object:ContextWrapper(RuntimeEnvironment.getApplication()){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=root}
         owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
-        io=ControlRecoveryIo(root){owner.storageProof().check()};journal=ControlRecoveryJournal(io)
+        io=ControlRecoveryIo(app,root){owner.storageProof().check()};journal=ControlRecoveryJournal(io)
         File(root,"campaign_control_v1.db").writeText("preserved-original-family")
         val facts=RecoveryContinuity(2,uuid(),uuid(),"InProgress",uuid())
-        plan=RecoveryPlan.planned(io.inventory(),facts,RecoveryOrigin.CONTROL);journal.write(plan)
+        plan=RecoveryPlan.planned(io.inventory(),facts,RecoveryOrigin.CONTROL);journal.commit(plan)
         // Fixture only: prepare a real archived family. Production archive/publish entry awaits OWNER port.
         Files.move(File(root,"campaign_control_v1.db").toPath(),File(root,"campaign_control_v1.db.corrupt.${plan.archiveOperation}").toPath())
-        plan=plan.copy(phase=RecoveryJournalPhase.ARCHIVED);journal.write(plan)
+        plan=plan.copy(phase=RecoveryJournalPhase.ARCHIVED);journal.commit(plan)
     }
     @After fun cleanup(){(owner.javaClass.getDeclaredField("descriptor").apply {isAccessible=true}.get(owner) as NativeFileLocks.Handle).close();root.deleteRecursively();clearStorageHostIo()}
     @Test fun stageIsFullyCommittedClosedAndSyncedWithThePlannedEpochAndOriginalFence() {

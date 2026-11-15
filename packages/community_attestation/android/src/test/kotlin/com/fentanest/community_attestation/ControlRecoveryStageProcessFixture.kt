@@ -28,7 +28,7 @@ class ControlRecoveryStageProcessFixture {
         installStorageHostIo()
         val app=object:ContextWrapper(RuntimeEnvironment.getApplication()) {override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=directory}
         val owner=CampaignOwnerLock(File(directory,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
-        val io=ControlRecoveryIo(directory){owner.storageProof().check()};val journal=ControlRecoveryJournal(io)
+        val io=ControlRecoveryIo(app,directory){owner.storageProof().check()};val journal=ControlRecoveryJournal(io)
         var plan=journal.read()
         if(plan==null) {
             check(cut.isNotEmpty())
@@ -44,7 +44,7 @@ class ControlRecoveryStageProcessFixture {
                 }finally {a.completionSession.serial.shutdownNow()}
             }
             val probe=ControlRecoveryProbe(io).inspect();check(probe.kind==RecoveryProbeKind.CONTROL_ONLY)
-            plan=RecoveryPlan.planned(probe.inventory,probe.continuity,RecoveryOrigin.CONTROL);journal.write(plan)
+            plan=RecoveryPlan.planned(probe.inventory,probe.continuity,RecoveryOrigin.CONTROL);journal.commit(plan)
             plan=ControlRecoveryArchive(app,owner,io,journal){null}.preserve(plan)
         }
         val original=plan;check(original.phase==RecoveryJournalPhase.ARCHIVED)
