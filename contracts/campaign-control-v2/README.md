@@ -1,4 +1,6 @@
-> **Current: optlink-4.9.1 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257):
+> **Current: optlink-4.9.1 FROZEN, correction E1** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E1):
+> E1 (after freeze): the CREATION-SCOPE §6 secure-storage readiness sentence now matches the D256 review P1 fix —
+> "undecryptable" only on deterministic evidence, otherwise retry-only.
 > D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
 > native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
 > (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog

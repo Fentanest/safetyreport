@@ -486,10 +486,9 @@ prefs keep transferring as today (no contract change).
   that gate, which offers the user-confirmed secure-storage reset and only after it T2/T3 run. A
   secure read failure inside T3 is a transient fault: T3 stays open and resumes on the next start
   (never recorded as a value, never Absent);
-  (secure-storage readiness, Android) "undecryptable" is established only by the plugin's read-only
-  pre-initialize inspection (legacyDataUnreadable: key material gone / trial decryption failed → the
-  whole store) or by per-key reads in which some keys read and the others fail (→ exactly those keys);
-  any other read failure is transient (retry only, nothing deleted, AuthStorageWait unchanged). After
+  (secure-storage readiness, Android; correction E1, D256 review P1) "undecryptable" only on deterministic
+  evidence: permanent inspection reasons; missingKeyMaterial with the KeyStore read and no key; values failing
+  after the plugin initialized — otherwise retry-only (nothing deleted, AuthStorageWait unchanged). After
   explicit user confirmation the reset deletes only that scope (the plugin's own files of its storage
   namespace, or the failing keys by name) — never the report DB, app prefs or other stores. An
   undecryptable community session can be neither used nor logged out on this phone: deleting it is
