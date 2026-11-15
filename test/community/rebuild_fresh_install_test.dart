@@ -10,6 +10,7 @@ import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 class _FakeEngine extends RebuildEngine {
   _FakeEngine();
@@ -248,12 +249,12 @@ void main() {
         asked++;
         return true;
       };
-      final result = await SyncEngine.start(fullSync: false);
+      final result = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: false);
       expect(asked, 1);
       expect(result.failed, isTrue);
       expect(result.errorMessage, SyncEngine.rebuildBlockedMessage);
       // 막힌 뒤 다시 시작할 수 있다(실행 중 표시가 남지 않음).
-      final again = await SyncEngine.start(fullSync: true);
+      final again = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
       expect(again.errorMessage, SyncEngine.rebuildBlockedMessage);
       expect(asked, 2);
     },
@@ -264,7 +265,7 @@ void main() {
     () async {
       SyncEngine.rebuildBlocks = () async =>
           throw StateError('community store unavailable');
-      final result = await SyncEngine.start(fullSync: false);
+      final result = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: false);
       expect(result.failed, isTrue);
       expect(result.errorMessage, SyncEngine.rebuildBlockedMessage);
     },

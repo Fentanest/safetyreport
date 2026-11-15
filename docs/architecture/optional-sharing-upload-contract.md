@@ -84,3 +84,17 @@ D212: collector 내부의 continuation은 local 원 scope·자기 token만 검�
 확인을 그 자리에서 기다리지 않는다. 시작/종료의 fresh 판정은 개인 admission 밖이고,
 수집 중 lease 갱신/checkpoint는 원 collector의 짧은 local transaction에 참여한다.
 `heartbeatIn(tx, attempt)`는 local job 진행 갱신일 뿐 큐나 HTTP 권한을 주지 않는다.
+
+## 공유 상태 세 값 (D225)
+
+`SharingStatusService.check()`의 `server`는 세 값이다. `allowed` = 서버가 허용을
+확인함. `denied` = 서버가 비활성(동의 없음·철회·정지)을 확인함. `unknown` =
+묻지 않았거나(미선택) 확인할 수 없음(오류·세션 없음·시간 초과).
+
+`denied`와 `unknown`은 다르게 다룬다. 모름을 비활성으로 추정하지 않는다:
+공유 표식·연결의 정리·삭제, 철회로 보기, 사용자에게 "끊겼다"는 안내는 `denied`
+에서만 한다. `unknown`에서는 서버에 묻지 않고 다음 확인에 맡긴다.
+`SharingStatus.isSharingActive`(bool)는 전송 허가 전용 거절 문이다 —
+모름이면 닫힌다("지금 서버로 보내도 되는가"에 대한 답).
+백그라운드 진입(`installSharingScopeForBackground`)도 같은 구분을 쓴다:
+미연동은 묻지 않고, 서버 장애는 `failed`로 다음 기회에 맡긴다.

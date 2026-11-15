@@ -24,6 +24,7 @@ import '../../services/local_db_service.dart';
 import '../../services/sync_engine.dart';
 import '../../services/sync_operation_admission.dart';
 import '../community_store.dart';
+import '../sharing/sharing_assembly.dart' show collectionCaptureJudge;
 import '../capture/rebuild_helpers.dart';
 
 /// 1회 초기화 크롤링 범위 키 (`contracts/community-ingest/rebuild.md`).
@@ -104,8 +105,15 @@ const String communityRebuildGuideAckPrefix = 'rebuild_guide_ack:';
 /// 실제 수집 엔진 자리. 기본값은 `SyncEngine.start(fullSync: true)` — T6 가
 /// `start(fullSync:rebuildRunId:)` 시그니처를 제공하면 그 호출로 교체한다(REQUESTS.md).
 class RebuildEngine {
-  const RebuildEngine({this.sharing, CommunityStore? store}) : _store = store;
-  final SharingStatusService? sharing;
+  const RebuildEngine({
+    this.judge = collectionCaptureJudge,
+    CommunityStore? store,
+  }) : _store = store;
+
+  /// 수집 판정을 얻는 곳(실행 때 읽는다). 기본은 이 isolate의 판정 —
+  /// 설치된 공유 판정 서비스, 없으면 로컬 기록만 읽는 좁은 판정(D235).
+  /// 비어 있을 수 없다: 판정 없이 도는 다시 불러오기는 없다.
+  final Future<LocalCaptureJudge> Function() judge;
   final CommunityStore? _store;
 
   void cancel() => SyncEngine.stop();
@@ -116,7 +124,7 @@ class RebuildEngine {
     final result = await SyncEngine.start(
       fullSync: true,
       rebuildRunId: runId,
-      sharing: sharing,
+      sharing: await judge(),
     );
     if (result.cancelled) {
       throw StateError('paused: ${result.errorMessage ?? 'sync_cancelled'}');
@@ -264,9 +272,23 @@ class CommunityRebuild extends ChangeNotifier {
        _personalDbFacts = personalDbFacts,
        _localDatasetId = localDatasetId,
        _sourceNamespace = sourceNamespace,
-       _engine = engine ?? RebuildEngine(sharing: sharing, store: store),
+       _engine =
+           engine ??
+           RebuildEngine(judge: _defaultJudge(sharing, store), store: store),
        _backupOverride = backup,
        _personalDbPath = personalDbPath;
+
+  /// 기본 수집 엔진의 판정: 넘겨받은 공유 판정 서비스가 있으면 그것, 없으면 이
+  /// isolate의 판정(같은 저장소로 만든다).
+  static Future<LocalCaptureJudge> Function() _defaultJudge(
+    SharingStatusService? sharing,
+    CommunityStore? store,
+  ) {
+    if (sharing != null) return () async => sharing;
+    return () => collectionCaptureJudge(
+      openStore: store == null ? null : () async => store,
+    );
+  }
 
   /// Local-only injection from FLOW. Missing wiring is not a ready result.
   final RebuildPersonalCheck? personalCheck;
@@ -1197,17 +1219,11 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   Future<void> _readSharingProgress() async {
-    final service = sharing;
-    if (service == null) {
-      _sharingProgress = const RebuildSharingProgress(
-        RebuildSharingPhase.unknown,
-        reasonCode: 'sharing_unwired',
-      );
-      return;
-    }
+    // 기본 수집 엔진과 같은 판정으로 읽는다(넘겨받은 서비스, 없으면 이 isolate의 판정).
+    final judge = await _defaultJudge(sharing, _store)();
     final session = await SyncEngine.openCommunitySession();
     final draft = await LocalCaptureDraft.beforeFetch(
-      sharing: service,
+      sharing: judge,
       store: _store,
       projectNamespace: session.projectNamespace,
     );
@@ -1215,7 +1231,10 @@ class CommunityRebuild extends ChangeNotifier {
       _sharingProgress = RebuildSharingProgress(
         draft.sharingStopReason == 'ownership_blocked'
             ? RebuildSharingPhase.blocked
-            : RebuildSharingPhase.notSelected,
+            // 공유 쪽이 정해지지 않았으면(판정 없음·읽기 실패) 연동 안 함으로 보이지 않는다.
+            : draft.sharingSettled
+            ? RebuildSharingPhase.notSelected
+            : RebuildSharingPhase.unknown,
         reasonCode: draft.sharingStopReason,
       );
     } else {

@@ -245,3 +245,9 @@ ResultReceived confirms original private source acceptance. Until then keep resu
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
 reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+
+## optlink-4.9 detach is not actual end
+
+Detach ≠ bootstrapActualEnd ≠ ProcessGone. Scoped drained = sealed gate + every bootstrap-
+bound storage lease released by live raw-join release or helper close/exit evidence via
+reclaim finish (ENGINE-ORPHAN.md 3.3). ProcessGone remains the separate startup rule.

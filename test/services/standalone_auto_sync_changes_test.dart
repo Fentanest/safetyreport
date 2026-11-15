@@ -24,9 +24,12 @@ import 'package:safetyreport/services/pending_changes_store.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 const _number = 'SPP-2610-0000020';
 const _id = 'DIAG20';
@@ -104,7 +107,7 @@ void main() {
     SyncEngine.projectNamespaceForTest = 'diagnosis';
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     nativeCalls.clear();
     events.clear();
     subscription = SyncEngine.events.listen(events.add);
@@ -156,7 +159,7 @@ void main() {
 
   Future<void> drainQueued() async {
     expect(
-      await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true),
       isTrue,
     );
   }
@@ -273,7 +276,7 @@ void main() {
         {'C_NO': _id},
       ],
     };
-    final result = await SyncEngine.start();
+    final result = await SyncEngine.start(sharing: personalOnlyInTest);
     expect(result.failed, isFalse, reason: result.errorMessage);
     final first = await PendingChangesStore.readAndClear();
     expect(first, hasLength(1));
@@ -381,6 +384,7 @@ void main() {
       ],
     };
     final result = await SyncEngine.start(
+      sharing: personalOnlyInTest,
       fullSync: true,
       preserveDataset: true,
     );
@@ -413,7 +417,7 @@ void main() {
         {'C_NO': _id},
       ],
     };
-    final result = await SyncEngine.start();
+    final result = await SyncEngine.start(sharing: personalOnlyInTest);
     expect(result.failed, isFalse, reason: result.errorMessage);
     expect(fetches, 1);
     expect((await PendingChangesStore.readPending()).items, isEmpty);
@@ -433,12 +437,12 @@ void main() {
       return (result: detail, envelope: {'result': detail});
     };
     await StandalonePendingQueueStore.append([_number]);
-    final background = StandaloneAutoSyncService.drainIfPending(
+    final background = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       backgroundWorker: true,
     );
     await entered.future;
     try {
-      expect(await StandaloneAutoSyncService.drainIfPending(), isFalse);
+      expect(await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest), isFalse);
     } finally {
       release.complete();
       expect(await background, isTrue);
@@ -679,7 +683,7 @@ void main() {
           await StandalonePendingQueueStore.append([_number]);
           StandaloneApiService.detailForTest = (_) async =>
               throw const AuthTemporarilyUnavailableException('synthetic');
-          await StandaloneAutoSyncService.drainIfPending(
+          await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
             backgroundWorker: true,
           );
           expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);
@@ -704,7 +708,7 @@ void main() {
             await evidence.reject('consent_revoked');
             return (result: _detail(), envelope: {'result': _detail()});
           };
-          await StandaloneAutoSyncService.drainIfPending(
+          await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
             backgroundWorker: true,
           );
           expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);

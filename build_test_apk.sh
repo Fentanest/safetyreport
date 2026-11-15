@@ -77,16 +77,25 @@ fi
 "$FLUTTER_BIN" --version
 "$FLUTTER_BIN" pub get
 
+# 직접 카카오 로그인 키(폰 DB 주인 확인용). 있으면 주입하고, 없으면 키 없이
+# 빌드된다 — 실행 시 주인 확인이 '설정되지 않음'으로 명확히 실패한다. 값은 로그에 찍지 않는다.
+KAKAO_DART_DEFINE_ARGS=()
+if [[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]]; then
+    KAKAO_DART_DEFINE_ARGS=("--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
+fi
+
 if [[ "$MODE" == "release" ]]; then
     "$FLUTTER_BIN" build apk --release \
         --build-name="$BUILD_NAME" \
         --build-number="$BUILD_NUMBER" \
-        "${COMMUNITY_DART_DEFINE_ARGS[@]}"
+        "${COMMUNITY_DART_DEFINE_ARGS[@]}" \
+        "${KAKAO_DART_DEFINE_ARGS[@]}"
 else
     "$FLUTTER_BIN" build apk --debug \
         --build-name="$BUILD_NAME" \
         --build-number="$BUILD_NUMBER" \
-        "${COMMUNITY_DART_DEFINE_ARGS[@]}"
+        "${COMMUNITY_DART_DEFINE_ARGS[@]}" \
+        "${KAKAO_DART_DEFINE_ARGS[@]}"
 fi
 
 cp "$SCRIPT_DIR/$APK_SRC" "$APK_DEST"

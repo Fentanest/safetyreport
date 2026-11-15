@@ -16,6 +16,7 @@ import 'dart:convert';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../community_store.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../consent_history.dart';
 import '../gate/gate_state.dart';
 import 'sharing_status.dart';
@@ -217,6 +218,176 @@ Future<bool> mayQuerySharingBackground({
   return service.mayQueryServer();
 }
 
+/// Headless 진입에서 설치 전에 쓰는 로컬 사전 확인용 서비스.
+/// `mayQueryServer()`(로컬만)만 쓴다 — [refreshGateHeadless]·[recoveryDue]의
+/// 사전 확인 자리에 넘긴다. 서버 판정(serverCheck)은 없다: `check()`는
+/// unknown으로 닫히므로 전송·업로드에는 쓰지 않는다. 실제 전송용 service는
+/// [installSharingScopeForBackground]가 설치한다.
+SharingStatusService backgroundPrecheckSharing({
+  required CommunityStore store,
+}) {
+  return _precheckService(store);
+}
+
+SharingStatusService _precheckService(CommunityStore store) {
+  return SharingStatusService(
+    store: store,
+    priorConsentEvidence: () => sharingConsentEvidence(
+      store: store,
+      dbOwner: LocalDbService.dbOwner,
+      sessionFingerprint: () =>
+          CommunityAuthService.instance.sessionFingerprint(),
+    ),
+  );
+}
+
+/// 공유 판정 서비스가 설치되지 않은 isolate의 **수집 판정** 전용(D235).
+///
+/// 로컬 선택 기록·폰에 기록된 최종 동의 근거만 읽는다(서버 요청 0). 돌려주는 값은
+/// [LocalCaptureJudge]만 구현하는 위임 객체라 `SharingStatusService`가 아니다 —
+/// 전송·업로드 경로에는 형으로 넘길 수 없다. 수집 결과는 local draft(보내지 않음)이고,
+/// 전송 여부는 업로드 쪽이 서버 판정으로 정한다.
+LocalCaptureJudge backgroundCaptureJudge({required CommunityStore store}) =>
+    _LocalOnlyCaptureJudge(_precheckService(store));
+
+final class _LocalOnlyCaptureJudge implements LocalCaptureJudge {
+  _LocalOnlyCaptureJudge(this._service);
+  final SharingStatusService _service;
+
+  @override
+  Future<bool> mayQueryServer() => _service.mayQueryServer();
+
+  @override
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  }) => _service.readLocalCaptureOrigin(
+    currentOwnerId: currentOwnerId,
+    currentLocalDatasetId: currentLocalDatasetId,
+  );
+
+  @override
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  }) => _service.recheckLocalCaptureOrigin(original, executor: executor);
+}
+
+/// 수집(drain·동기화)에 넘길 판정: 이 isolate에 설치된 서비스가 있으면 그것, 없으면
+/// [backgroundCaptureJudge]. community 저장소를 열지 못하면 판정 원천이 없으므로
+/// 이유를 가진 [PersonalOnlyCapture]를 돌려준다 — 연동 여부를 추정하지 않는다(그 실행은
+/// 개인만 저장하고 공유 재시도 의도를 남긴다, D235). 원래 오류는 진단에 남긴다.
+Future<LocalCaptureJudge> collectionCaptureJudge({
+  Future<CommunityStore?> Function()? openStore,
+}) async {
+  final installed = SharingScope.service;
+  if (installed != null) return installed;
+  final CommunityStore? store;
+  try {
+    store = await (openStore?.call() ?? CommunityStore.open());
+  } catch (error) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'store_unavailable',
+      error: error,
+    );
+    return const PersonalOnlyCapture(PersonalOnlyReason.storeUnavailable);
+  }
+  if (store == null) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'store_unavailable',
+    );
+    return const PersonalOnlyCapture(PersonalOnlyReason.storeUnavailable);
+  }
+  return backgroundCaptureJudge(store: store);
+}
+
+/// worker isolate 진입에서 공유 service를 얻는 단일 접점. 순서를 지킨다:
+/// 1. `mayQuery`(로컬만) — 미연동이면 여기서 끝난다(206 요청 0, 미설치).
+/// 2. 될 때만 headless gate로 서버 판정을 받는다.
+/// 3. 그 결과로 실제 service를 설치한다(앱 isolate의 `main.dart` 설치와 같은
+///    조립 — 조립 방식을 두 벌 만들지 않는다. 첫 확인은 판정 때 받은 값을
+///    그대로 쓰고, 그 뒤부터는 새로 묻는다).
+/// 판정 실패·서버 장애는 "비활성"으로 추정하지 않고 [HeadlessSharingOutcome.failed]
+/// 로 구분한다(그 예약 작업은 이번에는 하지 않되 실패 사유는 호출자가 남긴다).
+/// 개인 작업(알림의 개인 수집 등)은 이것과 무관하게 돈다.
+/// 호출자: 백그라운드 진입점(알림·진단·예약). 받은 service로
+/// `isSharingActive` tear-off를 넘긴다(D204).
+enum HeadlessSharingOutcome {
+  /// 서버가 공유 허용을 확인함. service 설치됨.
+  installedActive,
+
+  /// 서버가 공유 거부(동의 없음·철회·정지)를 확인함. service 설치됨.
+  installedInactive,
+
+  /// 선택·과거 동의 없음. 묻지 않았고 설치하지 않음.
+  notSelected,
+
+  /// 판정 읽기 실패·서버 장애. 설치하지 않음. 비활성이 아님.
+  failed,
+}
+
+/// 서버가 공유를 거부했다고 확정하는 상태(그 밖의 미진입은 확인 못 함 쪽이다).
+const _headlessDeniedStates = {
+  'consent_required',
+  'revoke_pending',
+  'suspended',
+  'server_consent_required',
+};
+
+Future<HeadlessSharingOutcome> installSharingScopeForBackground({
+  required CommunityStore store,
+  required Future<GateState> Function() requireFreshSharing,
+  Future<String?> Function()? dbOwner,
+  Future<String?> Function()? sessionFingerprint,
+}) async {
+  // 1. 로컬만 본다. 여기서 막히면 서버에 묻지 않고 설치하지 않는다.
+  final bool mayQuery;
+  try {
+    mayQuery = await SharingStatusService(
+      priorConsentEvidence: () => sharingConsentEvidence(
+        store: store,
+        dbOwner: dbOwner ?? LocalDbService.dbOwner,
+        sessionFingerprint:
+            sessionFingerprint ??
+            CommunityAuthService.instance.sessionFingerprint,
+      ),
+    ).mayQueryServer();
+  } catch (_) {
+    return HeadlessSharingOutcome.failed;
+  }
+  if (!mayQuery) return HeadlessSharingOutcome.notSelected;
+  // 2. 서버 판정. 실패·장애는 비활성으로 추정하지 않는다.
+  late final GateState verdict;
+  try {
+    verdict = await requireFreshSharing();
+  } catch (_) {
+    return HeadlessSharingOutcome.failed;
+  }
+  // 3. 실제 service 설치. 첫 확인은 판정값을 그대로 쓴다.
+  var first = true;
+  await installSharingScope(
+    store: store,
+    requireFreshSharing: () async {
+      if (first) {
+        first = false;
+        return verdict;
+      }
+      return requireFreshSharing();
+    },
+    dbOwner: dbOwner,
+    sessionFingerprint: sessionFingerprint,
+  );
+  if (verdict.canEnter) return HeadlessSharingOutcome.installedActive;
+  if (_headlessDeniedStates.contains(verdict.state)) {
+    return HeadlessSharingOutcome.installedInactive;
+  }
+  return HeadlessSharingOutcome.failed;
+}
+
 /// 조립된 공유 상태(앱 전역). 설치 전 읽으면 실패로 닫는다(null을 성공으로 보지 않음).
 class SharingScope {
   SharingScope._();
@@ -263,8 +434,14 @@ Future<int> readStoredRevocationRevision(DatabaseExecutor db) async {
     if (rev is! int) throw const FormatException('no revocation_revision');
     return rev;
   } on FormatException {
-    throw StateError('공유 관측 기록을 읽지 못했어요.');
+    throw CaptureOriginRecordCorrupt();
   }
+}
+
+/// 저장된 관측 근거 행이 깨져 이전 철회 revision을 알 수 없다(DB 읽기 자체는 됐다).
+/// 0으로 추정하지 않는다 — 호출자가 이 경우를 따로 다룬다.
+class CaptureOriginRecordCorrupt extends StateError {
+  CaptureOriginRecordCorrupt() : super('공유 관측 기록을 읽지 못했어요.');
 }
 
 /// 수동 전체 동기화의 dataset 회전 때 저장된 origin의 local dataset id만 새 값으로
@@ -373,10 +550,28 @@ Future<void> recordLocalCaptureOrigin({
 /// 이후 읽기는 none이지만 revision은 보존된다. 관측 시작 시점에 고정했던 값과
 /// 달라지면 그 관측의 공유 journal 생성을 막는다.
 /// 읽기 실패는 예외로 드러낸다(0으로 추정하지 않음).
-Future<void> bumpSharingRevocation({required CommunityStore store}) async {
-  final previousRev = await readStoredRevocationRevision(store.db);
-  await store.setMeta(localCaptureOriginMetaKey, jsonEncode({
-    'revocation_revision': previousRev + 1,
-    'revoked_at': DateTime.now().toUtc().toIso8601String(),
-  }));
+///
+/// 저장 행이 깨져 이전 revision을 모르면(P2-17) 철회를 멈추지 않는다: 0으로 추정하지
+/// 않고, 지금까지 쓴 어떤 revision보다도 큰 값(현재 시각 ms — 지금까지의 값은 0부터
+/// 1씩 오른 작은 수이거나 앞선 이 경우의 더 이른 시각이다)으로 툼스톤을 남긴다.
+/// 고정된 관측은 revision이 달라지면 공유 발급이 막히므로, 철회가 확실히 반영된다.
+/// DB 읽기·쓰기 자체의 실패는 그대로 낸다.
+Future<void> bumpSharingRevocation({
+  required CommunityStore store,
+  DateTime Function()? now,
+}) async {
+  final at = (now ?? DateTime.now)().toUtc();
+  int next;
+  try {
+    next = await readStoredRevocationRevision(store.db) + 1;
+  } on CaptureOriginRecordCorrupt {
+    next = at.millisecondsSinceEpoch;
+  }
+  await store.setMeta(
+    localCaptureOriginMetaKey,
+    jsonEncode({
+      'revocation_revision': next,
+      'revoked_at': at.toIso8601String(),
+    }),
+  );
 }

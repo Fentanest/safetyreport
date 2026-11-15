@@ -10,25 +10,56 @@ import 'raw_capture_source.dart';
 
 /// Per-response LOCAL provenance. None means private save only, not sharing
 /// success. A known scope must be read BEFORE the government request starts.
+///
+/// 공유 쪽이 "정해졌는가"를 구분한다(D235):
+/// - [LocalCaptureDraft.none]: 연동 안 함이 원 결정으로 정해졌다(로컬 선택 기록 없음,
+///   폰에 최종 동의 근거 없음, 철회). 공유 재시도 의도를 지워도 된다.
+/// - [LocalCaptureDraft.undetermined]: 정해지지 않았다(호출자가 이유를 갖고 개인만 돌리기로
+///   한 실행 — [PersonalOnlyCapture], 로컬 선택 기록 읽기 실패). 개인 저장은 하되 공유 재시도 의도를
+///   남긴다. 연동 여부를 추정하지 않는다(D225).
+/// 동의 근거(origin) 자체를 읽지 못하면 지금처럼 가져오기 전에 오류로 멈춘다.
+/// 저장 범위 검사가 공유를 멈춘 이유가 원 결정(원 근거의 철회·교체)인가(D235).
+/// 소유 보류(`ownership_blocked`)·남은 연결값 모순(`context_mismatch`)은 보류다.
+bool revocationSettlesSharing(LocalDraftRevoked error) =>
+    error.reason == 'sharing_changed';
+
 class LocalCaptureDraft {
   const LocalCaptureDraft.none({this.sharingStopReason})
     : scope = null,
-      store = null;
-  const LocalCaptureDraft._(this.scope, this.store) : sharingStopReason = null;
+      store = null,
+      sharingSettled = true;
+  const LocalCaptureDraft.undetermined({this.sharingStopReason})
+    : scope = null,
+      store = null,
+      sharingSettled = false;
+  const LocalCaptureDraft._(this.scope, this.store)
+    : sharingStopReason = null,
+      sharingSettled = true;
   final UploadScope? scope;
   final CommunityStore? store;
   final String? sharingStopReason;
+
+  /// 공유 쪽이 원 결정으로 정해졌는가(알려진 grant로 관측을 만들거나, 연동 안 함).
+  final bool sharingSettled;
   bool get hasKnownGrant => scope != null;
 
   static Future<LocalCaptureDraft> beforeFetch({
-    required SharingStatusService? sharing,
+    required LocalCaptureJudge sharing,
     required CommunityStore? store,
     required String projectNamespace,
   }) async {
-    // Personal-only callers do not implicitly opt into data sharing. Shared
-    // job/pump constructors require their assembled service separately.
-    if (sharing == null) return const LocalCaptureDraft.none();
-    if (!await sharing.mayQueryServer()) return const LocalCaptureDraft.none();
+    // 호출자가 이유를 갖고 개인만으로 정한 실행: 연동 여부를 정하지 않는다(재시도 의도 보존).
+    if (sharing case PersonalOnlyCapture(:final reason)) {
+      return LocalCaptureDraft.undetermined(sharingStopReason: reason.code);
+    }
+    final bool mayQuery;
+    try {
+      mayQuery = await sharing.mayQueryServer();
+    } catch (_) {
+      // 로컬 선택 기록조차 읽지 못했다: 연동 안 함으로 추정하지 않는다(D235).
+      return const LocalCaptureDraft.undetermined();
+    }
+    if (!mayQuery) return const LocalCaptureDraft.none();
     final origin = await sharing.readLocalCaptureOrigin(
       currentLocalDatasetId: store == null
           ? null
@@ -38,6 +69,7 @@ class LocalCaptureDraft {
       return const LocalCaptureDraft.none();
     }
     if (origin.kind == LocalCaptureOriginKind.unavailable || store == null) {
+      // 동의 근거를 읽지 못했다: none으로 바꾸지 않고 가져오기 전에 오류로 멈춘다.
       throw CaptureStoreUnavailable('local_capture_origin_unavailable');
     }
     try {
@@ -49,7 +81,11 @@ class LocalCaptureDraft {
       );
       return LocalCaptureDraft._(scope, store);
     } on LocalDraftRevoked catch (error) {
-      return LocalCaptureDraft.none(sharingStopReason: error.reason);
+      // 원 근거가 철회·교체된 것만 원 결정(정해짐)이다. 소유 보류·남은 연결값 모순은
+      // 공유만 멈춘 보류라 정해지지 않았다 — 개인 저장은 하고 공유 재시도 의도는 남긴다.
+      return revocationSettlesSharing(error)
+          ? LocalCaptureDraft.none(sharingStopReason: error.reason)
+          : LocalCaptureDraft.undetermined(sharingStopReason: error.reason);
     } on UploadScopeChanged {
       throw CaptureStoreUnavailable('local_capture_scope_unavailable');
     }

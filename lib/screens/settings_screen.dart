@@ -1,4 +1,5 @@
 import '../services/app_storage_scope.dart';
+import '../services/local_owner/local_owner_identity.dart';
 import '../community/community_store.dart';
 import '../services/db_export_location.dart';
 import '../services/file_storage.dart';
@@ -18,6 +19,7 @@ import '../models/app_theme_mode.dart';
 import '../providers/report_provider.dart';
 import '../services/api_service.dart';
 import '../services/local_db_service.dart';
+import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
@@ -61,10 +63,16 @@ class SettingsScreen extends StatefulWidget {
   /// 공지의 "지금 바꾸기"(`open_mode_switch`)로 열 때 true — 화면이 뜨면 바로 모드 변경 흐름을 연다.
   final bool openModeSwitchOnStart;
 
+  /// 직접 카카오 주인 확인. 복원·가져오기 진입 직전에 `verify()`로 새 결과를 받는다
+  /// (저장해 둔 번호로 대신하지 않는다). OWNER 갈래의 인자가 나오면 그 결과를
+  /// 넘긴다. 시험에서는 가짜를 넣는다.
+  final LocalOwnerIdentity? localOwnerIdentity;
+
   const SettingsScreen({
     super.key,
     this.openReloginOnStart = false,
     this.openModeSwitchOnStart = false,
+    this.localOwnerIdentity,
   });
 
   @override
@@ -810,6 +818,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
   }
 
+  /// 가져오기·복원·되돌리기 직전의 직접 확인으로 일회용 티켓을 받는다.
+  /// 취소면 null(호출자는 진입하지 않는다). 확인 실패면 안내를 보이고 null.
+  /// `verify()`·`verifyForImport`가 던지는 프로그램 오류(LocalOwnerFailure가
+  /// 아닌 예외)는 삼키지 않고 그대로 올린다(진단에 드러나게).
+  /// 206 세션 값을 기본값·대체값으로 쓰지 않는다.
+  Future<ImportOwnerTicket?> _verifyImportTicket({
+    required ImportPurpose purpose,
+    required String sourcePath,
+  }) async {
+    final identity =
+        widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
+    ImportOwnerTicket? ticket;
+    try {
+      ticket = await identity.verifyForImport(
+        purpose: purpose,
+        sourcePath: sourcePath,
+      );
+    } on LocalOwnerFailure catch (e) {
+      if (mounted) {
+        showSrSnack(
+          context,
+          e.kind == LocalOwnerFailureKind.network
+              ? '카카오에 연결하지 못했어요. 다시 시도해 주세요.'
+              : '자료 주인을 확인하지 못했어요. 다시 시도해 주세요.',
+          kind: SrSnackKind.error,
+        );
+      }
+      return null;
+    }
+    if (ticket == null && mounted) {
+      showSrSnack(context, '카카오 로그인을 취소했어요. 자료 주인을 확인해야 복원할 수 있어요.');
+    }
+    return ticket;
+  }
+
   Future<void> _revertToPreviousDb() async {
     if (_blockedByRebuild('직전 DB 로 되돌릴')) return;
     final confirmed = await showDialog<bool>(
@@ -833,9 +876,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    // 되돌리기도 복원이라 직전 직접 확인의 일회용 티켓이 필요하다.
+    // 취소·실패면 진입하지 않는다. 티켓은 이 1회에만 쓴다.
+    final latest = await LocalDbService.latestImportBackup();
+    if (latest == null) {
+      if (mounted) {
+        showSrSnack(context, '되돌릴 사본이 없어요.', kind: SrSnackKind.error);
+      }
+      return;
+    }
+    final revertTicket = await _verifyImportTicket(
+      purpose: ImportPurpose.revertPrevious,
+      sourcePath: latest,
+    );
+    if (revertTicket == null || !mounted) return;
     setState(() => _isRestoringDb = true);
     try {
-      final done = await LocalDbService.revertToPreviousImport();
+      final done = await LocalDbService.revertToPreviousImport(
+        ticket: revertTicket,
+      );
       if (!mounted) return;
       await context.read<ReportProvider>().refreshAll();
       if (!mounted) return;
@@ -926,12 +985,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (isStandalone) {
         final kind = await LocalDbService.detectDbKind(selectedPath);
-        if (kind == 'server') {
-          await LocalDbService.importFromServerDb(selectedPath);
-        } else if (kind == 'mobile') {
-          await LocalDbService.replaceFromBackup(selectedPath);
-        } else {
+        if (kind != 'server' && kind != 'mobile') {
           throw Exception('쓸 수 없는 파일이에요. 이 앱에서 만든 백업(.db) 파일을 골라 주세요.');
+        }
+        // 복원·가져오기는 그 자리에서 새로 한 직접 확인의 일회용 티켓으로 진입한다.
+        // 취소·실패면 진입하지 않는다. 206 세션 값을 대신 쓰지 않는다.
+        final restoreTicket = await _verifyImportTicket(
+          purpose: kind == 'server'
+              ? ImportPurpose.serverImport
+              : ImportPurpose.backupRestore,
+          sourcePath: selectedPath,
+        );
+        if (restoreTicket == null || !mounted) {
+          await IosFileTransfer.releaseSelection(result);
+          return;
+        }
+        if (kind == 'server') {
+          await LocalDbService.importFromServerDb(
+            selectedPath,
+            ticket: restoreTicket,
+          );
+        } else {
+          await LocalDbService.replaceFromBackup(
+            selectedPath,
+            ticket: restoreTicket,
+          );
         }
 
         if (mounted) {

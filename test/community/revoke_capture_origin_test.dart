@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -86,6 +85,46 @@ void main() {
     expect(
       await readStoredRevocationRevision(store.db),
       greaterThanOrEqualTo(1),
+    );
+  });
+
+  // P2-17: 저장된 관측 근거 행이 깨져 있어도 앱 안 철회가 멈추지 않는다.
+  // 이전 revision을 0으로 추정하지 않고 지금까지의 어떤 값보다 큰 값으로 남긴다.
+  test('corrupt origin record: in-app revocation still records a larger revision', () async {
+    await recordLocalCaptureOrigin(
+      store: store,
+      scope: _scope(),
+      contributorFingerprint: 'fp-32hex',
+    );
+    await store.setMeta(localCaptureOriginMetaKey, '{깨진 기록');
+    await expectLater(
+      readStoredRevocationRevision(store.db),
+      throwsA(isA<CaptureOriginRecordCorrupt>()),
+    );
+    await gate(FakeAccountServer()).recordLocalRevocation();
+    final origin = await SharingStatusService(
+      store: store,
+    ).readLocalCaptureOrigin();
+    expect(origin, const LocalCaptureOrigin.none(), reason: '철회가 기록됐다');
+    expect(
+      await readStoredRevocationRevision(store.db),
+      greaterThan(1000000000000),
+      reason: '0으로 추정하지 않고 어떤 이전 값보다 큰 revision',
+    );
+  });
+
+  test('corrupt record bump uses the clock value; a normal bump adds one', () async {
+    await store.setMeta(localCaptureOriginMetaKey, 'not-json');
+    final at = DateTime.utc(2026, 11, 15, 4);
+    await bumpSharingRevocation(store: store, now: () => at);
+    expect(
+      await readStoredRevocationRevision(store.db),
+      at.millisecondsSinceEpoch,
+    );
+    await bumpSharingRevocation(store: store);
+    expect(
+      await readStoredRevocationRevision(store.db),
+      at.millisecondsSinceEpoch + 1,
     );
   });
 }

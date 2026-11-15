@@ -45,7 +45,7 @@ void main() {
   test(
     'fixed source catalog covers14/version1 and orphan auth/secure anchors',
     () {
-      expect(schema['contractRevision'], 'optlink-4.6');
+      expect(schema['contractRevision'], 'optlink-4.9');
       expect(keys, hasLength(14));
       expect(
         schema[r'$defs']['intakeReadSet']['properties']['version']['const'],
@@ -91,6 +91,11 @@ void main() {
           _eligible(_aggregate(catalog, reads, keys)),
           vector['expectedLegacyApproval'],
         );
+      }
+      for (final vector in (fixture['owner47Variants'] as List? ?? [])) {
+        final reads = {...baseline, id: vector['sourceStatus'] as String};
+        expect(_eligible(_aggregate(catalog, reads, keys)), isFalse,
+            reason: vector['name'] as String);
       }
       final missing = {...baseline}..remove(id);
       expect(

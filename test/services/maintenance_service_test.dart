@@ -13,6 +13,8 @@ import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../community/optlink_sharing_fake.dart';
+
 String _daysAgo(int days) {
   final d = DateTime.now().subtract(Duration(days: days));
   String two(int n) => n.toString().padLeft(2, '0');
@@ -76,7 +78,11 @@ void main() {
     await _resetDb();
     // Use a real capture with an explicit synthetic namespace, like configured builds.
     MaintenanceService.refreshSharedEstimateForTest = (id) async {
-      await refreshFineEstimateFor(id, projectNamespaceOverride: 'photo-test');
+      await refreshFineEstimateFor(
+        id,
+        projectNamespaceOverride: 'photo-test',
+        sharing: FakeBackfillSharing(active: true, mayQuery: true),
+      );
     };
   });
   tearDown(() async {
@@ -142,6 +148,9 @@ void main() {
         fetch: (url) async => times[url],
         interval: Duration.zero,
         syncing: () => false,
+        share: PhotoShareWithService(
+          FakeBackfillSharing(active: true, mayQuery: true),
+        ),
         wait: true,
       );
       final one = await _row('1');
@@ -167,6 +176,9 @@ void main() {
           url.endsWith('c.jpg') ? throw Exception('timeout') : null,
       interval: Duration.zero,
       syncing: () => false,
+      share: PhotoShareWithService(
+        FakeBackfillSharing(active: true, mayQuery: true),
+      ),
       wait: true,
     );
     expect((await _row('2'))['사진_촬영수'], isNull);
@@ -185,6 +197,9 @@ void main() {
       interval: Duration.zero,
       syncWait: const Duration(milliseconds: 5),
       syncing: () => ++syncChecks <= 2,
+      share: PhotoShareWithService(
+        FakeBackfillSharing(active: true, mayQuery: true),
+      ),
       wait: true,
     );
     MaintenanceService.photoJob.removeListener(listen);
@@ -195,6 +210,9 @@ void main() {
   test('nothing to do leaves no job', () async {
     await MaintenanceService.startPhotoBackfill(
       fetch: (_) async => null,
+      share: PhotoShareWithService(
+        FakeBackfillSharing(active: true, mayQuery: true),
+      ),
       wait: true,
     );
     expect(MaintenanceService.photoJob.value, isNull);
@@ -270,9 +288,12 @@ void main() {
 
     test('end-of-sync retry takes the newest [limit] rows', () async {
       await seed();
-      final filled = await MaintenanceService.backfillMissing(
+      final filled = await _filled(
         limit: 1,
         fetch: fetch,
+        share: PhotoShareWithService(
+          FakeBackfillSharing(active: true, mayQuery: true),
+        ),
       );
       expect(filled, 1);
       expect((await _row('2'))['사진_촬영수'], 1);
@@ -394,7 +415,15 @@ void main() {
       final refreshed = <String>[];
       MaintenanceService.refreshSharedEstimateForTest = (id) async =>
           refreshed.add(id);
-      expect(await MaintenanceService.backfillMissing(fetch: fetchTimes), 2);
+      expect(
+        await _filled(
+          fetch: fetchTimes,
+          share: PhotoShareWithService(
+            FakeBackfillSharing(active: true, mayQuery: true),
+          ),
+        ),
+        2,
+      );
       expect(refreshed, ['2', '1']);
       // 네트워크 오류(촬영 시각 못 읽음)면 저장도 갱신도 하지 않는다.
       refreshed.clear();
@@ -403,8 +432,11 @@ void main() {
       MaintenanceService.refreshSharedEstimateForTest = (id) async =>
           refreshed.add(id);
       expect(
-        await MaintenanceService.backfillMissing(
+        await _filled(
           fetch: (_) async => throw const SocketException('offline'),
+          share: PhotoShareWithService(
+            FakeBackfillSharing(active: true, mayQuery: true),
+          ),
         ),
         0,
       );
@@ -424,7 +456,15 @@ void main() {
         return fetchTimes(url);
       }
 
-      expect(await MaintenanceService.backfillMissing(fetch: counting), 2);
+      expect(
+        await _filled(
+          fetch: counting,
+          share: PhotoShareWithService(
+            FakeBackfillSharing(active: true, mayQuery: true),
+          ),
+        ),
+        2,
+      );
       expect(queued, [
         '2:${MaintenanceService.photoBackfillRetryReason}',
         '1:${MaintenanceService.photoBackfillRetryReason}',
@@ -433,7 +473,15 @@ void main() {
       expect((await _row('1'))['사진_첫촬영'], '2026-09-01 10:00:00');
       // 다음 훑기 대상이 아니므로 같은 사진을 다시 내려받지 않는다.
       expect(await LocalDbService.pendingPhotoRows(), isEmpty);
-      expect(await MaintenanceService.backfillMissing(fetch: counting), 0);
+      expect(
+        await _filled(
+          fetch: counting,
+          share: PhotoShareWithService(
+            FakeBackfillSharing(active: true, mayQuery: true),
+          ),
+        ),
+        0,
+      );
       expect(downloads, 3);
     });
 
@@ -455,7 +503,12 @@ void main() {
       }
 
       expect(
-        await MaintenanceService.backfillMissing(fetch: swapDuringFetch),
+        await _filled(
+          fetch: swapDuringFetch,
+          share: PhotoShareWithService(
+            FakeBackfillSharing(active: true, mayQuery: true),
+          ),
+        ),
         1,
       );
       expect((await _row('1'))['사진_촬영수'], isNull);
@@ -466,31 +519,53 @@ void main() {
       ]);
     });
 
-    test(
-      '재시도 의도 기록까지 실패하면 촬영 시각을 되돌려 다음 훑기가 다시 시도한다(PC fill_one 롤백과 같음)',
-      () async {
-        await seed();
-        MaintenanceService.refreshSharedEstimateForTest = (_) async =>
-            throw StateError('journal unavailable');
-        MaintenanceService.queueRetryForTest = (_, _) async =>
-            throw const FileSystemException('disk full');
-        expect(await MaintenanceService.backfillMissing(fetch: fetchTimes), 0);
-        for (final id in ['1', '2']) {
-          final row = await _row(id);
-          expect(
-            [row['사진_촬영수'], row['사진_첫촬영'], row['사진_끝촬영']],
-            [null, null, null],
-          );
-        }
-        expect(await LocalDbService.pendingPhotoRows(), hasLength(2));
-        // 장애가 풀리면 다음 훑기가 촬영 시각과 공유 추정을 함께 고친다.
-        final refreshed = <String>[];
-        MaintenanceService.refreshSharedEstimateForTest = (id) async =>
-            refreshed.add(id);
-        expect(await MaintenanceService.backfillMissing(fetch: fetchTimes), 2);
-        expect(refreshed, ['2', '1']);
-        expect((await _row('2'))['사진_촬영수'], 1);
-      },
-    );
+    test('공유 갱신·재시도 의도까지 실패해도 개인 사진은 남고 공유 실패로 끝난다(D217)', () async {
+      await seed();
+      MaintenanceService.refreshSharedEstimateForTest = (_) async =>
+          throw StateError('journal unavailable');
+      MaintenanceService.queueRetryForTest = (_, _) async =>
+          throw const FileSystemException('disk full');
+      await MaintenanceService.startPhotoBackfill(
+        fetch: fetchTimes,
+        interval: Duration.zero,
+        syncing: () => false,
+        wait: true,
+        share: PhotoShareWithService(
+          FakeBackfillSharing(active: true, mayQuery: true),
+        ),
+      );
+      // 개인 사진 저장은 공유 결과와 무관하게 확정된다(되돌리지 않는다).
+      expect((await _row('1'))['사진_촬영수'], isNotNull);
+      expect((await _row('1'))['사진_첫촬영'], isNotNull);
+      expect((await _row('2'))['사진_촬영수'], isNotNull);
+      // 공유 실패는 실패로 구분된다("다음에 다시"가 아니다 — 스스로 다시 시도하지 않음).
+      final job = MaintenanceService.photoJob.value!;
+      expect(job.done, 2, reason: '둘 다 처리했고 둘 다 공유 실패다');
+      expect(job.message, contains('2건 채움'));
+      expect(job.message, contains("공유 2건은 올리지 못했어요. '전체 재동기화'를 누르면 다시 올려요"));
+      expect(job.message, isNot(contains('다음에 다시')));
+      // 저장됐으므로 다음 훑기 대상이 아니다.
+      expect(await LocalDbService.pendingPhotoRows(), isEmpty);
+      expect(
+        await _filled(
+          fetch: fetchTimes,
+          share: PhotoShareWithService(
+            FakeBackfillSharing(active: true, mayQuery: true),
+          ),
+        ),
+        0,
+      );
+    });
   });
 }
+
+/// 사진 재시도의 채운 수만 본다(결과의 나머지 값은 각 시험이 따로 본다).
+Future<int> _filled({
+  int limit = 30,
+  Future<String?> Function(String url)? fetch,
+  required PhotoShareGate share,
+}) async => (await MaintenanceService.backfillMissing(
+  limit: limit,
+  fetch: fetch,
+  share: share,
+)).filled;

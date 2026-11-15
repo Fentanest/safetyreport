@@ -19,6 +19,7 @@ import 'upload_test.dart' as wire;
 import '../auth/auth_fence_fixture.dart';
 import '../fake_account.dart';
 import '../ownership/common_status_test.dart' as ownership;
+import '../../support/capture_judge.dart';
 
 class _Auth extends StubAuthService {
   @override
@@ -306,7 +307,7 @@ void main() {
           controller.wakeWithParticipation;
       var collectorEnded = false;
       final collecting = SyncOperationAdmission.runPersonal(
-        () => SyncEngine.withCollectionUploadPump(() async {
+        () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
           expectedCollector =
               (await f.store.leaseRow('personal_sync'))!['owner'] as String;
           await f.observe(1, 'new-json');
@@ -358,7 +359,7 @@ void main() {
       final storedSecond = Completer<void>(),
           governmentNext = Completer<void>();
       final collecting = SyncOperationAdmission.runPersonal(
-        () => SyncEngine.withCollectionUploadPump(() async {
+        () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
           final lease = (await f.store.leaseRow('personal_sync'))!;
           expectedCollector = lease['owner'] as String;
           await f.observe(1, 'first');
@@ -419,7 +420,7 @@ void main() {
         holdRaw = Completer<void>();
         final governmentNext = Completer<void>();
         final collecting = SyncOperationAdmission.runPersonal(
-          () => SyncEngine.withCollectionUploadPump(() async {
+          () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
             expectedCollector =
                 (await f.store.leaseRow('personal_sync'))!['owner'] as String;
             await f.observe(1, 'one-accepted-body');

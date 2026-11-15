@@ -328,10 +328,13 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
           running: _running,
           notice: _notice,
           onUploadNow: _uploadNow,
-          onRetryRaw: () async {
-            await RawBackfillRuntime.retry();
-            await _reload();
-          },
+          // 원문 보충 다시 시도는 공유 판정 서비스가 있을 때만 누를 수 있다.
+          onRetryRaw: widget.sharing == null
+              ? null
+              : () async {
+                  await RawBackfillRuntime.retry(sharing: widget.sharing!);
+                  await _reload();
+                },
         ),
       ],
     );

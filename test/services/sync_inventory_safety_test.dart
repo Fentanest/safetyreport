@@ -19,9 +19,12 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import '../support/capture_judge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -41,7 +44,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = fixture.kNs;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     StandaloneApiService.detailForTest = (_) async =>
         throw const SocketException('synthetic offline');
     final db = await LocalDbService.db;
@@ -108,7 +111,7 @@ void main() {
             detailCalls++;
             throw error;
           };
-          final result = await SyncEngine.start(backgroundWorker: true);
+          final result = await SyncEngine.start(sharing: personalOnlyInTest, backgroundWorker: true);
           await Future<void>.delayed(Duration.zero);
           expect(result.failed, isTrue);
           final immediateLogin = stage == 'detail' && status == 401;
@@ -133,7 +136,7 @@ void main() {
     addTearDown(sub.cancel);
     StandaloneApiService.listForTest = (_, _) async =>
         throw TimeoutException('https://secret-host/token');
-    final result = await SyncEngine.start(backgroundWorker: true);
+    final result = await SyncEngine.start(sharing: personalOnlyInTest, backgroundWorker: true);
     await Future<void>.delayed(Duration.zero);
     expect(result.failed, isTrue);
     expect(result.errorMessage, isNot(matches(r'\(\d{3}\)$')));
@@ -218,6 +221,7 @@ void main() {
           final attempted = stopAt == null ? ids.length : stopAt + 1;
           await LocalDbService.setMeta('last_sync', 'before-n7');
           final result = await SyncEngine.start(
+            sharing: personalOnlyInTest,
             fullSync: rebuild,
             rebuildRunId: rebuild ? runId : null,
             backgroundWorker: true,
@@ -348,6 +352,7 @@ void main() {
         return (result: detail, envelope: {'result': detail});
       };
       final result = await SyncEngine.start(
+        sharing: personalOnlyInTest,
         fullSync: true,
         preserveDataset: scenario == 'preserve',
       );
@@ -410,7 +415,7 @@ void main() {
         calls++;
         throw const SocketException('synthetic offline');
       };
-      await StandaloneAutoSyncService.drainIfPending(
+      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
         backgroundWorker: true,
         validateScope: () async {},
       );
@@ -439,7 +444,7 @@ void main() {
           listCalls++;
           return {'totalCnt': 0, 'result': []};
         };
-        await StandaloneAutoSyncService.drainIfPending(
+        await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
           backgroundWorker: true,
           validateScope: () async {},
         );
@@ -470,7 +475,7 @@ void main() {
         calls++;
         throw StateError('must not fetch');
       };
-      await StandaloneAutoSyncService.drainIfPending(
+      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
         backgroundWorker: true,
         validateScope: () async => throw StateError('scope changed'),
       );
@@ -505,7 +510,7 @@ void main() {
         calls++;
         throw StateError('must not fetch');
       };
-      final result = await SyncEngine.start(fullSync: true);
+      final result = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
       expect(result.failed, isTrue);
       expect(result.listComplete, isFalse);
       expect(calls, 0);
@@ -541,7 +546,7 @@ void main() {
           .where((e) => e.type == SyncEventType.error)
           .listen(errors.add);
       addTearDown(sub.cancel);
-      final result = await SyncEngine.start(fullSync: true);
+      final result = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
       await Future<void>.delayed(Duration.zero);
       expect(detailCalls, 1, reason: '중지 뒤 다음 신고를 읽지 않는다');
       expect(errors, isEmpty, reason: '중지를 요청 제한 오류로 알리지 않는다');
@@ -568,9 +573,9 @@ void main() {
         calls++;
         return {'totalCnt': 0, 'result': []};
       };
-      final first = SyncEngine.start();
+      final first = SyncEngine.start(sharing: personalOnlyInTest);
       await entered.future;
-      expect((await SyncEngine.start()).busy, isTrue);
+      expect((await SyncEngine.start(sharing: personalOnlyInTest)).busy, isTrue);
       SyncEngine.stop();
       released.complete();
       expect((await first).cancelled, isTrue);
@@ -600,7 +605,7 @@ void main() {
                 ]
               : result,
         };
-        await SyncEngine.start(fullSync: true);
+        await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
         final db = await LocalDbService.db;
         expect(
           (await db.query(
@@ -633,7 +638,7 @@ void main() {
         'totalCnt': 0,
         'result': [],
       };
-      final result = await SyncEngine.start(fullSync: true);
+      final result = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
       expect(result.failed, false);
       expect(await store.localDatasetId(), dataset);
       final captured = await capture.capture(
@@ -690,6 +695,7 @@ void main() {
           throw StateError('must not deliver');
       addTearDown(() => CommunityUploadHooks.uploadBeforeSync = null);
       final result = await SyncEngine.start(
+        sharing: personalOnlyInTest,
         fullSync: true,
         rebuildRunId: 'fixture-run',
       );
@@ -736,7 +742,7 @@ void main() {
         entered.complete();
         return response.future;
       };
-      final run = SyncEngine.start(fullSync: true, rebuildRunId: 'cancel-run');
+      final run = SyncEngine.start(sharing: personalOnlyInTest, fullSync: true, rebuildRunId: 'cancel-run');
       await entered.future;
       SyncEngine.stop();
       response.complete((
@@ -771,7 +777,7 @@ void main() {
         {'C_NO': '002'},
       ],
     };
-    await SyncEngine.start(fullSync: true);
+    await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
     expect(
       (await (await LocalDbService.db).query('reports')).single['ID'],
       '001',
@@ -781,7 +787,7 @@ void main() {
     'HTTP 200 missing total never becomes a successful empty inventory',
     () async {
       StandaloneApiService.listForTest = (_, _) async => {'result': null};
-      final result = await SyncEngine.start(fullSync: true);
+      final result = await SyncEngine.start(sharing: personalOnlyInTest, fullSync: true);
       expect(result.failed, isTrue);
     },
   );

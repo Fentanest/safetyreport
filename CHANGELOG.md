@@ -1,3 +1,51 @@
+## 2026-11-15 — D228 계열 판정에 F6 이전 판정·격리 manifest 대조를 넣음
+
+- F6(CREATION-SCOPE §6) 이전 판정이 먼저 정한다. 옮겨 온 상태(T)는 새 genesis라는 별도 경로이고, 판정 미해결과 격리 진행 중은 D228·D244·D246 판정을 하지 않는다.
+- 완료된 격리분은 남은 흔적이 아니다. D228·D244 경로는 격리 manifest가 있어도 막지 않는다. D246은 manifest에 기록된 incarnation과 대조해, 같은 값이면 거절하고 값을 읽을 수 없으면 대조할 수 없으므로 거절한다(§5.2(3)).
+- 판정 시험 57건 통과. 변이 6종(manifest 무시, 지문 없는 incarnation, 읽기 실패를 absent로, 대조 불가 manifest 수용, 격리 중 판정, 옮겨 온 상태를 D228로)을 모두 검출했다.
+
+## 2026-11-15 — 생성 범위 §5: D228·D244·D246 adoption 판정 (CONTROL)
+
+- `judgeLegacyAdoption`: native `status.legacyRow`(native가 첫 open 지문에서 계산한 값만), native read 4개(D244 중립 규칙은 native가 적용), OWNER read 10개와 원 `meta.db_incarnation` 값, F6 이전·격리 manifest 근거를 합쳐 판정한다. 결과는 D228(빈 제어 파일), D244(v2.7.5 never-bound 행), D246(v2.7.5가 쓴 incarnation, D 유지) 가운데 하나이고, wire kind는 모두 `legacy_empty_exception_D228`이다.
+- 읽기 실패·형식 오류는 어느 key든 먼저 거절하고(absent로 내리지 않음), 양성 흔적은 하나만 있어도 거절한다. 지문 없는 incarnation, 이전 흔적, 같은 값이 든 manifest도 거절한다. 받아들인 경우 보고 read set은 14개 모두 absent이고 계약 schema로 검증한다.
+- 판정 시험 54건 통과. 변이 4종(manifest 무시, 지문 없는 incarnation 수용, 읽기 실패를 absent로, D246 F6 검사 생략)을 모두 검출했다. 실제 native 지문·`legacyRow`(Kotlin 갈래)와 OWNER inspection 연결 수직 시험은 아직 돌리지 않았다.
+
+## 2026-11-15 — 생성 범위 §4: 활성화 순서와 첫 bind 동결 (CONTROL)
+
+- `activateThenFirstBind`: OWNER 원 guard 아래에서 ACTIVATING 고정(native binding) → SQL activated → 외부 ACTIVATED 순서를 강제한다. 둘 다 activated로 다시 읽힌 뒤에만 첫 native bind 콜백을 열고, bind가 끝나면 성공이든 실패든 guard를 푼다. §5 끊김 지점(ACTIVATING에서 SQL 전, SQL 뒤 외부 전, ACTIVATED 고정)은 같은 기록을 앞으로 이어 간다. 다른 binding·연산·D, 생성 미완료, 순서를 알 수 없는 상태는 bind 없이 거절한다.
+- binding은 native status의 never-bound ledgerEpoch에서만 만든다(Dart가 후보를 만들지 않고, capability·session·checkId는 기록에 넣지 않음). CONTROL은 순서만 맡고 기록·영수증 쓰기는 OWNER port 몫이다. 그 port의 OWNER 구현은 아직 통합에 없어(출고 차단 항목), 제품 경로는 아직 이 함수를 부르지 않는다.
+- 순서 시험 13건 통과. 변이 4종(SQL을 ACTIVATING 앞에, 외부 전에 bind, bind 전에 release, 다른 binding 수용)을 모두 검출했다.
+
+## 2026-11-15 — 동결 계약 optlink-4.9 반입
+
+- 계약 b7017413(optlink-4.9 동결: 4.6 통지·4.7 OWNER·4.8 engine-orphan·4.9 생성 범위·D244~D246)을 통합에 병합했다. 충돌은 없었고, 생성 schema는 동결본과 동등하다(parity PASS). 검사 도구 2종도 통과했다.
+- 시험 프로필 고정값을 동결본(optlink-4.9, FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE)으로 올렸다. 정책 2개·60개 사례·iOS 연기 13건은 그대로 확인한다. 출고 승인 표식은 L1 미해결과 CREATION-SCOPE의 미실행 항목(출고 차단) 때문에 계속 false다.
+- 동결 대기로 실패하던 waiter 9건(Busy 포함)과 purpose 2건이 녹색이다. control·4.6·barrier·C2 P3 묶음 273건이 통과했다(Kotlin c520a4d9 host).
+
+## 2026-11-15 — C2 P3 finish 시험을 실제 host ready로
+
+- 시험 mock이 worker `ready`에 null을 돌려줘서, 공유 finish encoder가 원 worker ready를 다시 확인하는 단계에서 멈췄다. 그래서 extra close·증명 없음·finish 1회 경로가 실제로는 한 번도 실행되지 않았다. 실제 host의 worker session과 ready·finish 응답을 쓰도록 바꿨다. 제품 순서는 그대로다.
+- 같은 원 worker·outcome·close 함수로: 닫기 I/O 실패 → close 1회·finish 0·증명 0·Pending, 다시 시도해 닫기 성공 → close 2회·finish 정확히 1회. 닫기 실패를 삼키는 변이를 검출했다. 닫기 실패는 실제 I/O 오류 형태로 둔다(Error는 제품이 프로그램 오류로 그대로 다시 던진다).
+
+## 2026-11-15 — barrier 시험의 permit 기대값을 계약 4.5 Item4에 맞춤
+
+- 원인: Kotlin 5b227df4(닫힌 permit을 원 정리 확인 전까지 유지)가 계약 CORRECTION-45 Item4를 구현한 뒤에도, barrier 시험 5건(T04, T34/R8 만료, T42 일반·보호, R7)은 자동 Closed 직후 행 0·Foreign을 기대하는 옛 값이었다. 7ab34e01 host에서 다른 3건(T03, T03b, reserved then stopped)이 실패한 것은 그 host에 참가자 수리 48394ea7과 permit 수리가 없어서다(둘 다 7ab34e01 이후 커밋).
+- 고친 기대: 늦은 enter는 `Closed`·grant false(SQL 없음), 행은 원 `abandonWrite`/`closeProtected`가 `Closed`를 받을 때까지 1로 남고 그 뒤 0, T04는 그 뒤 Foreign을 확인한다. "수거된다"는 요구는 값으로 그대로 단언한다.
+- c520a4d9·c5ccbd25 host에서 49건 통과, 수리 전 7ab34e01 host에서는 고친 5건이 모두 실패해 이른 GC를 잡는다.
+
+## 2026-11-15 — 4.8 Dart 몫: bootstrap 깨움 전송과 D240 purpose
+
+- `ControlV2Transport.awaitBootstrapAvailability(waiterId, generation)`: 한 번의 전달 시도만 보내고 `{disposition:BootstrapAvailable, grant:false}`의 waiterId·generation이 요청과 같을 때만 깨움 값을 돌려준다. 시간 상한·재전송·status 추정이 없고, 응답을 기다리는 동안 소유 작업으로 세지 않아 소유 정리를 막지 않는다(계약 W1). 시도 만료와 같은 ID 재관찰은 gateway 몫이다.
+- D240: bootstrap gateway 전용 `requestBootstrap`/`bootstrapIntent`가 bootstrap 세 단계에만 `purpose:"bootstrap"`을 싣는다. 기존 `request`는 purpose 없음(UNKNOWN) 그대로다. 서명 core·handle digest에는 purpose가 있을 때만 들어가고, native가 표식을 빼거나 더한 ticket·handle은 거절한다. 필드를 빼고 다시 보내는 경로는 없다.
+- Kotlin c520a4d9 host로 실제 purpose 5건 2회 통과(4.8 계약 schema 임시 적용 상태). 커밋한 생성 schema는 동결 SHA 때 갱신하므로, 그 전까지 새 시험은 계약 정의가 없어 실패한다. 계약 error 목록에 waiter의 `Busy`가 없어 그 시험 1건은 계약 보정 전까지 실패한다. 실제 native waiter 연결은 Android 채널 host가 필요해 아직 돌리지 않았다.
+
+## 2026-11-15 — 4.6 완료 진행을 실제 native 우편함과 실제 Dart source로 시험
+
+- Kotlin 갈래 c5ccbd25로 만든 host의 실제 serial 대기열·우편함(revision, 종결 결과 고정, 250ms→1s→5s 전달 만료, ACK 대조)을 실제 Dart worker·foreground 처리기에 이어 붙였다. 시험 쪽은 plugin이 하는 한 단계(이벤트를 Dart 처리기에 넘기고 그 ACK를 같은 전달의 native callback으로 돌려주기)만 대신하고, revision·결과·Pending·대기열 수는 만들지 않는다.
+- worker 4경우(응답 보류 뒤 늦은 오류, 응답·캐시 재응답 유실 뒤 Pending, 재시도까지 유실된 idle Pending, RPC 먼저 도착)와 foreground 1경우: 루트 닫힘 → finishPayload 저장 → 실제 serial로 Pending → 바뀐 packet 거절 → 실제 대기열 진행 → 첫 finishReply 저장 뒤 응답 유실, 이어서 종결 이벤트 미전달(callback 매달림)·ACK 유실·ResultReceived 유실을 거쳐 수신1·종결1, packet 하나, 전달 재시도로 revision 증가0, 수신 뒤 finish 재발행0을 확인했다. 3회 연속 5건 통과.
+- 시험 연결 도구 `ControlV2NativeProcess`가 host의 시험 제어 응답(`testOp`)을 일반 RPC 응답과 따로 받도록 했다(보류된 RPC 뒤에서도 serial 해제 가능). 일반 응답 순서는 그대로다.
+- 변이: Received 뒤 결과 미적용, worker 종결 전달이 finish 재시도를 예약 — 둘 다 검출 후 복원.
+
 ## 2026-11-15 — 남은 R8의 typed 관측·wire 요구 이식
 
 - 기존 bootstrap source의 원 request와 actual future를 읽기 전용으로 관찰한다. pre-grant에는 I/O slot을 만들지 않고, 실제 source가 등록된 동안 premature completion을 막는다. ACK와 실제 I/O 끝의 수명을 분리했다.
@@ -27,6 +75,59 @@
 - 같은 broker의 beginOwnedControlDisposal은 같은 operation을 공유한다. done은 실제 source/manager/native 완료에서만 성공하고, 미확정 원인은 waiting/blocked 상태로 관찰한다. 시간 경과를 engine 파괴 허가로 바꾸지 않는다.
 - 실제 원 cleanup 진행에 깨어나 원 종료를 이어가며 기존 helper의 3회 재시도 고리를 단일 시도로 바꿨다. worker는 원 진행 controller를, AppExit/legacy는 operation.done을 사용한다.
 - 실제 stop 전후의 대기·회복과 완료 응답 유실의 단일 시도를 포함해 local/worker/storage 관련14건을 확인했다. Native4.6 terminalResult 연결은 별도 후속이다.
+## 2026-11-15 — 검수 1회차 수리: 대기 DB 가져오기 티켓, 수집 판정 필수화 (원문 보충·FLOW 한 단위)
+
+- 첫 설정의 대기 DB 가져오기가 카카오 확인으로 받은 일회용 티켓을 실제 적용에 넘긴다. 예전에는 넘기지 않아 성공 경로에서도 늘 거절됐다. '다시 시도'는 카카오 확인을 한 번 더 해 새 티켓으로 적용한다(쓴 티켓·거절된 티켓은 다시 쓸 수 없다). 실패 안내 문구에 그 사실을 적었다.
+- 설정 화면의 주인 확인자 주입 자리를 위젯 인자 하나로 줄였다(정적 시험 자리 삭제). 인자를 비우면 제품 확인자(직접 카카오 확인)를 쓴다 — 예전에는 앱이 인자를 넘기지 않아 첫 설정의 주인 확인이 "준비하고 있어요"에서 멈출 수 있었다. 앱 위젯이 같은 인자를 설정 화면들에 넘긴다.
+- 수집 판정 인자를 비어 있을 수 없게 했다. 판정 없이 개인만 도는 실행은 null 대신 이유를 가진 값(공용 저장소를 열 수 없음·공유 사본 교체 실패)을 넘기고, 그 실행은 공유 쪽을 정하지 않는다(재시도 의도 보존). 판정이 빠져 있던 진입 — 다시 불러오기 기본 엔진, 게이트 통과·원문 보충의 DB 최적화 시작, 동기화 화면 — 이 이 isolate의 판정을 넘긴다. 다시 불러오기의 공유 진행 표시도 같은 판정을 읽는다.
+- 원문 보충의 보류 깨우기 예약 실패를 삼키지 않는다: 원래 오류 종류를 진단에 남기고 실행의 실패로 알린다. 개인 저장 뒤 공유 관측의 '개인 저장됨' 표시 실패도 원래 오류 종류를 진단에 남긴다(공유는 대기로 남김).
+- 시험: 대기 가져오기를 실제 적용 경로로(성공·거절 뒤 재확인·취소 뒤 다음 로그인·버리기), 앱 새로 고침·선택 막대·동기화 화면·보류 시작점 2종·최적화 시작 2종·다시 불러오기 엔진이 실제 판정을 넘기는지 값으로, 보류 깨우기·표시 실패의 진단을 값으로 단언한다.
+
+## 2026-11-15 — 선택 공유 FLOW 3회차 지적 수리 (원문 보충과 한 단위)
+
+- 삼킴 제거: 상단 안내의 '다시 시도' 실패를 화면에 알린다. 예약 작업(공유 업로드) 안의 예외는 원 오류로 기록되고 실패로 보고된다(예전에는 성공으로 보고됨). 백그라운드 공유 대기 깨우기 예약 실패와 철회 revision 마지막 실패도 진단에 남긴다.
+- 공유 설정 화면의 계정 확인은 같은 값의 두 번째 주입점 없이 인증 서비스의 서버 사용자 id만 쓴다. 설정 화면의 쓰이지 않던 두 번째 주인 확인 주입점도 없앴다.
+- 공유 판정 기록을 읽지 못해도 개인 시작(앱 시작·알림 수집) 결과를 바꾸지 않는다. 모름은 비활성이 아니라 예약을 켜지도 끄지도 않는다.
+- 관측 근거 기록이 깨져도 앱 안 동의 철회가 멈추지 않는다(0으로 되돌리지 않고 더 큰 revision으로 남김). 철회 실패 안내는 원인대로, 확인창은 "동의를 철회할까요?/철회"로 맞췄고, 동의 정보가 없을 때 쓸모없는 '다시 시도'를 띄우지 않는다.
+- 이미 공유 중인데 진행을 읽지 못하면 동의 화면 대신 "진행 상황을 지금 불러오지 못했어요"를 보인다. 다시 불러오기 화면 문구를 "내 신고를 다시 불러오는 중이에요/불러왔어요"로 바꿨다.
+- 시험: 복원 진입 값 시험(파일 고르기·앱 폴더만 시험 구현), 되돌리기·복원 기다림이 가짜 시간을 보내게 해 "15분 멈춤"(시험 구조 교착)을 없앴다. 알림 개인 수집·동의 상태 표시값·진입 순서(새 구조)를 값으로 단언한다.
+
+## 2026-11-15 — 수집 판정의 "정해짐/안 정해짐" 구분과 drain 배선 (D235)
+
+- 수집 판정에 필요한 로컬 읽기 세 가지만 가진 좁은 형(`LocalCaptureJudge`)을 두었다. 공유 판정 서비스가 설치되지 않은 isolate는 로컬 전용 판정(`backgroundCaptureJudge`)을 쓴다. 이 판정은 `SharingStatusService`가 아니라서 전송·업로드 경로에는 형으로 넘길 수 없다.
+- drain·지연 동기화 진입(`drainIfPending`·`runDeferredDrain`·`runDeferredManual`)은 수집 판정을 필수 인자로 받는다. 앱 새로 고침·선택 동기화·알림 두 경로·지연 시작이 그 isolate의 판정(`collectionCaptureJudge`)을 넘긴다. 그래서 연동한 폰의 자동·알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다. 고르지 않은 폰은 공유 흔적 0이다.
+- `LocalCaptureDraft`는 공유 쪽이 원 결정으로 정해졌는지(연동 안 함·철회)를 구분한다. 판정 서비스가 없거나(개인만 돈 실행) 로컬 선택 기록을 읽지 못한 실행은 "안 정해짐"이다. 이 경우 개인 저장은 하고 공유 재시도 의도는 남긴다. 상세 저장 뒤 의도를 지우는 것은 공유 관측을 만들었거나 공유 쪽이 정해졌을 때뿐이다.
+
+## 2026-11-15 — 과태료 추정 재전송: 개인 저장이 확인된 관측만 보낸다 (D234)
+
+- 공유 재전송은 개인 저장이 확인된(saved) 관측만 보낸다. 최신 관측의 개인 저장이 아직 확인되지 않았으면(pending/failed) 보내지 않고 보류한다. 일괄 재전송은 완료 표시를 남기지 않고 첫 보류 자리부터 다시 보고, 단건(사진 보충 뒤)은 `ResendHeldUntilPersonalSave`를 내서 사진 보충이 재시도 의도를 남긴다. 개인 저장이 확인되면 다음 실행이 한 번 보낸다.
+- 새 재전송 이벤트를 saved로 표시하는 것은 발급 트랜잭션 안에서 원 관측이 saved임을 읽었을 때만 한다(무조건 saved 표시를 없앴다).
+- `capture()`의 재전송 대조: 같은 grant·owner·dataset·이름공간과 saved 조건은 유지한다. 모든 차단 사유를 미리 막던 조건은 재파싱에만 남기고, 재전송의 삭제 차단은 기존 검사가 맡는다.
+- 서버 문맥이 없어도 원 grant를 폰에서 확인할 수 있으면 원 grant의 로컬 관측만 만들고 보내지 않는다. 동의 근거가 없으면 관측 0, 근거를 읽지 못하면 오류다.
+- 일괄 재전송이 한 신고에서 멈출 때 오류를 삼키지 않고 호출자에게 낸다(커서는 남겨 다음 실행이 이어 간다).
+- 시험: 옛 기대 3묶음을 결정에 맞는 값 단언으로 바꿨다(보류 → 개인 저장 확인 뒤 1회, 다른 scope 발급 0·같은 scope 최신 보존, 문맥 없음 3경우).
+
+## 2026-11-15 — 옛 원문 보충 3경로: 공유 판정을 필수 인자로 (3회 같은 지적의 원인 수리)
+
+- 원인: 공유 판정 서비스가 선택 인자라 "주입 없음"이 실행 중 상태로 남았다. 그 결과 `RawBackfillRuntime.run()`이 백엔드를 만들 때 판정을 넘기지 않았고(컴파일러가 못 잡음), 제품에서는 원문 보충이 항목마다 막혔다.
+- 원문 보충(`run`·`retry`·`start`·백엔드)과 과태료 재전송 2종은 판정을 필수 인자로 받는다. `SharingUninstalled`와 `WakeResult.noSharing`은 도달할 수 없어 지웠다. start가 보관하는 진입은 저장소·게이트 확인·판정을 한 덩어리로 들고, stop은 셋을 함께 비운다.
+- `run()`은 예외를 삼키지 않는다. lease 해제·다음 조각 예약·진행 보고를 마친 뒤 다시 던진다. 예약·깨우기로 띄운 run의 오류는 Flutter 오류 보고로 낸다. 판정 읽기 실패를 비활성으로 바꾸지 않는다. 재전송은 동의 근거를 읽지 못하면 0/null 대신 `SharingOriginUnavailable`을 던진다(D225).
+- 원문 보충 `enqueue`는 고정한 grant와 저장할 scope를 값으로 대조하고, 발급 트랜잭션 안에서 고정 원본을 다시 대조한다(그 사이 철회되면 쓰기 0). B단계는 개인 저장만 하고, 이번 run에서 고정 grant로 새로 받은 사실을 근거로 enqueue가 공유 이벤트를 한 번 만든다.
+- 사진 채움(`startPhotoBackfill`·`backfillMissing`)은 `PhotoShareGate`가 필수 인자다. 호출부는 그 isolate에 설치된 서비스를 넘긴다. 서비스가 없는 isolate에서는 폰의 선택 기록을 직접 읽는다. 연동 안 한 폰은 공유 흔적 0, 연동한 폰은 재시도 의도만 남긴다. 선택 기록을 읽지 못하면 어느 쪽으로도 추정하지 않고, 중립 재시도 의도만 남겨 '판정 못 함'으로 따로 센다(D225). 결과는 정적 값이 아니라 `PhotoBackfillResult`로 돌려준다.
+- 문구: "공유 N건 실패(전체 재동기화에서 다시 시도)"를 "공유 N건은 올리지 못했어요. '전체 재동기화'를 누르면 다시 올려요"로 바꿨다. "공유 N건 확인 안 됨"은 없앴다.
+- 원문 보충의 앱 화면 진입을 되살렸다(auth 정리 때 같이 빠졌던 것). 게이트 통과 뒤 `registerBackgroundJobs`가 화면 흐름과 같은 공유 판정 서비스로 `start`하고, `catchUp`은 이어서 `run`, 점검 끝·잠금 해제는 `wake`, 철회·취소는 `stop`한다. '다시 시도'는 이 진입이 등록한 게이트 확인으로 돈다.
+- 호출부 배선: `background_login_check`(예약 작업 isolate 서비스), `main`·업로드 패널(`retry`), `community_wiring`(재전송), `report_provider`·`sync_engine`·`standalone_auto_sync_service`(사진 채움).
+
+## 2026-11-14 — 선택 공유 FLOW (개인/공유 분리·관측 근거·검수 1회차 수리)
+
+- 개인/공유 분리: 개인 수집 진입은 서버 동의·세션과 무관하게 돈다. 알림 백그라운드는 개인 수집을 항상 먼저 끝내고 공유 확인 실패가 개인 결과를 바꾸지 않는다. 공유 범위(`ownerId`)는 서버 사용자 UUID(세션 지문 아님)이며 읽지 못하면 범위를 만들지 않는다.
+- 로컬 관측 근거: community.db meta 한 행(`sharing_capture_origin_v1`, HTTP 0). 철회 revision은 툼스톤에서도 단조 증가하고 읽기 실패는 0으로 추정하지 않는다. 앱 안 철회는 revision을 먼저 올리고, 묵은 세션이 서버 "동의 없음"을 받으면 세션 정리 + 선택 표시 삭제로 그 뒤 206 요청 0.
+- 동의 전 206 요청 0: 공식 로그인 단계 보고·예약 작업 분배(주기·자정·복구·재개·원본 보충·철회 재시도)를 공유 판정 문 뒤에 두었다. 판정 읽기 실패는 "확인 못 함"으로 다음 확인에 맡긴다.
+- 공유 설정 화면은 실제 진행값을 받았을 때만 진행을 보이고, 전송 미설치·시작 실패는 오류로 둔다(가짜 성공 금지). 휴대폰 기록 실패도 화면에 알린다.
+- 설정 카드는 연동 진입을 없애고 안내·"동의 철회"만 둔다(연동은 지도 탭 버튼 하나뿐). 철회하면 서버 자료만 지우고 앱은 계속 쓴다. 소유권 보류 중에도 개인 동기화는 돈다(공유만 보류).
+- 다시 불러오기는 개인 완료와 공유 진행을 따로 보인다(공유 줄은 연동한 폰에만). 수동 전체 동기화의 dataset 회전 때 관측 근거의 local id만 같은 tx 안에서 옮긴다(grant·revision 불변).
+- worker isolate 진입용 공유 service 단일 접점(`installSharingScopeForBackground`) + D225 세 상태 문서(모름≠비활성).
+- 시험: 진입·분배·게이트·복원·설정·카드·다시불러오기 묶음과 변이 사살(M2·M3·M4·M9) 확인, `flutter analyze` 0.
 
 ## 2026-11-15 — 원 worker의 실제 cleanup 진행 뒤 자동 재진입
 

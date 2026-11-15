@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+/// 서버(206)를 물어도 되는지의 판정. `no`(연동 안 함)와 `unknown`(확인 못 함,
+/// 다음 확인에 맡김)을 구별한다(P2-5). unknown을 no로 합치지 않는다.
+enum MayQueryResult { yes, no, unknown }
+
 /// 필수 진입 게이트 판정 순수 함수 (`contracts/community-ingest/gate.md`).
 ///
 /// 순서를 바꾸지 않는다. 먼저 걸린 것이 결과다.

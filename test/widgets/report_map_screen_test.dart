@@ -16,6 +16,8 @@ import 'package:safetyreport/models/report_map.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/report_map_screen.dart';
 import 'package:safetyreport/screens/report_list_screen.dart';
+import 'package:safetyreport/screens/sharing_setup_screen.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/theme/sr_colors.dart';
 import 'package:safetyreport/widgets/report_map_overlays.dart';
@@ -184,6 +186,24 @@ ReportMapPayload _payload({String pinBasis = 'coords'}) => ReportMapPayload(
   ),
 );
 
+class _FakeMapGate extends CommunityGate {
+  _FakeMapGate({required this.enter}) : super(configStatus: () => 'ok');
+
+  bool enter;
+
+  @override
+  bool get canEnter => enter;
+
+  @override
+  bool get canBrowse => true;
+
+  @override
+  bool get isChecked => true;
+
+  @override
+  void startPolling() {}
+}
+
 class _Harness {
   _Harness({
     _FakeLocation? location,
@@ -194,8 +214,10 @@ class _Harness {
     this.payloadLoader,
     List<Report> reports = const [],
     AppMode mode = AppMode.server,
+    bool sharingActive = true,
   }) : location = location ?? _FakeLocation(),
-       provider = _ScopeProvider(mode, reports);
+       provider = _ScopeProvider(mode, reports),
+       gate = _FakeMapGate(enter: sharingActive);
 
   /// false 면 구 서버처럼 pin_basis 를 무시하고 위도·경도 기준으로 답한다.
   final bool serverKnowsPinBasis;
@@ -206,6 +228,7 @@ class _Harness {
 
   final _FakeLocation location;
   final _ScopeProvider provider;
+  final _FakeMapGate gate;
   final boundaryKey = GlobalKey();
   final brightness = ValueNotifier<Brightness>(Brightness.light);
   int loads = 0;
@@ -240,10 +263,14 @@ class _Harness {
     tester.view.viewPadding = FakeViewPadding(top: 24, bottom: bottomInset);
     addTearDown(tester.view.reset);
     addTearDown(provider.dispose);
+    addTearDown(gate.dispose);
     addTearDown(brightness.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider<ReportProvider>.value(
-        value: provider,
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ReportProvider>.value(value: provider),
+          ChangeNotifierProvider<CommunityGate>.value(value: gate),
+        ],
         child: ValueListenableBuilder<Brightness>(
           valueListenable: brightness,
           builder: (context, value, _) => MaterialApp(
@@ -1268,4 +1295,31 @@ void main() {
       });
     }
   }
+
+  testWidgets('unselected phone shows the share button and opens setup', (
+    tester,
+  ) async {
+    final h = _Harness(sharingActive: false);
+    await h.pump(tester);
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(find.text('지도에 자료 공유하기'), findsOneWidget);
+    expect(
+      find.text('공유하지 않아도 앱을 계속 쓸 수 있어요.'),
+      findsOneWidget,
+    );
+    expect(find.byType(MapCommunityMapButton), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('map-share-setup-button')));
+    await h.settle(tester);
+    expect(find.byType(SharingSetupScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('sharing phone keeps the community map button', (tester) async {
+    final h = _Harness(sharingActive: true);
+    await h.pump(tester);
+    expect(find.byType(MapCommunityMapButton), findsOneWidget);
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
 }

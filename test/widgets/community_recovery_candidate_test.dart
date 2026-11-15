@@ -41,6 +41,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late CommunityAuthService previousAuth;
+  late Future<String?> Function() previousKakaoId;
   late CommunityAuthService auth;
   late Map<String, String> secure;
   late FakeAccountServer server;
@@ -57,6 +58,8 @@ void main() {
     await databaseFactory.setDatabasesPath(dir.path);
     SharedPreferences.setMockInitialValues({});
     previousAuth = CommunityAuthService.instance;
+    previousKakaoId = LocalDbService.currentKakaoId;
+    LocalDbService.currentKakaoId = () async => '10002';
     // T 로그아웃 → 빈 주인 → O 로그인 거절 → T 재로그인 (D131).
     final t = StubAuthService()..kakaoId = '10002';
     t.setPhase(CommunityAccountPhase.connected);
@@ -137,6 +140,7 @@ void main() {
   });
 
   tearDown(() async {
+    LocalDbService.currentKakaoId = previousKakaoId;
     gate.dispose();
     client.close();
     server.client.close();

@@ -32,6 +32,8 @@ class StubAuthService extends CommunityAuthService {
   String? tokenResult = 'test-access-token';
 
   /// 시험용 세션 확정 시각(새 로그인은 값을 바꾼다).
+  /// 묵은 세션을 뜻할 때는 옛 시각을 직접 넣는다(D216 dormant 판정용).
+  /// 새 로그인을 뜻할 때는 현재 시각을 넣는다(D216 정리에서 제외).
   String? connectedAt = '2026-10-21T01:00:00.000Z';
 
   @override

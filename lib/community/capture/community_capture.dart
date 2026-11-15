@@ -230,6 +230,10 @@ Future<CaptureResult> capture(
         'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? ORDER BY source_revision DESC LIMIT 1',
         [localDatasetId, sourceReportId],
       );
+      // 같은 grant·owner·dataset·이름공간의 관측만 재해석한다(재라벨 금지, D206·D212·D215).
+      // 개인 저장이 확인된(saved) 관측만 발급한다 — 미확인 pending/failed는 보내지 않고
+      // 호출자가 보류한다(D212·D214·D234). 재파싱은 차단된 관측 전체를 막고, 재전송의
+      // 삭제 차단은 아래 resend 검사가 맡는다(그 밖의 차단 사유는 새 관측에서 다시 정한다).
       if (original.isEmpty ||
           !sameGrantObservationScope(
             observation: original.single,
@@ -238,7 +242,7 @@ Future<CaptureResult> capture(
             projectNamespace: scope.projectNamespace,
           ) ||
           original.single['personal_save_state'] != 'saved' ||
-          original.single['blocked_reason'] != null) {
+          (guardDeleted && original.single['blocked_reason'] != null)) {
         return CaptureResult(
           eventId: null,
           eventType: null,

@@ -13,6 +13,7 @@ import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_standalone_credentials.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
@@ -62,6 +63,9 @@ class _Provider extends ReportProvider {
   Future<void> refreshAll() async {}
 }
 
+/// 앱에 넘길 주인 확인자(앱 위젯 인자). 비우면 제품 확인자가 쓰인다.
+LocalOwnerIdentity? _identity;
+
 Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
   providers: [
     ChangeNotifierProvider<ReportProvider>.value(value: p),
@@ -71,6 +75,7 @@ Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
   child: SafetyReportApp(
     serverVersionCheck: (_, _) async =>
         ServerConnectionResult.ok(normalizedUrl: 'http://test'),
+    localOwnerIdentity: _identity,
   ),
 );
 
@@ -90,6 +95,7 @@ void main() {
   late List<String> events;
   late _Provider provider;
   late _Gate gate;
+  late String? memoryOwner;
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -98,8 +104,20 @@ void main() {
     provider = _Provider(events);
     await provider.init();
     gate = _Gate();
+    memoryOwner = null;
     SetupScreen.standaloneLoginOverride = (u, p) async =>
         events.add('login:$u:$p');
+    // 주인 확인·기록은 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
+    _identity = FakeLocalOwnerIdentity(memberId: 'k1');
+    SetupScreen.ownerCheckOverride = (m) async =>
+        memoryOwner == null ? 'empty' : (memoryOwner == m ? 'ok' : 'mismatch');
+    SetupScreen.ownerAdoptOverride = (m) async {
+      if (memoryOwner == null) {
+        memoryOwner = m;
+        return 'ok';
+      }
+      return memoryOwner == m ? 'ok' : 'mismatch';
+    };
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.fentanest.mysafetyreport/permissions'),
@@ -109,6 +127,9 @@ void main() {
 
   tearDown(() {
     SetupScreen.standaloneLoginOverride = null;
+    _identity = null;
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.fentanest.mysafetyreport/permissions'),
@@ -137,6 +158,7 @@ void main() {
   Future<void> passGateAndPermissions(WidgetTester tester) async {
     gate.setEnter(true);
     await tester.pumpAndSettle();
+    // 게이트와 무관하게 권한 화면이 먼저 나온다(개인 흐름은 공유 동의를 거치지 않는다).
     expect(find.byType(PermissionScreen), findsOneWidget);
     final later = find.widgetWithText(FilledButton, '나중에 설정하기');
     await tester.ensureVisible(later);
@@ -144,13 +166,15 @@ void main() {
     tester.widget<FilledButton>(later).onPressed!();
   }
 
-  testWidgets('credentials typed once are used after gate and permissions', (
+  testWidgets('first screen logs in for real; activation still waits for gate', (
     tester,
   ) async {
     await firstLogin(tester);
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-    expect(events, isEmpty, reason: '게이트 전에는 로그인·저장 없음');
-    expect((await SharedPreferences.getInstance()).getKeys(), isEmpty);
+    // 새 순서: 첫 버튼에서 실제 공식 로그인 + 주인 확인까지 마친다. 설정 적용은
+    // 게이트·권한 뒤에 한 번만 실행된다. 공유 동의 화면은 거치지 않는다.
+    expect(events, ['login:user:pw1']);
+    expect(memoryOwner, 'k1');
+    expect(find.byType(PermissionScreen), findsOneWidget);
 
     await passGateAndPermissions(tester);
     await _settle(tester);
@@ -158,10 +182,7 @@ void main() {
     expect(events, [
       'login:user:pw1',
       'activate:user:01012345678:demo=false',
-    ], reason: '처음 입력한 값으로 로그인 경로가 정확히 한 번 실행된다');
-    // 비어 있는 두 번째 로그인 폼이 아니다.
-    expect(_text(tester, '아이디'), 'user');
-    expect(_text(tester, '비밀번호'), 'pw1');
+    ], reason: '처음 입력한 값으로 설정 적용이 정확히 한 번 실행된다');
   });
 
   testWidgets(
@@ -187,15 +208,22 @@ void main() {
     },
   );
 
-  testWidgets('failure shows the form prefilled with the error', (
+  testWidgets('first-screen failure keeps the form prefilled with the error', (
     tester,
   ) async {
     SetupScreen.standaloneLoginOverride = (u, p) async {
       events.add('login:$u:$p');
       throw Exception('비밀번호가 올바르지 않습니다');
     };
-    await firstLogin(tester, pw: 'wrong');
-    await passGateAndPermissions(tester);
+    await tester.pumpWidget(_app(provider, gate));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
+    await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'wrong');
+    await tester.enterText(
+      find.widgetWithText(TextField, '휴대폰번호'),
+      '010-1234-5678',
+    );
+    await tester.tap(find.text('로그인'));
     await _settle(tester);
 
     expect(events, ['login:user:wrong']);
@@ -210,7 +238,7 @@ void main() {
       isTrue,
     );
 
-    // 고쳐서 한 번 제출하면 성공한다. 이전 값은 다시 자동 실행되지 않는다.
+    // 고쳐서 한 번 제출하면 성공한다. 공식 로그인은 바뀐 값으로 한 번 더 돈다.
     SetupScreen.standaloneLoginOverride = (u, p) async =>
         events.add('login:$u:$p');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'right');
@@ -219,38 +247,21 @@ void main() {
     expect(events, [
       'login:user:wrong',
       'login:user:right',
-      'activate:user:01012345678:demo=false',
     ]);
-  });
-
-  testWidgets('going back to the login screen drops the carried credentials', (
-    tester,
-  ) async {
-    await firstLogin(tester);
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-    tester
-        .widget<IconButton>(
-          find.ancestor(
-            of: find.byTooltip('로그인으로 돌아가기'),
-            matching: find.byType(IconButton),
-          ),
-        )
-        .onPressed!();
-    await tester.pumpAndSettle();
-    expect(find.text('Demo 보기'), findsOneWidget);
-    expect(_text(tester, '아이디'), isEmpty);
-    await tester.enterText(find.widgetWithText(TextField, '아이디'), 'other');
-    await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw2');
-    await tester.enterText(
-      find.widgetWithText(TextField, '휴대폰번호'),
-      '01099998888',
-    );
-    await tester.tap(find.text('로그인'));
-    await tester.pumpAndSettle();
+    expect(find.byType(PermissionScreen), findsOneWidget);
     await passGateAndPermissions(tester);
     await _settle(tester);
-    expect(events.first, 'login:other:pw2');
-    expect(events.where((e) => e.startsWith('login:')).length, 1);
+    expect(events.last, 'activate:user:01012345678:demo=false');
+  });
+
+  testWidgets('going back is gone with the onboarding gate', (
+    tester,
+  ) async {
+    // 공유 동의 화면이 앱 진입을 막지 않으므로 "돌아가기" 경로가 없다.
+    // 첫 화면은 성공하면 다음 단계로만 나간다.
+    await firstLogin(tester);
+    expect(find.byType(PermissionScreen), findsOneWidget);
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
   });
 
   testWidgets('incomplete first login is rejected before the gate', (

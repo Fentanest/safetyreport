@@ -48,6 +48,9 @@ void main() {
       serverGate: pcGateOk,
       deviceLabel: () => 'Test device',
       platformName: () => 'android',
+      // 이 묶음은 연동한 사용자를 본다(서버 판정이 정본). 미선택 206 차단은
+      // sharing 쪽 전용 시험이 맡는다.
+      mayQuerySharingOverride: () async => true,
     );
     addTearDown(g.dispose);
     return g;

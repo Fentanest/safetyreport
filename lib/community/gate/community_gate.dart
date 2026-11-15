@@ -1,9 +1,9 @@
 import 'status_read_cache.dart';
 import 'access_evidence.dart';
+import '../sharing/sharing_assembly.dart';
 import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
 import '../upload/community_schedule.dart' as schedule;
-import '../consent_catchup.dart';
 import '../cloud_availability.dart';
 import '../consent_history.dart';
 import '../soft_reset.dart';
@@ -96,6 +96,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     String Function()? projectNamespace,
     Future<String> Function(String? kakaoId)? checkDataOwner,
     Future<CommunityGateLinkResult> Function()? serverGate,
+    Future<bool> Function()? mayQuerySharingOverride,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _store = store,
@@ -116,7 +117,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
        _platformNameOverride = platformName,
        _projectNamespaceOverride = projectNamespace,
        _checkDataOwnerOverride = checkDataOwner,
-       _serverGateOverride = serverGate {
+       _serverGateOverride = serverGate,
+       _mayQuerySharingOverride = mayQuerySharingOverride {
     unawaited(OwnershipSupportExport().cleanup().catchError((_) {}));
     _observedDatasetGeneration = _datasetGeneration?.call();
     _observedAppMode = this.appMode;
@@ -150,13 +152,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         if (pendingReset != null || reason != null) {
           _localAllowed = false;
           _invalidated = true;
+          // 'logout'은 gate 계약에 없는 상태다. 세션이 끊긴 것이므로
+          // kakao_required로 알린다(기록은 _deactivate가 이미 남겼다).
+          final normalized = reason == 'logout' ? 'kakao_required' : reason!;
           final state = pendingReset != null
               ? 'revoke_pending'
-              : reason!.contains('consent') || reason.contains('revoke')
+              : normalized.contains('consent') || normalized.contains('revoke')
               ? 'consent_required'
-              : reason == 'needs_foreground'
+              : normalized == 'needs_foreground'
               ? 'verification_required'
-              : reason;
+              : normalized;
           // Preserve the actionable owner/quarantine reasons already shown by
           // this gate; the cross-isolate signal only tightens permission.
           if (_state.state != state || _state.canEnter) {
@@ -172,6 +177,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   final Future<CommunityGateLinkResult> Function()? _serverGateOverride;
+  final Future<bool> Function()? _mayQuerySharingOverride;
   int _lastServerLock = 0;
   bool _clientWaiting = false;
   Future<void> _clientRefused() async {
@@ -245,11 +251,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (canEnter) return true;
-    if (!canBrowse) return false;
+    if (appMode == 'server') {
+      // Client(퇴역 모드): 기존 유예 판정을 그대로 쓴다.
+      if (!canBrowse) return false;
+      try {
+        return await _prepareLocalUse(
+          consentDenied: _state.state == 'consent_required',
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+    // 개인 사용은 로컬 판정(공식 계정·주인·DB 범위). 서버 동의·세션과 무관하다.
     try {
-      return await _prepareLocalUse(
-        consentDenied: _state.state == 'consent_required',
-      );
+      return await refreshPersonal();
     } catch (_) {
       return false;
     }
@@ -274,6 +289,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 로그인 상태 세대 — 확정된 로그인 변화마다 올린다. 이전 세대에 시작한 확인 결과는 적용하지 않는다(Codex 검수 P1).
   int _authGen = 0;
+
+  /// 게이트가 만들어진 시각(앱 실행 시작). D216 묵은 세션 판정에 쓴다 —
+  /// 세션 연결 시각이 이것보다 이전이면 이번 실행에서 새로 로그인한 것이 아니다.
+  final DateTime _bornAt = DateTime.now();
   int get generation => _authGen;
   void _assertCurrent(int generation, String mode) {
     if (_disposed || generation != _authGen || mode != appMode) {
@@ -322,6 +341,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _state.state,
       _state.canEnter,
       _localAllowed,
+      _personalAllowed,
+      _personalStatus.name,
       nextCloudAttempt?.toIso8601String(),
       _state.reasons,
       _passedMode,
@@ -441,10 +462,69 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   // Local use during outages is limited to the last verified owner and seven days.
   bool _localAllowed = false;
   String? _hardLocalBlock;
+
+  /// 개인 사용 허용(공식 계정·로컬 주인·DB 범위 — 서버 동의·세션과 무관).
+  /// 서버 확인·공유 상태와 별도로 로컬 판정만으로 갱신한다.
+  bool _personalAllowed = false;
+  PersonalAccessStatus _personalStatus = PersonalAccessStatus.locked;
+
+  bool get personalAllowed => _personalAllowed;
+  PersonalAccessStatus get personalStatus => _personalStatus;
+  String get personalMessage => personalAccessMessage(_personalStatus);
+
+  /// 개인 접근을 로컬 판정으로 갱신한다(네트워크 0). 실패하면 허용하지 않는다.
+  Future<bool> refreshPersonal() async {
+    try {
+      final result = await checkPersonalAccess(
+        officialAccountId: () async => _officialAccountId?.call(),
+      );
+      _personalAllowed = result.allowed;
+      _personalStatus = result.status;
+    } catch (_) {
+      _personalAllowed = false;
+    }
+    _notifyIfChanged();
+    return _personalAllowed;
+  }
+
+  /// 공유를 위해 서버(206)를 물어도 되는가. 선택·과거 동의 기록이 없으면 false —
+  /// 미선택 폰의 206 요청·공유 worker 예약·native 제어 시작을 막는다.
+  /// 현재 연결된 세션이 있으면 true다(연동했다는 증거 — 서버에 새로 만드는 것이
+  /// 아니라 지금 상태를 읽는다. 토큰이 없으면 읽지 않고 돌아온다).
+  /// 로컬 읽기가 실패하면 "확인 못 함"([MayQueryResult.unknown])으로 드러낸다.
+  /// false로 합치지 않는다(P2-5). 확인 못 함이면 서버를 묻지 않고 다음 확인에
+  /// 맡긴다 — 연동 안 함으로 바꾸지 않는다.
+  Future<MayQueryResult> mayQuerySharingResult() async {
+    try {
+      final override = _mayQuerySharingOverride;
+      if (override != null) {
+        return (await override()) ? MayQueryResult.yes : MayQueryResult.no;
+      }
+      if (sessionStatus() != 'none') return MayQueryResult.yes;
+      final ok = await SharingStatusService(
+        priorConsentEvidence: () => sharingConsentEvidence(
+          store: _store,
+          dbOwner: LocalDbService.dbOwner,
+          sessionFingerprint: () => _auth.sessionFingerprint(),
+        ),
+      ).mayQueryServer();
+      return ok ? MayQueryResult.yes : MayQueryResult.no;
+    } catch (_) {
+      return MayQueryResult.unknown;
+    }
+  }
+
+  /// [mayQuerySharingResult]의 예전 모양. 확인 못 함은 묻지 않음으로 닫는다.
+  Future<bool> mayQuerySharing() async =>
+      (await mayQuerySharingResult()) == MayQueryResult.yes;
+
   bool get canBrowse =>
       !UpdateRequirement.isLocked &&
       ClientNotice.current.value?['level'] != 'required' &&
-      (canEnter || _localAllowed);
+      (canEnter ||
+          _personalAllowed ||
+          // Client(퇴역 모드): PC 자료는 서버 게이트+유예로만 본다. 기존 동작 유지.
+          (appMode == 'server' && _localAllowed));
   bool _localGraceExpired = false;
   bool get localGraceExpired => _localGraceExpired;
   bool get rateLimited => CloudAvailability.shared?.rateLimited ?? false;
@@ -653,10 +733,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// ([_flushConsentRecord]). 실패하면 예외를 그대로 낸다 — 화면이 사실대로 알린다.
   Future<void> recordConsentAccepted() async {
     // 끝까지 가기 전에는 "못 남김"이다(지문을 못 읽거나 의도를 못 남겨도 포함).
+    // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
+    // 보호 쪽(대기)으로 실패한다. 호출자는 예외를 보고 다음 확인에 맡긴다.
+    // 저장소 자체가 없으면 남길 곳이 없어 성공으로 둔다(서버가 정본).
     _consentRecordLost = true;
     final account = await _auth.sessionFingerprint();
+    if (account == null || account.isEmpty) {
+      throw StateError('동의 기록을 남길 수 없습니다.');
+    }
     final store = _store;
-    if (store == null || account == null) {
+    if (store == null) {
       _consentRecordLost = false;
       return;
     }
@@ -683,13 +769,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 남기지 못한 동의 기록이 있으면 다시 남긴다. 계정이 바뀌었으면 그 기록은 버린다. 남기지 못하면 false —
   /// 이 경우 게이트는 열리지 않고 다음 확인 때 다시 시도한다(기록 없이 들어가면 철회 표시가 남거나 소급 공유가 빠진다).
+  /// D210: 영속 의도(pending 행)가 없어도 메모리에 못 남김이 남아 있으면 같은 계정으로 지금 남긴다.
   Future<bool> _flushConsentRecord(String account) async {
     final store = _store;
     if (store == null) return true;
     try {
       final pending = await store.meta(_consentRecordPendingKey);
-      if (pending == null) return true;
-      if (pending != account) {
+      final target = pending ?? (_consentRecordLost ? account : null);
+      if (target == null) return true;
+      if (target != account) {
         await _clearConsentRecordPending(store);
         return true;
       }
@@ -707,6 +795,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (_store == null || account == null) {
       throw StateError('동의 철회 상태를 저장할 수 없습니다.');
     }
+    // capture origin의 철회 revision을 먼저 올린다(P2-8). 실패하면 철회를
+    // 중단한다 — revision 없이 철회를 진행하면 철회 직후 수집분이 옛 grant로
+    // 공유 journal에 들어갈 수 있다.
+    await bumpSharingRevocation(store: _store);
     await CommunityReset.begin(
       _store,
       _lastStatus?.consentGrantId,
@@ -716,20 +808,76 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     invalidate('consent_revoked');
     await _prepareLocalUse(consentDenied: true);
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
-    _notice = '철회하는 중이에요. 서버에서 확인되면 카카오 로그인부터 다시 시작해요.';
+    _notice = '철회하는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.';
     await _deactivate('consent_revoked');
     _notifyIfChanged();
   }
 
   Future<void> retryRevocation({CommunityAccountClient? client}) async {
     if (_store == null) return;
-    await CommunityReset.attempt(
+    final hadPending = await CommunityReset.pending(_store) != null;
+    final done = await CommunityReset.attempt(
       _store,
       auth: _auth,
       client: client ?? accountClient,
       force: true,
     );
+    // 철회가 끝났으면(서버 확인) 로컬 선택 표시를 지운다(D216과 같은 규칙).
+    // 지우지 않으면 세션이 없어도 선택 표시로 서버를 계속 묻는다.
+    if (done && hadPending && await CommunityReset.pending(_store) == null) {
+      await _clearSharingSelectionMarks();
+    }
     await refreshNow();
+  }
+
+  /// 공유 선택 표시(선택·과거 유효 동의)를 지운다. D216 정리와 철회 완료가 쓴다.
+  /// 실패는 다음 확인에 맡긴다(조용히 넘어가지 않고 재시도 쪽으로 둔다 —
+  /// 호출자는 refreshNow로 다시 확인한다).
+  Future<void> _clearSharingSelectionMarks() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(AppPrefsKeys.sharingSelected);
+      await prefs.remove(AppPrefsKeys.sharingHadValidConsent);
+    } catch (_) {}
+  }
+
+  /// D216: 서버가 "동의 없음"을 확정한 뒤, 로컬에 동의 흔적이 전혀 없는 묵은
+  /// 세션이면 그 세션을 정리하고 로컬 선택 표시를 지운다. 그 뒤로는 지도 탭
+  /// 버튼을 누르기 전까지 206 요청 0이다(새 흐름에 "206 로그인만 하고 동의 안 함"
+  /// 상태는 없다). 서버 장애·판정 실패는 동의 없음으로 치지 않는다(여기 오지 않음).
+  /// 저장 직후·기록 대기·명시적 동의 이력·철회 진행 중인 계정은 손대지 않는다
+  /// (신규 동의 흐름·재시도 보호). 이번 실행에서 새로 로그인한 세션도 손대지 않는다.
+  Future<void> _releaseDormantSessionIfUnconsented(String? account) async {
+    try {
+      if (account == null || account.isEmpty) return;
+      if (_consentRecordLost) return;
+      final store = _store;
+      if (store == null) return;
+      if (await store.meta(_consentRecordPendingKey) != null) return;
+      final history = await ConsentHistory(store).latest(account);
+      if (history != null) {
+        if (history['accepted_explicitly'] == true) return;
+        if (history['consent_state'] == 'active' &&
+            history['grant_id'] != null) {
+          return;
+        }
+        if (history['local_revoke'] == true) return;
+      }
+      // 이번 실행에서 새로 로그인한 세션은 공유 설정 진행 중일 수 있어 손대지 않는다.
+      // 시계 오차·같은 실행 내 로그인을 위해 5분 여유를 둔다(늦어도 다음 확인에 정리됨).
+      final connectedAt = await _auth.sessionConnectedAt();
+      final connected = connectedAt == null
+          ? null
+          : DateTime.tryParse(connectedAt);
+      if (connected != null &&
+          !connected.isBefore(_bornAt.subtract(const Duration(minutes: 5)))) {
+        return;
+      }
+      await _auth.disconnect();
+      await _clearSharingSelectionMarks();
+    } catch (_) {
+      // 정리 실패는 다음 확인에 맡긴다. 개인 사용은 막지 않는다.
+    }
   }
 
   /// Server-confirmed withdrawal/account removal. Personal reports and owner stay locked in place.
@@ -960,6 +1108,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
   void invalidate(String reason) {
     StatusReadCache.shared.invalidate();
+    _personalAllowed = false;
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
       _invalidated = true;
       _setWriterSuperseded(true);
@@ -1063,6 +1212,59 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateState> retryCloud() {
     // 대기 중 수동 재시도는 캐시를 돌려줘도 예약된 자동 확인을 유지한다.
     return refreshNow();
+  }
+
+  /// 서버 거부(동의 없음·철회·정지)로 공유가 끊기면 예약·대기열만 중단한다.
+  /// 개인 사용은 계속된다. 철회 revision 올리기는 재시도 + 로컬 철회 기록으로
+  /// 닫는다 — 실패를 삼키면 철회 뒤 공유 journal이 만들어질 수 있다(P2-5).
+  void _cancelSharingOnDenial(String nextState) {
+    if (_state.canEnter &&
+        const {'consent_required', 'revoke_pending', 'suspended'}.contains(
+          nextState,
+        )) {
+      unawaited(CommunityUploadHooks.cancelBackgroundJobsNow());
+      final store = _store;
+      if (store != null) {
+        unawaited(_bumpRevocationGuarded(store));
+      }
+    }
+  }
+
+  /// 철회 revision 올리기. 3번까지 다시 시도한다(깨진 관측 근거 행은 더 이상 실패 원인이
+  /// 아니다 — bumpSharingRevocation이 더 큰 revision으로 남긴다). 그래도 안 되면(DB 쓰기
+  /// 실패) 같은 계정의 로컬 철회 기록(ConsentHistory)을 남긴다. 이 기록은 "전에 유효 동의가
+  /// 있었다"는 근거를 끄는 것이고, 폰에 기록된 관측 근거(capture origin)는 revision이 실제로
+  /// 오를 때까지 원 grant로 남는다(P3-11: 공유 생성을 다 막는다고 주장하지 않는다). 다음
+  /// 서버 확인이 다시 올린다. 마지막 기록마저 실패하면 원 오류를 진단에 남긴다.
+  Future<void> _bumpRevocationGuarded(CommunityStore store) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        await bumpSharingRevocation(store: store);
+        return;
+      } catch (_) {
+        if (attempt < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+    }
+    try {
+      final account = await _auth.sessionFingerprint();
+      if (account != null && account.isNotEmpty) {
+        await ConsentHistory(store).event(
+          account,
+          'consent_required',
+          'revocation-bump-failed',
+          localRevoke: true,
+        );
+      }
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'revocation_bump_failed',
+        error: error,
+      );
+    }
   }
 
   /// [fromSyntheticCooldown]: 이번 호출의 원인이 로컬 `cloud_cooldown` 합성 503(다른 isolate가
@@ -1371,6 +1573,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     }
     if (_changingOfficialAccount) return _state;
+    // 개인 접근은 로컬 판정(네트워크 0). 서버 확인과 무관하게 항상 갱신한다.
+    await refreshPersonal();
     if (!silent) {
       _checking = true;
       _notifyIfChanged();
@@ -1404,6 +1608,26 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         final next = evaluateGate(config: config, session: session);
         _apply(next);
         await _deactivate('gate:${next.state}');
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
+      }
+      // 공유를 선택하지 않은 폰은 서버 상태·정책·진단을 묻지 않는다 —
+      // 206 요청·공유 worker 예약·native 제어 시작 금지. 여기까지는 HTTP 0이다.
+      // 판정을 읽지 못하면(unknown) 묻지 않고 다음 확인에 맡긴다.
+      // 연동 안 함으로 바꾸지 않는다(P2-5).
+      final mayQuery = await mayQuerySharingResult();
+      if (mayQuery == MayQueryResult.unknown) {
+        await _cloudUnavailable(authGen, checkedMode);
+        return _state;
+      }
+      if (mayQuery == MayQueryResult.no) {
+        _invalidated = true;
+        _lastStatus = null;
+        _verifiedAt = null;
+        _notice = null;
+        _apply(const GateState(state: 'sharing_unselected', canEnter: false));
+        await _deactivate('sharing_unselected');
         _checked = true;
         _notifyIfChanged();
         return _state;
@@ -1487,6 +1711,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               : e.code;
           if (e.httpStatus == 403 || explicitAccessDenial(denied)) {
             _localAllowed = false;
+            _cancelSharingOnDenial(denied);
             if (denied == 'consent_required') {
               await _prepareLocalUse(consentDenied: true);
             }
@@ -1596,7 +1821,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         status: status.toGateInput(),
         ageSeconds: 0,
       );
-      if (next.canEnter) _hardLocalBlock = null;
+      if (next.canEnter) {
+        _hardLocalBlock = null;
+        // 서버가 유효 동의를 확인했다 — "전에 유효 동의가 있었음"으로 기록한다.
+        // 세션이 끊겨도 서버 재확인 대상으로 남는다(전부 ok migration 아님).
+        // 실패는 삼키지 않고 다음 확인에 맡긴다(P3-5: 미처리 비동기 오류 금지).
+        try {
+          await SharingScope.service?.markHadValidConsent();
+        } catch (_) {}
+      }
       final account = await _auth.sessionFingerprint();
       final member = await _auth.sessionKakaoId();
       final prior = _store != null && account != null
@@ -1687,10 +1920,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!next.canEnter) {
         _localAllowed = false;
+        _cancelSharingOnDenial(next.state);
         if (next.state == 'consent_required') {
           try {
             await _prepareLocalUse(consentDenied: true);
           } catch (_) {}
+          // D216: 서버 확정 "동의 없음" + 로컬 흔적 없는 묵은 세션 → 정리.
+          await _releaseDormantSessionIfUnconsented(account);
         }
         _apply(next);
         await _deactivate(
@@ -2488,17 +2724,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _clearConfirmedWriterSuperseded(generation, mode);
         _assertCurrent(generation, mode);
       }
-      if (active != null &&
-          await ConsentHistory(
-            store,
-          ).needsCatchup(status.fingerprint!, status.consentGrantId!)) {
-        await ConsentCatchup(store).schedule(
-          active,
-          lineageChanged: await ConsentHistory(
-            store,
-          ).catchupLineageChanged(status.fingerprint!, status.consentGrantId!),
-        );
-      }
+      // D206: 동의 따라잡기 시작은 공유 설정·복구 확인·마이그레이션·예약 재개가
+      // 맡는다. 게이트 확인은 시작 지점이 아니다 — 여기서 시작하면 같은 grant의
+      // 전체 동기화가 두 번 돈다. 서버에 새 grant이 보여도(needsCatchup) 이
+      // 경로에서는 job을 만들지 않고, 재동의·복구는 각자의 진입에서 시작한다.
     } on _GateScopeChanged {
       rethrow;
     } catch (_) {

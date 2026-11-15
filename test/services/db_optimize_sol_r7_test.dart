@@ -28,6 +28,7 @@ import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 Map<String, dynamic> envelopeFor(
   String id, {
@@ -161,6 +162,7 @@ void main() {
     Function(String id)?
     fetchFn,
   }) => DbOptimize.processAll(
+    sharing: personalOnlyInTest,
     fetchFn: fetchFn ?? (_) async => throw Exception('상세 조회 실패 (x, 404)'),
     isSyncing: () => false,
     rebuildPending: () async => false,
