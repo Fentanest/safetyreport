@@ -200,11 +200,13 @@ fun read(db: android.database.sqlite.SQLiteDatabase) {
           'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt';
       final uses = nativeFileWriteUses(File(path).readAsStringSync(), path);
       final deletes = uses.where((u) => u.operation == 'delete').toList();
-      // Exact current sites (the control v2 path 11e34072 added the generic
-      // v2Delete row delete): reset-loop tables, v2Delete(table,id), delivery,
-      // intent and the two unit_retry cleanups. Every one is db.delete(...) on
-      // a SQL table; a new site must be reviewed here, never a file delete.
-      expect(deletes, hasLength(6));
+      // Exact current sites: the reset loop over SQL tables and the generic
+      // v2Delete(table,id) row delete (control v2 path 11e34072). The Kotlin
+      // ledger lane removed the delivery, intent and two unit_retry deletes
+      // together with the retired campaign products (integration 9f2ccb9a).
+      // Every one is db.delete(...) on a SQL table; a new site must be
+      // reviewed here, never a file delete.
+      expect(deletes, hasLength(2));
       for (final use in deletes) {
         expect(use.code, contains('db.delete('), reason: 'line ${use.line}');
       }
