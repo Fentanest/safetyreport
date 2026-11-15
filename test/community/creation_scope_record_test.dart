@@ -2,11 +2,9 @@
 //
 // 키 벡터는 하드코딩(구현 미러링이 아니라 고정 결정을 값으로 둔다).
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {

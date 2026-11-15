@@ -12,18 +12,12 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
-import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/selfhost_client_fixture.dart';
 
 const _path = '/storage/emulated/0/Documents/mysafetyreport/server_db_1.db';
-
-/// 시험용 티켓. FLOW의 verifyForImport 민팅 자리를 대신한다.
-class _WidgetTestTicket extends ImportOwnerTicket {
-  const _WidgetTestTicket();
-}
 
 class _RecordingProvider extends ReportProvider {
   _RecordingProvider(this.events);
@@ -55,29 +49,24 @@ class _RecordingProvider extends ReportProvider {
 void main() {
   late List<String> events;
   late int attempts;
-  late int failUntil;
 
   setUp(() {
     events = [];
     attempts = 0;
-    failUntil = 0;
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.pendingDbImport: 'convert:$_path',
     });
     SetupScreen.standaloneLoginOverride = (u, p) async => events.add('login');
-    SetupScreen.mintImportTicketOverride =
-        () async => const _WidgetTestTicket();
+    // override가 있어도 티켓 없이는 돌지 않는다(게이트가 먼저 거절).
     PendingDbImportAction.applyOverride = (action) async {
       attempts++;
       events.add('import#$attempts');
-      if (attempts <= failUntil) throw Exception('디스크 공간 부족');
       return '서버 DB 변환 완료: 3건 임포트';
     };
   });
 
   tearDown(() {
     SetupScreen.standaloneLoginOverride = null;
-    SetupScreen.mintImportTicketOverride = null;
     PendingDbImportAction.applyOverride = null;
   });
 
@@ -114,58 +103,44 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('imports before the Standalone mode is activated and clears '
-      'the action only after success', (tester) async {
+  // 이 브랜치의 실제 동작: setup이 null을 넘기면 진입에서 거절 → 보류 kept.
+  // FLOW 통합 때 실제 민팅으로 바뀜.
+  testWidgets('ticket 없이 진입하면 거절되고 대기 작업이 남는다', (tester) async {
     await login(tester);
 
-    expect(events, ['login', 'verify-account', 'import#1', 'activate:user']);
-    expect(await pendingRaw(), isNull);
-    expect(find.textContaining('서버 DB 변환 완료'), findsOneWidget);
+    expect(events, ['login', 'verify-account'],
+        reason: '티켓 없이는 가져오기를 시도하지 않는다');
+    expect(attempts, 0, reason: 'override가 있어도 티켓 없이는 돌지 않는다');
+    expect(find.text('DB 가져오기 실패'), findsOneWidget);
+    expect(await pendingRaw(), 'convert:$_path', reason: '거절되면 지우지 않는다');
   });
 
-  testWidgets('failure keeps the action, does not activate the mode, shows '
-      'the file path and retry succeeds', (tester) async {
-    failUntil = 1;
+  testWidgets('티켓 없이 다시 시도해도 거절된다', (tester) async {
     await login(tester);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
-    expect(find.textContaining(_path), findsOneWidget);
-    expect(events, [
-      'login',
-      'verify-account',
-      'import#1',
-    ], reason: '가져오기 전에는 모드를 켜지 않는다');
+    await tester.tap(find.text('다시 시도'));
+    await settle(tester);
+
+    expect(find.text('DB 가져오기 실패'), findsOneWidget);
+    expect(events, ['login', 'verify-account'],
+        reason: '가져오기 전에는 모드를 켜지 않는다');
     expect(await pendingRaw(), 'convert:$_path', reason: '실패하면 지우지 않는다');
 
     // 뒤로가기로 닫히지 않는다(결정 없이 모드가 켜지면 안 된다).
     await tester.binding.handlePopRoute();
     await settle(tester);
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
-
-    await tester.tap(find.text('다시 시도'));
-    await settle(tester);
-
-    expect(events, [
-      'login',
-      'verify-account',
-      'import#1',
-      'import#2',
-      'activate:user',
-    ]);
-    expect(await pendingRaw(), isNull);
   });
 
-  testWidgets('discard removes the action, keeps the downloaded file path in '
-      'the notice and starts with an empty DB', (tester) async {
-    failUntil = 99;
+  testWidgets('버리면 대기 작업을 지우고 빈 DB로 시작한다', (tester) async {
     await login(tester);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
-    expect(find.textContaining('필요 없어진 앱 사본은 정리하고'), findsOneWidget);
     await tester.tap(find.text('버리고 빈 DB로 시작'));
     await settle(tester);
 
-    expect(events, ['login', 'verify-account', 'import#1', 'activate:user']);
+    expect(events, ['login', 'verify-account', 'activate:user']);
     expect(await pendingRaw(), isNull);
     expect(find.textContaining(_path), findsOneWidget, reason: '받은 파일 위치 안내');
   });

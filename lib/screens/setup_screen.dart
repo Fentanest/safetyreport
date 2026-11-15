@@ -10,7 +10,6 @@ import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
-import '../services/local_owner/local_owner_identity.dart';
 import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
@@ -52,11 +51,6 @@ class SetupScreen extends StatefulWidget {
   @visibleForTesting
   static Future<void> Function(String username, String password)?
   standaloneLoginOverride;
-
-  /// 테스트에서 verifyForImport 민팅 대신 쓰는 함수. null 이면 티켓 없이
-  /// (게이트에서 거절) 진행한다. TODO(Opus, 통합)에서 실제 민팅으로 대체되면 삭제한다.
-  @visibleForTesting
-  static Future<ImportOwnerTicket?> Function()? mintImportTicketOverride;
 
   @override
   State<SetupScreen> createState() => _SetupScreenState();
@@ -398,12 +392,10 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남긴 채 "다시 시도 / 버리기"를 묻는다(SQ-B03).
   Future<PendingDbImportOutcome> _applyPendingDbImport() async {
     if (mounted) setState(() => _importing = true);
-    // TODO(Opus, 통합): 진입 직전에 verifyForImport로 티켓을 민팅해 넘긴다.
-    // 지금은 명시적 null로 예전과 같이 거절된다(생략 불가 — required).
-    // 시험만 mintImportTicketOverride로 민팅 자리를 대신한다(기본 null 유지).
-    final ticket = await SetupScreen.mintImportTicketOverride?.call();
     return PendingDbImportAction.applyPending(
-      ticket: ticket,
+      // TODO(Opus, 통합): 진입 직전에 verifyForImport로 티켓을 민팅해 넘긴다.
+      // 지금은 명시적 null로 예전과 같이 거절된다(생략 불가 — required).
+      ticket: null,
       onFailure: (action, error) async {
         if (!mounted) return null;
         return showDialog<PendingDbImportFailureChoice>(
