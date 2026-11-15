@@ -269,6 +269,181 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+## 2026-11-15 — active null 불일치 거절 시험 추가(제품 변경 없음)
+
+- `upload_scope`의 active 문맥 null 충돌 규칙을 지키는 시험이 없어, 그 규칙을 빼는 변이가 살아남았다. `local_capture_draft`에 active null dataset_key 거절 시험을 추가해 변이가 실패하게 했다. 제품 코드 변경0.
+- 새 시험 포함 22건 통과·분석0. 변이는 /tmp 사본에서만 확인하고 지웠다.
+
+## 2026-11-15 — 추정 재전송 미배선을 조용한 성공에서 드러나는 오류로
+
+- `resendFineEstimate` 콜백이 비어 있으면 진단 1건 뒤 조용히 반환하던 것을, 같은 진단을 남기고 `StateError(resend_fine_estimate_unwired)`를 던지도록 바꿨다. 배선이 빠지면 통합·운영에서 바로 드러난다.
+- 의도적인 "없음"은 명시 값 `resendFineEstimateNone`을 배선한다(null이 아님). 생산 배선 위치(`community_wiring`, CONTROL 소유)는 바꾸지 않았다.
+- 미배선 시험은 throw+진단을, 명시 none·정상 콜백·오류 분류 시험은 기존 값을 단언한다. 관련 8건 통과·분석0. 호출 쪽(`report_provider`의 unawaited)은 소유 밖이라 바꾸지 않았고, 통합에서 처리 방식을 확인해야 한다.
+
+## 2026-11-15 — 화면 문구에서 코드 이름 제거(진단은 유지)
+
+- 사용자에게 보이는 문구에 붙던 Dart 형 이름·내부 코드 3곳을 쉬운 한국어로 바꿨다. 진단은 닫힌 코드·원본 오류로 그대로 남는다(전/후 표는 status, 사용자 확인 대상).
+- `db_optimize` 재파싱 대기 로그의 `($reason)`, 재파싱 실패 로그의 `(${error.runtimeType})`, 다시 불러오기 확인 문구의 `(${localAccess.name})`·개발자 말투를 교체했다. markPersonalSave 분기·DB 교체 예외 등 타 담당 수리분은 손대지 않았다.
+- 관련 75건(reparse·review·db_optimize·rebuild 계약·상태) 통과·분석0. 문구를 단언하는 시험은 없어 깨진 기대가 없다.
+
+## 2026-11-15 — 폐지 lane·join·catchup 시험 43건 정리(.reference·대응표)
+
+- D185/D206/D211·서버 challenge/campaign 폐지·d9ad53b2(정상 업로드의 폐지 제품 소비 중단) 이후 `feature_retired`·`rejected`·chdisp 침묵으로 빨갛던 campaign lane 15·transport 12·target 2·authorized 1·catchup lane 2·challenge join 10·recovery 결합 1을 정리했다. 원문 7파일은 각 `.reference/*.dart.reference`에 byte 그대로 보존(cmp 확인)했다.
+- 요구 대응: lane 21개는 `docs/testing/normal-http-retained-contracts.md` 18+1행, 대응 5파일 91건을 이 브랜치에서 직접 실행해 전부 통과했다. transport 일반 불변 4개는 `upload_test`·`quarantine_barrier`·`frozen_body_validation` 대응이 값으로 남아 있고, 차량 8개·target 차량분·authorized 차량분·catchup 차량분은 결정으로 폐지됐다(대응: `personal_sync_entry` 34건·`retired_product_upload` 통과). 요구가 대응에 없는 것은 지우지 않았다(CONTROL slice 5건은 통합 판정으로 남김).
+- 삭제 파일 2개·삭제 시험 블록 41개, 유지 시험 25건(5파일) 전부 통과·변경 8파일 분석0. 시험을 지워서 통과시키지 않았다: 대응 없는 요구는 대응 시험이 먼저 있거나(위) 결정 폐지이거나(차량) 타 소유자 몫이다.
+
+## 2026-11-15 — 사용되지 않는 captureActive 인자 제거
+
+- captureAndSaveDetail의 공유 관측은 원 grant 근거를 가진 LocalCaptureDraft가 정한다. 읽지 않던 captureActive 선언·호출 인자를 없애 호출자가 그 bool로 공유를 제어한다고 오인하지 않게 했다.
+- 원문 보충의 소비자 인자1줄은 소유자가 제공한 API 패치로 함께 제거했다. 그 파일의 준비·공유enqueue·scope는 그대로다. 제품3/시험10파일에서14줄만 삭제했다.
+- 관련11파일183건 표준 concurrency2 통과·변경13파일 분석0. 개인 저장·공유 관측·witness·queue 제어 동작은 바꾸지 않았다.
+
+## 2026-11-15 — 공유 거부 사유의 D235 재시도 계약 정합
+
+- 이미 저장된 canonical consent_revoked는 원 결정이 바뀐 철회로 표시하고, 그 밖의 공유 거부는 보류로 구분한다. 공유 관측0/개인 저장 유지 동작은 같으며, 통합의 D235 소비자가 알려진 철회와 보류의 재시도 의도를 다르게 처리할 수 있다.
+- 원 grant가 남는 fetch 전 거부의 reason 값을 직접 단언했다. 로컬/알림33건 통과·분석0. 거부 사유 목록이나 새 전송 권한은 만들지 않았다.
+
+## 2026-11-15 — 실제 capture 실패·legacy compaction fixture 정합
+
+- 대기열의 실제 journal 저장 실패 시험에 선택·원 grant/owner/DB 근거와 공유 판정을 주입했다. 첫 신고는 DetailFailed로 남고 다음 신고는 저장·ACK된다는 기존 값 단언을 유지한다.
+- legacy ACK compaction 시험은 개인 저장을 끝낸 관측으로 고정했다. pending/failed의 같은 바이트를 새 관측으로 재발급하는 D212 보호를 compaction 회귀로 오인하지 않는다. 원 content key 보존·불필요한 새 event0은 그대로다.
+- pending queue 전체49건·review 원 파일16건 통과·변경2파일 분석0. review의 옛 catchup 그룹은 통합의 legacy 정리 갈래가 D206으로 분리/대체하며, 이 변경은 그 옛 재동의 요구를 되살리지 않는다. 제품 코드 변경0.
+
+## 2026-11-15 — 추정 재전송 훅의 미배선·확인 실패 진단
+
+- 개인 편집 뒤 선택 공유 훅의 예외를 버리지 않고, 기존 안전한 진단의 허용 코드·형 분류와 호출지점 ref로 남긴다. 미배선은 unavailable이며 정상 미선택 반환과 구분한다.
+- 원 오류 메시지·경로·계정·SQL은 출력하지 않고, 호출future는 정상 완료해 개인 편집을 되돌리지 않는다. 새 서비스 holder/DB/HTTP/예약은 없다.
+- 누락 진단6반례 실패→기존gate/rebuild 포함16건 통과·분석0. CONTROL callback이 Opus의 required sharing과 원 예외를 전달해야 하는 접점은 별도 표에 남겼다.
+
+## 2026-11-15 — normal 준비 요청·캐시도 Cloud writer 필수
+
+- 정상 runtime의 account/status가 legacy Cloud 모드로 남던 경계를 실제 admission 벡터로 고정했다. normal body의 ownership/status 준비도 normal 역할로 처리하고, writer scope와 cache 앞의 SQL 가능 읽기를 먼저 검증한다.
+- hold 중 준비 HTTP/예산/sequence0, 주입 누락의 명시 오류, 원 Cloud 행의 검사 전후 불변을 단언한다. 역할 분류 제거는 HTTP1, cache 앞 검사 제거는 원 행 삭제, writer 감싸기 제거는 scope 오류로 각각 실패했다.
+- 원복 뒤 Cloud/실제 HTTP 수명/runtime/session/소유권9파일72건 통과·분석0. 비normal auth/status의 legacy 동작과 원 raw Future·서명/전송 bytes는 그대로다.
+
+## 2026-11-15 — 원 grant가 남아도 확인된 공유 거부 뒤 관측 발급 금지
+
+- AccessEvidence의 명시적 거부 뒤 원 grant 행·matching inactive context가 남아 공유 journal이 만들어지던 실제 두 반례를 수리했다. 원 tx에서 기존 shared admission의 거부 meta를 확인해 shared draft만 보류한다.
+- fetch 전/응답 중 거부 모두 개인 신고·원문 저장은 진행하고 journal/outbox/queue/witness0이다. 일시 연결 실패의 원 grant 관측은 계속 허용하며 새 서버 판정/프로토콜/정책 목록은 없다.
+- 관련77건 및 실제 알림18건 표준 concurrency2 통과·분석0. 거부 검사 제거 변이는 두 반례를 다시 실패시켰다. 알림의 옛 개인 차단 기대는 D185의 개인 저장·queue ACK 유지/shared0으로 대체했다.
+
+## 2026-11-15 — 개인 저장 경계·삭제 재파싱의 요구 대조
+
+- 공유 저장소가 사라졌을 때 원 grant 관측은 개인 저장 전에 실패하고, 미연동 개인 관측은 공유 저장소 없이 원문·신고를 저장한다는 D185/D212 경계를 실제 DB로 대조했다. 옛 무조건 개인 차단 기대는 reference에 보존했다.
+- 삭제된 공유 관측의 재파싱 시험은 같은 grant의 실제 앞선 정부 관측을 먼저 저장한다. 삭제 뒤 개인 답변은 갱신되지만 공유 journal 증가0·재공유0이라는 값은 유지한다. cached raw를 새 grant로 재라벨하지 않는다.
+- integration/reparse review/capture 의도/local draft53건 표준 concurrency2 통과·변경시험2파일 분석0. 제품 코드 변경0.
+
+## 2026-11-15 — headless pump·전체 회전·대기 재개 시험의 공유 주입
+
+- headless collector fixture에 같은 isolate의 실제 SharingStatusService·로컬 원 grant·DB 세션을 주입해 SQL 참가·detached HTTP·개인 저장 진행·seal 뒤 late SQL0 요구를 실행했다. 미배선/미선택 builder·timer0도 유지한다.
+- 수동 전체 동기화의 회전/기준선5경우를 이미 연동한 동일 grant fixture로 연결했다. 원 회전·중단·미완료·preserve 값 단언을 유지하며 미연동 폰의 회전0을 바꾸지 않는다.
+- 점검 대기 재개 시험도 실제 선택/공유 서비스를 controller에 연결해 hot loop0·다음시도≥60초를 유지했다. pump/inventory/참가/개인입장82건 및 점검6건 통과·변경3파일 분석0. 제품 코드 변경0.
+
+## 2026-11-15 — capture 의도 시험의 원 grant 근거 연결
+
+- 옛 captureActive 값만 주던 세 실패 fixture를 D212의 실제 final-consent origin·owner 지문·DB/local·철회 revision과 LocalCaptureDraft에 연결했다. 공유 서버 확인을 capture에서 호출하면 시험이 실패한다.
+- 의도 파일 기록 실패의 개인 저장 보류, 저장 뒤 의도 제거, markSaved 뒤 wake, 보완 좌표의 개인/공유 일치 값 단언은 그대로다. 기존3실패→로컬 draft 포함17건 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 재동의 전체 동기화의 중단·재개 전송 1회 시험
+
+- 오프라인/공유 거부 중 개인으로 저장한3건은 공유 journal/outbox0으로 남는다. 재동의 뒤 실제 기본 grant job factory와 SyncEngine 전체 동기화가 새 정부 응답을 받고, 첫 commit checkpoint에서 pause한 뒤 resume한다.
+- 원 saved journal→bridge→영속 queue→정상 JSON HTTP/ACK/receipt 경로에서 신고마다 전송1회, 첫 checkpoint 재조회0, 완료 뒤 wake의 추가조회/HTTP0을 값으로 단언했다. 옛 cached raw를 새 grant로 바꿔 붙이는 시험이 아니다.
+- 두 반례와 기존 개인/전체job/서비스/normal bridge 포함74건 표준 concurrency2 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 남는 HTTP lane 18요구·원 SQL lease 요구 실행
+
+- 일반 전송의 시작 거절·JWT 중 caller/grant/epoch/lease 변경·실제 전송 예산·401·취소·head/floor 중단·receipt namespace를 실제 정상 HTTP/SQL 객체로 검증했다. 100건을 총 요청4회 제한·영속 큐·reopen으로 끝내며 중복 ingest/완료 receipt가 없다.
+- published/pending/failed/unknown 각25건의 결과를 바꾸지 않고 새5건이 전진한다. 과거 campaign signed body·namespace·원 ACK/receipt는 소비하지 않고 보존하며 새 normal revision은 정확히 원 floor+1이다.
+- 원 campaign 표의 중복 caller-current2행을 한 요구로 대조해18행 +store_sql lease1 대응표를 남겼다. 새 계약11+기존candidate/joint/uploader 포함83건, namespace/floor 강화 뒤42건 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 정상 원문 재개 상태 시험의 잔존 요구 보존
+
+- 같은 grant의 binding 교체는 원 요청·receipt 참조로 완료하며 추가 HTTP/가짜 ACK가 없도록 옛 replacement 기대를 교정했다. A 뒤에 B가 관측된 오래된 queue alias는 binding만 바뀌어도 A를 소급해 전송하지 않는다.
+- 폐지된 campaign 세대의 격리 차량을 정상 A→B→A 관측으로 옮겼다. 격리 최대 wire/journal/time·원 evidence·repair·no-replace 요구를 유지하며 48개 seed 전이와14개 lifecycle을 모두 실행한다. 숫자/시간만 올려 guard를 풀지 않고 실제 다른 attested 관측을 요구한다.
+- 원문은 .reference로 보존했다. 재개/기존 경합/원 binding 복구32건 표준 concurrency2 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 개별 확인 시작 실패의 안전한 진단·안내
+
+- 자동/알림 개별 확인의 시작 예외를 버리지 않고 원 오류의 안전한 형 분류와 허용된 원인 코드를 RuntimeDiagnostics에 기록한다. 예외 메시지·경로·계정·SQL은 출력하지 않는다.
+- 저장공간 부족·자료 사용 중·확인된 파일 오류는 기존 원인 판정으로 안내하고, 공유 근거 확인 실패나 원인 미상은 저장소 탓으로 단정하지 않는다. 대기 신고는 유지한다.
+- 실제 drain 시작 오류7형태의 누락 진단 반례를 고정한 뒤 개인 수집/알림/로컬 capture 포함58건 통과·변경2파일 분석0. 메시지에 심은 민감 문자열이 진단과 사용자 글에 들어가지 않음을 확인했다.
+
+## 2026-11-15 — 서버 연결 확인 실패 뒤 개인 저장 유지
+
+- 최종 동의 근거가 있는 폰에서 fresh gate가 만든 비활성·빈 context를 다른 계정으로 오인하던 로컬 capture 검사를 고쳤다. 원 grant·철회 revision·DB·dataset·owner 지문 검사는 유지한다.
+- 비활성 행에 남은 비null 자료가 원 근거와 모순되면 공유 관측만 보류하고 개인 신고·원문 저장은 진행한다. 활성 context의 불일치는 기존대로 거절한다.
+- 비활성 빈 행/다른 scope의 저장 중단 반례2개를 실패 고정했고, 실제 개인 저장·원 journal·전송queue0과 기존 scope/bridge를 포함41건 통과했다.
+
+## 2026-11-15 — 정상 JSON 전송의 서버 대기 적용
+
+- 원 V3 HTTP 직전에 공통 Cloud admission을 적용해 대기 중 실제 전송·예산 소비를 막고 원 batch를 보존한다. 429/503 관측·만료 probe·회복은 정상 writer의 짧은 SQL로 합류하며 주입 누락은 명시적 오류로 드러난다.
+- 실제 response/body Future의 runActual 수명은 유지한다. Cloud의 별도 timeout으로 실제 종료를 대신하지 않으며, 늦은 ACK의 원 scope 검사도 유지한다.
+- Cloud/업로더/공통 writer/receipt privacy/실제 HTTP 수명 묶음117건 표준 concurrency2 통과·변경6파일 분석0. runtime writer 감싸기 제거와 normal admission 제거 변이 둘 다 실패했다. 기기·서버 사용 없음.
+
+## 2026-11-15 — 폐지된 campaign v3 시험의 남는 요구 실행
+
+- active candidate/audit/replay/renewal 차량 시험 원문3개를 .reference로 보존하고 폐지/남는 요구 대응표를 추가했다. campaign entry는 SQL/session/sequence/sign/HTTP0, 정상 원문은 독립 ID/revision으로1회·재개추가0을 실제SQLite/production wire·정상업로더로 확인한다.
+- batch/renewal/canonical·ACK/receipt·head/reverse index loss·quarantine/superseded 및 실제 owner/grant/run/manifest 변화·반복reopen 형태42건 통과·분석0. 원 full body/ACK/receipt 보존과 retired receipt 조회0을 단언한다. 제거된 scheduling index는 증거와 구별한다.
+- 일반 전송의 별도 경합·동일tx·revision 요구를 폐지로 돌리지 않는다. 추가 normal resume·PORT lane 대응의 실행 상태는 계속 별도로 정리한다.
+
+## 2026-11-15 — 옛 campaign 원문이 normal alias로 전송되지 않게 수리
+
+- RetiredProductOrigins가 batch-only/renewal-only의 원 purpose/generation/manifest도 읽도록 고쳤다. normal처럼 보이는 head가 옛 campaign ID를 가리켜도 재사용하지 않고 새 normal ID·단조 revision으로 한 번 전송하며 원 signed body는 보존한다.
+- 실제 HTTP 직전에도 cached body의 retired purpose를 거절한다. 원 inventory 뒤 body가 바뀌는 경합에서 옛 본문 전송0·새 서명0을 단언한다.
+- 기존 두 실제 반례 실패→SQL/Memory 네 형태와 전송직전 경합 포함9건, 기존upload/normal bridge 포함앞선61건 통과·분석0. origin 거부 제거 및 최종 gate 제거 변이 각각 실패했다.
+
+## 2026-11-15 — upload lease-in-tx 잔존 요구의 normal writer 시험
+
+- 삭제된 campaign 차량의 lease acquire/renew/다른 owner release 무효/자기 owner release 요구를 실제 NormalV3Writer·원 AuthWriteContext·같은 SQL tx로 이식했다.
+- nested store helper가 원 tx를 쓰고 Native begin/end1·열린 permit0, 종료 후 lease0을 값으로 확인했다. 기존 joint rollback/원 context 보존 포함8건 통과·분석0.
+
+## 2026-11-15 — 정상 관측·handoff·guard·C 참조의 읽기 연결
+
+- 실제 normal 저장→JSON ACK 후 capture-link/handoff, protocol wait, quarantine/repair, source retry, binding recovery·late 결과의 원 참조를 검사한다. 정상 원 helper/typed identity를 재사용하며 쓰기·HTTP·새 ACK/서명·현재 alias 채택은 하지 않는다.
+- C 완료 참조와 옛 queue ID가 같이 남는 정상 형태를 고립 queue로 오판하던 검사 결함을 실제 bridge 반례로 수리했다. 알려진 marker와 고립/미지/손상 상태를 구분해 empty로 숨기지 않는다.
+- 실제 source/normal/binding/barrier 묶음85건 표준 concurrency2 통과·분석0. 전체 catalog 조립 및 별도 광역 회귀는 계속한다.
+
+## 2026-11-15 — 원 binding recovery receipt 검사 공유
+
+- 기존 C 복구의 receipt/event/content 검사 closure를 순수 함수로 추출했다. 정상 재조회·원 결과 확인과 readonly 원문 검사가 같은 함수를 사용하며 unknown을 미수신으로 바꾸지 않는다.
+- 기존 binding 경합·원문 보존·만료/unknown 구분10건 통과·분석0. 정상 receipt 검사 호출을 빼는 변이는 재시작 후 손상된 content 재검증 시험을 실패시켰다.
+
+## 2026-11-15 — 원 quarantine barrier projection 읽기 공유
+
+- 기존 격리 intent의 source/content/binding/관측 revision/floor barrier를 만드는 순수 함수를 공개하고 정상 경로도 같은 함수를 사용한다. 격리 해제나 새 전송 허가를 만들지 않는다.
+- 기존 guard/저장규칙2건과 실제 정상 격리의 field/floor 보존1건 통과·분석0. helper를 빈 map으로 바꾸는 변이는 기존 전송 시험만으로는 잡히지 않아 실제 barrier 보존 단언을 추가했고 실패를 확인했다.
+
+## 2026-11-15 — 원 capture-link 관측 projection 공유
+
+- normal bridge가 기록하던 journal/revision/source/hash/binding/시각/trigger field를 순수 함수로 분리했다. 정상 쓰기와 역사 읽기가 같은 field projection을 사용하며 scope·queue 권한을 만들어내지 않는다.
+- 실제 정상 writer의 원 link field·queue ID 보존1건 통과·분석0. 정상 projection 호출 제거 변이는 실제 journal ID 보존을 실패시켰다.
+
+## 2026-11-15 — 역사 ACK·v1 미확정 요청·resolution/deferred 읽기 지원
+
+- journal ACK는 원 field/compact projection validator로 읽되 전체 v3 ACK·JSON 수신·서명을 만들지 않는다. v1 미확정 outbox는 원 journal과 함께 remoteUnknown으로 보존한다.
+- 소비된 resolution은 H origin과 저장 sequence로 이력만 확인하고 다시 소비하지 않는다. deferred hole도 원 instance/scope/row/fingerprint로 읽으며 retry/cursor를 건드리지 않는다.
+- ACK/outbox 두 반례와 실제 resolution/deferred 두 반례를 실패 고정한 뒤 관련55건 및 실제 legacy읽기5건 통과·분석0. 원 ACK field 검사 제거 변이는 손상 receipt를 coherent로 오판해 실패했다. standalone remaining state 지원은 계속한다.
+
+## 2026-11-15 — 원 raw compact projection 공유
+
+- compactRawEvent의 기존 raw/supplement/client-observation hash projection을 순수 함수로 추출했다. 정상 ACK 뒤 compaction과 역사 읽기가 같은 field projection을 사용하며 원문이나 성공 기록을 만들어내지 않는다.
+- 기존 raw v2 vector와 원 compact field/nullable 값/본문 미복사4건 통과·분석0. 정상 compaction에서 helper 호출을 빼는 변이가 field 보존 단언으로 실패했다.
+
+## 2026-11-15 — 저장된 역사 ACK field 규칙의 원 검증 공유
+
+- 기존 ACK의 event ID·projection·durable status/receipt field 규칙을 순수 함수로 분리해 정상 해석과 역사 journal projection 읽기가 공유한다. 전체 ACK나 durable 성공 flag를 만들어내지 않고 저장된 field만 반환한다.
+- 기존 계약 vector와 정상/역사 field 대조8건 통과·분석0. 정상 ID/projection/durable 검사 호출을 각각 제거한 변이3개가 invalid_ack 값 단언으로 실패했다. v3 수신·서명·현재 서버 권한 증거로 재사용하지 않는다.
+
+## 2026-11-15 — 원 H/proof·이력의 복구 읽기 연결
+
+- 실제 legacy 처리에서 만든 H·index·disposition·history를 원 순수 validator로 연결해 지원한다. 예약이면 event/서명을 만들지 않고, 현재 alias/head가 옮겨가도 원 H 관측과 원 서명 본문을 그대로 비교한다.
+- 예약 projection에 원래 생략된 hash는 검증된 원 H/journal에서 확인하고, 나중 projection에 있는 hash는 같은지 검사한다. 원 행·queue·이력·서명 입력을 바꾸지 않으며 손상된 journal proof는 거절한다.
+- 실제 H 세 형태와 기존 upload/legacy/2만 행 이관 포함132건 통과, 별도 proof 손상1건 통과·분석0. resolution/deferred·v1 ACK/remaining metadata 연결은 계속한다.
+
+## 2026-11-15 — H와 원 관측·event의 상관검사 공유
+
+- bindSelected가 H를 event_bound/sealed_history로 판정하는 기존 journal·hash·binding 비교를 순수 함수로 추출했다. 역사 H 읽기에서도 현재 queue alias를 원 참조로 바꿔치지 않고 같은 원 상관검사를 쓴다.
+- pure 비교와 실제 기존 예약→전송→재개2건 통과·분석0. 정상 상관검사 호출을 제거하면 event_bound 대신 sealed_history가 되어 기존 시험이 실패한다.
 
 ## 2026-11-15 — 4.3 사용 흔적과 frozen 검증 집합 분리
 

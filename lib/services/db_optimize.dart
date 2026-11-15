@@ -882,8 +882,10 @@ class DbOptimize {
     RawDetailUpsert? rawDetail,
     Map<String, Object?> rawFields = const {},
   }) async {
-    void pending(String reason) =>
-        DbOptimizeState.appendLog('$id 공유 준비가 필요해 개인 재파싱만 진행해요. ($reason)');
+    void pending(String reason) {
+      DbOptimizeState.appendLog('$id 공유 준비가 필요해 개인 재파싱만 진행해요.');
+      debugPrint('reparse_pending:$reason id=$id');
+    }
     try {
       final draft = await LocalCaptureDraft.beforeFetch(
         sharing: sharing,
@@ -948,7 +950,7 @@ class DbOptimize {
       // record failure remains an error/retry, not an unavailable-server skip.
       // No-selection/revocation/hold above are ordinary private-only saves.
       DbOptimizeState.appendLog(
-        '$id 공유 관측을 휴대폰에 기록하지 못해 이 신고의 재파싱을 다시 시도해야 해요. (${error.runtimeType})',
+        '$id 공유 관측을 휴대폰에 기록하지 못해 이 신고의 재파싱을 다시 시도해야 해요.',
       );
       rethrow;
     }

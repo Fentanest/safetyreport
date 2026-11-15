@@ -696,6 +696,121 @@ void main() {
       expect(result.frozenDigest, before.frozenDigest);
     },
   );
+  test(
+    'old DTO journal ACK is readable local history without inventing v3 body, receipt or signing proof',
+    () async {
+      await db.execute(
+        'CREATE TABLE source_journal(event_id TEXT PRIMARY KEY,ack_status TEXT,receipt_id TEXT,acked_at TEXT,projection_status TEXT,raw_event_json TEXT)',
+      );
+      final row = {
+        'event_id': 'old-journal',
+        'ack_status': 'accepted',
+        'receipt_id': '22222222-2222-4222-8222-222222222222',
+        'acked_at': '2026-10-01T00:00:00Z',
+        'projection_status': 'published',
+        'raw_event_json': null,
+      };
+      await db.insert('source_journal', row);
+      final before = await bytes(), snapshot = await inspect();
+      expect(snapshot.disposition, RecoveryFrozenDisposition.coherent);
+      expect(snapshot.frozenRequestCount, 0);
+      expect(
+        await readRecoveryFrozenSigningPayloads(db, snapshot).toList(),
+        isEmpty,
+      );
+      expect(await bytes(), before);
+      expect((await db.query('source_journal')).single, row);
+      await db.update('source_journal', {'receipt_id': 'broken'});
+      expect((await inspect()).disposition, RecoveryFrozenDisposition.invalid);
+    },
+  );
+  test(
+    'old v1 outbox request remains remoteUnknown with original journal, never definite non-receipt',
+    () async {
+      await db.execute(
+        'CREATE TABLE source_journal(event_id TEXT PRIMARY KEY,ack_status TEXT,receipt_id TEXT,acked_at TEXT,payload_json TEXT)',
+      );
+      await db.execute(
+        'CREATE TABLE outbox(event_id TEXT PRIMARY KEY,state TEXT,attempt_count INTEGER,last_request_id TEXT)',
+      );
+      await db.insert('source_journal', {
+        'event_id': 'old-journal',
+        'payload_json': '{"original":"dto"}',
+      });
+      await db.insert('outbox', {
+        'event_id': 'old-journal',
+        'state': 'in_flight',
+        'attempt_count': 1,
+        'last_request_id': 'original-request',
+      });
+      final before = await bytes(), snapshot = await inspect();
+      expect(snapshot.disposition, RecoveryFrozenDisposition.remoteUnknown);
+      expect(snapshot.frozenRequestCount, 0);
+      expect(snapshot.remoteUnknownCount, 1);
+      expect(await bytes(), before);
+      expect((await db.query('outbox')).single['state'], 'in_flight');
+    },
+  );
+  test(
+    'actual quarantine intent and explicit repair remain supported history without a new send',
+    () async {
+      final id = await seedBody(),
+          original = (await state.read(
+            'batch:00000000-0000-4000-8000-000000000001',
+          ))!;
+      final event = (original['events'] as List).single as Map;
+      await quarantineEntry(
+        state,
+        keyId: id,
+        body: original,
+        reason: 'original-local-hold',
+        sourceReportId: event['source_report_id'] as String,
+        rawSha256: (event['raw'] as Map)['sha256'],
+        supplementSha256: event['supplement_sha256'],
+        connectionId: original['connection_id'],
+        consentGrantId: original['consent_grant_id'],
+        writerEpoch: original['writer_epoch'],
+        observation: {'source_revision': 1},
+      );
+      final before = await db.query('v3_client_state'), held = await inspect();
+      expect(
+        held.disposition,
+        RecoveryFrozenDisposition.remoteUnknown,
+        reason: held.issues.map((e) => e.code).join(','),
+      );
+      expect(await db.query('v3_client_state'), before);
+      expect(await repairQuarantined(state, id), true);
+      final repaired = await inspect();
+      expect(
+        repaired.disposition,
+        RecoveryFrozenDisposition.remoteUnknown,
+        reason: repaired.issues.map((e) => e.code).join(','),
+      );
+      expect(await state.read('quarantined:$id'), isNotNull);
+      expect(await state.read('qbatch:$id'), original);
+    },
+  );
+  for (final marker in <String, Map<String, Object?>>{
+    'receipt_due_backfilled': {'v': 1},
+    'retry': {'after_ms': 1234},
+    'ownership_receipt_note': {'code': 'ownership_excluded', 'source': 'ack'},
+    'unavailable_exhausted:source': {
+      'source_id': 'source',
+      'retries': 3,
+      'at_ms': 1234,
+    },
+  }.entries) {
+    test(
+      'released ${marker.key} shape is positive local history, not an empty initialization sentinel',
+      () async {
+        await state.write(marker.key, marker.value);
+        final before = await bytes(), snapshot = await inspect();
+        expect(snapshot.disposition, RecoveryFrozenDisposition.coherent);
+        expect(snapshot.frozenRequestCount, 0);
+        expect(await bytes(), before);
+      },
+    );
+  }
   for (final address in [('', ''), ('old-scope', '')]) {
     test(
       'malformed empty state address $address is invalid even below scan lower bound',
@@ -764,7 +879,16 @@ void main() {
         ).write(key, {'original': 'retained-only'});
         final before = await bytes();
         final s = await inspect();
-        expect(s.disposition, RecoveryFrozenDisposition.unsupported);
+        expect(
+          s.disposition,
+          key.startsWith('capture_link:') ||
+                  key.startsWith('handoff:') ||
+                  key.startsWith('qguard:') ||
+                  key.startsWith('qintent:') ||
+                  key.startsWith('late_ack:')
+              ? RecoveryFrozenDisposition.invalid
+              : RecoveryFrozenDisposition.unsupported,
+        );
         expect(s.referenceIds, isNotEmpty);
         expect(await bytes(), before);
       },

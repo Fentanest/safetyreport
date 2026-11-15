@@ -1,14 +1,15 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
-import 'sharing_fixture.dart';
 import 'v3/normal_source_fixture.dart';
-import '../support/capture_judge.dart';
 
 class _Probe implements CommunityUploader {
   _Probe(this.run);
@@ -31,10 +32,14 @@ void main() {
     CommunityUploadHooks.wakeUpload = null;
     CommunityUploadHooks.wakeParticipatingUpload = null;
     CommunityUploadHooks.prepareCollectionUploadPump = null;
+    SyncEngine.openCommunityStoreForTest = null;
+    SyncEngine.projectNamespaceForTest = null;
+    SyncEngine.retryFileForTest = null;
   });
   test(
     'unassembled or unselected pump has no builder, upload or timer',
     () async {
+      SharedPreferences.setMockInitialValues({});
       var builds = 0;
       final controller = CommunityUploadController();
       controller.start(() async {
@@ -60,6 +65,28 @@ void main() {
       final f = NormalSourceFixture();
       await f.open();
       addTearDown(f.close);
+      await f.store.setMeta('db_incarnation', 'headless-pump-db');
+      await f.store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode({
+          'owner_id': f.scope.ownerId,
+          'dataset_key': f.scope.datasetKey,
+          'grant_id': f.scope.consentGrantId,
+          'local_dataset_id': f.scope.localDatasetId,
+          'db_incarnation': 'headless-pump-db',
+          'contributor_fingerprint': f.context['contributor_fingerprint'],
+          'connection_id': f.context['connection_id'],
+          'writer_epoch': f.context['writer_epoch'],
+          'revocation_revision': 0,
+        }),
+      );
+      f.sharing = SharingStatusService(
+        store: f.store,
+        serverCheck: () async => SharingServerDecision.allowed,
+      );
+      SyncEngine.openCommunityStoreForTest = () async => f.store;
+      SyncEngine.projectNamespaceForTest = f.scope.projectNamespace;
+      SyncEngine.retryFileForTest = File('${f.dir.path}/retry.json');
       final controller = CommunityUploadController();
       addTearDown(controller.stop);
       final rawStarted = Completer<void>(),
@@ -72,7 +99,7 @@ void main() {
         if (controller.isStarted) return;
         controller.start(
           () async => _Probe(() async {}),
-          sharing: AllowedSharing(),
+          sharing: f.sharing,
           buildParticipating: (permit) async => _Probe(() async {
             if (permit == null) return;
             original = permit;
@@ -100,7 +127,7 @@ void main() {
       CommunityUploadHooks.wakeUpload = (_) =>
           throw StateError('legacy fallback forbidden');
       await SyncOperationAdmission.runPersonal(
-        () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
+        () => SyncEngine.withCollectionUploadPump(() async {
           final lease = await f.store.leaseRow('personal_sync');
           // This is the normal store boundary's wake hook. The real permit comes
           // from the wrapper's FLOW owner, never a caller-created token.
@@ -118,7 +145,7 @@ void main() {
             reason: 'uploader acquires/renews/releases no extra personal lease',
           );
           expect(lateWrites, 0);
-        }),
+        }, sharing: f.sharing),
         null,
         openStore: () async => f.store,
       );

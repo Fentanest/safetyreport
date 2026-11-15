@@ -1,3 +1,7 @@
+import 'v3/normal_source_fixture.dart';
+import 'package:safetyreport/community/capture/local_capture_draft.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'sharing_fixture.dart';
 // 통합 검수(2026-09-26)에서 추가: 병렬 작업 사이에 비어 있던 계약 검사.
 // - observations.json 의 event_decisions 7건(2026-09-28: status_correction 발급 중단, server_completed 합성 없음)
@@ -230,32 +234,100 @@ void main() {
     );
   });
 
-  group('sync fail-closed (Sol H-01)', () {
-    for (final active in [false, true]) {
-      test(
-        'no community store (captureActive=$active) → CaptureStoreUnavailable before any personal save',
-        () async {
-          final retry = File(
-            '${Directory.systemTemp.path}/retry-${DateTime.now().microsecondsSinceEpoch}.json',
-          );
-          await expectLater(
-            SyncEngine.captureAndSaveDetail(
-              cNo: 'R1',
-              item: const {},
-              detail: const {},
-              trigger: 'realtime',
-              tracker: CaptureTracker(),
-              communityStore: null,
-              retryFile: retry,
-              projectNamespace: 'ns',
-              captureActive: active,
-            ),
-            throwsA(isA<CaptureStoreUnavailable>()),
-          );
-          expect(retry.existsSync(), isFalse, reason: '개인 저장 경로에 들어가지 않았다');
-        },
+  group('sync local capture boundary (D185/D212, retained H-01)', () {
+    late NormalSourceFixture f;
+    setUp(() async {
+      f = NormalSourceFixture();
+      await f.open();
+      await f.store.setMeta('db_incarnation', 'integration-capture-db');
+      await f.store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode({
+          'owner_id': f.scope.ownerId,
+          'dataset_key': f.scope.datasetKey,
+          'grant_id': f.scope.consentGrantId,
+          'local_dataset_id': f.scope.localDatasetId,
+          'db_incarnation': 'integration-capture-db',
+          'contributor_fingerprint': f.context['contributor_fingerprint'],
+          'connection_id': f.context['connection_id'],
+          'writer_epoch': f.context['writer_epoch'],
+          'revocation_revision': 0,
+        }),
       );
-    }
+    });
+    tearDown(() => f.close());
+    final detail = <String, dynamic>{
+      'C_NO': 'R1',
+      'C_NOW': 10,
+      'STTEMNT_NO': 'SPP-2611-00000001',
+      'C_TITLE': '합성 신고',
+      'C_DATE': '2026-11-01',
+      'C_A_CONTENTS': '합성 내용',
+      'answers': [
+        {
+          'C_MANAGER_TYPE_NM': '수용',
+          'C_MANAGE_CONTENTS': '답변',
+          'C_MANAGE_ORG_NAME': '시험기관',
+          'C_DATE': '2026-11-02',
+        },
+      ],
+    };
+    Future<SavedDetail> save(LocalCaptureDraft draft, File retry) =>
+        SyncEngine.captureAndSaveDetail(
+          cNo: 'R1',
+          item: const {},
+          detail: detail,
+          envelope: {'result': detail},
+          trigger: 'realtime',
+          tracker: CaptureTracker(),
+          communityStore: null,
+          retryFile: retry,
+          rawFileDir: f.dir,
+          projectNamespace: f.scope.projectNamespace,
+          localDraft: draft,
+        );
+    test(
+      'known grant loses community store after fetch: no personal save or fake success',
+      () async {
+        final draft = await LocalCaptureDraft.beforeFetch(
+          sharing: SharingStatusService(store: f.store),
+          store: f.store,
+          projectNamespace: f.scope.projectNamespace,
+        );
+        expect(draft.hasKnownGrant, true);
+        final retry = File('${f.dir.path}/known-retry.json');
+        await expectLater(
+          save(draft, retry),
+          throwsA(isA<CaptureStoreUnavailable>()),
+        );
+        expect(await f.personal.query('reports'), isEmpty);
+        expect(await f.personal.query('report_detail_raw'), isEmpty);
+        expect(await f.store.db.query('source_journal'), isEmpty);
+        expect(retry.existsSync(), false);
+      },
+    );
+    test(
+      'unselected private observation needs no community store and produces no shared record',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final draft = await LocalCaptureDraft.beforeFetch(
+          sharing: SharingStatusService(),
+          store: null,
+          projectNamespace: f.scope.projectNamespace,
+        );
+        expect(draft.hasKnownGrant, false);
+        final retry = File('${f.dir.path}/private-retry.json');
+        final saved = await save(draft, retry);
+        expect(saved.rawReady, true);
+        expect(saved.capture, isNull);
+        expect(saved.sharingPending, false);
+        expect(await LocalDbService.getReport('R1'), isNotNull);
+        expect(await f.personal.query('report_detail_raw'), hasLength(1));
+        expect(await f.store.db.query('source_journal'), isEmpty);
+        expect(await f.store.db.query('outbox'), isEmpty);
+        expect(await CaptureRetryStore.captureRetryIds(retry), isEmpty);
+      },
+    );
   });
 
   group('deletion request order (Sol 2차 H-03a)', () {
@@ -451,7 +523,8 @@ void main() {
         );
 
         var sends = 0;
-        final uploader = CommunityUploader(sharing: AllowedSharing(),
+        final uploader = CommunityUploader(
+          sharing: AllowedSharing(),
           gate: _AlwaysFresh(),
           tokens: _Tok(),
           appMode: () async => AppMode.standalone,

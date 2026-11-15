@@ -93,6 +93,7 @@ class V3Upload {
 
   /// D88 reupload floors for this run (source key -> minimum source revision).
   Map<String, OwnershipOwedReupload> _reuploadOwed = const {};
+  RetiredProductOrigins? _retiredOrigins;
 
   Future<Map<String, Object?>> event(
     Map<String, Object?> rawEvent, {
@@ -227,6 +228,11 @@ class V3Upload {
     final oldId = (h?['event'] as Map?)?['event_id'];
     final repaired =
         oldId is String && await state.read('repair:$oldId') != null;
+    final foreignOrigin =
+        oldId is String &&
+        !(_retiredOrigins ??= await RetiredProductOrigins.read(
+          state,
+        )).allows(oldId);
     // An owed re-read (award_to_b) needs a FRESH event (new event_id) at a
     // revision >= the requirement, once per requirement revision. A prior
     // rejected event of equal content must not be replayed. After that, the
@@ -237,6 +243,7 @@ class V3Upload {
     final owedMarker = owed == null ? null : 'reupload_event:${owed.token}';
     final needsFresh = owed != null && await state.read(owedMarker!) == null;
     if (!repaired &&
+        !foreignOrigin &&
         !needsFresh &&
         candidate?['_lineage_changed'] != true &&
         h != null &&
@@ -410,6 +417,7 @@ class V3Upload {
           journalEvidence: (_) async => evidence,
           legacyCurrent: legacyCurrent,
         ).._reuploadOwed = _reuploadOwed;
+        selector._retiredOrigins = _retiredOrigins;
         Map<String, Object?> e;
         try {
           e = await selector.event(
@@ -482,6 +490,7 @@ class V3Upload {
           journalEvidence: (_) async => evidence,
           legacyCurrent: authority.current,
         ).._reuploadOwed = _reuploadOwed;
+        selector._retiredOrigins = _retiredOrigins;
         return selector._selectAndLink(
           input,
           observations,
@@ -644,6 +653,7 @@ class V3Upload {
     }
     final result = V3UploadResult();
     final retiredOrigins = await RetiredProductOrigins.read(state);
+    _retiredOrigins = retiredOrigins;
     bool eventAllowed(String id) => retiredOrigins.allows(id);
     if (ownershipHold != null) {
       // Upload restriction does not hide already stored ACK/receipt evidence.
@@ -1289,6 +1299,12 @@ class V3Upload {
           );
           if (decision.kind != 'resend') continue;
           await fence();
+          if (body['purpose'] == 'campaign' ||
+              body['campaign_generation'] != null ||
+              body['manifest_version'] != null) {
+            result['waiting'] = result['waiting']! + 1;
+            continue;
+          }
           ack = await api.post('community-ingest-v3', body, compressed: true);
           try {
             validateV3Ack(ack, body, v3HashForRequest(body));

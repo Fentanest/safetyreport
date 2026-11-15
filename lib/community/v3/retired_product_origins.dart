@@ -24,10 +24,14 @@ class RetiredProductOrigins {
         WHEN key GLOB 'campaign_target:*' THEN json_extract(value,'\$.event_id')
         WHEN key GLOB 'head:campaign:*' THEN json_extract(value,'\$.event.event_id')
         WHEN key GLOB 'tracking:*' THEN substr(key,10)
+        WHEN key GLOB 'batch:*' THEN substr(key,7)
+        WHEN key GLOB 'renewal:*' THEN substr(key,9)
         ELSE substr(key,9) END event_id
-        FROM v3_client_state WHERE scope=? AND (
+        FROM (SELECT key,CASE WHEN json_valid(value) THEN value ELSE '{}' END value FROM v3_client_state WHERE scope=?) WHERE (
           key GLOB 'campaign_target_for:*' OR key GLOB 'campaign_target:*'
           OR key GLOB 'head:campaign:*'
+          OR (key GLOB 'batch:*' AND (json_extract(value,'\$.purpose')='campaign' OR json_extract(value,'\$.campaign_generation') IS NOT NULL OR json_extract(value,'\$.manifest_version') IS NOT NULL))
+          OR (key GLOB 'renewal:*' AND (json_extract(value,'\$.body.purpose')='campaign' OR json_extract(value,'\$.body.campaign_generation') IS NOT NULL OR json_extract(value,'\$.body.manifest_version') IS NOT NULL))
           OR (key GLOB 'tracking:*' AND (json_extract(value,'\$.purpose')='campaign'
             OR json_extract(value,'\$.campaign_generation') IS NOT NULL
             OR json_extract(value,'\$.manifest_version') IS NOT NULL))
@@ -58,9 +62,24 @@ class RetiredProductOrigins {
           ids.add(entry.key.substring(9));
         }
       }
+      for (final prefix in ['batch:', 'renewal:']) {
+        await for (final entry in v3Entries(state, prefix)) {
+          final body = prefix == 'batch:'
+              ? entry.value
+              : (entry.value['body'] as Map?)?.cast<String, Object?>();
+          if (body != null &&
+              (body['purpose'] == 'campaign' ||
+                  body['campaign_generation'] != null ||
+                  body['manifest_version'] != null)) {
+            ids.add(entry.key.substring(prefix.length));
+          }
+        }
+      }
       for (final entry in (await state.entries('receipt:')).entries) {
         if (entry.value['_head_namespace'] is String &&
-            (entry.value['_head_namespace'] as String).startsWith('campaign:')) {
+            (entry.value['_head_namespace'] as String).startsWith(
+              'campaign:',
+            )) {
           ids.add(entry.key.substring(8));
         }
       }

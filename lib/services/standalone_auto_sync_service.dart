@@ -1,5 +1,10 @@
 import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/sharing/sharing_status.dart';
+import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../community/diagnostics/runtime_diagnostics.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
+import 'file_storage.dart' show DatabaseStorageBusy;
+import 'db_failure.dart';
 import '../community/capture/local_capture_draft.dart';
 import 'server_error_message.dart';
 import 'dart:async';
@@ -378,10 +383,16 @@ class StandaloneAutoSyncService {
     } on SyncAdmissionDenied catch (e) {
       SyncEngine.emitLog(e.toString());
       return false;
-    } catch (_) {
-      SyncEngine.emitLog(
-        '휴대폰 저장소를 확인하지 못해 개별 동기화를 시작하지 않았어요. 대기 중인 신고는 그대로 남아 있어요.',
+    } catch (error) {
+      // Closed labels only: exception text can contain account IDs, paths or
+      // SQL. The original type family and known cause remain diagnosable.
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: _startFailureCode(error),
+        error: error,
       );
+      SyncEngine.emitLog(_startFailureMessage(error));
       try {
         await DbOptimize.notifySyncFinished();
       } catch (_) {}
@@ -399,6 +410,53 @@ class StandaloneAutoSyncService {
       }
     } catch (_) {}
     return started;
+  }
+
+  static String _startFailureCode(Object error) {
+    if (error is DatabaseException ||
+        error is FileSystemException ||
+        error is DatabaseStorageBusy) {
+      final kind = classifyDbFailure(error);
+      return kind == DbFailureKind.inUse || kind == DbFailureKind.locked
+          ? 'StorageWait'
+          : 'store_unavailable';
+    }
+    if (error is CaptureStoreUnavailable &&
+        const {
+          'local_capture_scope_unavailable',
+          'local_capture_origin_unavailable',
+        }.contains(error.message)) {
+      return 'preparation_unverified';
+    }
+    if (error is AuthFenceWait &&
+        const {
+          'auth_session_mismatch',
+          'transition_pending',
+          'preparation_unverified',
+          'store_unavailable',
+          'StorageWait',
+          'CapacityWait',
+        }.contains(error.code)) {
+      return error.code;
+    }
+    return 'unavailable';
+  }
+
+  static String _startFailureMessage(Object error) {
+    const retained = '대기 중인 신고는 그대로 남아 있어요.';
+    if (error is DatabaseException ||
+        error is FileSystemException ||
+        error is DatabaseStorageBusy) {
+      return switch (classifyDbFailure(error)) {
+        DbFailureKind.storageFull =>
+          '휴대폰 저장공간이 부족해 개별 확인을 시작하지 못했어요. 공간을 비운 뒤 다시 시도해 주세요. $retained',
+        DbFailureKind.inUse || DbFailureKind.locked =>
+          '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. $retained',
+        DbFailureKind.other =>
+          '${plainDbFailureCause(error)} 개별 확인을 시작하지 않았어요. 다시 시도해 주세요. $retained',
+      };
+    }
+    return '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. $retained';
   }
 
   /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
@@ -718,7 +776,6 @@ class StandaloneAutoSyncService {
           communityStore: community.store,
           retryFile: community.retryFile,
           projectNamespace: community.projectNamespace,
-          captureActive: localDraft.hasKnownGrant,
           localDraft: localDraft,
           isCancelled: () => SyncEngine.stopRequested,
         );

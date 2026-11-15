@@ -916,7 +916,6 @@ class RawBackfillRuntimeBackend
             projectNamespace: session.projectNamespace,
             // 상세 저장은 개인 저장만 한다(공유 범위 없음). 이 신고의 공유 이벤트는
             // 아래 enqueue가 고정 grant로 한 번만 만든다.
-            captureActive: false,
             isCancelled: () => !allowed(),
           ),
         );

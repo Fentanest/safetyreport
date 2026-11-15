@@ -150,7 +150,6 @@ void main() {
         communityStore: store,
         retryFile: retryFile,
         projectNamespace: _ns,
-        captureActive: true,
         localDraft: await LocalCaptureDraft.beforeFetch(
           sharing: sharing,
           store: store,

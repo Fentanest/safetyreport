@@ -501,7 +501,7 @@ Future<Map<String, Object?>?> v3JournalEvidence(
 String v3IntentPrefix(String guardKey) =>
     'qintent:${guardKey.substring('qguard:'.length)}:';
 
-Map<String, Object?> _barrier(String id, Map<String, Object?> marker) {
+Map<String, Object?> readV3QuarantineBarrier(String id, Map<String, Object?> marker) {
   final known = compactV3QuarantineMarker(marker);
   return {
     'source_report_id': known['source_report_id'],
@@ -532,14 +532,14 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
   for (final row in (await state.entries(v3IntentPrefix(guardKey))).values) {
     final id = row['quarantined_event_id'];
     if (id is String && await state.read('repair:$id') == null) {
-      out[id] = _barrier(id, row);
+      out[id] = readV3QuarantineBarrier(id, row);
     }
   }
   if (out.isEmpty &&
       guard != null &&
       guard['quarantined_event_id'] is String &&
       await state.read('repair:${guard['quarantined_event_id']}') == null) {
-    out[guard['quarantined_event_id'] as String] = _barrier(
+    out[guard['quarantined_event_id'] as String] = readV3QuarantineBarrier(
       guard['quarantined_event_id'] as String,
       guard,
     );
@@ -547,7 +547,7 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
   if (guard?['guard_version'] != 2) {
     final id = guard?['quarantined_event_id'];
     if (id is String && await state.read('repair:$id') == null) {
-      out.putIfAbsent(id, () => _barrier(id, guard!));
+      out.putIfAbsent(id, () => readV3QuarantineBarrier(id, guard!));
     }
     for (final entry in (await state.entries('quarantined:')).entries) {
       final marker = entry.value,
@@ -566,7 +566,7 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
         writerEpoch: marker['writer_epoch'],
       );
       if (key == guardKey && await state.read('repair:$id') == null) {
-        out[id] = {...?out[id], ..._barrier(id, marker)};
+        out[id] = {...?out[id], ...readV3QuarantineBarrier(id, marker)};
       }
     }
   }
@@ -800,7 +800,7 @@ Future<void> quarantineEntry(
           final floor = (await state.read('rev:$src'))?['max'];
           unresolved[keyId] = {
             ...?unresolved[keyId],
-            ..._barrier(keyId, exact),
+            ...readV3QuarantineBarrier(keyId, exact),
             'floor_revision': floor is int ? floor : null,
           };
         }

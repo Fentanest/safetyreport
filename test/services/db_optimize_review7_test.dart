@@ -10,6 +10,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/capture_retry_store.dart';
+import 'package:safetyreport/community/capture/local_capture_draft.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart'
+    show normalContributor;
 import 'package:safetyreport/community/capture/server_completed.dart'
     as completed;
 import 'package:safetyreport/community/community_store.dart';
@@ -257,6 +262,7 @@ void main() {
   });
 
   Future<OptimizeRunResult> runAll({
+    SharingStatusService? sharing,
     Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
     Function(String id)?
     fetchFn,
@@ -344,7 +350,13 @@ void main() {
       'cursor': ids.last,
       'done': true,
       'total': ids.length,
-      'stats': {'reused': 0, 'refetched': 0, 'changed': 0, 'events': 0, 'skipped': {}},
+      'stats': {
+        'reused': 0,
+        'refetched': 0,
+        'changed': 0,
+        'events': 0,
+        'skipped': {},
+      },
     });
     final seen = <String, String>{};
     final events = <String>[];
@@ -380,7 +392,9 @@ void main() {
       // 새 활동 없음(진행·답변 없음) — 일반 저장 경로를 탄다(7-2 넘김이 아님).
       final envelope = envelopeFor(id, cNow: 0, answerDate: null);
       return (
-        result: Map<String, dynamic>.from(envelope['result'] as Map<String, dynamic>),
+        result: Map<String, dynamic>.from(
+          envelope['result'] as Map<String, dynamic>,
+        ),
         envelope: envelope,
       );
     }
@@ -392,9 +406,14 @@ void main() {
     expect(result.finished, isTrue);
     // envelope 3회 재시도 뒤 같은 회차에서 다시 시도했으므로 3회 초과 호출이다.
     expect(calls[target]!, greaterThan(3));
-    expect((result.stats['skipped'] as Map).containsKey('fetch_failed'), isFalse);
     expect(
-      (result.stats['skipped'] as Map).containsKey(DbOptimize.retryExceededReason),
+      (result.stats['skipped'] as Map).containsKey('fetch_failed'),
+      isFalse,
+    );
+    expect(
+      (result.stats['skipped'] as Map).containsKey(
+        DbOptimize.retryExceededReason,
+      ),
       isFalse,
     );
     final meta = await DbOptimize.readMeta();
@@ -417,7 +436,9 @@ void main() {
       // 새 활동 없음(진행·답변 없음) — 일반 저장 경로를 탄다(7-2 넘김이 아님).
       final envelope = envelopeFor(id, cNow: 0, answerDate: null);
       return (
-        result: Map<String, dynamic>.from(envelope['result'] as Map<String, dynamic>),
+        result: Map<String, dynamic>.from(
+          envelope['result'] as Map<String, dynamic>,
+        ),
         envelope: envelope,
       );
     }
@@ -439,10 +460,13 @@ void main() {
     fetchOk(String id) async {
       final envelope = envelopeFor(id, cNow: 0, answerDate: null);
       return (
-        result: Map<String, dynamic>.from(envelope['result'] as Map<String, dynamic>),
+        result: Map<String, dynamic>.from(
+          envelope['result'] as Map<String, dynamic>,
+        ),
         envelope: envelope,
       );
     }
+
     final second = await runAll(fetchFn: fetchOk);
     expect(second.finished, isTrue);
     expect((await DbOptimize.readMeta())!['done'], isTrue);
@@ -481,10 +505,55 @@ void main() {
     try {
       final ids = ['90000001', '90000002'];
       await seedReports(ids);
+      const owner = '33333333-3333-4333-8333-333333333333';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('sharing_selected_v1', true);
+      await store.db.update('context', {
+        'contributor_fingerprint': normalContributor(owner),
+      }, where: 'id=1');
+      await store.setMeta('db_incarnation', 'reparse-deleted-db');
+      await store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode({
+          'owner_id': owner,
+          'dataset_key': 'ds1',
+          'contributor_fingerprint': normalContributor(owner),
+          'grant_id': '22222222-2222-4222-8222-222222222222',
+          'connection_id': '11111111-1111-4111-8111-111111111111',
+          'writer_epoch': 1,
+          'local_dataset_id': await store.localDatasetId(),
+          'db_incarnation': 'reparse-deleted-db',
+          'revocation_revision': 0,
+        }),
+      );
+      final sharing = SharingStatusService(
+        store: store,
+        serverCheck: () async => SharingServerDecision.allowed,
+      );
       for (final id in ids) {
-        await insertRaw(id, envelopeFor(id));
+        // Reparse is not a new government observation (D212). Its source is
+        // an actual earlier same-grant capture, not retrospectively labelled raw.
+        final envelope = envelopeFor(id);
+        final draft = await LocalCaptureDraft.beforeFetch(
+          sharing: sharing,
+          store: store,
+          projectNamespace: 'ns1',
+        );
+        await SyncEngine.captureAndSaveDetail(
+          cNo: id,
+          item: const {},
+          detail: Map<String, dynamic>.from(envelope['result'] as Map),
+          envelope: envelope,
+          trigger: 'sync',
+          tracker: CaptureTracker(),
+          communityStore: store,
+          retryFile: File('${tempRawDir.path}/reparse-retry.json'),
+          rawFileDir: tempRawDir,
+          projectNamespace: 'ns1',
+          localDraft: draft,
+        );
       }
-      final first = await runAll();
+      final first = await runAll(sharing: sharing);
       expect(first.finished, isTrue);
       final before = await journalCount(store);
       expect(before, greaterThan(0));
@@ -515,10 +584,14 @@ void main() {
         'total': ids.length,
         'stats': {},
       });
-      final second = await runAll();
+      final second = await runAll(sharing: sharing);
       expect(second.finished, isTrue);
       expect(await journalCount(store), before);
       expect(second.stats['events'] ?? 0, 0);
+      expect(
+        (await LocalDbService.getReport(target))!.processContent,
+        contains('처분이 불가'),
+      );
     } finally {
       await closeTestStore(store);
     }
@@ -636,8 +709,11 @@ void main() {
     });
     final result = await runAll();
     expect(result.finished, isTrue);
-    final after =
-        (await d.query('reports', where: 'ID = ?', whereArgs: [id])).single;
+    final after = (await d.query(
+      'reports',
+      where: 'ID = ?',
+      whereArgs: [id],
+    )).single;
     // 일반 저장과 같은 함수·같은 규칙으로 계산한 좌표가 반영된다.
     expect((after['위도'] as num).toDouble(), 37.5);
     expect((after['경도'] as num).toDouble(), 127.0);
@@ -684,11 +760,14 @@ void main() {
     expect(optimize.active, isFalse);
   });
 
-  testWidgets('7b. 표시줄은 error 를 작업 완료가 아닌 오류와 로그로 보인다', (
-    tester,
-  ) async {
+  testWidgets('7b. 표시줄은 error 를 작업 완료가 아닌 오류와 로그로 보인다', (tester) async {
     Widget host(Widget child) => MaterialApp(home: Scaffold(body: child));
-    DbOptimizeState.update(state: 'running', stage: 'running', total: 2, done: 0);
+    DbOptimizeState.update(
+      state: 'running',
+      stage: 'running',
+      total: 2,
+      done: 0,
+    );
     await tester.pumpWidget(host(const MaintenanceStatusBar()));
     await tester.pump();
     expect(find.byKey(const Key('maintenance-status-bar')), findsOneWidget);
@@ -727,20 +806,23 @@ void main() {
     final provider = ReportProvider();
     await provider.init();
     expect(provider.isInitialized, isTrue);
-    expect(await (await LocalDbService.db).getVersion(), LocalDbService.dbVersion);
+    expect(
+      await (await LocalDbService.db).getVersion(),
+      LocalDbService.dbVersion,
+    );
     expect(
       LocalDbService.upgradeLog.any((line) => line.contains('새 표 생성(스키마 18)')),
       isTrue,
     );
     expect(
-      LocalDbService.upgradeLog.any((line) => line.contains('보완 첨부 칸 추가(18→19)')),
+      LocalDbService.upgradeLog.any(
+        (line) => line.contains('보완 첨부 칸 추가(18→19)'),
+      ),
       isTrue,
     );
   });
 
-  testWidgets('8b. 시작 화면이 실제 시작 경로에서 업그레이드 표시를 보인다', (
-    tester,
-  ) async {
+  testWidgets('8b. 시작 화면이 실제 시작 경로에서 업그레이드 표시를 보인다', (tester) async {
     SharedPreferences.setMockInitialValues({});
     // init 을 부르지 않은 provider → 실제 시작 경로의 시작 화면.
     final provider = ReportProvider();
@@ -750,14 +832,11 @@ void main() {
         providers: [
           ChangeNotifierProvider<ReportProvider>.value(value: provider),
           ChangeNotifierProvider<CommunityGate>.value(value: gate),
-          ChangeNotifierProvider(
-            create: (_) => NotificationHistoryProvider(),
-          ),
+          ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
         ],
         child: SafetyReportApp(
-          serverVersionCheck: (_, _) async => ServerConnectionResult.ok(
-            normalizedUrl: 'http://test',
-          ),
+          serverVersionCheck: (_, _) async =>
+              ServerConnectionResult.ok(normalizedUrl: 'http://test'),
         ),
       ),
     );

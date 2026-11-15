@@ -1,3 +1,4 @@
+import '../cloud_availability.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import '../auth/auth_commit_fence.dart' show AuthExecutionContext;
 import '../sharing/sharing_status.dart';
@@ -720,16 +721,19 @@ class V3AppRuntime {
       owner: identity.owner,
       readSession: auth.externalAuthSession,
       participation: participation,
-      body: (writer) => _uploadNormal(
-        context,
-        version,
-        trigger,
-        writer: writer,
-        sharing: selected,
-        leaseOwner: leaseOwner,
-        fixedRunId: fixedRunId,
-        fixedRunScope: fixedRunScope,
-        legacyOriginVerifier: legacyOriginVerifier,
+      body: (writer) => CloudAvailability.withWriteExecutor(
+        writer.atomic,
+        () => _uploadNormal(
+          context,
+          version,
+          trigger,
+          writer: writer,
+          sharing: selected,
+          leaseOwner: leaseOwner,
+          fixedRunId: fixedRunId,
+          fixedRunScope: fixedRunScope,
+          legacyOriginVerifier: legacyOriginVerifier,
+        ),
       ),
     );
   }
@@ -744,7 +748,7 @@ class V3AppRuntime {
     String? fixedRunId,
     UploadRunSnapshot? fixedRunScope,
     LegacyOriginVerifier? legacyOriginVerifier,
-  }) async {
+  }) => V3Http.withNormalCloud(() async {
     final local = await store.localDatasetId();
     final scope = v3StateScope(
       owner: identity.owner,
@@ -1027,7 +1031,7 @@ class V3AppRuntime {
       });
     }
     return result;
-  }
+  });
 }
 
 /// Queue owed re-reads (`reupload_required`) through the normal source path.

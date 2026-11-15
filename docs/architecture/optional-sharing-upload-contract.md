@@ -98,3 +98,9 @@ D212: collector 내부의 continuation은 local 원 scope·자기 token만 검�
 모름이면 닫힌다("지금 서버로 보내도 되는가"에 대한 답).
 백그라운드 진입(`installSharingScopeForBackground`)도 같은 구분을 쓴다:
 미연동은 묻지 않고, 서버 장애는 `failed`로 다음 기회에 맡긴다.
+
+## 코드 대조 정정 — 남은 grant와 확인된 공유 거부
+
+최종 동의 origin은 역사 근거라 `AccessEvidence.reject` 뒤에도 행이 남을 수 있다. 그 행만으로 로컬 공유 관측을 만들면 알려진 철회 뒤의 journal이 생긴다. `UploadScope.validate`는 기존 공유 admission과 같은 `access_explicit_denial_v1` 존재를 원 tx에서 읽어 해당 draft만 `LocalDraftRevoked`로 보류한다. 개인 admission/개인 raw 저장은 계속한다. 새로운 거부 목록·서버 판정·HTTP는 만들지 않는다.
+
+이 규칙은 비활성 context의 빈 binding을 계정 충돌로 오인하지 않는 수리와 함께 적용된다. 일시 연결 실패의 inactive 행은 원 grant로 local pending 관측을 허용하지만, 확인된 공유 거부 행이 남아 있으면 journal/queue/witness0이다. fetch 전과 응답 중의 거부를 모두 재검사하며 DB 읽기 실패를 단순 거부/미선택으로 숨기지 않는다.

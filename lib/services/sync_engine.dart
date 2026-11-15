@@ -1062,7 +1062,6 @@ class SyncEngine {
               communityStore: community.store,
               retryFile: community.retryFile,
               projectNamespace: community.projectNamespace,
-              captureActive: localDraft.hasKnownGrant,
               localDraft: localDraft,
               isCancelled: () => _stopping,
             );
@@ -1593,7 +1592,6 @@ class SyncEngine {
     required CommunityStore? communityStore,
     required File retryFile,
     required String projectNamespace,
-    required bool captureActive,
     LocalCaptureDraft localDraft = const LocalCaptureDraft.none(),
     bool Function()? isCancelled,
   }) async {

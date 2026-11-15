@@ -99,6 +99,17 @@ class V3Http
         AttestationTransport,
         OwnershipAwareV3Api,
         OwnershipRulesV3Api {
+  static final _normalCloudRole = Object();
+
+  /// Transport role of an already admitted normal operation, including its
+  /// ownership/status preparation. This is not a writer or an auth permit.
+  static Future<T> withNormalCloud<T>(Future<T> Function() body) {
+    if (CloudAvailability.shared != null) {
+      CloudAvailability.requireWriteScope(CloudWriteRequirement.normalV3);
+    }
+    return runZoned(body, zoneValues: {_normalCloudRole: true});
+  }
+
   V3Http({
     required this.origin,
     required this.publicKey,
@@ -202,7 +213,7 @@ class V3Http
       'protocol': 1,
       if (context['connection_id'] != null)
         'connection_id': context['connection_id'],
-    });
+    }, cloudWriteRequirement: CloudWriteRequirement.normalV3);
     try {
       await gate.requireAllowed();
     } on OwnershipUploadHold {
@@ -261,9 +272,30 @@ class V3Http
     String route,
     Map<String, Object?> body, {
     bool compressed = false,
+    CloudWriteRequirement cloudWriteRequirement = CloudWriteRequirement.legacy,
   }) async {
+    // A status read used to admit a normal mutation is also a normal Cloud
+    // operation. Direct auth/status callers retain their explicit legacy mode.
+    final requirement =
+        Zone.current[_normalCloudRole] == true ||
+            route == 'community-ingest-v3' ||
+            route == 'community-ingest-v3/receipts' ||
+            (route.startsWith('community-ingest-v3/attestation/') &&
+                body['purpose'] == 'upload')
+        ? CloudWriteRequirement.normalV3
+        : cloudWriteRequirement;
+    if (CloudAvailability.shared != null) {
+      CloudAvailability.requireWriteScope(requirement);
+    }
     final cache = statusReads;
-    if (cache == null) return _post(route, body, compressed: compressed);
+    if (cache == null) {
+      return _post(
+        route,
+        body,
+        compressed: compressed,
+        requirement: requirement,
+      );
+    }
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
@@ -292,7 +324,12 @@ class V3Http
           connection: body['connection_id'] as String?,
           load: () async {
             try {
-              return await _post(route, body, compressed: compressed);
+              return await _post(
+                route,
+                body,
+                compressed: compressed,
+                requirement: requirement,
+              );
             } on V3Failure catch (e) {
               throw StatusReadError(
                 e,
@@ -336,7 +373,12 @@ class V3Http
     final changes = StatusReadCache.changesStatus(route);
     if (changes) cache.invalidate();
     try {
-      return await _post(route, body, compressed: compressed);
+      return await _post(
+        route,
+        body,
+        compressed: compressed,
+        requirement: requirement,
+      );
     } finally {
       if (changes) cache.invalidate();
     }
@@ -346,11 +388,13 @@ class V3Http
     String route,
     Map<String, Object?> body, {
     bool compressed = false,
+    required CloudWriteRequirement requirement,
   }) async {
-    final cloud = route == 'community-account/status'
+    final cloud =
+        requirement == CloudWriteRequirement.normalV3 ||
+            route == 'community-account/status'
         ? CloudAvailability.shared
         : null;
-    final observedWait = await cloud?.deadline();
     final kind = RoutePolicy.classify(route);
     if (kind == null) throw ArgumentError('route');
     if (route == 'community-ingest-v3') {
@@ -369,293 +413,303 @@ class V3Http
     );
     String? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
-      final abort = Completer<void>();
-      final packet = FrozenPacket(
-        kind: kind,
-        route: route,
-        body: body,
-        compressed: compressed,
-        abortTrigger: abort.future,
-        preparationStamp: body['request_id'] is String
-            ? (_stampByRequest[body['request_id']] ??
-                  (_pinsEvicted ? 'unknown-pin' : null))
-            : null,
+      final probe = http.Request(
+        'POST',
+        Uri.parse(
+          '${origin.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/$route',
+        ),
       );
-      // 1) every asynchronous preparation (current/token/401 token/budget
-      //    reservation), 2) the ownership write check, 3) ONE fenced,
-      //    synchronous commit: view check + bytes + budget consume + raw sink.
-      final prepared = await egress.prepareAttempt(
-        packet,
-        current: current,
-        token: token,
-        rejected: rejected,
-      );
-      final access = prepared.access;
-      if (_ownershipWrite(route, body)) {
-        try {
-          await _ownership()?.requireAllowed();
-        } on OwnershipUploadHold {
-          prepared.reservation.cancel();
-          throw const V3Failure(
-            'ownership_blocked',
-            retryable: false,
-            queueHold: true,
-            retryAfter: Duration(seconds: 60),
-          );
-        }
-      }
-      final headersReady = Completer<void>();
-      void abortRequest() {
-        if (!abort.isCompleted) abort.complete();
-      }
-
-      // Enroll BEFORE submit can enter its one raw sink. Header completion is
-      // not request completion: the same source Future owns the bounded body.
-      Future<({http.StreamedResponse response, List<int> bytes})>
-      rawStart() async {
-        try {
-          final response = await (await egress.submit(
-            packet,
-            prepared,
-          )).actualResponse;
-          headersReady.complete();
-          final bytes = <int>[];
-          await for (final chunk in response.stream) {
-            if (bytes.length + chunk.length > 1024 * 1024) {
-              throw const FormatException('response_too_large');
-            }
-            bytes.addAll(chunk);
-          }
-          return (response: response, bytes: bytes);
-        } catch (error, stack) {
-          if (!headersReady.isCompleted) {
-            headersReady.completeError(error, stack);
-          }
-          rethrow;
-        }
-      }
-
-      final headerWait = headersReady.future.timeout(
-        responseTimeout,
-        onTimeout: () {
-          abortRequest();
-          throw TimeoutException('response_headers_timeout', responseTimeout);
-        },
-      );
-      final execution = AuthExecutionContext.current;
-      final actual =
-          Future<({http.StreamedResponse response, List<int> bytes})>.sync(
-            () =>
-                execution == null ? rawStart() : execution.runActual(rawStart),
-          );
-      // Observe the ORIGINAL result even if headers/caller timed out before it
-      // could be awaited. This does not replace its value/error or settle it.
-      actual.then<void>(
-        (_) {},
-        onError: (Object error, StackTrace stack) {
-          if (!headersReady.isCompleted) {
-            headersReady.completeError(error, stack);
-          }
-        },
-      );
-      late final ({http.StreamedResponse response, List<int> bytes}) completed;
-      try {
-        await headerWait;
-        completed = await actual.timeout(
-          responseTimeout,
-          onTimeout: () {
-            abortRequest();
-            throw TimeoutException('response_body_timeout', responseTimeout);
-          },
+      final pass = await cloud?.admit(probe, requirement: requirement);
+      if (pass?.refusal != null) {
+        throw V3Failure(
+          'cloud_cooldown',
+          retryable: true,
+          httpStatus: cloud!.rateLimited ? 429 : 503,
+          retryAfter: Duration(
+            seconds:
+                int.tryParse(pass!.refusal!.headers['retry-after'] ?? '') ?? 45,
+          ),
         );
-      } catch (_) {
-        abortRequest();
-        prepared.reservation.cancel();
-        rethrow;
       }
-      final response = completed.response;
-      final responseBytes = completed.bytes;
-      if (response.statusCode == 401 && attempt == 0) {
-        statusReads?.invalidate();
-        rejected = access;
-        continue;
-      }
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        statusReads?.invalidate();
-      }
-      Object? value;
+      var rawOwnsPass = false;
       try {
-        value = jsonDecode(utf8.decode(responseBytes));
-      } on FormatException {
-        if (response.statusCode == 403) {
-          throw const V3Failure(
-            'http_403',
-            retryable: true,
-            queueHold: true,
-            httpStatus: 403,
-            retryAfter: Duration(seconds: 60),
-          );
-        }
-        throw const FormatException('response_invalid');
-      }
-      if (value is! Map) {
-        if (response.statusCode == 403) {
-          throw const V3Failure(
-            'http_403',
-            retryable: true,
-            queueHold: true,
-            httpStatus: 403,
-            retryAfter: Duration(seconds: 60),
-          );
-        }
-        throw const FormatException('response_invalid');
-      }
-      if (!await current()) {
-        throw const V3Failure('context_mismatch', retryable: false);
-      }
-      final controlSource = route == 'community-account/status'
-          ? OwnershipControlSource.status
-          : route.endsWith('/receipts')
-          ? OwnershipControlSource.receipts
-          : OwnershipControlSource.denial;
-      if ((route == 'community-account/status' ||
-              route.endsWith('/receipts') ||
-              response.statusCode == 403) &&
-          value.containsKey('account_upload')) {
-        try {
-          if (route == 'community-account/status') {
-            // Per-batch status keeps its fixed request sequence: it only fetches the
-            // snapshot to RELEASE a block. Refreshing an allowed account's lists
-            // is done by the uploader/background/gate entrances (and the card).
-            if (statusReads == null) {
-              await _ownership()?.acceptStatus(
-                value,
-                _ownershipSnapshot,
-                refreshWhileAllowed: false,
-              );
-            }
-          } else {
-            await _ownership()?.accept(value, controlSource);
-          }
-        } on FormatException {
-          if (response.statusCode != 403) {
+        final abort = Completer<void>();
+        final packet = FrozenPacket(
+          kind: kind,
+          route: route,
+          body: body,
+          compressed: compressed,
+          abortTrigger: abort.future,
+          preparationStamp: body['request_id'] is String
+              ? (_stampByRequest[body['request_id']] ??
+                    (_pinsEvicted ? 'unknown-pin' : null))
+              : null,
+        );
+        // 1) every asynchronous preparation (current/token/401 token/budget
+        //    reservation), 2) the ownership write check, 3) ONE fenced,
+        //    synchronous commit: view check + bytes + budget consume + raw sink.
+        final prepared = await egress.prepareAttempt(
+          packet,
+          current: current,
+          token: token,
+          rejected: rejected,
+        );
+        final access = prepared.access;
+        if (_ownershipWrite(route, body)) {
+          try {
+            await _ownership()?.requireAllowed();
+          } on OwnershipUploadHold {
+            prepared.reservation.cancel();
             throw const V3Failure(
-              'ownership_control_unavailable',
-              retryable: true,
+              'ownership_blocked',
+              retryable: false,
               queueHold: true,
               retryAfter: Duration(seconds: 60),
             );
           }
-          // An unrecognised 403 still keeps its original pending evidence.
         }
-      }
-      if (route == 'community-account/status' &&
-          (response.statusCode == 429 || response.statusCode == 503)) {
-        var hint = retryAfter(
-          response.headers['retry-after'],
-          cloud?.now() ?? DateTime.now(),
+        final headersReady = Completer<void>();
+        void abortRequest() {
+          if (!abort.isCompleted) abort.complete();
+        }
+
+        // Enroll BEFORE submit can enter its one raw sink. Header completion is
+        // not request completion: the same source Future owns the bounded body.
+        Future<({http.StreamedResponse response, List<int> bytes})>
+        rawStart() async {
+          rawOwnsPass = true;
+          var cloudHandled = false;
+          try {
+            final response = await (await egress.submit(
+              packet,
+              prepared,
+            )).actualResponse;
+            headersReady.complete();
+            final bytes = <int>[];
+            await for (final chunk in response.stream) {
+              if (bytes.length + chunk.length > 1024 * 1024) {
+                throw const FormatException('response_too_large');
+              }
+              bytes.addAll(chunk);
+            }
+            if (cloud != null && pass != null) {
+              cloudHandled = true;
+              await cloud.observeCompleted(pass, probe, response, bytes);
+            }
+            return (response: response, bytes: bytes);
+          } catch (error, stack) {
+            if (!cloudHandled && cloud != null && pass != null) {
+              await cloud.abandon(pass);
+            }
+            if (!headersReady.isCompleted) {
+              headersReady.completeError(error, stack);
+            }
+            rethrow;
+          }
+        }
+
+        final headerWait = headersReady.future.timeout(
+          responseTimeout,
+          onTimeout: () {
+            abortRequest();
+            throw TimeoutException('response_headers_timeout', responseTimeout);
+          },
         );
-        final error = value['error'];
-        if (error is Map) {
-          for (final field in ['retryAfterSeconds', 'retry_after_seconds']) {
-            final seconds = error[field];
-            if (seconds is num &&
-                seconds.isFinite &&
-                seconds >= 0 &&
-                seconds > (hint ?? 0)) {
-              hint = seconds.toDouble();
+        final execution = AuthExecutionContext.current;
+        final actual =
+            Future<({http.StreamedResponse response, List<int> bytes})>.sync(
+              () => execution == null
+                  ? rawStart()
+                  : execution.runActual(rawStart),
+            );
+        // Observe the ORIGINAL result even if headers/caller timed out before it
+        // could be awaited. This does not replace its value/error or settle it.
+        actual.then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            if (!headersReady.isCompleted) {
+              headersReady.completeError(error, stack);
+            }
+          },
+        );
+        late final ({http.StreamedResponse response, List<int> bytes})
+        completed;
+        try {
+          await headerWait;
+          completed = await actual.timeout(
+            responseTimeout,
+            onTimeout: () {
+              abortRequest();
+              throw TimeoutException('response_body_timeout', responseTimeout);
+            },
+          );
+        } catch (_) {
+          abortRequest();
+          prepared.reservation.cancel();
+          rethrow;
+        }
+        final response = completed.response;
+        final responseBytes = completed.bytes;
+        if (response.statusCode == 401 && attempt == 0) {
+          statusReads?.invalidate();
+          rejected = access;
+          continue;
+        }
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          statusReads?.invalidate();
+        }
+        Object? value;
+        try {
+          value = jsonDecode(utf8.decode(responseBytes));
+        } on FormatException {
+          if (response.statusCode == 403) {
+            throw const V3Failure(
+              'http_403',
+              retryable: true,
+              queueHold: true,
+              httpStatus: 403,
+              retryAfter: Duration(seconds: 60),
+            );
+          }
+          throw const FormatException('response_invalid');
+        }
+        if (value is! Map) {
+          if (response.statusCode == 403) {
+            throw const V3Failure(
+              'http_403',
+              retryable: true,
+              queueHold: true,
+              httpStatus: 403,
+              retryAfter: Duration(seconds: 60),
+            );
+          }
+          throw const FormatException('response_invalid');
+        }
+        if (!await current()) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        final controlSource = route == 'community-account/status'
+            ? OwnershipControlSource.status
+            : route.endsWith('/receipts')
+            ? OwnershipControlSource.receipts
+            : OwnershipControlSource.denial;
+        if ((route == 'community-account/status' ||
+                route.endsWith('/receipts') ||
+                response.statusCode == 403) &&
+            value.containsKey('account_upload')) {
+          try {
+            if (route == 'community-account/status') {
+              // Per-batch status keeps its fixed request sequence: it only fetches the
+              // snapshot to RELEASE a block. Refreshing an allowed account's lists
+              // is done by the uploader/background/gate entrances (and the card).
+              if (statusReads == null) {
+                await _ownership()?.acceptStatus(
+                  value,
+                  _ownershipSnapshot,
+                  refreshWhileAllowed: false,
+                );
+              }
+            } else {
+              await _ownership()?.accept(value, controlSource);
+            }
+          } on FormatException {
+            if (response.statusCode != 403) {
+              throw const V3Failure(
+                'ownership_control_unavailable',
+                retryable: true,
+                queueHold: true,
+                retryAfter: Duration(seconds: 60),
+              );
+            }
+            // An unrecognised 403 still keeps its original pending evidence.
+          }
+        }
+        statusReads?.observeControl(value);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          final e = value['error'] is Map ? value['error'] as Map : const {};
+          final code = e['code'];
+          final seconds =
+              int.tryParse(response.headers['retry-after'] ?? '') ??
+              (e['retry_after_seconds'] is int
+                  ? e['retry_after_seconds'] as int
+                  : 30);
+          final publicCode =
+              code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
+              ? code
+              : 'request_failed';
+          var definitiveOwnership = false;
+          if (response.statusCode == 403 &&
+              publicCode == 'ownership_blocked' &&
+              (!value.containsKey('ownership_block_version') ||
+                  value['ownership_block_version'] == 1) &&
+              e['request_id'] == body['request_id'] &&
+              body['request_id'] is String) {
+            try {
+              definitiveOwnership =
+                  AccountUploadControl.parse(value['account_upload']).blocked &&
+                  await _ownership()?.isCurrent() == true;
+            } on FormatException {
+              /* malformed/unknown denial never proves no storage */
             }
           }
-        }
-        await cloud?.failed(
-          statusCode: response.statusCode,
-          retryAfterSeconds: hint,
-        );
-      }
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        await cloud?.recovered(observedWait);
-      }
-      statusReads?.observeControl(value);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        final e = value['error'] is Map ? value['error'] as Map : const {};
-        final code = e['code'];
-        final seconds =
-            int.tryParse(response.headers['retry-after'] ?? '') ??
-            (e['retry_after_seconds'] is int
-                ? e['retry_after_seconds'] as int
-                : 30);
-        final publicCode =
-            code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
-            ? code
-            : 'request_failed';
-        var definitiveOwnership = false;
-        if (response.statusCode == 403 &&
-            publicCode == 'ownership_blocked' &&
-            (!value.containsKey('ownership_block_version') ||
-                value['ownership_block_version'] == 1) &&
-            e['request_id'] == body['request_id'] &&
-            body['request_id'] is String) {
-          try {
-            definitiveOwnership =
-                AccountUploadControl.parse(value['account_upload']).blocked &&
-                await _ownership()?.isCurrent() == true;
-          } on FormatException {
-            /* malformed/unknown denial never proves no storage */
+          if (response.statusCode == 403 &&
+              publicCode == 'ownership_refresh_required') {
+            await _ownership()?.markRefreshNeeded();
           }
+          final mode = attestationRetryMode(e['retry_mode']);
+          final rejectedSession = body['session_id'];
+          if (rejectedSession is String &&
+              uploadSessionRejected(
+                publicCode,
+                status: response.statusCode,
+                mode: mode,
+              )) {
+            // A marker is matched to the cached session under the issuance lease.
+            // A late denial for S0 cannot clear the newly issued S1.
+            await SecureAttestationPending.rejectUploadSession(rejectedSession);
+          }
+          throw V3ServerFailure._(
+            publicCode,
+            route: route,
+            requestId: body['request_id'] as String?,
+            requestDigest: route == 'community-ingest-v3'
+                ? v3HashForRequest(body)
+                : null,
+            serverTrace: e['request_id'] is String
+                ? e['request_id'] as String
+                : null,
+            definitiveOwnershipRejection: definitiveOwnership,
+            httpStatus: response.statusCode,
+            queueHold:
+                response.statusCode == 403 &&
+                !const {
+                  'signature_invalid',
+                  'upload_session_required',
+                  'upload_session_expired',
+                  'session_expired',
+                  'session_invalid',
+                  'attestation_required',
+                  'reattest_required',
+                }.contains(publicCode),
+            retryable:
+                e['retryable'] == true ||
+                response.statusCode == 429 ||
+                response.statusCode >= 500,
+            mode: attestationRetryMode(e['retry_mode']),
+            reason: publicAttestationReason(e['reason_code']),
+            retryAfter: Duration(
+              seconds: response.statusCode == 403
+                  ? seconds.clamp(60, 86400)
+                  : seconds.clamp(1, 86400),
+            ),
+          );
         }
-        if (response.statusCode == 403 &&
-            publicCode == 'ownership_refresh_required') {
-          await _ownership()?.markRefreshNeeded();
+        return value.cast<String, Object?>();
+      } finally {
+        if (!rawOwnsPass && cloud != null && pass != null) {
+          await cloud.abandon(pass);
         }
-        final mode = attestationRetryMode(e['retry_mode']);
-        final rejectedSession = body['session_id'];
-        if (rejectedSession is String &&
-            uploadSessionRejected(
-              publicCode,
-              status: response.statusCode,
-              mode: mode,
-            )) {
-          // A marker is matched to the cached session under the issuance lease.
-          // A late denial for S0 cannot clear the newly issued S1.
-          await SecureAttestationPending.rejectUploadSession(rejectedSession);
-        }
-        throw V3ServerFailure._(
-          publicCode,
-          route: route,
-          requestId: body['request_id'] as String?,
-          requestDigest: route == 'community-ingest-v3'
-              ? v3HashForRequest(body)
-              : null,
-          serverTrace: e['request_id'] is String
-              ? e['request_id'] as String
-              : null,
-          definitiveOwnershipRejection: definitiveOwnership,
-          httpStatus: response.statusCode,
-          queueHold:
-              response.statusCode == 403 &&
-              !const {
-                'signature_invalid',
-                'upload_session_required',
-                'upload_session_expired',
-                'session_expired',
-                'session_invalid',
-                'attestation_required',
-                'reattest_required',
-              }.contains(publicCode),
-          retryable:
-              e['retryable'] == true ||
-              response.statusCode == 429 ||
-              response.statusCode >= 500,
-          mode: attestationRetryMode(e['retry_mode']),
-          reason: publicAttestationReason(e['reason_code']),
-          retryAfter: Duration(
-            seconds: response.statusCode == 403
-                ? seconds.clamp(60, 86400)
-                : seconds.clamp(1, 86400),
-          ),
-        );
       }
-      return value.cast<String, Object?>();
     }
     throw const V3Failure('needs_auth', retryable: false);
   }
