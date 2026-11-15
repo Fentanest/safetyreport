@@ -58,6 +58,12 @@ class CommunityUploadHooks {
   /// 없을 때는 보낼 게 없다.
   static Future<void> Function()? resendFineEstimate;
 
+  /// Intentional "no resend in this configuration" marker. Assign this instead
+  /// of leaving [resendFineEstimate] null: null always means unwired and
+  /// [resendFineEstimateNow] throws. (Client mode never calls resend; if a
+  /// future configuration must express "none", it assigns this explicitly.)
+  static Future<void> resendFineEstimateNone() async {}
+
   /// T6 `onContributionsDeleted()` — 공유 자료 삭제 성공 뒤 확정된 표시 적용. 남은 표시가 없으면 true(Sol 4차 1).
   static Future<bool> Function()? onContributionsDeleted;
 
@@ -193,7 +199,9 @@ class CommunityUploadHooks {
         code: 'bootstrap_unavailable',
         method: 'resend_fine_estimate',
       );
-      return;
+      // Unwired resend must surface: a missing callback is a wiring bug, not
+      // a successful no-op. Intentional "none" assigns [resendFineEstimateNone].
+      throw StateError('resend_fine_estimate_unwired');
     }
     try {
       await fn();

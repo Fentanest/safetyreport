@@ -39,13 +39,35 @@ void main() {
       )
       .toList();
   test(
-    'missing resend wiring is unavailable, never a successful inactive result',
+    'missing resend wiring throws instead of silently succeeding',
     () async {
+      // Production wiring assigns a real callback at community_wiring.dart
+      // (CONTROL-owned, read-only here). Null means that wiring did not run:
+      // it must surface as a visible error, never a quiet success.
       CommunityUploadHooks.resendFineEstimate = null;
-      await CommunityUploadHooks.resendFineEstimateNow();
+      await expectLater(
+        CommunityUploadHooks.resendFineEstimateNow(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'resend_fine_estimate_unwired',
+          ),
+        ),
+      );
       expect(errors(), hasLength(1));
       expect(errors().single['code'], 'bootstrap_unavailable');
-    expect(errors().single['method_ref'], isA<String>());
+      expect(errors().single['method_ref'], isA<String>());
+    },
+  );
+  test(
+    'explicit none marker succeeds without diagnostics',
+    () async {
+      // Intentional "no resend" is a typed value, never null.
+      CommunityUploadHooks.resendFineEstimate =
+          CommunityUploadHooks.resendFineEstimateNone;
+      await CommunityUploadHooks.resendFineEstimateNow();
+      expect(errors(), isEmpty);
     },
   );
   test(
