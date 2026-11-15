@@ -62,6 +62,30 @@ void main() {
     },
   );
 
+  test(
+    'quarantine unfinished: no creation record is written before the fence refuses',
+    () async {
+      // OWNER's CreationScope.ensureForOpen writes the original creation record for a new file. The record
+      // family is F6 transfer evidence (OwnerTransferReader.creationRecordFamily), so it must not be created
+      // while the quarantine is unfinished: the fence comes before any write of the community family.
+      allowed = false;
+      final path = '${root.path}/community.db';
+      final scopeRoot = Directory('${root.path}/scope');
+      await expectLater(
+        CommunityStore.open(path: path, scopeRoot: scopeRoot.path),
+        throwsA(isA<TransferQuarantinePending>()),
+      );
+      expect(calls.first, 'dbResolve');
+      expect(calls, contains('transferCommunityOpenAllowed'));
+      expect(
+        scopeRoot.existsSync() ? scopeRoot.listSync(recursive: true) : const [],
+        isEmpty,
+        reason: 'no creation record family while the quarantine is unfinished',
+      );
+      expect(File(path).existsSync(), isFalse);
+    },
+  );
+
   test('quarantine finished: the open passes the fence', () async {
     allowed = true;
     final path = '${root.path}/community.db';

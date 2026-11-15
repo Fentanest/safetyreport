@@ -198,6 +198,9 @@ class CommunityStore {
     final resolved =
         path ?? p.join(await getDatabasesPath(), communityStoreFileName);
     final pending = _open.putIfAbsent(resolved, () async {
+      // F6 전송 격리가 끝나지 않았으면 이 묶음의 어떤 쓰기(원 생성 record, 끊긴 발행 이어하기,
+      // SQLite 파일)보다 먼저 거절한다. 원 생성 record 묶음도 전송 판정 근거다.
+      await DatabaseStorage.requireCommunityOpenAllowed(resolved);
       // openAppDatabase가 파일을 만들기 전에 선재 여부를 확정한다.
       // 없던 파일이면 먼저 원 생성 record를 확보한다(PREPARED persist 뒤에
       // 첫 파일 — 확보 못하면 시작하지 않는다).

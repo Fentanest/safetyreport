@@ -917,6 +917,27 @@ class DatabaseStorage {
     return scope == null ? open() : scope._observe(open);
   }
 
+  /// optlink-4.9.1 F6 (CREATION-SCOPE §6 T2/T3): while a transferred-in shared family is not fully quarantined
+  /// (unfinished manifest on disk, or this process's startup step did not finish), NO path — startup, screen or
+  /// background engine — opens the community store: it would read the copied files or create a second genesis.
+  ///
+  /// The community store calls this BEFORE any write of its family (the OWNER creation record, publication journal
+  /// recovery, the SQLite file): the creation record family is itself F6 transfer evidence. [_open] runs the same
+  /// check, so no open of `community.db` bypasses it. Throws [TransferQuarantinePending]; other stores are never
+  /// asked.
+  static Future<void> requireCommunityOpenAllowed(String path) async {
+    _listen();
+    await _requireCommunityOpenAllowed((await resolve(path)).path);
+  }
+
+  static Future<void> _requireCommunityOpenAllowed(String resolvedPath) async {
+    if (DatabaseStorage._native &&
+        p.basename(resolvedPath) == 'community.db' &&
+        await _call('transferCommunityOpenAllowed', const {}) != true) {
+      throw const TransferQuarantinePending();
+    }
+  }
+
   static Future<Database> _open(
     DatabaseFactory backend,
     String path, {
@@ -924,14 +945,7 @@ class DatabaseStorage {
   }) async {
     _listen();
     final resolved = await resolve(path);
-    // optlink-4.9.1 F6 (CREATION-SCOPE §6 T2/T3): while a transferred-in shared family is not fully quarantined
-    // (unfinished manifest on disk, or this process's startup step did not finish), NO path — startup, screen or
-    // background engine — opens the community store: it would read the copied files or create a second genesis.
-    if (DatabaseStorage._native &&
-        p.basename(resolved.path) == 'community.db' &&
-        await _call('transferCommunityOpenAllowed', const {}) != true) {
-      throw const TransferQuarantinePending();
-    }
+    await _requireCommunityOpenAllowed(resolved.path);
     final named = const {
       'standalone_reports.db',
       'standalone_reports_demo.db',
