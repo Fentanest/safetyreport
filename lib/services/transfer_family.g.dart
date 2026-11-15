@@ -66,3 +66,16 @@ const List<(String, bool)> transferSharedPrefsKeys = [
   ('user_action.last_scope.', true),
   ('v3_corr:', true),
 ];
+
+/// T-c shared catalog secure keys (every `secure:` catalog source): (key, isPrefix).
+const List<(String, bool)> transferSharedSecureKeys = [
+  ('community_connection_v1', false),
+  ('community_consent_history_v1:', true),
+  ('community_consumed_callback_v1', false),
+  ('community_pending_login_v1', false),
+  ('community_session_v1', false),
+  ('community_v3_attestation_pending', false),
+  ('community_v3_session_rejected_', true),
+  ('community_v3_session_wait_', true),
+  ('community_v3_upload_session', false),
+];

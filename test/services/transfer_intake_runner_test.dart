@@ -1,0 +1,244 @@
+// optlink-4.9.1 F6 T2/T3 startup step: call order against the native quarantine, raw key record, shared-only
+// key reset (personal untouched, D245), resume by phase, and failures surfaced (never folded).
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/transfer_family.g.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _channel = MethodChannel('com.fentanest.app_file_storage/files');
+const _id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+Map<String, Object?> _evidence({
+  Set<String> present = const {},
+  String decisive = 'absent',
+  Map<String, Object?> quarantine = const {
+    'state': 'none',
+    'id': null,
+    'phase': null,
+  },
+}) => {
+  'version': 1,
+  'sharedFiles': {
+    for (final f in transferSharedFiles)
+      f: present.contains(f)
+          ? {'state': 'present', 'bytes': 10}
+          : {'state': 'absent', 'bytes': null},
+  },
+  'decisive': {
+    'nativeControlFamily': decisive,
+    'ownerCreationRecord': decisive,
+    'attestationSequence': decisive,
+    'nativeWorkState': decisive,
+  },
+  'ledger': 'neverBound',
+  'cRowMismatch': 'absent',
+  'personalAccountChange': 'absent',
+  'quarantine': quarantine,
+  'sharedDbIncarnation': {
+    'state': 'absent',
+    'value': null,
+    'reason': 'noSharedDb',
+  },
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late List<String> calls;
+  late List<Map> args;
+  late Object? Function(String) answer;
+  setUp(() {
+    calls = [];
+    args = [];
+    answer = (_) => null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+          calls.add(call.method);
+          args.add(call.arguments as Map);
+          return answer(call.method);
+        });
+  });
+  tearDown(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, null),
+  );
+
+  TransferIntakeRunner runner() =>
+      TransferIntakeRunner(newId: () => _id, android: true);
+
+  test(
+    'CS25 copied shared files: begin → move → raw keys → reset shared keys only → complete',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'community_processing_identity_v1': 'old-phone',
+        'sharing_selected_v1': true,
+        'standaloneUsername': 'personal-kept',
+        'themeMode': 'dark',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        'community_session_v1': 's',
+        'community_consent_history_v1:acct': 'h',
+        'standalone_password': 'personal-secure-kept',
+      });
+      answer = (m) => m == 'transferEvidence'
+          ? _evidence(present: {'databases/community.db'})
+          : (m == 'transferQuarantineBegin' ? {'state': 'moving'} : null);
+      final out = await runner().run();
+      expect(out.failure, isNull, reason: "${out.failure}");
+      expect(out.communityAllowed, isTrue);
+      expect(out.decision, isA<TransferredIn>());
+      expect(calls, [
+        'transferEvidence',
+        'transferQuarantineBegin',
+        'transferQuarantineMove',
+        'transferQuarantineRecordKeys',
+        'transferQuarantineComplete',
+      ]);
+      expect(args[1]['content'], 'sharedFiles');
+      final recorded =
+          jsonDecode(utf8.decode(args[3]['keys'] as Uint8List)) as Map;
+      expect((recorded['prefs'] as Map).keys.toSet(), {
+        'community_processing_identity_v1',
+        'sharing_selected_v1',
+      });
+      expect((recorded['secure'] as Map).keys.toSet(), {
+        'community_session_v1',
+        'community_consent_history_v1:acct',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getKeys(), {
+        'standaloneUsername',
+        'themeMode',
+      }, reason: 'personal prefs untouched (D245)');
+      expect(await const FlutterSecureStorage().readAll(), {
+        'standalone_password': 'personal-secure-kept',
+      });
+    },
+  );
+
+  test(
+    'CS26 only shared prefs keys came along: keys-only quarantine (D248)',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'community_gate_cache_v1': '{}',
+        'appMode': 'standalone',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      answer = (m) => m == 'transferEvidence' ? _evidence() : null;
+      final out = await runner().run();
+      expect(
+        (out.decision as TransferredIn).content,
+        TransferContent.sharedPrefsKeysOnly,
+      );
+      expect(args[1]['content'], 'sharedPrefsKeysOnly');
+      expect((await SharedPreferences.getInstance()).getKeys(), {'appMode'});
+    },
+  );
+
+  test(
+    'same phone (a decisive store present): nothing is quarantined or reset',
+    () async {
+      SharedPreferences.setMockInitialValues({'community_gate_cache_v1': '{}'});
+      FlutterSecureStorage.setMockInitialValues({'community_session_v1': 's'});
+      answer = (m) => m == 'transferEvidence'
+          ? _evidence(present: {'databases/community.db'}, decisive: 'present')
+          : null;
+      final out = await runner().run();
+      expect(out.decision, isA<NotTransferred>());
+      expect(calls, ['transferEvidence']);
+      expect((await SharedPreferences.getInstance()).getKeys(), {
+        'community_gate_cache_v1',
+      });
+    },
+  );
+
+  test('CS29 resume while moving: same id, no second begin', () async {
+    SharedPreferences.setMockInitialValues({'community_gate_cache_v1': '{}'});
+    FlutterSecureStorage.setMockInitialValues({});
+    answer = (m) => m == 'transferEvidence'
+        ? _evidence(
+            decisive: 'present',
+            quarantine: {'state': 'inProgress', 'id': _id, 'phase': 'moving'},
+          )
+        : null;
+    await runner().run();
+    expect(calls, [
+      'transferEvidence',
+      'transferQuarantineMove',
+      'transferQuarantineRecordKeys',
+      'transferQuarantineComplete',
+    ]);
+    expect(args.skip(1).map((a) => a['id']).toSet(), {_id});
+  });
+
+  test(
+    'CS29 resume after keys were recorded: never records again, only resets and completes',
+    () async {
+      SharedPreferences.setMockInitialValues({'community_gate_cache_v1': '{}'});
+      FlutterSecureStorage.setMockInitialValues({});
+      answer = (m) => m == 'transferEvidence'
+          ? _evidence(
+              quarantine: {
+                'state': 'inProgress',
+                'id': _id,
+                'phase': 'keysRecorded',
+              },
+            )
+          : null;
+      await runner().run();
+      expect(calls, ['transferEvidence', 'transferQuarantineComplete']);
+      expect((await SharedPreferences.getInstance()).getKeys(), isEmpty);
+    },
+  );
+
+  test(
+    'a failing T3 step is surfaced: community stays closed, keys untouched, next start resumes',
+    () async {
+      SharedPreferences.setMockInitialValues({'community_gate_cache_v1': '{}'});
+      FlutterSecureStorage.setMockInitialValues({});
+      answer = (m) => switch (m) {
+        'transferEvidence' => _evidence(present: {'databases/community.db'}),
+        'transferQuarantineMove' => throw PlatformException(
+          code: 'FILE_STORAGE',
+        ),
+        _ => null,
+      };
+      final out = await runner().run();
+      expect(out.communityAllowed, isFalse);
+      expect(out.failure, isA<PlatformException>());
+      expect(calls.last, 'transferQuarantineMove');
+      expect((await SharedPreferences.getInstance()).getKeys(), {
+        'community_gate_cache_v1',
+      });
+    },
+  );
+
+  test(
+    'evidence read failure or malformed reply is never "not transferred"',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      answer = (_) => throw PlatformException(code: 'FILE_STORAGE');
+      final failed = await runner().run();
+      expect(failed.decision, isA<TransferUnresolved>());
+      expect(failed.communityAllowed, isFalse);
+      answer = (_) => {'version': 2};
+      final malformed = await runner().run();
+      expect(malformed.decision, isA<TransferUnresolved>());
+      expect(malformed.communityAllowed, isFalse);
+    },
+  );
+
+  test(
+    'iOS: the boundary is not established, nothing is decided or moved',
+    () async {
+      final out = await TransferIntakeRunner(android: false).run();
+      expect(out.decision, isA<TransferUnresolved>());
+      expect(calls, isEmpty);
+    },
+  );
+}

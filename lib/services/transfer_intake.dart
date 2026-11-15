@@ -43,6 +43,7 @@ class TransferEvidence {
     required this.personalAccountChange,
     required this.quarantine,
     this.quarantineId,
+    this.quarantinePhase,
     this.sharedDbIncarnation = const TransferIncarnation(
       TransferRead.absent,
       null,
@@ -68,6 +69,9 @@ class TransferEvidence {
   final TransferRead personalAccountChange;
   final TransferQuarantineState quarantine;
   final String? quarantineId;
+
+  /// For an in-progress quarantine: `moving` (files may still move) or `keysRecorded` (only key reset left).
+  final String? quarantinePhase;
   final TransferIncarnation sharedDbIncarnation;
 
   static const wireVersion = 1;
@@ -143,12 +147,22 @@ class TransferEvidence {
       'attestationSequence',
       'nativeWorkState',
     });
-    final quarantine = _object(top['quarantine'], const {'state', 'id'});
+    final quarantine = _object(top['quarantine'], const {
+      'state',
+      'id',
+      'phase',
+    });
     final qState = _enum(TransferQuarantineState.values, quarantine['state']);
     final qId = quarantine['id'];
+    final qPhase = quarantine['phase'];
     final qOk = switch (qState) {
-      TransferQuarantineState.none => qId == null,
-      _ => qId is String && _uuidLike(qId),
+      TransferQuarantineState.none => qId == null && qPhase == null,
+      TransferQuarantineState.complete =>
+        qId is String && _uuidLike(qId) && qPhase == null,
+      TransferQuarantineState.inProgress =>
+        qId is String &&
+            _uuidLike(qId) &&
+            (qPhase == 'moving' || qPhase == 'keysRecorded'),
     };
     if (!qOk) throw const FormatException('quarantine id');
     final inc = _object(top['sharedDbIncarnation'], const {
@@ -191,6 +205,7 @@ class TransferEvidence {
       ),
       quarantine: qState,
       quarantineId: qId as String?,
+      quarantinePhase: qPhase as String?,
       sharedDbIncarnation: TransferIncarnation(
         incState,
         incValue as String?,

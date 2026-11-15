@@ -351,7 +351,7 @@ void main() {
       'ledger': 'neverBound',
       'cRowMismatch': 'absent',
       'personalAccountChange': 'present',
-      'quarantine': {'state': 'none', 'id': null},
+      'quarantine': {'state': 'none', 'id': null, 'phase': null},
       'sharedDbIncarnation': {
         'state': 'present',
         'value': '0f8fad5b-d9cb-469f-a165-70867728950e',
@@ -444,11 +444,46 @@ void main() {
       },
     );
 
+    test('in-progress quarantine names its phase; other states carry none', () {
+      expect(
+        parse(
+          wire()
+            ..['quarantine'] = {
+              'state': 'inProgress',
+              'id': 'q-7',
+              'phase': 'keysRecorded',
+            },
+        )!.quarantinePhase,
+        'keysRecorded',
+      );
+      for (final bad in [
+        {'state': 'inProgress', 'id': 'q-7', 'phase': null},
+        {'state': 'inProgress', 'id': 'q-7', 'phase': 'complete'},
+        {'state': 'complete', 'id': 'q-7', 'phase': 'moving'},
+        {'state': 'none', 'id': null, 'phase': 'moving'},
+        {'state': 'none', 'id': null},
+      ]) {
+        expect(parse(wire()..['quarantine'] = bad), isNull, reason: '$bad');
+      }
+    });
+
     test('in-progress quarantine needs its id', () {
-      final w = wire()..['quarantine'] = {'state': 'inProgress', 'id': 'q-7'};
+      final w = wire()
+        ..['quarantine'] = {
+          'state': 'inProgress',
+          'id': 'q-7',
+          'phase': 'moving',
+        };
       expect(parse(w)!.quarantineId, 'q-7');
       expect(
-        parse(wire()..['quarantine'] = {'state': 'inProgress', 'id': null}),
+        parse(
+          wire()
+            ..['quarantine'] = {
+              'state': 'inProgress',
+              'id': null,
+              'phase': 'moving',
+            },
+        ),
         isNull,
       );
     });
@@ -476,9 +511,9 @@ void main() {
           'negative bytes': (w) =>
               ((w['sharedFiles'] as Map)[files.first] as Map)['bytes'] = -1,
           'unknown quarantine': (w) =>
-              w['quarantine'] = {'state': 'partial', 'id': null},
+              w['quarantine'] = {'state': 'partial', 'id': null, 'phase': null},
           'quarantine id without one': (w) =>
-              w['quarantine'] = {'state': 'none', 'id': 'q'},
+              w['quarantine'] = {'state': 'none', 'id': 'q', 'phase': null},
           'cRow bool': (w) => w['cRowMismatch'] = true,
         };
         mutations.forEach((name, mutate) {

@@ -1,0 +1,188 @@
+// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248): the startup step that decides T2 and runs T3.
+//
+// Runs in main() after the secure-storage readiness check and BEFORE any shared consumer (community task
+// registration, community store open, auth/product bootstrap). T2 is the pure decision in transfer_intake.dart
+// over native strict reads; T3 moves the shared family byte-for-byte into the no-backup quarantine (native,
+// manifest first), records the raw values of the shared catalog prefs/secure keys there, resets those keys and
+// marks the quarantine complete. Personal data/keys are never touched (D245). Nothing is deleted except the
+// shared keys after their raw values were durably recorded; nothing quarantined is ever read back as input.
+// A failure is never swallowed: it is returned so main keeps the community side closed for this session, and
+// the next start resumes the SAME quarantine (never a second genesis).
+import 'dart:convert';
+import 'dart:io' show Platform;
+
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../community/campaign/control/control_v2_transport.dart'
+    show controlV2NewNonce;
+import 'app_storage_scope.dart';
+import 'transfer_family.g.dart';
+import 'transfer_intake.dart';
+
+class TransferIntakeOutcome {
+  const TransferIntakeOutcome(this.decision, {this.failure});
+  final TransferDecision decision;
+
+  /// The T2 read or the T3 step that failed (kept as is; never folded into "not transferred").
+  final Object? failure;
+
+  /// False while a transfer quarantine could not finish: the community side stays closed this session.
+  bool get communityAllowed => failure == null;
+}
+
+class TransferIntakeRunner {
+  TransferIntakeRunner({
+    MethodChannel? channel,
+    FlutterSecureStorage? secure,
+    String Function()? newId,
+    bool? android,
+  }) : _channel =
+           channel ??
+           const MethodChannel('com.fentanest.app_file_storage/files'),
+       _secure =
+           secure ??
+           const FlutterSecureStorage(
+             aOptions: appSecureStorageOptions,
+             iOptions: appIosSecureStorageOptions,
+           ),
+       _newId = newId ?? controlV2NewNonce,
+       _android = android ?? Platform.isAndroid;
+
+  final MethodChannel _channel;
+  final FlutterSecureStorage _secure;
+  final String Function() _newId;
+  final bool _android;
+
+  static bool _matches(String key, List<(String, bool)> catalog) =>
+      catalog.any((e) => e.$2 ? key.startsWith(e.$1) : key == e.$1);
+
+  Future<TransferIntakeOutcome> run() async {
+    if (!_android) {
+      // CREATION-SCOPE §6 (F9): the iOS transfer boundary is not established; nothing is decided or moved.
+      return const TransferIntakeOutcome(
+        TransferUnresolved('ios_transfer_boundary_not_established'),
+      );
+    }
+    final SharedPreferences prefs;
+    final TransferRead keysRead;
+    try {
+      prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      keysRead =
+          prefs.getKeys().any((k) => _matches(k, transferSharedPrefsKeys))
+          ? TransferRead.present
+          : TransferRead.absent;
+    } catch (error) {
+      return TransferIntakeOutcome(
+        const TransferUnresolved('shared prefs keys read failed'),
+        failure: error,
+      );
+    }
+    final TransferEvidence? evidence;
+    try {
+      evidence = TransferEvidence.fromWire(
+        await _channel.invokeMethod<Object?>('transferEvidence', {
+          'sharedFiles': transferSharedFiles,
+        }),
+        expectedSharedFiles: transferSharedFiles,
+        sharedPrefsKeys: keysRead,
+      );
+    } catch (error) {
+      return TransferIntakeOutcome(
+        const TransferUnresolved('transfer evidence read failed'),
+        failure: error,
+      );
+    }
+    if (evidence == null) {
+      return TransferIntakeOutcome(
+        const TransferUnresolved('transfer evidence malformed'),
+        failure: const FormatException('transferEvidence'),
+      );
+    }
+    final decision = decideTransfer(evidence);
+    try {
+      switch (decision) {
+        case TransferredIn(:final route, :final content):
+          final id = _newId();
+          await _channel.invokeMethod<Object?>('transferQuarantineBegin', {
+            'id': id,
+            'route': route.name,
+            'content': content.name,
+            'sharedFiles': transferSharedFiles,
+          });
+          await _moveRecordReset(prefs, id);
+        case TransferResume(:final quarantineId):
+          if (evidence.quarantinePhase == 'moving') {
+            await _moveRecordReset(prefs, quarantineId);
+          } else {
+            // Raw values already recorded: only the key reset (idempotent) and completion are left.
+            await _resetKeys(prefs);
+            await _complete(quarantineId);
+          }
+        case NotTransferred() || TransferUnresolved():
+          break;
+      }
+    } catch (error) {
+      return TransferIntakeOutcome(decision, failure: error);
+    }
+    return TransferIntakeOutcome(decision);
+  }
+
+  Future<void> _moveRecordReset(SharedPreferences prefs, String id) async {
+    await _channel.invokeMethod<Object?>('transferQuarantineMove', {'id': id});
+    await _channel.invokeMethod<Object?>('transferQuarantineRecordKeys', {
+      'id': id,
+      'keys': Uint8List.fromList(
+        utf8.encode(jsonEncode(await _rawKeys(prefs))),
+      ),
+    });
+    await _resetKeys(prefs);
+    await _complete(id);
+  }
+
+  Future<void> _complete(String id) =>
+      _channel.invokeMethod<Object?>('transferQuarantineComplete', {'id': id});
+
+  /// T-c: the raw values of the shared catalog prefs and secure keys (never logged). A secure read failure is
+  /// not folded to empty: it propagates (T3 stays open and resumes next start).
+  Future<Map<String, Object?>> _rawKeys(SharedPreferences prefs) async {
+    final prefsValues = <String, Object?>{};
+    for (final k in prefs.getKeys().toList()..sort()) {
+      if (!_matches(k, transferSharedPrefsKeys)) continue;
+      final v = prefs.get(k);
+      prefsValues[k] = {
+        'type': switch (v) {
+          String() => 'string',
+          bool() => 'bool',
+          int() => 'int',
+          double() => 'double',
+          List() => 'stringList',
+          _ => throw StateError('shared_prefs_value_type'),
+        },
+        'value': v,
+      };
+    }
+    final secureAll = await _secure.readAll();
+    final secureValues = <String, Object?>{
+      for (final e
+          in (secureAll.entries.toList()
+            ..sort((a, b) => a.key.compareTo(b.key))))
+        if (_matches(e.key, transferSharedSecureKeys)) e.key: e.value,
+    };
+    return {'formatVersion': 1, 'prefs': prefsValues, 'secure': secureValues};
+  }
+
+  /// Removes ONLY the shared catalog keys; personal keys stay exactly as transferred (D245).
+  Future<void> _resetKeys(SharedPreferences prefs) async {
+    for (final k in prefs.getKeys().toList()) {
+      if (_matches(k, transferSharedPrefsKeys) && !await prefs.remove(k)) {
+        throw StateError('shared_prefs_reset_failed');
+      }
+    }
+    for (final k in (await _secure.readAll()).keys.toList()) {
+      if (_matches(k, transferSharedSecureKeys)) await _secure.delete(key: k);
+    }
+  }
+}

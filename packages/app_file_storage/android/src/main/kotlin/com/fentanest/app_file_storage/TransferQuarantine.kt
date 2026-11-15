@@ -174,9 +174,9 @@ object TransferQuarantine {
         val open = list.filter { it.getString("state") != "complete" }
         require(open.size <= 1) { "quarantine_multiple_open" }
         val quarantine = when {
-            open.isNotEmpty() -> JSONObject().put("state", "inProgress").put("id", open[0].getString("quarantineId"))
-            list.isNotEmpty() -> JSONObject().put("state", "complete").put("id", list.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId"))
-            else -> JSONObject().put("state", "none").put("id", JSONObject.NULL)
+            open.isNotEmpty() -> JSONObject().put("state", "inProgress").put("id", open[0].getString("quarantineId")).put("phase", open[0].getString("state"))
+            list.isNotEmpty() -> JSONObject().put("state", "complete").put("id", list.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId")).put("phase", JSONObject.NULL)
+            else -> JSONObject().put("state", "none").put("id", JSONObject.NULL).put("phase", JSONObject.NULL)
         }
         JSONObject()
             .put("version", 1)
