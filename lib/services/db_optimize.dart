@@ -87,13 +87,62 @@ class SaveTransient implements Exception {
 /// 사용자 화면·상태·영속 로그에는 쉬운 말만 둔다(D123). 원 오류 종류는
 /// 닫힌 runtime_diagnostics 분류(`error`)로만 기록한다(릴리스 난독화 대비).
 /// 판정 로직은 건드리지 않는다 — 문구·진단만.
-void _emitReparseDiag(String code, Object error) {
+void _emitReparseDiag(String code, [Object? error]) {
   RuntimeDiagnostics.emit(
     RuntimeDiagEvent.backgroundCheck,
     RuntimeDiagStage.error,
     code: code,
     error: error,
   );
+}
+
+/// 화면 로그에 싣는 note의 쉬운 말. 한글이 이미 있으면 그대로 두고, 알려진
+/// 닫힌 token은 뜻을 풀고, 모르는 값·원 예외 텍스트는 일반 문구로 바꾼다.
+/// tally 키·throw reason 등 판정·통계 값은 건드리지 않는다.
+String _reparseNoteKorean(String note) {
+  if (note.isEmpty || RegExp(r'[가-힣]').hasMatch(note)) return note;
+  if (note.startsWith('community_store_unavailable')) {
+    return '공유 저장소를 열지 못했어요';
+  }
+  if (note.startsWith('row_changed')) {
+    return '다른 곳에서 먼저 저장했어요';
+  }
+  switch (note) {
+    case 'local_reparse_record_failed':
+      return '재파싱 기록을 못 했어요';
+    case 'personal_saved_sharing_mark_pending':
+      return '공유 확인은 다음에 다시 해요';
+    case 'fetch_failed':
+    case 'fetch_failed_retryable':
+    case 'fetch_failed_permanent':
+    case 'fetch_failed_auth':
+      return '다시 받아오지 못했어요';
+    case 'missing_result':
+      return '받은 내용이 비어 있어요';
+    case 'timeout':
+      return '시간이 초과됐어요';
+    case 'not_found':
+      return '서버에서 찾을 수 없어요';
+    case 'skipped':
+      return '건너뛰었어요';
+    default:
+      return '저장을 못 했어요';
+  }
+}
+
+/// 위 note에 대응하는 진단 code(허용 어휘만).
+String _reparseNoteCode(String note) {
+  if (note.startsWith('community_store_unavailable')) {
+    return 'store_unavailable';
+  }
+  switch (note) {
+    case 'personal_saved_sharing_mark_pending':
+      return 'pending';
+    case 'not_found':
+      return 'skipped';
+    default:
+      return 'failed';
+  }
 }
 
 /// lease 대기 중 중지·DB 닫기 — 라운드를 멈추라는 내부 신호(오류 아님).
@@ -734,15 +783,11 @@ class DbOptimize {
                 ? await openStoreForTest!()
                 : await CommunityStore.open());
     } catch (e) {
-      DbOptimizeState.appendLog(
-        '${report.id} 저장 실패(community_store_unavailable)',
-      );
-      throw SaveTransient('community_store_unavailable: $e');
+      DbOptimizeState.appendLog('${report.id} 공유 저장소를 열지 못했어요.');
+      throw SaveTransient('community_store_unavailable', cause: e);
     }
     if (store == null) {
-      DbOptimizeState.appendLog(
-        '${report.id} 저장 실패(community_store_unavailable)',
-      );
+      DbOptimizeState.appendLog('${report.id} 공유 저장소를 열지 못했어요.');
       throw SaveTransient('community_store_unavailable');
     }
     final leaseStore = store;
@@ -750,7 +795,7 @@ class DbOptimize {
         ? Map<String, Object?>.from(preRead)
         : await LocalDbService.readReparseBase(report.id);
     if (base == null) {
-      DbOptimizeState.appendLog('${report.id} 건너뜀(no_report)');
+      DbOptimizeState.appendLog('${report.id} 휴대폰에 내용이 없어 건너뛰었어요.');
       throw ReparseSkipped('no_report');
     }
     CaptureResult? cap;
@@ -834,8 +879,8 @@ class DbOptimize {
         }
       }
     } on ReparseSkipped catch (e) {
-      final reason = e.reason.isEmpty ? 'skipped' : e.reason;
-      DbOptimizeState.appendLog('${report.id} 건너뜀($reason)');
+      DbOptimizeState.appendLog('${report.id} 건너뛰었어요.');
+      _emitReparseDiag('skipped', e);
       rethrow;
     } on ReparseConflict {
       rethrow;
@@ -1108,6 +1153,7 @@ class DbOptimize {
     }
 
     void recordTransient(String reportId, String note) {
+      final text = _reparseNoteKorean(note);
       final count = (attempts[reportId] ?? 0) + 1;
       attempts[reportId] = count;
       if (count >= maxRetryAttempts) {
@@ -1119,11 +1165,11 @@ class DbOptimize {
         }
         DbOptimizeState.appendLog(
           '$reportId 보류(일시 실패가 계속돼 다음 회차에 다시 시도해요'
-          '${note.isEmpty ? '' : ': $note'})',
+          '${text.isEmpty ? '' : ': $text'})',
         );
       } else {
         DbOptimizeState.appendLog(
-          '$reportId 일시 실패($note), 나중에 다시 시도해요($count/$maxRetryAttempts)',
+          '$reportId 일시 실패($text), 나중에 다시 시도해요($count/$maxRetryAttempts)',
         );
       }
     }
@@ -1138,7 +1184,13 @@ class DbOptimize {
     /// 처리 완료로 세지 않는다 — 보류에 남겨 다음 회차에 다시 시도한다.
     void carryNext(String reportId, String note) {
       holds.add(reportId);
-      DbOptimizeState.appendLog('$reportId 다음 회차에 다시 시도해요($note)');
+      final concurrent = note.startsWith('row_changed');
+      DbOptimizeState.appendLog(
+        concurrent
+            ? '$reportId 다른 곳에서 먼저 저장해 다음 회차에 다시 시도해요.'
+            : '$reportId 다음 회차에 다시 시도해요.',
+      );
+      _emitReparseDiag(concurrent ? 'Stale' : 'deferred');
     }
 
     Future<void> writeProgress(String cursorId) => writeMeta({
@@ -1169,7 +1221,7 @@ class DbOptimize {
       final base = await LocalDbService.readReparseBase(reportId);
       if (base == null) {
         tally(skipped: 'no_report');
-        DbOptimizeState.appendLog('$reportId 건너뜀(no_report)');
+        DbOptimizeState.appendLog('$reportId 휴대폰에 내용이 없어 건너뛰었어요.');
         recordResolved(reportId);
         return 'resolved';
       }
@@ -1178,7 +1230,7 @@ class DbOptimize {
         final result = envelope['result'];
         if (result is! Map<String, dynamic>) {
           tally(skipped: 'result_not_object');
-          DbOptimizeState.appendLog('$reportId 건너뜀(result 없음)');
+          DbOptimizeState.appendLog('$reportId 받은 내용이 없어 건너뛰었어요.');
           recordResolved(reportId);
           return 'resolved';
         }
@@ -1221,7 +1273,8 @@ class DbOptimize {
         } on _OptimizeStop {
           rethrow;
         } on SaveTransient catch (e) {
-          recordTransient(reportId, '저장 실패(${e.note})');
+          _emitReparseDiag(_reparseNoteCode(e.note), e.cause ?? e);
+          recordTransient(reportId, e.note);
           return 'deferred';
         }
         recordResolved(reportId);
@@ -1249,19 +1302,21 @@ class DbOptimize {
         );
         DbOptimizeState.appendLog(
           '로그인이 필요해서 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 이어서 해요'
-          '${fetched.note.isEmpty ? '' : ': ${fetched.note}'})',
+          "${fetched.note.isEmpty ? '' : ': ${_reparseNoteKorean(fetched.note)}'})",
         );
         return 'auth';
       }
       if (fetched.outcome == 'permanent') {
         tally(skipped: 'not_found');
         DbOptimizeState.appendLog(
-          '$reportId 건너뜀(not_found${fetched.note.isEmpty ? '' : ': ${fetched.note}'})',
+          '$reportId 서버에서 찾을 수 없어 건너뛰었어요'
+          "${fetched.note.isEmpty ? '' : '(${_reparseNoteKorean(fetched.note)})'}",
         );
         recordResolved(reportId);
         return 'resolved';
       }
       if (fetched.outcome == 'retryable') {
+        _emitReparseDiag('backoff');
         recordTransient(
           reportId,
           fetched.note.isEmpty ? 'fetch_failed' : fetched.note,
@@ -1269,6 +1324,9 @@ class DbOptimize {
         return 'deferred';
       }
       if (fetched.outcome != 'ok' || fetched.envelope == null) {
+        _emitReparseDiag(
+          fetched.outcome == 'retryable' ? 'backoff' : 'failed',
+        );
         recordTransient(
           reportId,
           fetched.note.isEmpty ? fetched.outcome : fetched.note,
@@ -1280,7 +1338,7 @@ class DbOptimize {
       final result = data['result'];
       if (result is! Map<String, dynamic>) {
         tally(skipped: 'result_not_object');
-        DbOptimizeState.appendLog('$reportId 건너뜀(result 없음)');
+        DbOptimizeState.appendLog('$reportId 받은 내용이 없어 건너뛰었어요.');
         recordResolved(reportId);
         return 'resolved';
       }
@@ -1312,7 +1370,8 @@ class DbOptimize {
         try {
           await StandalonePendingQueueStore.append([number]);
         } catch (e) {
-          recordTransient(reportId, '대기 목록에 올리지 못했어요($e)');
+          _emitReparseDiag('deferred', e);
+          recordTransient(reportId, '대기 목록에 올리지 못했어요');
           return 'deferred';
         }
         await markDrainDeferred();
@@ -1362,7 +1421,8 @@ class DbOptimize {
       } on _OptimizeStop {
         rethrow;
       } on SaveTransient catch (e) {
-        recordTransient(reportId, '저장 실패(${e.note})');
+        _emitReparseDiag(_reparseNoteCode(e.note), e.cause ?? e);
+        recordTransient(reportId, e.note);
         return 'deferred';
       }
       recordResolved(reportId);

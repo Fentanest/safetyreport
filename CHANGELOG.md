@@ -10,6 +10,13 @@
 - `upload_scope`의 active 문맥 null 충돌 규칙을 지키는 시험이 없어, 그 규칙을 빼는 변이가 살아남았다. `local_capture_draft`에 active null dataset_key 거절 시험을 추가해 변이가 실패하게 했다. 제품 코드 변경0.
 - 새 시험 포함 22건 통과·분석0. 변이는 /tmp 사본에서만 확인하고 지웠다.
 
+## 2026-11-15 — 최적화 처리 기록의 영문 메모를 쉬운 말로(진단은 허용 코드로)
+
+- `MaintenanceStatusBar`에 보이는 note 10여 곳의 영문 token·예외 원문을 쉬운 말로 바꿨다. 판정·통계 키(tally·throw reason·return)는 그대로다.
+- 건너뜀(no_report·result 없음·not_found)·일시 실패·다음 회차·보류 note를 한국어로, 원 token은 `runtime_diagnostics` 허용 code(`skipped`·`failed`·`pending`·`deferred`·`store_unavailable`·`Stale`·`backoff`) + 닫힌 종류로 옮겼다.
+- `SaveTransient` note의 `: $e` 원문·`대기 목록($e)` 원문을 제거하고 `cause`로 보존했다. lease 경합 note는 저장 실패로 전환되는 설계 그대로 둔다(두 줄 기록 유지).
+- 새 시험 8건 추가(수리 전 빨강 확인 — `local_db` 원문 보존·OWNER 영역은 손대지 않음). 관련 174건 통과·분석0.
+
 ## 2026-11-15 — 추정 재전송 미배선을 조용한 성공에서 드러나는 오류로
 
 - `resendFineEstimate` 콜백이 비어 있으면 진단 1건 뒤 조용히 반환하던 것을, 같은 진단을 남기고 `StateError(resend_fine_estimate_unwired)`를 던지도록 바꿨다. 배선이 빠지면 통합·운영에서 바로 드러난다.

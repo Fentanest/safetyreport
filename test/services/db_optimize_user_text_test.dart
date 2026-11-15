@@ -13,10 +13,59 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_api_error.dart';
+import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _ns = 'test-namespace';
+
+/// 일반 동기화의 목록 API 한 항목(상세 `result`는 별도).
+Map<String, dynamic> _envelopeFor(
+  String id, {
+  String seed = '',
+  int cNow = 10,
+}) => {
+  'resultCode': '0000',
+  'result': {
+    'C_NO': id,
+    'C_NAME': '홍길동$seed',
+    'C_EMAIL': 'a@b.c',
+    'C_PHONE': '01012345678',
+    'C_PHONE2': '010-1234-5678',
+    'C_ID': 'fixtureid1',
+    'C_NOW': cNow,
+    'C_A_CONTENTS':
+        '본 신고는 안전신문고 앱의 자동차·교통위반 메뉴로 접수된 신고입니다\n'
+        '* 차량번호 : 12가3456\n* 발생일자 : 2026-09-01\n* 발생시각 : 08:00\n신고합니다$seed',
+    'RN_ADRES': '서울특별시 강서구 마곡동 1',
+    'STTEMNT_NO': 'SPP-2512-$id',
+    'C_A_TITLE': '(자동차·교통위반) 신호위반',
+    'C_DATE': '2025-12-30 23:40:00',
+    'answers': [
+      {
+        'C_MANAGER_TYPE_NM': '수용',
+        'C_MANAGE_CONTENTS': '과태료 40,000원을 부과하였습니다.',
+        'C_MANAGE_ORG_NAME': '서울특별시 강서경찰서 교통과',
+        'C_MANAGE_MAN': '김담당',
+        'C_DATE': '2026-01-02',
+      },
+    ],
+  },
+};
+
+Future<void> _insertRaw(String id, Map<String, dynamic> envelope) async {
+  final prepared = prepareRawDetail(envelope);
+  final d = await LocalDbService.db;
+  await d.insert('report_detail_raw', {
+    'ID': id,
+    'raw_zlib': compressRawDetail(prepared.canonical),
+    'raw_sha256': prepared.sha256,
+    'raw_size': prepared.canonical.length,
+    'fetched_at': '2026-10-17T00:00:00.000Z',
+    'source': 'crawl',
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+}
 
 Report _reportFor(String id) => Report(
   id: id,
@@ -320,5 +369,229 @@ void main() {
     final restored = DbOptimizeState.jobForStatus();
     expect('${restored?['message']}', contains('다음에 다시 시도해요'));
     expect(_hasCodeName('${restored?['message']}'), isFalse);
+  });
+
+  test('철회된 관측의 건너뜀은 쉬운 말로, 종류는 진단에만 남는다', () async {
+    const id = '92000001';
+    await seedReport(id);
+    final base = await LocalDbService.readReparseBase(id);
+    await (await LocalDbService.db).delete('reports', where: 'ID = ?',
+        whereArgs: [id]);
+    Object? thrown;
+    try {
+      await DbOptimize.saveReparsed(
+        _reportFor(id),
+        '',
+        '기타',
+        openStore: () async => store,
+        preRead: base!,
+        sharing: sharing,
+      );
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown, isA<ReparseSkipped>());
+    final line = _logs().last;
+    expect(line, contains('건너뛰었어요'));
+    expect(_hasCodeName(line), isFalse);
+    final diags = _diags(diagLines);
+    expect(diags, hasLength(1));
+    expect(diags.single['code'], 'skipped');
+  });
+
+  test('lease 경합의 화면 줄은 쉬운 말로, 종류는 진단에만 남는다', () async {
+    // lease 경합은 저장 대기로 기록된 뒤 :834에서 일시 실패로 전환된다(서버와 같음).
+    // 화면에는 저장 대기 + 저장 실패 두 줄이 남고, lease token 자체는 나오지 않는다.
+    const id = '92000002';
+    await seedReport(id);
+    await _insertRaw(id, _envelopeFor(id));
+    DbOptimize.leaseWaitTimeout = Duration.zero;
+    DbOptimize.leaseWaitPollInterval = Duration.zero;
+    await store.acquireLease(
+      'personal_sync',
+      'text-test-holder',
+      const Duration(minutes: 5),
+    );
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => throw StateError('must not fetch'),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('다른 작업이 처리 중이라 다음에 다시 시도해요')),
+      isTrue,
+    );
+    expect(
+      lines.any((line) => line.contains('저장을 못 했어요')),
+      isTrue,
+    );
+    expect(
+      lines.any((line) => line.contains('일시 실패(재파싱 기록을 못 했어요)')),
+      isTrue,
+    );
+    for (final line in lines.where(
+      (l) => l.contains('다른 작업') || l.contains('저장을 못 했어요'),
+    )) {
+      expect(_hasCodeName(line), isFalse);
+    }
+    final diags = _diags(diagLines);
+    expect(diags, isNotEmpty);
+    expect(diags.every((d) => d['code'] == 'failed'), isTrue);
+  });
+
+  test('공유 저장소 실패의 화면 줄은 쉬운 말로, note에 예외문이 없다', () async {
+    const id = '92000003';
+    await seedReport(id);
+    await _insertRaw(id, _envelopeFor(id));
+    DbOptimize.openStoreForTest = () async => throw StateError('boom');
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => throw StateError('must not fetch'),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('공유 저장소를 열지 못했어요')),
+      isTrue,
+    );
+    for (final line in lines.where((l) => l.contains('공유 저장소'))) {
+      expect(_hasCodeName(line), isFalse);
+    }
+    final diags = _diags(diagLines);
+    expect(
+      diags.any(
+        (d) => d['code'] == 'store_unavailable' && d['error'] == 'state',
+      ),
+      isTrue,
+    );
+  });
+
+  test('동시 저장의 건너뜀은 쉬운 말로, 종류는 진단에만 남는다', () async {
+    const id = '92000004';
+    await seedReport(id);
+    await _insertRaw(id, _envelopeFor(id));
+    DbOptimize.captureForTest = (adapterInput, rid) async {
+      final d = await LocalDbService.db;
+      await d.update(
+        'reports',
+        {'답변일': '바뀜'},
+        where: 'ID = ?',
+        whereArgs: [rid],
+      );
+      return const CaptureResult(
+        eventId: null,
+        eventType: null,
+        eligible: true,
+        payloadSha256: 'p',
+        sourceRevision: null,
+      );
+    };
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => throw StateError('must not fetch'),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('다른 곳에서 먼저 저장해')),
+      isTrue,
+    );
+    for (final line in lines.where((l) => l.contains('다른 곳에서 먼저'))) {
+      expect(_hasCodeName(line), isFalse);
+    }
+    final diags = _diags(diagLines);
+    expect(diags.any((d) => d['code'] == 'Stale'), isTrue);
+  });
+
+  test('다시 받아오기 실패의 화면 줄은 쉬운 말로, 진단은 backed-off로 남는다',
+      () async {
+    const id = '92000005';
+    await seedReport(id);
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => throw StateError('boom'),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('다시 받아오지 못했어요')),
+      isTrue,
+    );
+    for (final line in lines.where((l) => l.contains('다시 받아오지'))) {
+      expect(_hasCodeName(line), isFalse);
+    }
+    final diags = _diags(diagLines);
+    expect(diags.any((d) => d['code'] == 'backoff'), isTrue);
+  });
+
+  test('서버에 없는 신고의 건너뜀은 쉬운 말로 남는다', () async {
+    const id = '92000006';
+    await seedReport(id);
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => throw const OfficialApiException(
+        operation: OfficialApiOperation.detail,
+        httpStatus: 404,
+        reportUnavailable: true,
+      ),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('서버에서 찾을 수 없어 건너뛰었어요')),
+      isTrue,
+    );
+    for (final line in lines.where((l) => l.contains('서버에서 찾을 수 없어'))) {
+      expect(_hasCodeName(line), isFalse);
+    }
+  });
+
+  test('내용 없는 신고의 건너뜀은 쉬운 말로 남는다', () async {
+    const id = '92000007';
+    await seedReport(id);
+    await _insertRaw(id, {'result': 'x'});
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => throw StateError('must not fetch'),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('받은 내용이 없어 건너뛰었어요')),
+      isTrue,
+    );
+  });
+
+  test('서버 한글 안내는 화면에 그대로 살린다', () async {
+    const id = '92000008';
+    await seedReport(id);
+    await DbOptimize.processAll(
+      sharing: sharing,
+      fetchFn: (_) async => (
+        result: <String, dynamic>{},
+        envelope: <String, dynamic>{'error': '서버 점검 중이에요'},
+      ),
+      interval: Duration.zero,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+    );
+    final lines = _logs();
+    expect(
+      lines.any((line) => line.contains('서버 점검 중이에요')),
+      isTrue,
+    );
   });
 }
