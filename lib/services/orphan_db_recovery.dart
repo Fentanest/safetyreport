@@ -1386,7 +1386,13 @@ class OrphanDbRecovery {
     return released;
   }
 
-  static final Set<String> _idleReruns = {};
+  /// owner|family → the token of the ONE pending idle wait (review round-2 P3-B: a nested reclaim may register
+  /// its own wait; the outer one only ever removes its own token).
+  static final Map<String, Object> _idleReruns = {};
+
+  /// The re-run after an idle event (test seam; production is [reclaim]).
+  @visibleForTesting
+  static Future<bool> Function(String family) rerunReclaim = reclaim;
 
   /// Review P3-3: a scope that is `busy` only because of other work on its family is settled again when that
   /// work ends — the helper wakes us (event, no polling, no time limit) and the same family reclaim runs once
@@ -1399,7 +1405,13 @@ class OrphanDbRecovery {
     int scope,
   ) {
     final key = '$owner|$family';
-    if (!_idleReruns.add(key)) return;
+    if (_idleReruns.containsKey(key)) return;
+    final token = Object();
+    _idleReruns[key] = token;
+    void release() {
+      if (identical(_idleReruns[key], token)) _idleReruns.remove(key);
+    }
+
     unawaited(() async {
       try {
         final r =
@@ -1408,15 +1420,15 @@ class OrphanDbRecovery {
                 )
                 as Map;
         if (r['hostId'] == host && r['idle'] == 'idle') {
-          _idleReruns.remove(key);
-          await reclaim(family);
+          release(); // before the re-run, so its own busy result may wait again
+          await rerunReclaim(family);
         }
       } catch (error) {
         final kind = ScopeSettleFailure.of(error);
         scopeSettleFailures[kind] = (scopeSettleFailures[kind] ?? 0) + 1;
         debugPrint('SR_RECLAIM idle_wait_failed (${kind.name})');
       } finally {
-        _idleReruns.remove(key);
+        release();
       }
     }());
   }

@@ -89,6 +89,7 @@ void main() {
   group('busy scope is re-settled when its family becomes idle', () {
     late ReceivePort helper;
     late Completer<void> idle;
+    late List<Completer<void>> idleWaits;
     late List<String> methods;
     late ReclaimClaims savedClaims;
     late SendPort? Function(String) savedLookup;
@@ -98,6 +99,7 @@ void main() {
         HelperExitObserver.portName,
       ); // helper alive, no exit record
       idle = Completer<void>();
+      idleWaits = [];
       methods = [];
       acquired = [];
       helper = ReceivePort()
@@ -119,7 +121,10 @@ void main() {
                 },
               });
             case 'srWhenScopeFamilyIdle':
-              await idle.future;
+              // The first wait answers when [idle] completes; later waits each get their own event.
+              final event = idleWaits.isEmpty ? idle : Completer<void>();
+              idleWaits.add(event);
+              await event.future;
               reply.send({
                 'result': {'hostId': 'abcdef12', 'idle': 'idle'},
               });
@@ -133,6 +138,10 @@ void main() {
       OrphanDbRecovery.claims = _CountingClaims(acquired);
     });
     tearDown(() {
+      OrphanDbRecovery.rerunReclaim = OrphanDbRecovery.reclaim;
+      for (final w in idleWaits) {
+        if (!w.isCompleted) w.complete();
+      }
       OrphanDbRecovery.lookupHelper = savedLookup;
       OrphanDbRecovery.claims = savedClaims;
       helper.close();
@@ -166,6 +175,43 @@ void main() {
         expect(acquired, [
           '/data/community.db',
         ], reason: 'the same family is reclaimed once more');
+      },
+    );
+
+    test(
+      'round-2 P3-B: a nested re-run keeps its own wait; no duplicate wait for the same owner/family',
+      () async {
+        Future<int> settle() => OrphanDbRecovery.debugSettleScopes(
+          _Receipts(() => StateError('must not finish while busy')),
+          const ReclaimClaim('claim', 'op'),
+          'owner',
+          '/data/community.db',
+          [
+            {'host': 'abcdef12', 'id': 7},
+          ],
+        );
+        // The re-run itself settles again and is still busy (the family got new work meanwhile).
+        OrphanDbRecovery.rerunReclaim = (_) async {
+          await settle();
+          return false;
+        };
+        await settle();
+        await pumpEventQueue();
+        expect(idleWaits, hasLength(1));
+        idle.complete();
+        await pumpEventQueue(times: 50);
+        expect(
+          idleWaits,
+          hasLength(2),
+          reason: 'the nested busy result registered its own wait',
+        );
+        await settle();
+        await pumpEventQueue();
+        expect(
+          idleWaits,
+          hasLength(2),
+          reason: 'that wait is still pending: no duplicate wait',
+        );
       },
     );
   });

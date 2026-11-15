@@ -186,6 +186,45 @@ void main() {
     },
   );
 
+  test(
+    'round-2 P3-C: a request queued behind the open transaction is part of the family work — wake only after it',
+    () async {
+      final path = '${root.path}/community.db';
+      final shared = await prepared(path);
+      final rid = await reserve(path);
+      final latch = Completer<void>(), started = Completer<void>();
+      final order = <String>[];
+      final untagged = shared.transaction((txn) async {
+        await txn.insert('t', {'v': 1});
+        started.complete();
+        await latch.future;
+      });
+      await started.future;
+      // Queued behind the transaction (non-transaction handler queue), not yet run.
+      final queued = shared
+          .rawQuery('SELECT COUNT(*) AS n FROM t')
+          .then((_) => order.add('queued'));
+      await pumpEventQueue();
+      expect(await settle(rid), 'busy');
+      // At the moment the helper wakes us, the family must really be idle (queued work included):
+      // settling right then is quiescent.
+      final idle = port
+          .invokeMethod<dynamic>('srWhenScopeFamilyIdle', {'scope': rid})
+          .then(
+            (r) async =>
+                order.add('idle:${(r as Map)['idle']}:${await settle(rid)}'),
+          );
+      await pumpEventQueue();
+      expect(order, isEmpty);
+      latch.complete();
+      await untagged;
+      await queued;
+      await idle;
+      expect(order, containsAll(['queued', 'idle:idle:quiescent']));
+      await shared.close();
+    },
+  );
+
   test('unknown rid is unknown, never quiescent', () async {
     expect(await settle(987654), 'unknown');
   });
