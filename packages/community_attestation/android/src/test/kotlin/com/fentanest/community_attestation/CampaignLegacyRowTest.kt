@@ -22,7 +22,7 @@ class CampaignLegacyRowTest {
         dbs.forEach {try {it.close()}catch(_:Exception){}}
         files.forEach {it.delete()}
     }
-    private fun seed(extra: Map<String, Any?> = emptyMap()):File {
+    private fun seed(extra: Map<String, Any?> = emptyMap(), business: Map<String, Int> = emptyMap()):File {
         val file=File.createTempFile("legacy-v275-",".db");files.add(file)
         val db=SQLiteDatabase.openOrCreateDatabase(file,null);dbs.add(db)
         for(t in listOf("control","intent","delivery","unit_retry"))db.execSQL("CREATE TABLE $t(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
@@ -31,6 +31,7 @@ class CampaignLegacyRowTest {
             "processEpoch" to uuid(),"health" to "Recovering","lastRecovery" to obj("participants" to 0L,"permits" to 0L,"barriers" to 0L))
         extra.forEach {(k,v) ->row.put(k,v)}
         db.execSQL("INSERT INTO control(id,body) VALUES(?,?)",arrayOf("1",row.toString()))
+        business.forEach {(table,n) ->repeat(n) {i ->db.execSQL("INSERT INTO $table(id,body) VALUES(?,?)",arrayOf("$table-$i",obj("id" to "$table-$i").toString()))}}
         db.close();dbs.remove(db)
         return file
     }
@@ -78,6 +79,28 @@ class CampaignLegacyRowTest {
             c.put("bootstrap",obj("id" to uuid()));it.v2Transaction {it.v2Write("control","1",c)}
         }
         assertTrue(status.isNull("legacyRow"))
+    }
+    @Test fun businessRowsAtFirstOpenReportNull() {
+        val status=statusOf(seed(business=mapOf("intent" to 1)))
+        assertTrue(status.isNull("legacyRow"))
+    }
+    private fun mutatedStatus(mutator:(JSONObject)->Unit):JSONObject {
+        return statusOf(seed()) {
+            val c=it.v2Read("control","1")!!
+            mutator(c);it.v2Transaction {it.v2Write("control","1",c)}
+        }
+    }
+    @Test fun currentBarrierActivityReportsNull() {
+        assertTrue(mutatedStatus {it.put("barrierGeneration",1)}.isNull("legacyRow"))
+    }
+    @Test fun resetInProgressReportsNull() {
+        assertTrue(mutatedStatus {it.put("resetState","InProgress")}.isNull("legacyRow"))
+    }
+    @Test fun activeDriverReportsNull() {
+        assertTrue(mutatedStatus {it.put("activeDriver",uuid())}.isNull("legacyRow"))
+    }
+    @Test fun plannerKeyReportsNull() {
+        assertTrue(mutatedStatus {it.put("planner",uuid())}.isNull("legacyRow"))
     }
     @Test fun bindFlipsLegacyRowToNullButKeepsFingerprint() {
         val file=seed()
