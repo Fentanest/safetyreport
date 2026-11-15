@@ -91,16 +91,17 @@ abstract final class CommunityAssembly {
     required CommunityStore store,
     required CommunityGate gate,
   }) async {
-    await installSharingScope(
-      store: store,
-      requireFreshSharing: () => gate.requireFresh(),
-    );
-    // 조립된 서비스를 wire에 넘긴다 — wire가 설치·bind·starter를 붙인다.
-    // (먼저 wire하면 service가 없어 bind·starter가 빠진다.)
+    // 판정 설치와 작업 배선(재전송·업로드·원문 보충 등)을 한 동기 구간에서 한다: wire가 넘겨받은
+    // 판정을 먼저 설치하고 이어서 hook을 붙인다(사이에 await 없음). 그래서 판정이 보이는 순간
+    // 공유 작업 연결도 끝나 있다 — 공유 작업 시작이 그 사이에 끼어 미연결 hook(예: 재전송의
+    // resend_fine_estimate_unwired)을 보는 순서가 없다.
     CommunityWiring.wire(
       communityGate: gate,
       store: store,
-      assembledSharingStatus: SharingScope.service,
+      assembledSharingStatus: assembleSharingStatus(
+        store: store,
+        requireFreshSharing: () => gate.requireFresh(),
+      ),
     );
     // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(store, start: true));

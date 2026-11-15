@@ -22,6 +22,7 @@ import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
@@ -341,5 +342,29 @@ void main() {
       isNotNull,
       reason: '붙인 뒤의 새 확인이 저장소에 서버 상태를 남겼다',
     );
+  });
+
+  // 통합 보고(재전송 미연결 throw 누수): 공유 작업 시작(startSharingWork)은 판정이 활성일 때만
+  // 재전송을 부른다. 판정 설치와 재전송 연결이 한 동기 구간이면 "판정은 보이는데 재전송은
+  // 미연결"인 순간이 없다 — 미연결 throw(resend_fine_estimate_unwired)가 날 순서가 없다.
+  test('the sharing judge becomes visible only together with the resend '
+      'wiring (no unwired window)', () async {
+    final store = await CommunityStore.open();
+    final gate = _Gate(store: store);
+    addTearDown(gate.dispose);
+    CommunityUploadHooks.resendFineEstimate = null;
+    addTearDown(() => CommunityUploadHooks.resendFineEstimate = null);
+    final assembling = CommunityAssembly.assembleSharing(
+      store: store,
+      gate: gate,
+    );
+    // 조립의 동기 구간이 끝난 지점(다른 작업이 끼어들 수 있는 첫 지점).
+    expect(SharingScope.service, isNotNull);
+    expect(
+      CommunityUploadHooks.resendFineEstimate,
+      isNotNull,
+      reason: '판정이 보이는 순간 재전송도 연결돼 있다',
+    );
+    await assembling;
   });
 }
