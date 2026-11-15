@@ -242,6 +242,10 @@ void main() {
     () async {
       final f = FenceFixture();
       await f.open();
+      // The fixture's own new store writes OWNER's creation receipt, which asks native
+      // inspectExistingInstallation once before FenceFixture installs its own latch handler.
+      // That is fixture setup, not the inspection under test: count from here.
+      native = 0;
       final ready = Completer<void>(), raw = Completer<void>();
       Future<void>? rejected;
       try {
@@ -340,6 +344,10 @@ void main() {
     () async {
       final f = FenceFixture();
       await f.open();
+      // The fixture's own new store writes OWNER's creation receipt, which asks native
+      // inspectExistingInstallation once before FenceFixture installs its own latch handler.
+      // That is fixture setup, not the inspection under test: count from here.
+      native = 0;
       try {
         seed(session());
         storage.failRead = true;

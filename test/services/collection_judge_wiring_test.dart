@@ -37,6 +37,7 @@ import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/default_community_store.dart';
 
 /// 선택한 폰, 동의 근거 없음. 동의 근거 읽기 횟수를 센다. 서버는 묻지 않는다.
 class _RecordingJudge extends SharingStatusService {
@@ -109,6 +110,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('judge-wiring-');
     await databaseFactory.setDatabasesPath(dir.path);
+    await prepareDefaultCommunityStore();
     await _resetPersonalDb();
     try {
       await CommunityStore.closeForTest('${dir.path}/community.db');

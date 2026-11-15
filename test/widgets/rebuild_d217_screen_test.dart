@@ -88,7 +88,7 @@ void main() {
   // 실제 open/close 만 하고 질의는 하지 않는다(위젯 테스트 종료 보장).
   setUpAll(() async {
     dir = await Directory.systemTemp.createTemp('rebuild-d217-screen-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

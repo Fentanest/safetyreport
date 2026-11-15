@@ -31,7 +31,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('dispatch-gate-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

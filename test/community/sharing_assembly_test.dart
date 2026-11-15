@@ -114,7 +114,7 @@ void main() {
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('sharing-evidence-');
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi,
       );

@@ -23,6 +23,7 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 
 import 'fake_account.dart';
 import '../support/auth_protocol_adapter.dart';
+import '../support/default_community_store.dart';
 class _FakeGate extends CommunityGate {
   _FakeGate({required super.accountClient, super.store})
     : super(
@@ -133,9 +134,10 @@ void main() {
     SharingScope.install(SharingStatusService());
     personalDir = await Directory.systemTemp.createTemp('recovery-personal-');
     await databaseFactory.setDatabasesPath(personalDir.path);
+    await prepareDefaultCommunityStore();
     await _resetPersonalDb();
     dir = await Directory.systemTemp.createTemp('recovery-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

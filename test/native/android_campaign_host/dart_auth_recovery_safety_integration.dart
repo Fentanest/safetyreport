@@ -46,7 +46,7 @@ void main() {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthControlSharing.unbind();
     directory = await Directory.systemTemp.createTemp('auth-recovery-safety-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
     );

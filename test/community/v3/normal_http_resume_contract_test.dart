@@ -59,7 +59,7 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('normal-http-resume-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/normal.db'}.scope',
       path: '${dir.path}/normal.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -91,7 +91,7 @@ void main() {
   });
   Future<void> reopen() async {
     await CommunityStore.closeForTest(store.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/normal.db'}.scope',
       path: '${dir.path}/normal.db',
       factory: databaseFactoryFfiNoIsolate,
     );

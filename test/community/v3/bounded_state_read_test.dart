@@ -68,7 +68,7 @@ void main() {
       '$count stored raw heads: idle read is compact, bounded and write/network free',
       () async {
         final dir = await Directory.systemTemp.createTemp('bounded-v3-');
-        final store = await CommunityStore.open(
+        final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
           path: '${dir.path}/community.db',
           factory: databaseFactoryFfi,
         );
@@ -195,7 +195,7 @@ void main() {
     'legacy quarantine normalization reads only its original transaction',
     () async {
       final dir = await Directory.systemTemp.createTemp('v3-tx-read-');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi,
       );
@@ -239,7 +239,7 @@ void main() {
     'bounded prefix pages preserve supplementary Unicode keys without a full Map read',
     () async {
       final dir = await Directory.systemTemp.createTemp('v3-unicode-page-');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi,
       );

@@ -32,7 +32,7 @@ void main() {
     } catch (_) {}
   });
 
-  Future<CommunityStore> openStore() => CommunityStore.open(
+  Future<CommunityStore> openStore() => CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );

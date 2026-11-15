@@ -90,7 +90,7 @@ void main() {
     SharingStarter.resetForTest();
     SharingScope.install(SharingStatusService());
     dir = await Directory.systemTemp.createTemp('recovery-card-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

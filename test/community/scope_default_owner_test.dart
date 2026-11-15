@@ -53,7 +53,7 @@ void main() {
     final fingerprint = await auth.sessionFingerprint();
     expect(fingerprint, isNotNull);
     expect(fingerprint, isNot('user-uuid-9'));
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

@@ -45,7 +45,7 @@ class FakeNet {
 Future<CommunityStore> openReportStore({bool withContext = true}) async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_report_');
-  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );

@@ -167,7 +167,23 @@ void main() {
   test('이어하기 거절이면 열고 있던 target 없이 닫힌다', () async {    DatabaseStorage.debugNativeBridge = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
-          throw PlatformException(code: 'PUBLISH_REFUSED', details: 'conflict');
+          // Answer as the native owner does: the F6 fence (resolve + open
+          // allowed, checked before any write since the OWNER integration)
+          // passes, and only the resumed publication is refused.
+          switch (call.method) {
+            case 'dbResolve':
+              final path = (call.arguments as Map)['path'] as String;
+              return {'path': path, 'family': ''};
+            case 'transferCommunityOpenAllowed':
+              return true;
+            case 'dbPublishNoReplace':
+              throw PlatformException(
+                code: 'PUBLISH_REFUSED',
+                details: 'conflict',
+              );
+            default:
+              throw PlatformException(code: 'UNEXPECTED_${call.method}');
+          }
         });
     final path = await freshPath('refused');
     final stage = File('$path.publish-stage')..writeAsStringSync('staged-bytes');

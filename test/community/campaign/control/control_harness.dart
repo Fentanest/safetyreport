@@ -110,7 +110,7 @@ class CH {
     return CH._(dir, host);
   }
 
-  Future<CommunityStore> openStore() async => store ??= await CommunityStore.open(
+  Future<CommunityStore> openStore() async => store ??= await CommunityStore.open(scopeRoot: '$path.scope',
     path: path,
     factory: databaseFactoryFfi,
   );

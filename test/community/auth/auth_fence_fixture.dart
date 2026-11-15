@@ -142,7 +142,7 @@ class FenceFixture {
   Future<void> open({bool seed = true}) async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('auth-fence-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

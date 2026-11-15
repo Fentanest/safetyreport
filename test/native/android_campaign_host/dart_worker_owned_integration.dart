@@ -129,7 +129,7 @@ void main() {
         broker: broker,
         newId: controlV2NewNonce,
         bootstrapDb: () async {
-          store = await CommunityStore.open(
+          store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
             path: '${directory.path}/community.db',
             factory: databaseFactoryFfi,
           );

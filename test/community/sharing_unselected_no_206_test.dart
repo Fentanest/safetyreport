@@ -72,7 +72,7 @@ void main() {
     auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
     server = FakeAccountServer(status: () => statusJson());
     dir = await Directory.systemTemp.createTemp('unselected-206-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

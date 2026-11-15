@@ -13,6 +13,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
 import '../support/server_db_fixture.dart';
+import '../support/default_community_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +25,7 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('restore-ticket-gate-');
     await databaseFactory.setDatabasesPath(dir.path);
+    await prepareDefaultCommunityStore();
   });
   tearDownAll(() async {
     await LocalDbService.closeDb();

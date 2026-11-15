@@ -193,6 +193,9 @@ void main() {
       store: store,
       sharing:AllowedSharing(),
     );
+    // Setup's new store writes OWNER's creation receipt (one native
+    // inspectExistingInstallation); denied() counts only the upload under test.
+    nativeCalls = 0;
   });
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

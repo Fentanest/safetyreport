@@ -20,7 +20,7 @@ import '../../support/control_v2_native_process.dart';
 
 const _uuid = '30000000-0000-4000-8000-000000000002';
 
-Future<CommunityStore> _openStore(Directory dir) => CommunityStore.open(
+Future<CommunityStore> _openStore(Directory dir) => CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
   path: '${dir.path}/community.db',
   factory: databaseFactoryFfi,
 );

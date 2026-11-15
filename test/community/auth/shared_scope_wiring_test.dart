@@ -30,7 +30,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     directory = await Directory.systemTemp.createTemp('shared-scope-wiring-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
     );

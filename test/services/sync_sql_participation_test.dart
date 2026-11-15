@@ -17,7 +17,7 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('sql-participation-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -136,7 +136,7 @@ void main() {
 
   test('requireInTx rejects a foreign transaction with cloned values', () async {
     final foreignDir = await Directory.systemTemp.createTemp('foreign-tx-');
-    final foreign = await CommunityStore.open(
+    final foreign = await CommunityStore.open(scopeRoot: '${'${foreignDir.path}/community.db'}.scope',
       path: '${foreignDir.path}/community.db',
       factory: databaseFactoryFfi,
     );

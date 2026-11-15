@@ -25,7 +25,7 @@ void main() {
     final directory = await Directory.systemTemp.createTemp(
       'private-gateway-races-',
     );
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
     );
