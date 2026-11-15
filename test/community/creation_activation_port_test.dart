@@ -276,7 +276,7 @@ void main() {
       controlBootstrap: 'bootstrap-1',
     );
     final canonical = await CreationScopeRecord.canonicalize(path);
-    final recordFile = await CreationScopeRecord.fileFor(canonical);
+    final recordFile = CreationScopeRecord.fileFor(canonical);
     final lockFile = creationScopeLockFile(recordFile);
     try {
       expect(await lockFile.exists(), isTrue);
