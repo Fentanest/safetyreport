@@ -42,6 +42,7 @@ import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/normal_writer.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/worker_finish.dart';
+import 'package:safetyreport/services/owned_control_disposal.dart';
 
 import '../../support/control_v2_int14_harness.dart';
 import '../../support/sharing_fixture.dart';
@@ -807,11 +808,29 @@ void main() {
           OwnedWorkerFinishState.sent,
         );
         expect(finishes, 1, reason: 'golden completionIdChangedOnRetry: 0');
+        // The production disposal entrypoint over the same broker: a second
+        // caller gets the identical operation, and done completes on actual
+        // closure (same proof packet reused through the transport cache).
+        final disposal = beginOwnedControlDisposal(broker: broker);
+        expect(
+          identical(beginOwnedControlDisposal(broker: broker), disposal),
+          isTrue,
+          reason: 'one disposal operation per broker',
+        );
+        final ended = await disposal.done;
+        expect(ended.complete, isTrue);
+        expect(ended.proof, isNotNull);
+        expect(
+          disposal.status.value.stage,
+          OwnedControlDisposalStage.complete,
+        );
         // The real engine destroy and the WM work result belong to the
-        // production worker teardown — no real engine exists in this harness.
+        // production worker teardown — golden engineDestroyCount/workResultCount
+        // need a real engine, which this harness has not. Sole encoder·rootGc·
+        // 동일 패킷 재시도·reply tuple·disposal done은 실측.
         markTestSkipped(
-          'NOT_IMPLEMENTED: production worker/engine teardown 연결 대기 — '
-          'engineDestroyCount/workResultCount 미관측 (sole encoder·rootGc·동일 패킷 재시도·reply tuple은 실측)',
+          'NOT_IMPLEMENTED: production worker/engine teardown — '
+          'engineDestroyCount/workResultCount 미관측 (실기기 필요)',
         );
       } finally {
         messenger.setMockMethodCallHandler(channel, null);
@@ -998,9 +1017,21 @@ void main() {
           isEmpty,
           reason: 'no SQLite file was ever created',
         );
+        // The production single-attempt helper over the same broker+worker:
+        // the unused scope completes with its unused proof and still issues
+        // no v2 call.
+        final closed = await closeOwnedControlBeforeEngineDisposal(
+          broker: broker,
+          worker: session,
+        );
+        expect(closed.complete, isTrue);
+        expect(closed.proof?.unused, isTrue);
+        expect(wire.methods, isEmpty, reason: 'golden controlRpcCount: 0');
         // A second finish sends nothing new: the unused completion is one
         // lifecycle. Engine destroy belongs to the production worker
-        // teardown — no real engine exists in this harness.
+        // teardown — golden engineDestroyCount needs a real engine, which
+        // this harness has not (sole encoder·control 0 계열·unused reply tuple·
+        // 단일 시도 helper complete는 실측).
         expect(
           await sendWorkerFinish(
             channel,
@@ -1012,8 +1043,8 @@ void main() {
         );
         expect(finishes, 1);
         markTestSkipped(
-          'NOT_IMPLEMENTED: production worker/engine teardown 연결 대기 — '
-          'engineDestroyCount 미관측 (sole encoder·control 0 계열·unused reply tuple은 실측)',
+          'NOT_IMPLEMENTED: production worker/engine teardown — '
+          'engineDestroyCount 미관측 (실기기 필요)',
         );
       } finally {
         messenger.setMockMethodCallHandler(channel, null);
