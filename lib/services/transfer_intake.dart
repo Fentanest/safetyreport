@@ -259,12 +259,13 @@ TransferDecision decideTransfer(TransferEvidence e) {
     if (e.sharedPrefsKeys == TransferRead.unreadable) {
       return const TransferUnresolved('shared prefs keys read failed');
     }
-    if (fileContent)
+    if (fileContent) {
       return TransferredIn(
         TransferRoute.decisiveAbsent,
         TransferContent.sharedFiles,
         e.personalAccountChange,
       );
+    }
     if (e.sharedPrefsKeys == TransferRead.present) {
       // D248: the transferred FlutterSharedPreferences carries the shared catalog keys only.
       return TransferredIn(
@@ -292,13 +293,15 @@ TransferDecision decideTransfer(TransferEvidence e) {
     (_, TransferLedger.bound || TransferLedger.pending) => false,
     _ => null,
   };
-  if (b == true)
+  if (b == true) {
     return TransferredIn(
       TransferRoute.cRowNeverBound,
       TransferContent.sharedFiles,
       e.personalAccountChange,
     );
-  if (a == null || b == null)
+  }
+  if (a == null || b == null) {
     return const TransferUnresolved('decisive or C-row read failed');
+  }
   return const NotTransferred('positive original evidence present');
 }
