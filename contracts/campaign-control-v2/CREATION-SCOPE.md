@@ -203,8 +203,22 @@ valid control/UUID/source continuation (ExistingVerified).
 | Legacy v1/no receipt, native ledger ALREADY bound to this exact D/incarnation (R1) | ExistingVerified without backfilling creation provenance. v1 present blocks D228,fresh proof absent. A healthy but never-bound control row is NOT this row. |
 | Actual legacy D228 input | Only original legacy identity+ALL required reads success+no other history/current receipt/artifact. No current-v2/record loss,unreadable or restored receipt waiver. Keep original intake before own adoption changes. |
 | (F3, R1) Pre-4.9 DB (no receipt, no OWNER record), EMPTY control file (D228 input), first selection | Via D228 adoption (or existing verification/recovery when any trace exists). The adoption creates the FIRST record slot for that logical store with origin=legacy_empty_exception, creationOperationId=adoptionOperationId, bound to the intake digest instead of preOpenInventory, then ACTIVATING→SQL v2 adoption receipt(phase activated)→external ACTIVATED→first bind. This is not FreshCreation and not a retroactive creation receipt; ordinary open/migration still attaches nothing. |
-| (R1) Pre-4.9 DB (no receipt, no OWNER record), VALID but never-bound control row, first selection | USER DECISION PENDING (D228 scope) — release-blocking; no decision row here. v2.7.5 creates such rows before any sharing choice (app-start `communityAuth.load()` → productBootstrap → `client.status()`; bound when its bootstrap verified, never-bound when it did not). Until decided: no first binding without the §4 record path, no activation without record. |
+| (R1, D244) Pre-4.9 DB (no receipt, no OWNER record), VALID never-bound control row left by v2.7.5 app start, first selection | ACCEPTED as D228 adoption input ONLY when ALL of: (1) the native row carries the immutable `legacyRowFingerprint` written by the FIRST current-native open in the same transaction as its schema upgrade (section 5.1) and that fingerprint says `v275_app_start_shape`; (2) native POSITIVELY proves never-bound from that fingerprint: no `boundDbUuid`, no `bootstrapVerified`, no `resetTargetUuid`, `resetState=Ready`, `barrierGeneration=0`, v2.7.5 business tables intent/delivery/unit_retry 0 at first open, and no current binding/activation/candidate/recovery stamp since; "no record" is never inferred as never-bound; (3) every required intake read succeeds and the OWNER three rows and native rows show zero shared trace (unchanged D228 conditions), with no unexplained residue other than that row itself; (4) the row is the original managed family under the held owner lock on this device (not restored/transferred). Then adoption runs ON the original row (never deleted or overwritten): first record slot (origin `legacy_never_bound_row_D244`) → ACTIVATING → SQL v2 adoption receipt (phase activated) → external ACTIVATED → first bind (ordinary bootstrap on this ledger). Any judgment failure, read failure, missing/foreign fingerprint, a 4.9+-created or rewritten row, or any single trace rejects (default 0). |
 | (R1) DB with a v1 receipt (test builds only; v2.7.5 has no receipt writer) | Not D228. Existing verification/recovery only; otherwise Fault. |
+
+### 5.1 D244 legacy row fingerprint (native, immutable)
+
+The first open of a schemaVersion-1 control row by the current native records, in the SAME
+transaction that upgrades it, `legacyRowFingerprint = {fromSchema:1, shape, neverBoundAtFirstOpen,
+businessRowsAtFirstOpen}` where `shape=v275_app_start_shape` only if the row's key set is exactly
+the v2.7.5 creation shape (schemaVersion, ledgerEpoch, nextSeq, barrierGeneration, evaluationReqSeq,
+evaluationDoneSeq, controlRetryCount, resetState, processEpoch, health, lastRecovery) with no
+bound/verified/target keys; otherwise `shape=other`. Later opens never rewrite it (the existing
+`previousSchema` is overwritten on every open and is NOT evidence). A row without the fingerprint
+(e.g. opened by an unreleased build before this rule) is not eligible. The native fact reaches the
+original bootstrap provenance adapter only as a native-computed observation (one additive status
+field `legacyRow: "v275_never_bound" | null`, set only while conditions (1)–(2) still hold); it is
+never a Dart-supplied bool, and native rechecks the same fingerprint at the first bind.
 
 ## 6. Supported-old-writer absence / backup boundary
 
@@ -278,8 +292,12 @@ CS14 work log allocated the ID first, then A(v2 receipt restore)→Fresh0 and B�
 genesis (F1);CS15 D228 crash between the adoption boundary and intake persist, and an ID minted by
 another allocator between intake reads and the boundary → reused, not history (F2/R2);
 CS16 pre-4.9 upgrade in three inputs: empty control file → first link succeeds and every
-cut resumes the same adoption; valid never-bound row → decision pending, no binding
-without record; v1 receipt → not D228 (F3/R1);
+cut resumes the same adoption; valid never-bound v2.7.5 row → D244 path (CS21–CS24); v1
+receipt → not D228 (F3/R1);CS21 D244 accepted: v2.7.5-shape never-bound row + zero traces →
+first link on the original row, row not deleted/overwritten;CS22 one trace (any single OWNER/
+native/shared trace) → rejected;CS23 any required read failure → rejected;CS24 bound trace
+(boundDbUuid/bootstrapVerified/reset/candidate stamp, or fingerprint missing/shape other) →
+rejected;
 CS17 never-bound new ledger + moved v2 DB → first bind0 (F5);CS18 plugin-only detach
 after ACTIVATING/SQL activated → B resumes the SAME record with a new capability (F4,
 4.8 cross);CS19 recovery source rotated S1→S2 → activation still checks S1 (4.8 cross);

@@ -1316,7 +1316,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "fa74821885fecc1eebb8c87d594670cd6ae6423ea9c511821af845ef1684452e",
+    "documentSha256": "52f372df5f46e753cf3df5c4ae53fc996687177abd85f55a81ee1b3874d3f357",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1371,10 +1371,10 @@
       "iOS actual existing installation identity/no-backup root/capability mapping",
       "successor-op admission on an existing slot: only native-authorized recovery plan (programRef) or verified B; prior op history retained (F10)",
       "D2D on S20 (Android 13): verify community family/noBackup actual transfer; transfer policy is a pending USER DECISION (F6) and release-blocking",
-      "D228 scope for a VALID never-bound control row left by v2.7.5 app-start bootstrap (main.dart:110/180 → productBootstrap → client.status()): USER DECISION PENDING (R1), release-blocking"
+      "D244: native legacyRowFingerprint writer in the first current open (same tx as the schema upgrade) + status legacyRow + provenance adapter adoption path on the original row; CS21-CS24 on the actual adapter"
     ],
     "catalogMerge": "OWNER3 conservatively duplicate original inventory;native own generation/activation facts remain independently merged;new record-only/result present never grants fresh",
     "wire": "existing original_creation/legacy scopeId uses installation UUID;no $defs/RPC/key/numbered-case change;private native port and meta JSON format are implementation changes",
-    "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); D2D decision pending (F6); D228 scope for valid never-bound v2.7.5 rows pending (R1)"
+    "releaseBlocking": "every remainingGates item and every CS case not executed on the actual adapter (per platform); iOS first binding (F9); D2D decision pending (F6); D244 implementation gate"
   }
 }

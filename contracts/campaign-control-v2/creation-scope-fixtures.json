@@ -280,8 +280,8 @@
         "resumedSameAdoptionAtEveryCut": true,
         "permanentFaultCount": 0,
         "validNeverBoundRowBindingWithoutRecordCount": 0,
-        "validNeverBoundRowDecision": "USER_DECISION_PENDING",
-        "v1ReceiptD228AdoptionCount": 0
+        "v1ReceiptD228AdoptionCount": 0,
+        "validNeverBoundRowRoutedToD244": true
       }
     },
     {
@@ -345,6 +345,65 @@
       "expect": {
         "successorWithoutAuthorityCount": 0,
         "priorHistoryRetained": true
+      }
+    },
+    {
+      "id": "CS21",
+      "name": "d244_v275_never_bound_row_accepted",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "v2.7.5 app-start row (bootstrap failed, never bound) opened first by current native",
+        "zero OWNER/native/shared traces, all reads succeed",
+        "first selection"
+      ],
+      "expect": {
+        "firstLinkSucceeded": true,
+        "originalRowDeletedOrOverwrittenCount": 0,
+        "originLabel": "legacy_never_bound_row_D244"
+      }
+    },
+    {
+      "id": "CS22",
+      "name": "d244_single_trace_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same row",
+        "inject exactly one trace in turn: each OWNER row, each native row, each shared journal/receipt"
+      ],
+      "expect": {
+        "acceptedWithAnyTraceCount": 0
+      }
+    },
+    {
+      "id": "CS23",
+      "name": "d244_read_failure_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "same row",
+        "fail each required read in turn"
+      ],
+      "expect": {
+        "acceptedWithReadFailureCount": 0
+      }
+    },
+    {
+      "id": "CS24",
+      "name": "d244_bound_trace_rejected",
+      "executor": "dart_native",
+      "android": "ACTUAL_REQUIRED_NOT_RUN",
+      "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
+      "steps": [
+        "row with boundDbUuid/bootstrapVerified/resetTargetUuid/barrierGeneration>0/candidate stamp, or fingerprint missing/shape other/rewritten"
+      ],
+      "expect": {
+        "acceptedWithBoundTraceCount": 0,
+        "acceptedWithoutFingerprintCount": 0
       }
     }
   ],

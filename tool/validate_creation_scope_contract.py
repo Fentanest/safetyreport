@@ -19,7 +19,7 @@ assert a['creationRecord']['phases']==['PREPARED','SQL_PREPARED','PUBLISHED','AC
 assert a['remainingGates']  # physical namespace/wiring not falsely claimed implemented
 assert len(c['sources'])==68 and len(s['x-sourceEvidenceRules']['readKeys'])==14
 assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==60
-assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,21)]
+assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,25)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
 assert len(v['killsMutations'])==12
@@ -37,11 +37,13 @@ assert cs['CS17']['firstBindCount']==0 and cs['CS18']['bindingRewrittenCount']==
 assert cs['CS20']['successorWithoutAuthorityCount']==0
 assert cs['CS15']['idMintedByOtherAllocatorTreatedAsHistoryCount']==0 and cs['CS15']['presentIdReusedAtBoundary'] is True
 assert cs['CS16']['validNeverBoundRowBindingWithoutRecordCount']==0 and cs['CS16']['v1ReceiptD228AdoptionCount']==0
-assert cs['CS16']['validNeverBoundRowDecision']=='USER_DECISION_PENDING'
-assert any('never-bound control row' in g for g in a['remainingGates'])
+assert cs['CS16']['validNeverBoundRowRoutedToD244'] is True
+assert cs['CS21']['originalRowDeletedOrOverwrittenCount']==0 and cs['CS22']['acceptedWithAnyTraceCount']==0
+assert cs['CS23']['acceptedWithReadFailureCount']==0 and cs['CS24']['acceptedWithBoundTraceCount']==0 and cs['CS24']['acceptedWithoutFingerprintCount']==0
+assert any(g.startswith('D244:') for g in a['remainingGates']) and not any('USER DECISION PENDING (R1)' in g for g in a['remainingGates'])
 d=(f/a['document']).read_text()
 for anchor in ['Allocation or presence of an ID is never provenance','D228 order:','Capability, sessionId, current checkId and BootstrapIoOwner are per-attempt admission',
-               'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','USER DECISION PENDING (D228 scope)','reused if present, whoever allocated it','NOT B','release-blocking','IS the 4.8 §3.2 bound record lease']:
+               'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','(R1, D244)','legacyRowFingerprint','never inferred as never-bound','reused if present, whoever allocated it','NOT B','release-blocking','IS the 4.8 §3.2 bound record lease']:
     assert anchor in d, anchor
 assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
-print('PASS optlink-4.9 creation-scope assets:20 vertical specifications;actual runtime NOT_RUN')
+print('PASS optlink-4.9 creation-scope assets:24 vertical specifications;actual runtime NOT_RUN')

@@ -15,7 +15,7 @@ void main() {
     expect((catalog['sources'] as List).length, 68);
     expect(scope['remainingGates'], isNotEmpty);
     final cases = vectors['cases'] as List;
-    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 20; i++) 'CS${i.toString().padLeft(2, '0')}']);
+    expect(cases.map((c) => c['id']).toList(), [for (var i = 1; i <= 24; i++) 'CS${i.toString().padLeft(2, '0')}']);
     expect(cases.every((c) => c['android'] == 'ACTUAL_REQUIRED_NOT_RUN'), isTrue);
     expect(cases[6]['expect']['normalGrantBeforeBothActivatedCount'], 0);
     expect(cases[9]['expect']['unfixedPathApprovedD228Count'], 0);
@@ -30,6 +30,11 @@ void main() {
     expect(e('CS16')['validNeverBoundRowBindingWithoutRecordCount'], 0);
     expect(e('CS16')['v1ReceiptD228AdoptionCount'], 0);
     expect(e('CS15')['idMintedByOtherAllocatorTreatedAsHistoryCount'], 0);
+    // D244: strict acceptance of a v2.7.5 never-bound row; any trace/read failure/bound trace rejects.
+    expect(e('CS21')['originalRowDeletedOrOverwrittenCount'], 0);
+    expect(e('CS22')['acceptedWithAnyTraceCount'], 0);
+    expect(e('CS23')['acceptedWithReadFailureCount'], 0);
+    expect(e('CS24')['acceptedWithBoundTraceCount'], 0);
     expect(e('CS17')['firstBindCount'], 0);
     expect(e('CS18')['bindingRewrittenCount'], 0);
     expect(e('CS19')['programRefReplacedCount'], 0);

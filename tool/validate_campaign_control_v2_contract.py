@@ -93,6 +93,11 @@ assert sorted(purpose_defs) == schema['x-engineOrphan']['ticketPurpose']['change
 for name in purpose_defs:
     if name != 'args_cancelUnaccepted':
         assert asset_digest(old_defs[name]) == baseline['changedDefinitions'][name]['originalSha256'], name
+# optlink-4.9 D244: observationReply gains only an optional native-computed legacyRow.
+legacy_row = old_defs['observationReply']['properties'].pop('legacyRow')
+assert legacy_row['anyOf'] == [{'const': 'v275_never_bound'}, {'type': 'null'}]
+assert 'legacyRow' not in old_defs['observationReply']['required']
+assert asset_digest(old_defs['observationReply']) == baseline['changedDefinitions']['observationReply']['originalSha256']
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
 # original handle branch before the unchanged-core compatibility digest.
 cancel_args = old_defs['args_cancelUnaccepted']

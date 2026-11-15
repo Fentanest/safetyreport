@@ -3294,6 +3294,17 @@
         },
         "completionSession": {
           "$ref": "#/$defs/completionSession"
+        },
+        "legacyRow": {
+          "anyOf": [
+            {
+              "const": "v275_never_bound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "optlink-4.9 D244: native-computed from the immutable first-open legacyRowFingerprint; never a caller bool. Optional."
         }
       },
       "required": [
@@ -6849,6 +6860,10 @@
       "transportReply": {
         "originalSha256": "ef3d4394ba56439265478b1812fc16030c6041f4b30864e7ab9756bbdcd2ebfc",
         "rule": "optlink-4.9 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "observationReply": {
+        "originalSha256": "fc2baf4023fa504fe6ab6ed4ef9080006f3a9b00131a1892c2fe0d2a6e8c301f",
+        "rule": "optlink-4.9 D244: only an optional properties.legacyRow added; strip it to compare"
       }
     }
   },
@@ -6884,7 +6899,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "f39c638329fc0dfb28cb16418679147f225548bc80fb0c844eaac605c9f157ec",
+      "catalogSha256": "88861a20dea5665281a960e0c36225591896a7767523695c1e31af29573f9736",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -8005,6 +8020,13 @@
         "orphan_scope_quiescent",
         "helper_exit_scope_terminated"
       ]
+    },
+    "d244": {
+      "decision": "D244",
+      "statusField": "legacyRow",
+      "value": "v275_never_bound",
+      "fingerprint": "legacyRowFingerprint",
+      "origin": "legacy_never_bound_row_D244"
     }
   }
 }
