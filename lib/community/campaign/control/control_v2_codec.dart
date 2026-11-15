@@ -248,10 +248,25 @@ final class ControlV2Contract {
     }
   }
 
+  /// D240: `purpose` is in the signed ct2 core only when present, so an
+  /// unlabelled ticket keeps its existing canonical bytes.
   Map<String, Object?> ticketCore(Map ticket) => {
     for (final key in (schema['x-rules'] as Map)['ticketSigningTuple'] as List)
       key as String: ticket[key],
+    if (ticket.containsKey('purpose')) 'purpose': ticket['purpose'],
   };
+
+  /// Methods a `purpose:"bootstrap"` ticket may stage (contract ticketPurpose).
+  /// A contract without the D240 rule has no bootstrap label to request.
+  late final Set<String> bootstrapPurposeMethods = () {
+    final rule = (schema['x-engineOrphan'] as Map?)?['ticketPurpose'];
+    if (rule is! Map || rule['signedCoreOnlyWhenPresent'] != true) {
+      throw const ControlV2ProtocolError('ticket_purpose_contract');
+    }
+    return Set<String>.unmodifiable(
+      (rule['stageAllowed'] as List).cast<String>(),
+    );
+  }();
 
   /// Native verifies the secret MAC. Dart verifies canonical core binding so a
   /// mismatched native reply cannot be adopted/ACKed by the wrong consumer.

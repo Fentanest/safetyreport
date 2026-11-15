@@ -57,6 +57,21 @@ final class ControlV2NativeError implements Exception {
   String toString() => 'ControlV2NativeError($code, accepted=$accepted)';
 }
 
+/// D240 ticket purpose. [unknown] is the contract's absent value, never a
+/// bootstrap default; only [ControlV2Transport.bootstrapIntent] labels a ticket.
+/// The label narrows what the ticket may stage; it proves no I/O ended.
+enum ControlIntentPurpose { unknown, bootstrap }
+
+/// Wake only (ENGINE-ORPHAN 4.1): retry the original preparation once. Carries
+/// no capability, grant, reservation or proof, and says nothing about status.
+final class BootstrapAvailability {
+  const BootstrapAvailability._(this.waiterId, this.generation);
+  final String waiterId;
+  final int generation;
+  @override
+  String toString() => 'BootstrapAvailability(generation=$generation)';
+}
+
 enum ControlConsumption {
   reservationOwned('reservation_owned'),
   freshEnterOwned('fresh_enter_owned'),
@@ -101,6 +116,7 @@ final class ControlRequestIntent {
     this.consumerOwner,
     this.command,
     this.lane,
+    this.purpose,
     this._reduce,
     this._cancel,
     this._dbObservation,
@@ -110,6 +126,7 @@ final class ControlRequestIntent {
   final String consumerOwner;
   final Map<String, Object?> command;
   final String lane;
+  final ControlIntentPurpose purpose;
   final ControlV2Reducer _reduce;
   final void Function(ControlRequestIntent)? _cancel;
   final OriginalDbObservationPermit? _dbObservation;
@@ -417,6 +434,29 @@ final class ControlV2Transport {
       consumerOwner: consumerOwner,
       consume: consume,
       onCancelled: onCancelled,
+      purpose: ControlIntentPurpose.unknown,
+    );
+  }
+
+  /// The original bootstrap gateway's intents only. The method must be one the
+  /// contract lets a bootstrap ticket stage; native enforces the same set.
+  ControlRequestIntent bootstrapIntent({
+    required String method,
+    required Map<String, Object?> payload,
+    required String consumerOwner,
+    required ControlV2Reducer consume,
+    void Function(ControlRequestIntent)? onCancelled,
+  }) {
+    if (!_contract.bootstrapPurposeMethods.contains(method)) {
+      throw ArgumentError.value(method, 'method', 'not a bootstrap stage');
+    }
+    return _intent(
+      method: method,
+      payload: payload,
+      consumerOwner: consumerOwner,
+      consume: consume,
+      onCancelled: onCancelled,
+      purpose: ControlIntentPurpose.bootstrap,
     );
   }
 
@@ -429,6 +469,7 @@ final class ControlV2Transport {
     consumerOwner: permit.consumerOwner,
     consume: consume,
     dbObservation: permit,
+    purpose: ControlIntentPurpose.unknown,
   );
 
   ControlRequestIntent _intent({
@@ -438,6 +479,7 @@ final class ControlV2Transport {
     required ControlV2Reducer consume,
     void Function(ControlRequestIntent)? onCancelled,
     OriginalDbObservationPermit? dbObservation,
+    required ControlIntentPurpose purpose,
   }) {
     if (_completionSealed) throw const ControlV2Wait('engine_scope_closed');
     final command = {'businessMethod': method, 'payload': payload};
@@ -455,6 +497,7 @@ final class ControlV2Transport {
       consumerOwner,
       controlV2Freeze(command) as Map<String, Object?>,
       lane,
+      purpose,
       consume,
       onCancelled,
       dbObservation,
@@ -465,6 +508,30 @@ final class ControlV2Transport {
     if (_controlAttempted && _identity == null && !_completionSealed) {
       await _readStatus(); // same observation args/engine invoker, never a new worker
     }
+  }
+
+  /// ENGINE-ORPHAN 4.1 wake-only lifecycle call: ONE delivery attempt for the
+  /// gateway's logical waiter [waiterId]/[generation]. Deferred natively, so no
+  /// time limit here and no retry: attempt expiry/re-observation of the SAME
+  /// IDs belongs to the gateway. It is outside counted owner work (W1): a
+  /// pending wait never holds owned disposal. It does not read or update the
+  /// status identity, and its reply authorizes nothing.
+  Future<BootstrapAvailability> awaitBootstrapAvailability({
+    required String waiterId,
+    required int generation,
+  }) async {
+    if (_completionSealed || _admissionSealed) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw('awaitBootstrapAvailability', {
+      'protocol': 2,
+      'waiterId': waiterId,
+      'generation': generation,
+    }, 'bootstrapAvailabilityReply');
+    if (reply['waiterId'] != waiterId || reply['generation'] != generation) {
+      throw const ControlV2ProtocolError('bootstrap_waiter_binding');
+    }
+    return BootstrapAvailability._(waiterId, generation);
   }
 
   Future<Map<String, Object?>> status() async {
@@ -757,6 +824,9 @@ final class ControlV2Transport {
         'intentNonce': intent.nonce,
         'consumerOwner': intent.consumerOwner,
         'lane': intent.lane,
+        // Absent = UNKNOWN. Never retried without the field (D240).
+        if (intent.purpose == ControlIntentPurpose.bootstrap)
+          'purpose': 'bootstrap',
       });
     }
     intent._issueAttempted = true; // before the first asynchronous issue send
@@ -773,6 +843,12 @@ final class ControlV2Transport {
       if (ticket[e.key] != e.value) {
         throw const ControlV2ProtocolError('issuer_binding');
       }
+    }
+    // Native cannot add or drop the label: the signed core carries purpose
+    // exactly when it was requested.
+    if (ticket.containsKey('purpose') !=
+        intent._issueArgs!.containsKey('purpose')) {
+      throw const ControlV2ProtocolError('issuer_binding');
     }
     intent._ticket = ticket;
   }
@@ -843,6 +919,9 @@ final class ControlV2Transport {
       if (h[e.key] != e.value) {
         throw const ControlV2ProtocolError('handle_owner');
       }
+    }
+    if (h.containsKey('purpose') != intent._ticket!.containsKey('purpose')) {
+      throw const ControlV2ProtocolError('handle_owner');
     }
     if (h['seq'] != intent._expectedNext ||
         h['digest'] !=

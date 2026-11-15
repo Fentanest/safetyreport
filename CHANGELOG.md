@@ -1,3 +1,9 @@
+## 2026-11-15 — 4.8 Dart 몫: bootstrap 깨움 전송과 D240 purpose
+
+- `ControlV2Transport.awaitBootstrapAvailability(waiterId, generation)`: 한 번의 전달 시도만 보내고 `{disposition:BootstrapAvailable, grant:false}`의 waiterId·generation이 요청과 같을 때만 깨움 값을 돌려준다. 시간 상한·재전송·status 추정이 없고, 응답을 기다리는 동안 소유 작업으로 세지 않아 소유 정리를 막지 않는다(계약 W1). 시도 만료와 같은 ID 재관찰은 gateway 몫이다.
+- D240: bootstrap gateway 전용 `requestBootstrap`/`bootstrapIntent`가 bootstrap 세 단계에만 `purpose:"bootstrap"`을 싣는다. 기존 `request`는 purpose 없음(UNKNOWN) 그대로다. 서명 core·handle digest에는 purpose가 있을 때만 들어가고, native가 표식을 빼거나 더한 ticket·handle은 거절한다. 필드를 빼고 다시 보내는 경로는 없다.
+- Kotlin c520a4d9 host로 실제 purpose 5건 2회 통과(4.8 계약 schema 임시 적용 상태). 커밋한 생성 schema는 동결 SHA 때 갱신하므로, 그 전까지 새 시험은 계약 정의가 없어 실패한다. 계약 error 목록에 waiter의 `Busy`가 없어 그 시험 1건은 계약 보정 전까지 실패한다. 실제 native waiter 연결은 Android 채널 host가 필요해 아직 돌리지 않았다.
+
 ## 2026-11-15 — 4.6 완료 진행을 실제 native 우편함과 실제 Dart source로 시험
 
 - Kotlin 갈래 c5ccbd25로 만든 host의 실제 serial 대기열·우편함(revision, 종결 결과 고정, 250ms→1s→5s 전달 만료, ACK 대조)을 실제 Dart worker·foreground 처리기에 이어 붙였다. 시험 쪽은 plugin이 하는 한 단계(이벤트를 Dart 처리기에 넘기고 그 ACK를 같은 전달의 native callback으로 돌려주기)만 대신하고, revision·결과·Pending·대기열 수는 만들지 않는다.
