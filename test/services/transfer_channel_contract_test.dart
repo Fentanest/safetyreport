@@ -34,7 +34,7 @@ void main() {
 
   test('the Dart and Kotlin argument tables are the same', () {
     final kotlin = _kotlinTable();
-    expect(kotlin, hasLength(8));
+    expect(kotlin, hasLength(9));
     expect(kotlin, TransferChannel.argumentKeys);
   });
 
