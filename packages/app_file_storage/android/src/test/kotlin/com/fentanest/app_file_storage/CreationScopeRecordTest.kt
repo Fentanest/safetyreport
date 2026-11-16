@@ -99,4 +99,37 @@ class CreationScopeRecordTest {
         // Extra keys are rejected: versions move by format only.
         assertNull(CreationScopeRecord.decode(raw.replaceFirst("}", ",\"unknownFuture\":1}")))
     }
+
+    @Test fun intakeDigestRoundTripAndTwelveKeyRejection() {
+        // 입양 record(13키): digest가 있으면 묶이고 없으면(genesis) null이다.
+        val digest = "ab".repeat(32)
+        val adopted = CreationScopeRecord.encode(
+            creationOperationId = "11111111-1111-4111-8111-111111111111",
+            logicalStore = "/d/community.db",
+            stage = "/d/community.db.publish-stage",
+            dbUuid = "22222222-2222-4222-8222-222222222222",
+            creator = "legacy-adoption",
+            operation = "legacy_empty_exception",
+            origin = "legacy_empty_exception",
+            intakeDigest = digest,
+        )
+        val decoded = CreationScopeRecord.decode(adopted)
+        assertNotNull(decoded)
+        assertEquals(digest, decoded!!.intakeDigest)
+        assertEquals("legacy_empty_exception", decoded.origin)
+        // genesis record: digest null로 라운드트립한다.
+        val genesis = CreationScopeRecord.encode(
+            creationOperationId = "00000000-0000-4000-8000-000000000001",
+            logicalStore = "/d/community.db",
+            stage = "/d/community.db.publish-stage",
+            dbUuid = "db-1",
+            creator = "test-main",
+            operation = "pre-choice-bootstrap",
+        )
+        assertNull(CreationScopeRecord.decode(genesis)!!.intakeDigest)
+        // 빈 digest는 파손이다.
+        assertNull(CreationScopeRecord.decode(adopted.replace("\"intakeDigest\":\"$digest\"", "\"intakeDigest\":\"\"")))
+        // 12키(구 genesis 모양)는 새 형식에서 파손이다: 키 집합이 정확해야 한다.
+        assertNull(CreationScopeRecord.decode(genesis.replace(",\"intakeDigest\":null", "")))
+    }
 }

@@ -191,6 +191,43 @@ class PublishNoReplaceTest {
         assertTrue(io.syncedDirs.contains(dir.path))
     }
 
+    @Test fun adoptionRecordWithIntakeDigest_decodesAndFirstPublishPasses() {
+        // Dart 입양 record 모양 그대로(13키, legacy origin, digest): Kotlin이
+        // decode·검증하고 그 위 첫 발행이 통과한다. 12키 형식에선 decode가
+        // null이라 발행이 거절된다(수리 전 적색).
+        val target = File(dir, "community.db")
+        val stage = stageFor(target, "adopted-content")
+        val adoptionOp = "11111111-1111-4111-8111-111111111111"
+        val digest = "cd".repeat(32)
+        val canonical = target.canonicalPath
+        fun jq(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        val recordJson =
+            "{\"format\":1," +
+            "\"creationOperationId\":" + jq(adoptionOp) + "," +
+            "\"logicalStore\":" + jq(canonical) + "," +
+            "\"stage\":" + jq("$canonical.publish-stage") + "," +
+            "\"dbUuid\":\"22222222-2222-4222-8222-222222222222\"," +
+            "\"creator\":\"legacy-adoption\"," +
+            "\"operation\":\"legacy_empty_exception\"," +
+            "\"installationId\":null," +
+            "\"origin\":\"legacy_empty_exception\"," +
+            "\"revision\":1," +
+            "\"phase\":\"PUBLISHED\"," +
+            "\"activation\":null," +
+            "\"intakeDigest\":" + jq(digest) + "}"
+        val root = CreationScopeRecord.root(app).apply { mkdirs() }
+        CreationScopeRecord.fileFor(root, canonical).writeText(recordJson)
+        val decoded = CreationScopeRecord.decode(recordJson)
+        assertNotNull(decoded)
+        assertEquals(digest, decoded!!.intakeDigest)
+        assertEquals("legacy_empty_exception", decoded.origin)
+        val entry = entryFor(target, creationOp = adoptionOp)
+        val writer = writerFor(target)
+        assertEquals(PublishOutcome.Published, publish(entry, writer))
+        assertEquals("adopted-content", target.readText())
+        assertFalse("stage alias is unlinked", stage.exists())
+    }
+
     @Test fun crashBetweenPlannedAndLink_retriesLink() {
         val target = File(dir, "target.db")
         val stage = stageFor(target, "retry")
