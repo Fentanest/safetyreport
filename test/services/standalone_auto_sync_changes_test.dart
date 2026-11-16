@@ -212,6 +212,68 @@ void main() {
     expect(notified, 0);
   }
 
+  for (final code in [
+    'native_CapacityWait',
+    'community_blocked',
+    'needs_foreground',
+    'notification_scope_changed',
+  ]) {
+    test('문자 큐는 $code 거절에 ACK하지 않고 재시도 때 동일 신고를 확인한다', () async {
+      await save(_detail(complete: false));
+      const key = 'inbox.queue.native.notification.rejected-sms';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, _number);
+      var fetches = 0;
+      StandaloneApiService.detailForTest = (_) async {
+        fetches++;
+        return (result: _detail(), envelope: {'result': _detail()});
+      };
+      expect(
+        await StandaloneAutoSyncService.drainIfPending(
+          backgroundWorker: true,
+          sharing: personalOnlyInTest,
+          validateScope: () async => throw PlatformException(code: code),
+        ),
+        isFalse,
+      );
+      expect(fetches, 0);
+      await prefs.reload();
+      expect(prefs.getString(key), _number);
+      await drainQueued();
+      expect(fetches, 1);
+      expect(prefs.containsKey(key), isFalse);
+    });
+  }
+
+  test('인식한 문자 알림은 계정 확인 거절 뒤에도 남고 승인 뒤 같은 항목을 처리한다', () async {
+    await save(_detail(complete: false));
+    const key = 'inbox.queue.native.notification.synthetic-sms';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, _number);
+    var allowed = false;
+    var fetches = 0;
+    SyncEngine.localAccessAllowed = () async => allowed;
+    StandaloneApiService.detailForTest = (_) async {
+      fetches++;
+      return (result: _detail(), envelope: {'result': _detail()});
+    };
+    expect(
+      await StandaloneAutoSyncService.drainIfPending(
+        backgroundWorker: true,
+        sharing: personalOnlyInTest,
+      ),
+      isFalse,
+    );
+    expect(fetches, 0);
+    expect(prefs.getString(key), _number);
+    expect(StandalonePendingQueueStore.read(prefs), [_number]);
+    allowed = true;
+    await drainQueued();
+    expect(fetches, 1);
+    expect(prefs.containsKey(key), isFalse);
+    expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+  });
+
   test('동일 상세 재조회는 신고 1행과 synced_at를 유지하고 완료 신호만 보낸다', () async {
     await save(_detail());
     final before = await (await LocalDbService.db).query('reports');

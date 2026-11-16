@@ -87,6 +87,25 @@ void main() {
     }
   }
 
+  testWidgets('문자 인식 기록이 없거나 인식한 시각을 표시한다', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.notificationSources: '1:sms',
+    });
+    await pumpCard(tester, scale: 2);
+    expect(find.text('아직 신고번호가 있는 문자 알림을 인식한 기록이 없어요.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(
+      NotificationSources.smsRecognitionLastAtKey,
+      DateTime(2026, 11, 14, 9, 7).millisecondsSinceEpoch,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpCard(tester);
+    expect(find.text('마지막 문자 인식: 2026-11-14 09:07'), findsOneWidget);
+    expect(find.text('아직 신고번호가 있는 문자 알림을 인식한 기록이 없어요.'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'defaults, descriptions and missing access explain saved selection',
     (tester) async {
