@@ -1,3 +1,10 @@
+## 2026-11-17 — 공유를 고르지 않은 폰이 30초마다 공유 복구 작업을 예약하던 문제
+
+- 원인: 앱 시작 때 카카오 인증 설치는 공유 판정이 묶이기 전에(`main.dart`의 `communityAuth.load()`가 공유 조립보다 먼저) 또는 공유 미선택이라 대기한다. 이때 `_emitStartupWait`가 저장된 카카오 세션이 **없어도** 상태를 "준비 중"으로 두었고, 게이트는 "준비 중"을 살아 있는 세션으로 읽어(`sessionStatus` 'valid') 공유 미선택 판정을 건너뛰었다. 토큰이 없으니 `cloud_unavailable`로 가서 게이트 30초 재시도와 `community-cloud-recovery` 예약을 되풀이했다(내부 219 실측, D204 위반). 스테이징만의 일이 아니라 운영 코드에서도 같은 순서로 재현된다.
+- 수리: 시작 대기에서 저장된 세션을 엄격하게 읽어 **세션이 없다고 확인되면** 일반 "연결 안 됨" 상태로 둔다. 세션이 있으면 지금처럼 "준비 중"이고, 저장소를 읽지 못하면 지금처럼 대기한다. 카카오 로그인 진입은 스스로 설치를 다시 시도한다.
+- 시험: `test/community/auth/auth_startup_no_session_test.dart`(실제 설치 등록·인증 서비스·게이트·공용 저장소·native host) — 세션 없음 + 설치 대기(`sharing_status_unavailable`·`sharing_not_allowed`)에서 게이트 재시도·복구 예약 0, 공유 판정 "묻지 않음", 상태 "연결 안 됨"; 세션 있음 + 대기는 "준비 중"; 그 뒤 공유를 고르고 카카오 로그인하면 설치·연결까지 이어짐. 수리를 빼면 앞의 셋이 실패한다. 세션 없이 설치 실패 뒤 "준비 중"을 단언하던 기존 시험 4곳(`auth_review_family_test` 1, `staging_auth_product_test` 3)은 "연결 안 됨"으로 바꿨다 — 설치 거절·재시도·권한 미변경 단언은 그대로다.
+- 남은 것: 미선택 폰의 시작 때 `authInstall stage=error`(판정이 묶이기 전이라 `sharing_status_unavailable`) 진단 기록은 이번에 바꾸지 않았다. 바로잡으려면 시작 순서를 바꿔야 해서 수리안으로 보고했다.
+
 ## 2026-11-17 — 스테이징 빌드의 manifest 수신기 crash 수리
 
 - 원인: `StagingApplication.attachBaseContext`가 Application의 base context를 `StagingStorageContext`로 감쌌다. Android는 manifest 수신기를 만들 때 `app.getBaseContext()`를 `ContextImpl`로 형 변환하므로, 스테이징 빌드에서는 모든 manifest 수신기(Play 업데이트 뒤 `CommunityPackageUpdatedReceiver`, WorkManager 재예약 수신기 등)가 프로세스를 죽였다(내부 219, 11-17 01:01:19).

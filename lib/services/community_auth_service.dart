@@ -744,8 +744,13 @@ class CommunityAuthService implements SharedScopeSessionReader {
   ) async {
     if (!current()) return;
     _StoredSession? session;
+    // Strict read (not _safeRead): only a read that succeeded may conclude
+    // "no stored session". presentation only; never cleanup/write.
+    var noStoredSession = false;
     try {
-      session = await _readSession(); // presentation only; never cleanup/write
+      final raw = await _storage.read(key: sessionKey);
+      noStoredSession = raw == null;
+      session = raw == null ? null : _StoredSession.decode(raw);
     } catch (error) {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.authRecovery,
@@ -758,6 +763,15 @@ class CommunityAuthService implements SharedScopeSessionReader {
       if (!current()) return;
     }
     if (!current() || (readIdentity && !_sameSession(original, session))) {
+      return;
+    }
+    if (noStoredSession) {
+      // The installation wait protects a stored credential. With none stored
+      // there is nothing to protect, so this is the ordinary signed-out state,
+      // not "preparing" (which the gate reads as a live session and which made
+      // a phone that never chose sharing schedule cloud retries every 30 s).
+      // A later Kakao login installs again on its own (_changeSession).
+      _emitBaseSession(null);
       return;
     }
     _emit(

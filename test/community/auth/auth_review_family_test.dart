@@ -313,8 +313,12 @@ void main() {
     );
     final auth = service();
     await auth.load();
-    expect(auth.state.value.phase, CommunityAccountPhase.preparing);
-    // Startup waits for the UI; the installation boundary still rejects the
+    // No Kakao session is stored here, so the failed install leaves the
+    // ordinary signed-out view (FIRST-RUN-FINDINGS 2: a waiting install guards
+    // a stored credential; with a session stored, startup stays `preparing` —
+    // auth_startup_wait_test / auth_startup_no_session_test).
+    expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
+    // Startup does not block the UI; the installation boundary still rejects the
     // wrong canonical DB and can be retried without weakening that check.
     await expectLater(
       AuthProductLifecycle.ensureInstalled(),
