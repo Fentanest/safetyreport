@@ -156,7 +156,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             "native.sequence_inventory" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.get(app).inspectRecoveryCounterHistory()}},
             "native.issuance_probe" to ::issuance,"native.shared_work" to ::sharedWork,"native.shared_worklogs" to ::workLogs,
             "native.current_generation" to ::creation,
-            "native.control_valid_row" to {if(original.continuity!=null)NativeHistoryRead.PRESENT else if(original.kind==RecoveryProbeKind.NEEDS_SOURCE)NativeHistoryRead.ABSENT else NativeHistoryRead.MALFORMED},
+            "native.control_valid_row" to {if(original.continuity!=null) {if(original.legacyRow=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT} else if(original.kind==RecoveryProbeKind.NEEDS_SOURCE)NativeHistoryRead.ABSENT else NativeHistoryRead.MALFORMED},
             "native.original_control_rows" to {NativeHistoryRead.entries.single {it.wire==original.priorRowsStatus}},"native.unclassified" to ::unclassified)
         val expected=required.keys().asSequence().flatMap {key ->required.getJSONArray(key).let {a ->(0 until a.length()).map {a.getString(it)}}.asSequence()}.toSet()
         val statuses=linkedMapOf<String,NativeHistoryRead>()

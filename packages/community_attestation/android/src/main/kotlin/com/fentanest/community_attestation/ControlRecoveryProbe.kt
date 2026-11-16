@@ -5,7 +5,7 @@ import com.fentanest.app_file_storage.RecoveryFileIo
 import java.io.File
 
 internal enum class RecoveryProbeKind{HEALTHY,CONTROL_ONLY,NEEDS_SOURCE,FAULT}
-internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable")
+internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable",val legacyRow:String?=null)
 /** Read a coherent work copy, never checkpoint/migrate/open the original family. No source approval. */
 internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
@@ -47,7 +47,14 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
                 }catch(_:Exception){auxiliaryInvalid=true;priorRows="malformed"}
             }
             io.step("probe_after_read")
-            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows)
+            // D244 verdict on the measured fingerprint only (CREATION-SCOPE §5.1:
+            // the immutable fingerprint the first current-native open wrote in the
+            // same transaction as its schema upgrade). No fingerprint means no
+            // proof: the shared judgment rejects (present), never infers
+            // never-bound. Business counts are NOT read here; the fingerprint
+            // recorded them immutably at first open.
+            val verdict=try {legacyRowStatus(control)}catch(_:Exception){null}
+            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows,verdict)
         }catch(_:Exception) {
             return RecoveryProbeResult(RecoveryProbeKind.FAULT,before,null,RecoveryReason.UNKNOWN_METADATA)
         }finally {

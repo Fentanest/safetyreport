@@ -157,11 +157,7 @@ internal class CampaignLedger private constructor(
      * neverBoundAtFirstOpen covers the key/state conditions; business counts are recorded
      * separately and both are required by the status recheck. */
     private fun legacyRowFingerprint(c:JSONObject):JSONObject {
-        val v275Keys=setOf("schemaVersion","ledgerEpoch","nextSeq","barrierGeneration","evaluationReqSeq","evaluationDoneSeq","controlRetryCount","resetState","processEpoch","health","lastRecovery")
-        val shape=if(c.keys().asSequence().toSet()-setOf("bootstrap","activeDriver","planner")==v275Keys)"v275_app_start_shape" else "other"
-        val neverBound=!c.has("boundDbUuid")&&!c.has("bootstrapVerified")&&!c.has("resetTargetUuid")&&c.optString("resetState")=="Ready"&&c.optLong("barrierGeneration",-1)==0L
-        return obj("fromSchema" to 1,"shape" to shape,"neverBoundAtFirstOpen" to neverBound,
-            "businessRowsAtFirstOpen" to obj("intent" to count("intent"),"delivery" to count("delivery"),"unit_retry" to count("unit_retry")))
+        return legacyRowFingerprintFor(c,mapOf("intent" to count("intent"),"delivery" to count("delivery"),"unit_retry" to count("unit_retry")))
     }
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
