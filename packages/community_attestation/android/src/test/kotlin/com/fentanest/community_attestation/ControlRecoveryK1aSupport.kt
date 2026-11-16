@@ -24,6 +24,8 @@ internal class K1aWorld(private val withOwner:Boolean):AutoCloseable {
     var owner:CampaignOwnerLock?=null
     init {
         installStorageHostIo();resetCampaignControlForTest()
+        // Host-only JKS (as the other recovery tests): Robolectric has no AndroidKeyStore; read-only key identity.
+        AttestationRuntime.get(app).inspectionKeyStoreForTest={java.security.KeyStore.getInstance("JKS").apply {load(null,null)}}
         if(withOwner)owner=CampaignOwnerLock(File(root,"campaign_owner.lock")){Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
     }
     fun coordinator()=ControlRecoveryCoordinator(app,owner!!){null}
@@ -57,7 +59,7 @@ internal class K1aWorld(private val withOwner:Boolean):AutoCloseable {
     }
     fun bytes(name:String)=File(root,name).takeIf {it.exists()}?.readBytes()?.toList()
     fun journal()=File(root,"campaign_control_recovery_v1.json").takeIf {it.exists()}?.let {RecoveryPlan.parse(JSONObject(it.readText()))}
-    override fun close(){resetCampaignControlForTest();owner?.let {closeOwnerForTest(it)};root.deleteRecursively();clearStorageHostIo();ControlRecoveryIo.processCutForTest=null}
+    override fun close(){AttestationRuntime.get(app).inspectionKeyStoreForTest=null;resetCampaignControlForTest();owner?.let {closeOwnerForTest(it)};root.deleteRecursively();clearStorageHostIo();ControlRecoveryIo.processCutForTest=null}
 }
 internal fun closeOwnerForTest(owner:CampaignOwnerLock) {
     (owner.javaClass.getDeclaredField("descriptor").apply {isAccessible=true}.get(owner) as NativeFileLocks.Handle).close() // fixture-only process death
