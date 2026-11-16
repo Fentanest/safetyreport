@@ -58,6 +58,30 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         recoveryGate=gate
     }
     private fun recoveryClosed()=control().optString("recoveryGatePhase").let {it.isNotEmpty() && it!="approved"}
+    /** D221 K1b: every resource the restricted recovery chain obtained has actually ended (participants Ended or
+     * collected, no barrier still held by the chain, permits Closed or collected). */
+    internal fun recoveryChainSettled():Boolean=ledger.v2Transaction {
+        val chain=control().optJSONObject("recoveryChain") ?: return@v2Transaction true
+        val handles=chain.getJSONObject("handles");val barriers=chain.getJSONObject("barriers");val permits=chain.getJSONObject("permits")
+        handles.keys().asSequence().all {read("participant",it)?.text("state").let {s ->s==null || s=="Ended"}} &&
+            barriers.keys().asSequence().none {barriers.optBoolean(it)} &&
+            permits.keys().asSequence().all {read("permit",it)?.text("state").let {s ->s==null || s=="Closed"}}
+    }
+    /** The candidate's approval commit (plan v2 §1.2-6): the gate opens and the approval identity is stamped in
+     * ONE transaction. Idempotent for the same identity; any other identity is a Fault. */
+    internal fun recordRecoveryApproval(recoveryId:String,candidateEpoch:String,approvalNonce:String,verifiedRevision:String)=ledger.v2Transaction {
+        val c=control();val stamp=c.optJSONObject("recoveryCandidate") ?: throw ControlError("Fault")
+        if(stamp.text("recoveryId")!=recoveryId || c.text("ledgerEpoch")!=candidateEpoch)throw ControlError("Fault")
+        val approval=obj("recoveryId" to recoveryId,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision)
+        if(c.optString("recoveryGatePhase")=="approved") {
+            if(canonical(c.optJSONObject("recoveryApproval") ?: throw ControlError("Fault"))!=canonical(approval))throw ControlError("Fault")
+        }else {
+            if(!recoveryClosed())throw ControlError("Fault")
+            c.put("recoveryGatePhase","approved").put("recoveryApproval",approval);write("control","1",c)
+        }
+        recoveryGate=null
+    }
+    internal fun recoveryApproval():JSONObject?=ledger.v2Transaction {control().takeIf {it.optString("recoveryGatePhase")=="approved"}?.optJSONObject("recoveryApproval")}
     private fun reply(disposition:String,vararg fields:Pair<String,Any?>)=obj("disposition" to disposition,"grant" to false,*fields)
     private fun slot(root:String,lane:String)="$root:$lane"
     private val ticketPurposes=setOf("bootstrap")

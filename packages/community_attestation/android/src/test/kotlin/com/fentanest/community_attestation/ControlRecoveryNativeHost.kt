@@ -39,6 +39,7 @@ class ControlRecoveryNativeHostFixture {
         val directory=File(requireNotNull(System.getProperty("recovery.host.root"))).also {it.mkdirs()}
         val app=RuntimeEnvironment.getApplication();val context=object:ContextWrapper(app){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=directory}
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        armProcessCut()
         // Explicit host-only JCA store backed by a real public-JWK fixture file.
         // It emulates certificate retrieval, never Android hardware or a source verdict.
         val runtime=AttestationRuntime.get(context)
@@ -168,6 +169,29 @@ class ControlRecoveryNativeHostFixture {
             progress.close()
             sessions.values.forEach {it.channel.detach();it.session.serial.shutdown();it.session.serial.awaitTermination(5,TimeUnit.SECONDS)}
             published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
+            ControlRecoveryIo.processCutForTest=null;CampaignLedger.creationStepForTest=null
+        }
+    }
+    /** D221 plan v2 §7.2: `SR_RECOVERY_CUT=<seam>[@n]` halts THIS host process (Runtime.halt, no
+     * cleanup) the n-th time the product reaches that named durable step; the reached step and PID
+     * go to `SR_RECOVERY_CUT_OUT` first. Only a name crosses this boundary, never a value/verdict. */
+    private fun armProcessCut() {
+        val spec=System.getenv("SR_RECOVERY_CUT")?.takeIf {it.isNotEmpty()} ?: return
+        val out=File(requireNotNull(System.getenv("SR_RECOVERY_CUT_OUT")){"SR_RECOVERY_CUT_OUT"})
+        val seam=spec.substringBefore('@');val wanted=spec.substringAfter('@',"1").toInt();require(seam.isNotEmpty() && wanted>=1)
+        val seen=java.util.concurrent.atomic.AtomicInteger()
+        fun reached(point:String) {
+            if(point!=seam || seen.incrementAndGet()!=wanted)return
+            java.io.FileOutputStream(out).use {it.write(obj("cutReached" to point,"occurrence" to wanted,"pid" to File("/proc/self").canonicalFile.name.toLong()).toString().toByteArray());it.fd.sync()}
+            Runtime.getRuntime().halt(0)
+        }
+        ControlRecoveryIo.processCutForTest={reached(it)}
+        CampaignLedger.creationStepForTest={reached(it)}
+        // The original family moves inside OWNER's quarantine through the host syscalls: the cut
+        // lands right after a real rename of an original part into this operation's archive.
+        val calls=com.fentanest.app_file_storage.NativeStorage.systemCallsForTest!!
+        com.fentanest.app_file_storage.NativeStorage.systemCallsForTest=object:com.fentanest.app_file_storage.StorageSystemCalls by calls {
+            override fun rename(from:File,to:File) {calls.rename(from,to);if(to.name.contains(".corrupt."))reached("archive_family_renamed")}
         }
     }
     private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?) {

@@ -40,7 +40,13 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             val facts=RecoveryContinuity(control.number("schemaVersion"),control.text("ledgerEpoch"),optionalUuid("boundDbUuid"),control.text("resetState"),optionalUuid("resetTargetUuid"))
             var auxiliaryInvalid=false
             var priorRows="absent"
-            db.rawQuery("PRAGMA quick_check",null).use {c ->if(!c.moveToFirst())auxiliaryInvalid=true else do {if(c.getString(0)!="ok")auxiliaryInvalid=true}while(c.moveToNext())}
+            // The control row above is already read and validated: a damaged auxiliary page now
+            // classifies the family as control-only damage. SQLite reports such a page either as
+            // quick_check rows or by throwing from quick_check itself; both are the same verdict.
+            // A failure to read sqlite_master or the control row stays FAULT (outer catch).
+            try {
+                db.rawQuery("PRAGMA quick_check",null).use {c ->if(!c.moveToFirst())auxiliaryInvalid=true else do {if(c.getString(0)!="ok")auxiliaryInvalid=true}while(c.moveToNext())}
+            }catch(_:android.database.SQLException){auxiliaryInvalid=true}
             for(table in CampaignLedger.tables.filter {it!="control" && it in tables}) {
                 try {
                     db.rawQuery("SELECT body FROM $table",null).use {c ->while(c.moveToNext()){if(priorRows=="absent")priorRows="present";CampaignLedger.validateStoredRecord(table,ControlRecoveryJson.objectFrom(c.getString(0).toByteArray(Charsets.UTF_8)))}}

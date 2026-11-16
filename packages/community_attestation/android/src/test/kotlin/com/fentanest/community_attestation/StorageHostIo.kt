@@ -28,5 +28,28 @@ internal fun installStorageHostIo() {
         }
         override fun remove(file:File) {Files.delete(file.toPath())}
     }
+    // OWNER publication syscalls (lstat/link/unlink/dir fsync): Robolectric's android.system.Os cannot
+    // lstat/link/open a directory, so the host runs the same calls through the JVM's real unix
+    // filesystem API. EEXIST and other link failures reach the primitive as errno values.
+    NativeStorage.publishSyscallsForTest=HostPublishSyscalls
 }
-internal fun clearStorageHostIo() {NativeStorage.systemCallsForTest=null;StorageHostLockIdentity.clear()}
+internal object HostPublishSyscalls:com.fentanest.app_file_storage.PublishSyscalls {
+    override fun stat(path:String):com.fentanest.app_file_storage.PublishSyscalls.Identity? {
+        val attrs=try {Files.readAttributes(java.nio.file.Path.of(path),"unix:dev,ino,nlink,mode",java.nio.file.LinkOption.NOFOLLOW_LINKS)}
+            catch(_:java.nio.file.NoSuchFileException){return null}
+        val mode=(attrs["mode"] as Number).toInt()
+        return com.fentanest.app_file_storage.PublishSyscalls.Identity((attrs["dev"] as Number).toLong(),(attrs["ino"] as Number).toLong(),(attrs["nlink"] as Number).toLong(),mode and 0xF000==0x8000)
+    }
+    override fun link(stage:String,target:String) {
+        try {Files.createLink(java.nio.file.Path.of(target),java.nio.file.Path.of(stage))}
+        catch(_:java.nio.file.FileAlreadyExistsException){throw com.fentanest.app_file_storage.PublishErrno(android.system.OsConstants.EEXIST)}
+    }
+    override fun unlink(path:String){Files.delete(java.nio.file.Path.of(path))}
+    override fun syncDir(dir:String){FileChannel.open(java.nio.file.Path.of(dir),StandardOpenOption.READ).use {it.force(true)}}
+    override fun sha256(path:String):String {
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        File(path).inputStream().use {input ->val buffer=ByteArray(65536);while(true){val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}}
+        return digest.digest().joinToString("") {"%02x".format(it)}
+    }
+}
+internal fun clearStorageHostIo() {NativeStorage.systemCallsForTest=null;NativeStorage.publishSyscallsForTest=null;StorageHostLockIdentity.clear()}

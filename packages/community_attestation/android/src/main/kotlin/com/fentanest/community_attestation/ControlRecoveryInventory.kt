@@ -26,12 +26,16 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 f.name.startsWith("campaign_control_recovery_v1.json")->RecoveryPlan.parse(json(f))
                 f.name.contains(".manifest.json")->com.fentanest.app_file_storage.QuarantineManifest.parse(io.file("campaign_control_v1.db"),f.readText())
                 f.name.contains(".corrupt.") || f.name.contains(".stage-")->Unit // paired inventory is separately validated by coordinator; presence is history
+                // OWNER publication journal of a native candidate: strictly parsed; the stage/tmp/lock
+                // names are presence-only history like the stage above.
+                f.name==ControlPublishNames.JOURNAL->com.fentanest.app_file_storage.FilePublishPhaseWriter(f).read() ?: throw IllegalArgumentException("publication journal vanished")
+                f.name in ControlPublishNames.ALL->Unit
                 else->throw IllegalArgumentException("unsupported native lineage")
             }
         }
         return found(records.isNotEmpty())
     }
-    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.name.startsWith("campaign_control_recovery_v1.json") || it.name.contains(".stage-")})
+    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.name.startsWith("campaign_control_recovery_v1.json") || it.name.contains(".stage-") || it.name in ControlPublishNames.ALL})
     private fun activation():NativeHistoryRead {
         val stamp=metadata?.optJSONObject("recoveryCandidate")
         return found(stamp?.has("approvalNonce")==true || metadata?.has("recoveryApproval")==true)
@@ -138,7 +142,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     private fun unclassified():NativeHistoryRead {
         val allowedControl=Regex("campaign_control_v1\\.db(?:-wal|-shm|-journal)?")
         for(file in fields().filter {it.name.startsWith("campaign_control")}) {
-            if(allowedControl.matches(file.name) || file.name.startsWith("campaign_control_recovery_v1.json") || file.name.contains(".corrupt.") || file.name.contains(".stage-") || file.name.contains(".manifest.json") || file.name.startsWith("campaign_control_probe-"))continue
+            if(allowedControl.matches(file.name) || file.name.startsWith("campaign_control_recovery_v1.json") || file.name.contains(".corrupt.") || file.name.contains(".stage-") || file.name.contains(".manifest.json") || file.name.startsWith("campaign_control_probe-") || file.name in ControlPublishNames.ALL)continue
             throw IllegalArgumentException("unclassified native control file")
         }
         // F6 T2/T3 quarantine namespace (Opus TransferQuarantine.kt): a known item, never
