@@ -12,7 +12,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:flutter/material.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
@@ -70,6 +73,15 @@ Report _report(int i) => Report(
 class _Auth {
   final requests = <http.Request>[];
   String userId = _deletedUser;
+
+  /// false: 그 사용자에게 카카오 identity 가 없다(끊는 순간과 겹친 로그인으로 옛 계정에 생긴 세션, 설계 3-3).
+  bool kakaoIdentity = true;
+
+  /// true: 세션이 살아 있어 refresh 가 새 토큰을 준다.
+  bool refreshOk = false;
+  int get refreshCalls => requests
+      .where((r) => r.url.queryParameters['grant_type'] == 'refresh_token')
+      .length;
   late final client = MockClient((req) async {
     requests.add(req);
     switch (req.url.path) {
@@ -80,23 +92,75 @@ class _Auth {
               'id': userId,
               'user_metadata': {'nickname': '시험'},
               'identities': [
-                {
-                  'provider': 'kakao',
-                  'id': _member,
-                  'identity_data': {'provider_id': _member, 'sub': _member},
-                },
+                if (kakaoIdentity)
+                  {
+                    'provider': 'kakao',
+                    'id': _member,
+                    'identity_data': {'provider_id': _member, 'sub': _member},
+                  },
               ],
             }),
           ),
           200,
         );
+      case '/auth/v1/token' when refreshOk:
+        return http.Response(
+          jsonEncode({
+            'access_token': 'acc-renewed',
+            'refresh_token': 'ref-renewed',
+            'token_type': 'bearer',
+            'expires_in': 3600,
+            'expires_at':
+                DateTime.now()
+                    .add(const Duration(hours: 1))
+                    .millisecondsSinceEpoch ~/
+                1000,
+            'user': {'id': userId},
+          }),
+          200,
+        );
       case '/auth/v1/token':
-        return http.Response(jsonEncode({'error': 'invalid_grant'}), 400);
+        // GoTrue v2.197.0: 지워지는 중·지워진 계정의 refresh token(설계 3-3, 검토 실측).
+        return http.Response(
+          jsonEncode({
+            'code': 400,
+            'error_code': 'refresh_token_not_found',
+            'msg': 'Invalid Refresh Token: Refresh Token Not Found',
+          }),
+          400,
+        );
       case '/auth/v1/logout':
         return http.Response('', 204);
     }
     return http.Response('not found', 404);
   });
+}
+
+/// 공유 화면 시험용 게이트: 다시 확인하면 진짜 게이트가 하는 일(거절된 토큰을 세션에 돌려줌,
+/// 위 'old token refused' 시험이 진짜 게이트로 확인)만 한다. SQLite 를 쓰지 않는다.
+class _RecheckGate extends CommunityGate {
+  _RecheckGate(this._session, CommunityAccountClient client)
+    : super(
+        config: testAuthConfig(),
+        auth: _session,
+        accountClient: client,
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'official',
+      );
+  final CommunityAuthService _session;
+  int rechecks = 0;
+  @override
+  bool get canEnter => false;
+  @override
+  GateState get state =>
+      const GateState(state: 'consent_required', canEnter: false);
+  @override
+  Future<GateState> refreshNow({bool silent = false}) async {
+    rechecks++;
+    await _session.getAccessTokenResult(rejected: 'acc-deleted');
+    return state;
+  }
 }
 
 Future<void> _resetPersonalDb() async {
@@ -358,4 +422,301 @@ void main() {
       },
     );
   }
+
+  // ── 후속(설계 REVOKE-PURGE-ASYNC v2): 서버가 계정을 바로 지우지 않고 "지우는 중"으로 막아 둔다 ──
+  group('account being deleted (server responses)', () {
+    // community-account 가짜: 막힌 토큰에 401 auth_required(옛 세션이 지워짐) 또는
+    // 403 kakao_required(카카오 identity 없는 경합 세션)를 준다. 나머지는 FakeAccountServer.
+    final unauthenticated = <String>{};
+    final noKakao = <String>{};
+    setUp(() {
+      unauthenticated.clear();
+      noKakao.clear();
+    });
+    CommunityAccountClient account() => CommunityAccountClient(
+      supabaseUrl: 'https://proj.supabase.test',
+      publishableKey: 'sb_publishable_test',
+      client: MockClient((req) async {
+        final bearer = (req.headers['Authorization'] ?? '').replaceFirst(
+          'Bearer ',
+          '',
+        );
+        if (unauthenticated.contains(bearer)) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'error': {
+                  'code': 'auth_required',
+                  'message': '커뮤니티에 로그인해 주세요.',
+                },
+              }),
+            ),
+            401,
+          );
+        }
+        if (noKakao.contains(bearer)) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'error': {
+                  'code': 'kakao_required',
+                  'message': '카카오로 연결한 커뮤니티 계정이 필요합니다.',
+                },
+              }),
+            ),
+            403,
+          );
+        }
+        final copy = http.Request(req.method, req.url)
+          ..headers.addAll(req.headers)
+          ..bodyBytes = req.bodyBytes;
+        return http.Response.fromStream(await server.client.send(copy));
+      }),
+    );
+    CommunityGate gateWith(
+      CommunityAccountClient client, {
+      bool disposeAtEnd = true,
+    }) {
+      final gate = CommunityGate(
+        config: testAuthConfig(),
+        auth: auth,
+        store: store,
+        accountClient: client,
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'official',
+      );
+      if (disposeAtEnd) addTearDown(gate.dispose);
+      return gate;
+    }
+
+    Map<String, Object?> tokens(String access) => {
+      'access_token': access,
+      'refresh_token': 'ref-$access',
+      'token_type': 'bearer',
+      'expires_in': 3600,
+      'expires_at':
+          now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
+      'user': {'id': fakeAuth.userId},
+    };
+
+    test(
+      'old token refused (401) while deleting: one real refresh, then "log in again"',
+      () async {
+        final gate = gateWith(account());
+        expect((await gate.refreshNow()).canEnter, isTrue);
+        // 끊기: 옛 세션 삭제. 이 폰의 access token 은 아직 만료 전이다.
+        unauthenticated.add('acc-deleted');
+        final state = await settle(
+          gate,
+          (s) => auth.state.value.phase == CommunityAccountPhase.reauthRequired,
+        );
+        expect(
+          auth.state.value.phase,
+          CommunityAccountPhase.reauthRequired,
+          reason: 'the session must not keep looking connected',
+        );
+        expect(state.state, 'kakao_reauth_required');
+        expect(fakeAuth.refreshCalls, 1, reason: 'one real refresh');
+        // 끝없는 재시도 없음: 다시 확인해도 갱신 요청은 더 나가지 않는다.
+        gate.invalidate('poll');
+        expect((await gate.refreshNow()).state, 'kakao_reauth_required');
+        expect(fakeAuth.refreshCalls, 1);
+        expect(await LocalDbService.dbOwner(), _member);
+        expect(await _reportCount(), 3);
+      },
+    );
+
+    test('a token refused once but renewed is used (no login asked)', () async {
+      // 토큰만 거절되고 세션은 살아 있는 경우: 갱신된 토큰으로 한 번 더 묻는다.
+      fakeAuth.refreshOk = true;
+      final gate = gateWith(account());
+      unauthenticated.add('acc-deleted');
+      expect((await gate.refreshNow()).canEnter, isTrue);
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect(fakeAuth.refreshCalls, 1);
+    });
+
+    test(
+      'race: login lands on the old account without Kakao, then the session is swept;'
+      ' the next login is the new account',
+      () async {
+        final gate = gateWith(account());
+        expect((await gate.refreshNow()).canEnter, isTrue);
+        // 끊는 순간과 겹친 로그인: 옛 사용자 id, 카카오 identity 없음.
+        fakeAuth.kakaoIdentity = false;
+        noKakao.add('acc-race');
+        expect(
+          await auth.offerAuthenticationTokens(tokens('acc-race')),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        final race = auth.state.value.candidate!;
+        expect(race.kakaoId, isNull);
+        expect(race.isDifferentAccount, isFalse, reason: 'same old user id');
+        // 지도 탭 공유 화면은 회원번호를 모르면 이 로그인을 닫는다.
+        expect(
+          decideOwnerLink(race.kakaoId, _member),
+          OwnerLinkDecision.unknown,
+        );
+        // 전역 확인 창으로 확정된 경우를 따라간다.
+        expect(await auth.confirmCandidate(), isTrue);
+        final blocked = await settle(gate, (s) => s.state == 'kakao_required');
+        expect(blocked.state, 'kakao_required');
+        expect(blocked.canEnter, isFalse);
+        // 백그라운드 확인: 회원번호를 모르면 묶음도 차단 사유도 없다.
+        String? failure;
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          await AccessBinding.current(
+            store,
+            prefs,
+            auth: auth,
+            namespace: 'test-namespace',
+            onBlocked: (r) => failure = r,
+          ),
+          isNull,
+        );
+        expect(failure, isNull);
+        // 정리 작업이 경합 세션을 지운다(최대 1분): 그 토큰은 401, refresh 는 400.
+        noKakao.remove('acc-race');
+        unauthenticated.add('acc-race');
+        await settle(
+          gate,
+          (s) => auth.state.value.phase == CommunityAccountPhase.reauthRequired,
+        );
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(gate.state.state, 'kakao_reauth_required');
+        // 다시 로그인: 새 사용자 id, 같은 회원번호.
+        fakeAuth
+          ..userId = _newUser
+          ..kakaoIdentity = true;
+        current = statusJson(
+          consentState: 'none',
+          fingerprint: _fingerprint(_newUser),
+        );
+        expect(
+          await auth.offerAuthenticationTokens(tokens('acc-new')),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        // 경합 세션은 회원번호를 몰랐으므로 "같은 사람"으로 보지 않는다(완화 범위 그대로): 경고가 뜬다.
+        expect(auth.state.value.candidate!.isDifferentAccount, isTrue);
+        expect(await auth.confirmCandidate(), isTrue);
+        final asked = await settle(gate, (s) => s.state == 'consent_required');
+        expect(asked.state, 'consent_required');
+        current = statusJson(fingerprint: _fingerprint(_newUser));
+        expect((await settle(gate, (s) => s.canEnter)).canEnter, isTrue);
+        expect(
+          (await store.activeContext())!['contributor_fingerprint'],
+          _fingerprint(_newUser),
+        );
+        expect(await AccessEvidence(store, prefs).rejection(), isNull);
+        expect(await _reportCount(), 3);
+        expect(await LocalDbService.dbOwner(), _member);
+      },
+    );
+
+    test('background check between the new login and the context switch:'
+        ' reopening the app clears it', () async {
+      // 앱이 공유 중이던 옛 계정으로 닫힘(문맥 활성).
+      final first = gateWith(account(), disposeAtEnd: false);
+      expect((await first.refreshNow()).canEnter, isTrue);
+      first.dispose();
+      // 게이트가 문맥을 비활성으로 바꾸기 전에 새 로그인이 저장되고 백그라운드 확인이 돈다.
+      fakeAuth.userId = _newUser;
+      expect(
+        await auth.offerAuthenticationTokens(tokens('acc-new')),
+        CommunityLinkOutcome.confirmRequired,
+      );
+      expect(await auth.confirmCandidate(), isTrue);
+      expect((await store.context())!['state'], 'active');
+      final prefs = await SharedPreferences.getInstance();
+      String? failure;
+      await verifyNotificationAccess(
+        store: store,
+        prefs: prefs,
+        readBinding: () async {
+          failure = null;
+          return AccessBinding.current(
+            store,
+            prefs,
+            auth: auth,
+            namespace: 'test-namespace',
+            onBlocked: (r) => failure = r,
+          );
+        },
+        bindingFailure: () => failure,
+        refresh: (_) async => HeadlessGate.needsForeground,
+        action: (_) async {},
+      );
+      expect(
+        await AccessEvidence(store, prefs).rejection(),
+        'db_owner_mismatch',
+        reason: 'the race is reproduced',
+      );
+      // 앱을 다시 연다.
+      current = statusJson(
+        consentState: 'none',
+        fingerprint: _fingerprint(_newUser),
+      );
+      final reopened = gateWith(account());
+      final asked = await settle(
+        reopened,
+        (s) => s.state == 'consent_required',
+      );
+      expect(asked.state, 'consent_required');
+      expect(reopened.state.state, isNot('db_owner_mismatch'));
+      current = statusJson(fingerprint: _fingerprint(_newUser));
+      expect((await settle(reopened, (s) => s.canEnter)).canEnter, isTrue);
+      expect(
+        await AccessEvidence(store, prefs).rejection(),
+        isNull,
+        reason: 'the stored denial is cleared by the next real check',
+      );
+      expect(await _reportCount(), 3);
+      expect(await LocalDbService.dbOwner(), _member);
+    });
+
+    testWidgets(
+      'sharing screen: a refused token turns the consent step into the login step',
+      (tester) async {
+        final client = account();
+        unauthenticated.add('acc-deleted');
+        final gate = _RecheckGate(auth, client);
+        addTearDown(gate.dispose);
+        expect(auth.state.value.phase, CommunityAccountPhase.connected);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SharingSetupScreen(
+              gate: gate,
+              auth: auth,
+              accountClient: client,
+              store: store,
+              dbOwner: () async => _member,
+            ),
+          ),
+        );
+        for (
+          var i = 0;
+          i < 200 &&
+              find.byKey(const Key('sharingSetupLogin')).evaluate().isEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        // 화면이 한 번 묻고, 세션이 바뀌면 게이트 자신도 한 번 더 확인한다(_onAuthChanged).
+        expect(gate.rechecks, greaterThanOrEqualTo(1));
+        expect(fakeAuth.refreshCalls, 1, reason: 'one real refresh, no loop');
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(
+          find.byKey(const Key('sharingSetupLogin')),
+          findsOneWidget,
+          reason: 'the Kakao login button is on screen',
+        );
+        expect(find.byKey(const Key('sharingSetupConsent')), findsNothing);
+      },
+    );
+  });
 }

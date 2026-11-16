@@ -1704,8 +1704,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
-      final token = await _auth.getAccessToken();
-      if (token == null || token.isEmpty) {
+      final firstToken = await _auth.getAccessToken();
+      if (firstToken == null || firstToken.isEmpty) {
         // A withdrawal in progress outranks a lost session/token: the onboarding screen must keep
         // saying "철회 처리 중" (with the Kakao login that finishes it), not the generic expiry.
         if (await _holdRevokePending()) return _state;
@@ -1725,6 +1725,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      var token = firstToken;
       final storedConnection = await _readStoredConnection();
       final ownership = currentStore == null
           ? null
@@ -1739,11 +1740,35 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           : AccessEvidence(currentStore, await SharedPreferences.getInstance());
       final accessAttempt = await evidence?.begin();
       late final CommunityAccountStatus status;
+      Future<CommunityAccountStatus> readStatus(String accessToken) =>
+          _client().status(
+            accessToken: accessToken,
+            connectionId: storedConnection?['connection_id'] as String?,
+          );
       try {
-        status = await _client().status(
-          accessToken: token,
-          connectionId: storedConnection?['connection_id'] as String?,
-        );
+        try {
+          status = await readStatus(token);
+        } on CommunityAccountError catch (e) {
+          if (!e.isAuth) rethrow;
+          // The server did not accept this access token although it has not
+          // expired here (e.g. its session was deleted with the account,
+          // D282-1). Hand it back to the session owner: a real refresh either
+          // gives a new token (asked once more, never again in this check) or
+          // ends in "log in again" (refresh_token_not_found -> reauth), which
+          // the login screens show. Without this the session kept looking
+          // connected until the token expired, while every request failed.
+          final renewed = await _auth.getAccessTokenResult(rejected: token);
+          _assertCurrent(authGen, checkedMode);
+          final next = renewed.accessToken;
+          if (renewed.status != CommunityTokenStatus.ok ||
+              next == null ||
+              next.isEmpty ||
+              next == token) {
+            rethrow;
+          }
+          token = next;
+          status = await readStatus(next);
+        }
       } on CommunityAccountError catch (e) {
         _assertCurrent(authGen, checkedMode);
         if (e.serviceUnavailable) {

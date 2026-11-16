@@ -218,6 +218,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
+  /// 서버가 이 로그인의 토큰을 받지 않았다(401, 예: 카카오 연결을 끊어 계정이
+  /// 지워지는 중). 게이트 확인이 그 토큰을 세션에 돌려준다(진짜 갱신 → 새 토큰,
+  /// 또는 다시 로그인 상태). 다시 로그인 상태가 되면 이 화면은 로그인 단계를
+  /// 보인다. 이것이 없으면 토큰이 만료될 때까지 동의 단계에 머물렀다.
+  Future<void> _recheckRejectedLogin() async {
+    if (!mounted) return;
+    await _gate.refreshNow(silent: true);
+  }
+
   /// 로그인 뒤: 동의문을 불러온다(버튼을 누른 뒤이므로 접속해도 된다).
   Future<void> _afterLogin() async {
     if (!mounted) return;
@@ -273,6 +282,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       final policy = await client.policy(accessToken: token);
       if (mounted) setState(() => _policy = policy);
     } on CommunityAccountError catch (e) {
+      if (e.isAuth) await _recheckRejectedLogin();
       if (mounted) setState(() => _policyError = e.message);
     } catch (_) {
       if (mounted) {
@@ -422,6 +432,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         );
       }
     } on CommunityAccountError catch (e) {
+      if (e.isAuth) await _recheckRejectedLogin();
       if (mounted && flow == _flowId) setState(() => _error = e.message);
     } catch (_) {
       if (mounted && flow == _flowId) {
