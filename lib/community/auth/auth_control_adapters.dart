@@ -1,6 +1,8 @@
 // Common auth adapters. Product campaign/challenge scheduling is not installed.
 import 'dart:async';
 import 'package:flutter/services.dart' show MissingPluginException;
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import '../community_store.dart';
 import '../campaign/control/control_channel.dart';
 import '../campaign/control/control_executor.dart';
@@ -9,9 +11,12 @@ import '../campaign/control/ownership.dart';
 import 'auth_commit_fence.dart';
 import 'auth_control_bootstrap.dart';
 import 'auth_control_sharing.dart';
+import 'recovery/control_recovery_source.dart';
 import 'bootstrap_first_bind.dart';
 import '../creation_activation_port.dart';
 import '../creation_identity_reader.dart';
+import '../campaign/control/control_recovery_types.dart' show ControlRecoveryReply;
+import '../campaign/control/control_v2_codec.dart' show ControlV2ProtocolError;
 import '../campaign/control/legacy_adoption_gateway.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
 import '../campaign/control/legacy_adoption_store.dart';
@@ -772,6 +777,51 @@ class AuthControlInstallationWait extends AuthFenceWait {
   final Object cause;
 }
 
+/// D221 §1.4: a control-only recovery that did not reach native approval. [cause] is the typed
+/// [ControlRecoveryOutcome] (refused: the original records could not be verified — nothing was notified, the
+/// original stays preserved and the candidate gated until the next actual restart; waiting: the original
+/// obligation or native is not finished). Personal use is not affected by this wait.
+final class ControlRecoveryInstallationWait extends AuthControlInstallationWait {
+  ControlRecoveryInstallationWait(ControlRecoveryOutcome outcome)
+    : super(switch (outcome) {
+        ControlRecoveryRefused() => 'control_recovery_unverified',
+        ControlRecoveryWaiting() => 'control_recovery_waiting',
+        ControlRecoveryApproved() => throw ArgumentError.value(outcome),
+      }, outcome);
+  ControlRecoveryOutcome get outcome => cause as ControlRecoveryOutcome;
+}
+
+/// D221 §1.2-5 / Sol §5.1: the restricted continuation of a verified program under native's recovery
+/// consumer. Production has none yet: the bootstrap and preparation allocations take a fresh consumer
+/// (`auth_control_bootstrap.dart`, `control_executor.dart`), which native's ControlRecoveryGate refuses, and
+/// those files are outside D1 (status Q-D1-1). While it is null a control-only plan is answered with a typed
+/// wait and NO notice: the gate stays closed, nothing is guessed finished.
+ControlRecoveryContinuation? Function(CampaignControlClient client)
+controlRecoveryContinuation = (_) => null;
+
+Future<void> _recoverControlOnly(
+  CampaignControlClient client,
+  ControlRecoveryReply observation,
+) async {
+  final continuation = controlRecoveryContinuation(client);
+  if (continuation == null) {
+    throw const AuthFenceWait('control_recovery_unwired');
+  }
+  final ControlRecoveryOutcome outcome;
+  try {
+    outcome = await ControlRecoverySource(
+      transport: client.transport,
+      communityPath: p.join(await getDatabasesPath(), communityStoreFileName),
+      continuation: continuation,
+    ).run(observation);
+  } on ControlV2NativeError catch (error) {
+    throw AuthControlInstallationWait('native_${error.code}', error);
+  }
+  if (outcome is! ControlRecoveryApproved) {
+    throw ControlRecoveryInstallationWait(outcome);
+  }
+}
+
 void registerM1fAuthProduct({
   required Future<CommunityStore?> Function() openStore,
 }) {
@@ -820,21 +870,33 @@ void registerM1fAuthProduct({
         status = await client.status();
       } on ControlError catch (error) {
         if (error.code != 'BootstrapRequired') rethrow;
-        // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
-        await adoptionStep(
-          ({required store, required identity, required owner, required recorder}) =>
-              approveHeldLegacyStore(
-                transport: client.transport,
-                logicalStore: store.path,
-                scopeRoot: store.creationScopeRoot,
-                identity: identity,
-                native: ObservedNativeLegacyIntake(client.transport),
-                owner: owner,
-                transfer: const MainProcessTransferEvidence(),
-                recorder: recorder,
-                newId: newUuidV4,
-              ),
-        );
+        // BootstrapRequired is native's routing answer; the plan's origin decides who answers it (D221 §2.3).
+        final observation = await client.transport.observeRecovery();
+        switch (nativeOpeningForObservation(observation)) {
+          case NativeControlRecoveryRequired(:final observation):
+            // A damaged control-only family: the private source verifies the original records first. It never
+            // opens CommunityStore (no migration/loader before verification, §1.3).
+            await _recoverControlOnly(client, observation);
+          case NativeAdoptionRequired():
+            // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
+            await adoptionStep(
+              ({required store, required identity, required owner, required recorder}) =>
+                  approveHeldLegacyStore(
+                    observation: observation,
+                    transport: client.transport,
+                    logicalStore: store.path,
+                    scopeRoot: store.creationScopeRoot,
+                    identity: identity,
+                    native: ObservedNativeLegacyIntake(client.transport),
+                    owner: owner,
+                    transfer: const MainProcessTransferEvidence(),
+                    recorder: recorder,
+                    newId: newUuidV4,
+                  ),
+            );
+          case NativeLedgerOpened():
+            throw const ControlV2ProtocolError('bootstrap_required_without_plan');
+        }
         status = await client.status();
       }
       final opened = status.data;

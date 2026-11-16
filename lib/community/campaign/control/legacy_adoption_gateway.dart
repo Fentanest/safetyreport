@@ -285,8 +285,10 @@ Future<void> adoptUnrecordedStore({
 /// Native refused ordinary status with BootstrapRequired: a never-bound legacy family waits for adoption
 /// approval (Kotlin D265 table). The store is adopted if it is not recorded yet, then the recorded adoption is
 /// approved (sourceVerified → pendingResolved(published), E8). Native then opens ordinary use, and the ordinary
-/// bootstrap activates the record and makes the first bind.
+/// bootstrap activates the record and makes the first bind. [observation] is the observe reply the caller
+/// already routed with [nativeOpeningForObservation] (D221 §2.3); without it this observes once itself.
 Future<void> approveHeldLegacyStore({
+  ControlRecoveryReply? observation,
   required ControlV2Transport transport,
   required String logicalStore,
   required String? scopeRoot,
@@ -298,13 +300,12 @@ Future<void> approveHeldLegacyStore({
   required String Function() newId,
 }) async {
   final opening = nativeOpeningForObservation(
-    await transport.observeRecovery(),
+    observation ?? await transport.observeRecovery(),
   );
   if (opening is! NativeAdoptionRequired) {
     // D221 §2.3: the caller routes a control-only plan to its source; it never reaches the adoption.
     throw const CreationActivationRefused('legacy_recovery_control_only');
   }
-  final observation = opening.observation;
   final current = await identity.readCurrent();
   if (_adoptionPending(current)) {
     await adoptLegacyStore(
@@ -322,7 +323,7 @@ Future<void> approveHeldLegacyStore({
   }
   await approveLegacyAdoption(
     transport: transport,
-    observation: observation,
+    observation: opening.observation,
     source: await readLegacyRecoverySource(
       logicalStore: logicalStore,
       scopeRoot: scopeRoot,
