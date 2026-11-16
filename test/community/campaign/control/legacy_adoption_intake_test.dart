@@ -400,9 +400,9 @@ void main() {
   });
 
   test('표 읽기 실패 분류: 소실이 아니면 unreadable, absent 아님 (P2-1b)', () {
-    // 순수 분류기 직접 단언 — 실제 DB의 일반 읽기 실패는 재현 불가하므로
-    // 결정 자체를 여기서 죽이고, 파일 단위 손상은 아래 시험이 지킨다.
-    // 분류기는 오류의 문자열(드라이버 메시지)만 본다.
+    // 순수 분류기 단언. 분류기는 오류의 문자열(드라이버 메시지)만 본다.
+    // 호출 지점 10곳이 실제 DB 읽기 실패를 이 분류기로 넘기는지는 아래
+    // '호출 지점별 실제 DB 읽기 실패' 묶음이 지점마다 따로 지킨다.
     final noSuch = StateError('no such table: foo (code 1 SQLITE_ERROR)');
     final io = StateError('disk I/O error (code 10 SQLITE_IOERR)');
     expect(
@@ -563,5 +563,233 @@ void main() {
       _read(intake.reads, 'sharedAccessEvidence'),
       RecoveryIntakeReadStatus.malformed,
     );
+  });
+
+  // R1: classifyIntakeTableReadError 호출 지점 10곳을 실제 DB 읽기 실패로
+  // 하나씩 재현한다. 각 시험은 그 지점 하나만 실패하게 만들고 10키 전체를
+  // 값으로 단언한다 — 그 지점의 catch를 absent로 낮추면 해당 키가 absent가
+  // 되어 시험이 죽는다.
+  //
+  // 재현 수단(모두 실제 SQLite 오류이며 "no such table"이 아니다):
+  // - 표를 다른 컬럼만 가진 표로 바꾸면 컬럼을 지목한 질의가
+  //   "no such column"으로 실패한다(스키마 어긋남).
+  // - 컬럼을 지목하지 않는 질의(SELECT 1 / SELECT *)는 같은 이름의 view로
+  //   바꾸고 view 안에서 정수 넘침(abs(INT64_MIN))을 일으켜 실행 중 오류를
+  //   만든다. view는 sqlite_master type='view'라 미분류 표 검사에 걸리지 않으므로
+  //   그 지점만 실패한다.
+  // - 개인 DB sync_meta는 키별 질의라 view의 value를 특정 키에서만 넘치게 해
+  //   그 키를 읽는 지점만 실패시킨다.
+  group('호출 지점별 실제 DB 읽기 실패는 unreadable (R1)', () {
+    const overflow = 'abs(-9223372036854775807-1)';
+
+    Map<String, RecoveryIntakeReadStatus> only(
+      Map<String, RecoveryIntakeReadStatus> failing,
+    ) => {
+      for (final k in const [
+        'canonicalUuid',
+        'personalAccountChangePhase',
+        'personalAccountChangePending',
+        'sharedJournal',
+        'sharedReceipt',
+        'sharedContext',
+        'sharedAuthAuthority',
+        'sharedAccessEvidence',
+        'exchangeHistory',
+        'recoveryHistory',
+      ])
+        k: failing[k] ?? RecoveryIntakeReadStatus.absent,
+    };
+
+    Future<Map<String, RecoveryIntakeReadStatus>> communityWith(
+      List<String> statements,
+    ) async {
+      final path = await seedClean();
+      final db = await databaseFactory.openDatabase(path);
+      for (final sql in statements) {
+        await db.execute(sql);
+      }
+      await db.close();
+      return (await read(path)).reads;
+    }
+
+    Future<Map<String, RecoveryIntakeReadStatus>> personalFailingOn(
+      String key, {
+      String value = 'x',
+    }) async {
+      final db = await databaseFactory.openDatabase(personalPath);
+      try {
+        await db.execute('ALTER TABLE sync_meta RENAME TO sync_meta_rows');
+        await db.insert('sync_meta_rows', {'key': key, 'value': value});
+        await db.execute(
+          "CREATE VIEW sync_meta AS SELECT key, CASE WHEN key = '$key' "
+          'THEN $overflow ELSE value END AS value FROM sync_meta_rows',
+        );
+      } finally {
+        await db.close();
+      }
+      return (await read(await seedClean())).reads;
+    }
+
+    test('재현 수단 자체가 no such table이 아닌 실제 오류다', () async {
+      final path = await seedClean();
+      final db = await databaseFactory.openDatabase(path);
+      await db.execute('DROP TABLE outbox');
+      await db.execute(
+        'CREATE VIEW outbox AS SELECT 1 AS event_id WHERE $overflow',
+      );
+      Object? error;
+      try {
+        await db.rawQuery('SELECT 1 FROM outbox LIMIT 1');
+      } catch (e) {
+        error = e;
+      }
+      await db.close();
+      expect(error, isNotNull);
+      expect(error.toString(), isNot(contains('no such table')));
+      expect(error.toString(), contains('integer overflow'));
+    });
+
+    test('지점 1 rows(): base표(outbox) 실행 오류 → sharedJournal', () async {
+      expect(
+        await communityWith([
+          'DROP TABLE outbox',
+          'CREATE VIEW outbox AS SELECT 1 AS event_id WHERE $overflow',
+        ]),
+        only({'sharedJournal': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('지점 1 rows(): lazy표 실행 오류도 absent 아님', () async {
+      // lazy표의 "없음"만 absent다. 있는데 읽지 못하면 unreadable.
+      expect(
+        await communityWith([
+          'CREATE VIEW raw_backfill_items AS SELECT 1 AS a WHERE $overflow',
+        ]),
+        only({'sharedJournal': RecoveryIntakeReadStatus.unreadable}),
+      );
+      expect(
+        await communityWith([
+          'CREATE VIEW legacy_outbox_history AS SELECT 1 AS a WHERE $overflow',
+        ]),
+        only({'sharedReceipt': RecoveryIntakeReadStatus.unreadable}),
+      );
+      expect(
+        await communityWith([
+          'CREATE VIEW campaign_runs AS SELECT 1 AS a WHERE $overflow',
+        ]),
+        only({'recoveryHistory': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('지점 2 auth_authority 실행 오류 → sharedAuthAuthority', () async {
+      expect(
+        await communityWith([
+          'CREATE VIEW auth_authority AS SELECT 1 AS a WHERE $overflow',
+        ]),
+        only({'sharedAuthAuthority': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('지점 3 auth_transition_preparation 실행 오류 → sharedAuthAuthority',
+        () async {
+      expect(
+        await communityWith([
+          'CREATE VIEW auth_transition_preparation AS SELECT 1 AS a '
+              'WHERE $overflow',
+        ]),
+        only({'sharedAuthAuthority': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('지점 4 context 실행 오류 → sharedContext', () async {
+      expect(
+        await communityWith([
+          'DROP TABLE context',
+          "CREATE VIEW context AS SELECT 1 AS id, 'inactive' AS state, "
+              "'mode_unselected' AS inactive_reason WHERE $overflow",
+        ]),
+        only({'sharedContext': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('지점 5 leases 컬럼 어긋남(zzz만) → recoveryHistory', () async {
+      // 검수자 재현과 같은 방법.
+      expect(
+        await communityWith([
+          'DROP TABLE leases',
+          'CREATE TABLE leases (zzz TEXT)',
+        ]),
+        only({'recoveryHistory': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('지점 6·7 v3_client_state 컬럼 어긋남 → journal·receipt·recovery',
+        () async {
+      // _v3KeyGroup(배치 접두사 → sharedJournal, ack 접두사 → sharedReceipt)과
+      // _v3Remaining(→ recoveryHistory)이 모두 key 컬럼을 지목한다. 각 키의
+      // 다른 부분은 absent이므로 어느 한 지점을 absent로 낮춰도 그 키가 바뀐다.
+      expect(
+        await communityWith(['CREATE TABLE v3_client_state (zzz TEXT)']),
+        only({
+          'sharedJournal': RecoveryIntakeReadStatus.unreadable,
+          'sharedReceipt': RecoveryIntakeReadStatus.unreadable,
+          'recoveryHistory': RecoveryIntakeReadStatus.unreadable,
+        }),
+      );
+    });
+
+    test('지점 8 개인 sync_meta 키 판독(item): pending 실행 오류', () async {
+      expect(
+        await personalFailingOn('official_account_change_pending'),
+        only({
+          'personalAccountChangePending': RecoveryIntakeReadStatus.unreadable,
+        }),
+      );
+    });
+
+    test('지점 8 개인 sync_meta 키 판독(item): phase 실행 오류', () async {
+      expect(
+        await personalFailingOn('official_account_change_phase_v1'),
+        only({
+          'personalAccountChangePhase': RecoveryIntakeReadStatus.unreadable,
+        }),
+      );
+    });
+
+    test('지점 9 개인 restart 키 실행 오류 → personalAccountChangePhase',
+        () async {
+      expect(
+        await personalFailingOn('official_account_restart_required'),
+        only({
+          'personalAccountChangePhase': RecoveryIntakeReadStatus.unreadable,
+        }),
+      );
+    });
+
+    test('지점 10 개인 dataset 교환(legacy_reset) 실행 오류 → exchangeHistory',
+        () async {
+      expect(
+        await personalFailingOn('legacy_reset', value: '{}'),
+        only({'exchangeHistory': RecoveryIntakeReadStatus.unreadable}),
+      );
+    });
+
+    test('개인 sync_meta 컬럼 어긋남은 개인 키 모두 unreadable', () async {
+      final db = await databaseFactory.openDatabase(personalPath);
+      try {
+        await db.execute('DROP TABLE sync_meta');
+        await db.execute('CREATE TABLE sync_meta (zzz TEXT)');
+      } finally {
+        await db.close();
+      }
+      expect(
+        (await read(await seedClean())).reads,
+        only({
+          'personalAccountChangePhase': RecoveryIntakeReadStatus.unreadable,
+          'personalAccountChangePending': RecoveryIntakeReadStatus.unreadable,
+          'exchangeHistory': RecoveryIntakeReadStatus.unreadable,
+        }),
+      );
+    });
   });
 }

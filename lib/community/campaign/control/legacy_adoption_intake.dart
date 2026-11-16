@@ -1482,8 +1482,10 @@ bool _isNoSuchTable(Object e) =>
 /// 서브소스 표 읽기 실패의 분류(계약 aggregation).
 /// - 표 소실: base표면 required-loss → malformed, lazy표면 never-created → absent.
 /// - 그 밖 읽기 실패: unreadable(절대 absent로 낮추지 않는다 — P2-1b).
-/// 순수 함수로 두어 직접 시험한다(실제 DB의 일반 읽기 실패는 재현 불가 —
-//  손상은 파일 단위 unreadable 시험이 지킨다).
+/// 분류 자체는 순수 함수 시험이, 호출 지점 10곳(rows()·auth_authority·
+/// auth_transition_preparation·context·leases·_v3KeyGroup·_v3Remaining·개인
+/// sync_meta item·restart·dataset 교환)은 실제 DB 읽기 실패 재현 시험
+/// (스키마 어긋남·실행 중 오류를 내는 view)이 지점마다 지킨다.
 @visibleForTesting
 RecoveryIntakeReadStatus classifyIntakeTableReadError(
   Object error, {
