@@ -10,23 +10,30 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import com.fentanest.app_file_storage.ContextFileStorage
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application=Application::class,sdk=[28])
 class StagingStorageContextTest {
-    @Test fun anotherCreatorBetweenCheckAndMkdirsIsAccepted() {
-        val root=RuntimeEnvironment.getApplication().cacheDir
-        val path=File(root,"race-${java.util.UUID.randomUUID()}")
-        val concurrentFile=object:File(path.path) {
-            override fun mkdirs():Boolean {check(File(path.path).mkdirs());return false}
-        }
-        assertSame(concurrentFile,ensureStagingDirectory(concurrentFile))
-        assertTrue(path.isDirectory)
+    // StagingStorageContext creates its directories through ContextFileStorage.ensureDirectory (f4a1b93f moved the
+    // former ensureStagingDirectory there). The check-then-mkdirs race itself is exercised for real by
+    // freshDirectoriesAreSafeAcrossConcurrentEngines below (12 engines x 80 rounds on fresh directories).
+    private fun stagingRoot(app:Application)=File(File(app.applicationInfo.dataDir),"app_staging_runtime")
+    @Test fun directoryAnotherEngineAlreadyCreatedIsAccepted() {
+        val app=RuntimeEnvironment.getApplication()
+        val path=File(stagingRoot(app),"race-${java.util.UUID.randomUUID()}")
+        check(path.mkdirs())
+        val created=ContextFileStorage.ensureDirectory(app,path)
+        assertEquals(path.canonicalPath,created.canonicalPath)
+        assertTrue(created.isDirectory)
     }
     @Test fun regularFileCannotMasqueradeAsDirectory() {
-        val path=File(RuntimeEnvironment.getApplication().cacheDir,"collision-${java.util.UUID.randomUUID()}")
+        val app=RuntimeEnvironment.getApplication()
+        val path=File(stagingRoot(app),"collision-${java.util.UUID.randomUUID()}")
+        path.parentFile!!.mkdirs()
         path.writeText("synthetic")
-        assertThrows(IllegalStateException::class.java){ensureStagingDirectory(path)}
+        val error=assertThrows(IllegalStateException::class.java){ContextFileStorage.ensureDirectory(app,path)}
+        assertEquals("staging_directory_unavailable",error.message)
         assertEquals("synthetic",path.readText())
     }
     @Test fun freshDirectoriesAreSafeAcrossConcurrentEngines() {
@@ -73,7 +80,8 @@ class StagingStorageContextTest {
         production.getSharedPreferences("FlutterSecureStorage",0).edit().putString("cipher","keep-production").commit()
         val stage=StagingStorageContext(production)
         stage.getSharedPreferences("staging",0).edit().putString("cipher","remove-staging").commit()
-        assertTrue(SecureStorageRecovery.reset(stage))
+        // The staging build's secure-storage namespace (lib/services/app_storage_scope.dart appSecureStorageNamespace).
+        assertTrue(SecureStorageRecovery.reset(stage,"staging"))
         assertFalse(stage.getSharedPreferences("staging",0).contains("cipher"))
         assertEquals("keep-production",production.getSharedPreferences("FlutterSecureStorage",0).getString("cipher",null))
     }
