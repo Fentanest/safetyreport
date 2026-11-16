@@ -56,6 +56,11 @@ abstract class BackfillItems {
   );
   Future<List<(String, Map<String, dynamic>)>> queued(String run, int limit);
   Future<void> put(String run, String id, Map<String, dynamic> item);
+
+  /// 한 슬라이스의 변경분을 한 트랜잭션에 쓴다. 대용량 DB 백필에서 항목마다
+  /// `put`을 순차 호출하면 FFI·저널 비용이 건수에 비례해 커지므로(20k건 ≈ 60초),
+  /// 슬라이스 경계에서 이 bulk 쓰기를 쓴다. 빈 map이면 아무 일도 하지 않는다.
+  Future<void> putAll(String run, Map<String, Map<String, dynamic>> items);
   Future<int> size(String run);
   Future<Map<String, int>> summary(String run);
   Future<Map<String, int>> failureCounts(String run);
@@ -124,12 +129,23 @@ class MemoryBackfillItems implements BackfillItems {
   }
 
   @override
+  Future<void> putAll(
+    String run,
+    Map<String, Map<String, dynamic>> items,
+  ) async {
+    for (final e in items.entries) {
+      this.items[e.key] = _copy(e.value);
+    }
+  }
+
+  @override
   Future<int> size(String run) async => items.length;
   @override
   Future<Map<String, int>> summary(String run) async =>
       summarizeBackfill(items.values);
   @override
-  Future<Map<String, int>> failureCounts(String run) async => countBackfillFailures(items.values);
+  Future<Map<String, int>> failureCounts(String run) async =>
+      countBackfillFailures(items.values);
   Map<String, dynamic> get holds => {
     for (final e in items.entries)
       if (e.value['state'] == 'hold')
@@ -454,131 +470,147 @@ class RawBackfill {
       }
       if (marker['phase'] == 'filling') {
         marker['state'] = 'filling';
-        for (final (index, id, item) in await repo.page(
-          run,
-          (marker['cursor'] as num).toInt(),
-          budget,
-        )) {
-          if (shouldYield?.call() == true) {
-            break;
-          }
-          if ([
-            'stored',
-            'raw_unavailable',
-            'not_eligible',
-            'hold',
-            'queued',
-          ].contains(item['state'])) {
-            marker['cursor'] = index + 1;
-            continue;
-          }
-          if (!await b.current(scope)) {
-            throw BackfillCancelled();
-          }
-          try {
-            item.addAll(await b.prepare(id));
+        // 슬라이스의 변경분은 모아 한 트랜잭션에 쓴다(개별 put 순차 실행은 대용량 DB에서
+        // 건수 비례로 느려진다). publish가 커밋점이므로 실패 시 슬라이스를 다시 돌린다(멱등).
+        // break·throw·예기치 않은 탈출에서도 finally가 flush를 보장한다.
+        final dirty = <String, Map<String, dynamic>>{};
+        Future<void> flushFilling() async {
+          if (dirty.isEmpty) return;
+          await repo.putAll(run, Map.of(dirty));
+          dirty.clear();
+        }
+
+        try {
+          for (final (index, id, item) in await repo.page(
+            run,
+            (marker['cursor'] as num).toInt(),
+            budget,
+          )) {
+            if (shouldYield?.call() == true) {
+              break;
+            }
+            if ([
+              'stored',
+              'raw_unavailable',
+              'not_eligible',
+              'hold',
+              'queued',
+            ].contains(item['state'])) {
+              marker['cursor'] = index + 1;
+              continue;
+            }
             if (!await b.current(scope)) {
               throw BackfillCancelled();
             }
-            if (item['raw_unavailable'] == true) {
-              item.addAll({
-                'raw_state': item['raw_state'] ?? 'unavailable',
-                'wait_state': 'local_repair',
-                'error': 'raw_unavailable',
-                'failure': const BackfillFailure(
-                  stage: BackfillFailureStage.raw,
-                  code: 'raw_unavailable',
-                  source: BackfillFailureSource.official,
-                  retryable: true,
-                ).toJson(),
-              });
-              holdItem(item, _whole);
-            } else if (item['eligible'] != true && item['raw_state'] != 'ready') {
-              item['state'] = 'not_eligible';
-              item['server_state'] = 'not_eligible';
-            } else {
-              item['eligible'] = true; // Raw transport eligibility is decided by the server.
-              item['raw_state'] = 'ready';
-              item['event_id'] = await b.enqueue(id, run);
-              if (item['event_id'] == null) {
-                throw StateError('raw_event_not_created');
+            try {
+              item.addAll(await b.prepare(id));
+              if (!await b.current(scope)) {
+                throw BackfillCancelled();
               }
-              item['state'] = 'queued';
-              newQueued++;
-            }
-            // 진행했다: run 의 연속 횟수와 이 신고의 연속 일시적 횟수를 0 으로(보류 이력은 stored 때만 지운다, D2).
-            item.remove(transientAttemptsKey);
-            marker['failures'] = 0;
-            marker['transient_failures'] = 0;
-            marker['cursor'] = index + 1;
-          } on BackfillBlocked catch (e) {
-            if (const [
-              'deleted',
-              'deleted_by_user',
-              'not_eligible',
-            ].contains(e.reason)) {
-              item.addAll({
-                'state': 'not_eligible',
-                'eligible': false,
-                'error': e.reason,
-                'exclusion_state': e.reason == 'not_eligible'
-                    ? 'policy'
-                    : 'user_deleted',
-              });
-            } else {
-              item.addAll({'error': e.reason, 'wait_state': 'local_repair'});
-              holdItem(item, _whole);
-            }
-            marker['cursor'] = index + 1;
-          } on BackfillPaused {
-            marker['cursor'] = index;
-            rethrow;
-          } on BackfillCancelled {
-            rethrow;
-          } catch (e) {
-            final transient = transientBackfillReason(e);
-            if (transient != null) {
-              if (notReportTransientReasons.contains(transient)) {
-                // 신고 탓이 아님(다른 작업의 잠금·DB 잠김·점검·로그인): 신고별 횟수에 넣지 않는다.
+              if (item['raw_unavailable'] == true) {
+                item.addAll({
+                  'raw_state': item['raw_state'] ?? 'unavailable',
+                  'wait_state': 'local_repair',
+                  'error': 'raw_unavailable',
+                  'failure': const BackfillFailure(
+                    stage: BackfillFailureStage.raw,
+                    code: 'raw_unavailable',
+                    source: BackfillFailureSource.official,
+                    retryable: true,
+                  ).toJson(),
+                });
+                holdItem(item, _whole);
+              } else if (item['eligible'] != true &&
+                  item['raw_state'] != 'ready') {
+                item['state'] = 'not_eligible';
+                item['server_state'] = 'not_eligible';
+              } else {
+                item['eligible'] =
+                    true; // Raw transport eligibility is decided by the server.
+                item['raw_state'] = 'ready';
+                item['event_id'] = await b.enqueue(id, run);
+                if (item['event_id'] == null) {
+                  throw StateError('raw_event_not_created');
+                }
+                item['state'] = 'queued';
+                newQueued++;
+              }
+              // 진행했다: run 의 연속 횟수와 이 신고의 연속 일시적 횟수를 0 으로(보류 이력은 stored 때만 지운다, D2).
+              item.remove(transientAttemptsKey);
+              marker['failures'] = 0;
+              marker['transient_failures'] = 0;
+              marker['cursor'] = index + 1;
+            } on BackfillBlocked catch (e) {
+              if (const [
+                'deleted',
+                'deleted_by_user',
+                'not_eligible',
+              ].contains(e.reason)) {
+                item.addAll({
+                  'state': 'not_eligible',
+                  'eligible': false,
+                  'error': e.reason,
+                  'exclusion_state': e.reason == 'not_eligible'
+                      ? 'policy'
+                      : 'user_deleted',
+                });
+              } else {
+                item.addAll({'error': e.reason, 'wait_state': 'local_repair'});
+                holdItem(item, _whole);
+              }
+              marker['cursor'] = index + 1;
+            } on BackfillPaused {
+              marker['cursor'] = index;
+              rethrow;
+            } on BackfillCancelled {
+              rethrow;
+            } catch (e) {
+              final transient = transientBackfillReason(e);
+              if (transient != null) {
+                if (notReportTransientReasons.contains(transient)) {
+                  // 신고 탓이 아님(다른 작업의 잠금·DB 잠김·점검·로그인): 신고별 횟수에 넣지 않는다.
+                  marker['cursor'] = index;
+                  throw BackfillPaused(transient);
+                }
+                // D1: 같은 신고가 연속 5번 일시적 오류면 그 신고만 고정적 오류처럼 보류하고 커서를 넘긴다
+                // (한 신고가 run 전체를 막지 않게). 그 전에는 attempts 를 올리지 않고 커서도 그대로, run 은 쉰다.
+                final count =
+                    ((item[transientAttemptsKey] as num?)?.toInt() ?? 0) + 1;
+                if (count >= transientHoldThreshold) {
+                  item.remove(transientAttemptsKey);
+                  item['error'] = 'transient_$transient';
+                  holdItem(item, _whole);
+                  marker['cursor'] = index + 1;
+                  dirty[id] = item;
+                  continue;
+                }
+                item[transientAttemptsKey] = count;
+                dirty[id] = item;
                 marker['cursor'] = index;
                 throw BackfillPaused(transient);
               }
-              // D1: 같은 신고가 연속 5번 일시적 오류면 그 신고만 고정적 오류처럼 보류하고 커서를 넘긴다
-              // (한 신고가 run 전체를 막지 않게). 그 전에는 attempts 를 올리지 않고 커서도 그대로, run 은 쉰다.
-              final count =
-                  ((item[transientAttemptsKey] as num?)?.toInt() ?? 0) + 1;
-              if (count >= transientHoldThreshold) {
+              item['attempts'] = (item['attempts'] as int) + 1;
+              marker['failures'] = (marker['failures'] as int) + 1;
+              item['error'] = e.runtimeType.toString();
+              if (item['attempts'] >= 3) {
                 item.remove(transientAttemptsKey);
-                item['error'] = 'transient_$transient';
                 holdItem(item, _whole);
                 marker['cursor'] = index + 1;
-                await repo.put(run, id, item);
-                continue;
+              } else {
+                marker['cursor'] = index;
               }
-              item[transientAttemptsKey] = count;
-              await repo.put(run, id, item);
-              marker['cursor'] = index;
-              throw BackfillPaused(transient);
+              dirty[id] = item;
+              if (marker['failures'] >= 5) {
+                throw BackfillPaused('consecutive_failures');
+              }
+              if (item['attempts'] < 3) {
+                break;
+              }
             }
-            item['attempts'] = (item['attempts'] as int) + 1;
-            marker['failures'] = (marker['failures'] as int) + 1;
-            item['error'] = e.runtimeType.toString();
-            if (item['attempts'] >= 3) {
-              item.remove(transientAttemptsKey);
-              holdItem(item, _whole);
-              marker['cursor'] = index + 1;
-            } else {
-              marker['cursor'] = index;
-            }
-            await repo.put(run, id, item);
-            if (marker['failures'] >= 5) {
-              throw BackfillPaused('consecutive_failures');
-            }
-            if (item['attempts'] < 3) {
-              break;
-            }
+            dirty[id] = item;
           }
-          await repo.put(run, id, item);
+        } finally {
+          await flushFilling();
         }
         if (marker['cursor'] >= await repo.size(run)) {
           marker.addAll({'phase': 'uploading', 'state': 'uploading'});
@@ -597,53 +629,67 @@ class RawBackfill {
               if (item['event_id'] is String) item['event_id'] as String,
           ]);
         }
-        for (final (id, item) in queued) {
-          if (shouldYield?.call() == true) {
-            break;
-          }
-          final result = await b.receipt(id, item['event_id'] as String);
-          if (result == 'stored') {
-            item['state'] = 'stored';
-            item['server_state'] = 'received';
-            item['wait_state'] = null;
-            item.remove('failure');
-            item.remove('error');
-            clearHoldHistory(item);
-          } else if (result == 'blocked') {
-            final failure = b is BackfillFailureDetails
-                ? await (b as BackfillFailureDetails).receiptFailure(
-                    item['event_id'] as String,
-                  )
-                : null;
-            item.addAll({
-              'error': failure?.code ?? 'upload_rejected',
-              'wait_state': 'local_repair',
-              'failure':
-                  (failure ??
-                          const BackfillFailure(
-                            stage: BackfillFailureStage.upload,
-                            code: 'upload_rejected',
-                            source: BackfillFailureSource.local,
-                            retryable: true,
-                          ))
-                      .toJson(),
-            });
-            holdItem(item, _whole);
-          } else if (result == 'rebind') {
-            item.addAll({'state': 'pending', 'attempts': 0});
-            marker.addAll({'phase': 'filling', 'cursor': 0});
-          } else if (result == 'retry') {
-            item['attempts'] = (item['attempts'] as int) + 1;
-            if (item['attempts'] >= 3) {
-              // Three upload retries are a hold (automatic retry), not a permanent exclusion.
-              item['error'] = 'upload_retry';
-              holdItem(item, _whole);
-            } else {
-              item['state'] = 'pending';
-              marker.addAll({'phase': 'filling', 'cursor': 0});
+        final dirtyUploading = <String, Map<String, dynamic>>{};
+        Future<void> flushUploading() async {
+          if (dirtyUploading.isEmpty) return;
+          await repo.putAll(run, Map.of(dirtyUploading));
+          dirtyUploading.clear();
+        }
+
+        try {
+          for (final (id, item) in queued) {
+            if (shouldYield?.call() == true) {
+              break;
             }
+            final result = await b.receipt(id, item['event_id'] as String);
+            if (result == 'stored') {
+              item['state'] = 'stored';
+              item['server_state'] = 'received';
+              item['wait_state'] = null;
+              item.remove('failure');
+              item.remove('error');
+              clearHoldHistory(item);
+            } else if (result == 'blocked') {
+              final failure = b is BackfillFailureDetails
+                  ? await (b as BackfillFailureDetails).receiptFailure(
+                      item['event_id'] as String,
+                    )
+                  : null;
+              item.addAll({
+                'error': failure?.code ?? 'upload_rejected',
+                'wait_state': 'local_repair',
+                'failure':
+                    (failure ??
+                            const BackfillFailure(
+                              stage: BackfillFailureStage.upload,
+                              code: 'upload_rejected',
+                              source: BackfillFailureSource.local,
+                              retryable: true,
+                            ))
+                        .toJson(),
+              });
+              holdItem(item, _whole);
+            } else if (result == 'rebind') {
+              item.addAll({'state': 'pending', 'attempts': 0});
+              marker.addAll({'phase': 'filling', 'cursor': 0});
+            } else if (result == 'retry') {
+              item['attempts'] = (item['attempts'] as int) + 1;
+              if (item['attempts'] >= 3) {
+                // Three upload retries are a hold (automatic retry), not a permanent exclusion.
+                item['error'] = 'upload_retry';
+                holdItem(item, _whole);
+              } else {
+                item['state'] = 'pending';
+                marker.addAll({'phase': 'filling', 'cursor': 0});
+              }
+            } else {
+              // 영수증이 그대로(pending 등)면 바뀐 게 없어 쓸 것도 없다.
+              continue;
+            }
+            dirtyUploading[id] = item;
           }
-          await repo.put(run, id, item);
+        } finally {
+          await flushUploading();
         }
         final stats = await repo.summary(run),
             complete =

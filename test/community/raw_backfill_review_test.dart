@@ -425,6 +425,38 @@ void main() {
     );
   });
 
+  group('bounded writes stay batched', () {
+    test('filling and uploading slices never issue per-item puts', () async {
+      final ids = [
+        for (var i = 0; i < 2500; i++) 'W${i.toString().padLeft(6, '0')}',
+      ];
+      final fake = _Bulk(ids);
+      var saved = <String, dynamic>{};
+      final counting = _CountingItems(MemoryBackfillItems());
+      final runner = RawBackfill(
+        load: () async => saved.isEmpty ? null : saved,
+        save: (m, s) async => saved = m,
+        backend: fake,
+        items: counting,
+      );
+      Map<String, dynamic>? m = await runner.run(budget: 1000);
+      var guard = 0;
+      while (m!['state'] != 'uploading' && guard++ < 10) {
+        m = await runner.run(budget: 1000);
+      }
+      expect(m['state'], 'uploading');
+      expect(fake.enqueued.length, 2500);
+      expect(counting.putCalls, 0, reason: '슬라이스 쓰기는 bulk로만');
+      expect(counting.putAllCalls, greaterThan(0));
+      // filling 2500건. 답이 그대로(pending)인 영수증은 쓸 것도 없어 제외된다.
+      expect(counting.putAllRows, 2500);
+      fake.stored = true;
+      await runner.run(budget: 1000);
+      expect(counting.putCalls, 0, reason: 'receipt 단계도 bulk로만');
+      expect(counting.putAllRows, 3500);
+    });
+  });
+
   group('retry keeps the phase', () {
     test(
       'retry while the list is incomplete never makes the run done',
@@ -657,6 +689,58 @@ void main() {
       },
     );
   });
+}
+
+/// Counts per-item vs bulk writes: filling/uploading slices must use bulk only.
+class _CountingItems implements BackfillItems {
+  _CountingItems(this.inner);
+  final MemoryBackfillItems inner;
+  var putCalls = 0;
+  var putAllCalls = 0;
+  var putAllRows = 0;
+  @override
+  Future<void> reset(String run, Map<String, Map<String, dynamic>> items) =>
+      inner.reset(run, items);
+  @override
+  Future<void> loadLegacy(String run, Map<String, dynamic> items) =>
+      inner.loadLegacy(run, items);
+  @override
+  Future<void> retry(String run) => inner.retry(run);
+  @override
+  Future<int> releaseDueHolds(String run, int now) =>
+      inner.releaseDueHolds(run, now);
+  @override
+  Future<List<(int, String, Map<String, dynamic>)>> page(
+    String run,
+    int cursor,
+    int limit,
+  ) => inner.page(run, cursor, limit);
+  @override
+  Future<List<(String, Map<String, dynamic>)>> queued(String run, int limit) =>
+      inner.queued(run, limit);
+  @override
+  Future<void> put(String run, String id, Map<String, dynamic> item) async {
+    putCalls++;
+    await inner.put(run, id, item);
+  }
+
+  @override
+  Future<void> putAll(
+    String run,
+    Map<String, Map<String, dynamic>> items,
+  ) async {
+    putAllCalls++;
+    putAllRows += items.length;
+    await inner.putAll(run, items);
+  }
+
+  @override
+  Future<int> size(String run) => inner.size(run);
+  @override
+  Future<Map<String, int>> summary(String run) => inner.summary(run);
+  @override
+  Future<Map<String, int>> failureCounts(String run) =>
+      inner.failureCounts(run);
 }
 
 /// Wraps the real adapter but supplies the inventory (the list request is the only thing replaced).
