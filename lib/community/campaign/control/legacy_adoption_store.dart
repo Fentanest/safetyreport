@@ -1,15 +1,20 @@
 // optlink-4.9 CREATION-SCOPE §5 D228/D244/D246 OWNER adoption recorder (F).
 //
 // 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `LegacyAdoptionRecorder`
-// 포트와 같은 모양이다:
+// 포트를 넓힌다(R2, 수리안 가): 판정(`accepted`)과 함께 게이트웨이가
+// `judgeLegacyAdoption`에 넘긴 바로 그 원 판독값(legacyRow·native 4키·OWNER
+// 10키+incarnation·F6 증거)을 받는다:
 // `Future<String> recordAdoption({required String logicalStore,
-// required LegacyAdoptionAccepted accepted})`.
-// 포트 선언 파일이 이 브랜치에 없으므로 `implements`는 병합 때 붙인다.
+// required LegacyAdoptionAccepted accepted, required NativeLegacyRow legacyRow,
+// required NativeRecoveryIntake native, required OwnerLegacyIntake owner,
+// required LegacyTransferEvidence transfer})`.
+// 포트 선언 파일이 이 브랜치에 없으므로 `implements`·포트 시그니처 변경은
+// 병합 때 통합이 한다(status 표).
 //
-// recorder는 입양 판단(`accepted`, 게이트웨이가 원 판독으로 만든 것)만 받는다.
-// intake를 다시 읽지 않는다(Q3: 민팅된 값을 present로 읽지 않게 읽기 시점을
-// API로 분명히 — 판독은 `OwnerLegacyIntakeReader`(legacy_adoption_intake.dart)가
-// 번만 하고, recorder는 트랜잭션 안에서 incarnation 유무/일치만 단언한다).
+// recorder는 intake를 다시 읽지 않는다(Q3: 민팅된 값을 present로 읽지 않게
+// 읽기 시점을 API로 분명히 — 판독은 `OwnerLegacyIntakeReader`
+// (legacy_adoption_intake.dart)가 한 번만 하고, recorder는 받은 원 판독값으로
+// intake digest를 계산하며 트랜잭션 안에서 incarnation 유무/일치만 단언한다).
 //
 // 만드는 것(§5 F3, :205–207):
 // - 그 논리 store의 첫 record 슬롯(origin=route origin,
@@ -32,6 +37,7 @@ import '../../../services/sqlite_connection.dart';
 import '../../community_store.dart'
     show CommunityCreationReceipt, isoUtc, newUuidV4;
 import '../../creation_activation_port.dart' show creationScopeLockFile;
+import 'control_recovery_types.dart' show NativeRecoveryIntake;
 import 'control_v2_codec.dart';
 import 'creation_activation.dart';
 import 'legacy_adoption.dart';
@@ -39,28 +45,80 @@ import '../../creation_scope.dart';
 import '../../creation_scope_record.dart';
 import '../../installation_identity_port.dart';
 
-/// 입양 record에 묶는 intake digest(§5 "bound to the intake digest instead of
-/// preOpenInventory").
+/// 입양 record에 묶는 intake digest의 입력 직렬화(§5 "bound to the intake
+/// digest instead of preOpenInventory").
 ///
-/// recorder가 `accepted.readSet`(판정 당시 보고된 intake read set)으로 계산해
-/// record의 `intakeDigest`에 기록한다. 재개 때는 같은 입력으로 다시 계산해
-/// 대조한다(다르면 다른 입양 → `creation_binding_mismatch`). readSet은 보고된
-/// 집합이므로, 관측 벡터 전체와의 묶음이 필요하면 판정 입력 자체를 recorder에
-/// 넘기는 통합 결정이 뒤따라야 한다(아래 status 보고 참조).
-String legacyAdoptionIntakeDigest({
-  required String origin,
-  required String creationOperationId,
-  required String dbUuid,
+/// 게이트웨이가 `judgeLegacyAdoption`에 넘긴 바로 그 원 판독값과 판정이 보고한
+/// read set을 결정적으로(키 정렬 canonical JSON) 직렬화한다:
+/// - `legacyRow`: native status.legacyRow(`none`은 null).
+/// - `native`: native 4키 intake wire 그대로(version·reads).
+/// - `owner`: OWNER 10키 판독 상태 + meta.db_incarnation 원값.
+/// - `transfer`: F6 판정 + 격리 manifest(종류·판독 상태·정렬한 incarnation들).
+/// - `readSet`: 판정이 보고한 intakeReadSet.
+/// creationOperationId·D는 record에 따로 있으므로 넣지 않는다(digest는 그
+/// 입양이 어떤 관측으로 판정됐는지만 묶는다).
+String legacyAdoptionIntakeCanonical({
+  required NativeLegacyRow legacyRow,
+  required NativeRecoveryIntake native,
+  required OwnerLegacyIntake owner,
+  required LegacyTransferEvidence transfer,
   required Map<String, Object?> readSet,
 }) {
-  final canonical = controlV2Canonical({
-    'origin': origin,
-    'creationOperationId': creationOperationId,
-    'dbUuid': dbUuid,
+  final quarantine = switch (transfer.quarantine) {
+    NoQuarantineManifest() => <String, Object?>{'kind': 'none'},
+    QuarantineInProgress() => <String, Object?>{'kind': 'in_progress'},
+    CompleteQuarantineManifests(
+      :final incarnationsRead,
+      :final incarnations,
+    ) =>
+      <String, Object?>{
+        'kind': 'complete',
+        'incarnationsRead': incarnationsRead.name,
+        'incarnations': incarnations.toList()..sort(),
+      },
+  };
+  return controlV2Canonical({
+    'format': 'legacy-adoption-intake-v1',
+    'legacyRow': switch (legacyRow) {
+      NativeLegacyRow.none => null,
+      NativeLegacyRow.v275NeverBound => 'v275_never_bound',
+    },
+    'native': native.toWire(),
+    'owner': {
+      'reads': {
+        for (final e in owner.reads.entries) e.key: e.value.name,
+      },
+      'incarnation': owner.incarnation,
+    },
+    'transfer': {
+      'judgment': transfer.judgment.name,
+      'quarantine': quarantine,
+    },
     'readSet': readSet,
   });
-  return sha256.convert(utf8.encode(canonical)).toString();
 }
+
+/// [legacyAdoptionIntakeCanonical]의 sha256(소문자 hex 64자).
+String legacyAdoptionIntakeDigest({
+  required NativeLegacyRow legacyRow,
+  required NativeRecoveryIntake native,
+  required OwnerLegacyIntake owner,
+  required LegacyTransferEvidence transfer,
+  required Map<String, Object?> readSet,
+}) =>
+    sha256
+        .convert(
+          utf8.encode(
+            legacyAdoptionIntakeCanonical(
+              legacyRow: legacyRow,
+              native: native,
+              owner: owner,
+              transfer: transfer,
+              readSet: readSet,
+            ),
+          ),
+        )
+        .toString();
 
 /// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
 final class FileLegacyAdoptionRecorder {
@@ -73,12 +131,18 @@ final class FileLegacyAdoptionRecorder {
   /// 않는다(Kotlin 몫) — Absent면 record·영수증에 null로 둔다(genesis 선례).
   final Future<InstallationIdentityRead> Function()? installPort;
 
-  /// 입양을 기록하고 D를 돌려준다. 거절은 typed `CreationActivationRefused`
+  /// 입양을 기록하고 D를 돌려준다. [legacyRow]·[native]·[owner]·[transfer]는
+  /// 게이트웨이가 [accepted]를 만든 `judgeLegacyAdoption`에 넘긴 바로 그 원
+  /// 판독값이다. recorder는 이 값들로 판정을 다시 계산해 [accepted]와 같은지
+  /// 확인한 뒤(아니면 다른 관측의 판정 → `creation_binding_mismatch`, 기록 0)
+  /// 그 값들의 intake digest를 record에 기록하고, 재개 때 대조한다.
+  /// 거절은 typed `CreationActivationRefused`
   /// (기존 creation_* 어휘만 — 새 사유 0):
   /// - `creation_operation_changed`: non-legacy record가 슬롯을 차지함(입양 0),
   ///   route 불일치 재개, recorder 단계에서 ACTIVATING/ACTIVATED 목격(게이트웨이 몫).
   /// - `creation_receipt_legacy`: v1 영수증(입양 0).
-  /// - `creation_binding_mismatch`: record 없는 v2 영수증, op/D 불일치, D246
+  /// - `creation_binding_mismatch`: 원 판독값이 [accepted]를 만들지 않음,
+  ///   재개 때 intake digest 불일치, record 없는 v2 영수증, op/D 불일치, D246
   ///   기록 D와 kept 불일치, D228/D244에서 민팅된 incarnation 목격(순서 위반).
   /// - `creation_malformed`: 발행 잔재(journal/tmp/stage), 알 수 없는 별칭,
   ///   파손된 record·영수증.
@@ -88,7 +152,32 @@ final class FileLegacyAdoptionRecorder {
   Future<String> recordAdoption({
     required String logicalStore,
     required LegacyAdoptionAccepted accepted,
+    required NativeLegacyRow legacyRow,
+    required NativeRecoveryIntake native,
+    required OwnerLegacyIntake owner,
+    required LegacyTransferEvidence transfer,
   }) async {
+    // 받은 원 판독값이 이 판정을 만든 값인지 먼저 확인한다(쓰기 전, 순수 계산).
+    final again = judgeLegacyAdoption(
+      legacyRow: legacyRow,
+      native: native,
+      owner: owner,
+      transfer: transfer,
+    );
+    if (again is! LegacyAdoptionAccepted ||
+        again.route != accepted.route ||
+        again.keptDbUuid != accepted.keptDbUuid ||
+        controlV2Canonical(again.readSet) !=
+            controlV2Canonical(accepted.readSet)) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
+    }
+    final intakeDigest = legacyAdoptionIntakeDigest(
+      legacyRow: legacyRow,
+      native: native,
+      owner: owner,
+      transfer: transfer,
+      readSet: accepted.readSet,
+    );
     final String canonical;
     try {
       canonical = await CreationScopeRecord.canonicalize(logicalStore);
@@ -124,12 +213,14 @@ final class FileLegacyAdoptionRecorder {
           canonical: canonical,
           record: existing,
           accepted: accepted,
+          intakeDigest: intakeDigest,
         );
       }
       return await _fresh(
         hold: hold,
         canonical: canonical,
         accepted: accepted,
+        intakeDigest: intakeDigest,
       );
     } finally {
       await hold.release();
@@ -205,6 +296,7 @@ final class FileLegacyAdoptionRecorder {
     required PrivateFileHold hold,
     required String canonical,
     required LegacyAdoptionAccepted accepted,
+    required String intakeDigest,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
@@ -213,19 +305,13 @@ final class FileLegacyAdoptionRecorder {
     final install = await _readInstall();
     final op = newUuidV4();
     final d = keptDbUuid ?? newUuidV4();
-    final digest = legacyAdoptionIntakeDigest(
-      origin: routeOrigin,
-      creationOperationId: op,
-      dbUuid: d,
-      readSet: accepted.readSet,
-    );
     await _writeRecord(
       canonical: canonical,
       operationId: op,
       dbUuid: d,
       origin: routeOrigin,
       installationId: install,
-      intakeDigest: digest,
+      intakeDigest: intakeDigest,
     );
     await _writeAdoptionReceiptTx(
       canonical: canonical,
@@ -244,6 +330,7 @@ final class FileLegacyAdoptionRecorder {
     required String canonical,
     required _Slot record,
     required LegacyAdoptionAccepted accepted,
+    required String intakeDigest,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
@@ -254,14 +341,9 @@ final class FileLegacyAdoptionRecorder {
     if (keptDbUuid != null && record.dbUuid != keptDbUuid) {
       throw const CreationActivationRefused('creation_db_mismatch');
     }
-    // 같은 입양의 재개인지 intake digest로 대조한다(§5 intake 묶음).
-    final expectedDigest = legacyAdoptionIntakeDigest(
-      origin: record.origin,
-      creationOperationId: record.operationId,
-      dbUuid: record.dbUuid,
-      readSet: accepted.readSet,
-    );
-    if (record.intakeDigest != expectedDigest) {
+    // 같은 관측으로 판정된 입양의 재개인지 intake digest로 대조한다(§5 intake
+    // 묶음). 다른 원 판독값으로 판정된 입양은 이 슬롯을 이어 쓰지 않는다.
+    if (record.intakeDigest != intakeDigest) {
       throw const CreationActivationRefused('creation_binding_mismatch');
     }
     if (record.phase == 'ACTIVATING' || record.phase == 'ACTIVATED') {
