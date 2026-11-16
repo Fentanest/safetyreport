@@ -219,6 +219,11 @@ final class _Case21Drain implements AuthTransitionProtectionPort {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // Creation-scope file reads (record + SQL receipt v2) open through the
+  // global factory. Point it at ffi like the other creation-scope host
+  // tests do; every store open in this file still passes its factory
+  // explicitly.
+  databaseFactory = databaseFactoryFfi;
 
   late Int14Host host;
   late ControlV2Transport transport;
@@ -535,12 +540,15 @@ void main() {
             factory: databaseFactoryFfi,
             scopeRoot: '${directory.path}/creation-scope',
           );
-          await store.setMeta('db_incarnation', _database);
+          // The first open already pinned the genesis D into the creation
+          // record + receipt (CREATION-SCOPE §3). Bind with that D: the
+          // file-based first bind refuses anything else (db_mismatch).
+          final dbUuid = await AuthControlWiring.ensureDbIncarnation(store);
           await store.db.execute(AuthCommitFence.schema);
           await store.db.insert('auth_authority', {
             'id': 1,
             'format_version': 1,
-            'db_incarnation': _database,
+            'db_incarnation': dbUuid,
             'auth_generation': 1,
             'phase': 'stable',
             'owner_id': 'A',
@@ -589,7 +597,7 @@ void main() {
           var bodies = 0;
           await expectLater(
             AuthCommitFenceBindings.businessUnits!.withUnit(
-              _database,
+              dbUuid,
               (_) async {
                 bodies++;
               },
