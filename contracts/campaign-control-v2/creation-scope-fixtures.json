@@ -375,6 +375,7 @@
         "(Q3) then the ACTUAL first selection → Kakao login → consent → first link runs (no seeded linked state); the intake vector is fixed before those own writes",
         "variant (D252): v2.7.5 Kakao login + consent accepted (session, consent history, setup_progress kakao_ok/consent_ok), connection never registered, upload 0",
         "variant (S1): the v2.7.5 server registration succeeded but nothing was stored locally (server-only active connection) — two paths: the writer_conflict confirmation, and the claim set by completing Kakao login or consent on this device; app start and a periodic check never take over",
+        "variant (E5, D268): status `legacyRow` is not observable before approval (native refuses ordinary use and reports the plan through observe); accepted from native's never-bound answer with no fingerprint proof",
         "variant (S2 measured): diagnostics-next-v2 one-offs, schedule work-log rows started/not_eligible and a pending Kakao login exist",
         "variant (S2 round 2, S20 measured): Kakao login + server consent with no connection also left the loginResidue values (auth_authority login row with its preparation row, ingest_status, the initial ownership_upload trio, community-diagnostics-retry-v2 with the account diagnostics keys, account-owned schedule rows), a consumed Kakao callback, the runtime lock files and an empty community_attestation directory"
       ],
@@ -382,6 +383,7 @@
         "firstLinkSucceeded": true,
         "originalRowDeletedOrOverwrittenCount": 0,
         "originLabel": "legacy_never_bound_row_D244",
+        "acceptedWithoutStatusLegacyRow": true,
         "acceptedWithLeftoverBootstrapKey": true,
         "nativeApprovalNoticePasses": true,
         "acceptedWithOnlyGateMarkers": true,
@@ -455,11 +457,11 @@
       "android": "ACTUAL_REQUIRED_NOT_RUN",
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
-        "row with boundDbUuid/bootstrapVerified/resetTargetUuid/barrierGeneration>0/candidate stamp, or fingerprint missing/shape other/rewritten"
+        "row with boundDbUuid/bootstrapVerified/resetTargetUuid/barrierGeneration>0/candidate stamp, or a row the unchanged native nativeValidControlRow reading reports as a trace (fingerprint shape other/rewritten)"
       ],
       "expect": {
         "acceptedWithBoundTraceCount": 0,
-        "acceptedWithoutFingerprintCount": 0,
+        "acceptedWithNativeRowTraceCount": 0,
         "acceptedWithBootstrapVerifiedCount": 0
       }
     },
@@ -639,7 +641,7 @@
       "android": "ACTUAL_REQUIRED_NOT_RUN",
       "ios": "creator support requires actual identity/root mapping;automatic recovery execution D227 remains DEFERRED_IOS;never copy Android PASS",
       "steps": [
-        "incarnation equal to a native/archive/candidate value, or in exchange/recovery history or a manifest, or with transfer evidence, or without a D244 fingerprint"
+        "incarnation equal to a native/archive/candidate value, or in exchange/recovery history or a manifest, or with transfer evidence"
       ],
       "expect": {
         "acceptedOtherOriginCount": 0

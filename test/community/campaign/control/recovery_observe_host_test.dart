@@ -5,6 +5,7 @@
 // put into recovery. Gateway order is status → observe.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 
 import '../../../support/auth_product_host_fixture.dart';
@@ -35,6 +36,13 @@ void main() {
     expect(intake, isNotNull, reason: 'a published instance still returns the pinned first-open audit');
     expect(intake!.reads.keys.toSet(), _nativeKeys);
     expect(intake.reads.values.toSet(), {RecoveryIntakeReadStatus.absent});
+  });
+
+  test('new install: openNativeLedger opens the ledger (never bound), no adoption', () async {
+    final fixture = await host();
+    final opening = await openNativeLedger(fixture.client.transport);
+    expect(opening, isA<NativeLedgerOpened>());
+    expect((opening as NativeLedgerOpened).status['boundDbUuid'], isNull);
   });
 
   test('new install, observe first: no recovery, ordinary status still opens, same pinned intake', () async {

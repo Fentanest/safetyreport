@@ -76,24 +76,51 @@ final class _Recorder implements LegacyAdoptionRecorder {
   }
 }
 
-Future<Map<String, Object?>> _status({bool v275 = false, bool bound = false}) async {
+Future<NativeOpening> _status({bool v275 = false, bool bound = false}) async {
   final native = ControlV2TestNative()..boundDbUuid = bound ? _kept : null;
   final status = (await native.invoke('status', {'protocol': 2}))!.cast<String, Object?>();
-  return {...status, if (v275) 'legacyRow': 'v275_never_bound'};
+  return NativeLedgerOpened({...status, if (v275) 'legacyRow': 'v275_never_bound'});
 }
+
+const _id = '11111111-1111-4111-8111-111111111111';
+
+/// Native refused ordinary use with BootstrapRequired and observe reports the plan (Kotlin D265 table).
+NativeOpening _adoptionRequired({
+  String origin = 'none',
+  String phase = 'awaiting_source',
+}) => NativeAdoptionRequired(
+  ControlRecoveryReply.fromWire({
+    'kind': 'controlRecovery',
+    'protocol': 2,
+    'completionSession': {'sessionId': _id, 'engineId': _id, 'kind': 'engine', 'runId': null},
+    'state': 'recovering',
+    'phase': phase,
+    'reason': 'none',
+    'origin': origin,
+    'recoveryId': _id,
+    'candidateEpoch': _id,
+    'challenge': _id,
+    'recoveryConsumerOwner': _id,
+    'sourceCheckId': _id,
+    'nativeIntake': {
+      'version': 1,
+      'reads': {for (final k in _nativeKeys) k: 'absent'},
+    },
+  }),
+);
 
 void main() {
   late List<String> log;
   setUp(() => log = []);
 
   Future<String> adopt({
-    required Map<String, Object?> status,
+    required NativeOpening status,
     _Native? native,
     _Owner? owner,
     _Transfer? transfer,
     _Recorder? recorder,
   }) => adoptLegacyStore(
-    nativeStatus: status,
+    opening: status,
     logicalStore: _store,
     native: native ?? _Native(log),
     owner: owner ?? _Owner(log),
@@ -153,9 +180,49 @@ void main() {
     );
   });
 
-  test('an incarnation without the D244 fingerprint: legacy_trace_present, nothing recorded', () async {
-    final status = await _status();
-    await refused(() => adopt(status: status, owner: _Owner(log, incarnation: _kept)), 'legacy_trace_present');
+  test('E5 (D268): an incarnation without a legacy-row observation is adopted as D246, D kept', () async {
+    final recorder = _Recorder(log);
+    final d = await adopt(status: await _status(), owner: _Owner(log, incarnation: _kept), recorder: recorder);
+    expect(recorder.accepted!.route, LegacyAdoptionRoute.neverBoundIncarnationD246);
+    expect(d, _kept);
+  });
+
+  group('E5 (D268): before approval native refuses with BootstrapRequired and observe is the opening', () {
+    for (final (name, origin, incarnation, route) in [
+      ('empty control file plan', 'none', null, LegacyAdoptionRoute.emptyControlFileD228),
+      ('never-bound row plan', 'legacy_empty_exception_D228', null, LegacyAdoptionRoute.neverBoundRowD244),
+      ('kept incarnation', 'none', _kept, LegacyAdoptionRoute.neverBoundIncarnationD246),
+    ]) {
+      test('$name: adopted without status legacyRow, readings first', () async {
+        final recorder = _Recorder(log);
+        final d = await adopt(
+          status: _adoptionRequired(origin: origin),
+          owner: _Owner(log, incarnation: incarnation),
+          recorder: recorder,
+        );
+        expect(log, ['transfer:$_store', 'owner:$_store', 'native', 'record:$_store:${route.name}']);
+        expect(recorder.accepted!.route, route);
+        expect(d, incarnation ?? _minted);
+      });
+    }
+
+    test('a trace still rejects: nothing recorded', () async {
+      await refused(
+        () => adopt(
+          status: _adoptionRequired(),
+          owner: _Owner(log, over: {'sharedReceipt': RecoveryIntakeReadStatus.present}),
+        ),
+        'legacy_trace_present',
+      );
+    });
+
+    test('a plan not awaiting the first source step is refused before any reading', () async {
+      await refused(
+        () => adopt(status: _adoptionRequired(phase: 'awaiting_pending')),
+        'legacy_recovery_out_of_phase',
+      );
+      expect(log, isEmpty);
+    });
   });
 
   test('a bound ledger is never a legacy adoption: nothing is read or recorded', () async {

@@ -11,6 +11,7 @@
 // (native intake: Kotlin via recoverControl observe; OWNER intake and recorder: OWNER; transfer evidence: F6).
 import 'control_recovery_types.dart';
 import 'creation_activation.dart';
+import 'control_v2_codec.dart';
 import 'control_v2_transport.dart';
 import 'legacy_adoption.dart';
 
@@ -62,19 +63,36 @@ String legacyAdoptionRefusalReason(LegacyAdoptionJudgment judgment) =>
     };
 
 /// Judges the original readings and, only when accepted, records the adoption. Returns D for the first bind.
-/// [nativeStatus] is the original native status observation (observationReply) of a never-bound ledger.
+/// [opening] is native's first answer for this store ([openNativeLedger], status → observe). E5 (D268): the
+/// never-bound condition is native's own current answer — an opened ledger without `boundDbUuid`, or the
+/// BootstrapRequired refusal with a plan awaiting the source — never a fingerprint proof read by Dart; native's
+/// legacy-row observation only labels the OWNER record origin.
 Future<String> adoptLegacyStore({
-  required Map<String, Object?> nativeStatus,
+  required NativeOpening opening,
   required String logicalStore,
   required NativeLegacyIntakeSource native,
   required OwnerLegacyIntakeSource owner,
   required LegacyTransferEvidenceSource transfer,
   required LegacyAdoptionRecorder recorder,
 }) async {
-  final legacyRow = NativeLegacyRow.fromNativeStatus(nativeStatus);
-  if (nativeStatus['boundDbUuid'] != null) {
-    // A bound ledger is R1 ExistingVerified, never a legacy adoption.
-    throw const CreationActivationRefused('native_already_bound');
+  final NativeLegacyRow legacyRow;
+  switch (opening) {
+    case NativeLedgerOpened(:final status):
+      final row = NativeLegacyRow.fromNativeStatus(status);
+      if (status['boundDbUuid'] != null) {
+        // A bound ledger is R1 ExistingVerified, never a legacy adoption.
+        throw const CreationActivationRefused('native_already_bound');
+      }
+      legacyRow = row;
+    case NativeAdoptionRequired(:final observation):
+      if (observation.phase != ControlRecoveryPhase.awaitingSource) {
+        // With no OWNER record yet, native can only be waiting for the first source step.
+        throw const CreationActivationRefused('legacy_recovery_out_of_phase');
+      }
+      legacyRow =
+          observation.origin == ControlRecoveryOrigin.legacyEmptyException
+          ? NativeLegacyRow.v275NeverBound
+          : NativeLegacyRow.none;
   }
   // Every reading is taken before any own adoption change.
   final transferEvidence = await transfer.read(logicalStore);
@@ -99,6 +117,42 @@ Future<String> adoptLegacyStore({
     throw const CreationActivationRefused('creation_db_mismatch');
   }
   return d;
+}
+
+/// The first native observation of a store (Kotlin D265 table, gateway order status → observe).
+sealed class NativeOpening {
+  const NativeOpening();
+}
+
+/// Native opened the ledger: ordinary status (new install, bound ledger, or an adoption native already
+/// approved).
+final class NativeLedgerOpened extends NativeOpening {
+  const NativeLedgerOpened(this.status);
+  final Map<String, Object?> status;
+}
+
+/// Native refused ordinary use with BootstrapRequired: a never-bound legacy control family whose adoption is
+/// not approved yet. [observation] is the recoverControl observe taken right after, carrying the retained plan
+/// (awaiting_source / awaiting_pending) and the pinned original intake.
+final class NativeAdoptionRequired extends NativeOpening {
+  const NativeAdoptionRequired(this.observation);
+  final ControlRecoveryReply observation;
+}
+
+/// Status first; BootstrapRequired is native's routing answer for a never-bound legacy family, not a failure,
+/// so the gateway turns to observe. Every other native error propagates unchanged. Native that refuses with
+/// BootstrapRequired must report the plan it is waiting on; an observation without one is a protocol error.
+Future<NativeOpening> openNativeLedger(ControlV2Transport transport) async {
+  try {
+    return NativeLedgerOpened(await transport.status());
+  } on ControlV2NativeError catch (error) {
+    if (error.code != 'BootstrapRequired') rethrow;
+  }
+  final observation = await transport.observeRecovery();
+  if (observation.state != ControlRecoveryState.recovering) {
+    throw const ControlV2ProtocolError('bootstrap_required_without_plan');
+  }
+  return NativeAdoptionRequired(observation);
 }
 
 /// [NativeLegacyIntakeSource] from the original native observation: recoverControl observe after status

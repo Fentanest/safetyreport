@@ -173,18 +173,35 @@ void main() {
   });
 
   group(
-    'CS24/CS33: incarnation without D244 fingerprint or with other lineage',
+    'CS33: incarnation with other lineage (E5: no fingerprint precondition)',
     () {
-      test('incarnation but no native v2.7.5 never-bound row', () {
-        expectRejected(
-          _judge(
+      test(
+        'E5 (D268): incarnation without a legacy-row observation is D246 and keeps D',
+        () {
+          final j = _judge(
             row: NativeLegacyRow.none,
             owner: _owner(incarnation: _d),
-          ),
-          'canonicalUuid',
-          'present',
-        );
-      });
+          );
+          expect(j, isA<LegacyAdoptionAccepted>());
+          final a = j as LegacyAdoptionAccepted;
+          expect(a.route, LegacyAdoptionRoute.neverBoundIncarnationD246);
+          expect(a.keptDbUuid, _d);
+        },
+      );
+      test(
+        'E5 (D268): the manifest incarnation check still applies without a legacy-row observation',
+        () {
+          expectRejected(
+            _judge(
+              row: NativeLegacyRow.none,
+              owner: _owner(incarnation: _d),
+              transfer: _manifests(_present, {_d}),
+            ),
+            'canonicalUuid',
+            'present',
+          );
+        },
+      );
       test('same incarnation recorded in a quarantine manifest', () {
         expectRejected(
           _judge(

@@ -39,12 +39,14 @@ assert cs['CS15']['idMintedByOtherAllocatorTreatedAsHistoryCount']==0 and cs['CS
 assert cs['CS16']['validNeverBoundRowBindingWithoutRecordCount']==0 and cs['CS16']['v1ReceiptD228AdoptionCount']==0
 assert cs['CS16']['validNeverBoundRowRoutedToD244'] is True
 assert cs['CS21']['originalRowDeletedOrOverwrittenCount']==0 and cs['CS22']['acceptedWithAnyTraceCount']==0
-assert cs['CS23']['acceptedWithReadFailureCount']==0 and cs['CS24']['acceptedWithBoundTraceCount']==0 and cs['CS24']['acceptedWithoutFingerprintCount']==0
+assert cs['CS23']['acceptedWithReadFailureCount']==0 and cs['CS24']['acceptedWithBoundTraceCount']==0 and cs['CS24']['acceptedWithNativeRowTraceCount']==0 and 'acceptedWithoutFingerprintCount' not in cs['CS24']
 assert cs['CS25']['quarantinedFamilyDeletedCount']==0 and cs['CS25']['faultCount']==0 and cs['CS25']['autoLinkCount']==0
 assert cs['CS27']['transferredInDetected'] is False and cs['CS28']['absentFromReadFailureCount']==0
 assert cs['CS29']['doubleGenesisCount']==0 and cs['CS29']['quarantinedFilesReadAsInputCount']==0 and cs['CS30']['routedTo']=='D244'
 assert any(g.startswith('F6/D245 runtime T') for g in a['remainingGates']) and any(g.startswith('Real device') for g in a['remainingGates'])
 assert any(g.startswith('D244:') for g in a['remainingGates']) and any(g.startswith('D246:') for g in a['remainingGates'])
+# E5 (D268): no fingerprint proof is an acceptance precondition; status legacyRow is not observable before approval.
+assert cs['CS21']['acceptedWithoutStatusLegacyRow'] is True and not any('without a D244 fingerprint' in x for r in v['cases'] if r['id']=='CS33' for x in r['steps'])
 assert cs['CS21']['nativeApprovalNoticePasses'] is True and cs['CS24']['acceptedWithBootstrapVerifiedCount']==0
 assert cs['CS25']['transferredInDetectedWithNeutralNoBackupEntries'] is True
 assert cs['CS31']['newUuidMintedCount']==0 and cs['CS32']['acceptedWithAnyTraceCount']==0
@@ -54,7 +56,7 @@ srcs={x['id']:x for x in c['sources']}
 assert 'D244' in srcs['native.control_valid_row']['neutral'] and 'D246' in srcs['sql.uuid']['neutral'] and not any('USER DECISION PENDING (R1)' in g for g in a['remainingGates'])
 d=(f/a['document']).read_text()
 for anchor in ['Allocation or presence of an ID is never provenance','D228 order:','Capability, sessionId, current checkId and BootstrapIoOwner are per-attempt admission',
-               'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','(R1, D244)','legacyRowFingerprint','never inferred as never-bound','reused if present, whoever allocated it','Transferred-in shared files = new install','not "retained secure/exchange/history"','NEXT release (D245)','D244 boundary','(D2) The shape is evaluated after removing','### 5.2 D246','Residual limit','DECISIVE set','(T-b)','(T-c)','release-blocking','IS the 4.8 §3.2 bound record lease']:
+               'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','(R1, D244)','legacyRowFingerprint','never inferred as never-bound','(E5, D268 — replaces the earlier fingerprint-proof conditions)','No separate fingerprint proof is required','(E5, D268) The fingerprint is not an adoption precondition','reused if present, whoever allocated it','Transferred-in shared files = new install','not "retained secure/exchange/history"','NEXT release (D245)','D244 boundary','(D2) The shape is evaluated after removing','### 5.2 D246','Residual limit','DECISIVE set','(T-b)','(T-c)','release-blocking','IS the 4.8 §3.2 bound record lease']:
     assert anchor in d, anchor
 assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
 # optlink-4.9.1 D247: the T2(a) DECISIVE set holds only stores a device transfer never moves.
