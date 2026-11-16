@@ -1,3 +1,22 @@
+## 2026-11-17 — 공유를 고르지 않은 폰이 30초마다 공유 복구 작업을 예약하던 문제
+
+- 원인: 앱 시작 때 카카오 인증 설치는 공유 판정이 묶이기 전에(`main.dart`의 `communityAuth.load()`가 공유 조립보다 먼저) 또는 공유 미선택이라 대기한다. 이때 `_emitStartupWait`가 저장된 카카오 세션이 **없어도** 상태를 "준비 중"으로 두었고, 게이트는 "준비 중"을 살아 있는 세션으로 읽어(`sessionStatus` 'valid') 공유 미선택 판정을 건너뛰었다. 토큰이 없으니 `cloud_unavailable`로 가서 게이트 30초 재시도와 `community-cloud-recovery` 예약을 되풀이했다(내부 219 실측, D204 위반). 스테이징만의 일이 아니라 운영 코드에서도 같은 순서로 재현된다.
+- 수리: 시작 대기에서 저장된 세션을 엄격하게 읽어 **세션이 없다고 확인되면** 일반 "연결 안 됨" 상태로 둔다. 세션이 있으면 지금처럼 "준비 중"이고, 저장소를 읽지 못하면 지금처럼 대기한다. 카카오 로그인 진입은 스스로 설치를 다시 시도한다.
+- 시험: `test/community/auth/auth_startup_no_session_test.dart`(실제 설치 등록·인증 서비스·게이트·공용 저장소·native host) — 세션 없음 + 설치 대기(`sharing_status_unavailable`·`sharing_not_allowed`)에서 게이트 재시도·복구 예약 0, 공유 판정 "묻지 않음", 상태 "연결 안 됨"; 세션 있음 + 대기는 "준비 중"; 그 뒤 공유를 고르고 카카오 로그인하면 설치·연결까지 이어짐. 수리를 빼면 앞의 셋이 실패한다. 세션 없이 설치 실패 뒤 "준비 중"을 단언하던 기존 시험 4곳(`auth_review_family_test` 1, `staging_auth_product_test` 3)은 "연결 안 됨"으로 바꿨다 — 설치 거절·재시도·권한 미변경 단언은 그대로다.
+- 남은 것: 미선택 폰의 시작 때 `authInstall stage=error`(판정이 묶이기 전이라 `sharing_status_unavailable`) 진단 기록은 이번에 바꾸지 않았다. 바로잡으려면 시작 순서를 바꿔야 해서 수리안으로 보고했다.
+
+## 2026-11-17 — 스테이징 빌드의 manifest 수신기 crash 수리
+
+- 원인: `StagingApplication.attachBaseContext`가 Application의 base context를 `StagingStorageContext`로 감쌌다. Android는 manifest 수신기를 만들 때 `app.getBaseContext()`를 `ContextImpl`로 형 변환하므로, 스테이징 빌드에서는 모든 manifest 수신기(Play 업데이트 뒤 `CommunityPackageUpdatedReceiver`, WorkManager 재예약 수신기 등)가 프로세스를 죽였다(내부 219, 11-17 01:01:19).
+- 수리: base context는 플랫폼 `ContextImpl` 그대로 두고, 같은 저장소 격리(파일·캐시·prefs·보안 저장소·DB·외부 저장소 경로)를 `StagingApplication` 객체의 메서드에서 `StagingStorageContext`로 넘긴다. 앱 컨텍스트로 저장소에 닿는 Flutter 플러그인·WorkManager는 전과 같은 격리 경로를 쓴다. 운영 `SafetyReportApplication`은 base context를 감싸지 않아 같은 원인이 없다.
+- 파일 출력은 `StagingStorageContext.platformOutput` 하나(저장소 모듈 `ContextFileStorage.openPlatformOutput`)로 Application과 함께 쓴다 — 파일 쓰기 경계 검사(`file_write_boundary_test`)를 그대로 지킨다.
+- 시험: `StagingStorageContextTest`에 실제 `StagingApplication`의 base가 `ContextImpl`인지(감싸던 코드에서 실패)와, Application·앱 컨텍스트로 읽고 쓰는 저장소가 운영 저장소와 섞이지 않는지를 추가했다. 기존 격리 시험 5건은 그대로 통과한다.
+
+## 2026-11-17 — 첫 실행 화면 확인(내부 219 첫 화면 "다시 로그인")
+
+- 내부 219 첫 화면의 "안전신문고에 다시 로그인해 주세요."·뒤로 키 무반응·`Demo 보기` 없음은 계정 복구 화면이다. 원인은 스테이징 합성 자료 준비(`lib/staging/seed_fixture.dart:39-41`)가 공식 세션 없이 아이디만 저장해, 앱이 "예전에 로그인했고 세션이 사라진 사람"과 같은 상태로 보기 때문이다. 운영 빌드는 공식 로그인에 성공한 뒤에만 아이디를 저장하므로(2.7.5도 같음) 새로 설치한 사람과 로그인 없이 2.7.5를 쓰다 올라온 사람은 평소의 첫 로그인 화면을 본다.
+- 앱 루트와 실제 게이트로 세 경우(새 설치·2.7.5 로그인 없음·세션 사라짐)의 첫 화면을 확인하는 시험을 추가했다(`test/community/first_run_screen_test.dart`). 복구 화면 판정에서 설정 여부 조건을 빼면 앞의 두 경우가 실패한다. 제품 코드는 바꾸지 않았다.
+
 ## 2026-11-16 — 동기화 시작 거절의 진행 표시와 계정 재확인(2.7.6 통합)
 
 - 동기화 요청이 계정·동의 확인, 저장소 오류, 다른 작업 등으로 시작되지 않아도 화면의 진행 표시를 실제 엔진 상태로 맞추고 이유와 다음 조치를 표시한다. 결과 객체에 수집 진입 여부와 시작 안내를 모아 새 거절도 누락되지 않게 했다. 통합의 공유 판정(`collectionCaptureJudge`)과 함께 동작한다.

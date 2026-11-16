@@ -186,7 +186,9 @@ void main() {
         },
       );
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      // No Kakao session is stored: a waiting install leaves the signed-out view
+      // (FIRST-RUN-FINDINGS 2). The install itself still waited (asserted below).
+      expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(
         await const FlutterSecureStorage().read(
@@ -236,7 +238,9 @@ void main() {
       );
       registerStagingAuthProduct(openStore: () async => f.store);
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      // No Kakao session is stored: a waiting install leaves the signed-out view
+      // (FIRST-RUN-FINDINGS 2). The install itself still waited (asserted below).
+      expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await f.fence.readAuthority(), isNull);
       expect(httpCalls, 0);
@@ -267,7 +271,9 @@ void main() {
       };
       registerStagingAuthProduct(openStore: () async => f.store);
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      // No Kakao session is stored: a waiting install leaves the signed-out view
+      // (FIRST-RUN-FINDINGS 2). The install itself still waited (asserted below).
+      expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await f.fence.readAuthority(), isNull);
       expect(lose, isFalse, reason: 'the confirmation reply was really lost');
