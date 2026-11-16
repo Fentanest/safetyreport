@@ -67,11 +67,18 @@ class ControlExecutor {
     required this.newRequestId,
     this.classifyFailure,
     OwnershipBroker? broker,
+    this.consumerOwner,
   }) : broker = broker ?? control.broker;
   final CampaignControlClient control;
   final String Function() newRequestId;
   final String Function(Object)? classifyFailure;
   final OwnershipBroker broker;
+
+  /// D221 (RECOVERY-PLAN v2 §1.2-5, Sol §5.1): the consumer every driver/unit allocation of this executor is
+  /// made for. Only the control-only recovery continuation passes it — native's recovery consumer, which
+  /// ControlRecoveryGate requires for the restricted entry. Null (every other caller): a fresh nonce per
+  /// allocation, as before.
+  final String? consumerOwner;
 
   Future<UnitOutcome<T>> withDriver<T>({
     required String dbUuid,
@@ -123,7 +130,7 @@ class ControlExecutor {
   }) async {
     await control.transport.retryPendingRequests();
     await control.status();
-    final consumer = controlV2NewNonce();
+    final consumer = consumerOwner ?? controlV2NewNonce();
     OperationRecord? owner;
     var abandoned = false;
     final intent = control.request(
