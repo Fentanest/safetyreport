@@ -1,0 +1,5 @@
+{
+  "comment": "The one place that says which branch may put a preview-internal build on the Play internal track and which versionName it carries. Read by .github/workflows/build-apk.yml (build-aab, play-upload) and tool/recover_staging_internal.py --profile preview-internal through tool/staging_internal_policy.py --profile preview-internal. D291 (2026-11-17): the release code (production flavor, lib/main.dart, real official login, production storage paths) with only the community server set to staging, for the 2.7.6 device test on the internal track. Approved branch hotfix/2.7.x-ledger-dart; versionName 2.7.6, the release candidate this branch ships (never behind production 2.7.5).",
+  "uploadBranches": ["hotfix/2.7.x-ledger-dart"],
+  "versionName": "2.7.6"
+}

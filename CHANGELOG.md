@@ -1,3 +1,11 @@
+## 2026-11-17 — 2.7.6 내부 시험 빌드 프로필(preview-internal, D291)과 INT14 검사 등록
+
+- `build-apk.yml`에 `preview-internal` 프로필을 더했다: 출시와 같은 코드(운영 flavor·`lib/main.dart`·같은 dart-define, 실제 안전신문고 로그인, 운영 저장소 경로)에 커뮤니티 서버 주소·공개 키만 staging 값을 넣어 Play 내부 테스트 트랙에 올린다. 허용 브랜치·versionName은 `tool/preview_internal_policy.json` 한 곳(`staging_internal_policy.py --profile preview-internal`)이 정한다. `alpha`·`staging-internal`의 동작은 바꾸지 않았다(alpha 업로드 조건은 `!= staging-internal`에서 `== alpha`로 써서 새 프로필이 alpha로 가지 않게 했다).
+- `build_android_release.sh`에 `preview` 프로필: 운영과 같은 빌드 인자, staging 주소·공개 키 필수, `SR_STAGING_BUILD` 금지. 산출물 검사 `check_staging_artifacts.py --preview`가 staging 전용 부분(합성 자료 표식, `StagingApplication`·`StagingStorageContext`, manifest의 저장소 격리 표식)이 없고 staging 주소는 있으며 운영 커뮤니티 서버 주소는 어느 파일에도 없음을 확인한다.
+- `tool/recover_staging_internal.py --profile preview-internal`: `build-profile.txt`가 `preview`인 산출물만 받고, production·alpha 트랙 전후 동일을 staging-internal과 같은 방식으로 확인한다.
+- `tool/test_build_profiles.py`의 운영 프로필 시험은 카카오 키가 필수가 된 609bc6ca 뒤로 키를 넣지 않아 970fee4a에서도 실패하고 있었다. 키를 넣어 두 define을 함께 단언하고, 키가 없으면 멈추는 시험을 더했다. 이 파이썬 시험들은 이제 `staging_internal_upload_policy_test`가 실행한다(verify에 포함).
+- verify에 INT14 golden 러너를 축소 실행(`INT14_SOAK_CYCLES=200`)으로 넣고, JSON 결과를 `tool/check_int14_golden_run.py`로 검사한다. 건너뛴 case는 NOT_RUN으로 따로 세고 통과로 세지 않으며, 알려진 목록 밖의 건너뜀(예: 호스트 없음)은 verify를 실패시킨다.
+
 ## 2026-11-17 — 공유를 고르지 않은 폰이 30초마다 공유 복구 작업을 예약하던 문제
 
 - 원인: 앱 시작 때 카카오 인증 설치는 공유 판정이 묶이기 전에(`main.dart`의 `communityAuth.load()`가 공유 조립보다 먼저) 또는 공유 미선택이라 대기한다. 이때 `_emitStartupWait`가 저장된 카카오 세션이 **없어도** 상태를 "준비 중"으로 두었고, 게이트는 "준비 중"을 살아 있는 세션으로 읽어(`sessionStatus` 'valid') 공유 미선택 판정을 건너뛰었다. 토큰이 없으니 `cloud_unavailable`로 가서 게이트 30초 재시도와 `community-cloud-recovery` 예약을 되풀이했다(내부 219 실측, D204 위반). 스테이징만의 일이 아니라 운영 코드에서도 같은 순서로 재현된다.

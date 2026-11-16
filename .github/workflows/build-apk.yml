@@ -5,6 +5,8 @@ name: Play test build and upload (manual)
 # workflow_dispatch 로만 실행한다: verify → next-version-code(Play 최대 versionCode+1) →
 #   build-aab(AAB만, SKIP_APK_BUILD=1, artifact 1일) → play-upload(Play 비공개 테스트 alpha 트랙).
 #   기본은 기존 alpha. D14 추가 승인: profile=staging-internal만 격리 staging 빌드와 internal 트랙을 선택한다.
+#   D291 추가: profile=preview-internal은 출시와 같은 코드(운영 flavor·lib/main.dart·실제 안전신문고 로그인·운영 저장소 경로)에
+#   커뮤니티 서버만 staging 인 빌드를 internal 트랙에 올린다(허용 브랜치·versionName: tool/preview_internal_policy.json).
 #   태그·GitHub Release 는 이 파일에서 만들지 않는다
 #   (`production.yml` 이 정식 릴리즈에서 빌드·Play production 업로드·노트 확정·태그·Release 를 전부 한다).
 #   versionCode 는 VERSION 파일의 `+N` 이 아니라 **Play 에 이미 올라간 최대 versionCode + 1** 로 만든다
@@ -21,9 +23,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'alpha=기존 정식 서버, staging-internal=합성 자료/격리 로그인·내부 테스트'
+        description: 'alpha=기존 정식 서버, staging-internal=합성 자료/격리 로그인·내부 테스트, preview-internal=출시 코드+staging 서버·내부 테스트'
         type: choice
-        options: [alpha, staging-internal]
+        options: [alpha, staging-internal, preview-internal]
         default: alpha
         required: true
       reuse_run_id:
@@ -150,6 +152,8 @@ jobs:
         BUILD_NAME=$(cut -d'+' -f1 VERSION | tr -d '[:space:]')
         # staging-internal versionName: tool/staging_internal_policy.json (one definition with the upload branch).
         if [[ "$BUILD_PROFILE" == staging-internal ]]; then BUILD_NAME=$(python3 tool/staging_internal_policy.py --version-name); fi
+        # preview-internal versionName: tool/preview_internal_policy.json (one definition with the upload branch).
+        if [[ "$BUILD_PROFILE" == preview-internal ]]; then BUILD_NAME=$(python3 tool/staging_internal_policy.py --profile preview-internal --version-name); fi
         if [ -z "$BUILD_NAME" ]; then
           echo "::error::VERSION 파일에서 버전 이름을 읽을 수 없습니다."
           exit 1
@@ -186,12 +190,21 @@ jobs:
         # Flutter packaging creates the ignored Gradle wrapper on a fresh checkout.
         SR_STAGING_BUILD=1 bash android/gradlew -p android :app:testStagingDebugUnitTest --tests '*StagingStorageContextTest'
 
+    # preview-internal: the upload and profile guards (offline) before building anything.
+    - name: Check preview internal profile guards
+      if: inputs.profile == 'preview-internal'
+      run: |
+        python3 tool/staging_internal_policy.py --profile preview-internal --check-ref "$GITHUB_REF"
+        python3 tool/test_recover_staging_internal.py
+        python3 tool/test_build_profiles.py
+
     - name: Build AAB with pinned Flutter CLI
       env:
-        COMMUNITY_SUPABASE_URL: ${{ inputs.profile == 'staging-internal' && 'https://v3-staging.worklazy.net' || vars.LOCAL_SUPABASE_URL }}
-        COMMUNITY_SUPABASE_PUBLISHABLE_KEY: ${{ inputs.profile == 'staging-internal' && vars.STAGING_SUPABASE_PUBLISHABLE_KEY || vars.LOCAL_SUPABASE_PUBLISHABLE_KEY }}
+        COMMUNITY_SUPABASE_URL: ${{ (inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && 'https://v3-staging.worklazy.net' || vars.LOCAL_SUPABASE_URL }}
+        COMMUNITY_SUPABASE_PUBLISHABLE_KEY: ${{ (inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && vars.STAGING_SUPABASE_PUBLISHABLE_KEY || vars.LOCAL_SUPABASE_PUBLISHABLE_KEY }}
         STAGING_PUBLIC_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
-        ANDROID_BUILD_PROFILE: ${{ inputs.profile == 'staging-internal' && 'staging' || 'production' }}
+        SR_PRODUCTION_COMMUNITY_URL: ${{ inputs.profile == 'preview-internal' && vars.LOCAL_SUPABASE_URL || '' }}
+        ANDROID_BUILD_PROFILE: ${{ inputs.profile == 'staging-internal' && 'staging' || inputs.profile == 'preview-internal' && 'preview' || 'production' }}
         PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ vars.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
         KAKAO_NATIVE_APP_KEY: ${{ vars.KAKAO_NATIVE_APP_KEY }}
         ANDROID_VERSION_NAME: ${{ steps.version.outputs.build_name }}
@@ -199,7 +212,7 @@ jobs:
         ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         SKIP_APK_BUILD: '1'
       run: |
-        if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then
+        if [[ "$ANDROID_BUILD_PROFILE" == staging || "$ANDROID_BUILD_PROFILE" == preview ]]; then
           export COMMUNITY_SUPABASE_PUBLISHABLE_KEY="$STAGING_PUBLIC_KEY"
           test -n "$COMMUNITY_SUPABASE_PUBLISHABLE_KEY"
         fi
@@ -251,6 +264,12 @@ jobs:
       id: staging_policy
       if: inputs.profile == 'staging-internal'
       run: python3 tool/staging_internal_policy.py --check-ref "$GITHUB_REF"
+
+    # preview-internal: the same guard from its own policy file (tool/preview_internal_policy.json).
+    - name: Check preview internal upload branch
+      id: preview_policy
+      if: inputs.profile == 'preview-internal'
+      run: python3 tool/staging_internal_policy.py --profile preview-internal --check-ref "$GITHUB_REF"
 
     - name: Set up Node.js
       uses: actions/setup-node@v6
@@ -308,7 +327,7 @@ jobs:
     # 같은 versionCode 가 이미 Play 에 있으면 Google Play Developer API 가 그대로 오류를 내고,
     # 이 action 도 그 오류로 실패한다 — 메시지를 가리거나 삼키지 않는다(continue-on-error 없음).
     - name: Upload to selected test track
-      if: inputs.profile != 'staging-internal'
+      if: inputs.profile == 'alpha'
       uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
       with:
         serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -332,6 +351,19 @@ jobs:
         REVIEW_ARGS=()
         if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
         python3 tool/recover_staging_internal.py --directory artifacts/mapping --aab "${{ steps.paths.outputs.aab }}" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
+    - name: Commit verified preview AAB to internal with guarded tracks
+      if: inputs.profile == 'preview-internal' && steps.preview_policy.outcome == 'success'
+      env:
+        SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        GH_TOKEN: ${{ github.token }}
+        SOURCE_RUN: ${{ github.run_id }}
+        SOURCE_CODE: ${{ needs.build-aab.outputs.version_code }}
+        AUTOMATIC_INTERNAL_COMMIT: ${{ inputs.automatic_internal_commit }}
+      run: |
+        pip install --quiet google-auth requests
+        REVIEW_ARGS=()
+        if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
+        python3 tool/recover_staging_internal.py --profile preview-internal --directory artifacts/mapping --aab "${{ steps.paths.outputs.aab }}" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
     - name: Preserve internal track and lifecycle comparison
       if: always() && inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       uses: actions/upload-artifact@v7
@@ -345,6 +377,23 @@ jobs:
       run: |
         if [ -f internal-recovery-result.json ]; then
           echo "### internal recovery result" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat internal-recovery-result.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Preserve preview internal track and lifecycle comparison
+      if: always() && inputs.profile == 'preview-internal' && steps.preview_policy.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: internal-${{ needs.build-aab.outputs.version_code }}-result
+        path: internal-recovery-result.json
+        if-no-files-found: error
+        retention-days: 1
+    - name: Summarize preview internal result
+      if: always() && inputs.profile == 'preview-internal' && steps.preview_policy.outcome == 'success'
+      run: |
+        if [ -f internal-recovery-result.json ]; then
+          echo "### preview internal result" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           cat internal-recovery-result.json >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"

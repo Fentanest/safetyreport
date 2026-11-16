@@ -75,6 +75,36 @@ class ArtifactGuards(unittest.TestCase):
 
 
 
+class PreviewArtifactGuards(unittest.TestCase):
+    """D291 preview-internal: only a build-profile.txt 'preview' artifact of the preview versionName is accepted,
+    and the staging-internal default still refuses it (the two profiles never accept each other's artifact)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'aab').mkdir()
+        self.aab = self.root / 'aab/mysafetyreport.aab'
+        self.aab.write_bytes(b'synthetic preview artifact')
+        (self.root / 'build-profile.txt').write_text('preview\n')
+        meta = {'version': policy.version_name('preview-internal') + '+220', 'signing': 'release',
+                'outputs': {'aab': {'signing_cert': 'synthetic public certificate',
+                                   'files': {'mysafetyreport.aab': hashlib.sha256(self.aab.read_bytes()).hexdigest()}}}}
+        (self.root / 'build-meta.json').write_text(json.dumps(meta))
+
+    def test_preview_artifact_accepted_only_under_preview_profile(self):
+        _, path, _ = artifact(self.root, 220, profile='preview-internal')
+        self.assertEqual(path, self.aab)
+        with self.assertRaisesRegex(ValueError, 'only staging artifacts'):
+            artifact(self.root, 220)
+
+    def test_staging_and_production_artifacts_rejected_under_preview_profile(self):
+        for other in ('staging', 'production'):
+            (self.root / 'build-profile.txt').write_text(other + '\n')
+            with self.assertRaisesRegex(ValueError, 'only preview artifacts'):
+                artifact(self.root, 220, profile='preview-internal')
+
+
 class UploadPolicy(unittest.TestCase):
     """tool/staging_internal_policy.json is the one definition the workflow and this script read."""
 
@@ -86,6 +116,16 @@ class UploadPolicy(unittest.TestCase):
             self.assertFalse(policy.ref_allowed(ref), ref)
         self.assertEqual(policy.main(['--check-ref', 'refs/heads/main']), 1)
         self.assertEqual(policy.main(['--check-ref', 'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
+
+    def test_preview_policy_is_its_own_file_with_the_same_guard(self):
+        self.assertEqual(policy.upload_branches('preview-internal'), ['hotfix/2.7.x-ledger-dart'])
+        self.assertEqual(policy.version_name('preview-internal'), '2.7.6')
+        self.assertEqual(policy.POLICIES['preview-internal'].name, 'preview_internal_policy.json')
+        for ref in ('refs/heads/main', 'refs/heads/dev', 'refs/tags/v2.7.6', 'refs/heads/hotfix/2.7.x-ledger-dart-copy'):
+            self.assertFalse(policy.ref_allowed(ref, 'preview-internal'), ref)
+        self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref', 'refs/heads/main']), 1)
+        self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref',
+                                      'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
 
 if __name__ == '__main__':
     unittest.main()

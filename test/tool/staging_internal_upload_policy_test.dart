@@ -56,8 +56,10 @@ void main() {
     expect(local, contains('tool/staging_internal_policy.py" --version-name'));
     expect(local, isNot(contains('--build-name 2.7.0')));
     final script = File('tool/recover_staging_internal.py').readAsStringSync();
-    expect(script, contains('policy.upload_branches()'));
-    expect(script, contains('policy.version_name()'));
+    // The script reads the policy (per profile since D291; the staging-internal default is the same file).
+    expect(script, contains('policy.upload_branches(args.profile)'));
+    expect(script, contains('policy.version_name(profile)'));
+    expect(script, contains("parser.add_argument('--profile', choices=sorted(PROFILES), default='staging-internal')"));
     expect(script, isNot(contains("'feat/2.7.0'")));
   });
 
@@ -76,10 +78,78 @@ void main() {
     ]) {
       expect(steps[_index(steps, name)], contains("steps.staging_policy.outcome == 'success'"), reason: name);
     }
-    // The alpha path is unchanged.
+    // The alpha path runs for the alpha profile only (staging-internal and preview-internal never reach alpha).
     final alpha = steps[_index(steps, 'name: Upload to selected test track')];
-    expect(alpha, contains("if: inputs.profile != 'staging-internal'"));
+    expect(alpha, contains("if: inputs.profile == 'alpha'"));
     expect(alpha, contains('track: alpha'));
+    expect(steps.where((s) => s.contains('track: alpha')).length, 1);
+    expect(steps.where((s) => s.contains('track: production')), isEmpty);
+  });
+
+  // D291 preview-internal: release code with the staging community server, internal track only.
+  test('preview-internal: own policy file, checked before the internal commit; never alpha', () {
+    final policy = jsonDecode(File('tool/preview_internal_policy.json').readAsStringSync()) as Map;
+    expect(policy['uploadBranches'], ['hotfix/2.7.x-ledger-dart']);
+    expect(policy['versionName'], '2.7.6');
+    const previewCheck =
+        r'python3 tool/staging_internal_policy.py --profile preview-internal --check-ref "$GITHUB_REF"';
+    final steps = _jobSteps(workflow, 'play-upload');
+    final check = _index(steps, 'name: Check preview internal upload branch');
+    expect(steps[check], contains(previewCheck));
+    expect(steps[check], contains('id: preview_policy'));
+    expect(steps[check], isNot(contains('continue-on-error')));
+    final commit = _index(steps, 'name: Commit verified preview AAB to internal');
+    expect(check, lessThan(commit));
+    expect(steps[commit], contains('--profile preview-internal'));
+    expect(steps[commit], isNot(contains('track: alpha')));
+    for (final name in [
+      'name: Commit verified preview AAB to internal',
+      'name: Preserve preview internal track and lifecycle comparison',
+      'name: Summarize preview internal result',
+    ]) {
+      expect(steps[_index(steps, name)], contains("steps.preview_policy.outcome == 'success'"), reason: name);
+      expect(steps[_index(steps, name)], contains("inputs.profile == 'preview-internal'"), reason: name);
+    }
+    // The staging-internal steps stay staging-only.
+    for (final name in [
+      'name: Commit verified staging AAB to internal',
+      'name: Preserve internal track and lifecycle comparison',
+      'name: Summarize internal recovery result',
+    ]) {
+      expect(steps[_index(steps, name)], contains("inputs.profile == 'staging-internal'"), reason: name);
+    }
+  });
+
+  test('preview-internal build: production profile code, staging server and key, production origin refused', () {
+    final steps = _jobSteps(workflow, 'build-aab');
+    final build = steps[_index(steps, 'name: Build AAB with pinned Flutter CLI')];
+    expect(build, contains("inputs.profile == 'preview-internal' && 'preview'"));
+    expect(build,
+        contains("(inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && 'https://v3-staging.worklazy.net'"));
+    expect(build, contains("(inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && vars.STAGING_SUPABASE_PUBLISHABLE_KEY"));
+    expect(build, contains("SR_PRODUCTION_COMMUNITY_URL: \${{ inputs.profile == 'preview-internal' && vars.LOCAL_SUPABASE_URL || '' }}"));
+    expect(build, contains('KAKAO_NATIVE_APP_KEY: \${{ vars.KAKAO_NATIVE_APP_KEY }}'));
+    final version = steps[_index(steps, 'name: Compute version')];
+    expect(version, contains('--profile preview-internal --version-name'));
+    final guards = _index(steps, 'name: Check preview internal profile guards');
+    expect(guards, lessThan(_index(steps, 'name: Build AAB with pinned Flutter CLI')));
+    // The staging-only step (staging flavor tests, StagingStorageContext) does not run for preview.
+    expect(steps[_index(steps, 'name: Verify staging tests and production AOT exclusion')],
+        contains("if: inputs.profile == 'staging-internal'"));
+    final script = File('build_android_release.sh').readAsStringSync();
+    expect(script, contains(r'check_staging_artifacts.py --preview "$AAB_BUILT" --forbid-origin "$SR_PRODUCTION_COMMUNITY_URL"'));
+    expect(script, contains(r'check_staging_artifacts.py --preview "$APK_BUILT" --forbid-origin "$SR_PRODUCTION_COMMUNITY_URL"'));
+  });
+
+  test('the offline Python guards for both internal profiles pass', () async {
+    for (final script in [
+      'tool/test_recover_staging_internal.py',
+      'tool/test_build_profiles.py',
+      'tool/test_check_preview_artifacts.py',
+    ]) {
+      final r = await Process.run('python3', [script]);
+      expect(r.exitCode, 0, reason: '$script\n${r.stdout}\n${r.stderr}');
+    }
   });
 
   test('recover-internal: the same branch check before any artifact download or commit', () {

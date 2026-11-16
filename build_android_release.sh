@@ -126,6 +126,19 @@ case "$ANDROID_BUILD_PROFILE" in
     PROFILE_ARGS=(--flavor staging --target lib/staging_main.dart "--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
     PROFILE_MAPPING=stagingRelease
     ;;
+  preview)
+    # D291 internal test build: the release code exactly as production builds it (no flavor, lib/main.dart, the same
+    # dart-defines, real official login, production storage paths) with only the community server set to staging.
+    # The artifact check below requires the staging server and refuses the production one (SR_PRODUCTION_COMMUNITY_URL).
+    [[ "${COMMUNITY_SUPABASE_URL:-}" == "https://v3-staging.worklazy.net" ]] || { echo 'preview requires the staging HTTPS origin' >&2; exit 1; }
+    [[ -n "${COMMUNITY_SUPABASE_PUBLISHABLE_KEY:-}" ]] || { echo 'staging public key required' >&2; exit 1; }
+    [[ "${SR_PRODUCTION_COMMUNITY_URL:-}" == https://* && "$SR_PRODUCTION_COMMUNITY_URL" != "$COMMUNITY_SUPABASE_URL" ]] || { echo 'production community origin required for the preview artifact check (SR_PRODUCTION_COMMUNITY_URL)' >&2; exit 1; }
+    [[ "${PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER:-}" =~ ^[1-9][0-9]+$ ]] || { echo 'Integrity Cloud project number required (PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER)' >&2; exit 1; }
+    [[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]] || { echo 'Kakao native app key required (KAKAO_NATIVE_APP_KEY)' >&2; exit 1; }
+    [[ -z "${SR_TEST_APPLICATION_ID:-}" ]] || { echo 'Play package override forbidden' >&2; exit 1; }
+    [[ "${SR_STAGING_BUILD:-}" != 1 ]] || { echo 'preview is not a staging flavor build (SR_STAGING_BUILD)' >&2; exit 1; }
+    PROFILE_ARGS=("--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
+    ;;
   *) echo 'Unknown Android build profile' >&2; exit 1;;
 esac
 
@@ -194,6 +207,9 @@ else
   if [[ "$ANDROID_BUILD_PROFILE" == production ]]; then
     python3 tool/check_staging_artifacts.py --production "$APK_BUILT"
   fi
+  if [[ "$ANDROID_BUILD_PROFILE" == preview ]]; then
+    python3 tool/check_staging_artifacts.py --preview "$APK_BUILT" --forbid-origin "$SR_PRODUCTION_COMMUNITY_URL"
+  fi
   APK_PATH="$SCRIPT_DIR/build/app/outputs/flutter-apk/mysafetyreport$NAME_SUFFIX.apk"
   cp "$APK_BUILT" "$APK_PATH"
   preserve_android_outputs "$SCRIPT_DIR" apk "$APK_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY" "$PROFILE_MAPPING"
@@ -208,6 +224,8 @@ AAB_PATH="$SCRIPT_DIR/build/app/outputs/bundle/release/mysafetyreport$NAME_SUFFI
 if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then
   AAB_BUILT="$SCRIPT_DIR/build/app/outputs/bundle/stagingRelease/app-staging-release.aab"
   python3 tool/check_staging_artifacts.py --staging "$AAB_BUILT"
+elif [[ "$ANDROID_BUILD_PROFILE" == preview ]]; then
+  python3 tool/check_staging_artifacts.py --preview "$AAB_BUILT" --forbid-origin "$SR_PRODUCTION_COMMUNITY_URL"
 else
   python3 tool/check_staging_artifacts.py --production "$AAB_BUILT"
 fi
