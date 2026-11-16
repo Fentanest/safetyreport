@@ -47,6 +47,7 @@ import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 
 import '../../support/control_v2_int14_harness.dart';
+import '../../support/fixture_first_bind.dart';
 import '../../support/sharing_fixture.dart';
 
 const _consumer = '30000000-0000-4000-8000-000000000001';
@@ -101,6 +102,7 @@ final class _Case21Kit {
         client: client,
         broker: broker,
         newId: controlV2NewNonce,
+        firstBind: FixtureFirstBind(),
         bootstrapDb: () async {
           await store.setMeta('db_incarnation', _database);
           return _database;
@@ -799,6 +801,7 @@ void main() {
             client: client,
             broker: broker,
             newId: controlV2NewNonce,
+            firstBind: FixtureFirstBind(),
             bootstrapDb: () async {
               store ??= await CommunityStore.open(
                 path: '${directory.path}/community.db',
@@ -951,6 +954,7 @@ void main() {
         client: client,
         broker: broker,
         newId: controlV2NewNonce,
+        firstBind: FixtureFirstBind(),
         bootstrapDb: () async {
           await store.setMeta('db_incarnation', _database);
           return _database;
@@ -1120,6 +1124,7 @@ void main() {
           client: client,
           broker: broker,
           newId: controlV2NewNonce,
+          firstBind: FixtureFirstBind(),
           bootstrapDb: () async {
             await store!.setMeta('db_incarnation', _database);
             return _database;
@@ -1609,6 +1614,7 @@ void main() {
                 client: client,
                 broker: broker,
                 newId: controlV2NewNonce,
+                firstBind: FixtureFirstBind(),
                 bootstrapDb: () async {
                   await shared.setMeta('db_incarnation', _database);
                   return _database;
@@ -1684,6 +1690,7 @@ void main() {
         client: client,
         broker: broker,
         newId: controlV2NewNonce,
+        firstBind: FixtureFirstBind(),
         bootstrapDb: () async {
           await store.setMeta('db_incarnation', _database);
           return _database;
@@ -2695,6 +2702,7 @@ void main() {
           client: client,
           broker: OwnershipBroker.engine,
           newId: controlV2NewNonce,
+          firstBind: FixtureFirstBind(),
           bootstrapDb: () async => _database,
         ).run();
         expect(boot.status, ControlBootstrapStatus.ran);
@@ -2899,6 +2907,7 @@ void main() {
                 client: client,
                 broker: broker,
                 newId: controlV2NewNonce,
+                firstBind: FixtureFirstBind(),
                 bootstrapDb: () async {
                   await shared.setMeta('db_incarnation', _database);
                   return _database;
