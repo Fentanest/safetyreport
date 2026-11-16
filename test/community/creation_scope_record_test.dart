@@ -179,4 +179,93 @@ void main() {
       reason: 'extra 키는 거절이다',
     );
   });
+
+  // Dart·Kotlin 공유 vector(test/fixtures/creation_scope_record_format1_vectors.json).
+  // Kotlin CreationScopeRecordTest.sharedFormat1Vectors가 같은 파일을 읽어 같은
+  // 바이트를 단언한다 — 13키 record 모양이 두 언어에서 한 값으로 묶인다.
+  Map<String, Object?> sharedVectors() =>
+      jsonDecode(
+            File(
+              'test/fixtures/creation_scope_record_format1_vectors.json',
+            ).readAsStringSync(),
+          )
+          as Map<String, Object?>;
+
+  test('공유 vector: 13키 encode 바이트·decode 값이 고정이다', () {
+    final records = sharedVectors()['records'] as List;
+    expect(records, isNotEmpty);
+    for (final r in records.cast<Map<String, Object?>>()) {
+      final f = (r['fields'] as Map).cast<String, Object?>();
+      final encoded = CreationScopeRecord.encode(
+        creationOperationId: f['creationOperationId'] as String,
+        logicalStore: f['logicalStore'] as String,
+        stage: f['stage'] as String,
+        dbUuid: f['dbUuid'] as String,
+        creator: f['creator'] as String,
+        operation: f['operation'] as String,
+        installationId: f['installationId'] as String?,
+        origin: f['origin'] as String,
+        revision: f['revision'] as int,
+        phase: f['phase'] as String,
+        activation: f['activation'] as String?,
+        intakeDigest: f['intakeDigest'] as String?,
+      );
+      expect(encoded, r['encoded'], reason: '${r['name']}');
+      expect(
+        (jsonDecode(encoded) as Map).keys.toList(),
+        [
+          'format',
+          'creationOperationId',
+          'logicalStore',
+          'stage',
+          'dbUuid',
+          'creator',
+          'operation',
+          'installationId',
+          'origin',
+          'revision',
+          'phase',
+          'activation',
+          'intakeDigest',
+        ],
+        reason: '${r['name']}: 13키 고정 순서',
+      );
+      expect(
+        CreationScopeRecord.decode(r['encoded'] as String),
+        f,
+        reason: '${r['name']}',
+      );
+    }
+  });
+
+  test('공유 vector: 12키(intakeDigest 없음)·빈 digest·추가 키는 거절', () {
+    final rejected = sharedVectors()['rejected'] as List;
+    final names = [
+      for (final r in rejected.cast<Map<String, Object?>>()) r['name'],
+    ];
+    expect(names, contains('twelve_key_without_intakeDigest'));
+    for (final r in rejected.cast<Map<String, Object?>>()) {
+      expect(
+        CreationScopeRecord.decode(r['raw'] as String),
+        isNull,
+        reason: '${r['name']}',
+      );
+    }
+  });
+
+  test('12키 genesis 모양은 Dart에서도 파손이다 (13키 필수)', () {
+    final genesis = CreationScopeRecord.encode(
+      creationOperationId: '00000000-0000-4000-8000-000000000001',
+      logicalStore: '/d/community.db',
+      stage: '/d/community.db.publish-stage',
+      dbUuid: 'db-1',
+      creator: 'test-main',
+      operation: 'pre-choice-bootstrap',
+    );
+    expect(genesis, endsWith(',"intakeDigest":null}'));
+    expect(CreationScopeRecord.decode(genesis)!['intakeDigest'], isNull);
+    final twelve = genesis.replaceFirst(',"intakeDigest":null', '');
+    expect((jsonDecode(twelve) as Map).length, 12);
+    expect(CreationScopeRecord.decode(twelve), isNull);
+  });
 }
