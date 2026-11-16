@@ -1030,10 +1030,20 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
 
     _candidate = _CandidateSession(tokens, user);
+    // A deleted server account (Kakao unlink, D282-1) comes back with a new
+    // user id for the SAME Kakao member: that is not an account change. Only
+    // two readable, equal member numbers count as the same person; an unknown
+    // number on either side keeps the warning.
+    final existingMember = existing?.kakaoId;
+    final sameMember =
+        existingMember != null &&
+        existingMember.isNotEmpty &&
+        existingMember == user.kakaoId;
     final different =
         existing != null &&
         existing.userId.isNotEmpty &&
-        existing.userId != user.id;
+        existing.userId != user.id &&
+        !sameMember;
     _emit(
       CommunityAccountPhase.confirmRequired,
       account: existing?.info,

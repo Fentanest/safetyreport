@@ -68,6 +68,10 @@ class CommunityReset {
         jsonEncode({
           'grant_id': grant,
           'account': account,
+          // The Kakao member who asked. If the server deletes this account
+          // (Kakao unlink, D282-1) the same member returns with a NEW account
+          // id and can never sign in to this one again ([finishIfRejoined]).
+          'kakao_id': await service.sessionKakaoId(),
           'session_connected_at': await service.sessionConnectedAt(),
           'display_name': service.state.value.account?.displayName,
           'attempts': 0,
@@ -181,7 +185,11 @@ class CommunityReset {
         const Duration(minutes: 2),
       );
       if (!acquired) return false;
-      if (await service.sessionFingerprint() != item['account']) return false;
+      if (await service.sessionFingerprint() != item['account']) {
+        if (!await _rejoinedSameMember(item, service)) return false;
+        await complete(store, auth: service, keepSession: true);
+        return true;
+      }
       final token = await service.getAccessToken();
       if (token == null) throw StateError('withdrawal_session_required');
       final cfg = CommunityAuthConfig.fromEnvironment;
@@ -242,6 +250,67 @@ class CommunityReset {
       await store.setMeta('revoke_pending', jsonEncode(item));
       await scheduleRetry(store: store, fromWorker: fromWorker);
       return false;
+    } finally {
+      if (acquired) await store.releaseLease('revoke', owner);
+      _attempting = false;
+    }
+  }
+
+  /// The account that asked for the withdrawal is gone on the server: the same
+  /// Kakao member is now signed in with a DIFFERENT account id. One Kakao
+  /// identity belongs to one server account, so a new id for the same member
+  /// only exists after the old account was deleted (D282-1), and deleting it
+  /// already removed what the withdrawal was removing. A missing or different
+  /// member number on either side is never treated as the same person.
+  static Future<bool> _rejoinedSameMember(
+    Map<String, dynamic> item,
+    CommunityAuthService service,
+  ) async {
+    final asked = item['kakao_id'];
+    final account = await service.sessionFingerprint();
+    final member = await service.sessionKakaoId();
+    return asked is String &&
+        asked.isNotEmpty &&
+        member == asked &&
+        account != null &&
+        account.isNotEmpty &&
+        account != item['account'];
+  }
+
+  /// Ends a pending withdrawal whose account was deleted while the same Kakao
+  /// member signed in again (see [_rejoinedSameMember]). Keeps the new session
+  /// and leads to the consent screen, like a withdrawal finished on a fresh
+  /// login. Personal reports are not touched. Returns false (nothing changed)
+  /// for any other session, so a different member still sees the
+  /// "sign in with the withdrawing account" guidance.
+  static Future<bool> finishIfRejoined(
+    CommunityStore store, {
+    CommunityAuthService? auth,
+  }) async {
+    final item = await pending(store);
+    final service = auth ?? CommunityAuthService.instance;
+    if (item == null || !await _rejoinedSameMember(item, service)) {
+      return false;
+    }
+    if (_attempting) return false;
+    _attempting = true;
+    final owner = 'revoke:${newUuidV4()}';
+    var acquired = false;
+    try {
+      acquired = await store.acquireLease(
+        'revoke',
+        owner,
+        const Duration(minutes: 2),
+      );
+      if (!acquired) return false;
+      final latest = await pending(store);
+      if (latest == null ||
+          jsonEncode(latest) != jsonEncode(item) ||
+          !await _rejoinedSameMember(latest, service)) {
+        return false;
+      }
+      await complete(store, auth: service, keepSession: true);
+      return true;
     } finally {
       if (acquired) await store.releaseLease('revoke', owner);
       _attempting = false;

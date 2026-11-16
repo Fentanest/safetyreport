@@ -172,8 +172,10 @@ void main() {
     required DateTime expiresAt,
     String access = 'acc-old',
     String refresh = 'ref-old',
+    String? kakaoId,
   }) {
     secure[CommunityAuthService.sessionKey] = jsonEncode({
+      'kakao_id': ?kakaoId,
       'v': 1,
       'access_token': access,
       'refresh_token': refresh,
@@ -416,6 +418,37 @@ void main() {
       expect(logout.url.queryParameters['scope'], 'local');
       expect(logout.headers['Authorization'], 'Bearer acc-old');
     });
+
+    // D282-1: 카카오 연결 끊기로 서버 계정이 지워지면 같은 카카오로 다시 로그인할 때 사용자 id 가 새로 생긴다.
+    // 같은 회원번호면 같은 사람이다 — 계정 교체 경고를 내지 않는다. 회원번호가 다르거나 한쪽이라도 모르면 경고한다.
+    for (final (label, oldMember, newMember, warns) in [
+      ('같은 회원번호·새 사용자 id', '920001', '920001', false),
+      ('다른 회원번호', '920009', '920001', true),
+      ('옛 세션 회원번호 모름', null, '920001', true),
+      ('새 로그인 회원번호 모름', '920001', null, true),
+    ]) {
+      test('$label → 계정 교체 경고 ${warns ? '있음' : '없음'}', () async {
+        seedSession(
+          userId: 'user-deleted',
+          kakaoId: oldMember,
+          expiresAt: now.add(const Duration(hours: 1)),
+        );
+        fake.kakaoId = newMember;
+        await svc.load();
+        await svc.startLogin();
+        expect(
+          await svc.handleCallbackLink('$_link?code=$_code'),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        final candidate = svc.state.value.candidate!;
+        expect(candidate.isDifferentAccount, warns);
+        expect(candidate.kakaoId, newMember);
+        // 확인 전에는 옛 연결이 그대로다(판정만 바뀌고 저장 절차는 같다).
+        expect(stored()!['user_id'], 'user-deleted');
+        expect(await svc.confirmCandidate(), isTrue);
+        expect(stored()!['user_id'], 'user-a');
+      });
+    }
 
     test('access_denied → 취소, 교환 없음, 대기 로그인 삭제', () async {
       await svc.startLogin();

@@ -209,6 +209,8 @@ void main() {
       expect(gate.revokeAccountMismatch, isFalse, reason: '같은 계정');
       // 다른 카카오 계정으로 로그인한 것처럼: 대기 항목의 계정이 지금 세션과 다르다.
       item['account'] = 'another-fp';
+      // 다른 카카오 계정 = 다른 회원번호(D282-1: 같은 회원번호의 새 계정은 같은 사람이라 대기를 끝낸다).
+      item['kakao_id'] = '910099';
       item['display_name'] = '철회계정';
       item['next_attempt_at'] = DateTime.now().millisecondsSinceEpoch / 1000 + 3600;
       await store.setMeta('revoke_pending', jsonEncode(item));

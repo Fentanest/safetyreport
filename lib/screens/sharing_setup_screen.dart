@@ -106,6 +106,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   bool _busy = false;
   String? _error;
 
+  /// 서버가 이 로그인을 받지 않았다(401, 403 kakao_required). 동의 단계의 안내가
+  /// "다시 로그인해 주세요"이므로 그 자리에 로그인 버튼을 보인다.
+  bool _loginRefused = false;
+
   /// 서버는 동의 저장을 받았지만 이 휴대폰의 동의 기록을 남기지 못했다(P3-1).
   /// 조용히 삼키지 않고 화면에 알린다. 다음 확인 때 게이트가 다시 남긴다.
   bool _localRecordFailed = false;
@@ -218,6 +222,18 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
+  /// 서버가 이 로그인의 토큰을 받지 않았다(401, 예: 카카오 연결을 끊어 계정이
+  /// 지워지는 중). 게이트 확인이 그 토큰을 세션에 돌려준다(진짜 갱신 → 새 토큰,
+  /// 또는 다시 로그인 상태). 다시 로그인 상태가 되면 이 화면은 로그인 단계를
+  /// 보인다. 이것이 없으면 토큰이 만료될 때까지 동의 단계에 머물렀다.
+  static bool _refusesLogin(CommunityAccountError e) =>
+      e.isAuth || e.code == 'kakao_required';
+
+  Future<void> _recheckRejectedLogin() async {
+    if (!mounted) return;
+    await _gate.refreshNow(silent: true);
+  }
+
   /// 로그인 뒤: 동의문을 불러온다(버튼을 누른 뒤이므로 접속해도 된다).
   Future<void> _afterLogin() async {
     if (!mounted) return;
@@ -261,6 +277,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     setState(() {
       _policyLoading = true;
       _policyError = null;
+      _loginRefused = false;
     });
     try {
       final token = await _auth.getAccessToken();
@@ -273,7 +290,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       final policy = await client.policy(accessToken: token);
       if (mounted) setState(() => _policy = policy);
     } on CommunityAccountError catch (e) {
-      if (mounted) setState(() => _policyError = e.message);
+      if (e.isAuth) await _recheckRejectedLogin();
+      if (mounted) {
+        setState(() {
+          _policyError = e.message;
+          _loginRefused = _refusesLogin(e);
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _policyError = '동의 문서를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
@@ -422,7 +445,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         );
       }
     } on CommunityAccountError catch (e) {
-      if (mounted && flow == _flowId) setState(() => _error = e.message);
+      if (e.isAuth) await _recheckRejectedLogin();
+      if (mounted && flow == _flowId) {
+        setState(() {
+          _error = e.message;
+          _loginRefused = _refusesLogin(e);
+        });
+      }
     } catch (_) {
       if (mounted && flow == _flowId) {
         setState(() => _error = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.');
@@ -663,6 +692,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           OutlinedButton(
             onPressed: _policyLoading ? null : _loadPolicy,
             child: const Text('동의 문서 다시 불러오기'),
+          ),
+        ],
+        if (_loginRefused) ...[
+          const SizedBox(height: 8),
+          FilledButton(
+            key: const Key('sharingSetupConsentLogin'),
+            onPressed: _busy ? null : () => _startLogin(),
+            child: Text(_busy ? '확인 중...' : '카카오로 로그인하고 계속하기'),
           ),
         ],
         const SizedBox(height: 12),
