@@ -46,11 +46,15 @@ void main() {
   test('the policy is the one definition: listed branches and versionName, no branch literal in the workflow', () {
     final policy = jsonDecode(File('tool/staging_internal_policy.json').readAsStringSync()) as Map;
     expect(policy['uploadBranches'], ['hotfix/2.7.x-ledger-dart']);
-    expect(policy['versionName'], isA<String>());
+    // Never behind production 2.7.5; the server notice min_version is compared with it (client_notice.dart:84).
+    expect(policy['versionName'], '2.7.6');
     expect(workflow, isNot(contains("github.ref == 'refs/heads/")), reason: 'branch guards read the policy');
     expect(workflow, isNot(contains('feat/2.7.0')));
     expect(workflow, isNot(contains('BUILD_NAME=2.7.0')));
     expect(workflow, contains('BUILD_NAME=\$(python3 tool/staging_internal_policy.py --version-name)'));
+    final local = File('tool/build_staging_android.sh').readAsStringSync();
+    expect(local, contains('tool/staging_internal_policy.py" --version-name'));
+    expect(local, isNot(contains('--build-name 2.7.0')));
     final script = File('tool/recover_staging_internal.py').readAsStringSync();
     expect(script, contains('policy.upload_branches()'));
     expect(script, contains('policy.version_name()'));

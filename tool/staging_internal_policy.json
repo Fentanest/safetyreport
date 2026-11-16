@@ -1,5 +1,5 @@
 {
-  "comment": "The one place that says which branch may put a staging-internal build on the Play internal track and which versionName that build carries. Read by .github/workflows/build-apk.yml (build-aab, play-upload, recover-internal) and tool/recover_staging_internal.py. D14: staging-internal goes to the internal track only from an approved branch; the user approved the release branch hotfix/2.7.x-ledger-dart (2026-11-16). feat/2.7.0, the earlier approved branch, no longer exists on origin.",
+  "comment": "The one place that says which branch may put a staging-internal build on the Play internal track and which versionName that build carries. Read by .github/workflows/build-apk.yml (build-aab, play-upload, recover-internal) and tool/recover_staging_internal.py. D14: staging-internal goes to the internal track only from an approved branch; the user approved the release branch hotfix/2.7.x-ledger-dart (2026-11-16). feat/2.7.0, the earlier approved branch, no longer exists on origin. versionName 2.7.6 (2026-11-16 decision): the release candidate this branch ships, so an internal build never goes behind production 2.7.5 and is compared correctly against a server notice min_version (client_notice.dart:84).",
   "uploadBranches": ["hotfix/2.7.x-ledger-dart"],
-  "versionName": "2.7.0"
+  "versionName": "2.7.6"
 }
