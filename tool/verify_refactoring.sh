@@ -78,3 +78,6 @@ if [[ -z "${JAVA_HOME:-}" || ! -x "${JAVA_HOME:-}/bin/javac" ]] && [[ -x "$HOME/
 fi
 bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
   -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
+# The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
+# app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
+python3 tool/check_kakao_key_packaging_gate.py

@@ -76,14 +76,21 @@ android {
                 ?.toMap()
                 ?: emptyMap()
         val kakaoNativeAppKey = dartDefines["KAKAO_NATIVE_APP_KEY"] ?: ""
-        // 패키징 여부는 실제로 실행될 이 앱의 작업으로 판단한다(명령줄 문자열이 아니라). 예전에는 명령줄
-        // 문자열에 "install" 등이 들어 있는지만 봐서, 시험 필터 이름(…NativeInstallationInspectTest)만으로도
-        // 단위 시험 실행을 멈췄다.
+        // 패키징 여부는 실제로 실행될 이 앱의 "앱 산출물을 만드는" 작업의 종류로 판단한다: APK를 묶는
+        // PackageApplication, AAB를 묶는 PackageBundleTask(assemble/bundle/install<Variant>는 모두 이 작업을 거친다).
+        // 이름 접두어로 판단하던 때는 단위 시험·lint가 끌어오는 packageDebugResources·
+        // bundleDebugClassesToRuntimeJar 같은 중간 작업에도 걸려 키 없는 verify를 멈췄고(통합 검수 P1),
+        // 그 전에는 명령줄 문자열의 "install"(시험 필터 이름)에도 걸렸다.
         val appProject = project
+        val appPackagingTypes = setOf(
+            "com.android.build.gradle.tasks.PackageApplication",
+            "com.android.build.gradle.internal.tasks.PackageBundleTask",
+        )
         gradle.taskGraph.whenReady {
             val packaging = allTasks.any { task ->
-                task.project == appProject && listOf("assemble", "bundle", "install", "package")
-                    .any { task.name.startsWith(it) }
+                task.project == appProject &&
+                    generateSequence<Class<*>>(task.javaClass) { it.superclass }
+                        .any { it.name in appPackagingTypes }
             }
             if (packaging && kakaoNativeAppKey.isEmpty()) {
                 throw GradleException(

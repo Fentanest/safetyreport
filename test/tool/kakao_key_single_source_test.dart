@@ -13,12 +13,21 @@ void main() {
     expect(gradle, isNot(contains('System.getenv("KAKAO_NATIVE_APP_KEY")')));
     expect(gradle, contains('project.findProperty("dart-defines")'));
     expect(gradle, contains('dartDefines["KAKAO_NATIVE_APP_KEY"]'));
-    // Packaging is judged from this app's scheduled tasks, not from command-line text (a test filter
-    // such as …NativeInstallationInspectTest once stopped a unit-test run).
+    // Packaging is judged by the TYPE of this app's scheduled tasks that produce the app (APK/AAB), not by
+    // command-line text (a test filter name once stopped a unit-test run) nor by name prefixes (intermediate
+    // packageDebugResources/bundleDebugClassesToRuntimeJar once stopped the key-less verify).
     expect(gradle, contains('gradle.taskGraph.whenReady {'));
     expect(gradle, contains('task.project == appProject'));
+    expect(gradle, contains('"com.android.build.gradle.tasks.PackageApplication"'));
+    expect(gradle, contains('"com.android.build.gradle.internal.tasks.PackageBundleTask"'));
     expect(gradle, contains('if (packaging && kakaoNativeAppKey.isEmpty())'));
     expect(gradle, isNot(contains('packagingRequested')));
+    expect(gradle, isNot(contains('task.name.startsWith')));
+    // The behavior itself is checked by real Gradle runs in verify.
+    expect(
+      File('tool/verify_refactoring.sh').readAsStringSync(),
+      contains('python3 tool/check_kakao_key_packaging_gate.py'),
+    );
     expect(
       gradle,
       contains('manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey'),
