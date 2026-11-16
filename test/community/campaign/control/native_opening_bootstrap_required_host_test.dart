@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 
@@ -17,6 +18,16 @@ void main() {
     final fixture = await AuthProductHostFixture.createUnboundAndroidChannel();
     addTearDown(fixture.dispose);
     File('${fixture.host.directory.path}/campaign_control_v1.db').writeAsBytesSync(const []);
+    await expectLater(
+      fixture.client.transport.status(),
+      throwsA(
+        isA<ControlV2NativeError>()
+            .having((e) => e.code, 'code', 'BootstrapRequired')
+            .having((e) => e.accepted, 'accepted', false)
+            .having((e) => e.retryable, 'retryable', false),
+      ),
+      reason: 'CREATION-SCOPE §5.1 E6: nothing was committed, not retried',
+    );
     final opening = await openNativeLedger(fixture.client.transport);
     expect(opening, isA<NativeAdoptionRequired>());
     final observation = (opening as NativeAdoptionRequired).observation;

@@ -11,7 +11,13 @@ internal data class ControlRecoveryEvidence private constructor(val encoded:Stri
     fun checkProgram(program:RecoveryProgram) {
         val e=json();if(e.has("dbUuid") && e.text("dbUuid")!=program.dbUuid)throw ControlError("CompletionMismatch")
     }
-    fun checkFinal() {if(origin!=RecoveryOrigin.CONTROL && phase!="activated")throw ControlError("CompletionPending")}
+    /** pendingResolved final phase: original_creation must be activated; a D228 adoption is final once OWNER's
+     * adoption record is PUBLISHED (E8, D271) — activation and the first bind run after approval in the ordinary
+     * bootstrap, because native refuses ordinary get until this approval. */
+    fun checkFinal() {
+        val required=when(origin) {RecoveryOrigin.CONTROL->null;RecoveryOrigin.LEGACY_EXCEPTION->"published";else->"activated"}
+        if(required!=null && phase!=required)throw ControlError("CompletionPending")
+    }
     fun checkOriginalNativeIntake(native:JSONObject?) {
         if(origin!=RecoveryOrigin.LEGACY_EXCEPTION)return
         val snapshot=native ?: throw ControlError("CompletionPending")

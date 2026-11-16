@@ -9,11 +9,13 @@
 //
 // CONTROL owns only this ordering. The reads and the recorder are ports implemented by their owners
 // (native intake: Kotlin via recoverControl observe; OWNER intake and recorder: OWNER; transfer evidence: F6).
+import '../../auth/bootstrap_first_bind.dart';
 import 'control_recovery_types.dart';
 import 'creation_activation.dart';
 import 'control_v2_codec.dart';
 import 'control_v2_transport.dart';
 import 'legacy_adoption.dart';
+import 'legacy_recovery_approval.dart';
 
 /// Native 4-key original intake (Kotlin): the immutable first-open audit returned by recoverControl observe.
 abstract interface class NativeLegacyIntakeSource {
@@ -178,4 +180,112 @@ final class ObservedNativeLegacyIntake implements NativeLegacyIntakeSource {
       (throw const CreationActivationRefused(
         'legacy_native_intake_unavailable',
       ));
+}
+
+/// Native approval of a recorded adoption (E8, D271): sourceVerified(eligible_input) while native awaits the
+/// source, then pendingResolved(published). A resumed plan already past the source step continues with
+/// pendingResolved. Native verifies every value; anything but recovered/approved is not an approval.
+Future<void> approveLegacyAdoption({
+  required ControlV2Transport transport,
+  required ControlRecoveryReply observation,
+  required LegacyRecoverySource source,
+}) async {
+  var latest = observation;
+  if (latest.phase == ControlRecoveryPhase.awaitingSource) {
+    latest = await transport.resolveLegacyRecovery(
+      LegacyRecoveryStep.sourceVerified,
+      latest: latest,
+      source: source,
+    );
+  }
+  if (latest.state != ControlRecoveryState.recovering ||
+      latest.phase != ControlRecoveryPhase.awaitingPending) {
+    throw const ControlV2ProtocolError('legacy_recovery_unexpected_phase');
+  }
+  final done = await transport.resolveLegacyRecovery(
+    LegacyRecoveryStep.pendingResolved,
+    latest: latest,
+    source: source,
+  );
+  if (done.state != ControlRecoveryState.recovered ||
+      done.phase != ControlRecoveryPhase.approved) {
+    throw const ControlV2ProtocolError('legacy_recovery_not_approved');
+  }
+}
+
+/// An interrupted adoption: the record slot exists but its SQL receipt is not committed yet. The recorder
+/// resumes that same slot; a committed adoption is never re-judged (its own writes would change the readings).
+bool _adoptionPending(CreationIdentityRead current) =>
+    current is CreationIdentityAbsent ||
+    (current is CreationIdentityMalformed &&
+        current.reason == 'creation_receipt_absent');
+
+/// The ordinary bootstrap's store step for a never-bound ledger that native opened ([nativeStatus], the status
+/// read before the bootstrap): a store with no creation record (a pre-4.9 DB) is adopted first (judgment →
+/// OWNER record PUBLISHED, D written as meta.db_incarnation), so the bootstrap reads that D and
+/// [ActivationFirstBind] activates the record. A store with a creation record (genesis or an approved adoption)
+/// needs nothing here.
+Future<void> adoptUnrecordedStore({
+  required Map<String, Object?> nativeStatus,
+  required String logicalStore,
+  required CreationIdentityReader identity,
+  required NativeLegacyIntakeSource native,
+  required OwnerLegacyIntakeSource owner,
+  required LegacyTransferEvidenceSource transfer,
+  required LegacyAdoptionRecorder recorder,
+}) async {
+  if (!_adoptionPending(await identity.readCurrent())) return;
+  await adoptLegacyStore(
+    opening: NativeLedgerOpened(nativeStatus),
+    logicalStore: logicalStore,
+    native: native,
+    owner: owner,
+    transfer: transfer,
+    recorder: recorder,
+  );
+}
+
+/// Native refused ordinary status with BootstrapRequired: a never-bound legacy family waits for adoption
+/// approval (Kotlin D265 table). The store is adopted if it is not recorded yet, then the recorded adoption is
+/// approved (sourceVerified → pendingResolved(published), E8). Native then opens ordinary use, and the ordinary
+/// bootstrap activates the record and makes the first bind.
+Future<void> approveHeldLegacyStore({
+  required ControlV2Transport transport,
+  required String logicalStore,
+  required String? scopeRoot,
+  required CreationIdentityReader identity,
+  required NativeLegacyIntakeSource native,
+  required OwnerLegacyIntakeSource owner,
+  required LegacyTransferEvidenceSource transfer,
+  required LegacyAdoptionRecorder recorder,
+  required String Function() newId,
+}) async {
+  final observation = await transport.observeRecovery();
+  if (observation.state != ControlRecoveryState.recovering) {
+    throw const ControlV2ProtocolError('bootstrap_required_without_plan');
+  }
+  final current = await identity.readCurrent();
+  if (_adoptionPending(current)) {
+    await adoptLegacyStore(
+      opening: NativeAdoptionRequired(observation),
+      logicalStore: logicalStore,
+      native: native,
+      owner: owner,
+      transfer: transfer,
+      recorder: recorder,
+    );
+  } else if (current is CreationIdentityMalformed) {
+    throw CreationActivationRefused(current.reason);
+  } else if (current is CreationIdentityUnreadable) {
+    throw const CreationActivationRefused('creation_unreadable');
+  }
+  await approveLegacyAdoption(
+    transport: transport,
+    observation: observation,
+    source: await readLegacyRecoverySource(
+      logicalStore: logicalStore,
+      scopeRoot: scopeRoot,
+      sourceRevision: newId(),
+    ),
+  );
 }

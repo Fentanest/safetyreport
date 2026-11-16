@@ -1,7 +1,8 @@
 // optlink-4.9 CREATION-SCOPE §5 (D228/D244/D246, D265): the native approval of an accepted legacy adoption.
 // Native (Kotlin legacy-adoption lane, b47a0763) refuses ordinary use of a never-bound legacy control family
 // with BootstrapRequired until recoverControl approves it: sourceVerified(eligible_input) while the plan is
-// awaiting_source, then pendingResolved(activated) while it is awaiting_pending. Native checks every value
+// awaiting_source, then pendingResolved(published) while it is awaiting_pending (E8, D271: the adoption record is
+// PUBLISHED; activation and the first bind run after approval in the ordinary bootstrap). Native checks every value
 // (program D == evidence D, the intake record digest, the pinned original audit, plan continuity); this file
 // only builds the exact args_recoverControl body. It grants nothing and decides nothing.
 import 'dart:convert';
@@ -17,7 +18,7 @@ import 'creation_activation.dart';
 import 'legacy_adoption.dart';
 
 /// One approval step. [awaiting] is the native plan phase the step answers; [evidencePhase] is the
-/// sourceEvidence phase native requires for it (pendingResolved accepts only `activated`).
+/// sourceEvidence phase native requires for it (pendingResolved accepts only `published`, E8).
 enum LegacyRecoveryStep {
   sourceVerified(
     'sourceVerified',
@@ -27,7 +28,7 @@ enum LegacyRecoveryStep {
   pendingResolved(
     'pendingResolved',
     ControlRecoveryPhase.awaitingPending,
-    'activated',
+    'published',
   );
 
   const LegacyRecoveryStep(this.action, this.awaiting, this.evidencePhase);
@@ -139,15 +140,20 @@ Map<String, Object?> legacyRecoveryArgs({
   return args;
 }
 
+/// OWNER record origins of the three adoption routes (CREATION-SCOPE §5; [LegacyAdoptionRoute.recordOrigin]).
+final _adoptionOrigins = {
+  for (final route in LegacyAdoptionRoute.values) route.recordOrigin,
+};
+
 /// E7 (D270): the approval source of a recorded adoption, read from OWNER's adoption record (never minted
 /// here): legacyIntakeId = adoptionOperationId = the record's creationOperationId (the record slot is its
 /// durable store, so a resumed adoption sends the same value) and creationScopeId = the record's
-/// installationId from the F2 adoption boundary. [accepted] is the judgment the record was made for; a record
-/// of another route or D is not this adoption. [sourceRevision] is one UUID per adoption attempt chain.
+/// installationId from the F2 adoption boundary. E8 (D271): the record must be PUBLISHED — that is the phase
+/// pendingResolved reports. The read set is the approval notice's all-absent intakeReadSet (the only one native
+/// accepts, and the one every accepted judgment reports). [sourceRevision] is one UUID per approval attempt.
 Future<LegacyRecoverySource> readLegacyRecoverySource({
   required String logicalStore,
   required String? scopeRoot,
-  required LegacyAdoptionAccepted accepted,
   required String sourceRevision,
 }) async {
   final Map<String, Object?>? record;
@@ -167,23 +173,34 @@ Future<LegacyRecoverySource> readLegacyRecoverySource({
   if (op is! String || d is! String) {
     throw const CreationActivationRefused('creation_malformed');
   }
-  if (record['origin'] != accepted.route.recordOrigin) {
+  if (!_adoptionOrigins.contains(record['origin'])) {
+    // Not an adoption record (genesis or another creator): never approved as a legacy adoption.
     throw const CreationActivationRefused('creation_operation_changed');
   }
-  final kept = accepted.keptDbUuid;
-  if (kept != null && d != kept) {
-    throw const CreationActivationRefused('creation_db_mismatch');
+  if (record['phase'] != 'PUBLISHED') {
+    throw const CreationActivationRefused('creation_not_published');
   }
   if (install is! String || install.isEmpty) {
     // A record without the boundary installation ID cannot name creationScopeId (D270: never null).
     throw const CreationActivationRefused('creation_unreadable');
   }
+  final reads =
+      ((((ControlV2Contract.instance.schema[r'$defs'] as Map)['intakeReadSet']
+                      as Map)['properties']
+                  as Map)['reads']
+              as Map)['required']
+          as List;
   return LegacyRecoverySource(
     legacyIntakeId: op,
     adoptionOperationId: op,
     creationScopeId: install,
     dbUuid: d,
-    intakeReadSet: accepted.readSet,
+    intakeReadSet: {
+      'version': 1,
+      'reads': {
+        for (final key in reads.cast<String>()) key: 'absent',
+      },
+    },
     sourceRevision: sourceRevision,
   );
 }

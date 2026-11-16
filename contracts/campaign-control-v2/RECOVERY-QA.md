@@ -14,8 +14,9 @@ Both sourceVerified and pendingResolved require strict sourceEvidence:
 - original_creation: kind,creationOperationId,creationScopeId,dbUuid,phase
   (published/activated). Final phase must be activated.
 - legacy_empty_exception_D228: kind,legacyIntakeId,adoptionOperationId,
-  creationScopeId,dbUuid,phase(eligible_input/activated),intakeReadSet,
-  intakeRecordSha256. Final phase must be activated.
+  creationScopeId,dbUuid,phase(eligible_input/published),intakeReadSet,
+  intakeRecordSha256. Final phase must be published (E8, D271: the PUBLISHED adoption
+  record; activation and the first bind follow approval through the ordinary bootstrap).
 
 D must equal program.dbUuid. Identity kind/op/scope/intake/D is pinned from first
 application. Phase advances only with the next issued checkId; fixed checkId replay

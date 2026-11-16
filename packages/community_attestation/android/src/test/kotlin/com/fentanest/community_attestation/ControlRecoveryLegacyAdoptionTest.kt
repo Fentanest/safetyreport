@@ -56,7 +56,8 @@ class ControlRecoveryLegacyAdoptionTest {
         return value.put("intakeRecordSha256",digest(canonical(record)))
     }
     private fun program(db:String)=RecoveryProgram(RecoveryProgramKind.BOOTSTRAP,db,null,null,null,null)
-    private fun activated(evidence:JSONObject):JSONObject=JSONObject(evidence.toString()).put("phase","activated")
+    /** E8 (D271): the D228 final phase is the PUBLISHED adoption record. */
+    private fun published(evidence:JSONObject):JSONObject=JSONObject(evidence.toString()).put("phase","published")
     private fun sourceArgs(session:NativeCompletionSession,action:String,observed:JSONObject,evidence:JSONObject,program:RecoveryProgram,revision:String=uuid()):JSONObject {
         return obj("protocol" to 2,"action" to action,"sessionId" to session.sessionId,"recoveryId" to observed.text("recoveryId"),"challenge" to observed.text("challenge"),
             "candidateEpoch" to observed.text("candidateEpoch"),"sourceCheckId" to observed.text("sourceCheckId"),"sourceRevision" to revision,"program" to program.json(),"sourceEvidence" to evidence)
@@ -131,7 +132,7 @@ class ControlRecoveryLegacyAdoptionTest {
             // Same checkId + same payload replays the cached result.
             val replay=c.call(s,ControlRecoveryRequest(RecoveryAction.SOURCE_VERIFIED,sourceArgs(s,"sourceVerified",observed,evidence,program(db),revision)))
             assertEquals(canonical(verified),canonical(replay))
-            val resolved=callSource(c,s,"pendingResolved",verified,activated(evidence),program(db))
+            val resolved=callSource(c,s,"pendingResolved",verified,published(evidence),program(db))
             assertEquals("recovered",resolved.text("state"))
             assertEquals("approved",resolved.text("phase"))
             assertFalse(c.blocksOrdinaryGet)
@@ -162,10 +163,10 @@ class ControlRecoveryLegacyAdoptionTest {
             catch(e:ControlError){assertEquals("CompletionMismatch",e.code)}
             val verified=callSource(c,s,"sourceVerified",observed,good,program(db))
             assertEquals("awaiting_pending",verified.text("phase"))
-            try {callSource(c,s,"pendingResolved",verified,good,program(db));fail("non-activated pending must wait")}
+            try {callSource(c,s,"pendingResolved",verified,good,program(db));fail("a non-final (eligible_input) pending must wait")}
             catch(e:ControlError){assertEquals("CompletionPending",e.code)}
             // Changed adoption identity with a valid recomputed digest still rejects (immutable).
-            val changedOp=legacyEvidence(verified.text("recoveryId"),verified.text("candidateEpoch"),db,"activated")
+            val changedOp=legacyEvidence(verified.text("recoveryId"),verified.text("candidateEpoch"),db,"published")
             assertNotEquals(good.text("adoptionOperationId"),changedOp.text("adoptionOperationId"))
             assertNotEquals(good.text("adoptionOperationId"),changedOp.text("adoptionOperationId"))
             try {callSource(c,s,"pendingResolved",verified,changedOp,program(db));fail("changed identity must be rejected")}
@@ -191,7 +192,7 @@ class ControlRecoveryLegacyAdoptionTest {
             val evidence=legacyEvidence(observed.text("recoveryId"),observed.text("candidateEpoch"),db,"eligible_input")
             val verified=callSource(c,s,"sourceVerified",observed,evidence,program(db))
             assertEquals("awaiting_pending",verified.text("phase"))
-            val resolved=callSource(c,s,"pendingResolved",verified,activated(evidence),program(db))
+            val resolved=callSource(c,s,"pendingResolved",verified,published(evidence),program(db))
             assertEquals("approved",resolved.text("phase"))
             assertFalse(c.blocksOrdinaryGet)
             // The original row is kept: still present, same epoch, no quarantine copies.
@@ -255,7 +256,7 @@ class ControlRecoveryLegacyAdoptionTest {
                 assertEquals(observed.text("recoveryId"),reobserved.text("recoveryId"))
                 val reverified=callSource(c2,s2,"sourceVerified",reobserved,evidence,program(db))
                 assertEquals("awaiting_pending",reverified.text("phase"))
-                val resolved=callSource(c2,s2,"pendingResolved",reverified,activated(evidence),program(db))
+                val resolved=callSource(c2,s2,"pendingResolved",reverified,published(evidence),program(db))
                 assertEquals("approved",resolved.text("phase"))
                 // Another restart after approval stays recovered.
                 val c3=w.coordinator()
@@ -340,7 +341,7 @@ class ControlRecoveryLegacyAdoptionTest {
                 val db=uuid()
                 val evidence=legacyEvidence(observed.text("recoveryId"),observed.text("candidateEpoch"),db,"eligible_input")
                 val verified=callSource(c,s,"sourceVerified",observed,evidence,program(db))
-                val resolved=callSource(c,s,"pendingResolved",verified,activated(evidence),program(db))
+                val resolved=callSource(c,s,"pendingResolved",verified,published(evidence),program(db))
                 assertEquals("approved",resolved.text("phase"))
                 val ledger=CampaignControl.get(w.app)
                 assertEquals("Recovering",ledger.v2Read("control","1")!!.text("health"))

@@ -317,13 +317,11 @@ void main() {
   test('E7 (D270): 승인 source는 record에서 — legacyIntakeId = adoptionOperationId, 끊긴 뒤 이어가도 같은 값', () async {
     final path = await freshDb();
     final inputs = _inputs();
-    final accepted = _judgeOf(inputs);
     final d = await adopt(path, inputs);
     const revision = '12121212-1212-4121-8121-121212121212';
     final first = await readLegacyRecoverySource(
       logicalStore: path,
       scopeRoot: scopeRoot.path,
-      accepted: accepted,
       sourceRevision: revision,
     );
     final canonical = await canonicalOf(path);
@@ -350,7 +348,6 @@ void main() {
     final again = await readLegacyRecoverySource(
       logicalStore: path,
       scopeRoot: scopeRoot.path,
-      accepted: accepted,
       sourceRevision: revision,
     );
     expect(again.legacyIntakeId, first.legacyIntakeId);
@@ -377,6 +374,7 @@ void main() {
         creator: 'legacy-adoption',
         operation: 'legacy_empty_exception',
         origin: 'legacy_empty_exception',
+        phase: 'PUBLISHED',
         intakeDigest: _digestOf(inputs),
       ),
     );
@@ -384,7 +382,6 @@ void main() {
       readLegacyRecoverySource(
         logicalStore: path,
         scopeRoot: scopeRoot.path,
-        accepted: _judgeOf(inputs),
         sourceRevision: '12121212-1212-4121-8121-121212121212',
       ),
       throwsA(
@@ -396,6 +393,38 @@ void main() {
       ),
     );
   });
+
+  for (final (name, phase, origin, reason) in [
+    ('E8: PUBLISHED 전 record는 pendingResolved 근거가 아니다', 'PREPARED', 'legacy_empty_exception', 'creation_not_published'),
+    ('입양이 아닌(genesis) record는 승인 source가 아니다', 'PUBLISHED', 'original_creation', 'creation_operation_changed'),
+  ]) {
+    test(name, () async {
+      final path = await freshDb();
+      final canonical = await canonicalOf(path);
+      await recordFileOf(canonical).writeAsString(
+        CreationScopeRecord.encode(
+          creationOperationId: '11111111-1111-4111-8111-111111111111',
+          logicalStore: canonical,
+          stage: '$canonical.publish-stage',
+          dbUuid: '22222222-2222-4222-8222-222222222222',
+          creator: 'legacy-adoption',
+          operation: 'legacy_empty_exception',
+          installationId: install,
+          origin: origin,
+          phase: phase,
+          intakeDigest: _digestOf(_inputs()),
+        ),
+      );
+      await expectLater(
+        readLegacyRecoverySource(
+          logicalStore: path,
+          scopeRoot: scopeRoot.path,
+          sourceRevision: '12121212-1212-4121-8121-121212121212',
+        ),
+        throwsA(isA<CreationActivationRefused>().having((e) => e.reason, 'reason', reason)),
+      );
+    });
+  }
 
   test('D270: 재개 때 install 판독 실패는 거절, 부재는 다른 설치', () async {
     final path = await freshDb();

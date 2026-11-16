@@ -1,4 +1,4 @@
-> **Current: optlink-4.9.1 FROZEN, corrections E1–E7** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E7):
+> **Current: optlink-4.9.1 FROZEN, corrections E1–E8** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8):
 > E1 (after freeze): the CREATION-SCOPE §6 secure-storage readiness sentence now matches the D256 review P1 fix —
 > "undecryptable" only on deterministic evidence, otherwise retry-only.
 > E2: the user-chosen escape after a persisting not-established failure (re-checked at the moment of the choice; counter in noBackup), and the prefs classification of the F6/D256 call sites.
@@ -7,6 +7,7 @@
 > E5 (D268): legacy adoption of a pre-4.9 DB needs only all reads succeeding, zero shared trace (unchanged neutral rules), native never bound by its current state and no F6 transfer/unresolved/quarantine; the D244 fingerprint is no longer a separate acceptance proof (it still feeds only the native `nativeValidControlRow` reading).
 > E6: the error enum gains `BootstrapRequired` — native's refusal of ordinary get/status while a never-bound or recovery-pending family waits for approval; not retried, the caller proceeds with recoverControl observe (native behavior since the recovery lane).
 > E7 (D270): D228 approval evidence takes `legacyIntakeId` = `adoptionOperationId` (the adoption record's operation) and `creationScopeId` = the record's installation ID from the F2 adoption boundary.
+> E8 (D271): the D228 adoption's final source phase is `published` (the PUBLISHED adoption record), not `activated`: native opens ordinary use only after that approval, and the ordinary bootstrap then activates the record and makes the first bind.
 > D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
 > native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
 > (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog

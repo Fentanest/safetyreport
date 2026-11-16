@@ -42,8 +42,10 @@ class ControlRecoveryEvidenceTest {
         val r=uuid();val c=uuid();val raw=evidence(r,c);val parsed=ControlRecoveryEvidence.parse(raw)
         parsed.checkIntakeRecord(r,c);assertThrows(ControlError::class.java){parsed.checkIntakeRecord(uuid(),c)}
         assertThrows(ControlError::class.java){parsed.checkFinal()}
-        val activated=ControlRecoveryEvidence.parse(JSONObject(raw.toString()).put("phase","activated"))
-        assertEquals(parsed.immutableIdentity(),activated.immutableIdentity());activated.checkFinal();activated.checkIntakeRecord(r,c)
+        // E8 (D271): a D228 adoption is final once OWNER's adoption record is PUBLISHED; "activated" is no longer its final phase.
+        val published=ControlRecoveryEvidence.parse(JSONObject(raw.toString()).put("phase","published"))
+        assertEquals(parsed.immutableIdentity(),published.immutableIdentity());published.checkFinal();published.checkIntakeRecord(r,c)
+        assertThrows(Exception::class.java){ControlRecoveryEvidence.parse(JSONObject(raw.toString()).put("phase","activated"))}
         val native=nativeAbsent();val key=native.getJSONObject("reads").keys().next();native.getJSONObject("reads").put(key,"present")
         assertThrows(ControlError::class.java){parsed.checkOriginalNativeIntake(native)}
         assertThrows(ControlError::class.java){parsed.checkOriginalNativeIntake(null)}

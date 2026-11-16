@@ -95,6 +95,7 @@ import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
+import 'services/runner_legacy_transfer_evidence.dart';
 import 'services/transfer_intake_runner.dart';
 import 'widgets/app_exit_cleanup_overlay.dart';
 import 'community/diagnostics/runtime_diagnostics.dart';
@@ -144,6 +145,8 @@ Future<void> _mainWithoutWorkLog() async {
   // consumer reads or writes them (community task registration, community store, auth/product bootstrap).
   // An unfinished quarantine keeps the community side closed for this session; the next start resumes it.
   final transfer = await TransferIntakeRunner().run();
+  // The CREATION-SCOPE §5 legacy adoption judges with this same F6 reading (never a second, later one).
+  MainProcessTransferEvidence.record(transfer);
   if (transfer.communityAllowed) {
     unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
   }

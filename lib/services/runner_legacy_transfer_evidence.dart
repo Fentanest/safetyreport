@@ -29,3 +29,28 @@ final class RunnerLegacyTransferEvidence implements LegacyTransferEvidenceSource
     );
   }
 }
+
+/// The F6 outcome of THIS process's foreground app start: main records it right after [TransferIntakeRunner] and
+/// before any shared consumer. A process that never ran F6 (a background isolate) or has not recorded it yet
+/// refuses with `legacy_transfer_intake_unavailable`: the adoption judgment never runs without F6's own reading,
+/// and the store is adopted by the foreground app start.
+final class MainProcessTransferEvidence implements LegacyTransferEvidenceSource {
+  const MainProcessTransferEvidence();
+
+  static TransferIntakeOutcome? _outcome;
+
+  /// Called once by main with the runner's outcome (failure included; [RunnerLegacyTransferEvidence] refuses it).
+  static void record(TransferIntakeOutcome outcome) => _outcome = outcome;
+
+  /// Test isolation only.
+  static void resetForTest() => _outcome = null;
+
+  @override
+  Future<LegacyTransferEvidence> read(String logicalStore) {
+    final outcome = _outcome;
+    if (outcome == null) {
+      throw const CreationActivationRefused('legacy_transfer_intake_unavailable');
+    }
+    return RunnerLegacyTransferEvidence(outcome).read(logicalStore);
+  }
+}

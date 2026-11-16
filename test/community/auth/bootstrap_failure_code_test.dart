@@ -40,6 +40,7 @@ const creationRefusalReasons = [
   'legacy_native_intake_unavailable',
   'legacy_recovery_out_of_phase',
   'legacy_transfer_intake_failed',
+  'legacy_transfer_intake_unavailable',
 ];
 
 void main() {

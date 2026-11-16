@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         verified = c.send(notice(c, "sourceVerified", seen, ev, program(db)))
         assert verified["phase"] == "awaiting_pending", verified
         assert verified["origin"] == "legacy_empty_exception_D228", verified
-        resolved = c.send(notice(c, "pendingResolved", verified, dict(ev, phase="activated"), program(db)))
+        resolved = c.send(notice(c, "pendingResolved", verified, dict(ev, phase="published"), program(db)))
         assert resolved["state"] == "recovered" and resolved["phase"] == "approved", resolved
         assert (Path(d244) / "campaign_control_v1.db").is_file()
         assert not list(Path(d244).glob("campaign_control_v1.db.corrupt.*"))
@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         ev = evidence(seen["recoveryId"], seen["candidateEpoch"], db, "eligible_input")
         verified = e.send(notice(e, "sourceVerified", seen, ev, program(db)))
         assert verified["phase"] == "awaiting_pending", verified
-        resolved = e.send(notice(e, "pendingResolved", verified, dict(ev, phase="activated"), program(db)))
+        resolved = e.send(notice(e, "pendingResolved", verified, dict(ev, phase="published"), program(db)))
         assert resolved["state"] == "recovered", resolved
         assert not (Path(empty) / "campaign_control_v1.db").exists()
         assert list(Path(empty).glob("campaign_control_v1.db.corrupt.*"))

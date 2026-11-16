@@ -12,6 +12,7 @@ import '../diagnostics/runtime_diagnostics.dart';
 import '../campaign/control/control_channel.dart';
 import '../campaign/control/control_v2_transport.dart';
 import '../campaign/control/ownership.dart';
+import '../campaign/control/legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
 
 enum ControlBootstrapStatus { ran, waiting, unavailable }
 
@@ -351,6 +352,10 @@ class AuthControlBootstrap {
 
 class AuthControlWiring {
   static ControlInvoker? invoker;
+
+  /// Test seam (same role as [invoker]): OWNER's legacy intake reader with explicit paths. Production reads the
+  /// app's own paths ([OwnerLegacyIntakeReader] defaults).
+  static OwnerLegacyIntakeSource? legacyOwnerIntake;
   static Future<String> ensureDbIncarnation(CommunityStore store) =>
       store.transaction((tx) async {
         final current = await store.meta('db_incarnation', tx);

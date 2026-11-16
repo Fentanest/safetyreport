@@ -21,8 +21,7 @@
 //   단언하므로, 순서가 어긋나면 fail-closed로 거절된다.
 //
 // 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `OwnerLegacyIntakeSource`
-// 포트와 같은 모양이다: `Future<OwnerLegacyIntake> read(String logicalStore)`.
-// 포트 선언 파일이 이 브랜치에 없으므로 `implements`는 병합 때 붙인다.
+// 포트를 구현한다(통합 병합 때 `implements`를 붙였다): `Future<OwnerLegacyIntake> read(String logicalStore)`.
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,12 +48,13 @@ import '../../../services/sqlite_connection.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
+import 'legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
 
 /// 서브소스 판독 실패의 파일-내부 구분: 표 소실은 malformed, 그 밖은 unreadable.
 /// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).
 
 /// `OwnerLegacyIntakeSource` 포트(통합 902f9bfd)의 OWNER 구현.
-final class OwnerLegacyIntakeReader {
+final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   const OwnerLegacyIntakeReader({
     this.personalDbPath,
     this.documentsDir,
@@ -67,6 +67,7 @@ final class OwnerLegacyIntakeReader {
   final Directory? accountRecoveryRoot;
 
   /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
+  @override
   Future<OwnerLegacyIntake> read(String logicalStore) async {
     // prefs를 먼저 읽는다: meta.access denial pair가 community meta와
     // prefs revision을 함께 보기 때문이다(순서를 코드로 고정 — 호출 순서에

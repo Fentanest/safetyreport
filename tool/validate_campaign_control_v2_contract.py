@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E7'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -108,6 +108,15 @@ codes.pop()
 assert asset_digest(old_defs['error']) == baseline['changedDefinitions']['error']['originalSha256']
 assert validator.is_valid({'code': 'Busy', 'accepted': None, 'retryable': False})
 assert validator.is_valid({'code': 'BootstrapRequired', 'accepted': None, 'retryable': False})
+# E8 (D271): a D228 adoption's final source phase is the PUBLISHED adoption record; original_creation stays activated.
+legacy_evidence = next(b for b in schema['$defs']['recoverySourceEvidence']['oneOf']
+                       if b['properties']['kind'].get('const') == 'legacy_empty_exception_D228')
+assert legacy_evidence['properties']['phase']['enum'] == ['eligible_input', 'published']
+pending = next(b for b in schema['$defs']['args_recoverControl']['oneOf']
+               if b['properties']['action'].get('const') == 'pendingResolved')
+final_rules = {r['if']['properties']['kind']['const']: r['then']['properties']['phase']['const']
+               for r in pending['properties']['sourceEvidence']['allOf'][1:]}
+assert final_rules == {'original_creation': 'activated', 'legacy_empty_exception_D228': 'published'}, final_rules
 assert schema['x-engineOrphan']['waiter']['busyRetryable'] is False  # B1: re-observe own slot, never timer-retry
 assert schema['x-engineOrphan']['d244']['wireKind'] == schema['x-engineOrphan']['d246']['wireKind'] == 'legacy_empty_exception_D228'
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact

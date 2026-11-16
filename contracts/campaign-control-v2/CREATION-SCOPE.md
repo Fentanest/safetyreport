@@ -159,7 +159,9 @@ guard,pin ACTIVATING with that exact native binding BEFORE SQL phase changes;no
 ownership/IO admission depends on the ordinary sharing gate it is preparing.
 Commit SQL receipt.phase=activated then persist/fsync/read-back external ACTIVATED;
 only AFTER BOTH agree may native first bootstrapDbVerified bind D or recovery final
-approval/pendingResolved accept activated. Public sourceEvidence phase is a summary,
+approval/pendingResolved accept activated (E8, D271: for a D228 adoption the recovery final approval
+takes the PUBLISHED adoption record instead; its activation and first bind follow that approval through the
+ordinary bootstrap above). Public sourceEvidence phase is a summary,
 NOT authority to bypass the actual original record. creationScopeId in existing
 original_creation/D228 evidence = the existing installation UUID;no second nonce.
 
@@ -399,12 +401,16 @@ original bootstrap provenance adapter only as a native-computed observation (one
 field `legacyRow: "v275_never_bound" | null`, set only while conditions (1)–(2) still hold); it is
 never a Dart-supplied bool, and native rechecks the same fingerprint at the first bind.
 (E6) While a never-bound or recovery-pending control family waits for adoption approval, native refuses
-ordinary `get`/`status` with the error code `BootstrapRequired` (`accepted:null`, `retryable:false`): not a
+ordinary `get`/`status` with the error code `BootstrapRequired` (`accepted:false`, `retryable:false`): not a
 failure and not retried — the caller proceeds with recoverControl observe.
 (E7, D270) For the `legacy_empty_exception_D228` source evidence, `legacyIntakeId` = `adoptionOperationId` =
 the adoption record's `creationOperationId` (one identity per adoption; the record slot is its durable store, so
 a resumed adoption sends the same value), and `creationScopeId` = the record's `installationId`, taken at the
 F2 adoption boundary (allocated if absent, reused if present; any other installation read refuses the adoption).
+(E8, D271) The D228 adoption order is: OWNER's adoption record PUBLISHED → recoverControl
+sourceVerified(`eligible_input`) → pendingResolved(`published`) → native approves and opens ordinary use → the
+ordinary bootstrap activates the record (ACTIVATING → SQL activated → external ACTIVATED) and makes the first
+bind. Native refuses ordinary get until that approval, so `activated` is never claimed before it happens.
 
 ### 5.2 D246 — incarnation written by v2.7.5's own failed bootstrap
 

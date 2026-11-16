@@ -12,6 +12,10 @@ import 'auth_control_sharing.dart';
 import 'bootstrap_first_bind.dart';
 import '../creation_activation_port.dart';
 import '../creation_identity_reader.dart';
+import '../campaign/control/legacy_adoption_gateway.dart';
+import '../campaign/control/legacy_adoption_intake.dart';
+import '../campaign/control/legacy_adoption_store.dart';
+import '../../services/runner_legacy_transfer_evidence.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 
 Future<ControlReply> _original(
@@ -785,8 +789,56 @@ void registerM1fAuthProduct({
         AuthControlWiring.invoker ?? methodChannelInvoker(),
         newRequestId: newUuidV4,
       );
-      var status = await client.status();
-      final old = status.data['boundDbUuid'] as String?;
+      // CREATION-SCOPE §5 (E5–E8): the legacy adoption inputs (OWNER's actual reader and recorder, this
+      // process's F6 reading, the native intake observation) for the store [open] returns.
+      Future<void> adoptionStep(
+        Future<void> Function({
+          required CommunityStore store,
+          required FileCreationIdentityReader identity,
+          required OwnerLegacyIntakeSource owner,
+          required FileLegacyAdoptionRecorder recorder,
+        }) step,
+      ) async {
+        final store = await open();
+        await step(
+          store: store,
+          identity: FileCreationIdentityReader(
+            logicalStore: store.path,
+            scopeRoot: store.creationScopeRoot,
+          ),
+          owner:
+              AuthControlWiring.legacyOwnerIntake ??
+              const OwnerLegacyIntakeReader(),
+          recorder: FileLegacyAdoptionRecorder(
+            scopeRoot: store.creationScopeRoot,
+          ),
+        );
+      }
+
+      ControlReply status;
+      try {
+        status = await client.status();
+      } on ControlError catch (error) {
+        if (error.code != 'BootstrapRequired') rethrow;
+        // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
+        await adoptionStep(
+          ({required store, required identity, required owner, required recorder}) =>
+              approveHeldLegacyStore(
+                transport: client.transport,
+                logicalStore: store.path,
+                scopeRoot: store.creationScopeRoot,
+                identity: identity,
+                native: ObservedNativeLegacyIntake(client.transport),
+                owner: owner,
+                transfer: const MainProcessTransferEvidence(),
+                recorder: recorder,
+                newId: newUuidV4,
+              ),
+        );
+        status = await client.status();
+      }
+      final opened = status.data;
+      final old = opened['boundDbUuid'] as String?;
       if (old == null || status.code == 'Recovering') {
         final result = await AuthControlBootstrap(
           client: client,
@@ -796,6 +848,20 @@ void registerM1fAuthProduct({
           firstBind: _OpenedStoreFirstBind(open),
           bootstrapDb: () async {
             if (old == null) {
+              // A never-bound ledger over a pre-4.9 store with no creation record: adopt it first, so the D read
+              // here is the adoption's D and the first bind activates its record (E5–E7).
+              await adoptionStep(
+                ({required store, required identity, required owner, required recorder}) =>
+                    adoptUnrecordedStore(
+                      nativeStatus: opened,
+                      logicalStore: store.path,
+                      identity: identity,
+                      native: ObservedNativeLegacyIntake(client.transport),
+                      owner: owner,
+                      transfer: const MainProcessTransferEvidence(),
+                      recorder: recorder,
+                    ),
+              );
               return AuthControlWiring.ensureDbIncarnation(await open());
             }
             final local = await AuthControlWiring.readDbIncarnation(
@@ -849,6 +915,9 @@ void registerM1fAuthProduct({
       );
     } on ControlError catch (error) {
       throw AuthControlInstallationWait('native_${error.code}', error);
+    } on CreationActivationRefused catch (error) {
+      // A legacy adoption refusal keeps its typed reason (diagnostics allowlist), like the first-bind refusals.
+      throw AuthControlInstallationWait(error.reason, error);
     } on MissingPluginException catch (error) {
       throw AuthControlInstallationWait('native_Unavailable', error);
     }
