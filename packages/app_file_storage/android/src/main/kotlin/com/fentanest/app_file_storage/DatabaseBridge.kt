@@ -25,7 +25,9 @@ internal object DatabaseBridge {
      * A write is only as provable as its parent connection. */
     private data class Held(val path: File,val value: Closeable,var owner:String,val at:Long,var tag:String?=null,val parent:String?=null,
                             /** ENGINE-ORPHAN 3.2: the native bootstrap capability this record fences (community family only). */
-                            val bootstrap:String?=null)
+                            val bootstrap:String?=null,
+                            /** D221-O1: true when [bootstrap] is a recovery sourceCheckId (fences the original source I/O). */
+                            val recoverySource:Boolean=false)
     /** B2-3: a handle opened inside an exchange scope (no lease of its own), recorded under that exchange so a
      * dead scope's borrowed handles are known and must be proven closed before the exchange is handed over. */
     private class Borrowed : Closeable { override fun close() {} }
@@ -161,7 +163,7 @@ internal object DatabaseBridge {
             }
             val record=held.remove(connId)!!;record.value.close();released++
             // Released on its own helper's close/exit evidence (ENGINE-ORPHAN 3.3.2).
-            record.bootstrap?.let { ControlBootstrapIo.gate?.released(it,connId) }
+            notifyReleased(record,connId)
         }
         // A drain without an exchange never started file work (the body runs only after the exchange), and a
         // detached owner's file queue has drained (detach runs as the last task of its executor).
@@ -186,6 +188,14 @@ internal object DatabaseBridge {
         check(mine.size==2){"database_orphan_unprovable"}
         exchange.value.owner=claimant;drain.owner=claimant
         return mapOf("drain" to drainId,"exchange" to exchange.key)
+    }
+    /** ENGINE-ORPHAN 3.3: report an admissible release to the gate that admitted it. A source lease
+     * goes to the recovery gate; a bootstrap lease to the bootstrap gate. Unknown gates (null) are
+     * not an error: the lease itself is already gone. */
+    private fun notifyReleased(record:Held,id:String) {
+        val capability=record.bootstrap ?: return
+        if(record.recoverySource) ControlBootstrapIo.recoverySourceGate?.released(capability,id)
+        else ControlBootstrapIo.gate?.released(capability,id)
     }
     /** Identifier-free picture of who holds leases, for the Busy diagnostic. */
     @Synchronized fun holders(owner:String):Map<String,Any> {
@@ -233,6 +243,26 @@ internal object DatabaseBridge {
         catch(e:Throwable) { gate.abortAdmit(capability,id);throw e }
         return id
     }
+    /** D221-O1 (ENGINE-ORPHAN §7): the same bound-record lease as [bootstrapRecord], fenced to the
+     * original recovery source I/O instead of the bootstrap body. Same admission, engine proof,
+     * atomicity and release rules; mutual exclusion with `controlBootstrap` is enforced at dispatch.
+     * Community AND personal families are allowed (R1 table); anything else is unprovable. */
+    private fun sourceRecord(context:Context,args:Map<*,*>,owner:String):String {
+        val capability=args["controlRecoverySource"] as? String ?: error("database_bootstrap_unprovable")
+        require(runCatching { UUID.fromString(capability).toString()==capability }.getOrDefault(false)) {"database_bootstrap_unprovable"}
+        val p=family(context,(args["path"] as String).let { File(it).absolutePath },control=true)
+        if(p==null || p.name !in names+controlNames || args["role"]!="activity" || args["scopeReservation"]==null || args["hostId"]==null)
+            throw IllegalStateException("database_bootstrap_unprovable")
+        val tag=activityTag(args)
+        val gate=ControlBootstrapIo.recoverySourceGate ?: throw IllegalStateException("database_bootstrap_foreign")
+        val binding=bindings[owner] ?: throw IllegalStateException("database_bootstrap_foreign")
+        if(owner !in attached) throw IllegalStateException("database_bootstrap_sealed")
+        val id=UUID.randomUUID().toString()
+        gate.admit(capability,owner,id,binding)
+        try { held[id]=Held(p,Borrowed(),owner,System.currentTimeMillis(),tag=tag,bootstrap=capability,recoverySource=true) }
+        catch(e:Throwable) { gate.abortAdmit(capability,id);throw e }
+        return id
+    }
     /** A managed raw worker's guard names its helper and worker (set atomically with the lease, no gap). */
     private fun activityTag(args:Map<*,*>):String {
         val host=args["hostId"] as String? ?: return "activity"
@@ -252,11 +282,18 @@ internal object DatabaseBridge {
         return when(method) {
             "dbIdentity" -> {val file=StoragePaths.withinAny(StoragePaths.privateRoots(context)+listOf(context.getDatabasePath(names.first()).parentFile!!),path());android.system.Os.stat(file.path).let { "${it.st_dev}:${it.st_ino}" }}
             "dbResolve" -> {
-                val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null)
+                val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null || args["controlRecoverySource"]!=null)
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))
             }
-            "dbConnect" -> if(args.containsKey("controlBootstrap")) bootstrapRecord(context,args,owner) else {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
+            "dbConnect" -> {
+                val hasBootstrap=args.containsKey("controlBootstrap")
+                val hasSource=args.containsKey("controlRecoverySource")
+                if(hasBootstrap && hasSource) throw IllegalStateException("database_bootstrap_unprovable")
+                if(hasSource) sourceRecord(context,args,owner)
+                else if(hasBootstrap) bootstrapRecord(context,args,owner)
+                else {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
                 try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) else if(args["role"]=="pending") held[it]!!.tag=pendingTag(args) } } catch(e:Exception){connection.close();throw e}}
+            }
             "dbTag" -> {val t=token();val role=args["role"] as String? ?: "handle"
                 // An open's pending tag becomes its handle tag (same helper) once the reply names the handle.
                 check(t.owner==owner && (t.tag==null || (role=="handle" && t.tag!!.startsWith("pending:")))){"database_tag"}
@@ -275,7 +312,7 @@ internal object DatabaseBridge {
                 fun ints(k:String)=((args[k] as List<*>?) ?: emptyList<Any>()).map { (it as Number).toInt() }
                 finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"),ints("closedScopes"))}
             "dbExchangeAdopt" -> {val p=family(context,path().path)?:error("database_scope");adopt(args["claimId"] as String,args["owner"] as String,p,owner)}
-            "dbBorrow" -> {if(args.containsKey("controlBootstrap")) throw IllegalStateException("database_bootstrap_unprovable")
+            "dbBorrow" -> {if(args.containsKey("controlBootstrap") || args.containsKey("controlRecoverySource")) throw IllegalStateException("database_bootstrap_unprovable")
                 val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Exchange){"database_borrow"}
                 // An open (pending:<host>:<rid>), a raw/activity guard (activity:<host>:<worker> or scope:<host>:<rid>),
                 // or — without a helper identity — an unprovable record that only its live owner can release.
@@ -348,7 +385,7 @@ internal object DatabaseBridge {
                 is Borrowed->check(t.bootstrap!=null && t.owner==owner){"database_check_kind"};else->error("database_check_kind")};null}
             "dbRelease" -> {val id=args["token"] as String;val t=held[id];if(t!=null){t.value.close();held.remove(id)
                 // The live original consumer released it after its raw body joined (ENGINE-ORPHAN 3.3.1).
-                t.bootstrap?.let { ControlBootstrapIo.gate?.released(it,id) }};null}
+                notifyReleased(t,id)};null}
             "dbValidateFile" -> {
                 val requested=path();val roots=StoragePaths.privateRoots(context)+listOf(context.getDatabasePath(names.first()).parentFile!!)
                 val file=if(args["read"]==true)requested.canonicalFile.also { require(it.isFile) }else StoragePaths.withinAny(roots,requested)
