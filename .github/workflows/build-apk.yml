@@ -148,7 +148,8 @@ jobs:
         BUILD_PROFILE: ${{ inputs.profile }}
       run: |
         BUILD_NAME=$(cut -d'+' -f1 VERSION | tr -d '[:space:]')
-        if [[ "$BUILD_PROFILE" == staging-internal ]]; then BUILD_NAME=2.7.0; fi
+        # staging-internal versionName: tool/staging_internal_policy.json (one definition with the upload branch).
+        if [[ "$BUILD_PROFILE" == staging-internal ]]; then BUILD_NAME=$(python3 tool/staging_internal_policy.py --version-name); fi
         if [ -z "$BUILD_NAME" ]; then
           echo "::error::VERSION 파일에서 버전 이름을 읽을 수 없습니다."
           exit 1
@@ -180,7 +181,7 @@ jobs:
         "$FLUTTER_BIN" test --flavor staging test/staging
         test ! -f android/key.properties
         test -n "$KAKAO_NATIVE_APP_KEY"
-        ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$CHECK_VERSION_CODE" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY"
+        ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name "$(python3 tool/staging_internal_policy.py --version-name)" --build-number "$CHECK_VERSION_CODE" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY"
         python3 tool/check_staging_artifacts.py --production build/app/outputs/flutter-apk/app-release.apk
         # Flutter packaging creates the ignored Gradle wrapper on a fresh checkout.
         SR_STAGING_BUILD=1 bash android/gradlew -p android :app:testStagingDebugUnitTest --tests '*StagingStorageContextTest'
@@ -243,6 +244,13 @@ jobs:
       uses: actions/checkout@v6
       with:
         ref: ${{ github.sha }}
+
+    # staging-internal goes to the Play internal track only from a branch listed in tool/staging_internal_policy.json.
+    # Any other branch stops HERE with that sentence, before any upload step (no later "file missing" failure).
+    - name: Check staging internal upload branch
+      id: staging_policy
+      if: inputs.profile == 'staging-internal'
+      run: python3 tool/staging_internal_policy.py --check-ref "$GITHUB_REF"
 
     - name: Set up Node.js
       uses: actions/setup-node@v6
@@ -312,7 +320,7 @@ jobs:
         whatsNewDirectory: whatsnew
 
     - name: Commit verified staging AAB to internal with guarded tracks
-      if: inputs.profile == 'staging-internal' && github.ref == 'refs/heads/feat/2.7.0'
+      if: inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       env:
         SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         GH_TOKEN: ${{ github.token }}
@@ -325,7 +333,7 @@ jobs:
         if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
         python3 tool/recover_staging_internal.py --directory artifacts/mapping --aab "${{ steps.paths.outputs.aab }}" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
     - name: Preserve internal track and lifecycle comparison
-      if: always() && inputs.profile == 'staging-internal'
+      if: always() && inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       uses: actions/upload-artifact@v7
       with:
         name: internal-${{ needs.build-aab.outputs.version_code }}-result
@@ -333,7 +341,7 @@ jobs:
         if-no-files-found: error
         retention-days: 1
     - name: Summarize internal recovery result
-      if: always() && inputs.profile == 'staging-internal'
+      if: always() && inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       run: |
         if [ -f internal-recovery-result.json ]; then
           echo "### internal recovery result" >> "$GITHUB_STEP_SUMMARY"
@@ -368,7 +376,7 @@ jobs:
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
 
   recover-internal:
-    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && github.ref == 'refs/heads/feat/2.7.0'
+    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != ''
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -376,6 +384,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v6
+      # Same single policy as play-upload: listed branches only, and the versionName of the reused artifact.
+      - name: Check staging internal upload branch
+        id: staging_policy
+        run: |
+          python3 tool/staging_internal_policy.py --check-ref "$GITHUB_REF"
+          echo "version_name=$(python3 tool/staging_internal_policy.py --version-name)" >> "$GITHUB_OUTPUT"
       - name: Validate artifact selectors
         env:
           SOURCE_RUN: ${{ inputs.reuse_run_id }}
@@ -386,13 +400,13 @@ jobs:
         with:
           run-id: ${{ inputs.reuse_run_id }}
           github-token: ${{ github.token }}
-          pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-*-mapping
+          pattern: mysafetyreport-${{ steps.staging_policy.outputs.version_name }}+${{ inputs.reuse_version_code }}-*-mapping
           path: reuse-artifact
       - uses: actions/download-artifact@v5
         with:
           run-id: ${{ inputs.reuse_run_id }}
           github-token: ${{ github.token }}
-          pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-aab
+          pattern: mysafetyreport-${{ steps.staging_policy.outputs.version_name }}+${{ inputs.reuse_version_code }}-aab
           path: reuse-aab
       - name: Commit original signed AAB to internal without review submission
         env:

@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import staging_internal_policy as policy
 from recover_staging_internal import artifact, mapping_path
 
 
@@ -17,7 +18,7 @@ class ArtifactGuards(unittest.TestCase):
         self.aab = self.root / 'aab/mysafetyreport.aab'
         self.aab.write_bytes(b'synthetic CI artifact')
         (self.root / 'build-profile.txt').write_text('staging\n')
-        self.meta = {'version': '2.7.0+192', 'signing': 'release',
+        self.meta = {'version': policy.version_name() + '+192', 'signing': 'release',
                      'outputs': {'aab': {'signing_cert': 'synthetic public certificate',
                                         'files': {'mysafetyreport.aab': hashlib.sha256(self.aab.read_bytes()).hexdigest()}}}}
         self.save()
@@ -72,6 +73,19 @@ class ArtifactGuards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'digest'):
             artifact(mapping_root, 192, bad)
 
+
+
+class UploadPolicy(unittest.TestCase):
+    """tool/staging_internal_policy.json is the one definition the workflow and this script read."""
+
+    def test_only_listed_branches_upload(self):
+        self.assertEqual(policy.upload_branches(), ['hotfix/2.7.x-ledger-dart'])
+        self.assertTrue(policy.ref_allowed('refs/heads/hotfix/2.7.x-ledger-dart'))
+        for ref in ('refs/heads/main', 'refs/heads/feat/2.7.0', 'refs/heads/dev', 'refs/tags/v2.7.6',
+                    'refs/heads/hotfix/2.7.x-ledger-dart-copy'):
+            self.assertFalse(policy.ref_allowed(ref), ref)
+        self.assertEqual(policy.main(['--check-ref', 'refs/heads/main']), 1)
+        self.assertEqual(policy.main(['--check-ref', 'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
 
 if __name__ == '__main__':
     unittest.main()
