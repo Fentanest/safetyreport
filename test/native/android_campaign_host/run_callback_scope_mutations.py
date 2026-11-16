@@ -43,7 +43,7 @@ for variant in variants:
         command=[java,'-XX:ActiveProcessorCount=2','-Xmx768m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-module-name','com.fentanest.community_attestation_community_attestation_debug','-classpath',compile_cp,'-Xfriend-paths='+friends,'-d',str(jar),*sources]
         with (LOG/(variant+'-compile.log')).open('w') as log:result=subprocess.run(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
         assert result.returncode==0,(variant,'compilation failure is not a killed mutation')
-        command=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric','-cp',str(jar)+os.pathsep+CP,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.InternalStopActualCallbackTest']
+        command=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+CP,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.InternalStopActualCallbackTest']
         with (LOG/(variant+'-run.log')).open('w') as log:result=subprocess.run(command,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
         failed=result.returncode!=0
         entry=dict(variant=variant,result='FAIL_AS_EXPECTED' if failed else 'PASS',actual_android_channel=True)

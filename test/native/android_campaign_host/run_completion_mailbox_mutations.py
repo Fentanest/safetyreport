@@ -40,7 +40,7 @@ for label in ['baseline',*([selected] if selected else variants)]:
   assert r.returncode==0,(label,'compile failure is not killed')
   tests=['com.fentanest.community_attestation.NativeCompletionMailboxTest']
   if label in ('baseline','scope_closed_disarms','arm_only_after_pending'):tests.append('com.fentanest.community_attestation.NativeCompletionProgressProducerTest')
-  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore',*tests]
+  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore',*tests]
   with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
   failed=r.returncode!=0;entry=dict(variant=label,result='KILLED' if failed else 'PASS',actual_native=True);summary.append(entry);print(json.dumps(entry),flush=True)
   assert failed==(label!='baseline'),(label,'baseline failed or mutation survived')

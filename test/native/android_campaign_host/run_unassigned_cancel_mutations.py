@@ -51,7 +51,7 @@ for variant in ['baseline', *variants]:
         with (LOG / (variant + '-compile.log')).open('w') as log:
             result = subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
         assert result.returncode == 0, (variant, 'compilation failure is not a killed mutation')
-        cmd = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-Drobolectric.offline=true', '-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric', '-cp', str(jar) + os.pathsep + cp, 'org.junit.runner.JUnitCore', 'com.fentanest.community_attestation.CampaignUnassignedCancelTest']
+        cmd = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-cp', str(jar) + os.pathsep + cp, 'org.junit.runner.JUnitCore', 'com.fentanest.community_attestation.CampaignUnassignedCancelTest']
         with (LOG / (variant + '-run.log')).open('w') as log:
             result = subprocess.run(cmd, cwd=ROOT / 'packages/community_attestation/android', stdout=log, stderr=subprocess.STDOUT)
         failed = result.returncode != 0

@@ -40,10 +40,24 @@ void main() {
     expect(script, contains('set -euo pipefail'));
   });
 
-  test('the recovery host resolves Robolectric like the Gradle unit tests (no hand-filled /tmp directory)', () {
-    final build = File('test/native/android_campaign_host/build_recovery_host.py').readAsStringSync();
-    expect(build, isNot(contains('gatedb-review-robolectric')));
-    expect(build, isNot(contains('robolectric.offline=true')));
+  test('host processes resolve Robolectric like the Gradle unit tests (no hand-filled /tmp directory)', () {
+    // A directory filled by hand on one PC (/tmp/gatedb-review-robolectric) does not exist on the CI runner: a
+    // child JVM pointed at it exits at once with "Unable to locate dependency" (CI run 43861574961).
+    final offenders = <String>[];
+    for (final root in [
+      'test/native/android_campaign_host',
+      'packages/community_attestation/android/src/test',
+      'packages/app_file_storage/android/src/test',
+    ]) {
+      for (final f in Directory(root).listSync(recursive: true).whereType<File>()) {
+        if (!(f.path.endsWith('.py') || f.path.endsWith('.kt') || f.path.endsWith('.sh'))) continue;
+        final text = f.readAsStringSync();
+        if (text.contains('gatedb-review-robolectric') || text.contains('robolectric.offline=true')) {
+          offenders.add(f.path);
+        }
+      }
+    }
+    expect(offenders, isEmpty);
   });
 
   test('verify runs the checks that used to run only by hand, after the hosts are built', () {

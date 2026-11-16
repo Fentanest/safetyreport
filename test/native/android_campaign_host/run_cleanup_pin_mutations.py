@@ -29,7 +29,7 @@ for variant in ['baseline',*variants]:
   cmd=[java,'-XX:ActiveProcessorCount=2','-Xmx768m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-module-name','com.fentanest.community_attestation_community_attestation_debug','-classpath',compile_cp,'-Xfriend-paths='+friends,'-d',str(jar),str(file)]
   with (LOG/(variant+'-compile.log')).open('w') as log:result=subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
   assert result.returncode==0,(variant,'compile failure is not a killed mutation')
-  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.CampaignOriginalCleanupPinTest']
+  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.CampaignOriginalCleanupPinTest']
   with (LOG/(variant+'-run.log')).open('w') as log:result=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
   failed=result.returncode!=0;entry=dict(variant=variant,result='KILLED' if failed else 'PASS',actual_native_sqlite=True);summary.append(entry);print(json.dumps(entry),flush=True)
   assert failed==(variant!='baseline'),(variant,'baseline failed or mutation survived')

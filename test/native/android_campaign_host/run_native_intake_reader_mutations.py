@@ -26,7 +26,7 @@ for reader in [None,*ids]:
   cmd=[java,'-XX:ActiveProcessorCount=2','-Xmx768m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-module-name','com.fentanest.community_attestation_community_attestation_debug','-classpath',compile_cp,'-Xfriend-paths='+friends,'-d',str(jar),str(file)]
   with (LOG/(label+'-compile.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
   assert r.returncode==0,(label,'compile failure not killed')
-  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryInventoryTest']
+  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryInventoryTest']
   with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
   failed=r.returncode!=0;item=dict(reader=label,result='KILLED' if failed else 'PASS',real_artifacts=True);summary.append(item);print(json.dumps(item),flush=True)
   assert failed==(reader is not None),(label,'baseline failed or reader omission survived')

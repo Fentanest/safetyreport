@@ -18,12 +18,17 @@ assert len(cuts)==20
 records=[]
 def invoke(directory,cut,label):
     output=logdir/(label+'.json')
-    cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric',f'-Drecovery.stage.dir={directory}',f'-Drecovery.stage.output={output}',f'-Drecovery.stage.cut={cut}',f'-Drecovery.stage.artifact={ARTIFACT}','-cp',cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryStageProcessFixture']
+    cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m',f'-Drecovery.stage.dir={directory}',f'-Drecovery.stage.output={output}',f'-Drecovery.stage.cut={cut}',f'-Drecovery.stage.artifact={ARTIFACT}','-cp',cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryStageProcessFixture']
     with (logdir/(label+'.log')).open('w') as log:
         process=subprocess.Popen(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
         try:code=process.wait(timeout=55)
         except subprocess.TimeoutExpired:process.kill();process.wait();raise
-    assert code==0 and output.is_file(),(label,code,'see child log')
+    if code!=0 or not output.is_file():
+        # The child's own error goes into the CI output (the workspace and its log files do not outlive the job).
+        tail=(logdir/(label+'.log')).read_text(errors='replace').splitlines()[-60:]
+        print(f'--- child log {label} (exit {code}), last {len(tail)} lines ---',flush=True)
+        print('\n'.join(tail),flush=True)
+        raise AssertionError((label,code,'child failed; its log tail is printed above'))
     result=json.loads(output.read_text());assert result['pid']==process.pid
     return result
 for index,cut in enumerate(cuts):

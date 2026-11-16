@@ -53,7 +53,7 @@ class P2StartupObservationTest {
     private fun run(dir:File,version:String,label:String,legacy:File,cut:String=""):JSONObject {
         dir.mkdirs();val facts=File(evidence,"$label-$version-facts.json");facts.delete();val log=File(evidence,"$label-$version-child.log")
         val cp=(if(version=="v275")listOf(legacy.path)+paths() else paths()).joinToString(File.pathSeparator)
-        val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m","-Drobolectric.offline=true","-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric","-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
+        val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m","-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
         val child=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
         try {
             check(child.waitFor(60,TimeUnit.SECONDS) && child.exitValue()==0 && facts.isFile){"startup observation child failed $label/$version: ${log.readText().take(6000)}"}

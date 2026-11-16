@@ -70,8 +70,7 @@ for variant in ['baseline', *variants]:
             assert result.returncode == 0, (variant, 'compilation failure is not a killed mutation')
             jars.append(str(jar))
         launcher = directory / 'host'
-        command = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-Drobolectric.offline=true',
-                   '-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric', '-cp', os.pathsep.join([*jars, str(host_jar), cp]),
+        command = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-cp', os.pathsep.join([*jars, str(host_jar), cp]),
                    'com.fentanest.community_attestation.ControlRecoveryNativeHostMain']
         launcher.write_text('#!/usr/bin/env python3\nimport os,sys\ntarget=os.path.abspath(sys.argv[1])\nos.chdir(' + repr(str(ROOT / 'packages/community_attestation/android')) +
                             ')\ncommand=' + repr(command) + '+[target,' + repr(str(HOST)) + ']\nos.execv(command[0],command)\n')

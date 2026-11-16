@@ -89,8 +89,7 @@ internal object ControlFaultProcessRunner {
             "build/app_file_storage/intermediates/javac/debug/compileDebugJavaWithJavac/classes","build/app_file_storage/tmp/kotlin-classes/debug").forEach {paths.add(File(root,it).path)}
         val facts=File.createTempFile("control-fault-facts-",".json");facts.delete()
         val log=File.createTempFile("control-fault-child-",".log")
-        val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m",
-            "-Drobolectric.offline=true","-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric","-Dcontrol.fault.dir=${directory.path}","-Dcontrol.fault.output=${facts.path}","-Dcontrol.fault.cut=$cut","-Dcontrol.fault.mode=$mode",
+        val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m","-Dcontrol.fault.dir=${directory.path}","-Dcontrol.fault.output=${facts.path}","-Dcontrol.fault.cut=$cut","-Dcontrol.fault.mode=$mode",
             "-cp",paths.joinToString(File.pathSeparator),"org.junit.runner.JUnitCore",ControlFaultProcessFixture::class.java.name)
         val process=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
         try {
