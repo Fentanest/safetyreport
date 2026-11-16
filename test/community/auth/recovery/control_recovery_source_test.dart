@@ -15,11 +15,13 @@ import 'package:pointycastle/export.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:safetyreport/community/auth/recovery/control_recovery_program_record.dart';
 import 'package:safetyreport/community/auth/recovery/control_recovery_source.dart';
 import 'package:safetyreport/community/auth/recovery/recovery_source_io_scope.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/wire.dart';
@@ -84,6 +86,7 @@ final class _Native {
   final inspections = <String>[];
   Map<String, Object?> Function(Map<String, Object?> args)? onPending;
   Future<Map<String, Object?>> Function(String scopeHash)? sequence;
+  Future<void> Function(Map<String, Object?> args)? onSourceVerified;
 
   Future<Map<Object?, Object?>?> invoke(
     String method,
@@ -98,6 +101,7 @@ final class _Native {
         return read(args['scopeHash'] as String);
       case 'sourceVerified':
         notices.add(args);
+        await onSourceVerified?.call(args);
         return _reply(
           phase: 'awaiting_pending',
           challenge: _challenge2,
@@ -339,8 +343,23 @@ void main() {
     );
 
     test(
-      'resume at awaiting_pending (new process): validate first, no sourceVerified',
+      'awaiting_pending (same process, new binding) with this recovery\'s record: validate, no sourceVerified',
       () async {
+        await ControlRecoveryProgramRecord(
+          communityPath: communityPath,
+          scopeRoot: scopeRoot,
+        ).write(
+          recoveryId: _recovery,
+          candidateEpoch: _epoch,
+          program: RecoveryProgram.fromWire({
+            'kind': 'bootstrap_only',
+            'dbUuid': await dbIncarnation(),
+            'pendingOperationId': null,
+            'targetDigest': null,
+            'authGeneration': null,
+            'targetDbUuid': null,
+          }),
+        );
         final outcome = await run(
           _reply(
             phase: 'awaiting_pending',
@@ -352,6 +371,29 @@ void main() {
         expect(native.notices.map((n) => n['action']), ['pendingResolved']);
         expect(leases, [_check2, _check2]);
         expect(continuation.resumed.single.$1, 'bootstrap_only');
+      },
+    );
+
+    test(
+      'awaiting_pending without a record is a lost record: typed failure, no notice',
+      () async {
+        final outcome = await run(
+          _reply(
+            phase: 'awaiting_pending',
+            challenge: _challenge2,
+            check: _check2,
+          ),
+        );
+        expect(
+          outcome,
+          isA<ControlRecoveryRefused>().having(
+            (r) => r.reason,
+            'reason',
+            'recovery_record_absent',
+          ),
+        );
+        expect(native.notices, isEmpty);
+        expect(continuation.resumed, isEmpty);
       },
     );
 
@@ -678,6 +720,170 @@ void main() {
           expect(native.notices.map((n) => n['action']), ['sourceVerified']);
         });
       }
+    },
+  );
+
+  group(
+    'durable program record (K1 회신 2): recorded before sourceVerified, reused by a new process',
+    () {
+      Future<File> recordFile() async => File(
+        '$scopeRoot/${CreationScopeRecord.keyFor(await CreationScopeRecord.canonicalize(communityPath))}'
+        '${ControlRecoveryProgramRecord.suffix}',
+      );
+
+      Future<void> seedPending() => seedAuthority(
+        phase: 'transitioning',
+        pending: 'op-original-1',
+        kind: 'login',
+        descriptor: loginDescriptor(),
+        generation: 9,
+      );
+
+      /// The row AuthTransitionController._finish leaves when [op] finished.
+      Future<void> finish(String op) => withCommunity(
+        (db) => db.update('auth_authority', {
+          'phase': 'stable',
+          'owner_id': 'owner-2',
+          'login_instance': 'login-2',
+          'pending_op_id': null,
+          'transition_kind': null,
+          'target_descriptor': null,
+          'last_completed_op_id': op,
+          'last_completed_descriptor': loginDescriptor(),
+          'last_completed_generation': 9,
+          'last_completed_phase': 'stable',
+        }),
+      );
+
+      test(
+        'the record holds the exact program before native sees sourceVerified',
+        () async {
+          await seedPending();
+          Map<String, Object?>? recordedAtNotice;
+          final original = native.onSourceVerified;
+          native.onSourceVerified = (args) async {
+            recordedAtNotice =
+                jsonDecode(await (await recordFile()).readAsString())
+                    as Map<String, Object?>;
+            return original?.call(args);
+          };
+          expect(await run(), isA<ControlRecoveryApproved>());
+          expect(recordedAtNotice, {
+            'formatVersion': 1,
+            'recoveryId': _recovery,
+            'candidateEpoch': _epoch,
+            'program': native.notices.first['program'],
+          });
+        },
+      );
+
+      test(
+        'process killed after the original pending finished: the next process re-sends the original program',
+        () async {
+          await seedPending();
+          continuation.during = () async {
+            await finish('op-original-1');
+            throw StateError('process_killed_before_pendingResolved');
+          };
+          await expectLater(run(), throwsStateError);
+          expect(native.notices.map((n) => n['action']), ['sourceVerified']);
+          final first = native.notices.single['program'] as Map;
+          expect(first['kind'], 'auth_pending');
+
+          // New OS process: native reports awaiting_source again (its journal keeps the applied program).
+          native = _Native();
+          continuation = _Continuation();
+          leases.clear();
+          expect(await run(), isA<ControlRecoveryApproved>());
+          expect(native.notices.map((n) => n['action']), [
+            'sourceVerified',
+            'pendingResolved',
+          ]);
+          for (final notice in native.notices) {
+            expect(
+              notice['program'],
+              first,
+              reason: 'the same original program',
+            );
+          }
+        },
+      );
+
+      test(
+        'next process where ANOTHER op finished: source_changed, no notice',
+        () async {
+          await seedPending();
+          continuation.during = () async {
+            await finish('op-other');
+            throw StateError('process_killed_before_pendingResolved');
+          };
+          await expectLater(run(), throwsStateError);
+          native = _Native();
+          continuation = _Continuation();
+          expect(
+            await run(),
+            isA<ControlRecoveryRefused>().having(
+              (r) => r.reason,
+              'reason',
+              'source_changed',
+            ),
+          );
+          expect(native.notices, isEmpty);
+        },
+      );
+
+      for (final (name, content, reason) in [
+        ('malformed JSON', '{"formatVersion":1,', 'recovery_record_malformed'),
+        (
+          'unknown format',
+          '{"formatVersion":2,"recoveryId":"x","candidateEpoch":"y","program":{}}',
+          'recovery_record_malformed',
+        ),
+      ]) {
+        test('record $name: typed failure, no notice', () async {
+          final file = await recordFile();
+          await file.parent.create(recursive: true);
+          await file.writeAsString(content);
+          expect(
+            await run(),
+            isA<ControlRecoveryRefused>().having(
+              (r) => r.reason,
+              'reason',
+              reason,
+            ),
+          );
+          expect(native.notices, isEmpty);
+        });
+      }
+
+      test(
+        'a record of an earlier recovery is replaced by this recovery\'s program',
+        () async {
+          await ControlRecoveryProgramRecord(
+            communityPath: communityPath,
+            scopeRoot: scopeRoot,
+          ).write(
+            recoveryId: '99999999-0000-4000-8000-000000000001',
+            candidateEpoch: _epoch,
+            program: RecoveryProgram.fromWire({
+              'kind': 'auth_pending',
+              'dbUuid': await dbIncarnation(),
+              'pendingOperationId': 'op-ancient',
+              'targetDigest': 'a' * 64,
+              'authGeneration': 1,
+              'targetDbUuid': null,
+            }),
+          );
+          expect(await run(), isA<ControlRecoveryApproved>());
+          expect(
+            (native.notices.first['program'] as Map)['kind'],
+            'bootstrap_only',
+          );
+          final saved =
+              jsonDecode(await (await recordFile()).readAsString()) as Map;
+          expect(saved['recoveryId'], _recovery);
+        },
+      );
     },
   );
 

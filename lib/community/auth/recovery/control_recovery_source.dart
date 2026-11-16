@@ -34,6 +34,7 @@ import '../../community_store.dart' show CommunityStore;
 import '../../installation_identity_port.dart';
 import '../../v3/recovery_frozen_snapshot.dart';
 import '../auth_commit_fence.dart';
+import 'control_recovery_program_record.dart';
 import 'frozen_continuity.dart';
 import 'recovery_source_io_scope.dart';
 
@@ -108,7 +109,11 @@ final class ControlRecoverySource {
        _continuation = continuation,
        _scopeRoot = scopeRoot,
        _newRevision = newRevision ?? controlV2NewNonce,
-       _installPort = installPort;
+       _installPort = installPort,
+       _record = ControlRecoveryProgramRecord(
+         communityPath: communityPath,
+         scopeRoot: scopeRoot,
+       );
 
   final ControlV2Transport _transport;
   final String _communityPath;
@@ -116,6 +121,7 @@ final class ControlRecoverySource {
   final String? _scopeRoot;
   final String Function() _newRevision;
   final Future<InstallationIdentityRead> Function()? _installPort;
+  final ControlRecoveryProgramRecord _record;
 
   /// Answers [observed], native's observe reply of a control-only plan.
   Future<ControlRecoveryOutcome> run(ControlRecoveryReply observed) async {
@@ -129,28 +135,50 @@ final class ControlRecoverySource {
       );
     }
     var latest = observed;
-    final RecoveryProgram program;
-    switch (latest.phase) {
-      case ControlRecoveryPhase.awaitingSource:
-        final first = await _validate(
-          latest,
-          ControlRecoveryStep.sourceVerified,
-        );
-        if (first is! _Applied) return first as ControlRecoveryOutcome;
-        program = first.program;
-        latest = first.reply;
-        if (latest.state != ControlRecoveryState.recovering ||
-            latest.phase != ControlRecoveryPhase.awaitingPending) {
-          return _nativeOutcome(latest);
+    if (latest.phase != ControlRecoveryPhase.awaitingSource &&
+        latest.phase != ControlRecoveryPhase.awaitingPending) {
+      return ControlRecoveryWaiting('native_${latest.phase.wire}');
+    }
+    // The program this source already recorded for THIS recovery, if any (K1 회신 2): a new OS process sees
+    // awaiting_source again although native's journal holds the applied program.
+    final retained = await _record.read(
+      recoveryId: latest.recoveryId!,
+      candidateEpoch: latest.candidateEpoch!,
+    );
+    final RecoveryProgram? recorded;
+    switch (retained) {
+      case RetainedProgramFailed(:final reason):
+        return ControlRecoveryRefused(reason);
+      case RetainedProgramPresent(:final program):
+        recorded = program;
+      case RetainedProgramAbsent() || RetainedProgramOther():
+        if (latest.phase == ControlRecoveryPhase.awaitingPending) {
+          // awaiting_pending is reported only in the process that applied sourceVerified, and this source
+          // records before it notifies: a missing record here is a lost record, never guessed.
+          return const ControlRecoveryRefused('recovery_record_absent');
         }
-      case ControlRecoveryPhase.awaitingPending:
-        // A new process (or a new engine binding) after sourceVerified was applied: the earlier validation is
-        // never reused; the current source is validated again before the original obligation continues.
-        final current = await _validate(latest, null);
-        if (current is! _Applied) return current as ControlRecoveryOutcome;
-        program = current.program;
-      default:
-        return ControlRecoveryWaiting('native_${latest.phase.wire}');
+        recorded = null;
+    }
+    final RecoveryProgram program;
+    if (latest.phase == ControlRecoveryPhase.awaitingSource) {
+      final first = await _validate(
+        latest,
+        ControlRecoveryStep.sourceVerified,
+        expected: recorded,
+      );
+      if (first is! _Applied) return first as ControlRecoveryOutcome;
+      program = first.program;
+      latest = first.reply;
+      if (latest.state != ControlRecoveryState.recovering ||
+          latest.phase != ControlRecoveryPhase.awaitingPending) {
+        return _nativeOutcome(latest);
+      }
+    } else {
+      // The same process (e.g. a new engine binding) after sourceVerified was applied: the earlier validation is
+      // never reused; the current source is validated again against the recorded program.
+      final current = await _validate(latest, null, expected: recorded);
+      if (current is! _Applied) return current as ControlRecoveryOutcome;
+      program = current.program;
     }
     final waiting = await _continuation.resume(
       program: program,
@@ -188,30 +216,40 @@ final class ControlRecoverySource {
   }) async {
     final checkId = latest.sourceCheckId!;
     try {
-      return await RecoverySourceIoScope.run<Object>(
-        checkId,
-        _communityPath,
-        () async {
-          final verified = await _readSource(latest);
-          final program = expected ?? verified.program;
-          if (expected != null &&
-              controlV2Canonical(expected.toWire()) !=
-                  controlV2Canonical(verified.program.toWire()) &&
-              !_completedOriginalPending(expected, verified)) {
-            throw const _Refusal('source_changed');
-          }
-          if (step == null) return _Applied(program, latest);
-          final reply = await _transport.resolveControlRecovery(
-            step,
-            latest: latest,
-            proof: ControlRecoverySourceProof.verified(
+      return await RecoverySourceIoScope.run<
+        Object
+      >(checkId, _communityPath, () async {
+        final verified = await _readSource(latest);
+        final program = expected ?? verified.program;
+        if (expected != null &&
+            controlV2Canonical(expected.toWire()) !=
+                controlV2Canonical(verified.program.toWire()) &&
+            !_completedOriginalPending(expected, verified)) {
+          throw const _Refusal('source_changed');
+        }
+        if (step == null) return _Applied(program, latest);
+        if (expected == null) {
+          // Record before the first notice of this recovery; a program that could not be recorded is not sent.
+          try {
+            await _record.write(
+              recoveryId: latest.recoveryId!,
+              candidateEpoch: latest.candidateEpoch!,
               program: program,
-              sourceRevision: _newRevision(),
-            ),
-          );
-          return _Applied(program, reply);
-        },
-      );
+            );
+          } catch (_) {
+            throw const _Refusal('recovery_record_write_failed');
+          }
+        }
+        final reply = await _transport.resolveControlRecovery(
+          step,
+          latest: latest,
+          proof: ControlRecoverySourceProof.verified(
+            program: program,
+            sourceRevision: _newRevision(),
+          ),
+        );
+        return _Applied(program, reply);
+      });
     } on _Refusal catch (refusal) {
       return ControlRecoveryRefused(refusal.reason);
     } on RecoverySourceIoUnregistered catch (error) {
