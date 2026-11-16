@@ -484,7 +484,12 @@ void main() {
     // 새로 생긴 것 중 잠시 뒤에도 남아 있는 것(= 실제로 정리되지 않은 것)만 실패로 본다.
     Set<String> staging() => Directory.systemTemp
         .listSync()
-        .where((e) => e.path.contains('mysafetyreport_restore_staged_'))
+        .where(
+          (e) =>
+              e.path.contains('mysafetyreport_restore_staged_') ||
+              // 스테이징은 이제 준비 사본 폴더 안에서 이름만 바꾼다.
+              e.path.contains('mysafetyreport_import_'),
+        )
         .map((e) => e.path)
         .toSet();
     final before = staging();
