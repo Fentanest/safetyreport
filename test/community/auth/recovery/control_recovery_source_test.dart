@@ -520,6 +520,30 @@ void main() {
       expect(native.notices, isEmpty);
     });
 
+    test(
+      'preparation receipt without an authority row (authority_required_but_absent)',
+      () async {
+        final d = await dbIncarnation();
+        await withCommunity((db) async {
+          await db.execute(
+            '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+            id INTEGER PRIMARY KEY CHECK(id=1),producer_version INTEGER NOT NULL,
+            db_incarnation TEXT NOT NULL,auth_generation INTEGER NOT NULL,
+            operation_id TEXT NOT NULL,descriptor TEXT NOT NULL)''',
+          );
+          await db.insert('auth_transition_preparation', {
+            'id': 1,
+            'producer_version': 1,
+            'db_incarnation': d,
+            'auth_generation': 4,
+            'operation_id': 'op-prepared',
+            'descriptor': loginDescriptor(),
+          });
+        });
+        await expectRefused('authority_required_but_absent');
+      },
+    );
+
     test('unsupported original pending is never replaced', () async {
       await seedAuthority(
         phase: 'transitioning',

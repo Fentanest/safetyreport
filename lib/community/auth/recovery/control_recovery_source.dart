@@ -408,6 +408,17 @@ final class ControlRecoverySource {
     if (inspection.fileExchange.state == BootstrapItemState.present) {
       throw const _Refusal('exchange_in_progress');
     }
+    // case 47 `authority_required_but_absent`: an auth transition preparation receipt is written only inside a
+    // transition capability, and beginning a transition creates the authority row (auth_transition.dart
+    // `tx.insert('auth_authority', row)`). A preparation row with no authority row is an inconsistent original,
+    // never "no auth obligation" (bootstrap_only).
+    final preparations = inspection.preparationCount;
+    if (inspection.authority.state == BootstrapItemState.absent &&
+        preparations.state == BootstrapItemState.present &&
+        preparations.value is int &&
+        (preparations.value as int) > 0) {
+      throw const _Refusal('authority_required_but_absent');
+    }
     return d.value as String;
   }
 
