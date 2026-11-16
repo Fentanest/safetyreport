@@ -14,7 +14,7 @@ import '../services/local_db_service.dart';
 import '../services/sync_engine.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../services/standalone_auto_sync_service.dart';
-import '../services/sync_operation_admission.dart';
+import '../community/gate/community_gate.dart';
 import '../widgets/auth_status_notice.dart';
 import '../widgets/sync_exit_guard.dart';
 import '../widgets/rebuild_progress_card.dart';
@@ -25,7 +25,19 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 
 class CrawlScreen extends StatefulWidget {
-  const CrawlScreen({super.key, this.apiFactory, this.connectLogSocket});
+  const CrawlScreen({
+    super.key,
+    this.apiFactory,
+    this.connectLogSocket,
+    this.startSync,
+  });
+
+  @visibleForTesting
+  final Future<SyncRunResult> Function({
+    required bool fullSync,
+    required LocalCaptureJudge sharing,
+  })?
+  startSync;
 
   /// 테스트 주입용. null 이면 Provider 의 서버 주소·키로 [ApiService] 를 만든다.
   @visibleForTesting
@@ -202,34 +214,44 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
 
   // ── 스탠드어론 ───────────────────────────────────────────────────────────────
 
+  int _pendingInfoLoads = 0;
+
+  @visibleForTesting
+  bool get infoLoadsIdleForTest => _pendingInfoLoads == 0;
+
   Future<void> _loadStandaloneInfo() async {
-    int count = _localCount;
-    String? syncTime = _lastSyncTime;
-    String? loadError;
+    _pendingInfoLoads++;
     try {
-      // DB 가 다른 작업 (drainIfPending 의 upsert, refreshAll 의 computeSummary 등)
-      // 으로 바쁘면 직렬 큐에서 대기. 10초 timeout 으로 spinner 영구 잠금 방지.
-      count = await LocalDbService.getTotalCount().timeout(
-        const Duration(seconds: 10),
-      );
-      syncTime = await SyncEngine.getLastSyncTime().timeout(
-        const Duration(seconds: 10),
-      );
-    } catch (e) {
-      loadError = e.toString();
-    }
-    if (!mounted) return;
-    setState(() {
-      _localCount = count;
-      _lastSyncTime = syncTime;
-      _loading = false;
-      if (loadError != null) {
-        _logLines.add('[불러오기 지연·오류] $loadError');
+      int count = _localCount;
+      String? syncTime = _lastSyncTime;
+      String? loadError;
+      try {
+        // DB 가 다른 작업 (drainIfPending 의 upsert, refreshAll 의 computeSummary 등)
+        // 으로 바쁘면 직렬 큐에서 대기. 10초 timeout 으로 spinner 영구 잠금 방지.
+        count = await LocalDbService.getTotalCount().timeout(
+          const Duration(seconds: 10),
+        );
+        syncTime = await SyncEngine.getLastSyncTime().timeout(
+          const Duration(seconds: 10),
+        );
+      } catch (e) {
+        loadError = e.toString();
       }
-    });
-    // 항상 구독 — drainIfPending 이 뒤늦게 시작하는 sync 이벤트도 수신
-    if (_syncSub == null) _subscribeToSyncEvents();
-    _onSyncRunningChanged();
+      if (!mounted) return;
+      setState(() {
+        _localCount = count;
+        _lastSyncTime = syncTime;
+        _loading = false;
+        if (loadError != null) {
+          _logLines.add('[불러오기 지연·오류] $loadError');
+        }
+      });
+      // 항상 구독 — drainIfPending 이 뒤늦게 시작하는 sync 이벤트도 수신
+      if (_syncSub == null) _subscribeToSyncEvents();
+      _onSyncRunningChanged();
+    } finally {
+      _pendingInfoLoads--;
+    }
   }
 
   void _onSyncRunningChanged() {
@@ -294,36 +316,44 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     _subscribeToSyncEvents();
 
     // 끝날 때까지 기다리지 않는다(바로가기 처리 등이 동기화 내내 묶이지 않게).
-    unawaited(
+    unawaited(_runRequestedSync(fullSync: fullSync));
+  }
+
+  Future<void> _runRequestedSync({required bool fullSync}) async {
+    try {
       // 연동한 폰의 수동 수집은 공유 기록도 만든다(미연동이면 개인 수집만). 수집
       // 판정은 이 isolate의 판정(D235) — 판정을 얻지 못하면 이유를 가진 개인 전용 값.
-      collectionCaptureJudge()
-          .then((judge) => SyncEngine.start(fullSync: fullSync, sharing: judge))
-          .then((result) async {
-            // 다른 작업(다시 불러오기·개별 동기화)이 작업 소유권을 갖고 있으면 이벤트 없이 busy 로 끝난다 —
-            // 진행 표시를 풀고, 언제 다시 누르면 되는지 알린다(2026-10-25 사용자 결정).
-            if (!mounted) return;
-            if (result.admissionReason ==
-                SyncAdmissionReason.ownershipBlocked) {
-              _setRunning(false);
-              setState(
-                () => _logLines.add(
-                  '[안내] ${SyncAdmissionDenied.ownershipMessage}',
-                ),
-              );
-              return;
-            }
-            if (!result.busy || SyncEngine.isRunning) return;
-            final remaining = await SyncOperationAdmission.busyRemaining();
-            if (!mounted) return;
-            _setRunning(false);
-            setState(
-              () => _logLines.add(
-                '[안내] ${SyncOperationAdmission.busyMessage(remaining)}',
-              ),
-            );
-          }),
-    );
+      // 판정부터 try 안에 둔다: 판정이 예외로 끝나도 진행 표시를 풀고 안내한다.
+      final judge = await collectionCaptureJudge();
+      final start = widget.startSync ?? SyncEngine.start;
+      final result = await start(fullSync: fullSync, sharing: judge);
+      if (!mounted) return;
+      // 다른 요청이 이미 실제 엔진을 돌리는 중이면 그 엔진의 종료 이벤트를 기다린다.
+      if (result.busy && SyncEngine.isRunning) return;
+      _onSyncRunningChanged();
+      final notice = await result.startNotice();
+      if (!mounted || notice == null) return;
+      setState(() => _logLines.add('[안내] ${notice.message}'));
+      if (notice.refreshAccount) {
+        // 기존 앱 관문이 로그인·동의 화면을 결정한다. 여기서 권한 판정을 바꾸지 않는다.
+        await context.read<CommunityGate>().refreshNow();
+      }
+    } catch (error, stack) {
+      if (mounted) {
+        _onSyncRunningChanged();
+        setState(
+          () => _logLines.add('[오류] ${SyncStartNotice.unexpected.message}'),
+        );
+      }
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'sync start',
+          context: ErrorDescription('동기화 시작 요청과 계정 재확인 처리'),
+        ),
+      );
+    }
   }
 
   void _stopSync() {
