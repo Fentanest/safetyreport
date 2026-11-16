@@ -6392,6 +6392,20 @@ class LocalDbService {
       if (integrity != 'ok') {
         throw Exception('백업 파일 검사에서 문제가 발견됐어요: $integrity');
       }
+      // 서버 DB 가져오기의 면제 조건과 같은 조건(현행 스키마·원본 기준)으로 판정한다.
+      // 상세 원본 표는 스키마 18부터 있으므로 그 이전 백업은 여기서 걸러진다.
+      // 옛 백업·원본 기준 미달 백업은 면제하지 않는다 — 그대로 다시 불러오기가 필요하다.
+      final standardRows = await staged.rawQuery(
+        'SELECT COUNT(*) AS n, '
+        'SUM(CASE WHEN d.fetched_at >= ? THEN 1 ELSE 0 END) AS current '
+        'FROM reports r LEFT JOIN report_detail_raw d ON d.ID = r.ID',
+        [pcSourceStandardSince],
+      );
+      final standardTotal = (standardRows.single['n'] as int?) ?? 0;
+      final restoreCurrentStandard =
+          version >= 18 &&
+          standardTotal > 0 &&
+          standardRows.single['current'] == standardTotal;
       await staged.close();
       staged = null;
       // 개인 DB 교체 직전 커뮤니티 dataset 선회전 — 실패하면 교체하지 않는다(H-02).
@@ -6404,6 +6418,16 @@ class LocalDbService {
         scopeRoot: scopeRoot,
       );
       _invalidateProjectRowsCache();
+      if (restoreCurrentStandard) {
+        // 표시를 못 남겨도 복원은 끝났다 — 그 경우 예전처럼 다시 불러오기를 한 번 한다.
+        try {
+          final store = await CommunityStore.open(scopeRoot: scopeRoot);
+          await store.setMeta(
+            '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
+            pcImportStandardVersion,
+          );
+        } catch (_) {}
+      }
     } finally {
       if (staged != null) {
         try {
