@@ -79,6 +79,10 @@ class _Auth {
 
   /// true: 세션이 살아 있어 refresh 가 새 토큰을 준다.
   bool refreshOk = false;
+
+  /// refresh 거절 코드. 기본은 세션이 지워진 경우(실측). 정리 전 경합 세션의 refresh 는
+  /// 실측이 없어 `user_banned`(세션은 있고 사용자는 막힘)도 따로 본다.
+  String refreshError = 'refresh_token_not_found';
   int get refreshCalls => requests
       .where((r) => r.url.queryParameters['grant_type'] == 'refresh_token')
       .length;
@@ -124,7 +128,7 @@ class _Auth {
         return http.Response(
           jsonEncode({
             'code': 400,
-            'error_code': 'refresh_token_not_found',
+            'error_code': refreshError,
             'msg': 'Invalid Refresh Token: Refresh Token Not Found',
           }),
           400,
@@ -615,6 +619,74 @@ void main() {
       },
     );
 
+    // 서버 7-5 실측: 경합 세션의 community-account 응답은 401 auth_required 다(동의·연결 등록도 거절).
+    // 정리 전 그 세션의 refresh 응답은 실측이 없어 두 경우를 모두 본다.
+    for (final beforeSweep in ['refresh_token_not_found', 'user_banned']) {
+      test('race measured as 401 (refresh before the sweep: $beforeSweep):'
+          ' log in again → new account → consent', () async {
+        final gate = gateWith(account());
+        expect((await gate.refreshNow()).canEnter, isTrue);
+        fakeAuth
+          ..kakaoIdentity = false
+          ..refreshError = beforeSweep;
+        unauthenticated.add('acc-race');
+        expect(
+          await auth.offerAuthenticationTokens(tokens('acc-race')),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        expect(auth.state.value.candidate!.kakaoId, isNull);
+        expect(await auth.confirmCandidate(), isTrue);
+        final blocked = await settle(
+          gate,
+          (s) => s.state == 'kakao_reauth_required',
+        );
+        expect(blocked.state, 'kakao_reauth_required');
+        expect(blocked.canEnter, isFalse);
+        expect(
+          auth.state.value.phase,
+          beforeSweep == 'refresh_token_not_found'
+              ? CommunityAccountPhase.reauthRequired
+              : CommunityAccountPhase.connected,
+          reason: 'a banned-but-alive session is not "log in again" yet',
+        );
+        // 정리 작업이 경합 세션을 지운다.
+        fakeAuth.refreshError = 'refresh_token_not_found';
+        gate.invalidate('poll');
+        await settle(
+          gate,
+          (s) => auth.state.value.phase == CommunityAccountPhase.reauthRequired,
+        );
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(gate.state.state, 'kakao_reauth_required');
+        // 다시 로그인: 새 사용자 id, 같은 회원번호 → 동의 → 통과.
+        fakeAuth
+          ..userId = _newUser
+          ..kakaoIdentity = true;
+        current = statusJson(
+          consentState: 'none',
+          fingerprint: _fingerprint(_newUser),
+        );
+        expect(
+          await auth.offerAuthenticationTokens(tokens('acc-new')),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        expect(auth.state.value.candidate!.isDifferentAccount, isTrue);
+        expect(await auth.confirmCandidate(), isTrue);
+        expect(
+          (await settle(gate, (s) => s.state == 'consent_required')).state,
+          'consent_required',
+        );
+        current = statusJson(fingerprint: _fingerprint(_newUser));
+        expect((await settle(gate, (s) => s.canEnter)).canEnter, isTrue);
+        expect(
+          (await store.activeContext())!['contributor_fingerprint'],
+          _fingerprint(_newUser),
+        );
+        expect(await _reportCount(), 3);
+        expect(await LocalDbService.dbOwner(), _member);
+      });
+    }
+
     test('background check between the new login and the context switch:'
         ' reopening the app clears it', () async {
       // 앱이 공유 중이던 옛 계정으로 닫힘(문맥 활성).
@@ -718,5 +790,64 @@ void main() {
         expect(find.byKey(const Key('sharingSetupConsent')), findsNothing);
       },
     );
+
+    for (final (label, refused) in [
+      ('403 kakao_required', 'noKakao'),
+      ('401 while the session still looks connected', 'unauthenticated'),
+    ]) {
+      testWidgets(
+        'sharing screen consent step: $label shows the Kakao login button',
+        (tester) async {
+          final client = account();
+          (refused == 'noKakao' ? noKakao : unauthenticated).add('acc-deleted');
+          // 401 경우: 세션은 살아 있고 사용자만 막혀 refresh 가 "다시 로그인"이 아니다.
+          fakeAuth.refreshError = 'user_banned';
+          final gate = _RecheckGate(auth, client);
+          addTearDown(gate.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SharingSetupScreen(
+                gate: gate,
+                auth: auth,
+                accountClient: client,
+                store: store,
+                dbOwner: () async => _member,
+              ),
+            ),
+          );
+          final button = find.byKey(const Key('sharingSetupConsentLogin'));
+          for (var i = 0; i < 200 && button.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump();
+          }
+          expect(auth.state.value.phase, CommunityAccountPhase.connected);
+          expect(find.text('카카오 로그인이 필요해요. 다시 로그인해 주세요.'), findsOneWidget);
+          expect(button, findsOneWidget);
+          expect(
+            find.descendant(of: button, matching: find.text('카카오로 로그인하고 계속하기')),
+            findsOneWidget,
+          );
+          await tester.tap(button);
+          for (
+            var i = 0;
+            i < 100 &&
+                auth.state.value.phase != CommunityAccountPhase.awaitingBrowser;
+            i++
+          ) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump();
+          }
+          expect(
+            auth.state.value.phase,
+            CommunityAccountPhase.awaitingBrowser,
+            reason: 'the button starts the Kakao login',
+          );
+        },
+      );
+    }
   });
 }
