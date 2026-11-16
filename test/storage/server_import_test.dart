@@ -153,7 +153,7 @@ void main() {
           );
           var accountPrepares = 0;
           final outcome = await PendingDbImportAction.applyPending(
-            ticket: await freshTicketForTest(
+            ticketFor: (_) => freshTicketForTest(
               path,
               purpose: ImportPurpose.backupRestore,
             ),

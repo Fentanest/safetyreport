@@ -586,79 +586,55 @@ class _SetupScreenState extends State<SetupScreen> {
     Future<void> Function()? beforeApply,
   }) async {
     if (mounted) setState(() => _importing = true);
-    // beforeApply(계정 준비)는 적용 시도 전체에서 한 번만 돈다(다시 시도해도 다시 준비하지 않는다).
-    var accountPrepared = false;
-    Future<void> prepareOnce() async {
-      if (accountPrepared) return;
-      accountPrepared = true;
-      await beforeApply?.call();
-    }
-    // 티켓은 적용 직전에 민다(목적·원본 경로 확정 뒤). 일회용이라 적용 한 번에
-    // 한 장을 쓴다: '다시 시도'는 다시 확인해 새 티켓으로 한 번 더 적용한다.
-    // 취소·실패면 적용하지 않고 대기를 유지한다(kept). 입력 검사와 계정 준비는
-    // applyPending 안에서 티켓 확인 전에 돈다(검사에 걸리면 계정을 건드리지 않는다).
-    while (true) {
-      final pending = await PendingDbImportAction.read();
-      if (pending == null) {
-        // 대기가 없으면 적용 없이 none으로 끝난다(티켓을 쓰지 않는다).
-        return PendingDbImportAction.applyPending(
-          onFailure: (_, _) async => null,
-          ticket: null,
-        );
-      }
-      // D178: 과거 convert 저장은 티켓 확인 없이 거절한다(계정 준비·티켓 소모 없음) —
-      // 명시적 폐기(discard)까지 대기를 유지한다.
-      if (pending is ConvertServerDbAction) {
-        return PendingDbImportAction.applyPending(
-          onFailure: (action, error) async =>
-              _askImportFailure(action, error),
-          ticket: null,
-        );
-      }
-      final identity = _ownerIdentity;
-      ImportOwnerTicket? ticket;
-      String? note;
-      try {
-        ticket = await identity.verifyForImport(
-          // D178: 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 위에서 거절).
-          purpose: ImportPurpose.backupRestore,
-          sourcePath: pending.path,
-        );
-      } on LocalOwnerFailure catch (e) {
-        note = e.kind == LocalOwnerFailureKind.network
-            ? '카카오에 연결하지 못했어요. 다음 로그인에서 다시 시도해 주세요.'
-            : '자료 주인을 확인하지 못했어요. 다음 로그인에서 다시 시도해 주세요.';
-      }
-      if (ticket == null) {
-        if (mounted) {
-          showSrSnack(
-            context,
-            note ?? '카카오 로그인을 취소했어요. 다음 로그인에서 다시 시도해 주세요.',
-            kind: SrSnackKind.error,
+    // 순서(applyPending): 과거 convert 거절 → 입력 검사 → 계정 준비(한 번) →
+    // 카카오 확인(일회용 티켓) → 적용. 쓸 수 없는 입력은 카카오 확인을 묻기 전에
+    // 거절되고, 받을 수 있는 입력만 확인 뒤 그 티켓으로 적용한다. 티켓은 일회용이라
+    // '다시 시도'는 다시 확인해 새 티켓으로 한 번 더 적용한다.
+    // 확인을 취소·실패하면 적용하지 않고 대기를 유지한다(kept, 다음 로그인에서 다시).
+    var ownerUnconfirmed = false;
+    String? note;
+    // 확인자의 프로그램 오류(LocalOwnerFailure가 아닌 것)는 예전처럼 밖으로 올린다.
+    Object? verifyError;
+    return PendingDbImportAction.applyPending(
+      beforeApply: beforeApply,
+      ticketFor: (action) async {
+        ownerUnconfirmed = false;
+        note = null;
+        try {
+          final ticket = await _ownerIdentity.verifyForImport(
+            // D178: 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 앞에서 거절).
+            purpose: ImportPurpose.backupRestore,
+            sourcePath: action.path,
           );
+          if (ticket == null) ownerUnconfirmed = true;
+          return ticket;
+        } on LocalOwnerFailure catch (e) {
+          ownerUnconfirmed = true;
+          note = e.kind == LocalOwnerFailureKind.network
+              ? '카카오에 연결하지 못했어요. 다음 로그인에서 다시 시도해 주세요.'
+              : '자료 주인을 확인하지 못했어요. 다음 로그인에서 다시 시도해 주세요.';
+          return null;
+        } catch (e) {
+          verifyError = e;
+          rethrow;
         }
-        // 티켓이 없으면 적용은 진입에서 거절되고 대기는 남는다(kept).
-        return PendingDbImportAction.applyPending(
-          onFailure: (_, _) async => null,
-          ticket: null,
-        );
-      }
-      var retry = false;
-      final outcome = await PendingDbImportAction.applyPending(
-        beforeApply: prepareOnce,
-        ticket: ticket,
-        onFailure: (action, error) async {
-          final choice = await _askImportFailure(action, error);
-          if (choice == PendingDbImportFailureChoice.retry) {
-            // 같은 티켓은 다시 쓸 수 없다: 여기서 끝내고(대기 유지) 새로 확인한다.
-            retry = true;
-            return null;
+      },
+      onFailure: (action, error) async {
+        if (identical(error, verifyError)) throw error;
+        if (ownerUnconfirmed) {
+          // 티켓이 없어 진입에서 거절됐다: 묻지 않고 대기를 남긴다.
+          if (mounted) {
+            showSrSnack(
+              context,
+              note ?? '카카오 로그인을 취소했어요. 다음 로그인에서 다시 시도해 주세요.',
+              kind: SrSnackKind.error,
+            );
           }
-          return choice;
-        },
-      );
-      if (!retry) return outcome;
-    }
+          return null;
+        }
+        return _askImportFailure(action, error);
+      },
+    );
   }
 
   Future<PendingDbImportFailureChoice?> _askImportFailure(
