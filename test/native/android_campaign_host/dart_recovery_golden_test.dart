@@ -1,0 +1,109 @@
+// D221 D2 (RECOVERY-PLAN v2 §3.2): the android `dart_native` golden cases 46–56 of the control-only recovery,
+// executed through product entry points on the actual recovery host (AndroidRecoveryGoldenDriver).
+// Same convention as the int14 runner (dart_optlink_control_integration.dart): one test per case named
+// `caseNN <scenario>`; a step with no actual executor is markTestSkipped('NOT_IMPLEMENTED: …') with the missing
+// piece named, after every earlier step of that case was asserted — a skip is never a PASS. Unlike int14, every
+// expected value is read from contracts/campaign-control-v2/golden-transitions.json and compared here; the
+// driver never sees it. Without the host the cases report NOT_RUN.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../../support/control_v2_golden_driver.dart';
+import '../../support/recovery_golden_driver.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(sqfliteFfiInit);
+
+  final scenarios =
+      (loadControlV2Asset('golden-transitions.json')['scenarios'] as List)
+          .cast<Map<String, dynamic>>();
+  final recovery = [
+    for (final s in scenarios)
+      if (s['executor'] == 'dart_native' &&
+          (s['caseId'] as int) >= 46 &&
+          (s['caseId'] as int) <= 56 &&
+          (s['platforms'] as Map)['android']['mode'] == 'runtime')
+        s,
+  ];
+  Map<String, dynamic> scenario(int id) =>
+      recovery.firstWhere((s) => s['caseId'] == id);
+
+  bool notRun() {
+    final host = Platform.environment['SR_CONTROL_RECOVERY_HOST'];
+    if (host != null && File(host).existsSync()) return false;
+    markTestSkipped(
+      'NOT_RUN: SR_CONTROL_RECOVERY_HOST must name the actual recovery host',
+    );
+    return true;
+  }
+
+  void expectGolden(Map<String, Object?> actual, Map expected, String where) {
+    for (final e in expected.entries) {
+      expect(
+        actual[e.key],
+        e.value,
+        reason: '$where / ${e.key} (actual=$actual)',
+      );
+    }
+  }
+
+  test('the action table is exactly the contract recovery actions (46–56)', () {
+    expect(recovery.map((s) => s['caseId']), [46, 47, 49, 50, 52, 53, 54, 56]);
+    final actions = {
+      for (final s in recovery)
+        for (final step in s['steps'] as List) (step as Map)['action'],
+    };
+    expect(recoveryGoldenActions.keys.toSet(), actions);
+  });
+
+  for (final s in recovery) {
+    final id = s['caseId'] as int;
+    test('case$id ${s['name']}', () async {
+      if (notRun()) return;
+      final driver = AndroidRecoveryGoldenDriver();
+      addTearDown(driver.dispose);
+      await driver.reset((s['seed'] as Map).cast<String, dynamic>());
+      for (final step in (s['steps'] as List).cast<Map>()) {
+        final action = step['action'] as String;
+        final Map<String, Object?> actual;
+        try {
+          actual = await driver.act(
+            action,
+            (step['args'] as Map).cast<String, dynamic>(),
+          );
+        } on ControlV2GoldenNotImplemented catch (gap) {
+          markTestSkipped('NOT_IMPLEMENTED: $gap');
+          return;
+        }
+        expectGolden(actual, step['expect'] as Map, 'case$id $action');
+      }
+    }, timeout: const Timeout(Duration(minutes: 20)));
+  }
+
+  // case 47 per variant: each actual source fault on its own scenario, against the step's golden counts.
+  final matrix = (scenario(47)['steps'] as List).single as Map;
+  for (final fault
+      in ((matrix['args'] as Map)['faults'] as List).cast<String>()) {
+    test('case47 variant $fault', () async {
+      if (notRun()) return;
+      final driver = AndroidRecoveryGoldenDriver();
+      addTearDown(driver.dispose);
+      final Map<String, Object?> actual;
+      try {
+        actual = await driver.sourceFaultVariant(fault);
+      } on ControlV2GoldenNotImplemented catch (gap) {
+        markTestSkipped(
+          'NOT_IMPLEMENTED: $gap — '
+          '${AndroidRecoveryGoldenDriver.unsupportedSourceFaults[fault]}',
+        );
+        return;
+      }
+      final want = Map.of(matrix['expect'] as Map)
+        ..remove('testedVariantCount');
+      expectGolden(actual, want, 'case47 $fault');
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  }
+}

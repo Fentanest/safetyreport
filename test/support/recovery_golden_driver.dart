@@ -23,12 +23,17 @@ import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/wire.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:pointycastle/asn1.dart';
+import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'control_v2_golden_driver.dart';
 import 'recovery_host_generation.dart';
+import '../community/v3/upload_test.dart' as production;
 
 /// The action has no actual executor yet. [reason] is one of [RecoveryGoldenGap].
 final class ControlV2GoldenNotImplemented implements Exception {
@@ -49,6 +54,9 @@ enum RecoveryGoldenGap {
 
   /// The FLOW typed states/screens (F1, approved texts D273) are not in this tree.
   flowTypedStates,
+
+  /// No actual original-source construction for this variant yet (never imitated).
+  actualSourceConstruction,
 }
 
 /// Every action of the android dart_native recovery cases 46–56 and how this driver answers it. The skeleton
@@ -57,7 +65,7 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   // null = real handler in this driver.
   'recovery_corrupt_auxiliary_keep_actual_continuity': null,
   'recovery_original_source_verify_and_resume': null,
-  'recovery_inject_source_fault_matrix': RecoveryGoldenGap.nativeRecoveryPath,
+  'recovery_inject_source_fault_matrix': null,
   'recovery_load_actual_auth_pending_preparation':
       RecoveryGoldenGap.nativeRecoveryPath,
   'recovery_run_original_protected_preparation_and_finish':
@@ -109,7 +117,9 @@ final class _Wire {
 final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   Directory? _root;
   PathProviderPlatform? _previousPaths;
+  final _locked = <File>[];
   String? _d;
+  String? _originalEpoch;
   Map<String, Object?>? _before;
 
   Directory get root => _root ?? (throw StateError('reset_first'));
@@ -180,7 +190,12 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     if (previous != null) PathProviderPlatform.instance = previous;
     _previousPaths = null;
     _d = null;
+    _originalEpoch = null;
     _before = null;
+    for (final f in _locked) {
+      if (f.existsSync()) await Process.run('chmod', ['600', f.path]);
+    }
+    _locked.clear();
     final old = _root;
     _root = null;
     if (old != null && old.existsSync()) {
@@ -204,6 +219,9 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         (args['faults'] as List).cast<String>(),
       ),
       'recovery_original_source_verify_and_resume' => _verifyAndResume(),
+      'recovery_inject_source_fault_matrix' => _faultMatrix(
+        (args['faults'] as List).cast<String>(),
+      ),
       _ => throw StateError('handler_missing: $action'),
     };
   }
@@ -279,6 +297,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       return resources.dbUuid;
     });
     _before = await _snapshot();
+    _originalEpoch = (await _readControlRow())?['ledgerEpoch'] as String?;
     for (final fault in faults) {
       switch (fault) {
         case 'resource_json_invalid':
@@ -337,6 +356,312 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       // Diagnostics only (not golden keys).
       'probeRefusals': wire.probeRefusals,
     };
+  }
+
+  /// Case 47 variants this driver can build from actual original sources. The other contract variants have no
+  /// actual-source construction yet (reason in [unsupportedSourceFaults]); they are never imitated.
+  static const supportedSourceFaults = {
+    'uuid_missing',
+    'uuid_mismatch',
+    'auth_invalid',
+    'future_schema',
+    'source_read_failed',
+    'sequence_missing',
+    'duplicate_json_key',
+    'missing_required_control_field',
+    'unexpected_control_id',
+    'authority_required_but_absent',
+    'malformed_meta',
+    'local_read_failed',
+  };
+  static const unsupportedSourceFaults = {
+    'ack_mismatch':
+        'no actual retained ACK/reference shape is fixed that the UPLOAD frozen validator rejects while the rest '
+        'of the snapshot stays coherent',
+    'sequence_regressed':
+        'the host has no real producer that leaves the existing attestation sequence below the retained frozen '
+        'max (writing a sequence file by hand would be native seed injection)',
+    'actual_close_failed':
+        'no way to make the real SQLite close of the inspection fail on an actual file',
+    'wal_only_latest_target':
+        'no actual producer that leaves the latest committed target only in an un-checkpointed WAL of the '
+        'control family from a test process',
+  };
+
+  /// Case 47: every listed variant on its own fresh scenario (control-only original + one actual source fault),
+  /// then a new app process runs the product bootstrap. A variant without an actual construction is a
+  /// NOT_IMPLEMENTED for the whole step, never a guessed count.
+  Future<Map<String, Object?>> _faultMatrix(List<String> faults) async {
+    final missing = faults.where((f) => !supportedSourceFaults.contains(f));
+    if (missing.isNotEmpty) {
+      throw ControlV2GoldenNotImplemented(
+        'recovery_inject_source_fault_matrix(${missing.join(',')})',
+        RecoveryGoldenGap.actualSourceConstruction,
+      );
+    }
+    var tested = 0, approvals = 0, fresh = 0;
+    var preserved = true;
+    for (final fault in faults) {
+      final r = await sourceFaultVariant(fault);
+      tested++;
+      approvals += r['approvalCount'] as int;
+      fresh += r['freshLedgerCount'] as int;
+      preserved = preserved && r['originalBytesPreserved'] == true;
+    }
+    return {
+      'testedVariantCount': tested,
+      'approvalCount': approvals,
+      'freshLedgerCount': fresh,
+      'originalBytesPreserved': preserved,
+    };
+  }
+
+  /// One case 47 variant on a fresh scenario, measured.
+  Future<Map<String, Object?>> sourceFaultVariant(String fault) async {
+    if (!supportedSourceFaults.contains(fault)) {
+      throw ControlV2GoldenNotImplemented(
+        'recovery_inject_source_fault_matrix($fault)',
+        RecoveryGoldenGap.actualSourceConstruction,
+      );
+    }
+    await reset(const {});
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    await _injectSourceFault(fault);
+    final originals = _familyBytes();
+    final failure = await _generation((host, wire) async {
+      try {
+        await AuthCommitFenceBindings.productBootstrap!();
+        return null;
+      } catch (error) {
+        return error;
+      } finally {
+        lastRecoveryWire = [
+          for (final r in wire.recoveryReplies)
+            '${r['state']}/${r['phase']}/${r['reason']}',
+        ];
+        _approvedReplies = wire.recoveryReplies
+            .where((r) => r['state'] == 'recovered')
+            .length;
+      }
+    });
+    for (final f in _locked) {
+      await Process.run('chmod', ['600', f.path]);
+    }
+    _locked.clear();
+    Map<String, Object?>? control;
+    try {
+      control = await _readControlRow();
+    } catch (_) {
+      control = null;
+    }
+    final gate = control?['recoveryGatePhase'];
+    final freshLedger =
+        control != null &&
+        control['ledgerEpoch'] != _originalEpoch &&
+        (control['recoveryCandidate'] is! Map || gate == 'approved');
+    return {
+      'approvalCount': _approvedReplies + (gate == 'approved' ? 1 : 0),
+      'freshLedgerCount': freshLedger ? 1 : 0,
+      'originalBytesPreserved': _bytesPreserved(originals),
+      // Diagnostics only: what the product reported.
+      'failure': failure is ControlRecoveryInstallationWait
+          ? '${failure.code}:${failure.outcome}'
+          : failure?.toString(),
+      'recoveryWire': lastRecoveryWire,
+    };
+  }
+
+  var _approvedReplies = 0;
+
+  /// The recoverControl replies of the last product generation (state/phase/reason), for diagnostics.
+  List<String> lastRecoveryWire = const [];
+
+  Future<void> _injectSourceFault(String fault) async {
+    Future<void> community(Future<void> Function(Database db) body) async {
+      final db = await databaseFactoryFfi.openDatabase(
+        communityPath,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      try {
+        await body(db);
+        await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      } finally {
+        await db.close();
+      }
+    }
+
+    Future<void> controlBody(
+      String Function(String body) change, {
+      String? id,
+    }) => _withControl((db) async {
+      final row = (await db.rawQuery(
+        "SELECT body FROM control WHERE id='1'",
+      )).single;
+      await db.update('control', {
+        'body': change(row['body'] as String),
+        'id': ?id,
+      }, where: "id='1'");
+    });
+
+    Future<void> lock(String path) async {
+      final f = File(path);
+      _locked.add(f);
+      final r = await Process.run('chmod', ['000', path]);
+      if (r.exitCode != 0) throw StateError('chmod_failed: ${r.stderr}');
+    }
+
+    switch (fault) {
+      case 'uuid_missing':
+        await community(
+          (db) =>
+              db.delete('meta', where: 'key=?', whereArgs: ['db_incarnation']),
+        );
+      case 'uuid_mismatch':
+        await community(
+          (db) => db.update(
+            'meta',
+            {'value': '12121212-1212-4121-8121-121212121212'},
+            where: 'key=?',
+            whereArgs: ['db_incarnation'],
+          ),
+        );
+      case 'auth_invalid':
+        await community((db) async {
+          await db.execute(AuthCommitFence.schema);
+          await db.insert('auth_authority', {
+            'id': 1,
+            'format_version': 2,
+            'db_incarnation': _d,
+            'auth_generation': 1,
+            'phase': 'stable',
+            'owner_id': 'owner-1',
+            'login_instance': 'login-1',
+          });
+        });
+      case 'future_schema':
+        await community(
+          (db) => db.insert('meta', {
+            'key': 'schema_version',
+            'value': '${communityStoreSchemaVersion + 1}',
+          }, conflictAlgorithm: ConflictAlgorithm.replace),
+        );
+      case 'source_read_failed':
+        await lock(communityPath);
+      case 'sequence_missing':
+        // A retained signed frozen batch whose session has no existing native sequence on this host.
+        await community((db) async {
+          final state = SqlV3State(db, 'original-scope');
+          await state.initialize();
+          final body = await _signedBatch();
+          await state.write(
+            'batch:${(body['events'] as List).first['event_id']}',
+            body,
+          );
+        });
+      case 'duplicate_json_key':
+        await controlBody((b) => '{"schemaVersion":0,${b.substring(1)}');
+      case 'missing_required_control_field':
+        await controlBody((b) {
+          final m = (jsonDecode(b) as Map)..remove('nextSeq');
+          return jsonEncode(m);
+        });
+      case 'unexpected_control_id':
+        await controlBody((b) => b, id: '2');
+      case 'authority_required_but_absent':
+        await community((db) async {
+          await db.execute(
+            '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+            id INTEGER PRIMARY KEY CHECK(id=1),producer_version INTEGER NOT NULL,
+            db_incarnation TEXT NOT NULL,auth_generation INTEGER NOT NULL,
+            operation_id TEXT NOT NULL,descriptor TEXT NOT NULL)''',
+          );
+          await db.insert('auth_transition_preparation', {
+            'id': 1,
+            'producer_version': 1,
+            'db_incarnation': _d,
+            'auth_generation': 1,
+            'operation_id': 'op-prepared',
+            'descriptor': '{}',
+          });
+        });
+      case 'malformed_meta':
+        await community(
+          (db) => db.insert('meta', {
+            'key': 'access_denial_revision_v1',
+            'value': 'not-a-revision',
+          }, conflictAlgorithm: ConflictAlgorithm.replace),
+        );
+      case 'local_read_failed':
+        await lock(await LocalDbService.getDbPath());
+      default:
+        throw ArgumentError.value(fault, 'fault');
+    }
+  }
+
+  /// Original control family bytes (main and a non-empty WAL) at the moment the fault is in place.
+  Map<String, List<int>> _familyBytes() => {
+    for (final suffix in ['', '-wal'])
+      if (File('${controlFile.path}$suffix').existsSync() &&
+          File('${controlFile.path}$suffix').lengthSync() > 0)
+        suffix: File('${controlFile.path}$suffix').readAsBytesSync(),
+  };
+
+  /// Each original part is still byte-identical, either at its own name or as an archived `.corrupt.<op>` part.
+  bool _bytesPreserved(Map<String, List<int>> originals) {
+    bool same(List<int> a, List<int> b) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) return false;
+      }
+      return true;
+    }
+
+    for (final MapEntry(key: suffix, value: bytes) in originals.entries) {
+      final candidates = [
+        File('${controlFile.path}$suffix'),
+        for (final e in directory.listSync())
+          if (e is File &&
+              e.uri.pathSegments.last.startsWith(
+                'campaign_control_v1.db$suffix.corrupt.',
+              ))
+            e,
+      ];
+      if (!candidates.any(
+        (f) => f.existsSync() && same(f.readAsBytesSync(), bytes),
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<Map<String, Object?>> _signedBatch() async {
+    final domain = ECDomainParameters('prime256v1');
+    final signer = ECDSASigner(SHA256Digest(), HMac(SHA256Digest(), 64))
+      ..init(true, PrivateKeyParameter(ECPrivateKey(BigInt.one, domain)));
+    final result = await signV3Batch(
+      v3Envelope(
+        session: production.issued(),
+        events: [
+          {
+            ...production.input(),
+            'event_id': '00000000-0000-4000-8000-000000000047',
+            'source_revision': 1,
+          },
+        ],
+        sequence: 12,
+        runId: 'synthetic-run',
+        version: '2.7.6',
+        trigger: 'sync',
+      ),
+      (bytes) async {
+        final sig = signer.generateSignature(bytes) as ECSignature;
+        return ASN1Sequence(
+          elements: [ASN1Integer(sig.r), ASN1Integer(sig.s)],
+        ).encode();
+      },
+    );
+    return result.body;
   }
 
   /// D, the frozen v3 client state and the personal DB rows, read directly from the files.
