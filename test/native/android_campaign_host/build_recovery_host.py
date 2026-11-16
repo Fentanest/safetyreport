@@ -49,9 +49,11 @@ with zipfile.ZipFile(jar, 'w', zipfile.ZIP_DEFLATED) as archive:
     archive.writestr('META-INF/campaign-host-sources.json', json.dumps(dict(version=1,sources=fingerprints),sort_keys=True))
 (OUT / 'build-manifest.json').write_text(json.dumps(dict(version=1,sources=fingerprints,jarSha256=hashlib.sha256(jar.read_bytes()).hexdigest()),indent=2)+'\n')
 java = str(Path(os.environ['JAVA_HOME']) / 'bin/java')
+# Robolectric resolves its android-all jar the way the Gradle unit tests do (local Maven repo, fetched if absent),
+# not from a hand-filled offline directory.
 cp = str(jar) + os.pathsep + classpath.read_text()
 launcher = OUT / 'campaign-recovery-host'
-command = [java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-Drobolectric.offline=true','-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric','-cp',cp,'com.fentanest.community_attestation.ControlRecoveryNativeHostMain']
+command = [java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',cp,'com.fentanest.community_attestation.ControlRecoveryNativeHostMain']
 launcher.write_text('#!/usr/bin/env python3\nimport os,sys\n' + 'target=os.path.abspath(sys.argv[1])\n' + 'os.chdir(' + repr(str(ROOT / 'packages/community_attestation/android')) + ')\n' + 'command=' + repr(command) + '+[target,' + repr(str(OUT)) + ']\nos.execv(command[0],command)\n')
 launcher.chmod(0o755)
 print(launcher)
