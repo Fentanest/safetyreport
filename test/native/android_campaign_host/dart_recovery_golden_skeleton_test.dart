@@ -14,6 +14,7 @@ import '../../support/control_v2_golden_driver.dart';
 import '../../support/recovery_golden_driver.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(sqfliteFfiInit);
 
   final scenarios =
@@ -42,7 +43,7 @@ void main() {
     addTearDown(driver.dispose);
     await driver.reset(const {});
     await expectLater(
-      driver.act('recovery_original_source_verify_and_resume', const {}),
+      driver.act('recovery_inject_source_fault_matrix', const {}),
       throwsA(
         isA<ControlV2GoldenNotImplemented>().having(
           (e) => e.reason,
@@ -90,5 +91,31 @@ void main() {
         await db.close();
       }
     },
+  );
+
+  test(
+    'case 46 on the actual host: product bootstrap recovers the control-only family (§3.3-1)',
+    () async {
+      final steps =
+          (recovery.firstWhere((s) => s['caseId'] == 46)['steps'] as List)
+              .cast<Map>();
+      final driver = AndroidRecoveryGoldenDriver();
+      addTearDown(driver.dispose);
+      await driver.reset(const {});
+      for (final step in steps) {
+        final actual = await driver.act(
+          step['action'] as String,
+          (step['args'] as Map).cast<String, dynamic>(),
+        );
+        for (final expected in (step['expect'] as Map).entries) {
+          expect(
+            actual[expected.key],
+            expected.value,
+            reason: '${step['action']} / ${expected.key} (actual=$actual)',
+          );
+        }
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
   );
 }

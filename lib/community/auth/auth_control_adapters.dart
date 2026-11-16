@@ -943,6 +943,7 @@ Future<void> _recoverControlOnly(
   CampaignControlClient client,
   ControlRecoveryReply observation,
   Future<CommunityStore> Function() open,
+  String? creationScopeRoot,
 ) async {
   final continuation = _ProductRecoveryContinuation(client, open);
   final ControlRecoveryOutcome outcome;
@@ -951,6 +952,7 @@ Future<void> _recoverControlOnly(
       transport: client.transport,
       communityPath: p.join(await getDatabasesPath(), communityStoreFileName),
       continuation: continuation,
+      scopeRoot: creationScopeRoot,
     ).run(observation);
   } on ControlV2NativeError catch (error) {
     throw AuthControlInstallationWait('native_${error.code}', error);
@@ -962,6 +964,11 @@ Future<void> _recoverControlOnly(
 
 void registerM1fAuthProduct({
   required Future<CommunityStore?> Function() openStore,
+
+  /// The creation-scope root the store from [openStore] uses (tests pass the explicit root they open the store
+  /// with, like `CommunityStore.open(scopeRoot:)`; the product passes none = the platform no-backup root). The
+  /// control-only source reads its program record there without opening the store (D221 §1.3).
+  String? creationScopeRoot,
 }) {
   AuthCommitFenceBindings.productBootstrap = () async {
     try {
@@ -1015,7 +1022,12 @@ void registerM1fAuthProduct({
           case NativeControlRecoveryRequired(:final observation):
             // A damaged control-only family: the private source verifies the original records first. It never
             // opens CommunityStore (no migration/loader before verification, §1.3).
-            await _recoverControlOnly(client, observation, open);
+            await _recoverControlOnly(
+              client,
+              observation,
+              open,
+              creationScopeRoot,
+            );
           case NativeAdoptionRequired():
             // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
             await adoptionStep(
