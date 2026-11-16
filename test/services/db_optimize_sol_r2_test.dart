@@ -236,17 +236,10 @@ void main() {
       throwsA(anything),
     );
     expect(calls, 1);
-    final serverTicket = await freshTicketForTest(
-      probe.path,
-      purpose: ImportPurpose.serverImport,
-    );
+    // D178: 은퇴한 서버 DB 입력은 늘 거절하지만 같은 종료(finally)에서 훅을 부른다.
     await expectLater(
-      LocalDbService.importFromServerDb(
-        '/nonexistent/sol_r2_server.db',
-        ticket: serverTicket,
-        scopeRoot: '${tempDbDir.path}/scope',
-      ),
-      throwsA(anything),
+      LocalDbService.importFromServerDb('/nonexistent/sol_r2_server.db'),
+      throwsA(isA<BackupInputException>()),
     );
     expect(calls, 2);
   });

@@ -52,15 +52,17 @@ void main() {
     final directory = await PrivateFiles.preparedImportsDirectory();
     input = File('${directory.path}/server_db_123.db')
       ..writeAsStringSync('complete download');
+    PendingDbImportAction.validateOverride = (_) async {};
     PendingDbImportAction.applyOverride = (_) async => 'applied';
   });
   tearDown(() {
     PendingDbImportAction.applyOverride = null;
+    PendingDbImportAction.validateOverride = null;
     PathProviderPlatform.instance = oldPaths;
     root.deleteSync(recursive: true);
   });
   test('applied import deletes only the app-owned preparation', () async {
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     final outcome = await PendingDbImportAction.applyPending(
       ticket: const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
@@ -85,7 +87,7 @@ void main() {
       () async {
         SharedPreferencesStorePlatform.instance = _FailingPrefs(throws);
         await expectLater(
-          PendingDbImportAction.save(ConvertServerDbAction(input.path)),
+          PendingDbImportAction.save(CopyMobileBackupAction(input.path)),
           throwsStateError,
         );
         expect(input.existsSync(), isFalse);
@@ -93,7 +95,7 @@ void main() {
     );
   }
   test('cancelled handoff cleans input but retry keeps it', () async {
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
@@ -153,7 +155,7 @@ void main() {
         'sha256': sha256.convert(input.readAsBytesSync()).toString(),
       }),
     );
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     await PreparedDbImports.sweepCompleted();
     expect(input.existsSync(), isTrue);
     input.writeAsStringSync('changed');
@@ -168,7 +170,7 @@ void main() {
     File(
       '${databases.path}/standalone_reports.db.exchange.json',
     ).writeAsStringSync('unknown');
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     await PendingDbImportAction.applyPending(ticket: const _LifetimeTestTicket(), onFailure: (_, _) async => null);
     expect(input.existsSync(), isTrue);
   });

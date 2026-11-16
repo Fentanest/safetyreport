@@ -84,15 +84,19 @@ void main() {
       attempts = 0;
       failUntil = 0;
       SharedPreferences.setMockInitialValues({
-        AppPrefsKeys.pendingDbImport: 'convert:/tmp/server_db_1.db',
+        AppPrefsKeys.pendingDbImport: 'copy:/tmp/backup_1.db',
       });
+      PendingDbImportAction.validateOverride = (_) async {};
       PendingDbImportAction.applyOverride = (action) async {
         attempts++;
         if (attempts <= failUntil) throw Exception('disk full');
         return 'ok ${action.path}';
       };
     });
-    tearDown(() => PendingDbImportAction.applyOverride = null);
+    tearDown(() {
+      PendingDbImportAction.applyOverride = null;
+      PendingDbImportAction.validateOverride = null;
+    });
 
     Future<String?> stored() async => (await SharedPreferences.getInstance())
         .getString(AppPrefsKeys.pendingDbImport);
@@ -122,7 +126,7 @@ void main() {
       expect(errors.single, isA<ForeignDatabaseException>());
       expect(outcome.status, PendingDbImportStatus.kept);
       expect(outcome.error, isA<ForeignDatabaseException>());
-      expect(await stored(), 'convert:/tmp/server_db_1.db');
+      expect(await stored(), 'copy:/tmp/backup_1.db');
     });
 
     test('success removes the action', () async {
@@ -131,7 +135,7 @@ void main() {
         onFailure: (_, _) async => fail('no failure expected'),
       );
       expect(outcome.status, PendingDbImportStatus.applied);
-      expect(outcome.message, 'ok /tmp/server_db_1.db');
+      expect(outcome.message, 'ok /tmp/backup_1.db');
       expect(await stored(), isNull);
     });
 
@@ -142,12 +146,12 @@ void main() {
         ticket: const _UnitTestTicket(),
         onFailure: (action, error) async {
           asked.add(await stored());
-          expect(action.path, '/tmp/server_db_1.db');
+          expect(action.path, '/tmp/backup_1.db');
           expect('$error', contains('disk full'));
           return PendingDbImportFailureChoice.retry;
         },
       );
-      expect(asked, ['convert:/tmp/server_db_1.db']);
+      expect(asked, ['copy:/tmp/backup_1.db']);
       expect(attempts, 2);
       expect(outcome.status, PendingDbImportStatus.applied);
       expect(await stored(), isNull);
@@ -160,7 +164,7 @@ void main() {
         onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
       );
       expect(outcome.status, PendingDbImportStatus.discarded);
-      expect(outcome.action?.path, '/tmp/server_db_1.db');
+      expect(outcome.action?.path, '/tmp/backup_1.db');
       expect(await stored(), isNull);
     });
 
@@ -171,7 +175,7 @@ void main() {
         onFailure: (_, _) async => null,
       );
       expect(outcome.status, PendingDbImportStatus.kept);
-      expect(await stored(), 'convert:/tmp/server_db_1.db');
+      expect(await stored(), 'copy:/tmp/backup_1.db');
     });
 
     test('does not remove a newer action saved meanwhile', () async {
@@ -188,4 +192,48 @@ void main() {
       expect(await stored(), 'copy:/tmp/newer.db');
     });
   });
+  test(
+    'D178 stored convert is refused before account preparation and is kept until explicit discard',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.pendingDbImport: 'convert:/not-opened.db',
+      });
+      var prepared = 0, applied = 0;
+      PendingDbImportAction.applyOverride = (_) async {
+        applied++;
+        return null;
+      };
+      addTearDown(() => PendingDbImportAction.applyOverride = null);
+      // 유효한 티켓을 들고 와도 과거 convert는 계정 준비·적용 전에 거절된다.
+      final kept = await PendingDbImportAction.applyPending(
+        ticket: const _UnitTestTicket(),
+        beforeApply: () async {
+          prepared++;
+        },
+        onFailure: (_, error) async {
+          expect(error, isA<BackupInputException>());
+          return null;
+        },
+      );
+      expect(kept.status, PendingDbImportStatus.kept);
+      expect(prepared, 0);
+      expect(applied, 0);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(AppPrefsKeys.pendingDbImport),
+        'convert:/not-opened.db',
+      );
+      final discarded = await PendingDbImportAction.applyPending(
+        ticket: const _UnitTestTicket(),
+        beforeApply: () async {
+          prepared++;
+        },
+        onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
+      );
+      expect(discarded.status, PendingDbImportStatus.discarded);
+      expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
+      expect(prepared, 0);
+      expect(applied, 0);
+    },
+  );
 }

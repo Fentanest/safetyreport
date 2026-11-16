@@ -1,10 +1,11 @@
-// SQ-B03: Client → Standalone 전환의 대기 DB 가져오기.
+// SQ-B03: 대기 DB 가져오기(설정에서 고른 앱 백업 복원을 로그인 직후 적용).
 // - 가져오기가 끝나기(또는 사용자가 버리기 전)까지 Standalone 모드를 켜지 않는다(동기화·drain·초기화가 빈 DB 에 먼저 쓰지 않게).
 // - 실패하면 대기 작업을 남기고 "다시 시도 / 버리기"를 묻는다. 받은 파일 위치를 보여 준다.
 // - 성공하거나 사용자가 버렸을 때만 대기 작업을 지운다.
 //
-// 가져오기는 실제 적용 경로로 시험한다(적용 함수 대체 없음): 실제 서버 DB 파일,
-// 실제 확인자(가짜 카카오 뒷면)가 민 일회용 티켓, 실제 LocalDbService 가져오기.
+// 가져오기는 실제 적용 경로로 시험한다(적용 함수 대체 없음): 실제 앱 백업 파일
+// (D178 뒤 남은 입력), 실제 확인자(가짜 카카오 뒷면)가 민 일회용 티켓, 실제
+// LocalDbService 복원. 과거 PC DB 변환 대기(convert:)는 확인·계정 준비 전에 거절된다.
 // 화면이 민 티켓을 적용에 넘겨야 성공하고, '다시 시도'는 다시 확인해 새 티켓으로
 // 한 번 더 들어가야 성공한다(티켓은 일회용이고 거절된 티켓은 다시 거절된다).
 import 'dart:async';
@@ -28,10 +29,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
 import '../support/selfhost_client_fixture.dart';
-import '../support/server_db_fixture.dart';
 
 late String _path;
 late Directory _fixtureDir;
+
+/// 앱 백업 원본(주인 = 지금 로그인한 시험 계정, 신고 1건). 시험마다 복사해 쓴다.
+late String _templateBackup;
 
 class _RecordingProvider extends ReportProvider {
   _RecordingProvider(this.events);
@@ -122,9 +125,27 @@ void main() {
   late Directory dbDir;
   useTestKakaoAccount();
 
+  late Directory templateDir;
+
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    // 앱 백업 원본은 따로 만든 개인 DB에서 내보낸다(시험 DB 폴더와 분리).
+    SharedPreferences.setMockInitialValues({});
+    templateDir = await Directory.systemTemp.createTemp('setup-import-template-');
+    await databaseFactory.setDatabasesPath(templateDir.path);
+    final live = await LocalDbService.db;
+    await stampOwner(live);
+    await live.insert('reports', {
+      'ID': 's1',
+      '신고번호': 'SPP-1',
+      '신고명': '가져온 신고',
+      '위반장소': '서울',
+      'category': 'traffic',
+    });
+    _templateBackup = '${templateDir.path}/backup_template.db';
+    await LocalDbService.exportBackup(_templateBackup);
+    await LocalDbService.closeDb();
     dbDir = await Directory.systemTemp.createTemp('setup-import-db-');
     await databaseFactory.setDatabasesPath(dbDir.path);
   });
@@ -132,26 +153,18 @@ void main() {
   tearDownAll(() async {
     await LocalDbService.closeDb();
     dbDir.deleteSync(recursive: true);
+    templateDir.deleteSync(recursive: true);
   });
 
   setUp(() async {
     events = [];
     _seen.clear();
-    // 실제 서버 DB 파일(주인 = 지금 로그인한 시험 계정, 신고 1건).
+    // 실제 앱 백업 파일(주인 = 지금 로그인한 시험 계정, 신고 1건).
     _fixtureDir = Directory.systemTemp.createTempSync('setup-import-');
-    _path = '${_fixtureDir.path}/server_db_1.db';
-    final server = await openServerSchemaDb(_path);
-    await stampOwner(server, table: 'mysafety_sync_meta');
-    await insertServerReport(server, {
-      'ID': 's1',
-      '신고번호': 'SPP-1',
-      '신고명': '가져온 신고',
-      '위반장소': '서울',
-      'category': 'traffic',
-    });
-    await server.close();
+    _path = '${_fixtureDir.path}/backup_1.db';
+    File(_templateBackup).copySync(_path);
     SharedPreferences.setMockInitialValues({
-      AppPrefsKeys.pendingDbImport: 'convert:$_path',
+      AppPrefsKeys.pendingDbImport: 'copy:$_path',
     });
     SetupScreen.standaloneLoginOverride = (u, p) async => events.add('login');
     var owner = false;
@@ -334,7 +347,7 @@ void main() {
     expect(events, ['login', 'verify-account', 'activate:user']);
     expect(identity.importVerifies, 1, reason: '가져오기 직전에 한 번 확인한다');
     expect(await pendingRaw(), isNull);
-    expect(_sawText('서버 DB 변환 완료'), isTrue);
+    expect(_sawText('백업을 복원했어요.'), isTrue);
     expect(await importedNames(tester), ['가져온 신고']);
   });
 
@@ -348,7 +361,7 @@ void main() {
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
     expect(find.textContaining(_path), findsOneWidget);
     expect(events, ['login', 'verify-account'], reason: '가져오기 전에는 모드를 켜지 않는다');
-    expect(await pendingRaw(), 'convert:$_path', reason: '실패하면 지우지 않는다');
+    expect(await pendingRaw(), 'copy:$_path', reason: '실패하면 지우지 않는다');
 
     // 뒤로가기로 닫히지 않는다(결정 없이 모드가 켜지면 안 된다).
     await tester.binding.handlePopRoute();
@@ -381,8 +394,10 @@ void main() {
     expect(identity.importVerifies, 1);
     expect(_sawText('카카오 로그인을 취소했어요'), isTrue);
     expect(find.text('DB 가져오기 실패'), findsNothing, reason: '적용에 들어가지 않는다');
-    expect(events, ['login', 'verify-account'], reason: '모드를 켜지 않는다');
-    expect(await pendingRaw(), 'convert:$_path', reason: '대기는 남긴다');
+    // 적용에 들어가지 않으므로 계정 준비도 하지 않는다(입력 검사 → 계정 준비 →
+    // 적용 순서는 티켓이 있을 때만 돈다). 모드도 켜지 않는다.
+    expect(events, ['login'], reason: '계정 준비·모드 켜기 없음');
+    expect(await pendingRaw(), 'copy:$_path', reason: '대기는 남긴다');
     expect(await importedNames(tester), isEmpty, reason: '가져오기 0');
 
     // 다음 로그인: 가져오기 직전에 다시 확인해 새 티켓으로 한 번 적용한다.
@@ -398,21 +413,44 @@ void main() {
     expect(await importedNames(tester), ['가져온 신고']);
   });
 
-  testWidgets('discard removes the action, keeps the downloaded file path in '
-      'the notice and starts with an empty DB', (tester) async {
+  testWidgets('discard removes the action, says the backup was not imported '
+      'and starts with an empty DB', (tester) async {
     final identity = _ImportOwner()..wrongPurposeFirst = 99;
     await login(tester, identity);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
-    await tester.tap(find.text('버리고 빈 DB로 시작'));
+    await tester.tap(find.text('가져오지 않고 계속'));
     await settle(tester);
 
     expect(identity.importVerifies, 1, reason: '버리면 다시 확인하지 않는다');
     expect(events, ['login', 'verify-account', 'activate:user']);
     expect(await pendingRaw(), isNull);
-    expect(find.textContaining(_path), findsOneWidget, reason: '받은 파일 위치 안내');
+    expect(find.text('선택한 백업을 가져오지 않고 계속해요.'), findsOneWidget);
     expect(await importedNames(tester), isEmpty);
   });
+
+  testWidgets(
+    'D178 legacy convert refusal comes before Kakao import verification, '
+    'account preparation and initialization confirmation',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.pendingDbImport: 'convert:$_path',
+      });
+      final identity = _ImportOwner();
+      await login(tester, identity);
+      expect(events, ['login']);
+      expect(identity.importVerifies, 0, reason: '거절할 입력으로 카카오 확인을 묻지 않는다');
+      expect(find.text('이 앱에서 만든 백업 파일만 가져올 수 있어요.'), findsOneWidget);
+      expect(find.text('DB 가져오기 실패'), findsOneWidget);
+      expect(await pendingRaw(), 'convert:$_path');
+      await tester.tap(find.text('가져오지 않고 계속'));
+      await settle(tester);
+      expect(events, ['login', 'activate:user']);
+      expect(identity.importVerifies, 0);
+      expect(await pendingRaw(), isNull);
+      expect(await importedNames(tester), isEmpty, reason: '변환·복원 없음');
+    },
+  );
 
   // SQ-B09: 서버 연결 확인 중 화면을 닫으면 응답 뒤 setState 하지 않는다.
   testWidgets('SQ-B09 leaving the server setup during the connection check '
@@ -467,7 +505,7 @@ void main() {
     );
   });
 
-  testWidgets('Demo asks before dropping a pending PC DB import', (
+  testWidgets('Demo asks before dropping a pending backup import', (
     tester,
   ) async {
     final provider = _RecordingProvider(events);
@@ -484,13 +522,13 @@ void main() {
     await tester.tap(find.text('Demo 보기'));
     await settle(tester);
 
-    expect(find.text('서버 DB 가져오기 취소'), findsOneWidget);
+    expect(find.text('백업 가져오기 취소'), findsOneWidget);
     expect(find.textContaining('필요 없어진 앱 사본은 정리하고'), findsOneWidget);
     await tester.tap(find.text('돌아가기'));
     await settle(tester);
 
-    expect(find.text('서버 DB 가져오기 취소'), findsNothing);
+    expect(find.text('백업 가져오기 취소'), findsNothing);
     expect(events, isEmpty, reason: 'Demo 로 들어가지 않는다');
-    expect(await pendingRaw(), 'convert:$_path', reason: '돌아가면 가져오기를 남긴다');
+    expect(await pendingRaw(), 'copy:$_path', reason: '돌아가면 가져오기를 남긴다');
   });
 }

@@ -12,7 +12,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
-import '../support/server_db_fixture.dart';
 import '../support/default_community_store.dart';
 
 void main() {
@@ -40,20 +39,28 @@ void main() {
   DirectKakaoOwner owner(FakeDirectKakaoBackend backend) =>
       DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
 
-  Future<String> serverDb(String name) async {
+  /// 이 앱의 백업(주인 = 시험 계정, 신고 1건 이름 [name]).
+  Future<String> appBackup(String name) async {
     final path = '${dir.path}/$name.db';
-    final db = await openServerSchemaDb(path);
-    await stampOwner(db, table: 'mysafety_sync_meta');
-    await insertServerReport(db, {
+    final db = await LocalDbService.db;
+    await db.delete('reports');
+    await stampOwner(db);
+    await db.insert('reports', {
       'ID': 's1',
       '신고번호': 'SPP-1',
       '신고명': name,
       '위반장소': '서울',
       'category': 'traffic',
     });
-    await db.close();
+    await LocalDbService.exportBackup(path);
     return path;
   }
+
+  Future<String?> reportName() async => (await (await LocalDbService.db).query(
+    'reports',
+    where: 'ID = ?',
+    whereArgs: ['s1'],
+  )).singleOrNull?['신고명'] as String?;
 
   test('cancelled verify issues no ticket', () async {
     final backend = FakeDirectKakaoBackend()
@@ -85,15 +92,21 @@ void main() {
     );
   });
 
-  test('one ticket is spent by a single entry', () async {    final path = await serverDb('once');
-    final ticket = await freshTicketForTest(path);
-    expect(
-      await LocalDbService.importFromServerDb(path, ticket: ticket),
-      greaterThan(0),
+  // D178 뒤 남은 진입(앱 백업 복원)으로 1회 소모를 값으로 단언한다.
+  test('one ticket is spent by a single entry', () async {
+    final once = await appBackup('once');
+    final ticket = await freshTicketForTest(
+      once,
+      purpose: ImportPurpose.backupRestore,
     );
+    await LocalDbService.replaceFromBackup(once, ticket: ticket);
+    expect(await reportName(), 'once');
+    // 같은 파일·같은 티켓으로 다시 들어오면 소모된 티켓이라 거절된다(적용되면 이름이 되돌아간다).
+    await (await LocalDbService.db).update('reports', {'신고명': 'changed'});
     await expectLater(
-      LocalDbService.importFromServerDb(path, ticket: ticket),
+      LocalDbService.replaceFromBackup(once, ticket: ticket),
       throwsA(isA<ForeignDatabaseException>()),
     );
+    expect(await reportName(), 'changed');
   });
 }
