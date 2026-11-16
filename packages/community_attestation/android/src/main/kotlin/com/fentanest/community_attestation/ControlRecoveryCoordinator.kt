@@ -67,18 +67,25 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         if(failure!=null)return reply(session)
         if(binding!=null || idle)return reply(session)
         // K: pin the original intake first (first open/probe wins, never recomputed).
-        val pin:OriginAuditPin
+        // No pin for a mint-pending row (schema-1 continuity without the measured
+        // fingerprint): the first current-native open still has to write it in the
+        // same transaction as its upgrade, and a no-fingerprint verdict is never
+        // proof. The live capture is still returned in this reply; the pin lands
+        // once get() mints the fingerprint (pre-open heads carried over).
+        val pin:OriginAuditPin?
         var freshProbe:RecoveryProbeResult?=null
         try {
             val existing=originAudit.load()
-            if(existing!=null)pin=existing
+            if(existing!=null) {pin=existing;originalAudit=existing.audit}
             else {
                 val probe=ControlRecoveryProbe(io).inspect()
-                pin=originAudit.store(OriginAuditPin(ControlRecoveryInventory(app,io,probe).capture().also {it.intake()},probe.legacyRow))
                 freshProbe=probe
+                val audit=ControlRecoveryInventory(app,io,probe).capture().also {it.intake()}
+                pin=if(mintPending(probe))null
+                else originAudit.store(OriginAuditPin(audit,probe.legacyRow))
+                originalAudit=pin?.audit ?: audit
             }
         }catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.STORAGE_IO,mapControlError=false);return reply(session)}
-        originalAudit=pin.audit
         if(published()!=null) {
             // An already published ordinary instance can only be observed, never rebuilt in this process.
             try {published()!!.recoveryLiveObservation();idle=true;blocksOrdinaryGet=false}
@@ -94,7 +101,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                 if(failure!=null)return reply(session)
                 plan=retained
                 if(retained.phase==RecoveryJournalPhase.APPROVED)blocksOrdinaryGet=false
-            }else if(isFreshGenesis(pin)) {
+            }else if(pin!=null && isFreshGenesis(pin)) {
                 // CREATION-SCOPE §5 row B (202): genuinely new full namespace with no
                 // retained secure/exchange/history takes the NEW genesis record, never
                 // legacy recovery. Distinct from the D228 empty (0-byte) file, which
@@ -105,7 +112,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                 val probe=freshProbe ?: ControlRecoveryProbe(io).inspect()
                 when(probe.kind) {
                     RecoveryProbeKind.HEALTHY->{
-                        if(pin.legacyRow=="v275_never_bound") {
+                        if(pin?.legacyRow=="v275_never_bound") {
                             // D244/D246: adoption runs on the kept original row.
                             plan=RecoveryPlan.planned(probe.inventory,probe.continuity,RecoveryOrigin.LEGACY_EXCEPTION).copy(nativeAudit=originalAudit!!.encoded)
                             journal.commit(plan!!)
@@ -121,6 +128,16 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
             val p=plan!!;binding=ControlRecoveryBinding(session,p.recoveryId,p.candidateEpoch)
             return reply(session)
         }catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.STORAGE_IO,mapControlError=false);return reply(session)}
+    }
+    /** Mint-pending: schema-1 continuity without the measured fingerprint. The
+     * first current-native open still has to mint it; nothing is pinned until
+     * then. A measured verdict (eligible or not) is already grounded. */
+    private fun mintPending(probe:RecoveryProbeResult):Boolean {
+        if(probe.continuity==null || probe.continuity.schema!=1L || probe.legacyRow!=null)return false
+        return try {
+            val row=probe.controlMetadata?.let {ControlRecoveryJson.objectFrom(it.toByteArray(Charsets.UTF_8))} ?: return false
+            !row.has("legacyRowFingerprint")
+        }catch(_:Exception){false}
     }
     /** Genuinely new namespace: the control family is entirely absent, the pinned
      * original audit observed nothing anywhere, and no lineage artifact (journal

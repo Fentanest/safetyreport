@@ -84,51 +84,48 @@ internal object CampaignControl {
         catch(_:Exception){failed="Unavailable";throw ControlError("Unavailable")}
         owner=lock
         afterOwnerForTest?.invoke()
-        // Quarantine first: a disputed directory is refused before any probe or
-        // pin write touches it (interrupted manifests stay byte-identical).
         val recoveryIo=ControlRecoveryIo(app,app.noBackupFilesDir){lock.storageProof().check()}
-        try {
-            val earlyFile=File(app.noBackupFilesDir,"campaign_control_v1.db")
-            val earlyQuarantine=NativeStorage.quarantineFiles(app,earlyFile.path)
-            if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
-            if(!earlyFile.exists() && listOf("-wal","-shm","-journal").any {File(earlyFile.path+it).exists()})throw ControlError("Fault")
-        }catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
-        // K: pin the pre-open original intake (first open wins; every later observe
-        // reuses it) before any open/migration of the original family. A pending
-        // adoption/recovery plan routes to observe first instead of opening.
-        // Routing is state-dependent and never sticky: approval/journal progress
-        // must be able to unblock a later call in this same process. A FAULT
-        // family is never pinned (its open is about to fail; no adoption reads it).
-        var probeForRouting:RecoveryProbeResult?=null
-        var pin:OriginAuditPin?=null
-        try {
-            pin=ControlRecoveryOriginAudit(recoveryIo).load() ?: run {
-                val probe=ControlRecoveryProbe(recoveryIo).inspect()
-                probeForRouting=probe
-                if(probe.kind==RecoveryProbeKind.FAULT)return@run null
-                ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(ControlRecoveryInventory(app,recoveryIo,probe).capture().also {it.intake()},probe.legacyRow))
-            }
-        }catch(e:ControlError){throw e}
-        catch(e:java.io.IOException){throw ControlError("Fault")}
-        catch(e:android.database.SQLException){throw ControlError("Fault")}
-        catch(e:java.sql.SQLException){throw ControlError("Fault")}
-        val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
-        if(retained!=null) {
-            if(!(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))throw ControlError("BootstrapRequired")
-        }else {
-            if(pin?.legacyRow=="v275_never_bound")throw ControlError("BootstrapRequired")
-            // Empty (0-byte or eligible-shape) control input routes to observe first;
-            // a genuinely absent family is fresh genesis and opens normally.
-            val routing=probeForRouting
-            if(routing!=null && routing.kind==RecoveryProbeKind.NEEDS_SOURCE && routing.inventory.any {it.present})throw ControlError("BootstrapRequired")
+        // Routing refusals are state-dependent and never sticky: approval/journal
+        // progress must be able to unblock a later call in this same process.
+        // Everything else (integrity verdicts, storage failures) is sticky.
+        var bypassSticky=false
+        fun holdRouting():Nothing {
+            bypassSticky=true
+            throw ControlError("BootstrapRequired")
         }
         try {
+            // Quarantine first: a disputed directory is refused before any probe or
+            // pin write touches it (interrupted manifests stay byte-identical).
+            val controlFile=File(app.noBackupFilesDir,"campaign_control_v1.db")
+            val earlyQuarantine=NativeStorage.quarantineFiles(app,controlFile.path)
+            if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
+            if(!controlFile.exists() && listOf("-wal","-shm","-journal").any {File(controlFile.path+it).exists()})throw ControlError("Fault")
+            // Read-only integrity verdict before any pin or open: a corrupt family is
+            // refused without writing anything. A 0-byte main with empty/absent
+            // sidecars is not corruption (D228 empty input); it skips the open check.
+            val skippableEmpty=controlFile.exists() && controlFile.length()==0L &&
+                listOf("-wal","-shm","-journal").all {suffix ->val side=File(controlFile.path+suffix);!side.exists() || side.length()==0L}
+            if(controlFile.exists() && !skippableEmpty)inspectExistingControlReadOnly(controlFile,lock)
+            // Pre-open probe and capture. The pin is stored only after the open below,
+            // once a possibly minted fingerprint is known (P1-2 (a)).
+            val preProbe=ControlRecoveryProbe(recoveryIo).inspect()
+            val preAudit=if(preProbe.kind==RecoveryProbeKind.FAULT)null
+            else try {ControlRecoveryInventory(app,recoveryIo,preProbe).capture().also {it.intake()}}
+            catch(e:ControlError){throw e}
+            catch(e:java.io.IOException){throw ControlError("Fault")}
+            catch(e:android.database.SQLException){throw ControlError("Fault")}
+            catch(e:java.sql.SQLException){throw ControlError("Fault")}
+            val preFp=measuredFingerprintPresent(preProbe.controlMetadata)
+            // A pending adoption/recovery plan routes to observe first instead of opening.
+            val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
+            if(retained!=null) {
+                if(!(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))holdRouting()
+            }else {
+                // Empty (0-byte or eligible-shape) control input routes to observe first;
+                // a genuinely absent family is fresh genesis and opens normally.
+                if(preProbe.kind==RecoveryProbeKind.NEEDS_SOURCE && preProbe.inventory.any {it.present})holdRouting()
+            }
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
-            val quarantine=NativeStorage.quarantineFiles(app,file.path)
-            // A completed preservation archive is expected lineage residue, not dirt.
-            if(quarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
-            if(!file.exists() && listOf("-wal","-shm","-journal").any {File(file.path+it).exists()})throw ControlError("Fault")
-            if(file.exists())inspectExistingControlReadOnly(file,lock)
             var opened:SQLiteDatabase?=null
             fun openLedger():CampaignLedger {
                 check(lock.valid())
@@ -148,11 +145,35 @@ internal object CampaignControl {
                 try {opened?.let {db ->closeForTest?.invoke(db) ?: db.close()}}catch(_:Exception){throw ControlError("Fault")}
                 throw (failure as? ControlError ?: ControlError("Fault"))
             }
+            // P1-2 (a): the first open wrote the upgrade and the fingerprint in one
+            // transaction. A measured never-bound row waits for adoption (or first
+            // bind) instead of ordinary use. The pin lands now, with the measured
+            // verdict; the pre-open capture already preserved any prior rows.
+            val openRow=try {ledger.v2Read("control","1")}catch(_:Exception){throw ControlError("Fault")} ?: throw ControlError("Fault")
+            val measuredVerdict=legacyRowStatus(openRow)
+            val minted=!preFp && openRow.has("legacyRowFingerprint")
+            if(ControlRecoveryOriginAudit(recoveryIo).load()==null && preAudit!=null) {
+                val finalAudit=if(minted) {
+                    val fixed=linkedMapOf<String,NativeHistoryRead>()
+                    val stored=JSONObject(preAudit.encoded).getJSONObject("sources")
+                    stored.keys().forEach {key ->fixed[key]=NativeHistoryRead.entries.single {it.wire==stored.getString(key)}}
+                    fixed["native.control_valid_row"]=if(measuredVerdict=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT
+                    NativeRecoveryAudit.fromStatuses(fixed)
+                }else preAudit
+                ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(finalAudit,measuredVerdict ?: preProbe.legacyRow))
+            }
+            if(measuredVerdict=="v275_never_bound" && !(retained?.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained?.phase==RecoveryJournalPhase.APPROVED)) {
+                try {closeForTest?.invoke(opened!!) ?: opened!!.close()}catch(_:Exception){throw ControlError("Fault")}
+                holdRouting()
+            }
             instance=ledger
             // ENGINE-ORPHAN 3.2: storage binds community bootstrap leases to THIS ledger's capability gate.
             com.fentanest.app_file_storage.ControlBootstrapIo.gate=ledger.bootstrapGate
             return ledger
-        } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
+        } catch(e:Exception) {
+            if(bypassSticky && e is ControlError && e.code=="BootstrapRequired")throw e
+            failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)
+        }
     }
     private fun inspectExistingControlReadOnly(file:File,lock:CampaignOwnerLock) {
         if(!lock.valid())throw ControlError("Fault")

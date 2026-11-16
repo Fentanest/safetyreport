@@ -14,10 +14,11 @@ import org.robolectric.annotation.SQLiteMode
 import java.io.File
 import java.nio.file.Files
 
-/** K1 fail-first: D244/D246 neutral rule for native.control_valid_row.
- *  The verdict lives on the probe result (real fingerprint first, otherwise the
- *  actual upgrade function predicted from the same pre-open row); the inventory
- *  only reads it, never a copied judgment. */
+/** K1: D244/D246 neutral rule for native.control_valid_row.
+ *  The verdict lives on the probe result and reads ONLY the measured
+ *  first-open fingerprint (§5.1); without it the row is rejected (present),
+ *  never predicted. The inventory only reads the verdict, never a copied
+ *  judgment. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
@@ -63,8 +64,9 @@ class ControlRecoveryLegacyRowTest {
         }
         override fun close(){root.deleteRecursively();clearStorageHostIo()}
     }
-    @Test fun d244NeverBoundRowReportsAbsent() =World().use {w ->
-        w.seedV1();assertEquals("absent",w.readValidRow())
+    @Test fun pristineRowWithoutFingerprintReportsPresent() =World().use {w ->
+        // §5.1: no measured fingerprint, no proof — never inferred never-bound.
+        w.seedV1();assertEquals("present",w.readValidRow())
     }
     @Test fun realFingerprintAfterUpgradeStillReportsAbsent() =World().use {w ->
         w.seedV1();w.upgradeInPlace();assertEquals("absent",w.readValidRow())

@@ -115,14 +115,16 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         assert canonical(after["nativeIntake"]) == canonical(first["nativeIntake"]), (after, first)
         b.close()
         # K1+K2: D244 row routes to the legacy plan; ordinary status is held.
+        # K1 (a): the first open mints the fingerprint, then ordinary use waits for
+        # adoption. The gateway must status-first (mint), then observe.
         seed_d244(str(Path(d244) / "campaign_control_v1.db"))
         c = Host(d244); hosts.append(c)
+        held = c.send(dict(method="status", args=dict(protocol=2)))
+        assert held.get("code") == "BootstrapRequired", held
         seen = c.observe()
         assert seen["state"] == "recovering" and seen["phase"] == "awaiting_source", seen
         assert seen["origin"] == "legacy_empty_exception_D228", seen
         assert seen["nativeIntake"]["reads"]["nativeValidControlRow"] == "absent", seen
-        held = c.send(dict(method="status", args=dict(protocol=2)))
-        assert held.get("code") == "BootstrapRequired", held
         db = uuid4ish("db")
         ev = evidence(seen["recoveryId"], seen["candidateEpoch"], db, "eligible_input")
         verified = c.send(notice(c, "sourceVerified", seen, ev, program(db)))
