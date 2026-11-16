@@ -683,10 +683,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           showSrSnack(context, '파일을 저장하지 않았어요.');
         }
       }
-    } on DownloadCancelled {
-      if (mounted) {
-        showSrSnack(context, 'DB 백업을 취소했어요.');
-      }
     } on DatabaseStorageBusy catch (e) {
       // 저장 위치·권한 문제가 아니다: 다른 작업이 아직 DB를 쓰고 있어 복사를 시작하지 않았다.
       if (mounted) showSrSnack(context, e.toString(), kind: SrSnackKind.error);
@@ -2393,44 +2389,6 @@ class _SupportCard extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// DB 다운로드 진행 표시: 제목, 받은 크기 / 전체 크기, 진행 막대(전체를 모르면 흐르는 막대).
-class DbDownloadProgressView extends StatelessWidget {
-  const DbDownloadProgressView({
-    super.key,
-    required this.title,
-    required this.received,
-    required this.total,
-  });
-
-  final String title;
-  final int received;
-  final int? total;
-
-  static String _mb(int bytes) => (bytes / 1048576).toStringAsFixed(1);
-
-  @override
-  Widget build(BuildContext context) {
-    final t = total;
-    final known = t != null && t > 0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          known
-              ? '$title ${_mb(received)} / ${_mb(t)}MB'
-              : '$title ${_mb(received)}MB',
-          style: const TextStyle(fontSize: 13),
-        ),
-        const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value: known ? (received / t).clamp(0.0, 1.0) : null,
-        ),
-      ],
     );
   }
 }
