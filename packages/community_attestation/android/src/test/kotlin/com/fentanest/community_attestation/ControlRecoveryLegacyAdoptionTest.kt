@@ -297,6 +297,34 @@ class ControlRecoveryLegacyAdoptionTest {
             } finally {s.serial.shutdownNow()}
         } finally {resetCampaignControl()}
     }
+    /** Review P3: a v2.7.5 row that its own bootstrap already bound (contract R1, S20 measured: Ready, boundDbUuid,
+     * bootstrapVerified) is ExistingVerified, not a legacy adoption input: the real get() opens it — no
+     * BootstrapRequired, no recovery journal — and the bound D survives the schema upgrade. */
+    @Test fun boundSchemaOneRowGetOpensWithoutBootstrapRequired():Unit=World().use {w ->
+        resetCampaignControl()
+        ShadowApplication.setProcessName(RuntimeEnvironment.getApplication().packageName)
+        shareOwnerWithGet(w)
+        try {
+            val bound=uuid()
+            SQLiteDatabase.openOrCreateDatabase(File(w.root,"campaign_control_v1.db"),null).use {db ->
+                db.execSQL("CREATE TABLE control(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
+                val row=obj("schemaVersion" to 1L,"ledgerEpoch" to uuid(),"nextSeq" to 1L,"barrierGeneration" to 0L,
+                    "evaluationReqSeq" to 0L,"evaluationDoneSeq" to 0L,"controlRetryCount" to 0L,
+                    "resetState" to "Ready","processEpoch" to uuid(),"health" to "Ready",
+                    "boundDbUuid" to bound,"bootstrapVerified" to obj("engineId" to uuid(),"requestId" to uuid(),"dbUuid" to bound),
+                    "lastRecovery" to obj("participants" to 0L,"permits" to 0L,"barriers" to 0L))
+                db.execSQL("INSERT INTO control(id,body) VALUES(?,?)",arrayOf("1",row.toString()))
+            }
+            val ledger=CampaignControl.get(w.app)
+            assertNotNull(ledger)
+            assertFalse(File(w.root,"campaign_control_recovery_v1.json").exists())
+            val row=SQLiteDatabase.openDatabase(File(w.root,"campaign_control_v1.db").path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
+                db.rawQuery("SELECT body FROM control WHERE id='1'",null).use {it.moveToFirst();JSONObject(it.getString(0))}
+            }
+            assertEquals(bound,row.text("boundDbUuid"))
+            assertEquals(2L,row.getLong("schemaVersion"))
+        } finally {resetCampaignControl()}
+    }
     @Test fun adoptedRowGetOpensAfterApproval():Unit=World().use {w ->
         resetCampaignControl()
         ShadowApplication.setProcessName(RuntimeEnvironment.getApplication().packageName)
