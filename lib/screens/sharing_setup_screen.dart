@@ -589,7 +589,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const Text(
           '공유하면 신고 내용과 처리 결과가 서버에 올라가요.\n'
           '올린 뒤에는 신고를 전체 확인하는 과정이 한 번 시작돼요.\n'
-          '카카오에서 철회하면 서버 자료는 지워지고, 휴대폰 자료는 그대로 남아요.\n'
+          '공유를 철회하면 서버에 올린 자료가 지워져요. 카카오 연결을 끊으면 계정도 지워져요. 휴대폰 자료는 그대로 남아요.\n'
           '다시 공유하면 전체 자료를 다시 올려요.',
           style: TextStyle(fontSize: 13, height: 1.6),
         ),
