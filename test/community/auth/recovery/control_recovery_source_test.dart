@@ -599,6 +599,88 @@ void main() {
     });
   });
 
+  group(
+    'auth_pending: only the original op finishing is the expected transition',
+    () {
+      late String descriptor;
+      setUp(() async {
+        descriptor = loginDescriptor();
+        await seedAuthority(
+          phase: 'transitioning',
+          pending: 'op-original-1',
+          kind: 'login',
+          descriptor: descriptor,
+          generation: 9,
+        );
+      });
+
+      /// The row `AuthTransitionController._finish` leaves for a completed op.
+      Future<void> finish({
+        String op = 'op-original-1',
+        int generation = 9,
+        String? completedDescriptor,
+      }) => withCommunity(
+        (db) => db.update('auth_authority', {
+          'phase': 'stable',
+          'owner_id': 'owner-2',
+          'login_instance': 'login-2',
+          'pending_op_id': null,
+          'transition_kind': null,
+          'target_descriptor': null,
+          'auth_generation': generation,
+          'last_completed_op_id': op,
+          'last_completed_descriptor': completedDescriptor ?? descriptor,
+          'last_completed_generation': generation,
+          'last_completed_phase': 'stable',
+        }),
+      );
+
+      test(
+        'the original op finished → pendingResolved re-sends the original program',
+        () async {
+          continuation.during = finish;
+          expect(await run(), isA<ControlRecoveryApproved>());
+          final sent = native.notices.map((n) => n['program']).toList();
+          expect(sent, hasLength(2));
+          expect(sent.last, sent.first);
+          expect((sent.last as Map)['kind'], 'auth_pending');
+          expect((sent.last as Map)['pendingOperationId'], 'op-original-1');
+        },
+      );
+
+      for (final (name, change) in <(String, Future<void> Function())>[
+        ('another op finished', () => finish(op: 'op-other')),
+        ('another generation', () => finish(generation: 10)),
+        (
+          'another target',
+          () => finish(
+            completedDescriptor: jsonEncode({
+              'v': 1,
+              'kind': 'login',
+              'phase': 'stable',
+              'owner': 'owner-3',
+              'login': 'login-3',
+              'scope': null,
+            }),
+          ),
+        ),
+      ]) {
+        test('$name → source_changed, no pendingResolved', () async {
+          continuation.during = change;
+          expect(
+            await run(),
+            isA<ControlRecoveryRefused>().having(
+              (r) => r.reason,
+              'reason',
+              'source_changed',
+            ),
+          );
+          expect(native.notices.map((n) => n['action']), ['sourceVerified']);
+        });
+      }
+    },
+  );
+
   group('frozen original requests: A/F rechecked before the notice', () {
     final domain = ECDomainParameters('prime256v1');
     Uint8List fixed(BigInt n) => Uint8List.fromList(

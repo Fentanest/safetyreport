@@ -5,6 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
@@ -17,6 +19,7 @@ import '../../../support/fixture_first_bind.dart';
 
 const _d = '30000000-0000-4000-8000-000000000002';
 const _recoveryConsumer = '55555555-5555-4555-8555-555555555555';
+const _authOperation = '77777777-7777-4777-8777-777777777777';
 
 /// Every consumerOwner value anywhere in the request arguments (tickets, handles, commands).
 void _collect(Object? value, Set<String> into) {
@@ -124,6 +127,41 @@ void main() {
       expect(consumers, hasLength(2), reason: 'driver and unit each fresh');
       expect(consumers, isNot(contains(bootstrapConsumer)));
       expect(consumers, isNot(contains(_recoveryConsumer)));
+    },
+  );
+
+  Future<void> protectedEntry({String? recoveryConsumer}) async {
+    final protection = M1fAuthProtection(
+      client: client,
+      recoveryConsumer: recoveryConsumer,
+    );
+    final grant = await protection.enterProtection(
+      _d,
+      AuthProtectionKind.communityPrepare,
+      _authOperation,
+    );
+    await protection.runActual(grant, () async {});
+    await protection.actualProtectedEnd(grant);
+    await protection.releaseBarrier(grant);
+  }
+
+  test(
+    'a given recovery consumer owns the original pending protected entry',
+    () async {
+      expect((await bootstrap()).reason, 'BootstrapReady');
+      consumers.clear();
+      await protectedEntry(recoveryConsumer: _recoveryConsumer);
+      expect(consumers, {_recoveryConsumer});
+    },
+  );
+
+  test(
+    'without one the original auth operation is the consumer (unchanged)',
+    () async {
+      expect((await bootstrap()).reason, 'BootstrapReady');
+      consumers.clear();
+      await protectedEntry();
+      expect(consumers, {_authOperation});
     },
   );
 }

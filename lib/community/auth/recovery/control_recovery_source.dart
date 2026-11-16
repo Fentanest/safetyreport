@@ -83,8 +83,11 @@ abstract interface class ControlRecoveryContinuation {
 
 /// One successful validation: the program decided from actual reads.
 final class _Verified {
-  const _Verified(this.program);
+  const _Verified(this.program, this.authority);
   final RecoveryProgram program;
+
+  /// The authority row this validation read (null: no row), for the expected-transition check.
+  final AuthAuthoritySnapshot? authority;
 }
 
 final class _Refusal implements Exception {
@@ -175,7 +178,9 @@ final class ControlRecoverySource {
 
   /// One validation run inside the lease of [latest]'s sourceCheckId. With [step] the notice is sent inside
   /// the same lease after the final A/F recheck; without it only the program is returned. [expected] is the
-  /// program the earlier step applied: a different current program is `source_changed`, never re-sent.
+  /// program the earlier step applied. The current source must still carry that same obligation, or show
+  /// exactly its expected completion ([_completedOriginalPending]); then [expected] itself is re-sent. Anything
+  /// else is `source_changed`, never re-sent.
   Future<Object> _validate(
     ControlRecoveryReply latest,
     ControlRecoveryStep? step, {
@@ -188,21 +193,23 @@ final class ControlRecoverySource {
         _communityPath,
         () async {
           final verified = await _readSource(latest);
+          final program = expected ?? verified.program;
           if (expected != null &&
               controlV2Canonical(expected.toWire()) !=
-                  controlV2Canonical(verified.program.toWire())) {
+                  controlV2Canonical(verified.program.toWire()) &&
+              !_completedOriginalPending(expected, verified)) {
             throw const _Refusal('source_changed');
           }
-          if (step == null) return _Applied(verified.program, latest);
+          if (step == null) return _Applied(program, latest);
           final reply = await _transport.resolveControlRecovery(
             step,
             latest: latest,
             proof: ControlRecoverySourceProof.verified(
-              program: verified.program,
+              program: program,
               sourceRevision: _newRevision(),
             ),
           );
-          return _Applied(verified.program, reply);
+          return _Applied(program, reply);
         },
       );
     } on _Refusal catch (refusal) {
@@ -263,7 +270,7 @@ final class ControlRecoverySource {
         throw _Refusal('frozen_${continuity.reason.name}');
       }
       await close();
-      return _Verified(program);
+      return _Verified(program, first.authority);
     } on _Refusal {
       rethrow;
     } on Error {
@@ -277,6 +284,27 @@ final class ControlRecoverySource {
         // A close failure after a decided refusal keeps that refusal; after success it is a refusal below.
       }
     }
+  }
+
+  /// The only accepted change between the notices (RECOVERY-QA "expected transition"): the continuation
+  /// finished the ORIGINAL auth pending of [expected] — the authority row is no longer transitioning, keeps D and
+  /// the generation, and records that exact operation, target and generation as its last completion
+  /// (`AuthTransitionController._finish`). A different op/target/generation or a new pending is not this.
+  bool _completedOriginalPending(RecoveryProgram expected, _Verified current) {
+    final row = current.authority;
+    if (expected.kind != RecoveryProgramKind.authPending ||
+        current.program.kind != RecoveryProgramKind.bootstrapOnly ||
+        current.program.dbUuid != expected.dbUuid ||
+        row == null ||
+        row.phase == AuthPhase.transitioning ||
+        row.generation != expected.authGeneration) {
+      return false;
+    }
+    final descriptor = row.row['last_completed_descriptor'];
+    return row.row['last_completed_op_id'] == expected.pendingOperationId &&
+        row.row['last_completed_generation'] == expected.authGeneration &&
+        descriptor is String &&
+        controlRecoveryTargetDigest(descriptor) == expected.targetDigest;
   }
 
   /// The observation items the control-only source needs readable. Every item is required to be a real read

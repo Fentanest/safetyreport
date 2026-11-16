@@ -465,11 +465,17 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
     this.ttlMs = 60000,
     this.drainTimeout = const Duration(seconds: 60),
     this.pollEvery = const Duration(milliseconds: 20),
+    this.recoveryConsumer,
   }) : broker = broker ?? client.broker;
   final CampaignControlClient client;
   final OwnershipBroker broker;
   final int ttlMs;
   final Duration drainTimeout, pollEvery;
+
+  /// D221 Sol §5.1: inside the recovery gate the original pending's protected entry is owned by native's
+  /// recovery consumer (ControlRecoveryGate.checkTicket). Null (every ordinary use): the original auth
+  /// operation UUID is the consumer, as before.
+  final String? recoveryConsumer;
   final Map<String, _BarrierOwner> _barriers = {};
   final Set<OperationRecord> _entryGrants = {};
   @override
@@ -493,7 +499,7 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
       throw const AuthFenceWait('db_replaced');
     }
     // This original auth operation UUID is a consumer, not a control sequence.
-    final consumer = requestId;
+    final consumer = recoveryConsumer ?? requestId;
     final ownerId = 'auth-$requestId';
     _BarrierOwner? owned;
     var abandoned = false;
@@ -817,7 +823,8 @@ final class ControlRecoveryInstallationWait
 /// gate for native's recovery consumer (ControlRecoveryGate.checkTicket). bootstrap_only: the original
 /// bootstrap of the bound D (beginBootstrap → bootstrapDbVerified(program D) → ActualEnd, first bind R1
 /// ExistingVerified) unless native already reports it Ready for that D, then the read-only U-C.local
-/// preparation unit that verifies D. No new intent, write, signature, sequence or POST.
+/// preparation unit that verifies D; auth_pending additionally finishes its original pending
+/// ([_finishOriginalPending]). No new intent, write, signature, sequence or POST.
 final class _ProductRecoveryContinuation
     implements ControlRecoveryContinuation {
   _ProductRecoveryContinuation(this._client, this._open);
@@ -835,11 +842,8 @@ final class _ProductRecoveryContinuation
     }
     switch (program.kind) {
       case RecoveryProgramKind.bootstrapOnly:
-        break;
       case RecoveryProgramKind.authPending:
-        // The original auth pending continues under community_prepare with the startup session reader
-        // (AuthProductLifecycle.start); that path is not connected yet (status D1 auth_pending).
-        return 'recovery_auth_pending_unwired';
+        break;
       case RecoveryProgramKind.dbResetExisting:
         // No Dart workflow continues an original db reset (plan §6 U2): never guessed finished.
         return 'recovery_db_reset_unsupported';
@@ -881,7 +885,57 @@ final class _ProductRecoveryContinuation
         throw AuthControlInstallationWait('db_unverified', error);
       }
     });
+    if (program.kind == RecoveryProgramKind.authPending) {
+      return _finishOriginalPending(program, consumer);
+    }
     return null;
+  }
+
+  /// auth_pending (case 49): the ORIGINAL pending of [program] — same op, target and generation, never a new
+  /// transition — finished through the existing startup completion (`recoverAtStartup` →
+  /// `finishObservedPending`, community_prepare under reset Ready) with the protected entry owned by the
+  /// recovery consumer. A pending that legitimately waits (official scope, no verified preparation, no session
+  /// reader) is a waiting reason, not a completion.
+  Future<String?> _finishOriginalPending(
+    RecoveryProgram program,
+    String consumer,
+  ) async {
+    final store = await _open();
+    final fence = AuthCommitFence(store: store, dbUuid: program.dbUuid);
+    final row = await fence.readAuthority();
+    if (row == null) throw const AuthFenceWait('recovery_pending_changed');
+    if (row.phase != AuthPhase.transitioning) {
+      // Re-entry after this same original op already finished: nothing left to run.
+      final done = row.row['last_completed_descriptor'];
+      if (row.row['last_completed_op_id'] == program.pendingOperationId &&
+          row.row['last_completed_generation'] == program.authGeneration &&
+          done is String &&
+          controlRecoveryTargetDigest(done) == program.targetDigest) {
+        return null;
+      }
+      throw const AuthFenceWait('recovery_pending_changed');
+    }
+    final descriptor = row.row['target_descriptor'];
+    if (row.pendingOpId != program.pendingOperationId ||
+        row.generation != program.authGeneration ||
+        descriptor is! String ||
+        controlRecoveryTargetDigest(descriptor) != program.targetDigest) {
+      throw const AuthFenceWait('recovery_pending_changed');
+    }
+    final readSession = AuthProductLifecycle.recoverySessionReader;
+    if (readSession == null) return 'recovery_auth_session_unavailable';
+    final result = await ControllerSessionTransitions(
+      AuthTransitionController(
+        fence: fence,
+        protection: M1fAuthProtection(
+          client: _client,
+          recoveryConsumer: consumer,
+        ),
+      ),
+    ).recoverAtStartup(readSession: readSession);
+    return result == AuthStartupRecovery.completed
+        ? null
+        : 'recovery_auth_pending_${result.name}';
   }
 }
 
