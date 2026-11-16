@@ -4,7 +4,8 @@
 It fails while the preparation default is still in the product code:
 - `DirectFirstBind` exists anywhere under lib/ (it must be deleted at integration), or
 - `AuthControlBootstrap.firstBind` is not a required parameter (no silent default).
-Not part of the ordinary test run until the integration that makes it pass (it fails by design before that);
+CI runs it in .github/workflows/verify.yml (every PR and the release's verify job) and in production.yml's
+build-aab job right before the AAB build; `test/tool/release_gate_workflow_test.dart` keeps both steps in place.
 `test/tool/release_gate_first_bind_test.dart` checks the gate itself on fixture trees.
 
 Usage: python3 tool/release_gate_first_bind.py [repo_root]
