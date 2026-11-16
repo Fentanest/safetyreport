@@ -13,10 +13,12 @@ void main() {
     expect(gradle, isNot(contains('System.getenv("KAKAO_NATIVE_APP_KEY")')));
     expect(gradle, contains('project.findProperty("dart-defines")'));
     expect(gradle, contains('dartDefines["KAKAO_NATIVE_APP_KEY"]'));
-    expect(
-      gradle,
-      contains('require(!packagingRequested || kakaoNativeAppKey.isNotEmpty())'),
-    );
+    // Packaging is judged from this app's scheduled tasks, not from command-line text (a test filter
+    // such as …NativeInstallationInspectTest once stopped a unit-test run).
+    expect(gradle, contains('gradle.taskGraph.whenReady {'));
+    expect(gradle, contains('task.project == appProject'));
+    expect(gradle, contains('if (packaging && kakaoNativeAppKey.isEmpty())'));
+    expect(gradle, isNot(contains('packagingRequested')));
     expect(
       gradle,
       contains('manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey'),

@@ -76,16 +76,22 @@ android {
                 ?.toMap()
                 ?: emptyMap()
         val kakaoNativeAppKey = dartDefines["KAKAO_NATIVE_APP_KEY"] ?: ""
-        val packagingRequested = gradle.startParameter.taskNames.any { name ->
-            val lower = name.lowercase()
-            lower.contains("assemble") || lower.contains("bundle") ||
-                lower.contains("install") || lower.contains("package") ||
-                lower == "build" || lower.endsWith(":build")
-        }
-        require(!packagingRequested || kakaoNativeAppKey.isNotEmpty()) {
-            "KAKAO_NATIVE_APP_KEY dart-define이 비어 있어 Android 패키징을 중단합니다. " +
-                "직접 카카오 로그인에 필요한 네이티브 앱 키를 --dart-define=KAKAO_NATIVE_APP_KEY=… 로 넘겨 주세요 " +
-                "(앱과 manifest가 같은 값을 씁니다)."
+        // 패키징 여부는 실제로 실행될 이 앱의 작업으로 판단한다(명령줄 문자열이 아니라). 예전에는 명령줄
+        // 문자열에 "install" 등이 들어 있는지만 봐서, 시험 필터 이름(…NativeInstallationInspectTest)만으로도
+        // 단위 시험 실행을 멈췄다.
+        val appProject = project
+        gradle.taskGraph.whenReady {
+            val packaging = allTasks.any { task ->
+                task.project == appProject && listOf("assemble", "bundle", "install", "package")
+                    .any { task.name.startsWith(it) }
+            }
+            if (packaging && kakaoNativeAppKey.isEmpty()) {
+                throw GradleException(
+                    "KAKAO_NATIVE_APP_KEY dart-define이 비어 있어 Android 패키징을 중단합니다. " +
+                        "직접 카카오 로그인에 필요한 네이티브 앱 키를 --dart-define=KAKAO_NATIVE_APP_KEY=… 로 넘겨 주세요 " +
+                        "(앱과 manifest가 같은 값을 씁니다).",
+                )
+            }
         }
         manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey
         minSdk = flutter.minSdkVersion
