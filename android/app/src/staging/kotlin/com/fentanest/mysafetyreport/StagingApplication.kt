@@ -49,7 +49,7 @@ class StagingApplication : SafetyReportApplication(), Configuration.Provider {
         storage.openOrCreateDatabase(name,mode,factory,errorHandler)
     override fun getFileStreamPath(name:String):File=storage.getFileStreamPath(name)
     override fun openFileInput(name:String)=storage.openFileInput(name)
-    override fun openFileOutput(name:String,mode:Int)=storage.openFileOutput(name,mode)
+    override fun openFileOutput(name:String,mode:Int)=storage.platformOutput(name,mode)
     override fun deleteFile(name:String)=storage.deleteFile(name)
     override fun fileList():Array<String> = storage.fileList()
 }
@@ -97,7 +97,9 @@ class StagingStorageContext(base:Context):ContextWrapper(base) {
     private fun ownFile(name:String):File {require(!name.contains('/')&&!name.contains('\\'));return File(filesDir,name)}
     override fun getFileStreamPath(name:String):File=ownFile(name)
     override fun openFileInput(name:String)=FileInputStream(ownFile(name))
-    override fun openFileOutput(name:String,mode:Int)=ContextFileStorage.openPlatformOutput(baseContext,ownFile(name),mode and Context.MODE_APPEND!=0)
+    /** The one staged file-output path (storage module), shared with [StagingApplication]. */
+    fun platformOutput(name:String,mode:Int)=ContextFileStorage.openPlatformOutput(baseContext,ownFile(name),mode and Context.MODE_APPEND!=0)
+    override fun openFileOutput(name:String,mode:Int)=platformOutput(name,mode)
     override fun deleteFile(name:String)=ContextFileStorage.deletePlatformFile(baseContext,ownFile(name))
     override fun fileList():Array<String> = filesDir.list()?:emptyArray()
 }
