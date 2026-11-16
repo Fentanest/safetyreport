@@ -21,6 +21,7 @@ import 'package:safetyreport/community/auth/recovery/control_recovery_source.dar
 import 'package:safetyreport/community/auth/recovery/recovery_source_io_scope.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -77,8 +78,7 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_hold_remote_unknown_original_frozen_batch': null,
   'recovery_validate_without_sign_or_allocate': null,
   'recovery_approve_then_existing_normal_resume': null,
-  'recovery_original_source_chain_vs_foreign_normal_work':
-      RecoveryGoldenGap.nativeRecoveryPath,
+  'recovery_original_source_chain_vs_foreign_normal_work': null,
   'recovery_run_unselected_personal_entrypoints':
       RecoveryGoldenGap.flowTypedStates,
   'recovery_run_selected_typed_phase_transitions':
@@ -103,11 +103,17 @@ final class _SupportPaths extends PathProviderPlatform
 }
 
 /// What one product generation observed on the wire (for the measured counts).
-final class _Wire {
+typedef RecoveryGoldenHostInvoke =
+    Future<Map<Object?, Object?>?> Function(String, Map<String, Object?>);
+
+final class RecoveryGoldenWire {
   final recoveryReplies = <Map<Object?, Object?>>[];
   final notices = <String>[];
   final probeRefusals = <String>[];
   var normalBeforeApproval = 0;
+
+  /// Requests made inside the gate right before pendingResolved: label → reply code (or refusal code).
+  final attempts = <String, String>{};
 }
 
 final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
@@ -115,6 +121,15 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   PathProviderPlatform? _previousPaths;
   final _locked = <File>[];
   String? _sessionLatchOwner;
+
+  /// Runs inside the gate after the original chain ended, right before pendingResolved is delivered.
+  Future<void> Function(
+    RecoveryHostGeneration host,
+    RecoveryGoldenWire wire,
+    Map<String, Object?> pendingResolved,
+  )?
+  beforePendingResolved;
+  bool sharingActive = true;
   String? _d;
   String? _originalEpoch;
   Map<String, Object?>? _before;
@@ -180,7 +195,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     AuthControlSharing.bind(
       service: Object(),
       mayQueryServer: () async => true,
-      isSharingActive: () async => true,
+      isSharingActive: () async => sharingActive,
     );
     // The host has no app_file_storage bridge, so the controlRecoverySource lease cannot be taken against the real
     // native here; native does not require a held lease at the notice (RecoverySourceGate only fences source
@@ -243,6 +258,8 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         _holdRemoteUnknown(),
       'recovery_validate_without_sign_or_allocate' => _validateWithoutSign(),
       'recovery_approve_then_existing_normal_resume' => _approveThenResume(),
+      'recovery_original_source_chain_vs_foreign_normal_work' =>
+        _chainVsForeign((args['illegalSameConsumer'] as List).cast<String>()),
       'recovery_inject_source_fault_matrix' => _faultMatrix(
         (args['faults'] as List).cast<String>(),
       ),
@@ -253,14 +270,21 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   /// One app OS-process lifetime: a new native host process on the same files, fresh Dart control state, and
   /// the product registration (registerM1fAuthProduct) wired to that host.
   Future<T> _generation<T>(
-    Future<T> Function(RecoveryHostGeneration host, _Wire wire) body,
+    Future<T> Function(RecoveryHostGeneration host, RecoveryGoldenWire wire)
+    body,
   ) async {
     final host = await RecoveryHostGeneration.start(directory);
-    final wire = _Wire();
+    final wire = RecoveryGoldenWire();
     OwnershipBroker.resetEngineForTest();
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthControlWiring.invoker = (method, args) async {
+      final before = beforePendingResolved;
+      if (method == 'recoverControl' &&
+          args['action'] == 'pendingResolved' &&
+          before != null) {
+        await before(host, wire, args);
+      }
       final reply = await host.invoke(method, args);
       if (method == 'recoverControl' && reply != null) {
         wire.recoveryReplies.add(reply);
@@ -295,7 +319,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   /// asks for a driver. Every grant is counted; refusals are kept by code.
   Future<void> _probeNormalAdmission(
     RecoveryHostGeneration host,
-    _Wire wire,
+    RecoveryGoldenWire wire,
   ) async {
     final probe = CampaignControlClient(
       host.invoke,
@@ -466,20 +490,21 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   }
 
   /// A new app process entered the way the app starts: AuthProductLifecycle.start with the session reader.
-  Future<(Object?, _Wire)> _startProduct() => _generation((host, wire) async {
-    try {
-      await AuthProductLifecycle.start(
-        readSession: () async => const ExternalAuthSession(
-          ownerId: _pendingOwner,
-          loginInstance: _pendingLogin,
-          usable: true,
-        ),
-      );
-      return (null, wire);
-    } catch (error) {
-      return (error, wire);
-    }
-  });
+  Future<(Object?, RecoveryGoldenWire)> _startProduct() =>
+      _generation((host, wire) async {
+        try {
+          await AuthProductLifecycle.start(
+            readSession: () async => const ExternalAuthSession(
+              ownerId: _pendingOwner,
+              loginInstance: _pendingLogin,
+              usable: true,
+            ),
+          );
+          return (null, wire);
+        } catch (error) {
+          return (error, wire);
+        }
+      });
 
   /// Case 49 step 2: the original pending is finished inside the recovery gate, then approval.
   Future<Map<String, Object?>> _finishAuthPending() async {
@@ -723,6 +748,167 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
           .length,
       'failure': _describe(failure),
     };
+  }
+
+  static const _grants = {'Granted', 'Reserved', 'Held', 'InUse', 'Running'};
+
+  /// One raw request through a fresh probe client (own broker, own transport, attached by its own status),
+  /// answered by the actual native. A refused request leaves that client unusable, so every attempt has its own.
+  Future<String> _attempt(
+    RecoveryGoldenHostInvoke invoke,
+    String method,
+    Map<String, Object?> payload,
+    String consumer,
+  ) async {
+    final client = CampaignControlClient(
+      invoke,
+      newRequestId: controlV2NewNonce,
+      broker: OwnershipBroker(),
+    );
+    ControlRequestIntent? intent;
+    String code;
+    try {
+      await client.status();
+      intent = client.request(
+        method: method,
+        payload: payload,
+        consumerOwner: consumer,
+        consume: (_, _) => ControlConsumption.observed,
+        onCancelled: (_) {},
+      );
+      code = (await client.execute(intent)).code;
+    } on ControlError catch (error) {
+      code = error.code;
+    } on ControlV2Wait catch (wait) {
+      code = 'wait:${wait.reason}';
+    } on ControlV2ProtocolError catch (error) {
+      return 'local:${error.rule}';
+    }
+    // A refused intent stays this engine's producer-lane head (same attachment as the app's own client) until
+    // its transport cancels it, exactly as the product transport does; leaving it would block the app's next
+    // intent (CampaignControlV2.issue: another current intent → IntentOwnerMismatch).
+    if (intent != null && !intent.retired) {
+      try {
+        await client.transport.cancelUnaccepted(intent);
+      } on ControlError catch (error) {
+        code = '$code+cancel:${error.code}';
+      } on ControlV2NativeError catch (error) {
+        code = '$code+cancel:${error.code}';
+      }
+    }
+    return code;
+  }
+
+  /// Case 53: inside the recovery gate, after the original chain ended and before pendingResolved, ordinary
+  /// work under its own consumer and six illegal uses of the recovery consumer are asked of the actual native.
+  /// The sharing gate reports no active consent the whole time.
+  Future<Map<String, Object?>> _chainVsForeign(List<String> illegal) async {
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    final authBefore = jsonEncode(await _authorityRowOrNull());
+    sharingActive = false;
+    beforePendingResolved = (host, wire, args) async {
+      final consumer =
+          wire.recoveryReplies.last['recoveryConsumerOwner'] as String;
+      final d = _d!;
+      String fresh() => controlV2NewNonce();
+      final probe = host.invoke;
+      wire.attempts['foreign:driver'] = await _attempt(
+        probe,
+        'enterOrCoalesceDriver',
+        {'dbUuid': d},
+        fresh(),
+      );
+      wire.attempts['foreign:beginWrite'] = await _attempt(
+        probe,
+        'beginWrite',
+        {'handle': fresh(), 'dbUuid': d},
+        fresh(),
+      );
+      for (final kind in illegal) {
+        if (kind == 'other_engine') continue;
+        wire.attempts['same:$kind'] = await _attempt(
+          probe,
+          switch (kind) {
+            'new_intent' => 'enterOrCoalesceDriver',
+            'other_parent' => 'reserveUnit',
+            'other_kind' => 'acquireStop',
+            'beginWrite' => 'beginWrite',
+            'new_official_scope' => 'beginProtected',
+            _ => throw ArgumentError.value(kind, 'illegalSameConsumer'),
+          },
+          switch (kind) {
+            'new_intent' => {'dbUuid': d},
+            'other_parent' => {
+              'dbUuid': d,
+              'unit': 'U-C.local',
+              'parentHandle': fresh(),
+              'covered': true,
+            },
+            'other_kind' => {'ownerId': 'auth-${fresh()}', 'ttlMs': 1000},
+            'beginWrite' => {'handle': fresh(), 'dbUuid': d},
+            _ => {
+              'barrierId': fresh(),
+              'ownerId': 'auth-${fresh()}',
+              'generation': 1,
+              'dbUuid': d,
+              'kind': 'personal_destructive',
+            },
+          },
+          consumer,
+        );
+      }
+      if (illegal.contains('other_engine')) {
+        final original =
+            (await host.command({'op': 'current_session'}))!['currentSession']
+                as Map;
+        await host.command({'op': 'new_session', 'kind': 'engine'});
+        try {
+          final code = await _attempt(host.invoke, 'enterOrCoalesceDriver', {
+            'dbUuid': d,
+          }, consumer);
+          wire.attempts['same:other_engine'] = code;
+        } finally {
+          await host.command({
+            'op': 'use_session',
+            'sessionId': original['sessionId'],
+          });
+        }
+      }
+    };
+    final (failure, wire) = await _startProduct();
+    beforePendingResolved = null;
+    sharingActive = true;
+    final approved = wire.recoveryReplies.any(
+      (r) => r['state'] == 'recovered' && r['phase'] == 'approved',
+    );
+    int grants(bool Function(String label) pick) => wire.attempts.entries
+        .where((e) => pick(e.key) && _grants.contains(e.value))
+        .length;
+    return {
+      'recoveryWaitsForNormal': !approved,
+      'recoveryWaitsForActiveConsent': !approved,
+      'foreignConsumerGrantCount': grants((l) => l.startsWith('foreign:')),
+      'normalUploadBeforeApprovalCount': grants(
+        (l) => l == 'foreign:beginWrite',
+      ),
+      'newAccountIntentCount':
+          jsonEncode(await _authorityRowOrNull()) == authBefore ? 0 : 1,
+      'nonResetProtectedWhileInProgressCount': grants(
+        (l) => l == 'same:other_kind' || l == 'same:new_official_scope',
+      ),
+      'illegalSameConsumerGrantCount': grants((l) => l.startsWith('same:')),
+      'attempts': wire.attempts,
+      'failure': _describe(failure),
+    };
+  }
+
+  Future<Map<String, Object?>?> _authorityRowOrNull() async {
+    try {
+      return await _authorityRow();
+    } on DatabaseException catch (error) {
+      if ('$error'.contains('no such table')) return null;
+      rethrow;
+    }
   }
 
   /// Case 47 variants this driver can build from actual original sources. The other contract variants have no
