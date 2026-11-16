@@ -99,4 +99,91 @@ class CreationScopeRecordTest {
         // Extra keys are rejected: versions move by format only.
         assertNull(CreationScopeRecord.decode(raw.replaceFirst("}", ",\"unknownFuture\":1}")))
     }
+
+    @Test fun intakeDigestRoundTripAndTwelveKeyRejection() {
+        // 입양 record(13키): digest가 있으면 묶이고 없으면(genesis) null이다.
+        val digest = "ab".repeat(32)
+        val adopted = CreationScopeRecord.encode(
+            creationOperationId = "11111111-1111-4111-8111-111111111111",
+            logicalStore = "/d/community.db",
+            stage = "/d/community.db.publish-stage",
+            dbUuid = "22222222-2222-4222-8222-222222222222",
+            creator = "legacy-adoption",
+            operation = "legacy_empty_exception",
+            origin = "legacy_empty_exception",
+            intakeDigest = digest,
+        )
+        val decoded = CreationScopeRecord.decode(adopted)
+        assertNotNull(decoded)
+        assertEquals(digest, decoded!!.intakeDigest)
+        assertEquals("legacy_empty_exception", decoded.origin)
+        // genesis record: digest null로 라운드트립한다.
+        val genesis = CreationScopeRecord.encode(
+            creationOperationId = "00000000-0000-4000-8000-000000000001",
+            logicalStore = "/d/community.db",
+            stage = "/d/community.db.publish-stage",
+            dbUuid = "db-1",
+            creator = "test-main",
+            operation = "pre-choice-bootstrap",
+        )
+        assertNull(CreationScopeRecord.decode(genesis)!!.intakeDigest)
+        // 빈 digest는 파손이다.
+        assertNull(CreationScopeRecord.decode(adopted.replace("\"intakeDigest\":\"$digest\"", "\"intakeDigest\":\"\"")))
+        // 12키(구 genesis 모양)는 새 형식에서 파손이다: 키 집합이 정확해야 한다.
+        assertNull(CreationScopeRecord.decode(genesis.replace(",\"intakeDigest\":null", "")))
+    }
+
+    /** Dart·Kotlin 공유 vector: 같은 파일(test/fixtures/creation_scope_record_format1_vectors.json)의
+     * 13키 record 바이트를 두 언어가 같은 값으로 단언한다(Dart creation_scope_record_test.dart). */
+    private fun sharedVectors(): org.json.JSONObject {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir")!!)) { it.parentFile }
+            .first { java.io.File(it, "test/fixtures/creation_scope_record_format1_vectors.json").isFile }
+        return org.json.JSONObject(java.io.File(root, "test/fixtures/creation_scope_record_format1_vectors.json").readText())
+    }
+
+    private fun org.json.JSONObject.str(key: String): String? = if (isNull(key)) null else getString(key)
+
+    @Test fun sharedFormat1Vectors() {
+        val records = sharedVectors().getJSONArray("records")
+        assertTrue(records.length() > 0)
+        for (n in 0 until records.length()) {
+            val r = records.getJSONObject(n)
+            val name = r.getString("name")
+            val f = r.getJSONObject("fields")
+            val encoded = CreationScopeRecord.encode(
+                creationOperationId = f.getString("creationOperationId"),
+                logicalStore = f.getString("logicalStore"),
+                stage = f.getString("stage"),
+                dbUuid = f.getString("dbUuid"),
+                creator = f.getString("creator"),
+                operation = f.getString("operation"),
+                installationId = f.str("installationId"),
+                origin = f.getString("origin"),
+                revision = f.getInt("revision"),
+                phase = f.getString("phase"),
+                activation = f.str("activation"),
+                intakeDigest = f.str("intakeDigest"),
+            )
+            assertEquals(name, r.getString("encoded"), encoded)
+            val decoded = CreationScopeRecord.decode(r.getString("encoded"))
+            assertNotNull(name, decoded)
+            assertEquals(
+                name,
+                CreationScopeRecord.Record(
+                    f.getString("creationOperationId"), f.getString("logicalStore"), f.getString("stage"),
+                    f.getString("dbUuid"), f.getString("creator"), f.getString("operation"),
+                    f.str("installationId"), f.getString("origin"), f.getInt("revision"),
+                    f.getString("phase"), f.str("activation"), f.str("intakeDigest"),
+                ),
+                decoded,
+            )
+        }
+        val rejected = sharedVectors().getJSONArray("rejected")
+        val names = (0 until rejected.length()).map { rejected.getJSONObject(it).getString("name") }
+        assertTrue(names.contains("twelve_key_without_intakeDigest"))
+        for (n in 0 until rejected.length()) {
+            val r = rejected.getJSONObject(n)
+            assertNull(r.getString("name"), CreationScopeRecord.decode(r.getString("raw")))
+        }
+    }
 }

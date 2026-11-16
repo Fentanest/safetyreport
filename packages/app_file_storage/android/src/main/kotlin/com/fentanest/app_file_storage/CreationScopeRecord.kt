@@ -64,6 +64,7 @@ internal object CreationScopeRecord {
         val revision: Int,
         val phase: String,
         val activation: String?,
+        val intakeDigest: String?,
     )
 
     fun encode(
@@ -78,6 +79,7 @@ internal object CreationScopeRecord {
         revision: Int = 1,
         phase: String = "PREPARED",
         activation: String? = null,
+        intakeDigest: String? = null,
     ): String = buildString {
         append("{\"format\":1,")
         append("\"creationOperationId\":${json(creationOperationId)},")
@@ -93,6 +95,8 @@ internal object CreationScopeRecord {
         append("\"phase\":${json(phase)},")
         append("\"activation\":")
         if (activation == null) append("null") else append(json(activation))
+        append(",\"intakeDigest\":")
+        if (intakeDigest == null) append("null") else append(json(intakeDigest))
         append("}")
     }
 
@@ -111,11 +115,13 @@ internal object CreationScopeRecord {
         return out.append("\"").toString()
     }
 
-    /** Strict read: exact fixed key set or null. Never infers, never defaults. */
+    /** Strict read: exact fixed key set or null. Never infers, never defaults.
+     * intakeDigest is the adoption binding (null for genesis); an empty
+     * digest is malformed, a missing key is a partial (pre-13-key) form. */
     private val FIXED_KEYS = setOf(
         "format", "creationOperationId", "logicalStore", "stage", "dbUuid",
         "creator", "operation", "installationId", "origin", "revision",
-        "phase", "activation",
+        "phase", "activation", "intakeDigest",
     )
 
     fun decode(raw: String?): Record? {
@@ -140,7 +146,9 @@ internal object CreationScopeRecord {
             if (installId != null && (installId !is String || installId.isEmpty())) return null
             val activation = map["activation"]
             if (activation != null && (activation !is String || activation.isEmpty())) return null
-            Record(op, store, stage, db, creator, operation, installId as? String, origin, revision.toInt(), phase, activation as? String)
+            val digest = map["intakeDigest"]
+            if (digest != null && (digest !is String || digest.isEmpty())) return null
+            Record(op, store, stage, db, creator, operation, installId as? String, origin, revision.toInt(), phase, activation as? String, digest as? String)
         } catch (_: Exception) {
             null
         }

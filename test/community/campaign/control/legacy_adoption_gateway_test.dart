@@ -21,10 +21,11 @@ final class _Native implements NativeLegacyIntakeSource {
   _Native(this.log, [this.over = const {}]);
   final List<String> log;
   final Map<String, String> over;
+  NativeRecoveryIntake? returned;
   @override
   Future<NativeRecoveryIntake> read() async {
     log.add('native');
-    return NativeRecoveryIntake.fromWire({
+    return returned = NativeRecoveryIntake.fromWire({
       'version': 1,
       'reads': {for (final k in _nativeKeys) k: over[k] ?? 'absent'},
     });
@@ -36,10 +37,11 @@ final class _Owner implements OwnerLegacyIntakeSource {
   final List<String> log;
   final String? incarnation;
   final Map<String, RecoveryIntakeReadStatus> over;
+  OwnerLegacyIntake? returned;
   @override
   Future<OwnerLegacyIntake> read(String logicalStore) async {
     log.add('owner:$logicalStore');
-    return OwnerLegacyIntake(
+    return returned = OwnerLegacyIntake(
       reads: {
         for (final k in _ownerKeys)
           k: over[k] ??
@@ -56,10 +58,11 @@ final class _Transfer implements LegacyTransferEvidenceSource {
   _Transfer(this.log, [this.judgment = LegacyTransferJudgment.notTransferred]);
   final List<String> log;
   final LegacyTransferJudgment judgment;
+  LegacyTransferEvidence? returned;
   @override
   Future<LegacyTransferEvidence> read(String logicalStore) async {
     log.add('transfer:$logicalStore');
-    return LegacyTransferEvidence(judgment: judgment, quarantine: const NoQuarantineManifest());
+    return returned = LegacyTransferEvidence(judgment: judgment, quarantine: const NoQuarantineManifest());
   }
 }
 
@@ -68,10 +71,25 @@ final class _Recorder implements LegacyAdoptionRecorder {
   final List<String> log;
   final String? answer;
   LegacyAdoptionAccepted? accepted;
+  NativeLegacyRow? legacyRow;
+  NativeRecoveryIntake? native;
+  OwnerLegacyIntake? owner;
+  LegacyTransferEvidence? transfer;
   @override
-  Future<String> recordAdoption({required String logicalStore, required LegacyAdoptionAccepted accepted}) async {
+  Future<String> recordAdoption({
+    required String logicalStore,
+    required LegacyAdoptionAccepted accepted,
+    required NativeLegacyRow legacyRow,
+    required NativeRecoveryIntake native,
+    required OwnerLegacyIntake owner,
+    required LegacyTransferEvidence transfer,
+  }) async {
     log.add('record:$logicalStore:${accepted.route.name}');
     this.accepted = accepted;
+    this.legacyRow = legacyRow;
+    this.native = native;
+    this.owner = owner;
+    this.transfer = transfer;
     return answer ?? accepted.keptDbUuid ?? _minted;
   }
 }
@@ -135,11 +153,21 @@ void main() {
   ]) {
     test('$name: original readings first, then OWNER records the route, D returned', () async {
       final recorder = _Recorder(log);
+      final native = _Native(log);
+      final owner = _Owner(log, incarnation: incarnation);
+      final transfer = _Transfer(log);
       final d = await adopt(
         status: await _status(v275: v275),
-        owner: _Owner(log, incarnation: incarnation),
+        native: native,
+        owner: owner,
+        transfer: transfer,
         recorder: recorder,
       );
+      // The recorder gets exactly the readings the judgment was made from (never re-read).
+      expect(recorder.legacyRow, v275 ? NativeLegacyRow.v275NeverBound : NativeLegacyRow.none);
+      expect(identical(recorder.native, native.returned), isTrue);
+      expect(identical(recorder.owner, owner.returned), isTrue);
+      expect(identical(recorder.transfer, transfer.returned), isTrue);
       expect(log, ['transfer:$_store', 'owner:$_store', 'native', 'record:$_store:${route.name}'],
           reason: 'every original reading precedes the only adoption change');
       expect(recorder.accepted!.route, route);
@@ -202,6 +230,11 @@ void main() {
         );
         expect(log, ['transfer:$_store', 'owner:$_store', 'native', 'record:$_store:${route.name}']);
         expect(recorder.accepted!.route, route);
+        expect(
+          recorder.legacyRow,
+          origin == 'none' ? NativeLegacyRow.none : NativeLegacyRow.v275NeverBound,
+          reason: 'the observation as given, none included (D268)',
+        );
         expect(d, incarnation ?? _minted);
       });
     }

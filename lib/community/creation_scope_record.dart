@@ -183,8 +183,12 @@ abstract final class CreationScopeRecord {
   }
 
   /// format1 인코딩. 정확히 고정된 키만, 순서 고정. 검증은 [decode]가 한다.
-  /// 키 집합(12): format, creationOperationId, logicalStore, stage, dbUuid,
-  /// creator, operation, installationId, origin, revision, phase, activation.
+  /// 키 집합(13): format, creationOperationId, logicalStore, stage, dbUuid,
+  /// creator, operation, installationId, origin, revision, phase, activation,
+  /// intakeDigest.
+  /// intakeDigest: 입양 record가 묶인 intake의 digest(없으면 null — genesis는
+  /// pre-open inventory에 묶이므로 digest가 없다). 입양 재개는 같은 값을 대조
+  /// 한다(§5 "bound to the intake digest instead of preOpenInventory").
   /// extra/unknown 키가 있으면 거절한다(계약 §3 — 버전은 format으로만 올린다).
   static const Set<String> fixedKeys = {
     'format',
@@ -199,6 +203,7 @@ abstract final class CreationScopeRecord {
     'revision',
     'phase',
     'activation',
+    'intakeDigest',
   };
 
   static String encode({
@@ -213,6 +218,7 @@ abstract final class CreationScopeRecord {
     int revision = 1,
     String phase = 'PREPARED',
     String? activation,
+    String? intakeDigest,
   }) =>
       '{"format":1,'
       '"creationOperationId":${_q(creationOperationId)},'
@@ -225,13 +231,15 @@ abstract final class CreationScopeRecord {
       '"origin":${_q(origin)},'
       '"revision":$revision,'
       '"phase":${_q(phase)},'
-      '"activation":${activation == null ? 'null' : _q(activation)}}';
+      '"activation":${activation == null ? 'null' : _q(activation)},'
+      '"intakeDigest":${intakeDigest == null ? 'null' : _q(intakeDigest)}}';
 
   static String _q(String s) => jsonEncode(s);
 
   /// 엄격 판독: 고정 모양이 아니면 null(호출자는 unreadable/malformed로 보고).
-  /// installationId·activation은 null일 수 있다(네이티브 install 포트 미연결 —
-  /// "없음"을 성공으로 바꾸지 않는다. 이 필드 단독으로 승인을 만들지 않는다).
+  /// installationId·activation·intakeDigest는 null일 수 있다(네이티브 install
+  /// 포트 미연결·genesis — "없음"을 성공으로 바꾸지 않는다. 이 필드 단독으로
+  /// 승인을 만들지 않는다).
   static Map<String, Object?>? decode(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -278,6 +286,10 @@ abstract final class CreationScopeRecord {
       if (activation != null && (activation is! String || activation.isEmpty)) {
         return null;
       }
+      final digest = decoded['intakeDigest'];
+      if (digest != null && (digest is! String || digest.isEmpty)) {
+        return null;
+      }
       return {
         'creationOperationId': op,
         'logicalStore': store,
@@ -290,6 +302,7 @@ abstract final class CreationScopeRecord {
         'revision': revision,
         'phase': phase,
         'activation': activation,
+        'intakeDigest': digest,
       };
     } catch (_) {
       return null;

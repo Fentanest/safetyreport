@@ -33,12 +33,19 @@ abstract interface class LegacyTransferEvidenceSource {
 
 /// OWNER: creates the FIRST creation record slot for [logicalStore] with the route's origin
 /// (legacy_empty_exception / legacy_never_bound_row_D244 / legacy_never_bound_incarnation_D246), bound to the
-/// reported intake read set, plus the SQL v2 adoption receipt, and returns D (the record's dbUuid, written as
+/// intake digest of the original readings (legacyRow, native 4 keys, OWNER 10 keys + incarnation, F6 evidence)
+/// and the reported read set, plus the SQL v2 adoption receipt, and returns D (the record's dbUuid, written as
 /// meta.db_incarnation in the same transaction; D246 keeps [LegacyAdoptionAccepted.keptDbUuid]).
+/// [legacyRow], [native], [owner] and [transfer] are exactly the values the judgment was made from (never
+/// re-read); E5 (D268): [legacyRow] is native's observation as given, `none` included.
 abstract interface class LegacyAdoptionRecorder {
   Future<String> recordAdoption({
     required String logicalStore,
     required LegacyAdoptionAccepted accepted,
+    required NativeLegacyRow legacyRow,
+    required NativeRecoveryIntake native,
+    required OwnerLegacyIntake owner,
+    required LegacyTransferEvidence transfer,
   });
 }
 
@@ -110,6 +117,10 @@ Future<String> adoptLegacyStore({
   final d = await recorder.recordAdoption(
     logicalStore: logicalStore,
     accepted: judgment,
+    legacyRow: legacyRow,
+    native: nativeIntake,
+    owner: ownerIntake,
+    transfer: transferEvidence,
   );
   final kept = judgment.keptDbUuid;
   if (kept != null && d != kept) {

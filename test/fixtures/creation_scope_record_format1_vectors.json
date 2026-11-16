@@ -1,0 +1,95 @@
+{
+  "description": "CreationScopeRecord format1 13-key shared vectors. Dart (test/community/creation_scope_record_test.dart) and Kotlin (packages/app_file_storage CreationScopeRecordTest) both encode `fields` to exactly `encoded`, decode `encoded` back to `fields`, and reject every `rejected` raw string. Field order of `encoded` is the fixed encode order.",
+  "records": [
+    {
+      "name": "legacy_adoption_d228_prepared",
+      "fields": {
+        "creationOperationId": "11111111-1111-4111-8111-111111111111",
+        "logicalStore": "/data/data/com.fentanest.mysafetyreport/databases/community.db",
+        "stage": "/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage",
+        "dbUuid": "22222222-2222-4222-8222-222222222222",
+        "creator": "legacy-adoption",
+        "operation": "legacy_empty_exception",
+        "installationId": "inst-9",
+        "origin": "legacy_empty_exception",
+        "revision": 1,
+        "phase": "PREPARED",
+        "activation": null,
+        "intakeDigest": "317679e36183fd6a808832783e90aba124c0bb202d1f1efbb91bbfb32fae85af"
+      },
+      "encoded": "{\"format\":1,\"creationOperationId\":\"11111111-1111-4111-8111-111111111111\",\"logicalStore\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db\",\"stage\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage\",\"dbUuid\":\"22222222-2222-4222-8222-222222222222\",\"creator\":\"legacy-adoption\",\"operation\":\"legacy_empty_exception\",\"installationId\":\"inst-9\",\"origin\":\"legacy_empty_exception\",\"revision\":1,\"phase\":\"PREPARED\",\"activation\":null,\"intakeDigest\":\"317679e36183fd6a808832783e90aba124c0bb202d1f1efbb91bbfb32fae85af\"}"
+    },
+    {
+      "name": "legacy_adoption_d246_activated",
+      "fields": {
+        "creationOperationId": "33333333-3333-4333-8333-333333333333",
+        "logicalStore": "/data/data/com.fentanest.mysafetyreport/databases/community.db",
+        "stage": "/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage",
+        "dbUuid": "66666666-6666-4666-8666-666666666666",
+        "creator": "legacy-adoption",
+        "operation": "legacy_never_bound_incarnation_D246",
+        "installationId": null,
+        "origin": "legacy_never_bound_incarnation_D246",
+        "revision": 4,
+        "phase": "ACTIVATED",
+        "activation": "44444444-4444-4444-8444-444444444444",
+        "intakeDigest": "928d7728711dbda8e02a625f369ac08462948ffe87c6afddc623eaf2ef05ea6d"
+      },
+      "encoded": "{\"format\":1,\"creationOperationId\":\"33333333-3333-4333-8333-333333333333\",\"logicalStore\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db\",\"stage\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage\",\"dbUuid\":\"66666666-6666-4666-8666-666666666666\",\"creator\":\"legacy-adoption\",\"operation\":\"legacy_never_bound_incarnation_D246\",\"installationId\":null,\"origin\":\"legacy_never_bound_incarnation_D246\",\"revision\":4,\"phase\":\"ACTIVATED\",\"activation\":\"44444444-4444-4444-8444-444444444444\",\"intakeDigest\":\"928d7728711dbda8e02a625f369ac08462948ffe87c6afddc623eaf2ef05ea6d\"}"
+    },
+    {
+      "name": "genesis_no_digest",
+      "fields": {
+        "creationOperationId": "00000000-0000-4000-8000-000000000001",
+        "logicalStore": "/d/community.db",
+        "stage": "/d/community.db.publish-stage",
+        "dbUuid": "55555555-5555-4555-8555-555555555555",
+        "creator": "community-store",
+        "operation": "first-open",
+        "installationId": null,
+        "origin": "original_creation",
+        "revision": 1,
+        "phase": "PREPARED",
+        "activation": null,
+        "intakeDigest": null
+      },
+      "encoded": "{\"format\":1,\"creationOperationId\":\"00000000-0000-4000-8000-000000000001\",\"logicalStore\":\"/d/community.db\",\"stage\":\"/d/community.db.publish-stage\",\"dbUuid\":\"55555555-5555-4555-8555-555555555555\",\"creator\":\"community-store\",\"operation\":\"first-open\",\"installationId\":null,\"origin\":\"original_creation\",\"revision\":1,\"phase\":\"PREPARED\",\"activation\":null,\"intakeDigest\":null}"
+    },
+    {
+      "name": "escapes",
+      "fields": {
+        "creationOperationId": "00000000-0000-4000-8000-000000000002",
+        "logicalStore": "/d/a \"q\" \\b\tc\u0001.db",
+        "stage": "/d/a \"q\" \\b\tc\u0001.db.publish-stage",
+        "dbUuid": "db-1",
+        "creator": "c",
+        "operation": "o",
+        "installationId": "i\\n",
+        "origin": "legacy_empty_exception",
+        "revision": 2,
+        "phase": "SQL_PREPARED",
+        "activation": null,
+        "intakeDigest": "abababababababababababababababababababababababababababababababab"
+      },
+      "encoded": "{\"format\":1,\"creationOperationId\":\"00000000-0000-4000-8000-000000000002\",\"logicalStore\":\"/d/a \\\"q\\\" \\\\b\\tc\\u0001.db\",\"stage\":\"/d/a \\\"q\\\" \\\\b\\tc\\u0001.db.publish-stage\",\"dbUuid\":\"db-1\",\"creator\":\"c\",\"operation\":\"o\",\"installationId\":\"i\\\\n\",\"origin\":\"legacy_empty_exception\",\"revision\":2,\"phase\":\"SQL_PREPARED\",\"activation\":null,\"intakeDigest\":\"abababababababababababababababababababababababababababababababab\"}"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "twelve_key_without_intakeDigest",
+      "raw": "{\"format\":1,\"creationOperationId\":\"00000000-0000-4000-8000-000000000001\",\"logicalStore\":\"/d/community.db\",\"stage\":\"/d/community.db.publish-stage\",\"dbUuid\":\"55555555-5555-4555-8555-555555555555\",\"creator\":\"community-store\",\"operation\":\"first-open\",\"installationId\":null,\"origin\":\"original_creation\",\"revision\":1,\"phase\":\"PREPARED\",\"activation\":null}"
+    },
+    {
+      "name": "empty_intakeDigest",
+      "raw": "{\"format\":1,\"creationOperationId\":\"11111111-1111-4111-8111-111111111111\",\"logicalStore\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db\",\"stage\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage\",\"dbUuid\":\"22222222-2222-4222-8222-222222222222\",\"creator\":\"legacy-adoption\",\"operation\":\"legacy_empty_exception\",\"installationId\":\"inst-9\",\"origin\":\"legacy_empty_exception\",\"revision\":1,\"phase\":\"PREPARED\",\"activation\":null,\"intakeDigest\":\"\"}"
+    },
+    {
+      "name": "numeric_intakeDigest",
+      "raw": "{\"format\":1,\"creationOperationId\":\"11111111-1111-4111-8111-111111111111\",\"logicalStore\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db\",\"stage\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage\",\"dbUuid\":\"22222222-2222-4222-8222-222222222222\",\"creator\":\"legacy-adoption\",\"operation\":\"legacy_empty_exception\",\"installationId\":\"inst-9\",\"origin\":\"legacy_empty_exception\",\"revision\":1,\"phase\":\"PREPARED\",\"activation\":null,\"intakeDigest\":1}"
+    },
+    {
+      "name": "fourteen_key_extra",
+      "raw": "{\"format\":1,\"creationOperationId\":\"11111111-1111-4111-8111-111111111111\",\"logicalStore\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db\",\"stage\":\"/data/data/com.fentanest.mysafetyreport/databases/community.db.publish-stage\",\"dbUuid\":\"22222222-2222-4222-8222-222222222222\",\"creator\":\"legacy-adoption\",\"operation\":\"legacy_empty_exception\",\"installationId\":\"inst-9\",\"origin\":\"legacy_empty_exception\",\"revision\":1,\"phase\":\"PREPARED\",\"activation\":null,\"intakeDigest\":\"317679e36183fd6a808832783e90aba124c0bb202d1f1efbb91bbfb32fae85af\",\"preOpenInventory\":null}"
+    }
+  ]
+}

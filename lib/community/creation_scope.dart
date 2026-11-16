@@ -155,6 +155,7 @@ abstract final class CreationScope {
           creator: decoded['creator'] as String,
           operation: decoded['operation'] as String,
           installationId: decoded['installationId'] as String?,
+          intakeDigest: decoded['intakeDigest'] as String?,
           origin: decoded['origin'] as String,
           // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
           revision: (decoded['revision'] as int) + 1,
@@ -222,6 +223,7 @@ abstract final class CreationScope {
           creator: decoded['creator'] as String,
           operation: decoded['operation'] as String,
           installationId: decoded['installationId'] as String?,
+          intakeDigest: decoded['intakeDigest'] as String?,
           origin: decoded['origin'] as String,
           // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
           revision: (decoded['revision'] as int) + 1,

@@ -344,6 +344,7 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
       creator: current['creator'] as String,
       operation: current['operation'] as String,
       installationId: current['installationId'] as String?,
+      intakeDigest: current['intakeDigest'] as String?,
       origin: current['origin'] as String,
       // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
       revision: (current['revision'] as int) + 1,
