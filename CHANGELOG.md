@@ -1,3 +1,9 @@
+## 2026-11-17 — 스테이징 빌드의 manifest 수신기 crash 수리
+
+- 원인: `StagingApplication.attachBaseContext`가 Application의 base context를 `StagingStorageContext`로 감쌌다. Android는 manifest 수신기를 만들 때 `app.getBaseContext()`를 `ContextImpl`로 형 변환하므로, 스테이징 빌드에서는 모든 manifest 수신기(Play 업데이트 뒤 `CommunityPackageUpdatedReceiver`, WorkManager 재예약 수신기 등)가 프로세스를 죽였다(내부 219, 11-17 01:01:19).
+- 수리: base context는 플랫폼 `ContextImpl` 그대로 두고, 같은 저장소 격리(파일·캐시·prefs·보안 저장소·DB·외부 저장소 경로)를 `StagingApplication` 객체의 메서드에서 `StagingStorageContext`로 넘긴다. 앱 컨텍스트로 저장소에 닿는 Flutter 플러그인·WorkManager는 전과 같은 격리 경로를 쓴다. 운영 `SafetyReportApplication`은 base context를 감싸지 않아 같은 원인이 없다.
+- 시험: `StagingStorageContextTest`에 실제 `StagingApplication`의 base가 `ContextImpl`인지(감싸던 코드에서 실패)와, Application·앱 컨텍스트로 읽고 쓰는 저장소가 운영 저장소와 섞이지 않는지를 추가했다. 기존 격리 시험 5건은 그대로 통과한다.
+
 ## 2026-11-17 — 첫 실행 화면 확인(내부 219 첫 화면 "다시 로그인")
 
 - 내부 219 첫 화면의 "안전신문고에 다시 로그인해 주세요."·뒤로 키 무반응·`Demo 보기` 없음은 계정 복구 화면이다. 원인은 스테이징 합성 자료 준비(`lib/staging/seed_fixture.dart:39-41`)가 공식 세션 없이 아이디만 저장해, 앱이 "예전에 로그인했고 세션이 사라진 사람"과 같은 상태로 보기 때문이다. 운영 빌드는 공식 로그인에 성공한 뒤에만 아이디를 저장하므로(2.7.5도 같음) 새로 설치한 사람과 로그인 없이 2.7.5를 쓰다 올라온 사람은 평소의 첫 로그인 화면을 본다.
