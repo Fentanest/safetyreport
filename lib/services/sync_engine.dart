@@ -80,11 +80,31 @@ class SyncEvent {
   });
 }
 
+/// 수집에 진입하지 못한 요청의 사용자 안내. 내부 오류 코드는 화면에 넘기지 않는다.
+class SyncStartNotice {
+  const SyncStartNotice(this.message, {this.refreshAccount = false});
+
+  final String message;
+  final bool refreshAccount;
+
+  static const account = SyncStartNotice(
+    '카카오 로그인과 공유 동의를 다시 확인해야 해요. '
+    '계정 확인 화면이 나오면 안내에 따라 확인한 뒤 동기화를 다시 눌러 주세요. '
+    '화면이 나오지 않으면 인터넷 연결을 확인한 뒤 다시 눌러 주세요.',
+    refreshAccount: true,
+  );
+  static const unexpected = SyncStartNotice(
+    '동기화를 시작하지 못했어요. 잠시 뒤 다시 눌러 주세요. '
+    '계속 안 되면 설정의 도움·문의로 알려 주세요.',
+  );
+}
+
 /// 한 번의 동기화 실행 결과. T5 의 오케스트레이터가 rebuild 진행에 쓴다.
 class SyncRunResult {
   const SyncRunResult({
     required this.done,
     required this.errors,
+    this.started = false,
     this.orphans = 0,
     this.rebuildRunId,
     this.failed = false,
@@ -98,6 +118,48 @@ class SyncRunResult {
 
   final int done;
   final int errors;
+
+  /// 실제 수집(_run)에 진입했는가. 거절은 기본 false라 새 조기 반환도 안내에서 빠지지 않는다.
+  final bool started;
+
+  /// 시작 거절의 의미와 안내를 한 곳에서 정한다. 실행 후 결과는 기존 이벤트가 알린다.
+  Future<SyncStartNotice?> startNotice() async {
+    if (started) return null;
+    if (admissionReason == SyncAdmissionReason.ownershipBlocked) {
+      return const SyncStartNotice(SyncAdmissionDenied.ownershipMessage);
+    }
+    if (admissionReason == SyncAdmissionReason.communityBlocked ||
+        errorMessage == 'local_account_unverified') {
+      return SyncStartNotice.account;
+    }
+    if (errorMessage?.startsWith('community_store_unavailable') == true) {
+      return const SyncStartNotice(
+        '휴대폰 저장소를 확인하지 못해 동기화를 시작하지 못했어요. '
+        '휴대폰의 여유 공간을 확인한 뒤 다시 눌러 주세요.',
+      );
+    }
+    if (errorMessage == 'db_optimize_running') {
+      return const SyncStartNotice('저장된 신고를 정리하고 있어요. 정리가 끝나면 동기화를 자동으로 시작해요.');
+    }
+    if (busy) {
+      return SyncStartNotice(
+        SyncOperationAdmission.busyMessage(
+          await SyncOperationAdmission.busyRemaining(
+            openStore: SyncEngine.openCommunityStoreForTest,
+          ),
+        ),
+      );
+    }
+    if (errorMessage == SyncEngine.rebuildBlockedMessage) {
+      return const SyncStartNotice(SyncEngine.rebuildBlockedMessage);
+    }
+    if (cancelled) {
+      return const SyncStartNotice(
+        '중지 요청으로 동기화를 시작하지 않았어요. 다시 하려면 동기화를 눌러 주세요.',
+      );
+    }
+    return SyncStartNotice.unexpected;
+  }
 
   /// rebuild 모드에서 목록에 없어 삭제하지 않고 남긴 행 수.
   final int orphans;
@@ -665,6 +727,7 @@ class SyncEngine {
         done: 0,
         errors: 0,
         rebuildRunId: rebuildRunId,
+        started: true,
         failed: true,
         errorMessage: message,
         httpStatuses: Set.unmodifiable(errorStatuses),
@@ -706,6 +769,7 @@ class SyncEngine {
       return const SyncRunResult(
         done: 0,
         errors: 0,
+        started: true,
         failed: true,
         cancelled: true,
       );
@@ -742,6 +806,7 @@ class SyncEngine {
       return const SyncRunResult(
         done: 0,
         errors: 0,
+        started: true,
         failed: true,
         cancelled: true,
       );
@@ -770,6 +835,7 @@ class SyncEngine {
       return const SyncRunResult(
         done: 0,
         errors: 0,
+        started: true,
         failed: true,
         cancelled: true,
       );
@@ -817,6 +883,7 @@ class SyncEngine {
         done: 0,
         errors: 0,
         rebuildRunId: rebuildRunId,
+        started: true,
         listComplete: true,
       );
     }
@@ -884,6 +951,7 @@ class SyncEngine {
           done: 0,
           errors: 0,
           rebuildRunId: rebuildRunId,
+          started: true,
           failed: true,
           cancelled: true,
         );
@@ -1252,6 +1320,7 @@ class SyncEngine {
         errors: errors,
         orphans: orphans,
         rebuildRunId: rebuildRunId,
+        started: true,
         listComplete: inventory.listComplete && listPageErrors == 0,
         cancelled: _stopping || collectionStopped,
         failed:
