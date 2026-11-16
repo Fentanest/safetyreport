@@ -80,9 +80,26 @@ else
 fi
 "$flutter_cli" test --no-pub "${test_args[@]}"
 "$flutter_cli" test --no-pub --concurrency=1 --tags=perf
+# Checks that used to run only by hand. Each fails the verification on its own exit status.
+# - SharedPreferences key inventory: every key the code reads/writes is classified (D248/D249 Q2 gate).
+python3 tool/prefs_key_inventory.py --check
+# - Real Kotlin host scripts (actual Android channel / JDBC hosts built above), one at a time.
+for host_test in test/native/android_campaign_host/test_*.py; do
+  echo "== $host_test"
+  python3 "$host_test"
+done
+# - End-to-end Dart integrations over the real hosts (not *_test.dart, so the run above does not pick them up).
+ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" "$flutter_cli" test --no-pub --concurrency=1 \
+  test/native/android_campaign_host/dart_auth_recovery_safety_integration.dart \
+  test/native/android_campaign_host/dart_db_observation_integration.dart \
+  test/native/android_campaign_host/dart_engine_orphan_wake_integration.dart \
+  test/native/android_campaign_host/dart_retained_control_integration.dart \
+  test/native/android_campaign_host/dart_worker_owned_integration.dart
 # Unit and lint tasks only. This verification has no signing/packaging/release task.
 bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
   -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
+# The file-storage plugin's own Kotlin tests (Robolectric).
+bash android/gradlew -p android :app_file_storage:testDebugUnitTest
 # The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
 # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
 python3 tool/check_kakao_key_packaging_gate.py

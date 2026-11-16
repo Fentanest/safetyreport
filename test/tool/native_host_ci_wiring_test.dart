@@ -45,4 +45,30 @@ void main() {
     expect(build, isNot(contains('gatedb-review-robolectric')));
     expect(build, isNot(contains('robolectric.offline=true')));
   });
+
+  test('verify runs the checks that used to run only by hand, after the hosts are built', () {
+    final verify = File('tool/verify_refactoring.sh').readAsStringSync();
+    const hosts = 'bash tool/build_native_control_hosts.sh all';
+    for (final check in [
+      'python3 tool/prefs_key_inventory.py --check',
+      'for host_test in test/native/android_campaign_host/test_*.py; do',
+      'ENGINE_ORPHAN_LAUNCHER="\$SR_CONTROL_RECOVERY_HOST"',
+      'bash android/gradlew -p android :app_file_storage:testDebugUnitTest',
+    ]) {
+      expect(verify, contains(check));
+    }
+    _before(verify, hosts, 'for host_test in test/native/android_campaign_host/test_*.py; do', 'verify_refactoring.sh');
+    _before(verify, hosts, 'ENGINE_ORPHAN_LAUNCHER=', 'verify_refactoring.sh');
+    // Every end-to-end Dart integration that `flutter test` does not pick up by name is listed explicitly.
+    final integrations = Directory('test/native/android_campaign_host')
+        .listSync()
+        .whereType<File>()
+        .map((f) => f.uri.pathSegments.last)
+        .where((n) => n.startsWith('dart_') && n.endsWith('_integration.dart'))
+        .toList();
+    expect(integrations, isNotEmpty);
+    for (final name in integrations) {
+      expect(verify, contains('test/native/android_campaign_host/$name'), reason: '$name is not run by verify');
+    }
+  });
 }

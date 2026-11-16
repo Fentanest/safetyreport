@@ -331,6 +331,16 @@
       ]
     },
     {
+      "key": "smsRecognitionLastAt",
+      "match": "exact",
+      "class": "app",
+      "reason": "마지막 문자 인식 시각(설정 표시, 이 기기 진단)",
+      "sites": [
+        "lib/services/notification_sources.dart:15@6e4eee5a",
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SmsRecognitionDiagnostics.kt:10@6e4eee5a"
+      ]
+    },
+    {
       "key": "notifications_history",
       "match": "exact",
       "class": "personal",
