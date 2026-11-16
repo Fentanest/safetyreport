@@ -75,7 +75,11 @@ final class _Native {
   ) async {
     calls.add((method, args));
     if (method == 'status') {
-      return {'code': 'BootstrapRequired', 'accepted': false, 'retryable': false};
+      return {
+        'code': 'BootstrapRequired',
+        'accepted': false,
+        'retryable': false,
+      };
     }
     if (method == 'recoverControl') return answers.removeAt(0);
     throw StateError('unexpected native call $method');
@@ -131,17 +135,21 @@ ControlRecoverySourceProof _proof([Map<String, Object?>? program]) =>
 
 void main() {
   group('openNativeLedger routes BootstrapRequired by the plan origin', () {
-    test('verified_control_only → NativeControlRecoveryRequired, observe only', () async {
-      final native = _Native([_reply()]);
-      final opening = await openNativeLedger(
-        ControlV2Transport(native.invoke, newNonce: controlV2NewNonce),
-      );
-      expect(opening, isA<NativeControlRecoveryRequired>());
-      final observation = (opening as NativeControlRecoveryRequired).observation;
-      expect(observation.origin, ControlRecoveryOrigin.verifiedControlOnly);
-      expect(observation.sourceCheckId, _check);
-      expect(native.actions, ['status', 'recoverControl:observe']);
-    });
+    test(
+      'verified_control_only → NativeControlRecoveryRequired, observe only',
+      () async {
+        final native = _Native([_reply()]);
+        final opening = await openNativeLedger(
+          ControlV2Transport(native.invoke, newNonce: controlV2NewNonce),
+        );
+        expect(opening, isA<NativeControlRecoveryRequired>());
+        final observation =
+            (opening as NativeControlRecoveryRequired).observation;
+        expect(observation.origin, ControlRecoveryOrigin.verifiedControlOnly);
+        expect(observation.sourceCheckId, _check);
+        expect(native.actions, ['status', 'recoverControl:observe']);
+      },
+    );
 
     for (final origin in ['none', 'legacy_empty_exception_D228']) {
       test('$origin → NativeAdoptionRequired (D228 route unchanged)', () async {
@@ -179,7 +187,9 @@ void main() {
     test('BootstrapRequired without a plan stays a protocol error', () async {
       final native = _Native([_reply(state: 'idle')]);
       await expectLater(
-        openNativeLedger(ControlV2Transport(native.invoke, newNonce: controlV2NewNonce)),
+        openNativeLedger(
+          ControlV2Transport(native.invoke, newNonce: controlV2NewNonce),
+        ),
         throwsA(
           isA<ControlV2ProtocolError>().having(
             (e) => e.rule,
@@ -190,18 +200,23 @@ void main() {
       );
     });
 
-    test('NativeControlRecoveryRequired accepts only a recovering control-only reply', () {
-      for (final raw in [
-        _reply(origin: 'none'),
-        _reply(origin: 'legacy_empty_exception_D228'),
-        _reply(state: 'idle'),
-      ]) {
-        expect(
-          () => NativeControlRecoveryRequired(ControlRecoveryReply.fromWire(raw)),
-          throwsArgumentError,
-        );
-      }
-    });
+    test(
+      'NativeControlRecoveryRequired accepts only a recovering control-only reply',
+      () {
+        for (final raw in [
+          _reply(origin: 'none'),
+          _reply(origin: 'legacy_empty_exception_D228'),
+          _reply(state: 'idle'),
+        ]) {
+          expect(
+            () => NativeControlRecoveryRequired(
+              ControlRecoveryReply.fromWire(raw),
+            ),
+            throwsArgumentError,
+          );
+        }
+      },
+    );
   });
 
   group('a control-only plan never reaches the legacy adoption', () {
@@ -229,61 +244,70 @@ void main() {
       expect(ports.reads, isEmpty);
     });
 
-    test('approveHeldLegacyStore observes, refuses, and sends no notice', () async {
-      final ports = _NoReads();
-      final native = _Native([_reply()]);
-      await expectLater(
-        approveHeldLegacyStore(
-          transport: ControlV2Transport(native.invoke, newNonce: controlV2NewNonce),
-          logicalStore: '/data/community.db',
-          scopeRoot: null,
-          identity: ports,
-          native: ports,
-          owner: _OwnerPort(ports),
-          transfer: _TransferPort(ports),
-          recorder: ports,
-          newId: () => _revision,
-        ),
-        throwsA(
-          isA<CreationActivationRefused>().having(
-            (e) => e.reason,
-            'reason',
-            'legacy_recovery_control_only',
+    test(
+      'approveHeldLegacyStore observes, refuses, and sends no notice',
+      () async {
+        final ports = _NoReads();
+        final native = _Native([_reply()]);
+        await expectLater(
+          approveHeldLegacyStore(
+            transport: ControlV2Transport(
+              native.invoke,
+              newNonce: controlV2NewNonce,
+            ),
+            logicalStore: '/data/community.db',
+            scopeRoot: null,
+            identity: ports,
+            native: ports,
+            owner: _OwnerPort(ports),
+            transfer: _TransferPort(ports),
+            recorder: ports,
+            newId: () => _revision,
           ),
-        ),
-      );
-      expect(ports.reads, isEmpty);
-      expect(native.actions, ['recoverControl:observe']);
-    });
+          throwsA(
+            isA<CreationActivationRefused>().having(
+              (e) => e.reason,
+              'reason',
+              'legacy_recovery_control_only',
+            ),
+          ),
+        );
+        expect(ports.reads, isEmpty);
+        expect(native.actions, ['recoverControl:observe']);
+      },
+    );
   });
 
   group('control-only notices are the exact contract bodies', () {
-    test('sourceVerified carries native IDs, the program and kind-only evidence', () {
-      final args = controlRecoveryArgs(
-        step: ControlRecoveryStep.sourceVerified,
-        latest: ControlRecoveryReply.fromWire(_reply()),
-        proof: _proof(),
-      );
-      expect(args, {
-        'protocol': 2,
-        'sessionId': _session,
-        'recoveryId': _recovery,
-        'challenge': _challenge,
-        'action': 'sourceVerified',
-        'candidateEpoch': _epoch,
-        'sourceCheckId': _check,
-        'sourceRevision': _revision,
-        'program': {
-          'kind': 'bootstrap_only',
-          'dbUuid': _d,
-          'pendingOperationId': null,
-          'targetDigest': null,
-          'authGeneration': null,
-          'targetDbUuid': null,
-        },
-        'sourceEvidence': {'kind': 'verified_control_only'},
-      });
-    });
+    test(
+      'sourceVerified carries native IDs, the program and kind-only evidence',
+      () {
+        final args = controlRecoveryArgs(
+          step: ControlRecoveryStep.sourceVerified,
+          latest: ControlRecoveryReply.fromWire(_reply()),
+          proof: _proof(),
+        );
+        expect(args, {
+          'protocol': 2,
+          'sessionId': _session,
+          'recoveryId': _recovery,
+          'challenge': _challenge,
+          'action': 'sourceVerified',
+          'candidateEpoch': _epoch,
+          'sourceCheckId': _check,
+          'sourceRevision': _revision,
+          'program': {
+            'kind': 'bootstrap_only',
+            'dbUuid': _d,
+            'pendingOperationId': null,
+            'targetDigest': null,
+            'authGeneration': null,
+            'targetDbUuid': null,
+          },
+          'sourceEvidence': {'kind': 'verified_control_only'},
+        });
+      },
+    );
 
     test('a notice answers only the phase native is waiting for', () {
       expect(
@@ -361,7 +385,10 @@ void main() {
           'existingPublicKeyJwk': null,
         },
       ]);
-      final transport = ControlV2Transport(native.invoke, newNonce: controlV2NewNonce);
+      final transport = ControlV2Transport(
+        native.invoke,
+        newNonce: controlV2NewNonce,
+      );
       final latest = ControlRecoveryReply.fromWire(_reply());
       final applied = await transport.resolveControlRecovery(
         ControlRecoveryStep.sourceVerified,

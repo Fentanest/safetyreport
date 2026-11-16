@@ -79,7 +79,11 @@ Map<String, Object?> controlRecoveryArgs({
     'recoveryId': _required(latest, latest.recoveryId, 'recoveryId'),
     'challenge': _required(latest, latest.challenge, 'challenge'),
     'action': step.action,
-    'candidateEpoch': _required(latest, latest.candidateEpoch, 'candidateEpoch'),
+    'candidateEpoch': _required(
+      latest,
+      latest.candidateEpoch,
+      'candidateEpoch',
+    ),
     'sourceCheckId': _required(latest, latest.sourceCheckId, 'sourceCheckId'),
     'sourceRevision': proof.sourceRevision,
     'program': proof.program.toWire(),
