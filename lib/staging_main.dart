@@ -63,14 +63,18 @@ Future<void> main() async {
   await BundledSqlite.initialize();
   final auth = CommunityAuthService.instance as StagingAuthService;
   await auth.load();
-  await enterStagingApp();
+  await enterStagingApp(openStore: CommunityStore.open);
 }
 
 /// Seed before entering the shared app, including when no Kakao session exists.
 /// The shared app owns cold/warm callback delivery and candidate confirmation.
 /// [appMain] lets host tests observe the real F05 seed at the handoff boundary.
-Future<void> enterStagingApp({Future<void> Function()? appMain}) async {
+/// [openStore] is the community store open the seed uses (the app passes [CommunityStore.open]).
+Future<void> enterStagingApp({
+  required Future<CommunityStore> Function() openStore,
+  Future<void> Function()? appMain,
+}) async {
   if (!isStagingBuild) throw StateError('staging_flavor_required');
-  await seedStagingFixture();
+  await seedStagingFixture(openStore: openStore);
   await (appMain ?? production.main)();
 }

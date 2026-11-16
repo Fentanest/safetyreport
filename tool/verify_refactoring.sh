@@ -67,8 +67,7 @@ if [[ -z "${JAVA_HOME:-}" || ! -x "${JAVA_HOME:-}/bin/javac" ]] && [[ -x "$HOME/
 fi
 # Native control hosts for the host-backed Dart tests (real Kotlin, built from THIS checkout; each host refuses a
 # stale source). They need the same JDK, local.properties and Gradle wrapper as the Gradle step below.
-python3 test/native/android_campaign_host/build_v2.py
-python3 test/native/android_campaign_host/build_recovery_host.py
+bash tool/build_native_control_hosts.sh all
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
 export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host"
 # perf 태그: 벽시계 시간 단언(5초 이내 등)이 있는 시험. 병렬 실행의 CPU 경합에서 흔들리므로 기본 단계에서는 빼고

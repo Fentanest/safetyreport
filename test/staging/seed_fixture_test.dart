@@ -22,11 +22,17 @@ void main() {
   useTestKakaoAccount();
   if (!isStagingBuild) {
     test('production cannot seed a staging database', () async {
-      await expectLater(seedStagingFixture(), throwsStateError);
+      // The production refusal comes before any store is opened.
+      await expectLater(
+        seedStagingFixture(openStore: () => throw StateError('store_must_not_open')),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', 'staging_flavor_required')),
+      );
     });
     return;
   }
   late Directory dir;
+  // The app's store open with this test's explicit creation scope root (never guessed on a host).
+  Future<CommunityStore> openStore() => CommunityStore.open(scopeRoot: '${dir.path}/scope');
   setUp(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -48,6 +54,7 @@ void main() {
       expect(auth.state.value.phase, isNot(CommunityAccountPhase.connected));
       var entries = 0;
       await enterStagingApp(
+        openStore: openStore,
         appMain: () async {
           entries++;
           final db = await LocalDbService.db;
@@ -73,8 +80,8 @@ void main() {
   test(
     'staging fixture is bounded, complete and idempotent without official HTTP',
     () async {
-      await seedStagingFixture();
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
+      await seedStagingFixture(openStore: openStore);
       final db = await LocalDbService.db;
       expect(
         (await db.rawQuery('SELECT COUNT(*) n FROM reports')).single['n'],
@@ -99,12 +106,12 @@ void main() {
   test(
     '191 fixture migrates with current parser and a distinct local baseline',
     () async {
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
       final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.delete('rebuild_jobs'); // 191 had seed but no baseline.
       final db = await LocalDbService.db;
       await db.update('reports', {'신고내용': 'old parser output'});
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
       final rebuild = CommunityRebuild(
         store: store,
         localDatasetId: store.localDatasetId,
@@ -125,40 +132,40 @@ void main() {
         )).every((r) => r['신고내용'] != 'old parser output'),
         true,
       );
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
       expect(await store.db.query('rebuild_jobs'), hasLength(1));
     },
   );
   test(
     'complete marker cannot legitimize a foreign ID or changed raw',
     () async {
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
       final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.delete('rebuild_jobs');
       final db = await LocalDbService.db;
       await db.insert('reports', {'ID': 'foreign', 'category': 'traffic'});
-      await expectLater(seedStagingFixture(), throwsStateError);
+      await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
       expect(await store.db.query('rebuild_jobs'), isEmpty);
       await db.delete('reports', where: 'ID=?', whereArgs: ['foreign']);
       await db.update('report_detail_raw', {'raw_sha256': '0' * 64});
-      await expectLater(seedStagingFixture(), throwsStateError);
+      await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
       expect(await store.db.query('rebuild_jobs'), isEmpty);
     },
   );
   test(
     'active collection checkpoint cannot be hidden by fixture baseline',
     () async {
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
       final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.update('rebuild_jobs', {'state': 'paused'});
-      await expectLater(seedStagingFixture(), throwsStateError);
+      await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
       expect((await store.db.query('rebuild_jobs')).single['state'], 'paused');
     },
   );
   test(
     'validly hashed foreign raw and incomplete complete fixture are refused',
     () async {
-      await seedStagingFixture();
+      await seedStagingFixture(openStore: openStore);
       final db = await LocalDbService.db;
       final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       await store.db.delete('rebuild_jobs');
@@ -177,14 +184,14 @@ void main() {
         where: 'ID=?',
         whereArgs: [original['ID']],
       );
-      await expectLater(seedStagingFixture(), throwsStateError);
+      await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
       expect(await store.db.query('rebuild_jobs'), isEmpty);
       await db.delete(
         'report_detail_raw',
         where: 'ID=?',
         whereArgs: [original['ID']],
       );
-      await expectLater(seedStagingFixture(), throwsStateError);
+      await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
       expect(await store.db.query('rebuild_jobs'), isEmpty);
     },
   );
@@ -192,7 +199,7 @@ void main() {
     final db = await LocalDbService.db;
     await stampOwner(db);
     await db.insert('reports', {'ID': 'untrusted-row', 'category': 'traffic'});
-    await expectLater(seedStagingFixture(), throwsStateError);
+    await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
     expect(
       (await db.rawQuery('SELECT COUNT(*) n FROM reports')).single['n'],
       1,
@@ -211,8 +218,8 @@ void main() {
     test(
       'rejected parking row, original raw and controls are seeded once',
       () async {
-        await seedStagingFixture();
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
+        await seedStagingFixture(openStore: openStore);
         final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final db = await LocalDbService.db;
         final rejected = await outboxOf(store, stagingB9RejectedEvent);
@@ -271,7 +278,7 @@ void main() {
     test(
       'an existing 10-report staging fixture gains the B9 rows without changing the others',
       () async {
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
         final db = await LocalDbService.db;
         final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         // simulate a device seeded before F05: no B9 marker/rows/report
@@ -295,7 +302,7 @@ void main() {
           where: 'key=?',
           whereArgs: [stagingB9Marker],
         );
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
         expect(
           (await db.rawQuery('SELECT COUNT(*) n FROM reports')).single['n'],
           11,
@@ -310,7 +317,7 @@ void main() {
     test(
       'a row the real LegacyOutbox handled (disposition only) is not re-attributed by a later seed (INT-P2-B)',
       () async {
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
         final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final dataset = datasetKeyForOfficialId('staging-fixture');
         final local = await store.localDatasetId();
@@ -365,7 +372,7 @@ void main() {
           'source_app': 'safetyreport-mobile',
           'source_mode': 'standalone',
         });
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
         final handled = await outboxOf(store, stagingB9RejectedEvent);
         expect(handled['contributor_fingerprint'], isNull);
         expect(handled['dataset_key'], dataset);
@@ -383,7 +390,7 @@ void main() {
     test(
       'a row already handled by a transfer is not rewritten or re-bound by a later seed',
       () async {
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
         final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         await store.db.update(
           'outbox',
@@ -408,7 +415,7 @@ void main() {
           'source_app': 'safetyreport-mobile',
           'source_mode': 'standalone',
         });
-        await seedStagingFixture();
+        await seedStagingFixture(openStore: openStore);
         final rejected = await outboxOf(store, stagingB9RejectedEvent);
         expect(rejected['contributor_fingerprint'], 'fpB9');
         expect(rejected['dataset_key'], 'dsB9');

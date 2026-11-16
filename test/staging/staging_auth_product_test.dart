@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
@@ -21,6 +22,8 @@ import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/staging/staging_auth_service.dart';
 import 'package:safetyreport/staging_main.dart' show registerStagingAuthProduct;
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
 import '../community/auth/auth_fence_fixture.dart';
 import '../support/auth_product_host_fixture.dart';
 
@@ -42,6 +45,7 @@ void main() {
       ((await control.host.command({'op': 'snapshot'}))['rows'] as Map)
           .cast<String, Object?>();
   late StagingAuthService auth;
+  late String dbUuid;
   late CommunityAuthService previous;
   int httpCalls = 0;
   void clearBindings() {
@@ -56,7 +60,18 @@ void main() {
     clearBindings();
     f = FenceFixture();
     await f.open(seed: false);
-    await f.store.setMeta('db_incarnation', AuthProductHostFixture.dbUuid);
+    // The store's own genesis D from its creation record (CREATION-SCOPE: D = meta.db_incarnation, written with the
+    // creation receipt). FenceFixture.open overwrote meta.db_incarnation with a placeholder ('db-1'); the product's
+    // first bind binds native to exactly the record's D, so the test restores it (same as the product-path tests).
+    // OWNER's reader and activation port open the store through the app's global sqflite factory.
+    databaseFactory = databaseFactoryFfi;
+    final identity = await FileCreationIdentityReader(
+      logicalStore: f.store.path,
+      scopeRoot: f.store.creationScopeRoot,
+    ).readCurrent();
+    if (identity is CreationIdentityUnreadable) fail('creation record unreadable: ${identity.cause}');
+    dbUuid = (identity as CreationIdentityPresent).dbUuid;
+    await f.store.setMeta('db_incarnation', dbUuid);
     control = await AuthProductHostFixture.createUnbound();
     staged.clear();
     fault = null;
@@ -264,7 +279,7 @@ void main() {
         'args': {'protocol': 2},
       });
       expect(status['code'], 'Ready');
-      expect(status['boundDbUuid'], AuthProductHostFixture.dbUuid);
+      expect(status['boundDbUuid'], dbUuid);
       expect(staged.values, ['beginBootstrap', 'bootstrapDbVerified']);
       expect(httpCalls, 0);
       await auth.load();
