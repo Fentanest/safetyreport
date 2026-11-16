@@ -411,6 +411,7 @@ class DatabaseStorage {
   static Future<({String path, String family})> resolve(
     String path, {
     String? controlBootstrap,
+    String? controlRecoverySource,
   }) async {
     if (path == inMemoryDatabasePath) return (path: path, family: '');
     if (DatabaseStorage._native) {
@@ -418,6 +419,7 @@ class DatabaseStorage {
           await _call('dbResolve', {
                 'path': path,
                 'controlBootstrap': ?controlBootstrap,
+                'controlRecoverySource': ?controlRecoverySource,
               })
               as Map;
       return (path: map['path'] as String, family: map['family'] as String);
@@ -445,7 +447,12 @@ class DatabaseStorage {
     Map<String, Object?> worker = const {},
   }) async {
     final controlBootstrap = worker['controlBootstrap'] as String?;
-    final r = await resolve(path, controlBootstrap: controlBootstrap);
+    final controlRecoverySource = worker['controlRecoverySource'] as String?;
+    final r = await resolve(
+      path,
+      controlBootstrap: controlBootstrap,
+      controlRecoverySource: controlRecoverySource,
+    );
     if (r.family.isEmpty) return _Token('', null, 'connection');
     final scope = _scopes[r.family];
     if (scope != null) {
@@ -467,7 +474,7 @@ class DatabaseStorage {
           if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
         }),
         'connection',
-        bootstrapRecord: controlBootstrap != null,
+        bootstrapRecord: controlBootstrap != null || controlRecoverySource != null,
       );
     }
     final gate = DatabaseStorage.platform.acquire(r.family, 0, true);
@@ -732,8 +739,15 @@ class DatabaseStorage {
     String? scopeHost,
     int? scopeReservation,
     String? controlBootstrap,
+    String? controlRecoverySource,
     void Function()? onReleased,
   }) {
+    if (controlBootstrap != null && controlRecoverySource != null) {
+      // Fail closed before any I/O: the two fences are mutually exclusive.
+      throw ArgumentError(
+        'controlBootstrap and controlRecoverySource are mutually exclusive',
+      );
+    }
     final scope = ControlStorageScope._current;
     Future<T> start() => _readActivity(
       path,
@@ -743,6 +757,7 @@ class DatabaseStorage {
       scopeHost: scopeHost,
       scopeReservation: scopeReservation,
       controlBootstrap: controlBootstrap,
+      controlRecoverySource: controlRecoverySource,
       onReleased: onReleased,
     );
     return scope == null ? start() : scope._observe(start);
@@ -756,6 +771,7 @@ class DatabaseStorage {
     String? scopeHost,
     int? scopeReservation,
     String? controlBootstrap,
+    String? controlRecoverySource,
     void Function()? onReleased,
   }) async {
     final _Token connection;
@@ -771,8 +787,12 @@ class DatabaseStorage {
                 'scopeReservation': scopeReservation,
                 // ENGINE-ORPHAN 3.2: fence this original bootstrap body's I/O to its native capability.
                 'controlBootstrap': ?controlBootstrap,
+                'controlRecoverySource': ?controlRecoverySource,
               }
-            : {'controlBootstrap': ?controlBootstrap},
+            : {
+                'controlBootstrap': ?controlBootstrap,
+                'controlRecoverySource': ?controlRecoverySource,
+              },
       );
     } catch (_) {
       onReleased?.call(); // nothing was granted
