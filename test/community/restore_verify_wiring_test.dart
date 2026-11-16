@@ -15,13 +15,10 @@ void main() {
     final restore = src.substring(src.indexOf('Future<void> _restoreDb()'));
     final verifyAt = restore.indexOf('_verifyImportTicket');
     expect(verifyAt, greaterThanOrEqualTo(0));
-    final ticketImport = restore.indexOf('importFromServerDb(');
-    final ticketReplace = restore.indexOf('replaceFromBackup(');
-    expect(
-      ticketImport > verifyAt || ticketReplace > verifyAt,
-      isTrue,
-      reason: '확인보다 진입이 먼저면 안 된다',
-    );
+    // D178 뒤 설정 복원의 진입은 앱 백업 한 파일 교체(replaceFromBackupFiles)뿐이다.
+    final entryAt = restore.indexOf('replaceFromBackupFiles(');
+    expect(entryAt, greaterThanOrEqualTo(0));
+    expect(entryAt, greaterThan(verifyAt), reason: '확인보다 진입이 먼저면 안 된다');
     expect(restore.indexOf('ticket: restoreTicket'), greaterThan(verifyAt));
   });
 
