@@ -912,6 +912,36 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// D290: 카카오 연결을 끊은 사람은 공유를 그만둔 사람으로 본다. 서버가 이 계정이
+  /// 연결 끊기·탈퇴로 지워졌다(지우는 중)고 **확실히** 알려 줬을 때만 부른다. 로그인
+  /// 만료 등 다른 이유로 세션이 끝난 사람에게는 부르지 않는다(공유 유지, 다시 로그인 안내).
+  ///
+  /// 신호 판정 자리: status 의 401 갈래(`_refresh`, 거절된 토큰을 세션에 돌려주는 곳)다.
+  /// 서버 계약(`.team/reports/UNLINK-SIGNAL-DESIGN.md`)이 정해지면 그 신호일 때 여기를
+  /// 부른다. 지금은 앱 코드에서 부르는 곳이 없다(시험만 부른다).
+  ///
+  /// 하는 일(한 곳에 모음):
+  /// - 수집 중인 공유 기록이 옛 동의로 들어가지 않게 철회 revision 을 올린다.
+  /// - [softReset]: 이 세션 지문에 "이 기기에서 철회" 기록(과거 동의 흔적으로 다시
+  ///   묻지 않게), 기다리던 철회 마무리, 문맥·쓰기 연결·원본 채우기·업로드 대기 정리,
+  ///   백그라운드 공유 작업 취소, 세션 끊기.
+  /// - 공유 선택 표시(선택·과거 유효 동의)를 지워 지도 탭 버튼 전까지 서버에 묻지 않는다.
+  /// - 공유 확인 안내(상단 줄·알림)를 지운다.
+  /// 개인 신고와 그 주인 기록은 건드리지 않는다. 다시 공유하려면 지도 탭에서 처음부터 시작한다.
+  Future<void> stopSharingAfterKakaoUnlink() async {
+    final currentStore = _storeSlot;
+    if (currentStore != null) {
+      await bumpSharingRevocation(store: currentStore);
+    }
+    await softReset('kakao_unlinked');
+    await _clearSharingSelectionMarks();
+    await UserActionNotifier.setAccessAction(null);
+    // 상태는 softReset 이 둔 새 설치와 같은 값(세션 없음 → kakao_required)이다.
+    _notice = null;
+    _checked = true;
+    _notifyIfChanged();
+  }
+
   /// Server-confirmed withdrawal/account removal. Personal reports and owner stay locked in place.
   /// [keepSession]: the session is a new login made after the last G1 was confirmed (the
   /// disconnect webhook already removed the old one). Keep it and go straight to the consent screen (G4).

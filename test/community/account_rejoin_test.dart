@@ -15,6 +15,9 @@ import 'package:http/testing.dart';
 import 'package:flutter/material.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/widgets/community_account_card.dart';
+import 'package:flutter/services.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -849,5 +852,203 @@ void main() {
         },
       );
     }
+
+    // ── 후속 3 ──
+    // D290: 서버가 연결 끊기·탈퇴로 지워짐(지우는 중)을 확실히 알렸을 때만 공유를 끈다.
+    // 신호 판정은 서버 계약이 정해지면 채운다. 여기서는 그 진입점을 직접 부른다(가짜 신호).
+    for (final pendingWithdrawal in [false, true]) {
+      test(
+        'confirmed unlink turns sharing off (pending withdrawal: $pendingWithdrawal);'
+        ' sharing again from the map tab starts like a new install',
+        () async {
+          final client = account();
+          final gate = gateWith(client);
+          expect((await gate.refreshNow()).canEnter, isTrue);
+          if (pendingWithdrawal) {
+            await gate.recordLocalRevocation(client: client);
+            CommunityReset.pauseForegroundRetry();
+            expect(await CommunityReset.pending(store), isNotNull);
+          }
+          final prefs = await SharedPreferences.getInstance();
+          await UserActionNotifier.setAccessAction(
+            UserActionNotifier.reasonCommunityLogin,
+          );
+          expect(
+            prefs.getString(UserActionNotifier.prefsGateAction),
+            isNotNull,
+          );
+          unauthenticated.add('acc-deleted');
+
+          await gate.stopSharingAfterKakaoUnlink();
+
+          expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
+          await prefs.reload();
+          expect(prefs.getBool(AppPrefsKeys.sharingSelected), isNull);
+          expect(prefs.getBool(AppPrefsKeys.sharingHadValidConsent), isNull);
+          expect(
+            prefs.getString(UserActionNotifier.prefsGateAction),
+            isNull,
+            reason: 'the "log in again" notice is gone',
+          );
+          expect(await CommunityReset.pending(store), isNull);
+          expect(await store.activeContext(), isNull);
+          // 새 설치와 같은 상태: 세션 없음 → kakao_required, 공유 판정은 "묻지 않음".
+          expect(gate.state.state, 'kakao_required');
+          expect(await gate.mayQuerySharingResult(), MayQueryResult.no);
+          // 지도 탭 버튼 전까지 서버에 묻지 않는다.
+          final accountCalls = server.requests.length;
+          final authCalls = fakeAuth.requests.length;
+          gate.invalidate('poll');
+          expect((await gate.refreshNow()).state, 'kakao_required');
+          expect(server.requests.length, accountCalls);
+          expect(fakeAuth.requests.length, authCalls);
+          expect(await _reportCount(), 3);
+          expect(await LocalDbService.dbOwner(), _member);
+
+          // 지도 탭에서 다시 공유: 로그인(같은 카카오, 새 계정) → 선택 → 동의 → 전체 올림.
+          fakeAuth.userId = _newUser;
+          expect(
+            await auth.offerAuthenticationTokens(tokens('acc-new')),
+            CommunityLinkOutcome.confirmRequired,
+          );
+          expect(
+            auth.state.value.candidate!.isDifferentAccount,
+            isFalse,
+            reason: 'no old session is left to compare with',
+          );
+          expect(await auth.confirmCandidate(), isTrue);
+          await SharingStatusService().markSharingSelected();
+          current = statusJson(
+            consentState: 'none',
+            fingerprint: _fingerprint(_newUser),
+          );
+          expect(
+            (await settle(gate, (s) => s.state == 'consent_required')).state,
+            'consent_required',
+          );
+          current = statusJson(fingerprint: _fingerprint(_newUser));
+          (current['consent'] as Map)['grant_id'] = 'grant-new';
+          expect((await settle(gate, (s) => s.canEnter)).canEnter, isTrue);
+          final active = (await store.activeContext())!;
+          expect(active['contributor_fingerprint'], _fingerprint(_newUser));
+          final scope = ShareUploadScope(
+            projectNamespace: 'test-namespace',
+            ownerId: _newUser,
+            datasetKey: active['dataset_key'] as String,
+            localDatasetId: await store.localDatasetId(),
+            consentGrantId: 'grant-new',
+          );
+          final jobs = ShareFullSyncJobs(
+            db: store.db,
+            write: store.transaction,
+          );
+          expect(
+            await jobs.read(scope),
+            isNull,
+            reason: 'nothing carried over',
+          );
+          final job = await jobs.request(
+            scope,
+            ShareUploadStartReason.consentGranted,
+          );
+          expect(job!['generation'], 0);
+          expect(job['collection_complete'], false);
+          expect(await _reportCount(), 3);
+          expect(await LocalDbService.dbOwner(), _member);
+        },
+      );
+    }
+
+    // D292-1: 설정 카드의 철회 진행 줄.
+    testWidgets(
+      'settings card: pending withdrawal line depends on the Kakao login,'
+      ' and the card goes away once a new login finishes it',
+      (tester) async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('com.fentanest.mysafetyreport/permissions'),
+              (call) async => 'test-device',
+            );
+        const waiting = '공유를 끊는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.';
+        const lost = '카카오 로그인이 끊겨 공유 끊기를 마치지 못했어요. 지도 탭에서 카카오로 다시 로그인하면 끝나요.';
+        final client = account();
+        late CommunityGate gate;
+        await tester.runAsync(() async {
+          gate = gateWith(client);
+          expect((await gate.refreshNow()).canEnter, isTrue);
+          await gate.recordLocalRevocation(client: client);
+          CommunityReset.pauseForegroundRetry();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: CommunityAccountCard(
+                  service: auth,
+                  gate: gate,
+                  accountClient: client,
+                ),
+              ),
+            ),
+          ),
+        );
+        Future<void> settleUi() async {
+          for (var i = 0; i < 20; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump();
+          }
+        }
+
+        await settleUi();
+        // 로그인이 살아 있는 대기: 지금 문구.
+        expect(gate.state.state, 'revoke_pending');
+        expect(auth.state.value.phase, CommunityAccountPhase.connected);
+        expect(find.text(waiting), findsOneWidget);
+        expect(find.text(lost), findsNothing);
+
+        // 카카오 끊기로 계정이 지워짐: 옛 토큰 401 → 진짜 갱신 400 → 다시 로그인 상태.
+        await tester.runAsync(() async {
+          unauthenticated.add('acc-deleted');
+          expect(
+            (await auth.getAccessTokenResult(rejected: 'acc-deleted')).status,
+            CommunityTokenStatus.reauthRequired,
+          );
+          await gate.refreshNow();
+        });
+        await settleUi();
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(gate.state.state, 'revoke_pending');
+        expect(find.text(lost), findsOneWidget);
+        expect(find.text(waiting), findsNothing);
+
+        // 같은 카카오로 다시 로그인(새 계정) → 철회가 끝나고 카드가 사라진다.
+        await tester.runAsync(() async {
+          fakeAuth.userId = _newUser;
+          current = statusJson(
+            consentState: 'none',
+            fingerprint: _fingerprint(_newUser),
+          );
+          expect(
+            await auth.offerAuthenticationTokens(tokens('acc-new')),
+            CommunityLinkOutcome.confirmRequired,
+          );
+          expect(await auth.confirmCandidate(), isTrue);
+          expect(
+            (await settle(gate, (s) => s.state == 'consent_required')).state,
+            'consent_required',
+          );
+          expect(await CommunityReset.pending(store), isNull);
+        });
+        await settleUi();
+        expect(find.text(lost), findsNothing);
+        expect(find.text(waiting), findsNothing);
+        expect(
+          find.byKey(const Key('communityRevokePendingLine')),
+          findsNothing,
+        );
+      },
+    );
   });
 }
