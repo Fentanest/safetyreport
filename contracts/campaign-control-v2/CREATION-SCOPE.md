@@ -401,6 +401,10 @@ never a Dart-supplied bool, and native rechecks the same fingerprint at the firs
 (E6) While a never-bound or recovery-pending control family waits for adoption approval, native refuses
 ordinary `get`/`status` with the error code `BootstrapRequired` (`accepted:null`, `retryable:false`): not a
 failure and not retried — the caller proceeds with recoverControl observe.
+(E7, D270) For the `legacy_empty_exception_D228` source evidence, `legacyIntakeId` = `adoptionOperationId` =
+the adoption record's `creationOperationId` (one identity per adoption; the record slot is its durable store, so
+a resumed adoption sends the same value), and `creationScopeId` = the record's `installationId`, taken at the
+F2 adoption boundary (allocated if absent, reused if present; any other installation read refuses the adoption).
 
 ### 5.2 D246 — incarnation written by v2.7.5's own failed bootstrap
 

@@ -163,4 +163,41 @@ class NativeInstallationInspectTest {
         assertEquals(id,found.id)
         assertTrue(unchanged())
     }
+
+    // D270: the Dart read port's channel projection and the F2 adoption-boundary allocation.
+    @Test fun channelReplyKeepsEveryOutcome() {
+        val id=uuid()
+        assertEquals(mapOf("status" to "present","installId" to id),
+            NativeInstallation.channelReply(NativeInstallation.InstallationRead.Present(id,"base",false,null)))
+        assertEquals(mapOf("status" to "absent"),NativeInstallation.channelReply(NativeInstallation.InstallationRead.Absent))
+        assertEquals(mapOf("status" to "unreadable"),NativeInstallation.channelReply(NativeInstallation.InstallationRead.Unreadable))
+        assertEquals(mapOf("status" to "corrupt"),NativeInstallation.channelReply(NativeInstallation.InstallationRead.Corrupt))
+        assertEquals(mapOf("status" to "lockUnavailable"),NativeInstallation.channelReply(NativeInstallation.InstallationRead.LockUnavailable))
+    }
+    @Test fun adoptionBoundaryAllocatesOnlyWhenAbsent() {
+        installStorageHostIo()
+        try {adoptionAllocates()} finally {clearStorageHostIo()}
+    }
+    private fun adoptionAllocates() {
+        assertEquals(NativeInstallation.InstallationRead.Absent,read())
+        val first=NativeInstallation.ensureForAdoption(app) as NativeInstallation.InstallationRead.Present
+        UUID.fromString(first.id)
+        assertEquals(first.id,(NativeInstallation.inspectExisting(app) as NativeInstallation.InstallationRead.Present).id)
+        before=snap()
+        val again=NativeInstallation.ensureForAdoption(app) as NativeInstallation.InstallationRead.Present
+        assertEquals("present ID is reused",first.id,again.id)
+        assertTrue("reuse writes nothing",unchanged())
+    }
+    @Test fun adoptionBoundaryReusesPresentWithoutWriting() {
+        val id=uuid();File(root,"community_install.id").writeBytes(id.toByteArray(Charsets.UTF_8))
+        before=snap()
+        assertEquals(id,(NativeInstallation.ensureForAdoption(app) as NativeInstallation.InstallationRead.Present).id)
+        assertTrue(unchanged())
+    }
+    @Test fun adoptionBoundaryNeverRepairsCorrupt() {
+        File(root,"community_install.id").writeBytes("not-a-uuid".toByteArray(Charsets.UTF_8))
+        before=snap()
+        assertEquals(NativeInstallation.InstallationRead.Corrupt,NativeInstallation.ensureForAdoption(app))
+        assertTrue("corrupt is returned as read, never overwritten",unchanged())
+    }
 }

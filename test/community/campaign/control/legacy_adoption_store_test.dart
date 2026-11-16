@@ -9,6 +9,7 @@ import 'package:safetyreport/community/campaign/control/control_recovery_types.d
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_store.dart';
+import 'package:safetyreport/community/campaign/control/legacy_recovery_approval.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
@@ -186,8 +187,14 @@ void main() {
   Future<String> canonicalOf(String path) =>
       CreationScopeRecord.canonicalize(path);
 
-  FileLegacyAdoptionRecorder recorder() =>
-      FileLegacyAdoptionRecorder(scopeRoot: scopeRoot.path);
+  // D270: the installation ID is the approval creationScopeId; the recorder never writes a failed read as null.
+  const install = '99999999-9999-4999-8999-999999999999';
+  FileLegacyAdoptionRecorder recorder() => FileLegacyAdoptionRecorder(
+    scopeRoot: scopeRoot.path,
+    installPort: () async => const InstallationIdentityRead.present(install),
+    ensureInstallPort: () async =>
+        const InstallationIdentityRead.present(install),
+  );
 
   /// 게이트웨이와 같은 호출: 판정과 그 판정을 만든 원 판독값을 함께 넘긴다.
   Future<String> adopt(
@@ -265,11 +272,178 @@ void main() {
         scopeRoot: scopeRoot.path,
         installPort: () async =>
             const InstallationIdentityRead.present('inst-9'),
+        ensureInstallPort: () async =>
+            const InstallationIdentityRead.present('inst-9'),
       ),
     );
     final record = readRecord(await canonicalOf(path));
     expect(record['installationId'], 'inst-9');
+    expect((await readReceipt(path))!['installationId'], 'inst-9');
     expect(record['dbUuid'], d);
+  });
+
+  // D270: 입양 경계의 설치 ID가 Present가 아니면(할당 실패·판독 실패·native 없음) 입양하지 않는다.
+  for (final (name, read) in [
+    ('absent', const InstallationIdentityRead.absent()),
+    ('unreadable', const InstallationIdentityRead.unreadable()),
+    ('unavailable', const InstallationIdentityRead.unavailable()),
+  ]) {
+    test('D270: 입양 경계 install $name → creation_unreadable, 기록 0', () async {
+      final path = await freshDb();
+      await expectLater(
+        adopt(
+          path,
+          _inputs(),
+          using: FileLegacyAdoptionRecorder(
+            scopeRoot: scopeRoot.path,
+            installPort: () async => read,
+            ensureInstallPort: () async => read,
+          ),
+        ),
+        throwsA(
+          isA<CreationActivationRefused>().having(
+            (e) => e.reason,
+            'reason',
+            'creation_unreadable',
+          ),
+        ),
+      );
+      expect(recordFileOf(await canonicalOf(path)).existsSync(), isFalse);
+      expect(await readReceipt(path), isNull);
+      expect((await communityMeta(path)).containsKey('db_incarnation'), isFalse);
+    });
+  }
+
+  test('E7 (D270): 승인 source는 record에서 — legacyIntakeId = adoptionOperationId, 끊긴 뒤 이어가도 같은 값', () async {
+    final path = await freshDb();
+    final inputs = _inputs();
+    final accepted = _judgeOf(inputs);
+    final d = await adopt(path, inputs);
+    const revision = '12121212-1212-4121-8121-121212121212';
+    final first = await readLegacyRecoverySource(
+      logicalStore: path,
+      scopeRoot: scopeRoot.path,
+      accepted: accepted,
+      sourceRevision: revision,
+    );
+    final canonical = await canonicalOf(path);
+    final published = readRecord(canonical);
+    expect(first.legacyIntakeId, published['creationOperationId']);
+    expect(first.adoptionOperationId, first.legacyIntakeId);
+    expect(first.creationScopeId, install);
+    expect(first.dbUuid, d);
+    // 끊김: record만 PREPARED로 되돌린 뒤 같은 원 판독값으로 다시 입양하면 같은 슬롯을 이어 쓴다.
+    await recordFileOf(canonical).writeAsString(
+      CreationScopeRecord.encode(
+        creationOperationId: published['creationOperationId'] as String,
+        logicalStore: canonical,
+        stage: '$canonical.publish-stage',
+        dbUuid: d,
+        creator: 'legacy-adoption',
+        operation: 'legacy_empty_exception',
+        installationId: install,
+        origin: 'legacy_empty_exception',
+        intakeDigest: published['intakeDigest'] as String,
+      ),
+    );
+    expect(await adopt(path, inputs), d);
+    final again = await readLegacyRecoverySource(
+      logicalStore: path,
+      scopeRoot: scopeRoot.path,
+      accepted: accepted,
+      sourceRevision: revision,
+    );
+    expect(again.legacyIntakeId, first.legacyIntakeId);
+    expect(again.creationScopeId, first.creationScopeId);
+    expect(again.dbUuid, first.dbUuid);
+    const recovery = '34343434-3434-4343-8343-343434343434';
+    expect(
+      again.intakeRecordSha256(recoveryId: recovery, candidateEpoch: recovery),
+      first.intakeRecordSha256(recoveryId: recovery, candidateEpoch: recovery),
+      reason: 'native pins this digest at the first sourceVerified',
+    );
+  });
+
+  test('E7 (D270): installationId 없는 record는 승인 source가 될 수 없다', () async {
+    final path = await freshDb();
+    final canonical = await canonicalOf(path);
+    final inputs = _inputs();
+    await recordFileOf(canonical).writeAsString(
+      CreationScopeRecord.encode(
+        creationOperationId: '11111111-1111-4111-8111-111111111111',
+        logicalStore: canonical,
+        stage: '$canonical.publish-stage',
+        dbUuid: '22222222-2222-4222-8222-222222222222',
+        creator: 'legacy-adoption',
+        operation: 'legacy_empty_exception',
+        origin: 'legacy_empty_exception',
+        intakeDigest: _digestOf(inputs),
+      ),
+    );
+    await expectLater(
+      readLegacyRecoverySource(
+        logicalStore: path,
+        scopeRoot: scopeRoot.path,
+        accepted: _judgeOf(inputs),
+        sourceRevision: '12121212-1212-4121-8121-121212121212',
+      ),
+      throwsA(
+        isA<CreationActivationRefused>().having(
+          (e) => e.reason,
+          'reason',
+          'creation_unreadable',
+        ),
+      ),
+    );
+  });
+
+  test('D270: 재개 때 install 판독 실패는 거절, 부재는 다른 설치', () async {
+    final path = await freshDb();
+    final d = await adopt(path, _inputs());
+    final canonical = await canonicalOf(path);
+    final published = readRecord(canonical);
+    expect(published['installationId'], install);
+    // record만 PREPARED로 되돌려 재개를 만든다(영수증·db_incarnation은 커밋됨).
+    Future<void> rewind() => recordFileOf(canonical).writeAsString(
+      CreationScopeRecord.encode(
+        creationOperationId: published['creationOperationId'] as String,
+        logicalStore: canonical,
+        stage: '$canonical.publish-stage',
+        dbUuid: d,
+        creator: 'legacy-adoption',
+        operation: 'legacy_empty_exception',
+        installationId: install,
+        origin: 'legacy_empty_exception',
+        intakeDigest: published['intakeDigest'] as String,
+      ),
+    );
+    for (final (read, reason) in [
+      (const InstallationIdentityRead.unreadable(), 'creation_unreadable'),
+      (const InstallationIdentityRead.unavailable(), 'creation_unreadable'),
+      (const InstallationIdentityRead.absent(), 'creation_foreign'),
+    ]) {
+      await rewind();
+      await expectLater(
+        adopt(
+          path,
+          _inputs(),
+          using: FileLegacyAdoptionRecorder(
+            scopeRoot: scopeRoot.path,
+            installPort: () async => read,
+            ensureInstallPort: () async =>
+                const InstallationIdentityRead.present(install),
+          ),
+        ),
+        throwsA(
+          isA<CreationActivationRefused>().having(
+            (e) => e.reason,
+            'reason',
+            reason,
+          ),
+        ),
+      );
+      expect(readRecord(canonical)['phase'], 'PREPARED');
+    }
   });
 
   test('재개: legacy PREPARED record면 같은 op/D 재사용, 두 벌 0', () async {

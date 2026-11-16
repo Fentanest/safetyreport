@@ -122,14 +122,22 @@ String legacyAdoptionIntakeDigest({
 
 /// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
 final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
-  const FileLegacyAdoptionRecorder({this.scopeRoot, this.installPort});
+  const FileLegacyAdoptionRecorder({
+    this.scopeRoot,
+    this.installPort,
+    this.ensureInstallPort,
+  });
 
   /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
   final String? scopeRoot;
 
-  /// 설치 ID strict 판독기. 기본은 네이티브 port. Dart는 install ID를 민팅하지
-  /// 않는다(Kotlin 몫) — Absent면 record·영수증에 null로 둔다(genesis 선례).
+  /// 설치 ID strict 판독기(재개 대조). 기본은 네이티브 port.
   final Future<InstallationIdentityRead> Function()? installPort;
+
+  /// 입양 경계의 설치 ID(계약 F2: 없으면 native가 할당, 있으면 재사용). 기본은 네이티브 port.
+  /// D270: Present가 아니면 입양하지 않는다(creation_unreadable) — 판독 실패를 부재(null)로 낮추지 않는다.
+  /// 이 ID가 승인 증거의 creationScopeId다(CREATION-SCOPE :64·:163).
+  final Future<InstallationIdentityRead> Function()? ensureInstallPort;
 
   /// 입양을 기록하고 D를 돌려준다. [legacyRow]·[native]·[owner]·[transfer]는
   /// 게이트웨이가 [accepted]를 만든 `judgeLegacyAdoption`에 넘긴 바로 그 원
@@ -303,7 +311,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     final keptDbUuid = accepted.keptDbUuid;
     await _verifyHold(hold);
     await _checkFreshStore(canonical);
-    final install = await _readInstall();
+    final install = await _installForAdoption();
     final op = newUuidV4();
     final d = keptDbUuid ?? newUuidV4();
     await _writeRecord(
@@ -357,11 +365,10 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       throw const CreationActivationRefused('creation_malformed');
     }
     await _verifyHold(hold);
-    // F1: record와 현재 install이 둘 다 알려져 있고 다르면 다른 설치다.
+    // F1: record의 install과 현재 install이 다르면 다른 설치다. 판독 실패는 거절(D270), 부재는 ID를 잃은 것.
     final install = await _readInstall();
     if (record.installationId != null &&
         record.installationId!.isNotEmpty &&
-        install != null &&
         install != record.installationId) {
       throw const CreationActivationRefused('creation_foreign');
     }
@@ -466,9 +473,23 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     }
   }
 
+  /// 재개 대조용 strict 판독: Present → ID, Absent → null, 판독 실패(unreadable·unavailable) → 거절.
   Future<String?> _readInstall() async {
     final read = await (installPort ?? InstallationIdentityPort.inspectExisting)();
-    return read is InstallationIdentityPresent ? read.installId : null;
+    return switch (read) {
+      InstallationIdentityPresent(:final installId) => installId,
+      InstallationIdentityAbsent() => null,
+      _ => throw const CreationActivationRefused('creation_unreadable'),
+    };
+  }
+
+  /// 새 입양의 설치 ID(F2 입양 경계). Present만 쓴다.
+  Future<String> _installForAdoption() async {
+    final read =
+        await (ensureInstallPort ?? InstallationIdentityPort.ensureForAdoption)();
+    return read is InstallationIdentityPresent
+        ? read.installId
+        : throw const CreationActivationRefused('creation_unreadable');
   }
 
   Future<void> _writeRecord({

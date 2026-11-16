@@ -5,12 +5,16 @@
 // (program D == evidence D, the intake record digest, the pinned original audit, plan continuity); this file
 // only builds the exact args_recoverControl body. It grants nothing and decides nothing.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../../creation_scope_record.dart';
 import '../../v3/canonical.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
+import 'creation_activation.dart';
+import 'legacy_adoption.dart';
 
 /// One approval step. [awaiting] is the native plan phase the step answers; [evidencePhase] is the
 /// sourceEvidence phase native requires for it (pendingResolved accepts only `activated`).
@@ -133,4 +137,53 @@ Map<String, Object?> legacyRecoveryArgs({
   };
   ControlV2Contract.instance.validate('args_recoverControl', args);
   return args;
+}
+
+/// E7 (D270): the approval source of a recorded adoption, read from OWNER's adoption record (never minted
+/// here): legacyIntakeId = adoptionOperationId = the record's creationOperationId (the record slot is its
+/// durable store, so a resumed adoption sends the same value) and creationScopeId = the record's
+/// installationId from the F2 adoption boundary. [accepted] is the judgment the record was made for; a record
+/// of another route or D is not this adoption. [sourceRevision] is one UUID per adoption attempt chain.
+Future<LegacyRecoverySource> readLegacyRecoverySource({
+  required String logicalStore,
+  required String? scopeRoot,
+  required LegacyAdoptionAccepted accepted,
+  required String sourceRevision,
+}) async {
+  final Map<String, Object?>? record;
+  try {
+    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot);
+    record = CreationScopeRecord.decode(await file.readAsString());
+  } on PathNotFoundException {
+    throw const CreationActivationRefused('creation_absent');
+  } catch (_) {
+    throw const CreationActivationRefused('creation_unreadable');
+  }
+  if (record == null) throw const CreationActivationRefused('creation_malformed');
+  final op = record['creationOperationId'];
+  final install = record['installationId'];
+  final d = record['dbUuid'];
+  if (op is! String || d is! String) {
+    throw const CreationActivationRefused('creation_malformed');
+  }
+  if (record['origin'] != accepted.route.recordOrigin) {
+    throw const CreationActivationRefused('creation_operation_changed');
+  }
+  final kept = accepted.keptDbUuid;
+  if (kept != null && d != kept) {
+    throw const CreationActivationRefused('creation_db_mismatch');
+  }
+  if (install is! String || install.isEmpty) {
+    // A record without the boundary installation ID cannot name creationScopeId (D270: never null).
+    throw const CreationActivationRefused('creation_unreadable');
+  }
+  return LegacyRecoverySource(
+    legacyIntakeId: op,
+    adoptionOperationId: op,
+    creationScopeId: install,
+    dbUuid: d,
+    intakeReadSet: accepted.readSet,
+    sourceRevision: sourceRevision,
+  );
 }

@@ -71,6 +71,26 @@ object NativeInstallation {
         committed as com.fentanest.app_file_storage.ExistingPeek.Committed
         return InstallationRead.Present(committed.bytes.toString(Charsets.UTF_8),committed.source,committed.pendingNew,(marker as? com.fentanest.app_file_storage.MarkerPeek.Ok)?.phase)
     }
+    /** Channel projection of [inspectExisting] for the Dart read port
+     * (InstallationIdentityPort.inspectExisting, method `inspectExistingInstallation`). No copy of the read:
+     * every outcome keeps its own status; Corrupt/LockUnavailable are distinct and never Present/Absent. */
+    fun channelReply(read:InstallationRead):Map<String,Any?> = when(read) {
+        is InstallationRead.Present -> mapOf("status" to "present","installId" to read.id)
+        InstallationRead.Absent -> mapOf("status" to "absent")
+        InstallationRead.Unreadable -> mapOf("status" to "unreadable")
+        InstallationRead.Corrupt -> mapOf("status" to "corrupt")
+        InstallationRead.LockUnavailable -> mapOf("status" to "lockUnavailable")
+    }
+    /** CREATION-SCOPE §2 (F2) D228 adoption boundary: the installation ID is allocated if absent and reused if
+     * present, under community_install.lock ([id]). Only a strict Absent read allocates; Unreadable/Corrupt/
+     * LockUnavailable are returned as read (never repaired here). After allocation the strict read is taken
+     * again and returned, so the caller only ever sees a committed Present value. */
+    fun ensureForAdoption(context:Context):InstallationRead {
+        val read=inspectExisting(context)
+        if(read!=InstallationRead.Absent)return read
+        id(context)
+        return inspectExisting(context)
+    }
     @Synchronized fun id(context:Context):String {
         val root=context.noBackupFilesDir
         NativeFileLocks.acquire(root,"community_install.lock").use {descriptor->

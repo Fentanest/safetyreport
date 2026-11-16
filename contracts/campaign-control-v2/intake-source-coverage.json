@@ -1381,7 +1381,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "17f3c80d682403383dcdd54fe56784a1d9e544d1e352e6edc4f1a193afd5f009",
+    "documentSha256": "59269487edbe0781ed4c6a6092d35be82936aebf3ed9e4a35aaccc41eed6f04f",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
