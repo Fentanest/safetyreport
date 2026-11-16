@@ -96,6 +96,7 @@ final class _Case21Kit {
     store = await CommunityStore.open(
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
+      scopeRoot: '${directory.path}/creation-scope',
     );
     try {
       final bootstrapped = await AuthControlBootstrap(
@@ -366,6 +367,7 @@ void main() {
           store = await CommunityStore.open(
             path: '${directory.path}/community.db',
             factory: databaseFactoryFfi,
+            scopeRoot: '${directory.path}/creation-scope',
           );
           await installUnselectedScope();
           registerM1fAuthProduct(
@@ -392,6 +394,7 @@ void main() {
           personalStore = await CommunityStore.open(
             path: '${directory.path}/personal.db',
             factory: databaseFactoryFfi,
+            scopeRoot: '${directory.path}/creation-scope',
           );
           await personalStore.db.execute(
             'CREATE TABLE personal_probe(k TEXT PRIMARY KEY)',
@@ -530,6 +533,7 @@ void main() {
           store = await CommunityStore.open(
             path: '${directory.path}/community.db',
             factory: databaseFactoryFfi,
+            scopeRoot: '${directory.path}/creation-scope',
           );
           await store.setMeta('db_incarnation', _database);
           await store.db.execute(AuthCommitFence.schema);
@@ -806,6 +810,7 @@ void main() {
               store ??= await CommunityStore.open(
                 path: '${directory.path}/community.db',
                 factory: databaseFactoryFfi,
+                scopeRoot: '${directory.path}/creation-scope',
               );
               await store!.setMeta('db_incarnation', _database);
               return _database;
@@ -945,6 +950,7 @@ void main() {
     Future<CommunityStore> openStore() => CommunityStore.open(
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
+      scopeRoot: '${directory.path}/creation-scope',
     );
     var store = enrollStore
         ? await broker.runRelatedActual(openStore)
@@ -1108,6 +1114,7 @@ void main() {
         store = await CommunityStore.open(
           path: '${directory.path}/community.db',
           factory: databaseFactoryFfi,
+          scopeRoot: '${directory.path}/creation-scope',
         );
         await store.db.execute(AuthCommitFence.schema);
         await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY)');
@@ -1578,6 +1585,7 @@ void main() {
         final shared = await CommunityStore.open(
           path: '${directory.path}/community.db',
           factory: databaseFactoryFfi,
+          scopeRoot: '${directory.path}/creation-scope',
         );
         try {
           await shared.db.execute(AuthCommitFence.schema);
@@ -1684,6 +1692,7 @@ void main() {
     var store = await CommunityStore.open(
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
+      scopeRoot: '${directory.path}/creation-scope',
     );
     try {
       final bootstrapped = await AuthControlBootstrap(
@@ -2645,6 +2654,7 @@ void main() {
       final store = await CommunityStore.open(
         path: '${directory.path}/community.db',
         factory: databaseFactoryFfi,
+        scopeRoot: '${directory.path}/creation-scope',
       );
       var active = false;
       var activeChecks = 0;
@@ -2875,6 +2885,7 @@ void main() {
         final shared = await CommunityStore.open(
           path: '${directory.path}/community.db',
           factory: databaseFactoryFfi,
+          scopeRoot: '${directory.path}/creation-scope',
         );
         try {
           await shared.db.execute(AuthCommitFence.schema);
