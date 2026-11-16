@@ -592,7 +592,11 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       return const StartupLoadingScreen(accountCheck: true);
     }
     if (!gate.canEnter && gate.canBrowse && provider.isConfigured) {
-      return const MainNavigationScreen();
+      // 공유하지 않고 쓴다: 다시 불러오기는 개인 기능이라 공유와 무관하게
+      // 안내·실행 경로를 거친다. 공유 쪽 동작은 여기서 시작하지 않는다.
+      return UnsharedRebuildFlow(
+        localOwnerIdentity: widget.localOwnerIdentity,
+      );
     }
     if (!gate.canEnter &&
         const {
@@ -900,6 +904,46 @@ class _SetupFlowState extends State<_SetupFlow> {
       initialMode: widget.initialMode,
       credentials: widget.credentials,
       localOwnerIdentity: widget.localOwnerIdentity,
+    );
+  }
+}
+
+/// 공유하지 않고 쓰는 사용자의 홈 진입: 다시 불러오기(개인 기능) 안내·실행을
+/// 공유 여부와 무관하게 거친 뒤 메인으로 간다. 공유 시작·재개·복구 등 공유 쪽
+/// 동작은 여기서 하지 않는다(공유 판정 뒤에만 도는 것은 _PostGateFlow에 둔다).
+class UnsharedRebuildFlow extends StatefulWidget {
+  const UnsharedRebuildFlow({
+    super.key,
+    this.prepare,
+    this.runner,
+    this.localOwnerIdentity,
+  });
+
+  /// 시험용 판정 주입. 없으면 커뮤니티 저장소로 초기화가 필요한지 판정한다.
+  final Future<CommunityRebuild?> Function()? prepare;
+
+  /// 시험용 실행기. 없으면 앱 전역 [StandaloneRebuildRunner.instance].
+  final StandaloneRebuildRunner? runner;
+
+  final LocalOwnerIdentity? localOwnerIdentity;
+
+  @override
+  State<UnsharedRebuildFlow> createState() => _UnsharedRebuildFlowState();
+}
+
+class _UnsharedRebuildFlowState extends State<UnsharedRebuildFlow> {
+  bool _rebuildDone = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_rebuildDone) return const MainNavigationScreen();
+    return StandaloneRebuildGate(
+      prepare: widget.prepare,
+      runner: widget.runner,
+      localOwnerIdentity: widget.localOwnerIdentity,
+      onDone: () {
+        if (mounted) setState(() => _rebuildDone = true);
+      },
     );
   }
 }
