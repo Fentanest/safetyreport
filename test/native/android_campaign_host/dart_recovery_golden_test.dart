@@ -40,7 +40,10 @@ void main() {
     return true;
   }
 
+  final trace = Platform.environment['D221_GOLDEN_TRACE'] == '1';
   void expectGolden(Map<String, Object?> actual, Map expected, String where) {
+    // ignore: avoid_print
+    if (trace) print('MEASURED $where: $actual');
     for (final e in expected.entries) {
       expect(
         actual[e.key],

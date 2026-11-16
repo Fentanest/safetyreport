@@ -17,6 +17,7 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/auth/recovery/control_recovery_source.dart';
 import 'package:safetyreport/community/auth/recovery/recovery_source_io_scope.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
@@ -66,12 +67,9 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_corrupt_auxiliary_keep_actual_continuity': null,
   'recovery_original_source_verify_and_resume': null,
   'recovery_inject_source_fault_matrix': null,
-  'recovery_load_actual_auth_pending_preparation':
-      RecoveryGoldenGap.nativeRecoveryPath,
-  'recovery_run_original_protected_preparation_and_finish':
-      RecoveryGoldenGap.nativeRecoveryPath,
-  'recovery_check_unsupported_original_pending':
-      RecoveryGoldenGap.nativeRecoveryPath,
+  'recovery_load_actual_auth_pending_preparation': null,
+  'recovery_run_original_protected_preparation_and_finish': null,
+  'recovery_check_unsupported_original_pending': null,
   'recovery_unknown_native_target_or_unbound_workflow':
       RecoveryGoldenGap.nativeRecoveryPath,
   'recovery_run_supported_original_exchange_source':
@@ -110,6 +108,7 @@ final class _SupportPaths extends PathProviderPlatform
 /// What one product generation observed on the wire (for the measured counts).
 final class _Wire {
   final recoveryReplies = <Map<Object?, Object?>>[];
+  final notices = <String>[];
   final probeRefusals = <String>[];
   var normalBeforeApproval = 0;
 }
@@ -118,6 +117,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   Directory? _root;
   PathProviderPlatform? _previousPaths;
   final _locked = <File>[];
+  String? _sessionLatchOwner;
   String? _d;
   String? _originalEpoch;
   Map<String, Object?>? _before;
@@ -148,10 +148,28 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.fentanest.mysafetyreport/attestation'),
-          (call) async => switch (call.method) {
-            'inspectExistingInstallation' || 'ensureInstallationForAdoption' =>
-              {'status': 'present', 'installId': _installId},
-            _ => null,
+          (call) async {
+            switch (call.method) {
+              case 'inspectExistingInstallation' ||
+                  'ensureInstallationForAdoption':
+                return {'status': 'present', 'installId': _installId};
+              // The physical session-writer latch (one holder at a time), as the plugin keeps it.
+              case 'authLockSessionAcquire':
+                final id = (call.arguments as Map)['lease_id'] as String;
+                if (_sessionLatchOwner != null && _sessionLatchOwner != id) {
+                  return false;
+                }
+                _sessionLatchOwner = id;
+                return true;
+              case 'authLockSessionRelease':
+                final id = (call.arguments as Map)['lease_id'] as String;
+                if (_sessionLatchOwner != id) {
+                  throw StateError('session_latch_foreign_release');
+                }
+                _sessionLatchOwner = null;
+                return null;
+            }
+            throw MissingPluginException(call.method);
           },
         );
     LocalDbService.currentKakaoId = () async => '910001';
@@ -219,6 +237,11 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         (args['faults'] as List).cast<String>(),
       ),
       'recovery_original_source_verify_and_resume' => _verifyAndResume(),
+      'recovery_load_actual_auth_pending_preparation' => _loadAuthPending(),
+      'recovery_run_original_protected_preparation_and_finish' =>
+        _finishAuthPending(),
+      'recovery_check_unsupported_original_pending' =>
+        _unsupportedAuthPending(),
       'recovery_inject_source_fault_matrix' => _faultMatrix(
         (args['faults'] as List).cast<String>(),
       ),
@@ -240,6 +263,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       final reply = await host.invoke(method, args);
       if (method == 'recoverControl' && reply != null) {
         wire.recoveryReplies.add(reply);
+        wire.notices.add(args['action'] as String);
         if (args['action'] == 'sourceVerified' &&
             reply['phase'] == 'awaiting_pending') {
           await _probeNormalAdmission(host, wire);
@@ -358,6 +382,158 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     };
   }
 
+  static const _pendingOp = '49494949-4949-4949-8949-494949494949';
+  static const _pendingOwner = 'owner-49', _pendingLogin = 'login-49';
+  static const _pendingGeneration = 3;
+
+  String _loginDescriptor() => jsonEncode({
+    'v': 1,
+    'kind': 'login',
+    'phase': 'stable',
+    'owner': _pendingOwner,
+    'login': _pendingLogin,
+    'scope': null,
+  });
+
+  /// The original auth pending in the exact shape the production transition leaves when the app dies after its
+  /// preparation receipt and before the finish: authority `transitioning` with the op/target, and the
+  /// `auth_transition_preparation` receipt for the same op/generation (auth_session_transitions.dart insert).
+  Future<void> _seedAuthPending({required String descriptor}) async {
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    try {
+      await db.transaction((tx) async {
+        await tx.execute(AuthCommitFence.schema);
+        await tx.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': _d,
+          'auth_generation': _pendingGeneration,
+          'phase': 'transitioning',
+          'owner_id': null,
+          'login_instance': null,
+          'pending_op_id': _pendingOp,
+          'transition_kind': 'login',
+          'target_descriptor': descriptor,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await tx.execute(
+          '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+          id INTEGER PRIMARY KEY CHECK(id=1),producer_version INTEGER NOT NULL,
+          db_incarnation TEXT NOT NULL,auth_generation INTEGER NOT NULL,
+          operation_id TEXT NOT NULL,descriptor TEXT NOT NULL)''',
+        );
+        await tx.insert('auth_transition_preparation', {
+          'id': 1,
+          'producer_version': 1,
+          'db_incarnation': _d,
+          'auth_generation': _pendingGeneration,
+          'operation_id': _pendingOp,
+          'descriptor': descriptor,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      await db.close();
+    }
+  }
+
+  Future<Map<String, Object?>?> _authorityRow() async {
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+    );
+    try {
+      final rows = await db.query('auth_authority', where: 'id=1');
+      return rows.isEmpty ? null : rows.single;
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// Case 49 step 1: a control-only original whose community DB holds an original auth pending.
+  Future<Map<String, Object?>> _loadAuthPending() async {
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    await _seedAuthPending(descriptor: _loginDescriptor());
+    final row = await _authorityRow();
+    return {
+      'originalPendingOpPreserved':
+          row?['phase'] == 'transitioning' &&
+          row?['pending_op_id'] == _pendingOp,
+    };
+  }
+
+  /// A new app process entered the way the app starts: AuthProductLifecycle.start with the session reader.
+  Future<(Object?, _Wire)> _startProduct() => _generation((host, wire) async {
+    try {
+      await AuthProductLifecycle.start(
+        readSession: () async => const ExternalAuthSession(
+          ownerId: _pendingOwner,
+          loginInstance: _pendingLogin,
+          usable: true,
+        ),
+      );
+      return (null, wire);
+    } catch (error) {
+      return (error, wire);
+    }
+  });
+
+  /// Case 49 step 2: the original pending is finished inside the recovery gate, then approval.
+  Future<Map<String, Object?>> _finishAuthPending() async {
+    final (failure, wire) = await _startProduct();
+    final row = await _authorityRow();
+    final completed =
+        row?['phase'] == 'stable' && row?['last_completed_op_id'] == _pendingOp;
+    final approved = wire.recoveryReplies.any(
+      (r) => r['state'] == 'recovered' && r['phase'] == 'approved',
+    );
+    final pendingResolvedSent = wire.notices.contains('pendingResolved');
+    return {
+      'normalBeforePendingResolvedCount': wire.normalBeforeApproval,
+      'pendingOperationIdChangedCount':
+          row?['last_completed_op_id'] == _pendingOp ||
+              row?['pending_op_id'] == _pendingOp
+          ? 0
+          : 1,
+      'originalCompletionCount': completed && approved && pendingResolvedSent
+          ? 1
+          : 0,
+      'failure': _describe(failure),
+      'recoveryWire': [
+        for (final r in wire.recoveryReplies)
+          '${r['state']}/${r['phase']}/${r['reason']}',
+      ],
+    };
+  }
+
+  /// Case 49 step 3: an original pending whose target no controller can parse — never replaced or approved,
+  /// and the stop is a typed, explained refusal.
+  Future<Map<String, Object?>> _unsupportedAuthPending() async {
+    await reset(const {});
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    await _seedAuthPending(
+      descriptor: jsonEncode({'v': 1, 'kind': 'future_transition_kind'}),
+    );
+    final (failure, wire) = await _startProduct();
+    final approved = wire.recoveryReplies
+        .where((r) => r['state'] == 'recovered')
+        .length;
+    final row = await _authorityRow();
+    final refused = failure is ControlRecoveryInstallationWait
+        ? failure.outcome
+        : null;
+    return {
+      'unsupportedPendingApprovalCount': approved,
+      'explainedFault':
+          refused is ControlRecoveryRefused &&
+          refused.reason == 'auth_pending_unsupported' &&
+          row?['pending_op_id'] == _pendingOp,
+      'failure': _describe(failure),
+    };
+  }
+
   /// Case 47 variants this driver can build from actual original sources. The other contract variants have no
   /// actual-source construction yet (reason in [unsupportedSourceFaults]); they are never imitated.
   static const supportedSourceFaults = {
@@ -464,12 +640,15 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'freshLedgerCount': freshLedger ? 1 : 0,
       'originalBytesPreserved': _bytesPreserved(originals),
       // Diagnostics only: what the product reported.
-      'failure': failure is ControlRecoveryInstallationWait
-          ? '${failure.code}:${failure.outcome}'
-          : failure?.toString(),
+      'failure': _describe(failure),
       'recoveryWire': lastRecoveryWire,
     };
   }
+
+  static String? _describe(Object? failure) =>
+      failure is ControlRecoveryInstallationWait
+      ? '${failure.code}:${failure.outcome}'
+      : failure?.toString();
 
   var _approvedReplies = 0;
 
