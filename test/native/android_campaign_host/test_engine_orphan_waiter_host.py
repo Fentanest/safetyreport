@@ -41,7 +41,12 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-waiter-') as directory, t
         return send(dict(op='async_send', method='awaitBootstrapAvailability', args=dict(protocol=2, waiterId=waiter, generation=generation)))['id']
 
     def wait_result(handle, session=None):
+        """Snapshot: the reply so far, or {'pending': True} (used only to assert that nothing was delivered)."""
         return send(dict(op='async_result', id=handle, **({'sessionId': session} if session else {})))
+
+    def delivered(handle, session=None):
+        """A reply this test expects: waits until native delivers it (async), never a fixed short window."""
+        return send(dict(op='async_await', id=handle, **({'sessionId': session} if session else {})))
 
     def begin_bootstrap():
         status = rpc('status', dict(protocol=2))
@@ -72,23 +77,23 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-waiter-') as directory, t
         assert r0 == dict(pending=True), r0
         assert 'rootId' in rpc('status', dict(protocol=2)), 'session serial must not be blocked by the waiter'
         second = wait_send(w1, 1)  # delivery retry of the SAME waiter
-        replaced = wait_result(first)
+        replaced = delivered(first)
         assert replaced.get('code') == 'CompletionUnavailable', replaced
         assert wait_result(second) == dict(pending=True)
-        retired = wait_result(wait_send(str(uuid.uuid4()), 1))
-        busy = wait_result(wait_send(str(uuid.uuid4()), 2))
+        retired = delivered(wait_send(str(uuid.uuid4()), 1))
+        busy = delivered(wait_send(str(uuid.uuid4()), 2))
         assert retired.get('code') == 'Retired' and busy.get('code') == 'Busy', (retired, busy)
         assert begin_bootstrap()['code'] == 'Busy'
 
         claim = storage('dbReclaimClaim', path=community)['claimId']
         a_owner = next(o for o in storage('dbDetachedOwners', path=community)['value'] if o['scopes'])['owner']
         assert storage('dbReclaimFinish', claimId=claim, owner=a_owner, path=community, hostId=HOST_ID, closedIds=[], closedScopes=[RID])['value'] == 1
-        woke = wait_result(second)
+        woke = delivered(second)
         assert woke == dict(disposition='BootstrapAvailable', grant=False, waiterId=w1, generation=1), woke
-        again = wait_result(wait_send(w1, 1))
+        again = delivered(wait_send(w1, 1))
         assert again == woke, 'same waiter re-observed returns the retained outcome'
         assert begin_bootstrap()['code'] == 'Granted'
-        nxt = wait_result(wait_send(str(uuid.uuid4()), 2))
+        nxt = delivered(wait_send(str(uuid.uuid4()), 2))
         assert nxt.get('disposition') == 'BootstrapAvailable', 'own row → available at once (new generation accepted)'
 
         # W2: C waits on B's live row; C's engine detaches → its waiter ends unavailable.
@@ -97,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-waiter-') as directory, t
         c_wait = wait_send(str(uuid.uuid4()), 1)
         assert wait_result(c_wait, c) == dict(pending=True)
         send(dict(op='detach'))
-        ended = wait_result(c_wait, c)
+        ended = delivered(c_wait, c)
         assert ended.get('code') == 'CompletionUnavailable', ended
         # W2: a live engine's own stopAdmission (deadline/onStopped) also ends its waiter.
         d = send(dict(op='new_session', kind='engine'))['currentSession']['sessionId']
@@ -105,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-waiter-') as directory, t
         d_wait = wait_send(str(uuid.uuid4()), 1)
         assert wait_result(d_wait, d) == dict(pending=True)
         send(dict(op='stop_admission'))
-        stopped = wait_result(d_wait, d)
+        stopped = delivered(d_wait, d)
         assert stopped.get('code') == 'CompletionUnavailable', stopped
         print('PASS android waiter: non-blocking registration, attempt replacement, Retired/Busy fence, one wake from committed removal, re-observation, W2 unregister', flush=True)
     finally:

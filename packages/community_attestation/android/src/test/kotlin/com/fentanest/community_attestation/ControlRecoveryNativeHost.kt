@@ -128,6 +128,7 @@ class ControlRecoveryNativeHostFixture {
                         "storage_call"->current().messenger.invokeStorage(command.text("method"),command.getJSONObject("args"))
                         "async_send"->obj("id" to current().messenger.sendAsync(command.text("method"),command.getJSONObject("args")))
                         "async_result"->(command.optString("sessionId").takeIf {it.isNotEmpty()}?.let {sessions[it]} ?: current()).messenger.asyncResult(command.number("id").toInt())
+                        "async_await"->(command.optString("sessionId").takeIf {it.isNotEmpty()}?.let {sessions[it]} ?: current()).messenger.asyncAwait(command.number("id").toInt())
                         "storage_detach"->{
                             current().storage!!.onDetachedFromEngine(current().storageBinding!!);current().storage=null;obj("detached" to true)
                         }
@@ -203,6 +204,15 @@ class ControlRecoveryNativeHostFixture {
             val reply=asyncReplies[id] ?: return obj("pending" to true)
             return try {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(reply.duplicate());JSONObject(value as Map<*,*>)}
             catch(e:FlutterException) {obj("code" to e.code)}
+        }
+        /** A reply the caller expects to be DELIVERED: wait until it arrives (the wake of an awaited availability is
+         * delivered asynchronously after the committed removal). The 20 s bound only detects a hang and reports it as
+         * {"timeout":true}; it never turns a missing reply into a value. [asyncResult] stays the snapshot read. */
+        fun asyncAwait(id:Int):JSONObject {
+            val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
+            while(asyncReplies[id]==null && System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();Thread.sleep(5)}
+            if(asyncReplies[id]==null)return obj("timeout" to true)
+            return asyncResult(id)
         }
         fun invokeOn(name:String,method:String,args:JSONObject):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
