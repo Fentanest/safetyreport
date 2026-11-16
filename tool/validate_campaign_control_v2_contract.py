@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E5'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E6'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -98,12 +98,16 @@ legacy_row = old_defs['observationReply']['properties'].pop('legacyRow')
 assert legacy_row['anyOf'] == [{'const': 'v275_never_bound'}, {'type': 'null'}]
 assert 'legacyRow' not in old_defs['observationReply']['required']
 assert asset_digest(old_defs['observationReply']) == baseline['changedDefinitions']['observationReply']['originalSha256']
-# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence).
+# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence) and, by correction E6,
+# 'BootstrapRequired' (native's ordinary-get refusal while a never-bound/recovery-pending family waits for observe).
 codes = old_defs['error']['properties']['code']['enum']
-assert codes[-1] == 'Busy' and codes.count('Busy') == 1
+assert codes[-2:] == ['Busy', 'BootstrapRequired'] and codes.count('Busy') == 1 and codes.count('BootstrapRequired') == 1
+assert schema['x-errors'] == codes
+codes.pop()
 codes.pop()
 assert asset_digest(old_defs['error']) == baseline['changedDefinitions']['error']['originalSha256']
 assert validator.is_valid({'code': 'Busy', 'accepted': None, 'retryable': False})
+assert validator.is_valid({'code': 'BootstrapRequired', 'accepted': None, 'retryable': False})
 assert schema['x-engineOrphan']['waiter']['busyRetryable'] is False  # B1: re-observe own slot, never timer-retry
 assert schema['x-engineOrphan']['d244']['wireKind'] == schema['x-engineOrphan']['d246']['wireKind'] == 'legacy_empty_exception_D228'
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact

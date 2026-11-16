@@ -3186,7 +3186,8 @@
             "CompletionMismatch",
             "CompletionPending",
             "CompletionUnavailable",
-            "Busy"
+            "Busy",
+            "BootstrapRequired"
           ]
         },
         "accepted": {
@@ -5505,7 +5506,8 @@
     "CompletionMismatch",
     "CompletionPending",
     "CompletionUnavailable",
-    "Busy"
+    "Busy",
+    "BootstrapRequired"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -6048,7 +6050,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E5",
+  "x-reviewStatus": "FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E6",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6905,7 +6907,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "bd66a1f5e0cd7774d1bf29df3114657dbef4309ab9c56c09c043953a62af354f",
+      "catalogSha256": "7d8f941da220433db6338997c2aceb601dacef832004bce0230eacb6415212af",
       "byReadKey": {
         "canonicalUuid": [
           {

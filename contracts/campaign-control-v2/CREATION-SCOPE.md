@@ -398,6 +398,9 @@ says (a trace), which rejects under the D244-row condition (2). The native fact 
 original bootstrap provenance adapter only as a native-computed observation (one additive status
 field `legacyRow: "v275_never_bound" | null`, set only while conditions (1)–(2) still hold); it is
 never a Dart-supplied bool, and native rechecks the same fingerprint at the first bind.
+(E6) While a never-bound or recovery-pending control family waits for adoption approval, native refuses
+ordinary `get`/`status` with the error code `BootstrapRequired` (`accepted:null`, `retryable:false`): not a
+failure and not retried — the caller proceeds with recoverControl observe.
 
 ### 5.2 D246 — incarnation written by v2.7.5's own failed bootstrap
 

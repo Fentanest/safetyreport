@@ -173,6 +173,7 @@ class RuntimeDiagnostics {
     'Revoking',
     'Stopped',
     'Busy',
+    'BootstrapRequired',
     'AlreadyEntered',
     'Coalesced',
     'Drained',
