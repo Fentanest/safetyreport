@@ -7,7 +7,6 @@ import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'services/app_prefs_keys.dart';
-import 'services/native_work_scheduler.dart';
 import 'services/work_log.dart';
 import 'widgets/app_splash.dart';
 import 'screens/client_retirement_screen.dart';
@@ -147,9 +146,8 @@ Future<void> _mainWithoutWorkLog() async {
   final transfer = await TransferIntakeRunner().run();
   // The CREATION-SCOPE §5 legacy adoption judges with this same F6 reading (never a second, later one).
   MainProcessTransferEvidence.record(transfer);
-  if (transfer.communityAllowed) {
-    unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
-  }
+  // D204: the sharing status check is reserved only after the Dart sharing judgment (WorkLog sharing scheduling),
+  // never here for every phone.
   await BundledSqlite.initialize();
   // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가

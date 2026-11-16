@@ -369,8 +369,9 @@ void main() {
         runner,
         greaterThan(body.indexOf('SecureStorageMigration.checkReady()')),
       );
+      // D204: main no longer reserves the sharing status check for every phone; it follows the sharing judgment.
+      expect(body, isNot(contains('NativeWorkScheduler.ensureStatusCheck()')));
       for (final consumer in [
-        'NativeWorkScheduler.ensureStatusCheck()',
         // The startup store open (same function as in-app recovery since the
         // integration merge); the later `CommunityStore.open()` fallbacks
         // in main.dart stay behind the storage-level F6 fence.
@@ -379,7 +380,6 @@ void main() {
       ]) {
         expect(body.indexOf(consumer), greaterThan(runner), reason: consumer);
       }
-      expect(body, contains('if (transfer.communityAllowed) {'));
       // Not finished: the startup open is handed the transfer failure itself,
       // never the store opener.
       expect(
