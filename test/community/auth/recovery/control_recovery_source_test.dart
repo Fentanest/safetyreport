@@ -540,16 +540,14 @@ void main() {
 
     test('lease port missing: body never starts, no read, no notice', () async {
       RecoverySourceIoScope.debugRunner = <T>(checkId, path, body) =>
-          throw const RecoverySourceIoUnregistered(
-            'recovery_source_lease_unavailable',
-          );
+          throw const RecoverySourceIoUnregistered('helper_missing');
       final outcome = await run();
       expect(
         outcome,
         isA<ControlRecoveryWaiting>().having(
           (w) => w.reason,
           'reason',
-          'recovery_source_lease_unavailable',
+          'helper_missing',
         ),
       );
       expect(native.notices, isEmpty);

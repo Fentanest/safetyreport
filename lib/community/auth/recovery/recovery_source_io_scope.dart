@@ -9,10 +9,22 @@
 // consumed by the notice sent INSIDE this activity: if native sealed the lease (engine lost, R1 "read-only
 // result fenced/discarded") the notice is refused and those results are discarded with it.
 //
-// Without the OWNER lease port the body is NOT started: there is no unfenced fallback on Android.
+// Without the helper reservation or the native `recovery_source` owner (OWNER refuses an unknown/sealed checkId
+// with database_bootstrap_unprovable) the body is NOT started: there is no unfenced fallback on Android.
+import 'dart:async' show runZoned;
 import 'dart:io' show Platform;
+import 'dart:isolate' show SendPort;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:sqflite/sqflite.dart' show databaseFactory;
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/method_call.dart'
+    show FfiMethodCall, srControlScopeZoneKey;
+
+import '../../../services/file_storage.dart';
+import '../../../services/orphan_db_recovery.dart' show OwnerHelperPortServer;
 
 /// Typed refusal: the source body was NOT started (no I/O happened).
 class RecoverySourceIoUnregistered implements Exception {
@@ -45,6 +57,10 @@ abstract final class RecoverySourceIoScope {
   @visibleForTesting
   static RecoverySourceIoRunner? debugRunner;
 
+  /// Host/unit tests that drive the Android storage bridge through a mocked channel.
+  @visibleForTesting
+  static Future<SendPort?> Function(String path)? debugHelperPort;
+
   /// Tests that drive the Android storage bridge through a mocked channel set this.
   @visibleForTesting
   static bool debugAndroidFenced = false;
@@ -60,12 +76,39 @@ abstract final class RecoverySourceIoScope {
     if (!_androidFenced) {
       throw const RecoverySourceIoUnregistered('recovery_source_unsupported');
     }
-    // D221 §7.4: the body runs only through
-    // `DatabaseStorage.readActivity(path, body, scopeHost:, scopeReservation:, controlRecoverySource: sourceCheckId)`
-    // (O1, app_file_storage). That OWNER argument is not in this tree yet (O1 7bb9e094 carries the Kotlin port
-    // only), so the source is refused BEFORE any I/O instead of running unfenced.
-    throw const RecoverySourceIoUnregistered(
-      'recovery_source_lease_unavailable',
+    final String host;
+    final int reservation;
+    try {
+      final helper =
+          await (debugHelperPort ??
+              (path) => OwnerHelperPortServer.ensureCurrentWith(
+                () => databaseFactory,
+                path,
+              ))(path);
+      if (helper == null) {
+        throw const RecoverySourceIoUnregistered('helper_missing');
+      }
+      final r =
+          await SqfliteIsolate(
+                sendPort: helper,
+              ).handle(FfiMethodCall('srOpenReserve', {'path': path}))
+              as Map;
+      host = r['hostId'] as String;
+      reservation = r['reservation'] as int;
+    } on RecoverySourceIoUnregistered {
+      rethrow;
+    } catch (error) {
+      throw RecoverySourceIoUnregistered('helper_reservation_failed: $error');
+    }
+    // The helper binds this body's transactions/cursors to the scope: every helper request issued inside
+    // carries it, including ones made through a connection cached before this body started.
+    DatabaseStorage.propagatedZoneKeys.add(srControlScopeZoneKey);
+    return DatabaseStorage.readActivity<T>(
+      path,
+      () => runZoned(body, zoneValues: {srControlScopeZoneKey: reservation}),
+      scopeHost: host,
+      scopeReservation: reservation,
+      controlRecoverySource: sourceCheckId,
     );
   }
 }
