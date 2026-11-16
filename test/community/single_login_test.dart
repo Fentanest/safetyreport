@@ -186,7 +186,7 @@ void main() {
   });
 
   testWidgets(
-    'former Client user who chose Later sees the restore hint before Standalone is enabled',
+    'stale restore hint flag is retired silently before Standalone is enabled',
     (tester) async {
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.pcRestoreHintPending: true,
@@ -194,16 +194,18 @@ void main() {
       await firstLogin(tester);
       await passGateAndPermissions(tester);
       await _settle(tester);
-      expect(find.text('신고 자료 복원'), findsOneWidget);
-      expect(events, ['login:user:pw1'], reason: '안내를 닫기 전에는 Standalone 을 켜지 않는다');
-      await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await _settle(tester);
-      expect(events.last, 'activate:user:01012345678:demo=false');
+      // D178: 복원 안내 창을 띄우지 않고 바로 Standalone 을 켠다.
+      expect(find.text('신고 자료 복원'), findsNothing);
+      expect(events, [
+        'login:user:pw1',
+        'activate:user:01012345678:demo=false',
+      ], reason: '안내 없이 같은 로그인 경로로 Standalone 을 바로 켠다');
       expect(
         (await SharedPreferences.getInstance()).getBool(
           AppPrefsKeys.pcRestoreHintPending,
         ),
         isNull,
+        reason: '남아 있던 표시는 정리된다',
       );
     },
   );
