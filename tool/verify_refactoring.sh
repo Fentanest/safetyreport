@@ -95,6 +95,13 @@ ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" "$flutter_cli" test --no-pub 
   test/native/android_campaign_host/dart_engine_orphan_wake_integration.dart \
   test/native/android_campaign_host/dart_retained_control_integration.dart \
   test/native/android_campaign_host/dart_worker_owned_integration.dart
+# - INT14 golden contract cases over the real v2 host, reduced soak (the full 11112-cycle case12 runs ~8 h and is a
+#   separate run). flutter test exits 0 on markTestSkipped, so the JSON result is checked: skipped cases are reported
+#   as NOT_RUN and never counted as pass, and any skip outside the known list (e.g. host missing) fails verify.
+"$flutter_cli" test --no-pub --concurrency=1 --dart-define=INT14_SOAK_CYCLES=200 \
+  --file-reporter "json:$verify_root/int14.json" \
+  test/native/android_campaign_host/dart_optlink_control_integration.dart
+python3 tool/check_int14_golden_run.py "$verify_root/int14.json"
 # Unit and lint tasks only. This verification has no signing/packaging/release task.
 bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
   -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
