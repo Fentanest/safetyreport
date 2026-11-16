@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../community_store.dart';
+import '../gate/access_evidence.dart' show unconfirmedAccessDenial;
 import '../sharing/sharing_status.dart';
 
 class UploadScopeChanged implements Exception {
@@ -144,6 +145,18 @@ class UploadScope {
       if (control != null &&
           AccountUploadControl.parse(jsonDecode(control)).blocked) {
         throw const LocalDraftRevoked('ownership_blocked');
+      }
+      // Shared admission rejects this same persisted denial even while the
+      // historical grant row remains. Personal admission deliberately ignores
+      // it (D185): stop only this draft, including a denial during the fetch.
+      // A background "could not confirm" record is D225 unknown, not a
+      // decided denial: the draft keeps its original-grant observation (D235)
+      // while every send-side gate still refuses on the same record.
+      final denial = await s.meta('access_explicit_denial_v1', tx);
+      if (denial != null && !unconfirmedAccessDenial(denial)) {
+        throw LocalDraftRevoked(
+          denial == 'consent_revoked' ? 'sharing_changed' : 'sharing_denied',
+        );
       }
       final rows = await tx.query('context', where: 'id=1');
       if (rows.isNotEmpty) {

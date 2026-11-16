@@ -91,7 +91,7 @@ void main() {
     DbOptimize.resetForTest();
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -150,7 +150,6 @@ void main() {
         communityStore: store,
         retryFile: retryFile,
         projectNamespace: _ns,
-        captureActive: true,
         localDraft: await LocalCaptureDraft.beforeFetch(
           sharing: sharing,
           store: store,

@@ -73,7 +73,7 @@ void main() {
     await databaseFactory.setDatabasesPath(dir.path);
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -183,7 +183,6 @@ void main() {
       communityStore: store,
       retryFile: File('${dir.path}/community_capture_retry.json'),
       projectNamespace: projectNamespace('https://example.supabase.co'),
-      captureActive: true,
     );
     expect(saved.saved.isNew, isTrue);
 

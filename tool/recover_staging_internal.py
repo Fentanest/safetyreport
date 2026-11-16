@@ -8,7 +8,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import staging_internal_policy as policy  # noqa: E402  (the single upload-branch/versionName definition)
 
 PKG = 'com.fentanest.mysafetyreport'
 REPO = 'Fentanest/safetyreport'
@@ -20,7 +24,7 @@ def artifact(root, code, aab_path=None):
         raise ValueError('one verified build metadata file required')
     meta_path = files[0]
     meta = json.loads(meta_path.read_text())
-    if meta['version'] != f'2.7.0+{code}' or meta['signing'] != 'release':
+    if meta['version'] != f'{policy.version_name()}+{code}' or meta['signing'] != 'release':
         raise ValueError('artifact version/signing mismatch')
     if (meta_path.parent / 'build-profile.txt').read_text().strip() != 'staging':
         raise ValueError('only staging artifacts may be recovered')
@@ -65,7 +69,7 @@ def main():
     r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}', headers=github, timeout=60)
     r.raise_for_status()
     source = r.json()
-    if source['head_sha'] != meta['commit'] or source['head_branch'] != 'feat/2.7.0':
+    if source['head_sha'] != meta['commit'] or source['head_branch'] not in policy.upload_branches():
         raise ValueError('source run identity mismatch')
     r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}/jobs?per_page=100', headers=github, timeout=60)
     r.raise_for_status()
@@ -118,7 +122,7 @@ def main():
                 response = requests.post(upload_mapping, headers={**headers, 'Content-Type': 'application/octet-stream'}, data=stream, timeout=120)
             response.raise_for_status()
         call('PUT', endpoint + '/tracks/internal', {'track': 'internal', 'releases': [{
-            'name': f'2.7.0 ({args.version_code}) staging', 'versionCodes': [str(args.version_code)], 'status': 'completed',
+            'name': f'{policy.version_name()} ({args.version_code}) staging', 'versionCodes': [str(args.version_code)], 'status': 'completed',
             'releaseNotes': [{'language': 'ko-KR', 'text': 'v3 스테이징 검증용입니다. 시험계정과 합성 자료만 사용하며 앱 증명·서명 업로드·수신 영수증 경로를 확인합니다.'}],
         }]})
         review_query = '' if args.automatic_internal else '?changesNotSentForReview=true'

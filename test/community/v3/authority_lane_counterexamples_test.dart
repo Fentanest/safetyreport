@@ -135,7 +135,7 @@ void main() {
         key: 'sb_publishable_test',
       ),
     );
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await store.setMeta('local_dataset_id', 'local');
     await store.setMeta('db_incarnation', 'test-db');
     await store.db.execute(AuthCommitFence.schema);
@@ -193,6 +193,9 @@ void main() {
       store: store,
       sharing:AllowedSharing(),
     );
+    // Setup's new store writes OWNER's creation receipt (one native
+    // inspectExistingInstallation); denied() counts only the upload under test.
+    nativeCalls = 0;
   });
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

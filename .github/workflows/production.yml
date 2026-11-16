@@ -204,6 +204,11 @@ jobs:
         echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
         echo "📦 Version: $VERSION_INPUT+$VERSION_CODE (versionName=입력 version, versionCode=Play 최대+1)"
 
+    # D255 출고 검사(CREATION-SCOPE §4): 첫 native bind 가 생성 record 활성화(ActivationFirstBind)로만 가는지
+    # 이 checkout 의 코드로 확인한다. exit 1 이면 출고를 멈춘다(우회 설정 없음).
+    - name: Release gate - first bind through creation activation
+      run: python3 tool/release_gate_first_bind.py
+
     # Flutter 는 tool/flutter-version(3.47.5) 고정. 서명키가 없으면 실패한다(debug 서명으로 대체하지 않음).
     # ANDROID_VERSION_NAME 으로 versionName 을 VERSION 파일 대신 입력 version 으로 덮어쓴다.
     - name: Build AAB with pinned Flutter CLI

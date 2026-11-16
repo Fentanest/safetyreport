@@ -15,7 +15,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     directory = await Directory.systemTemp.createTemp('sharing-job-writes-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
     );

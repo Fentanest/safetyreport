@@ -1,8 +1,8 @@
 // optlink-4.9 CREATION-SCOPE §5 D228 / §5.1 D244 / §5.2 D246 provenance
 // judgment on the frozen 14-key intake read set. CONTROL combines readings it
 // does not produce:
-// - native `status.legacyRow` (native-computed from the immutable first-open
-//   fingerprint; Kotlin lane) and the native 4-key nativeIntakeReadSet, where
+// - native's legacy-row observation (E5/D268: labels the OWNER record origin
+//   only, never a precondition) and the native 4-key nativeIntakeReadSet, where
 //   native itself already applies the D244 neutral rule to
 //   nativeValidControlRow (catalog native.control_valid_row);
 // - OWNER raw 10-key reads, including the raw `meta.db_incarnation` value;
@@ -13,8 +13,9 @@
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 
-/// `status.legacyRow` as native reported it. [none] covers the optional
-/// field being absent or null: not eligible for D244/D246.
+/// Native's legacy-row observation (`status.legacyRow`, or before approval the observe plan origin).
+/// [none] covers the optional field being absent or null. E5 (D268): it only labels the OWNER record
+/// origin; it is never an acceptance precondition.
 enum NativeLegacyRow {
   none,
   v275NeverBound;
@@ -208,21 +209,14 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
     }
   }
   final incarnation = owner.incarnation;
-  final route = switch ((legacyRow, incarnation)) {
-    (NativeLegacyRow.none, null) => LegacyAdoptionRoute.emptyControlFileD228,
-    (NativeLegacyRow.v275NeverBound, null) =>
-      LegacyAdoptionRoute.neverBoundRowD244,
-    (NativeLegacyRow.v275NeverBound, _) =>
-      LegacyAdoptionRoute.neverBoundIncarnationD246,
-    (NativeLegacyRow.none, _) => null,
-  };
-  if (route == null) {
-    // An incarnation without the D244 native fingerprint is existing use.
-    return const LegacyAdoptionRejected._(
-      'canonicalUuid',
-      RecoveryIntakeReadStatus.present,
-    );
-  }
+  // E5 (D268): the route is only the OWNER record origin. A kept incarnation is D246 (keep D); otherwise
+  // native's legacy-row observation picks the D244 label. No fingerprint observation is a precondition.
+  final route = incarnation != null
+      ? LegacyAdoptionRoute.neverBoundIncarnationD246
+      : switch (legacyRow) {
+          NativeLegacyRow.v275NeverBound => LegacyAdoptionRoute.neverBoundRowD244,
+          NativeLegacyRow.none => LegacyAdoptionRoute.emptyControlFileD228,
+        };
   final manifests = transfer.quarantine;
   if (route == LegacyAdoptionRoute.neverBoundIncarnationD246 &&
       manifests is CompleteQuarantineManifests) {

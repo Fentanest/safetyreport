@@ -60,7 +60,7 @@ class NativeCompletionSessionTest {
         val unused=NativeCompletionSession.worker(uuid())
         try {
             assertTrue(unused.ready("community-upload-wake-v3").isNull("controlBinding"));assertNull(unused.boundLedger);assertFalse(unused.rootWasEverAttached)
-            error("CompletionUnavailable"){unused.finishOwnedScope(notice())}
+            error("CompletionUnavailable"){unused.finishOwnedScope(JSONObject(notice().toString()).put("sessionId",unused.sessionId))}
             val completion=obj("outcome" to "not_eligible","completion" to obj("sessionId" to unused.sessionId,"engineId" to unused.engineId,"runId" to unused.runId,
                 "completionId" to uuid(),"ownerRevision" to 0L,"control" to "unused"))
             assertEquals("unused",unused.workerFinish(completion).text("control"));assertNull(unused.boundLedger)

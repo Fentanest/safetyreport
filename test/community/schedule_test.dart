@@ -13,7 +13,7 @@ import 'package:safetyreport/community/upload/community_uploader.dart';
 Future<CommunityStore> openStore() async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_t6_sched_');
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );

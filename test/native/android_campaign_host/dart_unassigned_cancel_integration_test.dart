@@ -13,6 +13,7 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
 import '../../support/auth_product_host_fixture.dart';
 import '../../community/auth/auth_fence_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 
 Map<String, Object?> _copy(Map value) =>
     (jsonDecode(jsonEncode(value)) as Map).cast<String, Object?>();
@@ -74,6 +75,7 @@ final class _Actual {
     await f.local.store.db.execute('CREATE TABLE cancel_body(value INTEGER)');
     f.client = _SourceClient(f.invoke, f.broker, f.cancelledConsumers);
     final initial = await AuthControlBootstrap(
+      firstBind: FixtureFirstBind(),
       client: f.client,
       newId: controlV2NewNonce,
       bootstrapDb: () async => (await f.local.store.meta('db_incarnation'))!,

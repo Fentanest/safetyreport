@@ -33,12 +33,10 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    DirectKakaoOwner.debugNowMs = null;
     await DirectKakaoOwner.instance.forgetForTest();
   });
 
   tearDown(() async {
-    DirectKakaoOwner.debugNowMs = null;
     await DirectKakaoOwner.instance.forgetForTest();
   });
 
@@ -258,11 +256,19 @@ void main() {
 
     test('expired ticket is rejected', () async {
       final path = await sourceFile('e.db', 'x');
-      final t = await minted('e.db');
-      DirectKakaoOwner.debugNowMs =
-          () => DateTime.now().millisecondsSinceEpoch + 6 * 60 * 1000;
+      var nowMs = DateTime.now().millisecondsSinceEpoch;
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(),
+        nativeAppKey: 'test-key',
+        nowMs: () => nowMs,
+      );
+      final t = (await owner.verifyForImport(
+        purpose: ImportPurpose.serverImport,
+        sourcePath: path,
+      ))!;
+      nowMs += 6 * 60 * 1000;
       await expectCode(
-        () => DirectKakaoOwner.instance.claimImportTicket(
+        () => owner.claimImportTicket(
           ticket: t,
           purpose: ImportPurpose.serverImport,
           entryPath: path,

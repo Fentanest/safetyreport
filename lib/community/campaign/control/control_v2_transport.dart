@@ -5,8 +5,10 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
+import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'completion_progress_types.dart';
+import 'legacy_recovery_approval.dart';
 import '../../diagnostics/runtime_diagnostics.dart';
 import 'ownership.dart'
     show OwnedScopeCompletionProof, OriginalDbObservationPermit;
@@ -532,6 +534,40 @@ final class ControlV2Transport {
       throw const ControlV2ProtocolError('bootstrap_waiter_binding');
     }
     return BootstrapAvailability._(waiterId, generation);
+  }
+
+  /// `recoverControl` observe (CREATION-SCOPE §5): the native recovery state and its immutable original
+  /// `nativeIntake` snapshot (the 4 native intake read keys, or null while no original inspection is ready).
+  /// Read-only: it authorizes nothing and never approves a candidate. The D228-family adoption judgment reads
+  /// the native intake only from this original observation, never from a caller bool.
+  Future<ControlRecoveryReply> observeRecovery() async {
+    if (_completionSealed || (_admissionSealed && _identity == null)) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw('recoverControl', {
+      'protocol': 2,
+      'action': 'observe',
+    }, 'recoveryReply');
+    return ControlRecoveryReply.fromWire(reply);
+  }
+
+  /// One native approval step of a recorded legacy adoption (CREATION-SCOPE §5, D265), answering [latest].
+  /// Native verifies the evidence and refuses with a typed ControlV2NativeError; the reply is an observation
+  /// only (recovered/approved is not consent or a send permission).
+  Future<ControlRecoveryReply> resolveLegacyRecovery(
+    LegacyRecoveryStep step, {
+    required ControlRecoveryReply latest,
+    required LegacyRecoverySource source,
+  }) async {
+    if (_completionSealed || (_admissionSealed && _identity == null)) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw(
+      'recoverControl',
+      legacyRecoveryArgs(step: step, latest: latest, source: source),
+      'recoveryReply',
+    );
+    return ControlRecoveryReply.fromWire(reply);
   }
 
   Future<Map<String, Object?>> status() async {

@@ -36,7 +36,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('capture-origin-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -201,7 +201,7 @@ void main() {
     expect(origin.ownerId, 'owner-1');
     expect(origin.revocationRevision, 0);
     await CommunityStore.closeForTest('${dir.path}/community.db');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

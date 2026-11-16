@@ -1,4 +1,23 @@
-> **Current: optlink-4.9 FROZEN** (`x-reviewStatus` FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE).
+> **Current: optlink-4.9.1 FROZEN, corrections E1–E8** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8):
+> E1 (after freeze): the CREATION-SCOPE §6 secure-storage readiness sentence now matches the D256 review P1 fix —
+> "undecryptable" only on deterministic evidence, otherwise retry-only.
+> E2: the user-chosen escape after a persisting not-established failure (re-checked at the moment of the choice; counter in noBackup), and the prefs classification of the F6/D256 call sites.
+> E3: the staging-namespace secure-storage files classified symmetrically, and the escape counter's temporary file excluded.
+> E4: the escape counter temporary named as app_file_storage writes it (`.file-storage-part`); its lock is an ordinary runtime lock.
+> E5 (D268): legacy adoption of a pre-4.9 DB needs only all reads succeeding, zero shared trace (unchanged neutral rules), native never bound by its current state and no F6 transfer/unresolved/quarantine; the D244 fingerprint is no longer a separate acceptance proof (it still feeds only the native `nativeValidControlRow` reading).
+> E6: the error enum gains `BootstrapRequired` — native's refusal of ordinary get/status while a never-bound or recovery-pending family waits for approval; not retried, the caller proceeds with recoverControl observe (native behavior since the recovery lane).
+> E7 (D270): D228 approval evidence takes `legacyIntakeId` = `adoptionOperationId` (the adoption record's operation) and `creationScopeId` = the record's installation ID from the F2 adoption boundary.
+> E8 (D271): the D228 adoption's final source phase is `published` (the PUBLISHED adoption record), not `activated`: native opens ordinary use only after that approval, and the ordinary bootstrap then activates the record and makes the first bind.
+> D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
+> native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
+> (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog
+> prefs keys carried by the transferred FlutterSharedPreferences as shared content (keys only; personal keys untouched).
+> D249 classifies every app SharedPreferences key by full code scan (`prefs-key-classification.json`,
+> `tool/prefs_key_inventory.py`) and reads the shared-use prefs traces in intake; D250 judges gate markers by VALUE
+> (CREATION-SCOPE §5.0) so a never-linked setup-screen visit is not a trace; D251 does the same for the native
+> work v2.7.5 app start registers, and classifies the user-action keys as shared. D252 also accepts a v2.7.5 user who
+> consented but never linked or uploaded, strictly (CREATION-SCOPE §5.0). Everything else is optlink-4.9 as frozen at
+> `b70174132653acf6f3789832ae2d5de5af207808`.
 > [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) (Astra re-check 4) and [CREATION-SCOPE.md](CREATION-SCOPE.md)
 > (design review re-check 4) are confirmed and normative together with the corrections below.
 
@@ -374,7 +393,7 @@ ONLY already committed immutable reply+original packet digest through same callb
 ResultReceived confirms original private source acceptance. Until then keep result
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
-reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## optlink-4.9 engine loss holding the original bootstrap
 

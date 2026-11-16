@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../community/optlink_sharing_fake.dart';
+import '../support/default_community_store.dart';
 
 /// mayQueryServer 읽기가 실패하는 판정 — unavailable 경로용.
 class _UnreadableSharing extends SharingStatusService {
@@ -95,6 +96,7 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     tempDbDir = Directory.systemTemp.createTempSync('sr_optlink_maint_');
     await databaseFactory.setDatabasesPath(tempDbDir.path);
+    await prepareDefaultCommunityStore();
   });
   tearDownAll(() async {
     await LocalDbService.closeDb();

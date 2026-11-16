@@ -11,7 +11,9 @@ import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
 import '../providers/report_provider.dart';
+import '../screens/settings_screen.dart';
 import '../screens/sharing_setup_screen.dart';
+import '../services/server_error_message.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 
@@ -51,7 +53,9 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
   Future<bool>? _visible;
   bool _confirming = false;
   String? _message;
-  bool _needsConsent = false;
+
+  /// 확인 뒤 막힌 이유(없으면 확인 버튼). 이유마다 실제로 할 일을 보인다.
+  SharingRecoveryOutcome? _blocked;
   CommunityGate? _gate;
 
   @override
@@ -99,7 +103,7 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
     setState(() {
       _confirming = true;
       _message = null;
-      _needsConsent = false;
+      _blocked = null;
     });
     try {
       final store = widget.store ?? await CommunityStore.open();
@@ -115,15 +119,35 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
       );
       if (!mounted) return;
       switch (outcome) {
-        case SharingRecoveryOutcome.started:
+        case SharingRecoveryStarted():
           _refresh();
-        case SharingRecoveryOutcome.needsConsent:
-          setState(() => _needsConsent = true);
-        case SharingRecoveryOutcome.pendingSetup:
+        case SharingRecoveryNeedsConsent():
+          setState(() {
+            _blocked = outcome;
+            _message = '공유하려면 동의를 다시 확인해야 해요.';
+          });
+        case SharingRecoveryNeedsOfficialLogin():
+          setState(() {
+            _blocked = outcome;
+            _message = '공유를 시작하려면 안전신문고 로그인이 필요해요.';
+          });
+        case SharingRecoveryBlocked(:final code):
+          setState(() {
+            _blocked = outcome;
+            _message = serverErrorMessage(
+              code,
+              fallback: '지금은 공유를 시작할 수 없는 상태예요. 공유 설정에서 확인해 주세요.',
+            );
+          });
+        case SharingRecoveryCheckFailed():
+          setState(
+            () => _message = '지금은 서버를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
+          );
+        case SharingRecoveryPendingSetup():
           setState(
             () => _message = '공유 시작을 준비하고 있어요. 다음 업데이트 뒤에 이어서 할 수 있어요.',
           );
-        case SharingRecoveryOutcome.failed:
+        case SharingRecoveryFailed():
           setState(() => _message = '지금은 시작하지 못했어요. 잠시 뒤 다시 눌러 주세요.');
       }
     } catch (_) {
@@ -158,7 +182,21 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
                 style: TextStyle(fontSize: 13, height: 1.6),
               ),
               const SizedBox(height: 12),
-              if (_needsConsent)
+              if (_blocked is SharingRecoveryNeedsOfficialLogin)
+                FilledButton(
+                  key: const Key('sharingRecoveryOfficialLogin'),
+                  // 앱의 안전신문고 재로그인 경로(auth_status_notice의 '재로그인'과 같은 화면).
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            const SettingsScreen(openReloginOnStart: true),
+                      ),
+                    );
+                  },
+                  child: const Text('안전신문고 로그인하기'),
+                )
+              else if (_blocked != null)
                 FilledButton(
                   key: const Key('sharingRecoveryOpenSetup'),
                   onPressed: () {

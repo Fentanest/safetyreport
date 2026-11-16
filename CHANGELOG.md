@@ -1,3 +1,66 @@
+## 2026-11-16 — 동기화 시작 거절의 진행 표시와 계정 재확인(2.7.6 통합)
+
+- 동기화 요청이 계정·동의 확인, 저장소 오류, 다른 작업 등으로 시작되지 않아도 화면의 진행 표시를 실제 엔진 상태로 맞추고 이유와 다음 조치를 표시한다. 결과 객체에 수집 진입 여부와 시작 안내를 모아 새 거절도 누락되지 않게 했다. 통합의 공유 판정(`collectionCaptureJudge`)과 함께 동작한다.
+- 계정 확인이 필요한 거절은 기존 관문을 새로 읽어 로그인·동의 확인 화면으로 연결한다. 시작 요청이 예외로 끝나도 진행 표시를 정리하고 안내와 오류 보고를 남긴다.
+- 실제 거절 경로와 정상 시작·경합·중지를 검증하는 위젯 회귀 시험을 추가했다. 실기기 확인은 남아 있다(통합에서 삭제된 `deferred-real-device-tests.md` 대신 이 항목과 status에 기록).
+
+## {{RELEASE_DATE}} — {{APP_VERSION}} 커뮤니티 공유 선택 전환
+
+- 새로 가입해 동의한 뒤 다음으로 넘어가지 못하던 문제를 고쳤다. 동의 저장 뒤 확인이 옛 읽기에 합류하던 문제와 확인 잠금 문제이다.
+- 커뮤니티 공유가 선택이 됐다. 지도 탭의 "지도에 자료 공유하기"를 눌러야 공유가 시작되고, 누르지 않은 폰은 서버에 아무것도 묻거나 보내지 않는다.
+- 이미 공유에 동의한 사람은 동의가 그대로 유지된다. 업데이트 뒤 전송을 위해 신고를 한 번 전체 확인한다.
+- 예전에 동의했는데 막혀 있던 경우, 앱을 바로 쓰면서 안내 1회 확인 뒤 전체 확인·전송을 시작한다.
+- 캠페인·신고 재조회 검사를 없앴다. 기기 확인·전송 서명·원문 해시·1계정 1카카오·서버 형식 검사·지도 열람 조건(동의 + 공개 10건)은 그대로다.
+- 공유 동의 철회는 앱 설정의 "동의 철회" 또는 카카오 연결 끊기·계정 탈퇴로 한다. 철회하면 서버 자료만 지우고 휴대폰 자료와 앱 사용은 그대로 둔다. 다시 동의하면 전체를 다시 보낸다.
+
+## 2026-11-15 — 계약 optlink-4.9.1(E2) 반입
+
+- 계약 `5af291ce`(4.9.1 전송 경계 D247~D257, 정정 E1·E2)를 병합했다. 충돌은 없었다. 생성 schema parity와 검사 도구 2종이 PASS다. T1 생성기·생성물은 아직 통합에 없어(engine-orphan 갈래와 함께 들어옴) 재생성할 것이 없다.
+- 시험 프로필이 검토 상태 문자열을 정확히 박아 두어 4.9.1에서 실패했다. 이제 schema에서 읽어 "optlink-4.9이고 동결(FROZEN_OPTLINK_4_9…)"인 계약에서만 실행한다. 검토 중 상태는 계속 거절한다. control 시험 271건이 통과했다(c520a4d9 host).
+
+## 2026-11-15 — 남은 실패 7건 수리(통합)
+
+- `notification_auth_entry_test`·`staging_auth_product_test`: 지워진 v1 가짜 native와 campaign·catch-up harness 기호를 쓰던 시험을 실제 typed host(`AuthProductHostFixture`)로 옮겼다. 요구는 값으로 그대로 확인한다. 등록만으로는 native 요청 0, 보호된 retirement는 `enterProtected`·`closeProtected`, staging 지연 설치·실패 뒤 재시도·native 장애 대기가 있다. v1의 "end Busy"는 v2에서 "원 bootstrap 확인이 native에 커밋된 뒤 응답 유실"로 옮겼다(native는 bind됐지만 Dart는 기다리고, 재시도는 같은 결과를 다시 관찰하며 bootstrap을 새로 하지 않음). staging 시험은 `--flavor staging`에서 5건 통과했다. 폐지된 campaign activation 정책 단언 1개는 대응(`retained_ap21`)을 밝혀 뺐다. 등록 누락 변이를 검출했다.
+- `rebuild_scope_generation_test` 4건: 시험이 D217 개인 확인 전제(공식 계정·저장 세션·개인 DB 주인)를 준비하지 않아 엔진 앞에서 거절되고 30초를 기다렸다. 실제 상태를 준비했고, 거절되면 안내와 함께 바로 실패하게 했다. 제품은 전제가 없으면 안내와 함께 거절한다(엔진 진입 0, 시험 추가).
+- `upload_control_test`: 실제 Timer가 끼는 경로의 고정 10초 상한을 조건 대기로 바꿨다(기대값 그대로).
+
+## 2026-11-15 — 업로드 일시 중지 판독 실패를 '중지 없음'으로 바꾸지 않음
+
+- 원인: `UploadPause.read`가 깨진 JSON과 함께 저장소 읽기 실패까지 `catch (_)`로 '중지 없음'으로 바꿨다. 서버가 중지를 지시한 상태에서도 저장소를 읽지 못하면 업로드가 나갈 수 있었다.
+- 수리: 깨진 값은 기존 의도대로 '없음'으로 두고 진단을 남긴다(`upload_pause_malformed`). 저장소를 읽지 못하면 진단(`upload_pause_unreadable`)을 남기고 출처가 '읽지 못함'인 중지 값을 돌려준다. 그래서 보내기 쪽(업로더·원문 보충·진행 보고·일정·백그라운드)은 호출부 변경 없이 막힌다. 화면 배너에는 이 값을 싣지 않아 서버가 중지한 것처럼 보이지 않는다. 이 값은 저장되지 않는다.
+- 시험 3건(수리 전 2건 실패)과 중지 관련 기존 132건 통과. 변이 2종(읽기 실패를 없음으로, 배너에 실음) 검출.
+
+## 2026-11-15 — 남은 실패의 원인 확정과 CONTROL 시험 수리
+
+- `retired_product_graph_test`: 병합으로 폐지 모듈 import는 0개, 폐지 표지는 3개 파일(생성 schema 계약 문자열, 폐지 작업 tombstone 2곳)만 남았다. 허용 경계를 현재의 정확한 값으로 좁혔다(새 import·표지는 실패, 변이 확인).
+- `unflavored_path_test`: 폐지되어 지워진 campaign·challenge 파일을 읽어 실패했다(d47c6341이 이 시험을 고치지 않음). 폐지 제품의 요구는 `retired 56 files are absent`가 지킨다. 살아 있는 요구(staging 전용 코드의 gate)는 남기고, 운영 코드 전체가 staging 코드를 import하지 않음을 확인하도록 넓혔다(변이 확인).
+- `file_write_boundary_test`: CampaignLedger 삭제는 control v2 경로(11e34072)로 6곳이 됐고, 모두 SQL 행 삭제다. 개수 5 대신 6곳 모두 `db.delete(`인지 확인한다(파일 삭제 변이 확인).
+- `preparation_capacity_card_test`: FLOW D219가 설정 카드에서 준비 중 라벨과 다시 확인 버튼을 지웠다. 그 버튼이 부르던 `recheckPreparation`으로 같은 요구를 값으로 확인한다: 거절이 계속되면 `preparing`, 확인되면 `connected`, 세션 유지(변이 확인).
+- `account_change_guard_test`: 시험 쪽 고정 5초 상한 2곳을 실제 완료 대기로 바꿨다. 준비는 단독 약 1초인데 전체 실행 부하에서 상한을 넘었다.
+
+## 2026-11-15 — 필수 안내 시험이 앞 시험 상태와 고정 시간 창에 기대던 것 수리
+
+- 원인 두 가지: (1) host의 저장 안내가 SharedPreferences를 읽는데 시험이 자기 mock을 두지 않아, 단독 실행에서 `getAll` 미구현으로 실패했다. (2) host의 저장소 읽기는 실제 SQLite에서 돌고, 읽기마다 sqflite의 10초 잠금 Timer를 가짜 시간 안에 남긴다. 시험이 그 읽기가 끝나기 전에 끝나면 Timer가 남아 실패한다. 전체 실행 로그의 스택이 `ClientNotice.load → CommunityStore.meta`이다.
+- 수리: 시험이 자기 prefs를 준비하고, 대화상자는 조건 대기로 기다린다. 다시 띄우지 않는다를 보기 전에 `markShown` 기록을 확인하고, sqflite의 FIFO 직렬화를 이용해 host의 저장소 작업이 끝났음을 확인한 뒤 끝낸다.
+- 단독 3회·파일 전체·동시 8회 통과. 변이(이미 보여 준 안내를 다시 띄움) 검출. 부하로 Timer 잔존을 재현하는 실행은 공용 기계라 하지 않았다.
+
+## 2026-11-15 — 일반 업로드가 자기 소유권 준비 때문에 스스로 멈추던 결함 수리
+
+- 원인: 일반 업로드의 소유권 gate는 SQL을 이 작업의 보호된 쓰기(`writer.atomic`) 안에서 돌린다. 작업 시작 때 잡은 소유권 값(처음엔 없음)을 매 트랜잭션 앞뒤에서 비교하는 fence(`d52f6323`)가, 같은 트랜잭션 안에서 gate가 더 높은 허용 값을 저장하자 그것을 남의 변경으로 보고 `ownership_control_changed`로 멈췄다. 소유권 값을 처음 저장하거나 revision이 오르는 업로드는 그 회차가 끝까지 가지 못했다(normal runtime 시험 10건 실패).
+- 수리: 앞 guard는 그대로 기준값과 같은지 본다. 뒤 guard는 같은 배타 트랜잭션 안의 값(그 사이 남은 쓸 수 없음)을 자기 쓰기로 보고, 차단·형식 오류 검사와 함께 받아 둔다. 트랜잭션이 커밋된 뒤에만 기준값을 그 값으로 바꾼다. 소유권 준비를 작업 시작 앞으로 옮기는 안은 배치마다 도는 status 확인이 작업 중간에 있어 맞지 않았다. 확인 시점에 차단·형식 오류만 거절하는 안은 남의 변경을 놓치므로 하지 않았다.
+- 시험: 첫 snapshot을 자기 쓰기로 적용한 작업이 끝까지 감, 트랜잭션 사이 남의 허용·차단 변경은 계속 멈춤, 롤백된 자기 쓰기는 기준값이 되지 않음. normal runtime 실패 10건 통과. 변이 2종(커밋 뒤 갱신 빼기, 앞 guard 비교 빼기) 검출.
+
+## 2026-11-15 — 백그라운드 '확인 못 함'은 수집 판정에서 거부가 아니다 (D225·D235)
+
+- 원인: 백그라운드 확인은 명시 거부가 아닌 상태를 모두 `needs_foreground`로 공유 거부 표식에 남긴다. UPLOAD의 local draft 검사는 그 표식이 있기만 하면 draft를 보류해서, 연동 폰의 알림 수집이 공유 관측을 만들지 못했다(FLOW D235 시험 실패).
+- 수리: `access_evidence.dart`에 이름 있는 판정 `unconfirmedAccessDenial`(백그라운드 확인 못 함 = 모름)과 `confirmedAccessDenial`(진짜 거부)을 두었다. 수집 draft(`upload_scope.dart`)만 '모름'을 거부로 보지 않는다. 보내기 쪽 판정 `explicitAccessDenial`과 표식을 읽는 공유 입장·업로드 검사는 그대로라서 전송은 계속 막힌다.
+- 시험: `needs_foreground`(가져오기 전·응답 중)이면 journal 1·outbox 0·서버 0, 진짜 거부 6종은 journal 0, FLOW D235 시험 통과. 수리 전 실패 2건, 변이 2종(모든 거부를 모름으로, 보내기 쪽에서 모름 제외) 검출.
+
+## 2026-11-15 — 진입 등록 시험을 폐지된 consumer 등록에 맞춤
+
+- 원인: `retained_ap21_registration_test`는 운영 진입이 `registerAuthProductConsumers();`를 부르는지 원문으로 확인했다. 그런데 이 함수는 폐지된 campaign 제품의 activation·protocol·directive 공급부로, 제품 파일과 함께 지워졌다(설계 부록 A, CLEANUP-boundaries). FLOW 병합으로 진입에서 그 호출이 빠지자 옛 기대값 때문에 실패했다.
+- 고친 기대: main·notification_background·background_login_check 모두 `registerM1fAuthProduct`로 보존 제품을 등록하고, 폐지 consumer 등록은 0이다. staging 진입도 같은 규칙으로 확인한다. staging_main은 아직 옛 호출이 남아 컴파일되지 않으며, 이 시험이 그것을 실패로 드러낸다(FLOW 담당에 보고).
+
 ## 2026-11-15 — D228 계열 판정에 F6 이전 판정·격리 manifest 대조를 넣음
 
 - F6(CREATION-SCOPE §6) 이전 판정이 먼저 정한다. 옮겨 온 상태(T)는 새 genesis라는 별도 경로이고, 판정 미해결과 격리 진행 중은 D228·D244·D246 판정을 하지 않는다.
@@ -75,6 +138,53 @@
 - 같은 broker의 beginOwnedControlDisposal은 같은 operation을 공유한다. done은 실제 source/manager/native 완료에서만 성공하고, 미확정 원인은 waiting/blocked 상태로 관찰한다. 시간 경과를 engine 파괴 허가로 바꾸지 않는다.
 - 실제 원 cleanup 진행에 깨어나 원 종료를 이어가며 기존 helper의 3회 재시도 고리를 단일 시도로 바꿨다. worker는 원 진행 controller를, AppExit/legacy는 operation.done을 사용한다.
 - 실제 stop 전후의 대기·회복과 완료 응답 유실의 단일 시도를 포함해 local/worker/storage 관련14건을 확인했다. Native4.6 terminalResult 연결은 별도 후속이다.
+## 2026-11-15 — 검수 8회차 마무리: "공유 상태 확인 전" 안내를 사실대로
+
+- 공유 다시 시작이 "공유 상태를 확인하지 못함"으로 막혔을 때의 안내를 "공유 상태를 아직 확인하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요."로 바꿨다. 이 상태에는 다시 누르면 풀리는 경우(첫 확인 전·오래된 상태)와 계속되는 경우(휴대폰 안의 자료를 열지 못함·자료 주인 미확인 등)가 함께 들어 있어, "잠시 뒤 다시 눌러 주세요"만으로는 사실이 아니었다.
+
+## 2026-11-15 — 검수 7회차: 공유 연결 막힘 판정 시험, 재로그인 창, 막힌 이유 안내 보강
+
+- 공유 연결의 일시 오류(네트워크 등)는 "막힘"이 아니라 "지연"으로 읽는 게이트 판정을 실제 게이트로 시험한다(연결 성공·일시 실패·계속 실패 세 경우).
+- 공유 다시 시작 안내의 "안전신문고 로그인하기"가 설정 화면에서 재로그인 창을 실제로 연다는 것을 시험으로 지킨다.
+- 공유 다시 시작이 막힌 이유로 자주 나올 상태에 쉬운 안내를 더했다: "공유 상태를 아직 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.", "공유 동의를 철회하는 중이에요. 철회가 끝나면 다시 동의할 수 있어요.", "공유를 켜지 않았어요. 공유 설정에서 공유를 켜 주세요.", "이 휴대폰으로 공유를 옮길 준비를 하지 못했어요. 잠시 뒤 다시 눌러 주세요." 카카오 로그인 다시 필요·계정 정지·다른 휴대폰으로 옮겨 감·업데이트 필요 상태는 기존 안내를 쓴다.
+
+## 2026-11-15 — 공유 다시 시작 안내가 막힌 이유대로 할 일을 보임
+
+- 전에 동의했던 사용자의 공유 다시 시작 안내에서 `확인`을 누르면, 예전에는 막힌 이유와 상관없이 "공유 설정으로 이동"만 보였다. 이제 이유대로 보인다:
+  - 안전신문고 로그인이 없으면 "공유를 시작하려면 안전신문고 로그인이 필요해요." + "안전신문고 로그인하기"(앱의 재로그인 화면)
+  - 동의가 다시 필요하면 "공유하려면 동의를 다시 확인해야 해요." + "공유 설정으로 이동"
+  - 서버를 읽지 못하면 "지금은 서버를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요." + `확인` 유지
+  - 그 밖의 막힘(다른 휴대폰 사용 등)은 그 이유의 안내 + "공유 설정으로 이동"
+- 동의는 유효한데 공유 연결이 막혀 업로드가 진행되지 않는 경우, 예전에는 공유를 시작했다고 끝나 안내가 사라졌다. 이제 시작하지 않고 그 이유를 보이며 진단에 남긴다.
+
+## 2026-11-15 — 검수 5회차 P3: 회복 재시도가 공유 연결을 두 번 하지 않음
+
+- 공유 조립 완료 표시를 공유 작업 연결 바로 다음(같은 단계)으로 옮겼다. 연결이 끝난 뒤 던질 단계가 끼어 다음 회복이 연결을 다시 도는 길이 없다. 연결이 도중에 멈춰 공유 판정만 설치된 상태에서 다시 조립하면 그 판정을 그대로 써서, 앞 연결의 백그라운드 확인이 판정 교체를 만나 처리되지 않은 오류를 내지 않는다.
+- 시험: 조립 직후 회복이 다시 열거나 연결하지 않음, 도중에 멈춘 연결을 같은 판정으로 마침, 서버 대기 기록을 읽지 못하는 준비 단계 실패 뒤 다음 회복이 끝냄, 깨진 업로드 일시정지 기록에서도 회복이 끝남.
+
+## 2026-11-15 — 공유 판정 설치와 공유 작업 연결을 한 번에
+
+- 공유 판정을 설치한 뒤 잠깐 기다렸다가 공유 작업(과태료 추정 재전송·업로드 등)을 연결하던 순서를, 한 번에 설치·연결하도록 바꿨다. 판정이 보이는 순간 공유 작업 연결도 끝나 있어, 그 사이에 공유 작업 시작이 끼어 재전송이 연결되지 않은 상태를 보는 순서가 없다(통합 보고: 재전송 미연결 오류 누수).
+
+## 2026-11-15 — 검수 4회차: 회복 도중 실패도 보이고 다시 누르면 이어서 회복
+
+- 공유 저장소 회복이 중간에 실패하면 예전에는 화면에 아무 안내가 없었고, 게이트에 저장소만 붙은 채 남아 다시 눌러도 회복되지 않았다. 이제 "공유 기능을 준비하다 멈췄어요. 신고 내용은 그대로예요. 다시 누르면 이어서 준비해요. 계속되면 설정의 '버그 제보하기'로 알려 주세요."를 보이고 원래 오류 종류를 진단에 남긴다. 다시 누르면 끝난 단계는 건너뛰고 남은 단계를 이어 회복한다(같은 저장소가 붙은 게이트는 멈춘 회복으로 본다).
+- 서버 대기 판정은 기록된 대기 시각을 읽은 뒤에 설치한다(읽기가 실패하면 다음 회복이 다시 한다). 저장소를 붙인 뒤의 게이트 확인은 진행 중이던 확인(저장소 없이 시작)에 합류하지 않고 끝난 뒤 새로 확인한다.
+- 시험: 회복 단계 실패 → 안내·다음 누름에 회복, 업로드 일시정지 읽기, 서버 대기 알림이 게이트를 깨우는지, 붙인 뒤 확인이 저장소에 서버 상태를 남기는지, 카드의 제품 회복 경로(앱의 게이트·provider)를 값으로 단언한다. 동의 기록 재시도 시험은 고정 시간 대신 게이트 재확인이 끝날 때까지(상한 있게) 기다린다 — 부하에서 고정 시간이 모자라 떨어지던 것(1be8df5b에서도 같은 줄로 재현)을 고쳤다.
+
+## 2026-11-15 — 검수 3회차: 공유 저장소 열기 실패를 앱 안에서 회복
+
+- 앱 시작 때 휴대폰 안의 공유 저장소를 열지 못하면, 예전에는 공유 기능 전체(공유 판정·업로드 예약·진행 보고·서버 대기 판정)가 빠진 채 재시작 말고는 되돌릴 길이 없었다. 이제 공유 카드의 '신고 내용 다시 보내기'가 저장소를 다시 열어 시작 때와 같은 순서·같은 함수로 조립하고, 공유 작업을 시작한 뒤 이어서 보낸다. 동시에 여러 번 눌려도 회복은 한 번이다.
+- 그래도 열리지 않으면 재시작을 권하지 않고 실제 상태를 알린다: "휴대폰 안의 공유 저장소를 열지 못했어요. 신고 내용은 그대로예요. 문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요."
+- 시작과 회복이 같은 조립 함수를 쓴다(공용 저장소 열기·서버 대기 판정·공유 조립). 게이트는 저장소 없이 만들어졌을 때만 회복한 저장소를 한 번 붙이고, 이미 붙어 있으면 그 사실을 결과로 돌려준다.
+- 진단: 새 실패 코드(공용 저장소 열기 실패·미뤄 둔 동기화 시작 실패·원문 보충 다시 보내기·보류 깨우기·개인 저장 표시)를 허용 목록에 올려 이름으로 남긴다. 공용 저장소 열기 실패는 한 이름(`community_db_open_failed`)으로 적는다.
+
+## 2026-11-15 — 검수 2회차 P3 후속: 미뤄 둔 동기화 시작 실패, 공유 카드 다시 보내기
+
+- 최적화·동기화가 끝난 뒤 미뤄 둔 동기화를 시작하다 실패하면 삼키지 않는다: 원래 오류 종류를 진단에, "미뤄 둔 동기화를 시작하지 못했어요. 다음 기회에 다시 시작해요."를 작업 기록에 남기고 호출자에게 알린다. 한쪽이 실패해도 다른 쪽은 시도하고, 미룬 요청은 남는다.
+- 공유 카드의 '신고 내용 다시 보내기'는 공유 기능이 준비되지 않았을 때 조용히 눌리지 않는 대신 "공유 기능을 준비하지 못해 지금은 다시 보낼 수 없어요. 앱을 다시 열어 주세요."를 보인다. 다시 보내기가 실패하면 "신고 내용을 다시 보내지 못했어요. 잠시 뒤 다시 시도해 주세요."를 보인다.
+- 시험판 진입이 폐지된 등록(캠페인 소비자)을 부르던 오류를 고쳐 제품 진입과 같은 등록만 한다. 시험 import 정리.
+
 ## 2026-11-15 — 검수 1회차 수리: 대기 DB 가져오기 티켓, 수집 판정 필수화 (원문 보충·FLOW 한 단위)
 
 - 첫 설정의 대기 DB 가져오기가 카카오 확인으로 받은 일회용 티켓을 실제 적용에 넘긴다. 예전에는 넘기지 않아 성공 경로에서도 늘 거절됐다. '다시 시도'는 카카오 확인을 한 번 더 해 새 티켓으로 적용한다(쓴 티켓·거절된 티켓은 다시 쓸 수 없다). 실패 안내 문구에 그 사실을 적었다.
@@ -269,6 +379,202 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+## 2026-11-15 — note 매핑 누락 제거·중립 문구·죽은 분기 정리
+
+- 모르는 token이 `저장을 못 했어요`로 단정되던 것을 `원인을 알 수 없어요`로 바꿨다. 코드에서 실제 생길 수 있는 token을 전수해 매핑 표로 시험에 고정했고, 진단 code에는 원 token 종류가 그대로 남는다(`_codes`에 닫힌 어휘 11개 추가).
+- 한글이 섞인 note의 영문 token·예외 원문(`Bad state:`형 포함)은 `fetch_failed_*`로만 남기고 화면에 올리지 않는다. 매퍼에도 같은 검사를 둔다.
+- 도달 불가 분기(`outcome != 'ok' || envelope == null`, fetchEnvelope 계약상 항상 거짓)를 삭제했다. 동작 변화 0 — 계약 시험으로 pairing 불변식을 고정했다.
+- 판정 줄 수정 0. 관련 222건(신규 매핑 시험 포함) 통과·분석0.
+
+## 2026-11-15 — 최적화 처리 기록·오류 상태의 코드 이름 제거(진단은 유지)
+
+- 사용자에게 보이는 처리 기록·오류 상태 7곳의 `runtimeType`(릴리스 난독화·D123 위반)을 쉬운 말+다음 행동으로 바꿨다. 판정 로직은 그대로다.
+- parse_failed 건너뜀·재파싱 저장 실패·공유 확인 실패·보류 기록 삭제 실패·실행 중단(로그·상태·영속) 문구를 교체했다. 원 오류 종류는 `runtime_diagnostics` 닫힌 분류로만 기록한다(`cause`·note prefix는 유지).
+- `SaveTransient` note의 종류 접미사를 뺐다(앞부분 token은 파일 기존 관례대로 둠).
+- 새 시험 5건(화면 글에 클래스명 없음·쉬운 말 단언, 진단에 종류 단언 — 수리 전 빨강 확인) + 주변 141건 통과·분석0.
+
+## 2026-11-15 — active null 불일치 거절 시험 추가(제품 변경 없음)
+
+- `upload_scope`의 active 문맥 null 충돌 규칙을 지키는 시험이 없어, 그 규칙을 빼는 변이가 살아남았다. `local_capture_draft`에 active null dataset_key 거절 시험을 추가해 변이가 실패하게 했다. 제품 코드 변경0.
+- 새 시험 포함 22건 통과·분석0. 변이는 /tmp 사본에서만 확인하고 지웠다.
+
+## 2026-11-15 — 최적화 처리 기록의 영문 메모를 쉬운 말로(진단은 허용 코드로)
+
+- `MaintenanceStatusBar`에 보이는 note 10여 곳의 영문 token·예외 원문을 쉬운 말로 바꿨다. 판정·통계 키(tally·throw reason·return)는 그대로다.
+- 건너뜀(no_report·result 없음·not_found)·일시 실패·다음 회차·보류 note를 한국어로, 원 token은 `runtime_diagnostics` 허용 code(`skipped`·`failed`·`pending`·`deferred`·`store_unavailable`·`Stale`·`backoff`) + 닫힌 종류로 옮겼다.
+- `SaveTransient` note의 `: $e` 원문·`대기 목록($e)` 원문을 제거하고 `cause`로 보존했다. lease 경합 note는 저장 실패로 전환되는 설계 그대로 둔다(두 줄 기록 유지).
+- 새 시험 8건 추가(수리 전 빨강 확인 — `local_db` 원문 보존·OWNER 영역은 손대지 않음). 관련 174건 통과·분석0.
+
+## 2026-11-15 — 추정 재전송 미배선을 조용한 성공에서 드러나는 오류로
+
+- `resendFineEstimate` 콜백이 비어 있으면 진단 1건 뒤 조용히 반환하던 것을, 같은 진단을 남기고 `StateError(resend_fine_estimate_unwired)`를 던지도록 바꿨다. 배선이 빠지면 통합·운영에서 바로 드러난다.
+- 의도적인 "없음"은 명시 값 `resendFineEstimateNone`을 배선한다(null이 아님). 생산 배선 위치(`community_wiring`, CONTROL 소유)는 바꾸지 않았다.
+- 미배선 시험은 throw+진단을, 명시 none·정상 콜백·오류 분류 시험은 기존 값을 단언한다. 관련 8건 통과·분석0. 호출 쪽(`report_provider`의 unawaited)은 소유 밖이라 바꾸지 않았고, 통합에서 처리 방식을 확인해야 한다.
+
+## 2026-11-15 — 화면 문구에서 코드 이름 제거(진단은 유지)
+
+- 사용자에게 보이는 문구에 붙던 Dart 형 이름·내부 코드 3곳을 쉬운 한국어로 바꿨다. 진단은 닫힌 코드·원본 오류로 그대로 남는다(전/후 표는 status, 사용자 확인 대상).
+- `db_optimize` 재파싱 대기 로그의 `($reason)`, 재파싱 실패 로그의 `(${error.runtimeType})`, 다시 불러오기 확인 문구의 `(${localAccess.name})`·개발자 말투를 교체했다. markPersonalSave 분기·DB 교체 예외 등 타 담당 수리분은 손대지 않았다.
+- 관련 75건(reparse·review·db_optimize·rebuild 계약·상태) 통과·분석0. 문구를 단언하는 시험은 없어 깨진 기대가 없다.
+
+## 2026-11-15 — 폐지 lane·join·catchup 시험 43건 정리(.reference·대응표)
+
+- D185/D206/D211·서버 challenge/campaign 폐지·d9ad53b2(정상 업로드의 폐지 제품 소비 중단) 이후 `feature_retired`·`rejected`·chdisp 침묵으로 빨갛던 campaign lane 15·transport 12·target 2·authorized 1·catchup lane 2·challenge join 10·recovery 결합 1을 정리했다. 원문 7파일은 각 `.reference/*.dart.reference`에 byte 그대로 보존(cmp 확인)했다.
+- 요구 대응: lane 21개는 `docs/testing/normal-http-retained-contracts.md` 18+1행, 대응 5파일 91건을 이 브랜치에서 직접 실행해 전부 통과했다. transport 일반 불변 4개는 `upload_test`·`quarantine_barrier`·`frozen_body_validation` 대응이 값으로 남아 있고, 차량 8개·target 차량분·authorized 차량분·catchup 차량분은 결정으로 폐지됐다(대응: `personal_sync_entry` 34건·`retired_product_upload` 통과). 요구가 대응에 없는 것은 지우지 않았다(CONTROL slice 5건은 통합 판정으로 남김).
+- 삭제 파일 2개·삭제 시험 블록 41개, 유지 시험 25건(5파일) 전부 통과·변경 8파일 분석0. 시험을 지워서 통과시키지 않았다: 대응 없는 요구는 대응 시험이 먼저 있거나(위) 결정 폐지이거나(차량) 타 소유자 몫이다.
+
+## 2026-11-15 — 사용되지 않는 captureActive 인자 제거
+
+- captureAndSaveDetail의 공유 관측은 원 grant 근거를 가진 LocalCaptureDraft가 정한다. 읽지 않던 captureActive 선언·호출 인자를 없애 호출자가 그 bool로 공유를 제어한다고 오인하지 않게 했다.
+- 원문 보충의 소비자 인자1줄은 소유자가 제공한 API 패치로 함께 제거했다. 그 파일의 준비·공유enqueue·scope는 그대로다. 제품3/시험10파일에서14줄만 삭제했다.
+- 관련11파일183건 표준 concurrency2 통과·변경13파일 분석0. 개인 저장·공유 관측·witness·queue 제어 동작은 바꾸지 않았다.
+
+## 2026-11-15 — 공유 거부 사유의 D235 재시도 계약 정합
+
+- 이미 저장된 canonical consent_revoked는 원 결정이 바뀐 철회로 표시하고, 그 밖의 공유 거부는 보류로 구분한다. 공유 관측0/개인 저장 유지 동작은 같으며, 통합의 D235 소비자가 알려진 철회와 보류의 재시도 의도를 다르게 처리할 수 있다.
+- 원 grant가 남는 fetch 전 거부의 reason 값을 직접 단언했다. 로컬/알림33건 통과·분석0. 거부 사유 목록이나 새 전송 권한은 만들지 않았다.
+
+## 2026-11-15 — 실제 capture 실패·legacy compaction fixture 정합
+
+- 대기열의 실제 journal 저장 실패 시험에 선택·원 grant/owner/DB 근거와 공유 판정을 주입했다. 첫 신고는 DetailFailed로 남고 다음 신고는 저장·ACK된다는 기존 값 단언을 유지한다.
+- legacy ACK compaction 시험은 개인 저장을 끝낸 관측으로 고정했다. pending/failed의 같은 바이트를 새 관측으로 재발급하는 D212 보호를 compaction 회귀로 오인하지 않는다. 원 content key 보존·불필요한 새 event0은 그대로다.
+- pending queue 전체49건·review 원 파일16건 통과·변경2파일 분석0. review의 옛 catchup 그룹은 통합의 legacy 정리 갈래가 D206으로 분리/대체하며, 이 변경은 그 옛 재동의 요구를 되살리지 않는다. 제품 코드 변경0.
+
+## 2026-11-15 — 추정 재전송 훅의 미배선·확인 실패 진단
+
+- 개인 편집 뒤 선택 공유 훅의 예외를 버리지 않고, 기존 안전한 진단의 허용 코드·형 분류와 호출지점 ref로 남긴다. 미배선은 unavailable이며 정상 미선택 반환과 구분한다.
+- 원 오류 메시지·경로·계정·SQL은 출력하지 않고, 호출future는 정상 완료해 개인 편집을 되돌리지 않는다. 새 서비스 holder/DB/HTTP/예약은 없다.
+- 누락 진단6반례 실패→기존gate/rebuild 포함16건 통과·분석0. CONTROL callback이 Opus의 required sharing과 원 예외를 전달해야 하는 접점은 별도 표에 남겼다.
+
+## 2026-11-15 — normal 준비 요청·캐시도 Cloud writer 필수
+
+- 정상 runtime의 account/status가 legacy Cloud 모드로 남던 경계를 실제 admission 벡터로 고정했다. normal body의 ownership/status 준비도 normal 역할로 처리하고, writer scope와 cache 앞의 SQL 가능 읽기를 먼저 검증한다.
+- hold 중 준비 HTTP/예산/sequence0, 주입 누락의 명시 오류, 원 Cloud 행의 검사 전후 불변을 단언한다. 역할 분류 제거는 HTTP1, cache 앞 검사 제거는 원 행 삭제, writer 감싸기 제거는 scope 오류로 각각 실패했다.
+- 원복 뒤 Cloud/실제 HTTP 수명/runtime/session/소유권9파일72건 통과·분석0. 비normal auth/status의 legacy 동작과 원 raw Future·서명/전송 bytes는 그대로다.
+
+## 2026-11-15 — 원 grant가 남아도 확인된 공유 거부 뒤 관측 발급 금지
+
+- AccessEvidence의 명시적 거부 뒤 원 grant 행·matching inactive context가 남아 공유 journal이 만들어지던 실제 두 반례를 수리했다. 원 tx에서 기존 shared admission의 거부 meta를 확인해 shared draft만 보류한다.
+- fetch 전/응답 중 거부 모두 개인 신고·원문 저장은 진행하고 journal/outbox/queue/witness0이다. 일시 연결 실패의 원 grant 관측은 계속 허용하며 새 서버 판정/프로토콜/정책 목록은 없다.
+- 관련77건 및 실제 알림18건 표준 concurrency2 통과·분석0. 거부 검사 제거 변이는 두 반례를 다시 실패시켰다. 알림의 옛 개인 차단 기대는 D185의 개인 저장·queue ACK 유지/shared0으로 대체했다.
+
+## 2026-11-15 — 개인 저장 경계·삭제 재파싱의 요구 대조
+
+- 공유 저장소가 사라졌을 때 원 grant 관측은 개인 저장 전에 실패하고, 미연동 개인 관측은 공유 저장소 없이 원문·신고를 저장한다는 D185/D212 경계를 실제 DB로 대조했다. 옛 무조건 개인 차단 기대는 reference에 보존했다.
+- 삭제된 공유 관측의 재파싱 시험은 같은 grant의 실제 앞선 정부 관측을 먼저 저장한다. 삭제 뒤 개인 답변은 갱신되지만 공유 journal 증가0·재공유0이라는 값은 유지한다. cached raw를 새 grant로 재라벨하지 않는다.
+- integration/reparse review/capture 의도/local draft53건 표준 concurrency2 통과·변경시험2파일 분석0. 제품 코드 변경0.
+
+## 2026-11-15 — headless pump·전체 회전·대기 재개 시험의 공유 주입
+
+- headless collector fixture에 같은 isolate의 실제 SharingStatusService·로컬 원 grant·DB 세션을 주입해 SQL 참가·detached HTTP·개인 저장 진행·seal 뒤 late SQL0 요구를 실행했다. 미배선/미선택 builder·timer0도 유지한다.
+- 수동 전체 동기화의 회전/기준선5경우를 이미 연동한 동일 grant fixture로 연결했다. 원 회전·중단·미완료·preserve 값 단언을 유지하며 미연동 폰의 회전0을 바꾸지 않는다.
+- 점검 대기 재개 시험도 실제 선택/공유 서비스를 controller에 연결해 hot loop0·다음시도≥60초를 유지했다. pump/inventory/참가/개인입장82건 및 점검6건 통과·변경3파일 분석0. 제품 코드 변경0.
+
+## 2026-11-15 — capture 의도 시험의 원 grant 근거 연결
+
+- 옛 captureActive 값만 주던 세 실패 fixture를 D212의 실제 final-consent origin·owner 지문·DB/local·철회 revision과 LocalCaptureDraft에 연결했다. 공유 서버 확인을 capture에서 호출하면 시험이 실패한다.
+- 의도 파일 기록 실패의 개인 저장 보류, 저장 뒤 의도 제거, markSaved 뒤 wake, 보완 좌표의 개인/공유 일치 값 단언은 그대로다. 기존3실패→로컬 draft 포함17건 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 재동의 전체 동기화의 중단·재개 전송 1회 시험
+
+- 오프라인/공유 거부 중 개인으로 저장한3건은 공유 journal/outbox0으로 남는다. 재동의 뒤 실제 기본 grant job factory와 SyncEngine 전체 동기화가 새 정부 응답을 받고, 첫 commit checkpoint에서 pause한 뒤 resume한다.
+- 원 saved journal→bridge→영속 queue→정상 JSON HTTP/ACK/receipt 경로에서 신고마다 전송1회, 첫 checkpoint 재조회0, 완료 뒤 wake의 추가조회/HTTP0을 값으로 단언했다. 옛 cached raw를 새 grant로 바꿔 붙이는 시험이 아니다.
+- 두 반례와 기존 개인/전체job/서비스/normal bridge 포함74건 표준 concurrency2 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 남는 HTTP lane 18요구·원 SQL lease 요구 실행
+
+- 일반 전송의 시작 거절·JWT 중 caller/grant/epoch/lease 변경·실제 전송 예산·401·취소·head/floor 중단·receipt namespace를 실제 정상 HTTP/SQL 객체로 검증했다. 100건을 총 요청4회 제한·영속 큐·reopen으로 끝내며 중복 ingest/완료 receipt가 없다.
+- published/pending/failed/unknown 각25건의 결과를 바꾸지 않고 새5건이 전진한다. 과거 campaign signed body·namespace·원 ACK/receipt는 소비하지 않고 보존하며 새 normal revision은 정확히 원 floor+1이다.
+- 원 campaign 표의 중복 caller-current2행을 한 요구로 대조해18행 +store_sql lease1 대응표를 남겼다. 새 계약11+기존candidate/joint/uploader 포함83건, namespace/floor 강화 뒤42건 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 정상 원문 재개 상태 시험의 잔존 요구 보존
+
+- 같은 grant의 binding 교체는 원 요청·receipt 참조로 완료하며 추가 HTTP/가짜 ACK가 없도록 옛 replacement 기대를 교정했다. A 뒤에 B가 관측된 오래된 queue alias는 binding만 바뀌어도 A를 소급해 전송하지 않는다.
+- 폐지된 campaign 세대의 격리 차량을 정상 A→B→A 관측으로 옮겼다. 격리 최대 wire/journal/time·원 evidence·repair·no-replace 요구를 유지하며 48개 seed 전이와14개 lifecycle을 모두 실행한다. 숫자/시간만 올려 guard를 풀지 않고 실제 다른 attested 관측을 요구한다.
+- 원문은 .reference로 보존했다. 재개/기존 경합/원 binding 복구32건 표준 concurrency2 통과·분석0. 제품 코드 변경0.
+
+## 2026-11-15 — 개별 확인 시작 실패의 안전한 진단·안내
+
+- 자동/알림 개별 확인의 시작 예외를 버리지 않고 원 오류의 안전한 형 분류와 허용된 원인 코드를 RuntimeDiagnostics에 기록한다. 예외 메시지·경로·계정·SQL은 출력하지 않는다.
+- 저장공간 부족·자료 사용 중·확인된 파일 오류는 기존 원인 판정으로 안내하고, 공유 근거 확인 실패나 원인 미상은 저장소 탓으로 단정하지 않는다. 대기 신고는 유지한다.
+- 실제 drain 시작 오류7형태의 누락 진단 반례를 고정한 뒤 개인 수집/알림/로컬 capture 포함58건 통과·변경2파일 분석0. 메시지에 심은 민감 문자열이 진단과 사용자 글에 들어가지 않음을 확인했다.
+
+## 2026-11-15 — 서버 연결 확인 실패 뒤 개인 저장 유지
+
+- 최종 동의 근거가 있는 폰에서 fresh gate가 만든 비활성·빈 context를 다른 계정으로 오인하던 로컬 capture 검사를 고쳤다. 원 grant·철회 revision·DB·dataset·owner 지문 검사는 유지한다.
+- 비활성 행에 남은 비null 자료가 원 근거와 모순되면 공유 관측만 보류하고 개인 신고·원문 저장은 진행한다. 활성 context의 불일치는 기존대로 거절한다.
+- 비활성 빈 행/다른 scope의 저장 중단 반례2개를 실패 고정했고, 실제 개인 저장·원 journal·전송queue0과 기존 scope/bridge를 포함41건 통과했다.
+
+## 2026-11-15 — 정상 JSON 전송의 서버 대기 적용
+
+- 원 V3 HTTP 직전에 공통 Cloud admission을 적용해 대기 중 실제 전송·예산 소비를 막고 원 batch를 보존한다. 429/503 관측·만료 probe·회복은 정상 writer의 짧은 SQL로 합류하며 주입 누락은 명시적 오류로 드러난다.
+- 실제 response/body Future의 runActual 수명은 유지한다. Cloud의 별도 timeout으로 실제 종료를 대신하지 않으며, 늦은 ACK의 원 scope 검사도 유지한다.
+- Cloud/업로더/공통 writer/receipt privacy/실제 HTTP 수명 묶음117건 표준 concurrency2 통과·변경6파일 분석0. runtime writer 감싸기 제거와 normal admission 제거 변이 둘 다 실패했다. 기기·서버 사용 없음.
+
+## 2026-11-15 — 폐지된 campaign v3 시험의 남는 요구 실행
+
+- active candidate/audit/replay/renewal 차량 시험 원문3개를 .reference로 보존하고 폐지/남는 요구 대응표를 추가했다. campaign entry는 SQL/session/sequence/sign/HTTP0, 정상 원문은 독립 ID/revision으로1회·재개추가0을 실제SQLite/production wire·정상업로더로 확인한다.
+- batch/renewal/canonical·ACK/receipt·head/reverse index loss·quarantine/superseded 및 실제 owner/grant/run/manifest 변화·반복reopen 형태42건 통과·분석0. 원 full body/ACK/receipt 보존과 retired receipt 조회0을 단언한다. 제거된 scheduling index는 증거와 구별한다.
+- 일반 전송의 별도 경합·동일tx·revision 요구를 폐지로 돌리지 않는다. 추가 normal resume·PORT lane 대응의 실행 상태는 계속 별도로 정리한다.
+
+## 2026-11-15 — 옛 campaign 원문이 normal alias로 전송되지 않게 수리
+
+- RetiredProductOrigins가 batch-only/renewal-only의 원 purpose/generation/manifest도 읽도록 고쳤다. normal처럼 보이는 head가 옛 campaign ID를 가리켜도 재사용하지 않고 새 normal ID·단조 revision으로 한 번 전송하며 원 signed body는 보존한다.
+- 실제 HTTP 직전에도 cached body의 retired purpose를 거절한다. 원 inventory 뒤 body가 바뀌는 경합에서 옛 본문 전송0·새 서명0을 단언한다.
+- 기존 두 실제 반례 실패→SQL/Memory 네 형태와 전송직전 경합 포함9건, 기존upload/normal bridge 포함앞선61건 통과·분석0. origin 거부 제거 및 최종 gate 제거 변이 각각 실패했다.
+
+## 2026-11-15 — upload lease-in-tx 잔존 요구의 normal writer 시험
+
+- 삭제된 campaign 차량의 lease acquire/renew/다른 owner release 무효/자기 owner release 요구를 실제 NormalV3Writer·원 AuthWriteContext·같은 SQL tx로 이식했다.
+- nested store helper가 원 tx를 쓰고 Native begin/end1·열린 permit0, 종료 후 lease0을 값으로 확인했다. 기존 joint rollback/원 context 보존 포함8건 통과·분석0.
+
+## 2026-11-15 — 정상 관측·handoff·guard·C 참조의 읽기 연결
+
+- 실제 normal 저장→JSON ACK 후 capture-link/handoff, protocol wait, quarantine/repair, source retry, binding recovery·late 결과의 원 참조를 검사한다. 정상 원 helper/typed identity를 재사용하며 쓰기·HTTP·새 ACK/서명·현재 alias 채택은 하지 않는다.
+- C 완료 참조와 옛 queue ID가 같이 남는 정상 형태를 고립 queue로 오판하던 검사 결함을 실제 bridge 반례로 수리했다. 알려진 marker와 고립/미지/손상 상태를 구분해 empty로 숨기지 않는다.
+- 실제 source/normal/binding/barrier 묶음85건 표준 concurrency2 통과·분석0. 전체 catalog 조립 및 별도 광역 회귀는 계속한다.
+
+## 2026-11-15 — 원 binding recovery receipt 검사 공유
+
+- 기존 C 복구의 receipt/event/content 검사 closure를 순수 함수로 추출했다. 정상 재조회·원 결과 확인과 readonly 원문 검사가 같은 함수를 사용하며 unknown을 미수신으로 바꾸지 않는다.
+- 기존 binding 경합·원문 보존·만료/unknown 구분10건 통과·분석0. 정상 receipt 검사 호출을 빼는 변이는 재시작 후 손상된 content 재검증 시험을 실패시켰다.
+
+## 2026-11-15 — 원 quarantine barrier projection 읽기 공유
+
+- 기존 격리 intent의 source/content/binding/관측 revision/floor barrier를 만드는 순수 함수를 공개하고 정상 경로도 같은 함수를 사용한다. 격리 해제나 새 전송 허가를 만들지 않는다.
+- 기존 guard/저장규칙2건과 실제 정상 격리의 field/floor 보존1건 통과·분석0. helper를 빈 map으로 바꾸는 변이는 기존 전송 시험만으로는 잡히지 않아 실제 barrier 보존 단언을 추가했고 실패를 확인했다.
+
+## 2026-11-15 — 원 capture-link 관측 projection 공유
+
+- normal bridge가 기록하던 journal/revision/source/hash/binding/시각/trigger field를 순수 함수로 분리했다. 정상 쓰기와 역사 읽기가 같은 field projection을 사용하며 scope·queue 권한을 만들어내지 않는다.
+- 실제 정상 writer의 원 link field·queue ID 보존1건 통과·분석0. 정상 projection 호출 제거 변이는 실제 journal ID 보존을 실패시켰다.
+
+## 2026-11-15 — 역사 ACK·v1 미확정 요청·resolution/deferred 읽기 지원
+
+- journal ACK는 원 field/compact projection validator로 읽되 전체 v3 ACK·JSON 수신·서명을 만들지 않는다. v1 미확정 outbox는 원 journal과 함께 remoteUnknown으로 보존한다.
+- 소비된 resolution은 H origin과 저장 sequence로 이력만 확인하고 다시 소비하지 않는다. deferred hole도 원 instance/scope/row/fingerprint로 읽으며 retry/cursor를 건드리지 않는다.
+- ACK/outbox 두 반례와 실제 resolution/deferred 두 반례를 실패 고정한 뒤 관련55건 및 실제 legacy읽기5건 통과·분석0. 원 ACK field 검사 제거 변이는 손상 receipt를 coherent로 오판해 실패했다. standalone remaining state 지원은 계속한다.
+
+## 2026-11-15 — 원 raw compact projection 공유
+
+- compactRawEvent의 기존 raw/supplement/client-observation hash projection을 순수 함수로 추출했다. 정상 ACK 뒤 compaction과 역사 읽기가 같은 field projection을 사용하며 원문이나 성공 기록을 만들어내지 않는다.
+- 기존 raw v2 vector와 원 compact field/nullable 값/본문 미복사4건 통과·분석0. 정상 compaction에서 helper 호출을 빼는 변이가 field 보존 단언으로 실패했다.
+
+## 2026-11-15 — 저장된 역사 ACK field 규칙의 원 검증 공유
+
+- 기존 ACK의 event ID·projection·durable status/receipt field 규칙을 순수 함수로 분리해 정상 해석과 역사 journal projection 읽기가 공유한다. 전체 ACK나 durable 성공 flag를 만들어내지 않고 저장된 field만 반환한다.
+- 기존 계약 vector와 정상/역사 field 대조8건 통과·분석0. 정상 ID/projection/durable 검사 호출을 각각 제거한 변이3개가 invalid_ack 값 단언으로 실패했다. v3 수신·서명·현재 서버 권한 증거로 재사용하지 않는다.
+
+## 2026-11-15 — 원 H/proof·이력의 복구 읽기 연결
+
+- 실제 legacy 처리에서 만든 H·index·disposition·history를 원 순수 validator로 연결해 지원한다. 예약이면 event/서명을 만들지 않고, 현재 alias/head가 옮겨가도 원 H 관측과 원 서명 본문을 그대로 비교한다.
+- 예약 projection에 원래 생략된 hash는 검증된 원 H/journal에서 확인하고, 나중 projection에 있는 hash는 같은지 검사한다. 원 행·queue·이력·서명 입력을 바꾸지 않으며 손상된 journal proof는 거절한다.
+- 실제 H 세 형태와 기존 upload/legacy/2만 행 이관 포함132건 통과, 별도 proof 손상1건 통과·분석0. resolution/deferred·v1 ACK/remaining metadata 연결은 계속한다.
+
+## 2026-11-15 — H와 원 관측·event의 상관검사 공유
+
+- bindSelected가 H를 event_bound/sealed_history로 판정하는 기존 journal·hash·binding 비교를 순수 함수로 추출했다. 역사 H 읽기에서도 현재 queue alias를 원 참조로 바꿔치지 않고 같은 원 상관검사를 쓴다.
+- pure 비교와 실제 기존 예약→전송→재개2건 통과·분석0. 정상 상관검사 호출을 제거하면 event_bound 대신 sealed_history가 되어 기존 시험이 실패한다.
 
 ## 2026-11-15 — 4.3 사용 흔적과 frozen 검증 집합 분리
 
@@ -447,6 +753,14 @@
 ## 2026-11-14 — 선택 공유의 시작·재개 인터페이스
 
 - FLOW 연결용 `ShareUploadService`와 grant별 scope·진행 DTO를 추가했다. 수집 완료와 확정 receipt에 따른 전송 완료를 구별하며, 기존 job 재개·사용자 중단·자동 회복의 호출 계약을 분리했다. 이 커밋은 인터페이스만 제공하고 전체 동기화 job·전송 실행은 아직 연결하지 않는다. 새 계약 시험 6건과 기존 upload 디렉터리 시험을 합쳐 53건 통과, 새 파일 분석 지적 0건.
+
+## 2026-11-14 — 삼성 메시지 발신자 서식 문자로 인한 인식 누락 보완
+
+- 실제 삼성 메시지가 보낸 사람 이름 앞뒤에 보이지 않는 방향 격리 문자(U+2068/U+2069)를 붙여 보내 기존 이름 비교가 실패했다. 지정한 방향 제어 문자와 비표시 구분 문자만 제거한 뒤 정확한 이름/번호를 비교하며, 서식 제거로 일치한 수신을 별도 진단한다. 번호 근거 없는 개인 이름·부분 일치는 계속 거절한다.
+- 삼성 메시지의 보낸 사람 이름에 보이지 않는 문자가 붙어 인식하지 못하던 경우를 보완했다. 알림 단위 본문은 제목의 발신자가 확인된 때만, MessagingStyle/과거 메시지 본문은 각 메시지 자신의 발신자가 확인된 때만 읽는다. 다른 대화 제목·본인 표시로 전체 알림을 거절하거나 개인 쪽 본문까지 읽지 않는다. 번호는 v2.7.5처럼 표시 안에서 앞뒤 숫자 경계를 지켜 찾으며, 이름과 번호가 함께 오는 제목·메시지 발신자 표시도 인식한다.
+- 발신자 확인 전 판독 실패는 값 없는 진단만 남겨 개인 대화에 안내가 뜨지 않게 했다. 확인된 알림의 저장·예약 실패 안내는 유지한다. 쓰이지 않던 NotificationSources의 문자 추출 분기를 없애 실제 문자 판독기로 일원화했다.
+- 걸러진 이유와 확인된 알림의 칸 모양만 `SR_U2`에 남기고, 설정에 마지막 문자 인식 시각을 표시한다. 번호가 없거나 가려진 알림은 진단 후 종료하며 대체 조회를 하지 않는다. 큐·기존 예약·계정 확인 계약과 문자 읽기 권한은 바꾸지 않는다.
+- 합성 Android Notification과 Flutter 시험으로 발신자/본문 변형·사생활 경계·중복 수신·계정 확인 거절 후 큐 보존/재시도를 검증했다(Kotlin 135개·Flutter 48개 통과, 대상 Dart 분석·Android lint 통과). 총괄이 읽은 실제 문자 1건의 알림 구조에서 직접 원인이 확인됐다. 수리본으로 실제 문자를 받아 확인한 시험은 아직 하지 않았다.
 
 ## 2026-11-13 — 동의 저장 뒤 확인 수리 (fix/consent-confirm)
 

@@ -223,6 +223,25 @@ class SqliteBackfillItems implements BackfillItems {
   }
 
   @override
+  Future<void> putAll(
+    String run,
+    Map<String, Map<String, dynamic>> items,
+  ) async {
+    if (items.isEmpty) return;
+    await check();
+    final batch = store.db.batch();
+    for (final e in items.entries) {
+      batch.update(
+        'raw_backfill_items',
+        values(e.value),
+        where: 'run_id=? AND report_id=?',
+        whereArgs: [run, e.key],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  @override
   Future<int> size(String run) async =>
       (await store.db.rawQuery(
             'SELECT COUNT(*) n FROM raw_backfill_items WHERE run_id=?',

@@ -1210,34 +1210,41 @@ class ReportProvider with ChangeNotifier {
           unawaited(PermissionService.startWsService());
         }
       }
-      // 업로드·자정 작업은 공유가 실제로 동작할 때만 시작한다(선택 + 서버 허용).
-      // 미선택·철회 뒤에는 예약하지 않는다. 개인 시작은 공유와 무관하게 돈다.
-      // 공유 판정을 읽지 못하면(로컬 기록 읽기 실패) 개인 시작 오류로 바꾸지 않는다:
-      // 모름은 비활성이 아니므로(D225) 예약을 켜지도 끄지도 않고 원 오류를 진단에 남긴다.
-      final bool sharingActive;
-      try {
-        sharingActive = await SharingScope.isSharingActive();
-      } catch (error) {
-        RuntimeDiagnostics.emit(
-          RuntimeDiagEvent.channel,
-          RuntimeDiagStage.error,
-          code: 'sharing_status_unknown',
-          error: error,
-        );
-        return;
-      }
-      if (sharingActive) {
-        await CommunityUploadHooks.registerBackgroundJobsNow();
-        await CommunityUploadHooks.catchUpNow('gate-passed');
-        // fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만.
-        // Client 는 PC 서버가 올리므로 여기서 부르지 않는다.
-        unawaited(CommunityUploadHooks.resendFineEstimateNow());
-      } else {
-        await CommunityUploadHooks.cancelBackgroundJobsNow();
-      }
+      await startSharingWork();
     } catch (e) {
       _errorMessage = '앱을 시작하지 못했어요: $e';
       notifyListeners();
+    }
+  }
+
+  /// 공유 작업 시작: 업로드·자정 작업 예약, 따라잡기, 과태료 추정 재전송. 게이트 통과와 공유 카드의
+  /// 앱 안 회복(시작 때 공용 저장소를 열지 못했던 경우)이 같은 함수를 쓴다.
+  ///
+  /// 업로드·자정 작업은 공유가 실제로 동작할 때만 시작한다(선택 + 서버 허용).
+  /// 미선택·철회 뒤에는 예약하지 않는다. 개인 시작은 공유와 무관하게 돈다.
+  /// 공유 판정을 읽지 못하면(로컬 기록 읽기 실패) 개인 시작 오류로 바꾸지 않는다:
+  /// 모름은 비활성이 아니므로(D225) 예약을 켜지도 끄지도 않고 원 오류를 진단에 남긴다.
+  Future<void> startSharingWork() async {
+    final bool sharingActive;
+    try {
+      sharingActive = await SharingScope.isSharingActive();
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_status_unknown',
+        error: error,
+      );
+      return;
+    }
+    if (sharingActive) {
+      await CommunityUploadHooks.registerBackgroundJobsNow();
+      await CommunityUploadHooks.catchUpNow('gate-passed');
+      // fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만.
+      // Client 는 PC 서버가 올리므로 여기서 부르지 않는다.
+      unawaited(CommunityUploadHooks.resendFineEstimateNow());
+    } else {
+      await CommunityUploadHooks.cancelBackgroundJobsNow();
     }
   }
 

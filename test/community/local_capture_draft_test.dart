@@ -7,6 +7,7 @@ import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'v3/normal_source_fixture.dart';
 import '../support/capture_judge.dart';
@@ -81,7 +82,6 @@ void main() {
       communityStore: f.store,
       retryFile: File('${f.dir.path}/retry.json'),
       projectNamespace: f.scope.projectNamespace,
-      captureActive: draft.hasKnownGrant,
       localDraft: draft,
     );
   }
@@ -143,6 +143,7 @@ void main() {
           .toList();
       expect(failed, hasLength(1), reason: '원래 오류를 진단에 한 번 남긴다');
       expect(failed.single, contains('"error":"sqlite"'));
+      expect(failed.single, contains('"code":"personal_save_mark_failed"'));
       expect(
         await CaptureRetryStore.captureRetryIds(
           File('${f.dir.path}/retry.json'),
@@ -239,6 +240,20 @@ void main() {
     },
   );
   test(
+    'active context null value still rejects a draft before private save',
+    () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      await f.store.setContext({...f.context, 'dataset_key': null});
+      final active = await f.store.context();
+      expect(active!['state'], 'active');
+      expect(active['dataset_key'], isNull);
+      await expectLater(origin(), throwsA(isA<CaptureStoreUnavailable>()));
+      expect(await f.personal.query('reports'), isEmpty);
+      expect(await f.store.db.query('source_journal'), isEmpty);
+      expect(server, 0);
+    },
+  );
+  test(
     'mid-response consent cannot relabel the original scope-less response',
     () async {
       final fixed = await origin();
@@ -294,6 +309,57 @@ void main() {
     expect(row['writer_epoch'], 7);
     expect(server, 0);
   });
+  for (final boundary in ['before-fetch', 'during-response']) {
+    test(
+      'confirmed sharing rejection $boundary keeps private save and produces zero journal despite retained grant row',
+      () async {
+        await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+        final evidence = AccessEvidence(
+          f.store,
+          await SharedPreferences.getInstance(),
+        );
+        if (boundary == 'before-fetch') {
+          await evidence.reject('consent_revoked');
+        }
+        final fixed = await origin();
+        if (boundary == 'before-fetch') {
+          expect(
+            fixed.sharingStopReason,
+            'sharing_changed',
+            reason:
+                'known revocation is settled in the D235 consumer; other sharing holds remain undetermined',
+          );
+        }
+        if (boundary == 'during-response') {
+          await evidence.reject('consent_revoked');
+        }
+        expect(
+          await f.store.meta('access_explicit_denial_v1'),
+          'consent_revoked',
+        );
+        expect((await f.store.context())!['state'], 'inactive');
+        expect(
+          (await f.store.context())!['consent_grant_id'],
+          recorded['grant_id'],
+        );
+        final result = await save(fixed);
+        expect(result.rawReady, true);
+        expect(result.capture, isNull);
+        expect(await f.personal.query('reports'), hasLength(1));
+        expect(await f.personal.query('report_detail_raw'), hasLength(1));
+        expect(await f.store.db.query('source_journal'), isEmpty);
+        expect(await f.store.db.query('outbox'), isEmpty);
+        expect(await f.store.db.query('v3_source_queue'), isEmpty);
+        expect(
+          await f.personal.rawQuery(
+            "SELECT key FROM sync_meta WHERE key GLOB 'community_capture_commit_v1:*'",
+          ),
+          isEmpty,
+        );
+        expect(server, 0);
+      },
+    );
+  }
   test(
     'unavailable origin errors before fetch; never none or fake saved',
     () async {
@@ -459,7 +525,7 @@ void main() {
         ),
       );
       expect(
-        lines.where((l) => l.contains('"code":"store_unavailable"')),
+        lines.where((l) => l.contains('"code":"community_db_open_failed"')),
         hasLength(1),
         reason: '원래 오류를 진단에 남긴다',
       );
@@ -470,7 +536,91 @@ void main() {
       );
       expect(draft.hasKnownGrant, isFalse);
       expect(draft.sharingSettled, isFalse, reason: '연동 안 함으로 정하지 않는다');
-      expect(draft.sharingStopReason, 'store_unavailable');
+      expect(draft.sharingStopReason, 'community_db_open_failed');
+    });
+  });
+
+  // 총괄 결정(D225·D235, ③): `needs_foreground`는 "백그라운드에서 확인하지 못함"이라
+  // 서버 거부가 아니다. 보내기는 막힌 채로 두되(outbox·전송 0), 수집 판정은 원 grant의
+  // 로컬 관측을 남긴다. 진짜 거부(철회·로그아웃·계정 불일치 등)는 그대로 journal 0이다.
+  group('unconfirmed background check vs confirmed denial', () {
+    for (final boundary in ['before-fetch', 'during-response']) {
+      test(
+        'needs_foreground $boundary keeps the original grant draft: journal 1, outbox 0, server 0',
+        () async {
+          await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+          final evidence = AccessEvidence(
+            f.store,
+            await SharedPreferences.getInstance(),
+          );
+          if (boundary == 'before-fetch') {
+            await evidence.reject('needs_foreground');
+          }
+          final fixed = await origin();
+          expect(fixed.hasKnownGrant, isTrue);
+          if (boundary == 'during-response') {
+            await evidence.reject('needs_foreground');
+          }
+          expect(
+            await f.store.meta('access_explicit_denial_v1'),
+            'needs_foreground',
+          );
+          final result = await save(fixed);
+          expect(result.rawReady, true);
+          expect(await f.personal.query('reports'), hasLength(1));
+          final journal = await f.store.db.query('source_journal');
+          expect(journal, hasLength(1));
+          expect(journal.single['consent_grant_id'], recorded['grant_id']);
+          expect(await f.store.db.query('outbox'), isEmpty);
+          expect(server, 0);
+        },
+      );
+    }
+    for (final reason in [
+      'consent_revoked',
+      'logout',
+      'db_owner_mismatch',
+      'official_account_mismatch',
+      'reauth_required',
+      'suspended',
+    ]) {
+      test('confirmed $reason still stops the draft: journal 0', () async {
+        await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+        final evidence = AccessEvidence(
+          f.store,
+          await SharedPreferences.getInstance(),
+        );
+        await evidence.reject(reason);
+        final fixed = await origin();
+        expect(fixed.hasKnownGrant, isFalse);
+        final result = await save(fixed);
+        expect(result.rawReady, true);
+        expect(await f.personal.query('reports'), hasLength(1));
+        expect(await f.store.db.query('source_journal'), isEmpty);
+        expect(await f.store.db.query('outbox'), isEmpty);
+        expect(server, 0);
+      });
+    }
+    test('named judgments: unknown is a subset of the send-side denial union', () {
+      for (final stored in ['needs_foreground', 'gate:needs_foreground']) {
+        expect(unconfirmedAccessDenial(stored), isTrue, reason: stored);
+        expect(confirmedAccessDenial(stored), isFalse, reason: stored);
+        // Sending stays fail-closed: the union used by every send-side gate
+        // still contains the unknown reason.
+        expect(explicitAccessDenial(stored), isTrue, reason: stored);
+      }
+      for (final stored in [
+        'consent_revoked',
+        'gate:logout',
+        'db_owner_mismatch',
+        'ownership_blocked',
+      ]) {
+        expect(unconfirmedAccessDenial(stored), isFalse, reason: stored);
+        expect(confirmedAccessDenial(stored), isTrue, reason: stored);
+      }
+      // A stored value outside the known vocabulary is never "unknown":
+      // it stays a stop for the draft (fail-closed).
+      expect(unconfirmedAccessDenial('something_new'), isFalse);
     });
   });
 }

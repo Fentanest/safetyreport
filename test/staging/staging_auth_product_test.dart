@@ -1,27 +1,31 @@
 import '../support/sharing_fixture.dart';
 // F1 product path: the staging entry installs the same canonical protected
-// producer as the app before login; native is a reference transport only.
+// producer as the app before login. Ported from the retired v1
+// FakeNative/CampaignSliceWiring/ConsentCatchup harness onto the actual typed
+// Kotlin host (AuthProductHostFixture): failures are typed transport errors or
+// a lost reply after the actual native commit, never a fabricated grant.
+// Run with `flutter test --flavor staging` for the F1/P2-2 cases.
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
-import 'package:safetyreport/community/consent_catchup.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
-import 'package:safetyreport/community/campaign/control/control_channel.dart'
-    show ControlError;
-import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/services/app_storage_scope.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/staging/staging_auth_service.dart';
 import 'package:safetyreport/staging_main.dart' show registerStagingAuthProduct;
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
 import '../community/auth/auth_fence_fixture.dart';
-import '../community/campaign/control/control_harness.dart';
-import '../community/campaign/control/fake_native.dart';
+import '../support/auth_product_host_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -32,18 +36,22 @@ void main() {
     return;
   }
   late FenceFixture f;
-  late CH control;
-  late FakeNative native;
+  late AuthProductHostFixture control;
+  // intentNonce -> staged business method, from the actual stageRequest.
+  final staged = <String, String>{};
+  // Optional per-test transport hook; the default forwards to the real host.
+  void Function(String, Map<String, Object?>)? fault;
+  Future<Map<String, Object?>> rows() async =>
+      ((await control.host.command({'op': 'snapshot'}))['rows'] as Map)
+          .cast<String, Object?>();
   late StagingAuthService auth;
+  late String dbUuid;
   late CommunityAuthService previous;
   int httpCalls = 0;
   void clearBindings() {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;
-    ConsentCatchup.authFenceFactory = null;
-    ConsentCatchup.authSessionReader = null;
-    ConsentCatchup.standaloneAuthEntry = null;
   }
 
   setUp(() async {
@@ -52,10 +60,29 @@ void main() {
     clearBindings();
     f = FenceFixture();
     await f.open(seed: false);
-    await f.store.setMeta('db_incarnation', 'dbA');
-    control = await CH.create();
-    native = FakeNative(control);
-    CampaignSliceWiring.invoker = native.invoke;
+    // The store's own genesis D from its creation record (CREATION-SCOPE: D = meta.db_incarnation, written with the
+    // creation receipt). FenceFixture.open overwrote meta.db_incarnation with a placeholder ('db-1'); the product's
+    // first bind binds native to exactly the record's D, so the test restores it (same as the product-path tests).
+    // OWNER's reader and activation port open the store through the app's global sqflite factory.
+    databaseFactory = databaseFactoryFfi;
+    final identity = await FileCreationIdentityReader(
+      logicalStore: f.store.path,
+      scopeRoot: f.store.creationScopeRoot,
+    ).readCurrent();
+    if (identity is CreationIdentityUnreadable) fail('creation record unreadable: ${identity.cause}');
+    dbUuid = (identity as CreationIdentityPresent).dbUuid;
+    await f.store.setMeta('db_incarnation', dbUuid);
+    control = await AuthProductHostFixture.createUnbound();
+    staged.clear();
+    fault = null;
+    control.beforeCall = (method, args) {
+      if (method == 'stageRequest') {
+        staged[(args['ticket'] as Map)['intentNonce'] as String] =
+            (args['command'] as Map)['businessMethod'] as String;
+      }
+      fault?.call(method, args);
+    };
+    AuthControlWiring.invoker = control.invoke;
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     httpCalls = 0;
@@ -103,7 +130,7 @@ void main() {
   });
   tearDown(() async {
     clearBindings();
-    CampaignSliceWiring.invoker = null;
+    AuthControlWiring.invoker = null;
     CommunityAuthService.instance = previous;
     auth.state.dispose();
     await control.dispose();
@@ -120,8 +147,8 @@ void main() {
         },
       );
       expect(opens, 0);
-      expect(native.calls, isEmpty);
-      expect(ConsentCatchup.authFenceFactory, isNotNull);
+      expect(staged, isEmpty, reason: 'registration issues no native request');
+      expect(AuthCommitFenceBindings.productBootstrap, isNotNull);
       await auth.load();
       expect(
         AuthCommitFenceBindings.sessionTransitions,
@@ -143,8 +170,9 @@ void main() {
       expect(await auth.sessionUserId(), 'fixture-owner');
       expect((await f.fence.readAuthority())!.phase, AuthPhase.stable);
       expect((await f.fence.readAuthority())!.ownerId, 'fixture-owner');
-      expect(await control.count('permit', where: "state!='closed'"), 0);
-      expect(await control.count('participant', where: "state!='ended'"), 0);
+      final left = await rows();
+      expect(left['permit'], 0, reason: 'no open or unconfirmed permit');
+      expect(left['participant'], 0, reason: 'no live participant');
     },
   );
   test(
@@ -202,15 +230,17 @@ void main() {
   test(
     'P2-2 native availability failure waits at load then retries real installer',
     () async {
-      CampaignSliceWiring.invoker = (_, _) async =>
-          throw ControlError('Unavailable');
+      fault = (method, args) => throw PlatformException(
+        code: 'Unavailable',
+        details: {'code': 'Unavailable', 'accepted': false, 'retryable': true},
+      );
       registerStagingAuthProduct(openStore: () async => f.store);
       await auth.load();
       expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await f.fence.readAuthority(), isNull);
       expect(httpCalls, 0);
-      CampaignSliceWiring.invoker = native.invoke;
+      fault = null;
       await auth.load();
       expect(
         AuthCommitFenceBindings.sessionTransitions,
@@ -222,35 +252,50 @@ void main() {
   test(
     'P2-2 installer cleanup uncertainty keeps owned Pending and startup waits; original cleanup retry succeeds',
     () async {
-      var acknowledge = false;
-      CampaignSliceWiring.invoker = (method, args) async {
-        if (method == 'end' && !acknowledge) {
-          return <Object?, Object?>{
-            'protocol': 1,
-            'code': 'Busy',
-            'grant': false,
-          };
+      // v2 form of the v1 'end -> Busy' uncertainty: the installer's original
+      // bootstrap confirmation is committed natively but its reply is lost.
+      var lose = true;
+      fault = (method, args) {
+        final handle = args['handle'];
+        if (lose &&
+            method == 'executeRequest' &&
+            handle is Map &&
+            staged[handle['intentNonce']] == 'bootstrapDbVerified') {
+          lose = false;
+          control.host.dropReply = 'executeRequest';
         }
-        return native.invoke(method, args);
       };
       registerStagingAuthProduct(openStore: () async => f.store);
       await auth.load();
       expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await f.fence.readAuthority(), isNull);
-      expect(
-        await control.count('participant', where: "state!='ended'"),
-        greaterThan(0),
-      );
+      expect(lose, isFalse, reason: 'the confirmation reply was really lost');
+      // v2 truth of the uncertainty: the original confirmation committed
+      // natively (this DB is bound), yet Dart did not adopt an unconfirmed
+      // result — startup waits instead of guessing.
+      final status = await control.host.command({
+        'method': 'status',
+        'args': {'protocol': 2},
+      });
+      expect(status['code'], 'Ready');
+      expect(status['boundDbUuid'], dbUuid);
+      expect(staged.values, ['beginBootstrap', 'bootstrapDbVerified']);
       expect(httpCalls, 0);
-      acknowledge = true;
       await auth.load();
       expect(
         AuthCommitFenceBindings.sessionTransitions,
         isA<ControllerSessionTransitions>(),
       );
       expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
-      expect(await control.count('participant', where: "state!='ended'"), 0);
+      expect(
+        staged.values.where((m) => m == 'beginBootstrap'),
+        hasLength(1),
+        reason: 'the retry re-observes the original result, never re-runs it',
+      );
+      final done = await rows();
+      expect(done['request_head'], 0);
+      expect(done['operation_receipt'], 0);
     },
   );
 }

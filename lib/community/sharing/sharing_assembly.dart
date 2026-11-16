@@ -289,7 +289,7 @@ Future<LocalCaptureJudge> collectionCaptureJudge({
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.channel,
       RuntimeDiagStage.error,
-      code: 'store_unavailable',
+      code: 'community_db_open_failed',
       error: error,
     );
     return const PersonalOnlyCapture(PersonalOnlyReason.storeUnavailable);
@@ -298,7 +298,7 @@ Future<LocalCaptureJudge> collectionCaptureJudge({
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.channel,
       RuntimeDiagStage.error,
-      code: 'store_unavailable',
+      code: 'community_db_open_failed',
     );
     return const PersonalOnlyCapture(PersonalOnlyReason.storeUnavailable);
   }

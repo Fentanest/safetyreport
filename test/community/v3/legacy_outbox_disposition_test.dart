@@ -11,6 +11,8 @@ import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/v3/upload.dart';
 import 'package:safetyreport/community/v3/wire.dart';
+import 'package:safetyreport/community/v3/recovery_frozen_snapshot.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'upload_test.dart' as fixture;
 
 void main() {
@@ -59,7 +61,7 @@ void main() {
   }
 
   Future<void> open() async {
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -412,6 +414,257 @@ void main() {
         ),
         isNull,
       );
+    },
+  );
+
+  test(
+    'readonly snapshot validates actual legacy H and history while preserving original rows and signing inputs',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final physical = await seed(1);
+      const id = '11111111-1111-4111-8111-111111111112';
+      final event = await target(1, id);
+      var signCalls = 0;
+      final signed = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [event],
+          sequence: 1,
+          runId: 'original-run',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async {
+          signCalls++;
+          return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+        },
+      );
+      await state.write('batch:$id', signed.body);
+      expect(await legacy.process(physical), 'transferred');
+      final h = await store.db.query('legacy_outbox_handoff'),
+          index = await store.db.query('legacy_outbox_handoff_items'),
+          d = await store.db.query('legacy_outbox_disposition');
+      final first = await inspectRecoveryFrozenSnapshot(store.db);
+      expect(first.disposition, RecoveryFrozenDisposition.remoteUnknown);
+      final payloads = await readRecoveryFrozenSigningPayloads(
+        store.db,
+        first,
+      ).toList();
+      expect(payloads.single.requestDigest, signed.digest);
+      expect(payloads.single.signature, signed.body['signature']);
+      expect(signCalls, 1);
+      expect(await store.db.query('legacy_outbox_handoff'), h);
+      expect(await store.db.query('legacy_outbox_handoff_items'), index);
+      expect(await store.db.query('legacy_outbox_disposition'), d);
+      final api = fixture.Api();
+      final ack = await api.post(
+        '/community-ingest-v3',
+        signed.body,
+        compressed: true,
+      );
+      await state.write('ack:$id', ack);
+      expect(await legacy.process(physical), 'closed_stored');
+      expect(await count('legacy_outbox_history'), greaterThan(0));
+      final history = await store.db.query('legacy_outbox_history'),
+          before = await File(store.path).readAsBytes();
+      final completed = await inspectRecoveryFrozenSnapshot(store.db);
+      expect(completed.disposition, RecoveryFrozenDisposition.coherent);
+      expect(await store.db.query('legacy_outbox_history'), history);
+      expect(await File(store.path).readAsBytes(), before);
+      expect(signCalls, 1);
+      expect(
+        api.sent.length,
+        1,
+        reason: 'setup only, readonly hook does zero HTTP',
+      );
+      final actual = (await store.db.query('legacy_outbox_handoff')).single;
+      final corrupt = (jsonDecode(actual['value'] as String) as Map)
+          .cast<String, Object?>();
+      corrupt['proof'] = {
+        ...(corrupt['proof'] as Map),
+        'journal_revision': 999,
+      };
+      final bad = jsonEncode(corrupt);
+      await store.db.update(
+        'legacy_outbox_handoff',
+        {'value': bad},
+        where: 'origin=?',
+        whereArgs: [actual['origin']],
+      );
+      expect(
+        (await inspectRecoveryFrozenSnapshot(store.db)).disposition,
+        RecoveryFrozenDisposition.invalid,
+      );
+      expect(
+        (await store.db.query('legacy_outbox_handoff')).single['value'],
+        bad,
+      );
+    },
+  );
+
+  test(
+    'readonly snapshot supports actual reserved H without inventing an event or signature',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      witness = true;
+      await reopen();
+      final physical = await seed(1);
+      expect(await legacy.reserve(physical), 'transferred');
+      final before = await state.entries(''),
+          q = await store.db.query('v3_source_queue');
+      final snapshot = await inspectRecoveryFrozenSnapshot(store.db);
+      expect(
+        snapshot.disposition,
+        RecoveryFrozenDisposition.coherent,
+        reason: snapshot.issues.map((e) => e.code).join(','),
+      );
+      expect(snapshot.frozenRequestCount, 0);
+      expect(
+        await readRecoveryFrozenSigningPayloads(store.db, snapshot).toList(),
+        isEmpty,
+      );
+      expect(await state.entries(''), before);
+      expect(await store.db.query('v3_source_queue'), q);
+    },
+  );
+  test(
+    'readonly historical H uses its original observation after live alias and head advance',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final physical = await seed(1);
+      const oldId = '11111111-1111-4111-8111-111111111112',
+          newId = '11111111-1111-4111-8111-111111111113';
+      final old = await target(1, oldId);
+      final body = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [old],
+          sequence: 1,
+          runId: 'old-run',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      await state.write('batch:$oldId', body.body);
+      expect(await legacy.process(physical), 'transferred');
+      await state.write('superseded:$oldId', body.body);
+      await state.remove('batch:$oldId');
+      final fresh = await target(1, newId, revision: 2);
+      final next = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [fresh],
+          sequence: 2,
+          runId: 'new-run',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      await state.write('batch:$newId', next.body);
+      final alias = 'intent_item:${v3Hash(scope.queueScope)}:item-$oldId';
+      await state.write(alias, {
+        ...(await state.read(alias))!,
+        'event_id': newId,
+      });
+      await state.write('head:source1', {'revision': 2, 'event': fresh});
+      final h = await store.db.query('legacy_outbox_handoff'),
+          oldBytes = await state.read('superseded:$oldId');
+      final snapshot = await inspectRecoveryFrozenSnapshot(store.db);
+      expect(snapshot.disposition, RecoveryFrozenDisposition.remoteUnknown);
+      expect(
+        (await readRecoveryFrozenSigningPayloads(
+          store.db,
+          snapshot,
+        ).toList()).length,
+        2,
+      );
+      expect(await store.db.query('legacy_outbox_handoff'), h);
+      expect(await state.read('superseded:$oldId'), oldBytes);
+      expect((await state.read(alias))!['event_id'], newId);
+    },
+  );
+
+  test(
+    'readonly snapshot supports real resolution projection without consuming it again',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final physical = await seed(1);
+      const oldId = '11111111-1111-4111-8111-111111111114',
+          newId = '11111111-1111-4111-8111-111111111115';
+      final old = await target(1, oldId, inactive: true);
+      final first = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [old],
+          sequence: 1,
+          runId: 'old',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      await state.write('qbatch:$oldId', first.body);
+      expect(await legacy.process(physical), 'sealed');
+      final before = (await legacy.disposition(physical))!,
+          h = (await legacy.handoff(store.db, before['origin'] as String))!;
+      final fresh = await target(1, newId, revision: 11);
+      final second = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [fresh],
+          sequence: 2,
+          runId: 'new',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      await state.write('batch:$newId', second.body);
+      await repairQuarantined(state, oldId);
+      expect(
+        await legacy.consumeResolution(physical, {
+          'id': 'original-resolution',
+          'seq': 1,
+          'policy_version': 1,
+          'origin': before['origin'],
+          'legacy_id': before['id'],
+          'base_version': before['version'],
+          'handoff_version': h['version'],
+          'generation': h['generation'],
+          'old_event': oldId,
+          'new_event': newId,
+          'repair_ref': 'repair:$oldId',
+        }),
+        true,
+      );
+      final resolutions = await store.db.query('legacy_outbox_resolution'),
+          beforeH = await store.db.query('legacy_outbox_handoff');
+      expect(
+        (await inspectRecoveryFrozenSnapshot(store.db)).disposition,
+        RecoveryFrozenDisposition.remoteUnknown,
+      );
+      expect(await store.db.query('legacy_outbox_resolution'), resolutions);
+      expect(await store.db.query('legacy_outbox_handoff'), beforeH);
+    },
+  );
+  test(
+    'readonly actual deferred scan hole is positive history and inspection never retries or advances it',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await seed(1, source: '가' * 6000);
+      await seed(2, missing: true);
+      await legacy.scan();
+      final holes = await store.db.query('legacy_outbox_deferred_scan'),
+          scan = await store.db.query('legacy_outbox_scan');
+      expect(holes, hasLength(1));
+      expect(
+        (await inspectRecoveryFrozenSnapshot(store.db)).disposition,
+        RecoveryFrozenDisposition.coherent,
+      );
+      expect(await store.db.query('legacy_outbox_deferred_scan'), holes);
+      expect(await store.db.query('legacy_outbox_scan'), scan);
     },
   );
 
@@ -933,7 +1186,10 @@ void main() {
         whereArgs: ['journal1'],
       );
       expect(await legacy.process(blocked), isNot('waiting'));
-      expect((await legacy.disposition(blocked))!['reason'], isNot('policy_wait'));
+      expect(
+        (await legacy.disposition(blocked))!['reason'],
+        isNot('policy_wait'),
+      );
     },
   );
   test(

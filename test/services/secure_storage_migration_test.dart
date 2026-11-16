@@ -38,6 +38,21 @@ void main() {
   tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  // MainActivity's secure-storage channel: a ready read clears the noBackup escape counter (D256).
+  const nativeChannel = MethodChannel(
+    'com.fentanest.mysafetyreport/secure_storage',
+  );
+  setUp(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(nativeChannel, (call) async {
+          if (call.method == 'clearSecureStorageUnreadableStarts') return true;
+          throw MissingPluginException(call.method);
+        }),
+  );
+  tearDown(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(nativeChannel, null),
+  );
 
   test(
     'v10 marker preserves credentials and marker without a migration or native probe',
@@ -225,6 +240,7 @@ void main() {
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'clearSecureStorageUnreadableStarts') return true;
           expect(call.method, 'resetSecureStorageForReauthentication');
           FlutterSecureStorage.setMockInitialValues({});
           return true;
@@ -360,9 +376,7 @@ void main() {
 
     test('new empty storage only marks v11', () async {
       FlutterSecureStorage.setMockInitialValues({});
-      await SecureStorageMigration.resetForReauthentication(
-        isAndroid: false,
-      );
+      await SecureStorageMigration.resetForReauthentication(isAndroid: false);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool(AppPrefsKeys.secureStorageV11Initialized), isTrue);
       expect(await SecureStorageMigration.isDone(), isTrue);

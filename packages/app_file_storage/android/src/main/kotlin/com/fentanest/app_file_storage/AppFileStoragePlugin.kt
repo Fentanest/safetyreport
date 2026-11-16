@@ -35,7 +35,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         app = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
         databaseChannels.add(channel)
-        DatabaseBridge.attach(databaseOwner)
+        // ENGINE-ORPHAN B1: the engine's own BinaryMessenger object proves which control attachment this owner is.
+        DatabaseBridge.attach(databaseOwner, binding.binaryMessenger)
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
@@ -75,13 +76,19 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             }
             worker.execute {
                 try {
-                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReferencedHosts","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow")) {
-                        val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>,databaseOwner)
+                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReferencedHosts","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow","dbPublishNoReplace","dbNoBackupRoot","dbEnsureDatabaseParent")) {
+                        val value = DatabaseBridge.call(app,call.method,requireArgumentMap(call.method,call.arguments),databaseOwner)
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value
+                    } else if (call.method.startsWith("transfer")) {
+                        // optlink-4.9.1 F6 T2/T3: transferred-in evidence and the shared family quarantine.
+                        TransferQuarantine.call(app, call.method, call.arguments)
                     } else when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
                         "ensurePrivateDirectory" -> { PrivateFiles.ensureDirectory(app, call.argument<String>("path")!!); null }
+                        "holdExclusiveLock" -> PrivateFiles.holdExclusive(app, call.argument<String>("path")!!)
+                        "verifyExclusiveLock" -> { PrivateFiles.verifyHold(call.argument<String>("id")!!); null }
+                        "releaseExclusiveLock" -> { PrivateFiles.releaseHold(call.argument<String>("id")!!); null }
                         "createPrivateTemp" -> {
                             val directory = PrivateFiles.temp(app, call.argument<String>("path")!!, call.argument<String>("prefix")!!)
                             ownedStaging.add(directory.path)
@@ -106,8 +113,18 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                 } catch (error: Exception) {
                     // Busy carries who holds the leases (kinds/ages only, no paths or ids) so the next stuck
                     // report names the holder: self / other live engine / detached engine.
-                    val details: Any? = if (error is DatabaseCoordinator.Busy) runCatching { DatabaseBridge.holders(databaseOwner) + mapOf("range" to error.range, "method" to call.method) }.getOrNull() else null
-                    main.post { result.error(if (error is DatabaseCoordinator.Busy) "DATABASE_BUSY" else if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", details) }
+                    // A publication refusal is a typed value (every byte preserved), not a generic failure.
+                    if (error is PublishRefused) { main.post { result.error("PUBLISH_REFUSED", "파일을 저장하지 못했어요.", error.code) }; return@execute }
+                    // Exclusive-hold outcomes are typed values (the guard refuses with them), not generic failures.
+                    if (error is PrivateFiles.HoldBusy) { main.post { result.error("HOLD_BUSY", "파일을 사용 중이에요.", null) }; return@execute }
+                    if (error is PrivateFiles.HoldChanged) { main.post { result.error("HOLD_CHANGED", "파일이 바뀌었어요.", null) }; return@execute }
+                    // The original failure kind is never dropped: every other error names its method and exception
+                    // class (no message — it may hold paths), and the same goes to logcat for the device diagnosis.
+                    val cause: Map<String, Any?> = mapOf("method" to call.method, "error" to error.javaClass.name) +
+                        (if (error is ChannelArgumentsInvalid) mapOf("argument" to error.key) else emptyMap())
+                    android.util.Log.w("AppFileStorage", "method=${call.method} error=${error.javaClass.name}")
+                    val details: Any? = if (error is DatabaseCoordinator.Busy) runCatching { DatabaseBridge.holders(databaseOwner) + mapOf("range" to error.range, "method" to call.method) }.getOrNull() else cause
+                    main.post { result.error(if (error is DatabaseCoordinator.Busy) "DATABASE_BUSY" else if (error is ChannelArgumentsInvalid) "CHANNEL_ARGUMENTS" else if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", details) }
                 }
             }
         }

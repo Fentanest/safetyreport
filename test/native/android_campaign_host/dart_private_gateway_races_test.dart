@@ -17,6 +17,7 @@ import 'package:safetyreport/community/campaign/control/control_v2_transport.dar
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import '../../support/auth_product_host_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -25,7 +26,7 @@ void main() {
     final directory = await Directory.systemTemp.createTemp(
       'private-gateway-races-',
     );
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
       path: '${directory.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -94,6 +95,7 @@ void main() {
         }
       }
       final boot = await AuthControlBootstrap(
+        firstBind: FixtureFirstBind(),
         client: client,
         newId: controlV2NewNonce,
         bootstrapDb: () async => (await store.meta('db_incarnation'))!,

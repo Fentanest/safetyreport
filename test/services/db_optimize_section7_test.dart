@@ -160,7 +160,7 @@ fakeCapture(Map<String, String> seen, List<String> events) =>
     };
 
 Future<CommunityStore> openTestStore(Directory dir, String name) async {
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/$name.db'}.scope', 
     path: '${dir.path}/$name.db',
     factory: databaseFactoryFfi,
   );
@@ -204,6 +204,7 @@ void main() {
 
   late Directory tempDbDir;
   late Directory tempRawDir;
+  CommunityStore? testStore;
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -220,6 +221,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
     DbOptimize.rawFileDirForTest = tempRawDir;
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 저장소로 고정한다.
+    testStore = await openTestStore(tempDbDir, 'community-setup');
+    DbOptimize.openStoreForTest = () async => testStore;
+    SyncEngine.openCommunityStoreForTest = () async => testStore!;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
     DbOptimize.loginRetryInterval = const Duration(milliseconds: 1);
@@ -232,6 +237,17 @@ void main() {
   });
   tearDown(() async {
     await resetDb();
+    final pendingStore = testStore;
+    testStore = null;
+    if (pendingStore != null) {
+      try {
+        final path = pendingStore.path;
+        try {
+          await pendingStore.db.close();
+        } catch (_) {}
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    }
   });
 
   Future<OptimizeRunResult> runAll({

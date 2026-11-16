@@ -15,6 +15,10 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import '../../support/auth_product_host_fixture.dart';
 import '../../community/auth/auth_fence_fixture.dart';
+import '../../support/fixture_first_bind.dart';
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -88,6 +92,7 @@ void main() {
           newRequestId: controlV2NewNonce,
         );
         final boot = await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: clientB,
           newId: controlV2NewNonce,
           bootstrapDb: () async => (await f.store.meta('db_incarnation'))!,
@@ -125,11 +130,19 @@ void main() {
     () async {
       OwnershipBroker.resetEngineForTest();
       AuthCommitFenceBindings.sessionTransitions = null;
+      // The product's creation reader opens the store file through the global factory (the plugin's on a phone).
+      databaseFactory = databaseFactoryFfi;
       final f = FenceFixture();
       await f.open();
-      await f.store.setMeta('db_incarnation', AuthProductHostFixture.dbUuid);
+      // The product's first bind binds native to the store's genesis D from its creation record (CREATION-SCOPE:
+      // D = meta.db_incarnation); FenceFixture.open wrote a placeholder, so restore the genesis D here.
+      final genesisD = (await FileCreationIdentityReader(
+        logicalStore: f.store.path,
+        scopeRoot: f.store.creationScopeRoot,
+      ).readCurrent() as CreationIdentityPresent).dbUuid;
+      await f.store.setMeta('db_incarnation', genesisD);
       await f.store.db.update('auth_authority', {
-        'db_incarnation': AuthProductHostFixture.dbUuid,
+        'db_incarnation': genesisD,
       }, where: 'id=1');
       final host = await AuthProductHostFixture.createUnbound();
       AuthControlSharing.bind(

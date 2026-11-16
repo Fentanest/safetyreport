@@ -111,9 +111,10 @@ final class _DirectTicket extends ImportOwnerTicket {
 /// 가져오기·복원 티켓은 프로세스 안의 단일 슬롯에만 둔다(prefs에 남기지
 /// 않는다). 재시작·백그라운드 경과·새 확인·개정 변경이면 무효가 된다.
 final class DirectKakaoOwner implements LocalOwnerIdentity {
-  DirectKakaoOwner({DirectKakaoBackend? backend, String? nativeAppKey})
+  DirectKakaoOwner({DirectKakaoBackend? backend, String? nativeAppKey, int Function()? nowMs})
       : _backend = backend ?? KakaoSdkBackend(),
-        _nativeAppKey = nativeAppKey ?? _envNativeAppKey;
+        _nativeAppKey = nativeAppKey ?? _envNativeAppKey,
+        _nowMs = nowMs ?? _uptimeMs;
 
   static const _envNativeAppKey = String.fromEnvironment(
     'KAKAO_NATIVE_APP_KEY',
@@ -126,9 +127,12 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   /// 일회용 티켓 수명. 진입 허가의 유효기간이지 I/O 상한이 아니다.
   static const Duration maxTicketAge = Duration(minutes: 5);
 
-  /// 시험에서 단조 시계를 덮는다. 만료 판정용이다.
-  @visibleForTesting
-  static int Function()? debugNowMs;
+  /// 만료 판정용 단조 시계. 제품은 기본값(프로세스 가동 시간) 그대로 쓰고,
+  /// 시험은 생성자로 덮는다. 정적 가변 필드로 두지 않는다 — 제품 경로가
+  /// 시험용 시계를 바꿀 수 없게.
+  final int Function() _nowMs;
+
+  static int _uptimeMs() => _uptime.elapsedMilliseconds;
 
   static final Stopwatch _uptime = Stopwatch()..start();
   static _DirectTicket? _slot;
@@ -136,8 +140,6 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
 
   /// 성공한 직접 확인 횟수(프로세스 내). 스냅샷의 신선도 비교용이다.
   static int get lastVerifySeq => _verifySeq;
-
-  static int _nowMs() => debugNowMs?.call() ?? _uptime.elapsedMilliseconds;
 
   final DirectKakaoBackend _backend;
   final String _nativeAppKey;
@@ -364,6 +366,11 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
           ? ImportTicketFailure.noTicket
           : ImportTicketFailure.staleTicket;
     } else if (slot.nonce != presented.nonce) {
+      // 확인 순번(rev)과 겹쳐 보이지만 남긴다. rev는 "어느 확인"이고 nonce는
+      // "어느 티켓 객체"다. 지금은 민팅할 때마다 둘이 함께 바뀌어
+      // (_directMemberIdOrNull 성공 시 _verifySeq++ + 같은 호출에서 새 nonce)
+      // public API로는 rev는 같고 nonce만 다른 티켓을 만들 수 없지만, 한쪽
+      // 의미가 바뀌어도 다른 한쪽이 옛·위조 티켓을 거절하게 둔다.
       reject = ImportTicketFailure.staleTicket;
     } else if (slot.purpose != purpose) {
       reject = ImportTicketFailure.purposeMismatch;

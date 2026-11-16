@@ -8,10 +8,14 @@ import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import '../../support/auth_product_host_fixture.dart';
 import 'auth_fence_fixture.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late FenceFixture fixture;
+  late String dbUuid;
   late AuthProductHostFixture control;
   final calls = <String>[];
   var opens = 0, activeChecks = 0;
@@ -21,14 +25,20 @@ void main() {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthCommitFenceBindings.sessionTransitions = null;
+    // The product's creation reader opens the store file through the global factory (the plugin's on a phone).
+    databaseFactory = databaseFactoryFfi;
     fixture = FenceFixture();
     await fixture.open();
-    await fixture.store.setMeta(
-      'db_incarnation',
-      AuthProductHostFixture.dbUuid,
-    );
+    // The store's own genesis D from its creation record (CREATION-SCOPE: D = meta.db_incarnation, written with
+    // the creation receipt). FenceFixture.open overwrote meta.db_incarnation with a placeholder ('db-1'); this
+    // test restores the genesis D because the product's first bind binds native to exactly that D.
+    dbUuid = (await FileCreationIdentityReader(
+      logicalStore: fixture.store.path,
+      scopeRoot: fixture.store.creationScopeRoot,
+    ).readCurrent() as CreationIdentityPresent).dbUuid;
+    await fixture.store.setMeta('db_incarnation', dbUuid);
     await fixture.store.db.update('auth_authority', {
-      'db_incarnation': AuthProductHostFixture.dbUuid,
+      'db_incarnation': dbUuid,
     }, where: 'id=1');
     control = await AuthProductHostFixture.createUnbound();
     calls.clear();
@@ -109,7 +119,7 @@ void main() {
       var bodies = 0;
       await expectLater(
         AuthCommitFenceBindings.businessUnits!.withUnit(
-          AuthProductHostFixture.dbUuid,
+          dbUuid,
           (_) async {
             bodies++;
           },

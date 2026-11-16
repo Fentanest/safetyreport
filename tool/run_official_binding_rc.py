@@ -28,7 +28,9 @@ env = dict(os.environ, SR_TEST_APPLICATION_ID=APP,
            DASH__SUPPRESS_ANALYTICS='true', FLUTTER_SUPPRESS_ANALYTICS='true')
 env['ORG_GRADLE_PROJECT_kotlin.compiler.execution.strategy'] = 'in-process'
 if APP.encode() not in installed:
-    subprocess.run([FLUTTER, 'build', 'apk', '--debug', '--no-pub'],
+    # Kakao key: one source (dart-define) for the app and the manifest; Gradle refuses an empty one.
+    subprocess.run([FLUTTER, 'build', 'apk', '--debug', '--no-pub',
+                    f"--dart-define=KAKAO_NATIVE_APP_KEY={os.environ['KAKAO_NATIVE_APP_KEY']}"],
                    cwd=ROOT, env=env, check=True)
     adb('install', '-r', str(ROOT / 'build/app/outputs/flutter-apk/app-debug.apk'))
 # Android kills a running process when this app-op changes.

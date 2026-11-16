@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -78,11 +79,19 @@ void main() {
     expect(server, 0);
   });
   test(
-    'bound unselected phone has no server, native work or reservation',
+    'bound unselected phone has no server request or reservation; an older status check is cancelled once',
     () async {
       await bind();
       await WorkLog.wake();
-      expect(calls, isEmpty);
+      // D204: no reservation and no 206 request. Older versions reserved the sharing status check at every app
+      // start, so the known-inactive judgment cancels it by name once in this process (a local cancel only).
+      expect(registrations(), isEmpty);
+      expect(
+        calls.map((c) => [c.method, (c.arguments as Map?)?['unique']]),
+        [
+          ['cancelWork', communityStatusTaskName],
+        ],
+      );
       expect(server, 0);
       expect(
         WorkLog.diagnosticsScheduling.value.state,
@@ -97,8 +106,13 @@ void main() {
       await bind();
       await WorkLog.wake();
       final all = registrations();
-      final periodic = all.where((m) => m['frequency_ms'] != null).single;
-      expect(periodic['unique'], 'community-diagnostics-periodic-v1');
+      final periodic = all
+          .where((m) => m['unique'] == 'community-diagnostics-periodic-v1')
+          .single;
+      // D204: the sharing status check is reserved only here, after the sharing judgment says active.
+      final status = all.where((m) => m['unique'] == communityStatusTaskName).single;
+      expect(status['frequency_ms'], const Duration(minutes: 15).inMilliseconds);
+      expect(all.where((m) => m['frequency_ms'] != null), hasLength(2));
       expect(periodic['frequency_ms'], diagnosticsInterval.inMilliseconds);
       final wakes = all.where((m) => m['frequency_ms'] == null);
       expect(wakes, hasLength(2));
@@ -129,14 +143,14 @@ void main() {
       );
       await bind().timeout(const Duration(seconds: 5));
       expect(server, 1);
-      expect(registrations(), hasLength(2));
+      expect(registrations(), hasLength(3), reason: 'status check, diagnostics periodic, one wake');
       await WorkLog.wake();
       expect(
         server,
         2,
         reason: 'independent subsequent wake is still processed',
       );
-      expect(registrations(), hasLength(3));
+      expect(registrations(), hasLength(4), reason: 'only one more wake');
     },
   );
   test(
@@ -157,6 +171,7 @@ void main() {
           diagnosticsTaskName,
           'community-diagnostics-retry-v2',
           'community-diagnostics-retry-v1',
+          communityStatusTaskName,
         },
       );
       expect(

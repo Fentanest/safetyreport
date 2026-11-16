@@ -26,12 +26,20 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_prefs_keys.dart';
 import 'app_storage_scope.dart';
+import '../community/community_store.dart';
+import '../community/creation_scope_record.dart';
+import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
 import 'file_storage.dart';
 import 'local_db_service.dart';
+import 'sqlite_connection.dart';
 
 /// 한 항목의 읽기 결과. 값(value)은 있을 때만 채운다.
-enum BootstrapItemState { present, absent, unreadable }
+///
+/// present / absent / unreadable에 더해 malformed가 있다: 읽기는 성공했으나
+/// 내용이 형식에 맞지 않아 증거로 쓸 수 없을 때다. malformed도 거절 상태지
+/// 없음이 아니다(추정으로 없음으로 내리지 않는다).
+enum BootstrapItemState { present, absent, unreadable, malformed }
 
 final class BootstrapItem {
   const BootstrapItem(this.state, [this.value]);
@@ -48,6 +56,268 @@ final class BootstrapItem {
 
 const _absent = BootstrapItem(BootstrapItemState.absent);
 const _unreadable = BootstrapItem(BootstrapItemState.unreadable);
+const _malformed = BootstrapItem(BootstrapItemState.malformed);
+const _present = BootstrapItem(BootstrapItemState.present);
+
+// 계약 4.3 inventory.unclassified용 알려진 집합. 출처는 주석의 파일:줄이다.
+// 여기에 없는 community 표·meta 키·secure community_* 키는 reject(malformed).
+// 다른 갈래가 새 표·키를 만들면 이 집합도 함께 갱신해야 한다.
+
+/// community.db에 코드가 만드는 표 전부.
+/// _schema+번호 단계+마이그레이션 임시명(community_store.dart),
+/// backfill 표(backfill_store.dart), CONTROL 표(auth_*),
+/// legacy_outbox_*(v3/legacy_outbox.dart),
+/// v3_client_state·v3_source_queue·v3_source_cursor(v3/persistence.dart,
+/// v3/source_queue.dart), campaign retired 표(campaign/campaign_store.dart,
+/// campaign/reconcile_rec_store.dart).
+///
+/// intake 판독(`community/campaign/control/legacy_adoption_intake.dart`)이
+/// 같은 집합을 쓴다 — 계약 `intake-source-coverage.json` inventory.unclassified의
+/// 정본은 여기 하나다. 이 별칭은 읽기 전용이다.
+const knownCommunityTablesForIntake = _knownCommunityTables;
+const _knownCommunityTables = {
+  'meta',
+  'context',
+  'source_journal',
+  'outbox',
+  'report_latest',
+  'report_latest_staging',
+  'detail_status',
+  'server_completed',
+  'upload_runs',
+  'upload_runs_v2',
+  'upload_runs_v5',
+  'schedule_runs',
+  'rebuild_jobs',
+  'rebuild_items',
+  'leases',
+  'upload_control',
+  'raw_backfill_items',
+  'raw_backfill_supplements',
+  'raw_body_blobs',
+  'auth_authority',
+  'auth_transition_preparation',
+  'legacy_outbox_disposition',
+  'legacy_outbox_handoff',
+  'legacy_outbox_history',
+  'legacy_outbox_resolution',
+  'legacy_outbox_scan',
+  'legacy_outbox_deferred_scan',
+  'legacy_outbox_handoff_items',
+  'v3_client_state',
+  'v3_source_queue',
+  'v3_source_cursor',
+  'campaign_runs',
+  'campaign_attempts',
+  'campaign_attempt_items',
+  'campaign_attempt_source',
+  'campaign_reconcile_rec',
+};
+
+/// community.db meta에 코드·계약이 적는 키(정확히 일치).
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownCommunityMetaKeysForIntake = _knownCommunityMetaKeys;
+const _knownCommunityMetaKeys = {
+  'schema_version',
+  'local_dataset_id',
+  'next_revision',
+  'dataset_history',
+  'db_incarnation',
+  'revoke_pending',
+  'access_denial_revision_v1',
+  'access_explicit_denial_v1',
+  'work_generation',
+  'source_generation',
+  'official_account_change_shared_scope_v1',
+  'creation_receipt',
+  'control_creation_v1',
+  'legacy_db_instance',
+  'client_notice',
+  'client_upgrade_required',
+  'client_notice_shown',
+  'ingest_status',
+  'manifest_scope',
+  'writer_reconnect_pending_v1',
+  'offline_capture',
+  'raw_contract_scope',
+  'raw_backfill',
+  'raw_backfill_retry',
+  'raw_login_manual',
+  'raw_login_pauses',
+};
+
+/// community.db meta 키 접두사(계약 meta.capture_processing 행 + 홑키들).
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownCommunityMetaPrefixesForIntake = _knownCommunityMetaPrefixes;
+const _knownCommunityMetaPrefixes = [
+  'consent_catchup:',
+  'ccm:',
+  'v3_status:',
+  'fine_estimate_resend_',
+  'rebuild_',
+  'raw_receipt:',
+  'deletion_pending:',
+  'progress_report.',
+  'pc_import_current:',
+];
+
+/// secure community_* 키(Dart/OWNER 쪽, 정확한 키).
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownSecureKeysForIntake = _knownSecureKeys;
+
+/// secure community_* 키 접두사.
+///
+/// intake 판독이 같은 집합을 쓴다(정본은 여기 하나).
+const knownSecurePrefixesForIntake = _knownSecurePrefixes;
+const _knownSecureKeys = {
+  'community_session_v1',
+  'community_pending_login_v1',
+  'community_consumed_callback_v1',
+  'community_connection_v1',
+  'community_v3_attestation_pending',
+  'community_v3_upload_session',
+};
+
+/// secure community_* 키 접두사.
+const _knownSecurePrefixes = [
+  'community_consent_history_v1:',
+  'community_v3_session_wait_',
+  'community_v3_session_rejected_',
+];
+
+/// leases 표의 역할 분류(계약 4.3 sql.shared_leases).
+/// personal_*는 개인 동작이라 공유 흔적이 아니다(같은 추론을 rebuild에도
+/// 적용한다 — 개인 다시 불러오기). consent·upload·campaign은 공유 쪽이다.
+/// 목록에 없는 이름은 unknown → malformed.
+bool _isPersonalLease(String name) =>
+    name == 'personal_sync' || name == 'rebuild';
+bool _isSharedLease(String name) =>
+    name == 'consent-catchup' ||
+    name.startsWith('consent-history:') ||
+    name == 'upload' ||
+    name.startsWith('campaign:');
+
+/// 여러 하위 판독을 하나로 합친다: malformed > unreadable > present > absent.
+/// 값은 항목별 상태만 담는다.
+BootstrapItem _combineEvidence(Map<String, BootstrapItem> parts) {
+  final states = <String, String>{};
+  var sawMalformed = false;
+  var sawUnreadable = false;
+  var sawPresent = false;
+  for (final entry in parts.entries) {
+    states[entry.key] = entry.value.state.name;
+    if (entry.value.state == BootstrapItemState.malformed) {
+      sawMalformed = true;
+    } else if (entry.value.state == BootstrapItemState.unreadable) {
+      sawUnreadable = true;
+    } else if (entry.value.state == BootstrapItemState.present) {
+      sawPresent = true;
+    }
+  }
+  if (sawMalformed) {
+    return BootstrapItem(BootstrapItemState.malformed, states);
+  }
+  if (sawUnreadable) return _unreadable;
+  if (sawPresent) return BootstrapItem(BootstrapItemState.present, states);
+  return _absent;
+}
+
+/// 계약 4.3 meta.access 6키 묶음 판정. 키별 positive/neutral은 계약 그대로다.
+/// - access_explicit_denial_v1·revoke_pending·sharing_capture_origin_v1:
+///   없음 absent, nonempty positive.
+/// - access_denial_revision_v1·work_generation·source_generation:
+///   없음·'0' neutral, 0보다 큰 정수 positive.
+/// - 빈 문자열·비문자열·숫자가 아닌 세대 값은 malformed.
+/// 합산은 malformed > unreadable > present > absent 순이다.
+Future<BootstrapItem> _readMetaAccess(DatabaseExecutor db) async {
+  Future<BootstrapItem> one(
+    String key, {
+    required bool Function(String value) positive,
+    required bool Function(String value) neutral,
+  }) async {
+    try {
+      final rows = await db.query(
+        'meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: [key],
+      );
+      if (rows.isEmpty) return _absent;
+      final raw = rows.single['value'];
+      if (raw is! String || raw.isEmpty) return _malformed;
+      if (neutral(raw)) return _absent;
+      return positive(raw) ? _present : _malformed;
+    } catch (_) {
+      return _unreadable;
+    }
+  }
+
+  bool advancedGeneration(String raw) {
+    final n = int.tryParse(raw);
+    return n != null && n > 0;
+  }
+
+  bool isZero(String raw) => raw == '0';
+
+  final states = <String, String>{};
+  var sawMalformed = false;
+  var sawUnreadable = false;
+  var sawPresent = false;
+  void note(String key, BootstrapItem item) {
+    states[key] = item.state.name;
+    if (item.state == BootstrapItemState.malformed) {
+      sawMalformed = true;
+    } else if (item.state == BootstrapItemState.unreadable) {
+      sawUnreadable = true;
+    } else if (item.state == BootstrapItemState.present) {
+      sawPresent = true;
+    }
+  }
+
+  note(
+    'access_explicit_denial_v1',
+    await one(
+      'access_explicit_denial_v1',
+      positive: (_) => true,
+      neutral: (_) => false,
+    ),
+  );
+  note(
+    'access_denial_revision_v1',
+    await one(
+      'access_denial_revision_v1',
+      positive: advancedGeneration,
+      neutral: isZero,
+    ),
+  );
+  note(
+    'revoke_pending',
+    await one('revoke_pending', positive: (_) => true, neutral: (_) => false),
+  );
+  for (final key in ['work_generation', 'source_generation']) {
+    note(
+      key,
+      await one(key, positive: advancedGeneration, neutral: isZero),
+    );
+  }
+  note(
+    'sharing_capture_origin_v1',
+    await one(
+      'sharing_capture_origin_v1',
+      positive: (_) => true,
+      neutral: (_) => false,
+    ),
+  );
+  // 숫자가 아닌 세대 값은 positive도 neutral도 아니어서 위 one()에서
+  // malformed가 된다.
+  if (sawMalformed) return BootstrapItem(BootstrapItemState.malformed, states);
+  if (sawUnreadable) return _unreadable;
+  if (sawPresent) return BootstrapItem(BootstrapItemState.present, states);
+  return _absent;
+}
 
 /// 읽기 전용 관찰 묶음. 판정이 아니라 관찰값이다.
 final class OwnerBootstrapInspection {
@@ -61,9 +331,26 @@ final class OwnerBootstrapInspection {
     required this.localDatasetId,
     required this.context,
     required this.sharedChangeRecord,
+    required this.creationReceipt,
+    required this.activationTrace,
+    required this.currentGenerationTrace,
+    required this.secureConsentHistory,
+    required this.secureSession,
+    required this.securePendingLogin,
+    required this.secureConsumedCallback,
+    required this.secureConnection,
+    required this.secureSessionWait,
+    required this.secureSessionRejected,
+    required this.prefsSharedAccess,
+    required this.metaAccess,
+    required this.fileExchange,
+    required this.sharedLeases,
+    required this.datasetExchange,
+    required this.inventoryUnclassified,
     required this.personalDb,
     required this.personalOwner,
     required this.personalPending,
+    required this.personalRestart,
     required this.personalPhase,
     required this.configurationRevision,
     required this.prefsV10Migrated,
@@ -100,8 +387,93 @@ final class OwnerBootstrapInspection {
   final BootstrapItem context;
 
   /// 공유 변경 기록(`official_account_change_shared_scope_v1`). 값은
-  /// change_id·target_digest·remote_disposition만 담는다. 파손은 unreadable.
+  /// change_id·target_digest·remote_disposition만 담는다. 행 없음이 absent,
+  /// 빈 값·형식 위반은 malformed다 (계약 4.3 meta.shared_change).
   final BootstrapItem sharedChangeRecord;
+
+  /// 최초 생성 기록(`meta.creation_receipt`).
+  /// 계약 4.7: `control_creation_v1`은 writer 없는 오기 locator라, 같은 이름의
+  /// 실제 행이 나오면 unknown alias로 거절한다(지원 receipt로 읽지 않음).
+  /// 값은 creator·operation·created_at과 읽힌 키 이름만 담는다.
+  /// 둘 다 없으면 absent, 무효한 기록이 하나라도 있으면 malformed,
+  /// 조회 실패는 unreadable이다 (계약 4.3 owner.creation + 4.7).
+  final BootstrapItem creationReceipt;
+
+  /// 원 creator/publication inventory의 보수적 중복 집계
+  /// (계약 4.7: owner.activation + owner.current_generation).
+  /// `meta.creation_receipt` raw + 원 creator/publication inventory
+  /// (`<target>.publish-journal`, `.publish-journal.tmp`, 원 record의
+  /// stage/target)를 한 번의 불변 snapshot으로 읽는다. 독립
+  /// activation/generation 저장소가 아니다.
+  /// 지원 원 흔적이 하나라도 있으면 present, 필수 판독이 전부 성공하고
+  /// 실제 부재일 때만 absent, 읽기 실패는 unreadable, 미지원 version/alias·
+  /// 고립 tmp·binding 불일치·지원 없음은 malformed다.
+  /// 값은 항목별 상태와 receipt 값만 담는다(원문 없음).
+  /// `native_config_generation`은 기존 configurationRevision 관찰 그대로 두며
+  /// receipt/native generation 연결을 만들지 않는다.
+  /// raw 검사 중 loader/migrate/resume/cleanup을 호출하지 않는다
+  /// (community_store open을 부르면 중단 게시가 재개되므로 금지).
+  final BootstrapItem activationTrace;
+  final BootstrapItem currentGenerationTrace;
+
+  /// 공유 접근 증거 묶음(secure storage 원 raw read, loader 미사용).
+  /// `community_consent_history_v1:*` 전 계정: 유효 슬롯 1개라도 있으면
+  /// present(값은 개수만), 무효 슬롯이 하나라도 있으면 malformed, 키가
+  /// 하나도 없으면 absent다 (계약 4.3 secure.consent_history).
+  final BootstrapItem secureConsentHistory;
+
+  /// secure 단일 키(`community_session_v1`·`community_pending_login_v1`·
+  /// `community_consumed_callback_v1`·`community_connection_v1`). 키 없음만
+  /// absent, 빈 값·형식 위반은 malformed다. 값의 내용은 돌려주지 않는다.
+  final BootstrapItem secureSession;
+  final BootstrapItem securePendingLogin;
+  final BootstrapItem secureConsumedCallback;
+  final BootstrapItem secureConnection;
+
+  /// secure `community_v3_session_wait_*`·`community_v3_session_rejected_*`
+  /// (raw SINGLE {scope,value} 슬롯, 전 namespace). 유효 슬롯 1개라도 있으면
+  /// present, 무효 슬롯이 하나라도 있으면 malformed, 키가 없으면 absent다.
+  /// loader·recoverReadErrors·discard를 쓰지 않는다(원 raw read만).
+  final BootstrapItem secureSessionWait;
+  final BootstrapItem secureSessionRejected;
+
+  /// 공유 접근 증거 묶음(SharedPreferences 원 read, 6키).
+  /// 키별 positive/neutral 판정은 계약 4.3 prefs.shared_access 그대로다.
+  /// 무효한 값이 하나라도 있으면 malformed, positive가 하나라도 있으면
+  /// present, 전부 neutral·absent면 absent다. 값은 키별 상태만 담는다.
+  final BootstrapItem prefsSharedAccess;
+
+  /// 공유 접근·거부·세대 묶음(community meta 6키).
+  /// 키별 positive/neutral 판정은 계약 4.3 meta.access 그대로다.
+  /// 무효한 값이 하나라도 있으면 malformed, positive가 하나라도 있으면
+  /// present, 전부 neutral·absent면 absent다. 값은 키별 상태만 담는다.
+  final BootstrapItem metaAccess;
+
+  /// 파일 교환 흔적(개인 DB 형제 `.exchange.*` + 계정 변경 복구 artefacts).
+  /// 어느 하나라도 있으면 present, 없으면 absent, 목록 실패는 unreadable이다.
+  /// 자동 업그레이드 백업(`<db>.pre_v*.bak`)은 패턴이 달라서 닿지 않는다.
+  /// 값은 개수만 담는다 (계약 4.3 file.exchange).
+  final BootstrapItem fileExchange;
+
+  /// `leases` 표 묶음. recognized 공유 lease가 있으면 present, 개인 lease만
+  /// 있으면 absent, 빈 표면 absent, 모르는 이름이 있으면 malformed,
+  /// 조회 실패는 unreadable이다 (계약 4.3 sql.shared_leases).
+  /// 값은 부류별 개수만 담는다.
+  final BootstrapItem sharedLeases;
+
+  /// dataset 교환 묶음(community dataset_history·next_revision +
+  /// 개인 pc_import_current:*·legacy_reset).
+  /// 초기값(dataset_history=[]·next_revision=1)은 neutral이다.
+  /// 무효 값이 하나라도 있으면 malformed (계약 4.3 meta.dataset_exchange).
+  /// 값은 항목별 상태만 담는다.
+  final BootstrapItem datasetExchange;
+
+  /// 미분류 잔여 스캔(community SQL 카탈로그 + meta + secure community_*
+  /// 잔여). 알려진 집합(`_known*`)에 배정되지 않은 항목이 하나라도 있으면
+  /// malformed(UNKNOWN = reject), 하나도 없으면 absent, 조회 실패는
+  /// unreadable이다 (계약 4.3 inventory.unclassified).
+  /// 값은 개수와 표 이름만 담는다(secure 키 이름은 식별자 우려로 개수만).
+  final BootstrapItem inventoryUnclassified;
 
   /// 개인 DB. 값은 path·identity만 담는다(내용·주인 번호는 담지 않는다).
   /// 파일 없음은 absent, identity 실패는 unreadable이다.
@@ -114,8 +486,14 @@ final class OwnerBootstrapInspection {
   /// 계정 변경 pending 키의 존재 여부만.
   final BootstrapItem personalPending;
 
+  /// 계정 변경 뒤 재시작 필요 표시(`official_account_restart_required`).
+  /// `true`만 positive, `false`·없음은 absent, 그 밖의 값은 malformed다
+  /// (계약 4.3 personal.restart).
+  final BootstrapItem personalRestart;
+
   /// 개인 phase. 값은 stage·remote_disposition·operation/target 유무만 담는다
-  /// (백업 경로는 담지 않는다). 파손은 unreadable.
+  /// (백업 경로는 담지 않는다). 행 없음이 absent, 빈 값·형식 위반·stage 없음은
+  /// malformed다 (계약 4.3 personal.phase: valid nonempty phase/op/target).
   final BootstrapItem personalPhase;
 
   /// `native_config_generation`. 키 없음(absent)은 virgin(아직 없음)이지 0이
@@ -127,7 +505,8 @@ final class OwnerBootstrapInspection {
   final BootstrapItem prefsV11Initialized;
 
   /// 보안 저장소 세션 키의 존재 여부만(내용은 읽어도 돌려주지 않는다).
-  /// auth와 같은 저장 옵션으로 읽는다.
+  /// auth와 같은 저장 옵션(공유 상수)으로 읽는다.
+  /// 키 없음만 absent, 빈 값은 malformed다 (계약 4.3 secure.session).
   final BootstrapItem sessionKey;
 
   /// 닫기(close)에서 오류를 삼킨 적이 있으면 true다(읽기 값과 별개로 기록한다).
@@ -146,9 +525,26 @@ final class OwnerBootstrapInspection {
     'local_dataset': localDatasetId.values,
     'context': context.values,
     'shared_change_record': sharedChangeRecord.values,
+    'creation_receipt': creationReceipt.values,
+    'activation_trace': activationTrace.values,
+    'current_generation_trace': currentGenerationTrace.values,
+    'secure_consent_history': secureConsentHistory.values,
+    'secure_session': secureSession.values,
+    'secure_pending_login': securePendingLogin.values,
+    'secure_consumed_callback': secureConsumedCallback.values,
+    'secure_connection': secureConnection.values,
+    'secure_session_wait': secureSessionWait.values,
+    'secure_session_rejected': secureSessionRejected.values,
+    'prefs_shared_access': prefsSharedAccess.values,
+    'meta_access': metaAccess.values,
+    'file_exchange': fileExchange.values,
+    'shared_leases': sharedLeases.values,
+    'dataset_exchange': datasetExchange.values,
+    'inventory_unclassified': inventoryUnclassified.values,
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
+    'personal_restart': personalRestart.values,
     'personal_phase': personalPhase.values,
     'configuration_revision': configurationRevision.values,
     'prefs_v10': prefsV10Migrated.values,
@@ -162,10 +558,28 @@ final class OwnerBootstrapInspection {
 
 /// 제어 장치 부팅 판정용 읽기 전용 관찰. 쓰기·생성·HTTP를 하지 않는다.
 ///
+/// 읽기 전용 DB 열기 단일 입구 (F6 격리).
+///
+/// `openAppDatabase`를 경유하므로 통합 뒤 F6 격리 fence가 자동 적용된다.
+/// 열기 예외는 잡지 않고 그대로 올린다(typed `TransferQuarantinePending`
+/// 포함): 호출자는 기존 규칙대로 unreadable로 분류한다. 이 파일에서
+/// `openDatabase`를 직접 부르는 곳은 없어야 한다(시험이 소스로 단언).
+Future<Database> _openReadOnly(String path) =>
+    openAppDatabase(path, readOnly: true, singleInstance: false);
+
 /// [communityPath]의 파일을 읽기 전용으로 직접 연다. CommunityStore 싱글톤을
 /// 거치지 않으므로 마이그레이션·lease·close에 영향을 주지 않는다.
+///
+/// [installPort]는 시험 주입용 설치 ID 판독기다. 기본값은 네이티브 strict
+/// read-existing port다. F1: receipt·record의 installationId와 현재 ID가
+/// 둘 다 알려져 있고 다르면 Fresh0(malformed)으로 거절한다. 판독 불가면
+/// triple 판정에 맡기고 설치 ID만으로 승인하지 않는다.
 Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   required String communityPath,
+  Future<InstallationIdentityRead> Function()? installPort,
+
+  /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+  String? scopeRoot,
 }) async {
   var closeFailed = false;
   Future<void> closeQuietly(Future<void> Function() close) async {
@@ -185,15 +599,23 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var localDatasetId = _unreadable;
   var context = _unreadable;
   var sharedChangeRecord = _unreadable;
+  var creationReceipt = _unreadable;
+  var activationTrace = _unreadable;
+  var currentGenerationTrace = _unreadable;
+  var metaAccess = _unreadable;
+  var sharedLeases = _unreadable;
+  var datasetExchangeCommunity = _unreadable;
+  var fileExchange = _unreadable;
+  var datasetExchange = _unreadable;
+  var inventoryUnclassified = _unreadable;
+  List<String> communityTables = const [];
+  List<String> communityMetaKeys = const [];
+  bool communityCatalogOk = false;
 
   if (fileExists) {
     Database? db;
     try {
-      db = await openDatabase(
-        communityPath,
-        readOnly: true,
-        singleInstance: false,
-      );
+      db = await _openReadOnly(communityPath);
       Future<bool> tableExists(String name) async {
         final rows = await db!.rawQuery(
           "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
@@ -236,9 +658,11 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
             authority = BootstrapItem(BootstrapItemState.present, {
               'phase': row['phase'],
               'generation': row['auth_generation'],
-              'has_owner': row['owner_id'] is String &&
+              'has_owner':
+                  row['owner_id'] is String &&
                   (row['owner_id'] as String).isNotEmpty,
-              'has_login': row['login_instance'] is String &&
+              'has_login':
+                  row['login_instance'] is String &&
                   (row['login_instance'] as String).isNotEmpty,
               'has_pending': row['pending_op_id'] != null,
             });
@@ -253,10 +677,14 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       try {
         if (await tableExists('auth_transition_preparation')) {
           final rows = await db.query('auth_transition_preparation');
-          preparationCount = BootstrapItem(
-            BootstrapItemState.present,
-            rows.length,
-          );
+          // 계약 4.3 sql.auth_preparation: 행이 있어야 positive, 빈 표는
+          // neutral(absent)이다. 0을 present로 뭉개지 않는다.
+          preparationCount = rows.isEmpty
+              ? _absent
+              : BootstrapItem(
+                  BootstrapItemState.present,
+                  rows.length,
+                );
         } else {
           preparationCount = _absent;
         }
@@ -291,26 +719,357 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           sharedChangeRecord = _absent;
         } else {
           final raw = rows.single['value'];
-          if (raw is! String) {
-            sharedChangeRecord = _unreadable;
+          // 계약 4.3 meta.shared_change: neutral은 "absent only". 빈 값·
+          // 비문자열·형식 위반은 malformed다(없음으로 내리지 않는다).
+          if (raw is! String || raw.isEmpty) {
+            sharedChangeRecord = _malformed;
           } else {
             try {
               final record = jsonDecode(raw) as Map;
-              sharedChangeRecord = BootstrapItem(
-                BootstrapItemState.present,
-                {
-                  'change_id': record['change_id'],
-                  'target_digest': record['target_digest'],
-                  'remote_disposition': record['remote_disposition'],
-                },
-              );
+              sharedChangeRecord = BootstrapItem(BootstrapItemState.present, {
+                'change_id': record['change_id'],
+                'target_digest': record['target_digest'],
+                'remote_disposition': record['remote_disposition'],
+              });
             } catch (_) {
-              sharedChangeRecord = _unreadable;
+              sharedChangeRecord = _malformed;
             }
           }
         }
       } catch (_) {
         sharedChangeRecord = _unreadable;
+      }
+
+      // 계약 4.7 owner.creation/owner.activation/owner.current_generation:
+      // 원 creator/publication inventory의 보수적 중복 집계. receipt +
+      // journal + tmp + stage를 한 번의 불변 snapshot으로 읽고 세 행에 같은
+      // 판정을 둔다(독립 activation/generation 저장소가 아니다).
+      // control_creation_v1은 writer 없는 오기 locator라, 같은 이름의 실제
+      // 행이 나오면 unknown alias로 거절한다.
+      // 지원 원 흔적이 하나라도 있으면 present, 필수 판독이 전부 성공하고
+      // 실제 부재일 때만 absent, 읽기 실패는 unreadable, 미지원 version/
+      // alias·고립 tmp·binding 불일치·지원 없음은 malformed다.
+      // raw 검사 중 loader/migrate/resume/cleanup을 호출하지 않는다
+      // (community_store open을 부르면 중단 게시가 재개되므로 금지).
+      Future<BootstrapItem> receiptItem() async {
+        try {
+          final rows = await db!.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: ['creation_receipt'],
+          );
+          if (rows.isEmpty) return _absent;
+          final raw = rows.single['value'];
+          if (raw is! String || raw.isEmpty) return _malformed;
+          final receipt = CommunityCreationReceipt.parse(raw);
+          if (receipt == null) return _malformed;
+          return BootstrapItem(
+            BootstrapItemState.present,
+            receipt.toValues(),
+          );
+        } catch (_) {
+          return _unreadable;
+        }
+      }
+
+      Future<BootstrapItem> controlAliasItem() async {
+        try {
+          final rows = await db!.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: ['control_creation_v1'],
+          );
+          // writer가 없는 오기 locator: 실제 행 자체가 unknown alias다.
+          return rows.isEmpty ? _absent : _malformed;
+        } catch (_) {
+          return _unreadable;
+        }
+      }
+
+      final journalPath = PublishPaths.journalFor(communityPath);
+      final journalTmpPath = PublishPaths.journalTmpFor(communityPath);
+      final stagePath = PublishPaths.stageFor(communityPath);
+
+      BootstrapItem journalItem;
+      try {
+        final raw = File(journalPath).readAsStringSync();
+        try {
+          final parsed = PublicationJournal.parse(raw);
+          // binding: journal이 가리키는 target·stage는 고정 namespace여야
+          // 한다. 다르면 이 journal이 이 파일의 것이 아니다.
+          if (parsed.target != communityPath ||
+              parsed.stage != stagePath) {
+            journalItem = _malformed;
+          } else {
+            journalItem = BootstrapItem(
+              BootstrapItemState.present,
+              {'phase': parsed.phase.name},
+            );
+          }
+        } on PublicationJournalCorrupt {
+          journalItem = _malformed;
+        } catch (_) {
+          journalItem = _unreadable;
+        }
+      } on PathNotFoundException {
+        journalItem = _absent;
+      } catch (_) {
+        journalItem = _unreadable;
+      }
+
+      // 원 생성 write-ahead 기록 (optlink-4.9 §3, gate 1 고정 resolver).
+      // 없음은 판독 성공 뒤 부재(absent), 읽기 실패는 unreadable, 파손·형식
+      // 위반은 malformed다.
+      BootstrapItem recordItem;
+      Map<String, Object?>? recordBindings;
+      try {
+        final canonical =
+            await CreationScopeRecord.canonicalize(communityPath);
+        final recordFile = await CreationScopeRecord.fileFor(
+          canonical,
+          scopeRoot: scopeRoot,
+        );
+        // namespace 자체가 읽히는지 먼저 확인한다: exists()는 권한 실패를
+        // 없음으로 뭉개므로, 디렉터리 목록화로 가독성을 증명한다.
+        await recordFile.parent.list().toList();
+        if (!await recordFile.exists()) {
+          recordItem = _absent;
+        } else {
+          final decoded =
+              CreationScopeRecord.decode(await recordFile.readAsString());
+          if (decoded == null) {
+            recordItem = _malformed;
+          } else {
+            recordBindings = decoded;
+            recordItem = const BootstrapItem(BootstrapItemState.present);
+          }
+        }
+      } on PathNotFoundException {
+        recordItem = _absent;
+      } catch (_) {
+        recordItem = _unreadable;
+      }
+
+      // 고립 tmp: journal 없이 tmp만 있으면 중단된 게시의 흔적이라 malformed.
+      // journal이 있으면 journal 판정을 따른다(tmp는 비권위 잔재).
+      // FileStat은 오류를 던지므로, 없음과 읽기 실패를 구분한다.
+      BootstrapItem tmpItem;
+      BootstrapItem stageItem;
+      try {
+        final tmpType = FileStat.statSync(journalTmpPath).type;
+        if (tmpType == FileSystemEntityType.notFound) {
+          tmpItem = _absent;
+        } else if (tmpType != FileSystemEntityType.file) {
+          tmpItem = _malformed;
+        } else if (journalItem.state == BootstrapItemState.absent) {
+          tmpItem = _malformed;
+        } else {
+          tmpItem = _absent;
+        }
+      } catch (_) {
+        tmpItem = _unreadable;
+      }
+      try {
+        final stageType = FileStat.statSync(stagePath).type;
+        if (stageType == FileSystemEntityType.notFound) {
+          stageItem = _absent;
+        } else if (stageType != FileSystemEntityType.file) {
+          // 고정 stage 자리의 디렉터리 등은 예상 밖 alias다.
+          stageItem = _malformed;
+        } else {
+          stageItem = _present;
+        }
+      } catch (_) {
+        stageItem = _unreadable;
+      }
+
+      final receiptPart = await receiptItem();
+      final aliasPart = await controlAliasItem();
+      // v2 receipt의 설치 ID 쌍방 대조 (F1). 둘 다 알려져 있고 현재 ID와
+      // 다르면 Fresh0이다. 판독 불가면 triple 판정에 맡긴다.
+      var installPairOk = true;
+      final receiptValues =
+          (receiptPart.value as Map<String, Object?>?) ?? {};
+      final receiptInstallId = receiptValues['installationId'];
+      final recordInstallId = recordBindings?['installationId'];
+      if ((receiptInstallId is String && receiptInstallId.isNotEmpty) ||
+          (recordInstallId is String && recordInstallId.isNotEmpty)) {
+        final current =
+            await (installPort ?? InstallationIdentityPort.inspectExisting)();
+        if (current is InstallationIdentityPresent) {
+          if ((receiptInstallId is String &&
+                  receiptInstallId.isNotEmpty &&
+                  receiptInstallId != current.installId) ||
+              (recordInstallId is String &&
+                  recordInstallId.isNotEmpty &&
+                  recordInstallId != current.installId) ||
+              (receiptInstallId is String &&
+                  receiptInstallId.isNotEmpty &&
+                  recordInstallId is String &&
+                  recordInstallId.isNotEmpty &&
+                  receiptInstallId != recordInstallId)) {
+            installPairOk = false;
+          }
+        }
+      }
+      var combined = _combineEvidence({
+        'receipt': receiptPart,
+        'control_alias': aliasPart,
+        'journal': journalItem,
+        'journal_tmp': tmpItem,
+        'stage': stageItem,
+        'record': recordItem,
+      });
+      // v2 receipt는 일치하는 원 기록과 짝이어야 현지 생성이다. record 없이
+      // v2만 돌아온 복원(A)·불일치 바인딩은 새 생성 승인이 아니다(malformed).
+      // record 읽기 실패(unreadable)는 판독 미완이므로 triple 판정을 따른다.
+      final receiptIsV2 = receiptValues.containsKey('creationOperationId');
+      if (receiptIsV2 &&
+          recordItem.state != BootstrapItemState.unreadable) {
+        final canonical =
+            await CreationScopeRecord.canonicalize(communityPath);
+        final matched = recordItem.state == BootstrapItemState.present &&
+            recordBindings != null &&
+            recordBindings['creationOperationId'] ==
+                receiptValues['creationOperationId'] &&
+            recordBindings['logicalStore'] == canonical &&
+            receiptValues['logicalStore'] == canonical &&
+            recordBindings['dbUuid'] == receiptValues['dbUuid'] &&
+            installPairOk;
+        if (!matched) combined = _malformed;
+      }
+      // 세 행은 같은 snapshot의 보수적 중복 집계다(독립 저장소가 아니다).
+      if (combined.state == BootstrapItemState.present &&
+          receiptPart.state == BootstrapItemState.present) {
+        final receiptValue =
+            (receiptPart.value as Map<String, Object?>?) ?? {};
+        creationReceipt = BootstrapItem(BootstrapItemState.present, {
+          ...receiptValue,
+          'inventory': combined.value,
+        });
+        activationTrace = combined;
+        currentGenerationTrace = combined;
+      } else {
+        creationReceipt = combined;
+        activationTrace = combined;
+        currentGenerationTrace = combined;
+      }
+
+      // 계약 4.3 meta.access: community meta 6키 묶음. 값은 키별 상태만
+      // 담는다(원문 없음). malformed > unreadable > present > absent 순으로
+      // 합친다(부분 읽기·무효 값으로 positive를 주장하지 않는다).
+      metaAccess = await _readMetaAccess(db);
+
+      // 미분류 스캔용 카탈로그 수집(community SQL 표 + meta 키 전부).
+      // 조회 실패는 각 항목이 아니라 inventoryUnclassified에서 unreadable로
+      // 합친다.
+      try {
+        final tables = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        );
+        communityTables = [
+          for (final r in tables) r['name'] as String,
+        ];
+        final keys = await db.rawQuery('SELECT key FROM meta');
+        communityMetaKeys = [
+          for (final r in keys) r['key'] as String,
+        ];
+        communityCatalogOk = true;
+      } catch (_) {
+        communityCatalogOk = false;
+      }
+
+      // 계약 4.3 meta.dataset_exchange (community 쪽: dataset_history·
+      // next_revision). 초기값(dataset_history=[]·next_revision=1)은
+      // neutral(absent), avanzado만 positive, 무효 값은 malformed다.
+      Future<BootstrapItem> communityMeta(
+        String key, {
+        required bool Function(String value) positive,
+        required bool Function(String value) neutral,
+      }) async {
+        try {
+          final rows = await db!.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: [key],
+          );
+          if (rows.isEmpty) return _absent;
+          final raw = rows.single['value'];
+          if (raw is! String || raw.isEmpty) return _malformed;
+          if (neutral(raw)) return _absent;
+          return positive(raw) ? _present : _malformed;
+        } catch (_) {
+          return _unreadable;
+        }
+      }
+
+      bool advancedGeneration(String raw) {
+        final n = int.tryParse(raw);
+        return n != null && n > 0;
+      }
+
+      final history = await communityMeta(
+        'dataset_history',
+        positive: (raw) {
+          try {
+            final decoded = jsonDecode(raw);
+            return decoded is List && decoded.isNotEmpty;
+          } catch (_) {
+            return false;
+          }
+        },
+        neutral: (raw) => raw == '[]',
+      );
+      final nextRevision = await communityMeta(
+        'next_revision',
+        positive: advancedGeneration,
+        neutral: (raw) => raw == '1',
+      );
+      datasetExchangeCommunity = _combineEvidence({
+        'dataset_history': history,
+        'next_revision': nextRevision,
+      });
+
+      // 계약 4.3 sql.shared_leases: recognized 공유 lease면 present, 개인
+      // lease만 있으면 absent, 빈 표면 absent, 모르는 이름은 malformed.
+      try {
+        final rows = await db.query('leases', columns: ['name']);
+        if (rows.isEmpty) {
+          sharedLeases = _absent;
+        } else {
+          var shared = 0;
+          var personal = 0;
+          var unknown = false;
+          for (final r in rows) {
+            final name = r['name'];
+            if (name is! String) {
+              unknown = true;
+              continue;
+            }
+            if (_isSharedLease(name)) {
+              shared++;
+            } else if (_isPersonalLease(name)) {
+              personal++;
+            } else {
+              unknown = true;
+            }
+          }
+          if (unknown) {
+            sharedLeases = _malformed;
+          } else if (shared > 0) {
+            sharedLeases = BootstrapItem(BootstrapItemState.present, {
+              'shared': shared,
+              'personal': personal,
+            });
+          } else {
+            sharedLeases = _absent;
+          }
+        }
+      } catch (_) {
+        sharedLeases = _unreadable;
       }
     } catch (_) {
       // 파일을 열지 못하면 전부 unreadable이다(없음 아님).
@@ -325,7 +1084,9 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var personalDb = _unreadable;
   var personalOwner = _unreadable;
   var personalPending = _unreadable;
+  var personalRestart = _unreadable;
   var personalPhase = _unreadable;
+  var datasetExchangePersonal = _unreadable;
   try {
     final personalPath = await LocalDbService.getDbPath();
     final personalFile = File(personalPath);
@@ -347,11 +1108,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         });
         Database? pdb;
         try {
-          pdb = await openDatabase(
-            personalPath,
-            readOnly: true,
-            singleInstance: false,
-          );
+          pdb = await _openReadOnly(personalPath);
+          // 이후 await 사이에도 유효한 열린 핸들. 클로저 밖 직선 코드에서는
+          // non-null 지역 변수로 고정한다(promotion 유지용).
+          final personalDbOpen = pdb;
           // sync_meta 항목 하나씩 독립 판정. 조회 오류는 unreadable이지
           // absent가 아니다(catch가 null을 만들지 않는다).
           Future<BootstrapItem> syncMetaItem(
@@ -359,7 +1119,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
             bool emptyIsAbsent = false,
           }) async {
             try {
-              final rows = await pdb!.query(
+              final rows = await personalDbOpen.query(
                 'sync_meta',
                 columns: ['value'],
                 where: 'key = ?',
@@ -382,33 +1142,119 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           personalOwner = ownerItem.state == BootstrapItemState.present
               ? const BootstrapItem(BootstrapItemState.present)
               : ownerItem;
-          personalPending =
-              await syncMetaItem(LocalDbService.officialChangePendingKey);
+          personalPending = await syncMetaItem(
+            LocalDbService.officialChangePendingKey,
+          );
+          // 계약 4.3 personal.pending: positive는 nonempty, neutral은 absent
+          // only. 빈 문자열은 malformed다.
           if (personalPending.state == BootstrapItemState.present) {
-            personalPending = const BootstrapItem(BootstrapItemState.present);
+            personalPending = (personalPending.value as String).isEmpty
+                ? _malformed
+                : const BootstrapItem(BootstrapItemState.present);
           }
-          final phaseItem =
-              await syncMetaItem(LocalDbService.officialChangePhaseKey);
+          final restartItem = await syncMetaItem(
+            LocalDbService.officialRestartKey,
+          );
+          // 계약 4.3 personal.restart: 'true'만 positive, 'false'·없음은
+          // neutral(absent), 그 밖의 값은 malformed다.
+          if (restartItem.state != BootstrapItemState.present) {
+            personalRestart = restartItem;
+          } else {
+            final flag = restartItem.value as String;
+            personalRestart = flag == 'true'
+                ? const BootstrapItem(BootstrapItemState.present)
+                : (flag == 'false' ? _absent : _malformed);
+          }
+          final phaseItem = await syncMetaItem(
+            LocalDbService.officialChangePhaseKey,
+          );
           if (phaseItem.state != BootstrapItemState.present) {
             personalPhase = phaseItem;
+          } else if ((phaseItem.value as String).isEmpty) {
+            // 계약 4.3 personal.phase: valid nonempty — 빈 값은 malformed다.
+            personalPhase = _malformed;
           } else {
             try {
-              final phase = jsonDecode(phaseItem.value as String) as Map;
-              personalPhase = BootstrapItem(BootstrapItemState.present, {
-                'stage': phase['stage'],
-                'remote_disposition': phase['remote_disposition'],
-                'has_operation': phase['operation_id'] is String,
-                'has_target': phase['target'] is String,
-                'has_fence_change': phase['fence_change_id'] is String,
-              });
+              final phase = jsonDecode(phaseItem.value as String);
+              // valid nonempty phase/op/target: stage가 비어 있지 않은 객체.
+              if (phase is! Map ||
+                  phase['stage'] is! String ||
+                  (phase['stage'] as String).isEmpty) {
+                personalPhase = _malformed;
+              } else {
+                personalPhase = BootstrapItem(BootstrapItemState.present, {
+                  'stage': phase['stage'],
+                  'remote_disposition': phase['remote_disposition'],
+                  'has_operation': phase['operation_id'] is String,
+                  'has_target': phase['target'] is String,
+                  'has_fence_change': phase['fence_change_id'] is String,
+                });
+              }
             } catch (_) {
-              personalPhase = _unreadable;
+              personalPhase = _malformed;
             }
           }
+
+          // 계약 4.3 meta.dataset_exchange (개인 쪽).
+          // pc_import_current:*: 표시 있으면 positive, 빈 값은 malformed.
+          BootstrapItem pcImport;
+          try {
+            final rows = await personalDbOpen.rawQuery(
+              "SELECT key, value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
+            );
+            if (rows.isEmpty) {
+              pcImport = _absent;
+            } else {
+              var bad = false;
+              for (final r in rows) {
+                final v = r['value'];
+                if (v is! String || v.isEmpty) {
+                  bad = true;
+                  break;
+                }
+              }
+              pcImport = bad ? _malformed : _present;
+            }
+          } catch (_) {
+            pcImport = _unreadable;
+          }
+          // legacy_reset: JSON이면 positive, 빈 값·형식 위반은 malformed.
+          BootstrapItem legacyReset;
+          try {
+            final rows = await personalDbOpen.query(
+              'sync_meta',
+              columns: ['value'],
+              where: 'key = ?',
+              whereArgs: [LocalDbService.legacyResetMetaKey],
+            );
+            if (rows.isEmpty) {
+              legacyReset = _absent;
+            } else {
+              final raw = rows.single['value'];
+              if (raw is! String || raw.isEmpty) {
+                legacyReset = _malformed;
+              } else {
+                try {
+                  jsonDecode(raw);
+                  legacyReset = _present;
+                } catch (_) {
+                  legacyReset = _malformed;
+                }
+              }
+            }
+          } catch (_) {
+            legacyReset = _unreadable;
+          }
+          datasetExchangePersonal = _combineEvidence({
+            'pc_import_current': pcImport,
+            'legacy_reset': legacyReset,
+          });
         } catch (_) {
           personalOwner = _unreadable;
           personalPending = _unreadable;
+          personalRestart = _unreadable;
           personalPhase = _unreadable;
+          datasetExchangePersonal = _unreadable;
         } finally {
           final pending = pdb;
           if (pending != null) {
@@ -421,6 +1267,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     personalDb = _unreadable;
     personalOwner = _unreadable;
     personalPending = _unreadable;
+    personalRestart = _unreadable;
     personalPhase = _unreadable;
   }
 
@@ -440,8 +1287,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       } else if (stored < 0) {
         configurationRevision = _unreadable;
       } else {
-        configurationRevision =
-            BootstrapItem(BootstrapItemState.present, stored);
+        configurationRevision = BootstrapItem(
+          BootstrapItemState.present,
+          stored,
+        );
       }
     } catch (_) {
       configurationRevision = _unreadable;
@@ -449,12 +1298,12 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     try {
       prefsV10Migrated =
           prefs.containsKey(AppPrefsKeys.secureStorageV10Migrated)
-              ? const BootstrapItem(BootstrapItemState.present)
-              : _absent;
+          ? const BootstrapItem(BootstrapItemState.present)
+          : _absent;
       prefsV11Initialized =
           prefs.containsKey(AppPrefsKeys.secureStorageV11Initialized)
-              ? const BootstrapItem(BootstrapItemState.present)
-              : _absent;
+          ? const BootstrapItem(BootstrapItemState.present)
+          : _absent;
     } catch (_) {
       prefsV10Migrated = _unreadable;
       prefsV11Initialized = _unreadable;
@@ -465,19 +1314,274 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     prefsV11Initialized = _unreadable;
   }
 
+  // 계약 4.3 prefs.shared_access: 6키 묶음. 값은 키별 상태만 담는다.
+  // malformed > unreadable > present > absent 순으로 합친다.
+  var prefsSharedAccess = _unreadable;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final states = <String, String>{};
+    var sawMalformed = false;
+    var sawUnreadable = false;
+    var sawPresent = false;
+    void note(String key, BootstrapItem item) {
+      states[key] = item.state.name;
+      if (item.state == BootstrapItemState.malformed) {
+        sawMalformed = true;
+      } else if (item.state == BootstrapItemState.unreadable) {
+        sawUnreadable = true;
+      } else if (item.state == BootstrapItemState.present) {
+        sawPresent = true;
+      }
+    }
+
+    bool validJsonObject(Object? raw) {
+      if (raw is! String || raw.isEmpty) return false;
+      try {
+        return jsonDecode(raw) is Map;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // gate cache / processing identity: JSON 객체면 positive, 무효면 malformed.
+    for (final key in [
+      'community_gate_cache_v1',
+      'community_processing_identity_v1',
+    ]) {
+      final raw = prefs.get(key);
+      if (raw == null) {
+        note(key, _absent);
+      } else if (!validJsonObject(raw)) {
+        note(key, _malformed);
+      } else {
+        note(key, _present);
+      }
+    }
+    // access revision: 없음·'0' neutral, 그 밖 nonempty positive.
+    final revision = prefs.get('community_access_revision_v1');
+    if (revision == null || revision == '0') {
+      note('community_access_revision_v1', _absent);
+    } else if (revision is String && revision.isNotEmpty) {
+      note('community_access_revision_v1', _present);
+    } else {
+      note('community_access_revision_v1', _malformed);
+    }
+    // server consent lock: 없음·0 neutral, 양수 positive.
+    final lock = prefs.get('community_server_consent_lock');
+    if (lock == null || lock == 0) {
+      note('community_server_consent_lock', _absent);
+    } else if (lock is int && lock > 0) {
+      note('community_server_consent_lock', _present);
+    } else {
+      note('community_server_consent_lock', _malformed);
+    }
+    // client account lock: JSON 객체면 positive (scope·phone·server_name).
+    final clientLock = prefs.get('community_client_account_lock_v1');
+    if (clientLock == null) {
+      note('community_client_account_lock_v1', _absent);
+    } else if (!validJsonObject(clientLock)) {
+      note('community_client_account_lock_v1', _malformed);
+    } else {
+      note('community_client_account_lock_v1', _present);
+    }
+    // quarantine tombstone: true만 positive.
+    final quarantined = prefs.get(AppPrefsKeys.communityOwnerQuarantined);
+    if (quarantined == null || quarantined == false) {
+      note(AppPrefsKeys.communityOwnerQuarantined, _absent);
+    } else if (quarantined == true) {
+      note(AppPrefsKeys.communityOwnerQuarantined, _present);
+    } else {
+      note(AppPrefsKeys.communityOwnerQuarantined, _malformed);
+    }
+    if (sawMalformed) {
+      prefsSharedAccess = BootstrapItem(BootstrapItemState.malformed, states);
+    } else if (sawUnreadable) {
+      prefsSharedAccess = _unreadable;
+    } else if (sawPresent) {
+      prefsSharedAccess = BootstrapItem(BootstrapItemState.present, states);
+    } else {
+      prefsSharedAccess = _absent;
+    }
+  } catch (_) {
+    prefsSharedAccess = _unreadable;
+  }
+
   // auth와 같은 저장 옵션(공유 상수)으로 읽는다. namespace·옵션이 다르면
   // 있는 값을 없음으로 읽는다. 내용물은 돌려주지 않고 존재 여부만 본다.
+  // 키 없음만 absent, 빈 값은 malformed다 (계약 4.3 secure.session).
   var sessionKey = _unreadable;
+  var secureConsentHistory = _unreadable;
+  var secureSession = _unreadable;
+  var securePendingLogin = _unreadable;
+  var secureConsumedCallback = _unreadable;
+  var secureConnection = _unreadable;
+  var secureSessionWait = _unreadable;
+  var secureSessionRejected = _unreadable;
+  List<String> secureKeys = const [];
+  bool secureKeysOk = false;
   try {
-    final stored = await const FlutterSecureStorage(
+    const secure = FlutterSecureStorage(
       aOptions: appSecureStorageOptions,
       iOptions: appIosSecureStorageOptions,
-    ).read(key: CommunityAuthService.sessionKey);
+    );
+    final stored = await secure.read(key: CommunityAuthService.sessionKey);
     sessionKey = stored == null
         ? _absent
-        : const BootstrapItem(BootstrapItemState.present);
+        : (stored.isEmpty ? _malformed : _present);
+    // 원 raw read 전용: readAll로 한 번 읽는다. loader·recoverReadErrors·
+    // discard를 쓰지 않는다(읽는 것만으로 값을 지우면 안 된다).
+    final all = await secure.readAll();
+    secureKeys = all.keys.toList();
+    secureKeysOk = true;
+    bool validSlotObject(String raw, {bool requireScopeValue = false}) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) return false;
+        if (requireScopeValue) {
+          return decoded['scope'] is String && decoded.containsKey('value');
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    BootstrapItem singleSecure(String key) {
+      final raw = all[key];
+      if (raw == null) return _absent;
+      if (raw.isEmpty) return _malformed;
+      return _present;
+    }
+
+    secureSession = singleSecure(CommunityAuthService.sessionKey);
+    securePendingLogin = singleSecure(AppPrefsKeys.communityPendingLogin);
+    secureConsumedCallback = singleSecure(AppPrefsKeys.communityConsumedCallback);
+    // 'community_connection_v1' (CommunityGate.connectionStorageKey).
+    // gate 파일은 import하지 않는다(계약 고정 문자열, 무거운 의존 방지).
+    secureConnection = singleSecure('community_connection_v1');
+
+    BootstrapItem prefixFamily(
+      String prefix,
+      bool Function(String value) valid,
+    ) {
+      var count = 0;
+      for (final entry in all.entries) {
+        if (!entry.key.startsWith(prefix)) continue;
+        if (entry.value.isEmpty || !valid(entry.value)) return _malformed;
+        count++;
+      }
+      if (count == 0) return _absent;
+      return BootstrapItem(BootstrapItemState.present, {'slots': count});
+    }
+
+    secureConsentHistory = prefixFamily(
+      'community_consent_history_v1:',
+      (v) => validSlotObject(v),
+    );
+    secureSessionWait = prefixFamily(
+      'community_v3_session_wait_',
+      (v) => validSlotObject(v, requireScopeValue: true),
+    );
+    secureSessionRejected = prefixFamily(
+      'community_v3_session_rejected_',
+      (v) => validSlotObject(v, requireScopeValue: true),
+    );
   } catch (_) {
     sessionKey = _unreadable;
+    secureConsentHistory = _unreadable;
+    secureSession = _unreadable;
+    securePendingLogin = _unreadable;
+    secureConsumedCallback = _unreadable;
+    secureConnection = _unreadable;
+    secureSessionWait = _unreadable;
+    secureSessionRejected = _unreadable;
+  }
+
+  // 계약 4.3 file.exchange: 개인 DB 형제 exchange artefacts + 계정 변경
+  // 복구 artefacts. 어느 하나라도 있으면 present, 없으면 absent.
+  // 목록 실패는 unreadable이다(없음으로 치지 않는다).
+  // 자동 업그레이드 백업(`<db>.pre_v*.bak`)은 패턴이 달라서 닿지 않는다.
+  try {
+    final personalPath = await LocalDbService.getDbPath();
+    final sep = Platform.pathSeparator;
+    final parent = Directory(personalPath).parent;
+    final base = personalPath.split(sep).last;
+    var count = 0;
+    try {
+      for (final e in parent.listSync(followLinks: false)) {
+        final name = e.path.split(sep).last;
+        if (name == '$base.exchange.json' ||
+            name == '$base.exchange.json.tmp' ||
+            name.startsWith('$base.exchange-good-') ||
+            name.startsWith('$base.exchange-recovery')) {
+          count++;
+        }
+      }
+    } catch (_) {
+      throw const FileSystemException('교환 기록을 읽지 못했어요.');
+    }
+    try {
+      final root = await AccountRecoveryFiles.root();
+      if (await root.exists()) {
+        for (final e in root.listSync(followLinks: false, recursive: true)) {
+          if (e is File) count++;
+        }
+      }
+    } catch (_) {
+      throw const FileSystemException('교환 기록을 읽지 못했어요.');
+    }
+    fileExchange = count > 0
+        ? BootstrapItem(BootstrapItemState.present, {'artifacts': count})
+        : _absent;
+  } catch (_) {
+    fileExchange = _unreadable;
+  }
+
+  // dataset 교환 묶음 합치기(community + 개인).
+  datasetExchange = _combineEvidence({
+    'community': datasetExchangeCommunity,
+    'personal': datasetExchangePersonal,
+  });
+
+  // 계약 4.3 inventory.unclassified: 알려진 집합에 배정되지 않은 잔여가
+  // 하나라도 있으면 malformed(UNKNOWN = reject), 하나도 없으면 absent.
+  // 카탈로그·secure 목록 조회 실패는 unreadable이다.
+  // 값은 표 이름 목록과 개수만 담는다(secure 키 이름은 개수만).
+  try {
+    if (!communityCatalogOk || !secureKeysOk) {
+      throw const FileSystemException('목록을 읽지 못했어요.');
+    }
+    final unknownTables = [
+      for (final t in communityTables)
+        if (!_knownCommunityTables.contains(t)) t,
+    ];
+    final unknownMeta = [
+      for (final k in communityMetaKeys)
+        if (!_knownCommunityMetaKeys.contains(k) &&
+            !_knownCommunityMetaPrefixes.any(k.startsWith))
+          k,
+    ];
+    var unknownSecure = 0;
+    for (final k in secureKeys) {
+      if (!k.startsWith('community_')) continue;
+      if (_knownSecureKeys.contains(k)) continue;
+      if (_knownSecurePrefixes.any(k.startsWith)) continue;
+      unknownSecure++;
+    }
+    if (unknownTables.isNotEmpty ||
+        unknownMeta.isNotEmpty ||
+        unknownSecure > 0) {
+      inventoryUnclassified = BootstrapItem(BootstrapItemState.malformed, {
+        'tables': unknownTables,
+        'meta': unknownMeta.length,
+        'secure': unknownSecure,
+      });
+    } else {
+      inventoryUnclassified = _absent;
+    }
+  } catch (_) {
+    inventoryUnclassified = _unreadable;
   }
 
   final valuesForStamp = {
@@ -490,9 +1594,26 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     'local_dataset': localDatasetId.values,
     'context': context.values,
     'shared_change_record': sharedChangeRecord.values,
+    'creation_receipt': creationReceipt.values,
+    'activation_trace': activationTrace.values,
+    'current_generation_trace': currentGenerationTrace.values,
+    'secure_consent_history': secureConsentHistory.values,
+    'secure_session': secureSession.values,
+    'secure_pending_login': securePendingLogin.values,
+    'secure_consumed_callback': secureConsumedCallback.values,
+    'secure_connection': secureConnection.values,
+    'secure_session_wait': secureSessionWait.values,
+    'secure_session_rejected': secureSessionRejected.values,
+    'prefs_shared_access': prefsSharedAccess.values,
+    'meta_access': metaAccess.values,
+    'file_exchange': fileExchange.values,
+    'shared_leases': sharedLeases.values,
+    'dataset_exchange': datasetExchange.values,
+    'inventory_unclassified': inventoryUnclassified.values,
     'personal_db': personalDb.values,
     'personal_owner': personalOwner.values,
     'personal_pending': personalPending.values,
+    'personal_restart': personalRestart.values,
     'personal_phase': personalPhase.values,
     'configuration_revision': configurationRevision.values,
     'prefs_v10': prefsV10Migrated.values,
@@ -513,9 +1634,26 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     localDatasetId: localDatasetId,
     context: context,
     sharedChangeRecord: sharedChangeRecord,
+    creationReceipt: creationReceipt,
+    activationTrace: activationTrace,
+    currentGenerationTrace: currentGenerationTrace,
+    secureConsentHistory: secureConsentHistory,
+    secureSession: secureSession,
+    securePendingLogin: securePendingLogin,
+    secureConsumedCallback: secureConsumedCallback,
+    secureConnection: secureConnection,
+    secureSessionWait: secureSessionWait,
+    secureSessionRejected: secureSessionRejected,
+    prefsSharedAccess: prefsSharedAccess,
+    metaAccess: metaAccess,
+    fileExchange: fileExchange,
+    sharedLeases: sharedLeases,
+    datasetExchange: datasetExchange,
+    inventoryUnclassified: inventoryUnclassified,
     personalDb: personalDb,
     personalOwner: personalOwner,
     personalPending: personalPending,
+    personalRestart: personalRestart,
     personalPhase: personalPhase,
     configurationRevision: configurationRevision,
     prefsV10Migrated: prefsV10Migrated,

@@ -42,32 +42,96 @@ internal fun canonical(v: Any?): String = when(v) {
 }
 
 /** Short control-only SQLite transactions. No community DB, engine or WM call here. */
-internal class CampaignLedger(
+internal class CampaignLedger private constructor(
     internal val db: SQLiteDatabase,
     val processEpoch: String,
     private val elapsed: () -> Long,
     private val wall: () -> Long,
-    private val ownerValid: () -> Boolean = { true },
+    private val ownerValid: () -> Boolean,
+    private val recoverySeed:RecoveryPlan?,
 ) {
+    constructor(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean={true}):this(db,processEpoch,elapsed,wall,ownerValid,null)
     private var fault=false
+    // ENGINE-ORPHAN afterCommit frames (one per nested tx); declared before init (init runs tx).
+    private val actionFrames=java.util.ArrayDeque<MutableList<()->Unit>>()
+    private var mutationRevision=0L
+    private val progressFrames=java.util.ArrayDeque<MutableSet<String>>()
+    @Synchronized internal fun <T> callbackAdmission(body:()->T):T {checkOwner();return body()}
+    internal fun callbackMutationRevision():Long=mutationRevision // ledger monitor required
     private var originalRequest:JSONObject?=null
     internal fun v2CapacityWait()=listOf("operation_receipt","participant","permit","barrier").any {count(it)>=20000}
     private val receiptPressure:Boolean get()=count("operation_receipt")>=20000
     companion object {
+        internal fun forRecoveryStage(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean,plan:RecoveryPlan):CampaignLedger {
+            if(!ownerValid())throw ControlError("Fault")
+            require(plan.phase==RecoveryJournalPhase.ARCHIVED && plan.origin==RecoveryOrigin.CONTROL && plan.continuity!=null)
+            return CampaignLedger(db,processEpoch,elapsed,wall,ownerValid,plan)
+        }
+        /** Shared value validator; recovery reads the same rules without constructing/migrating a ledger. */
+        internal fun validateStoredRecord(table:String,r:JSONObject):JSONObject {
+            val states=when(table) {
+                "participant"->setOf("Reserved","Running","Revoking","Fenced","Ended")
+                "permit"->setOf("Granted","InUse","Closed")
+                "barrier"->setOf("Held","Stale","Released")
+                else->null
+            }
+            if(states!=null && r.text("state") !in states)throw ControlError("Fault")
+            if(table=="barrier") {
+                if(!r.has("origin"))r.put("origin","unknown")
+                if(r.text("origin") !in setOf("native_db_reset","ordinary_owner","unknown"))throw ControlError("Fault")
+                if(!r.has("actualReleaseConfirmed"))r.put("actualReleaseConfirmed",false)
+                r.flag("actualReleaseConfirmed")
+            }
+            if(table=="participant") {
+                r.flag("covered")
+                if(r.has("originalEndConfirmed") && r.flag("originalEndConfirmed") && r.text("state")!="Ended")throw ControlError("Fault")
+            }
+            if(table=="permit") {
+                if(r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
+                if(r.has("originalCloseConfirmed") && r.flag("originalCloseConfirmed") && r.text("state")!="Closed")throw ControlError("Fault")
+                if(r.has("entered")) {
+                    val entered=r.flag("entered")
+                    if((r.text("state")=="Granted" && entered) || (r.text("state")=="InUse" && !entered))throw ControlError("Fault")
+                }
+            }
+            return r
+        }
+        /** Null in production. Observation-only crash cuts, never a recovery policy. */
+        internal var creationStepForTest:((String)->Unit)?=null
         val tables=listOf("request_stream","request_producer","request_head","pending_outcome","control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
         val methods=setOf("beginBootstrap","bootstrapDbVerified","bootstrapActualEnd","enterOrCoalesceDriver","reserveUnit","enterUnit","heartbeat","revoke","end","beginWrite","enterWrite","abandonWrite","actualTxnEnd","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","closeProtected","dbResetBegin","dbResetComplete","dbResetObserved","finishDriverWithoutPlan","status","processIncarnation","laneSnapshot")
         private val units=setOf("U-M2","U-N","U-R","U-C.recv","U-C.local","U-G")
     }
     init {
         db.execSQL("PRAGMA synchronous=FULL")
+        creationStepForTest?.invoke("synchronous")
         tx {
-            tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)") }
+            tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)");creationStepForTest?.invoke("table_$it") }
             var c=get("control","1")
+            val hadControl=c!=null
             if(c==null) {
-                c=obj("schemaVersion" to 1,"ledgerEpoch" to uuid(),"nextSeq" to 1L,"barrierGeneration" to 0L,
+                c=obj("schemaVersion" to 1,"ledgerEpoch" to (recoverySeed?.candidateEpoch ?: uuid()),"nextSeq" to 1L,"barrierGeneration" to 0L,
                     "resetState" to "Ready")
             }
+            recoverySeed?.let {seed ->
+                val facts=seed.continuity ?: throw ControlError("Unsupported")
+                if(seed.origin!=RecoveryOrigin.CONTROL)throw ControlError("Unsupported")
+                if(c.has("recoveryCandidate")) {
+                    val stamp=c.getJSONObject("recoveryCandidate")
+                    if(c.text("ledgerEpoch")!=seed.candidateEpoch || stamp.text("recoveryId")!=seed.recoveryId)throw ControlError("Fault")
+                }else {
+                    if(hadControl)throw ControlError("Fault")
+                    // Only the owned, unpublished stage constructor supplies this seed.
+                    // Source approval and canonical publication are separate coordinator steps.
+                    c.put("ledgerEpoch",seed.candidateEpoch).put("resetState",facts.resetState)
+                    if(facts.bound==null)c.remove("boundDbUuid") else c.put("boundDbUuid",facts.bound)
+                    if(facts.resetTarget==null)c.remove("resetTargetUuid") else c.put("resetTargetUuid",facts.resetTarget)
+                    c.put("recoveryGatePhase","awaiting_source")
+                    c.put("recoveryCandidate",obj("format" to 1,"recoveryId" to seed.recoveryId,"candidateEpoch" to seed.candidateEpoch,"origin" to seed.origin.wire,"oldLedgerEpoch" to facts.ledgerEpoch))
+                }
+            }
             if(c.number("schemaVersion") !in 1L..2L) throw ControlError("Fault")
+            if(hadControl && c.number("schemaVersion")==1L && !c.has("legacyRowFingerprint"))c.put("legacyRowFingerprint",legacyRowFingerprint(c))
             c.put("previousSchema",c.number("schemaVersion")).put("schemaVersion",2)
             c.put("processEpoch",processEpoch).put("health","Recovering").remove("bootstrap")
             c.remove("activeDriver"); c.remove("planner")
@@ -79,14 +143,35 @@ internal class CampaignLedger(
             for(table in listOf("participant","permit","barrier","operation_receipt","evaluation_event","request_stream","request_producer","request_head")) db.delete(table,null,null)
             for(key in listOf("evaluationReqSeq","evaluationDoneSeq","evaluationScheduledThrough","evaluationDueMs","controlRetryCount"))c.remove(key)
             c.put("campaignFeatureRetired",true)
+            creationStepForTest?.invoke("control_before_write")
             put("control","1",c)
+            creationStepForTest?.invoke("control_after_write")
         }
+        creationStepForTest?.invoke("creation_committed")
     }
     internal val v2 by lazy {CampaignControlV2(this)}
+    /** D244 CREATION-SCOPE §5.1: immutable first-open record of a schemaVersion-1 row,
+     * written in the same tx as the upgrade. The shape is evaluated after removing the
+     * v2.7.5 process-life keys, exactly as v2.7.5 init removes them on its next open
+     * (v2.7.5 CampaignLedger.kt:58-59); bound/verified/target keys still make shape other.
+     * neverBoundAtFirstOpen covers the key/state conditions; business counts are recorded
+     * separately and both are required by the status recheck. */
+    private fun legacyRowFingerprint(c:JSONObject):JSONObject {
+        return legacyRowFingerprintFor(c,mapOf("intent" to count("intent"),"delivery" to count("delivery"),"unit_retry" to count("unit_retry")))
+    }
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
-    internal fun v2Delete(table:String,id:String) {db.delete(table,"id=?",arrayOf(id))}
+    internal fun v2Delete(table:String,id:String) {
+        val previous=if(table in setOf("participant","permit","barrier","request_stream"))get(table,id) else null
+        if(db.delete(table,"id=?",arrayOf(id))>0) {
+            mutationRevision=inc(mutationRevision)
+            previous?.let {progressRoot(if(table=="request_stream")id else it.optString("rootId"))}
+        }
+    }
+    internal fun progressRoot(root:String) {if(root.isNotEmpty() && progressFrames.isNotEmpty())progressFrames.last.add(root)}
     internal fun v2Count(table:String)=count(table)
+    /** ENGINE-ORPHAN §5: does any row of [table] still belong to [engine]? (inside the caller's transaction) */
+    internal fun v2AnyForEngine(table:String,engine:String)=all(table).any {it.optString("engineId")==engine}
     @Synchronized internal fun <T> v2Transaction(body:()->T):T {checkOwner();return tx {expire();body()}}
     /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
     internal fun v2Execute(method:String,payload:JSONObject,engine:String,handle:JSONObject):JSONObject {
@@ -119,6 +204,7 @@ internal class CampaignLedger(
         return listOf("participant","permit","barrier").all {table ->all(table).none {it.optString("engineId")==a.engineId}}
     }
     internal fun v2Collect() {
+        releaseQuiescentInternalStops()
         if(listOf("participant","permit","barrier").all {count(it)==0L})return
         val refs=mutableSetOf<String>()
         fun collect(value:Any?) {
@@ -132,34 +218,41 @@ internal class CampaignLedger(
         all("operation_receipt").forEach {collect(it.opt("refs"));collect(it.opt("result"))}
         val c=control();listOf("activeDriver").forEach {c.optString(it).takeIf(String::isNotEmpty)?.let(refs::add)}
         val permits=all("permit")
-        permits.filter {it.text("state")=="Closed" && it.text("id") !in refs}.forEach {v2Delete("permit",it.text("id"))}
+        permits.filter {it.text("state")=="Closed" && it.opt("originalCloseConfirmed")==true && it.text("id") !in refs}.forEach {v2Delete("permit",it.text("id"))}
         val remainingPermits=all("permit")
-        all("barrier").filter {b -> b.text("state")=="Released" && b.text("id") !in refs && remainingPermits.none {it.optString("barrierId")==b.text("id")}}.forEach {v2Delete("barrier",it.text("id"))}
+        all("barrier").filter {b -> b.text("state")=="Released" && b.optBoolean("actualReleaseConfirmed",false) && b.text("id") !in refs && remainingPermits.none {it.optString("barrierId")==b.text("id")}}.forEach {v2Delete("barrier",it.text("id"))}
         val participants=all("participant").associateBy {it.text("id")}.toMutableMap()
         var changed=true
         while(changed) {
             changed=false
             val terminal=participants.values.filter {p ->
-                p.text("state")=="Ended" && p.text("id") !in refs &&
+                p.text("state")=="Ended" && p.opt("originalEndConfirmed")==true && p.text("id") !in refs &&
                     participants.values.none {it.optString("parentHandle")==p.text("id")} &&
                     remainingPermits.none {it.optString("holderHandle")==p.text("id")}
             }
             terminal.forEach {p ->v2Delete("participant",p.text("id"));participants.remove(p.text("id"));changed=true}
         }
     }
+    /** Only our native-origin stop can be confirmed without its issuing consumer.
+     * Reads are ledger-owned data only: never acquire a session monitor here. */
+    private fun releaseQuiescentInternalStops() {
+        val candidates=all("barrier").filter {it.optString("origin","unknown")=="native_db_reset" && !it.optBoolean("actualReleaseConfirmed",false)}
+        if(candidates.isEmpty())return
+        if(all("participant").any {it.text("state") !in setOf("Ended","Fenced")} || openPermits().isNotEmpty() || v2.hasUncertainNativeControl())return
+        for(b in candidates)put("barrier",b.text("id"),b.put("state","Released").put("actualReleaseConfirmed",true))
+        // Deliberately no writes to resetState, boundDbUuid or resetTargetUuid.
+    }
+    @Synchronized internal fun recoveryLiveObservation() {
+        checkOwner();val c=control()
+        if(c.number("schemaVersion") !in 1L..2L || c.text("resetState") !in setOf("Ready","InProgress"))throw ControlError("Fault")
+        requireRecoveryUuid(c.text("ledgerEpoch"))
+    }
+    @Synchronized internal fun nativeCollectionFault() {fault=true}
     private fun inc(v:Long):Long { if(v==Long.MAX_VALUE) throw ControlError("Fault"); return v+1 }
     private fun stored(table:String,raw:String):JSONObject {
         try {
             val r=JSONObject(raw)
-            val states=when(table) {
-                "participant"->setOf("Reserved","Running","Revoking","Fenced","Ended")
-                "permit"->setOf("Granted","InUse","Closed")
-                "barrier"->setOf("Held","Stale","Released")
-                else->null
-            }
-            if(states!=null && r.text("state") !in states)throw ControlError("Fault")
-            if(table=="participant")r.flag("covered")
-            if(table=="permit" && r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
+            validateStoredRecord(table,r)
             return r
         }catch(e:Exception){fault=true;throw ControlError("Fault")}
     }
@@ -171,17 +264,39 @@ internal class CampaignLedger(
         if(get(table,id)==null && count(table)>=20000) {
             if(count(table)>=20000)throw ControlError("CapacityWait")
         }
+        val prior=if(table in setOf("participant","permit","barrier"))get(table,id) else null
         val cv=android.content.ContentValues().apply { put("id",id);put("body",v.toString()) }
         db.insertWithOnConflict(table,null,cv,SQLiteDatabase.CONFLICT_REPLACE).also { if(it<0) throw ControlError("Fault") }
+        mutationRevision=inc(mutationRevision)
+        if(prior!=null && ((prior.opt("state")!=v.opt("state") && v.optString("state") in setOf("Ended","Closed","Released","Fenced")) ||
+            (prior.opt("originalEndConfirmed")!=true && v.opt("originalEndConfirmed")==true) ||
+            (prior.opt("originalCloseConfirmed")!=true && v.opt("originalCloseConfirmed")==true) ||
+            (prior.opt("actualReleaseConfirmed")!=true && v.opt("actualReleaseConfirmed")==true)))progressRoot(v.optString("rootId"))
     }
     private fun control()=get("control","1") ?: throw ControlError("Fault")
     private fun save(c:JSONObject)=put("control","1",c)
+    /** ENGINE-ORPHAN: process-memory gate updates that must follow ONLY a committed ledger change. */
+    private fun afterCommit(action:()->Unit) {actionFrames.last().add(action)}
     private fun <T> tx(body:()->T):T {
         db.beginTransaction()
-        try { val r=body();db.setTransactionSuccessful();return r }
+        val hints=linkedSetOf<String>();progressFrames.addLast(hints);var successful=false
+        val actions=mutableListOf<()->Unit>();actionFrames.addLast(actions)
+        try { val r=body();db.setTransactionSuccessful();successful=true;return r }
         catch(e:ControlError) {if(e.code=="Fault")fault=true;throw e}
         catch(e:Exception) {fault=true;throw ControlError("Fault")}
-        finally { try {db.endTransaction()}catch(e:Exception){fault=true;throw ControlError("Fault")} }
+        finally {
+            try {db.endTransaction()}catch(e:Exception){successful=false;fault=true;throw ControlError("Fault")}
+            finally {
+                check(progressFrames.removeLast()===hints)
+                check(actionFrames.removeLast()===actions)
+                if(successful) {
+                    if(progressFrames.isNotEmpty())progressFrames.last.addAll(hints)
+                    else hints.forEach {v2.progressAfterCommit(it)}
+                    // ENGINE-ORPHAN afterCommit: nested frames hand up; only the outermost commit runs them.
+                    if(actionFrames.isNotEmpty())actionFrames.last.addAll(actions) else actions.forEach {it()}
+                }
+            }
+        }
     }
     private fun checkOwner() { if(!ownerValid()) { fault=true;throw ControlError("Fault") }; if(fault) throw ControlError("Fault") }
     @Synchronized fun observe(engine:String):JSONObject {
@@ -257,20 +372,36 @@ internal class CampaignLedger(
     }
     private fun reserve(engine:String,dbUuid:String,unit:String,parent:String?,covered:Boolean):JSONObject {
         val id=uuid();val p=obj("id" to id,"engineId" to engine,"processEpoch" to processEpoch,"dbUuid" to dbUuid,
-            "unit" to unit,"parentHandle" to parent,"covered" to covered,"state" to "Reserved")
+            "unit" to unit,"parentHandle" to parent,"covered" to covered,"state" to "Reserved","originalEndConfirmed" to false)
         bindOriginal(p);put("participant",id,p);return p
     }
-    private fun closePermit(p:JSONObject) { put("permit",p.text("id"),p.put("state","Closed"));p.optString("holderHandle").takeIf {it.isNotEmpty()}?.let {fenceAfterClose(it)} }
+    private fun closePermit(p:JSONObject,original:Boolean=false) {
+        // Native entry is not a semantic body-run proof. Retain it solely to
+        // distinguish an unused auto-close from an actual entered SQL end.
+        when(p.text("state")){"Granted"->p.put("entered",false);"InUse"->p.put("entered",true)}
+        p.put("state","Closed")
+        if(original)p.put("originalCloseConfirmed",true)
+        put("permit",p.text("id"),p);p.optString("holderHandle").takeIf {it.isNotEmpty()}?.let {fenceAfterClose(it)}
+    }
     private fun canEnd(p:JSONObject)=openPermits(p.text("id")).isEmpty() && children(p.text("id")).isEmpty()
     private fun endRow(p:JSONObject,reason:String) {
-        put("participant",p.text("id"),p.put("state","Ended").put("endReason",reason));clearSlots(p.text("id"))
+        // Only the original authenticated ordinary end path calls this helper.
+        // Native suppression/revocation records Ended independently and cannot
+        // acknowledge the original consumer's preparation/children cleanup.
+        put("participant",p.text("id"),p.put("state","Ended").put("endReason",reason).put("originalEndConfirmed",true));clearSlots(p.text("id"))
 
     }
     private fun execute(m:String,a:JSONObject,e:String,c:JSONObject):JSONObject {
         if(m=="beginBootstrap") {
             if(c.text("health")!="Recovering") throw ControlError("InvalidTransition")
-            if(c.has("bootstrap")) return result("Busy")
+            c.optJSONObject("bootstrap")?.let {held ->
+                // ENGINE-ORPHAN DetachedBootstrapDrained: only a sealed original scope whose every bootstrap-bound
+                // storage lease was actually released. Busy otherwise; time/retries/this request never release it.
+                if(!bootstrapGate.drainedOrphan(held.text("id"),held.text("engineId")))return result("Busy")
+                c.remove("bootstrap");afterCommit {bootstrapGate.forget(held.text("id"));bootstrapWaiters.rowRemoved(held.text("id"))}
+            }
             val b=bindOriginal(obj("id" to uuid(),"engineId" to e));c.put("bootstrap",b);save(c)
+            afterCommit {bootstrapGate.granted(b.text("id"),e)}
             return result("Granted",true,"capability" to b.text("id"))
         }
         if(m=="bootstrapActualEnd") {
@@ -286,7 +417,7 @@ internal class CampaignLedger(
                 if(b.text("engineId")!=e)throw ControlError("Foreign")
                 originalRequest?.let {if(b.optString("consumerOwner")!=it.text("consumerOwner") || b.optString("producer")!=it.text("producer"))throw ControlError("IntentOwnerMismatch")}
             }
-            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c)}
+            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability);bootstrapWaiters.rowRemoved(capability)}}
             return result("Ended")
         }
         if(m=="bootstrapDbVerified") {
@@ -304,6 +435,7 @@ internal class CampaignLedger(
             if(c.text("resetState")!="Ready" && c.has("resetTargetUuid") && c.text("resetTargetUuid")!=dbUuid)throw ControlError("StorageWait")
             c.put("bootstrapVerified",obj("engineId" to e,"requestId" to a.text("requestId"),"capability" to a.text("capability"),"dbUuid" to dbUuid))
             c.put("boundDbUuid",dbUuid).put("resetState","Ready").put("health","Ready");c.remove("bootstrap");c.remove("resetTargetUuid");save(c)
+            afterCommit {bootstrapGate.forget(b.text("id"));bootstrapWaiters.rowRemoved(b.text("id"))}
             return snapshot(e)
         }
         ready(c, m in setOf("end","heartbeat","revoke","actualTxnEnd","abandonWrite","closeProtected","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","dbResetBegin","dbResetComplete","dbResetObserved","finishDriverWithoutPlan"))
@@ -333,26 +465,27 @@ internal class CampaignLedger(
                 result(if(cancel && p.text("state")=="Running")"Revoking" else p.text("state"),false,"cancelRequested" to cancel)
             }
             "revoke" -> {val p=participant(a,e);revokeRow(p);result(get("participant",p.text("id"))!!.text("state"))}
-            "end" -> {val p=participant(a,e);if(p.text("state")=="Ended")result("Ended") else if(!canEnd(p)) result("Busy") else {endRow(p,if(p.text("state")=="Reserved")"never_entered" else "actual_end");result("Ended")}}
+            "end" -> {val p=participant(a,e);if(!canEnd(p)) result("Busy") else {endRow(p,when(p.text("state")){"Reserved"->"never_entered";"Ended"->p.optString("endReason","actual_end");else->"actual_end"});result("Ended")}}
             "beginWrite" -> {
                 val p=participant(a,e);bound(a,c)
                 if(stopped() || p.text("state")!="Running" || !p.flag("covered") || p.text("dbUuid")!=a.text("dbUuid"))return result("Stopped")
-                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"holderHandle" to p.text("id"),"dbUuid" to p.text("dbUuid"),"kind" to "business_write","state" to "Granted")));result("Granted",false,"permitId" to id)
+                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"holderHandle" to p.text("id"),"dbUuid" to p.text("dbUuid"),"kind" to "business_write","state" to "Granted","entered" to false,"originalCloseConfirmed" to false)));result("Granted",false,"permitId" to id)
             }
             "enterWrite","enterProtected" -> {
                 val p=permit(a,e);val business=p.text("kind")=="business_write"
                 if(business!=(m=="enterWrite"))invalid()
                 if(p.text("state")!="Granted")return result(if(p.text("state")=="InUse")"AlreadyEntered" else "Closed")
                 val ok=if(business) !stopped() && c.text("resetState")=="Ready" && get("participant",p.text("holderHandle"))?.optString("state")=="Running" && p.text("dbUuid")==c.text("boundDbUuid") else {
-                    val b=get("barrier",p.text("barrierId"));b?.optString("state")=="Held" && b.optString("engineId")==e && b.number("generation")==p.number("generation") && p.text("dbUuid")==c.text("boundDbUuid")
+                    val b=get("barrier",p.text("barrierId"));(c.text("resetState")=="Ready" || p.text("kind")=="db_reset") && b?.optString("state")=="Held" && b.optString("engineId")==e && b.number("generation")==p.number("generation") && p.text("dbUuid")==c.text("boundDbUuid")
                 }
-                if(!ok) {closePermit(p);result("Closed")} else {put("permit",p.text("id"),p.put("state","InUse"));result("InUse",true)}
+                if(!ok) {closePermit(p);result("Closed")} else {put("permit",p.text("id"),p.put("state","InUse").put("entered",true));result("InUse",true)}
             }
             "actualTxnEnd","closeProtected","abandonWrite" -> {
                 val p=permit(a,e);val state=p.text("state")
                 if((p.text("kind")=="business_write")!=(m!="closeProtected"))invalid()
-                if(state=="Closed")result("Closed") else if((m=="abandonWrite" && state!="Granted") || (m!="abandonWrite" && state!="InUse"))throw ControlError("InvalidTransition")
-                else {closePermit(p);result("Closed")}
+                val entered=when(state){"Granted"->false;"InUse"->true;"Closed"->p.opt("entered") as? Boolean ?: throw ControlError("UnknownDisposition");else->throw ControlError("Fault")}
+                if((m=="abandonWrite" && entered) || (m=="actualTxnEnd" && !entered))throw ControlError("InvalidTransition")
+                closePermit(p,original=true);result("Closed")
             }
             "acquireStop" -> {
                 val owner=a.text("ownerId");val ttl=a.number("ttlMs");if(ttl !in 1000..300000)invalid()
@@ -363,7 +496,7 @@ internal class CampaignLedger(
                 }
                 old?.let {put("barrier",it.text("id"),it.put("state","Released"))}
                 val id=uuid();val gen=inc(c.number("barrierGeneration"));c.put("barrierGeneration",gen);save(c)
-                val b=obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to owner,"generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+ttl)
+                val b=obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to owner,"generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+ttl,"origin" to "ordinary_owner","actualReleaseConfirmed" to false)
                 bindOriginal(b)
                 put("barrier",id,b);all("participant").forEach {revokeRow(it)}
                 result("Held",false,"barrierId" to id,"generation" to gen,"deadlineElapsedMs" to b.number("deadlineElapsedMs"))
@@ -374,9 +507,8 @@ internal class CampaignLedger(
             }
             "releaseStop" -> {
                 val b=barrierOwned(a,e,false)
-                if(b.text("state")=="Released")return result("Released")
                 if(openPermits(protection=true).any {it.optString("barrierId")==b.text("id")}) result("Busy") else {
-                    put("barrier",b.text("id"),b.put("state","Released"));result("Released")
+                    put("barrier",b.text("id"),b.put("state","Released").put("actualReleaseConfirmed",true));result("Released")
                 }
             }
             "drain" -> {val b=barrierOwned(a,e,false);result(if(b.text("state")=="Held")drained() else "NotHeld")}
@@ -386,7 +518,7 @@ internal class CampaignLedger(
                 if(c.text("resetState")!="Ready" && kind!="db_reset")throw ControlError("StorageWait")
                 if(openPermits(protection=true).isNotEmpty())return result("Busy")
                 val d=drained();if(d!="Drained" && !(kind=="community_prepare" && d=="DrainedFenced"))return result("Busy")
-                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"dbUuid" to a.text("dbUuid"),"barrierId" to b.text("id"),"generation" to b.number("generation"),"kind" to kind,"state" to "Granted")));result("Granted",false,"permitId" to id)
+                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"dbUuid" to a.text("dbUuid"),"barrierId" to b.text("id"),"generation" to b.number("generation"),"kind" to kind,"state" to "Granted","entered" to false,"originalCloseConfirmed" to false)));result("Granted",false,"permitId" to id)
             }
             "dbResetBegin","dbResetComplete" -> {
                 val p=permit(a,e);if(p.text("state")!="InUse" || p.text("kind")!="db_reset")throw ControlError("InvalidTransition")
@@ -406,23 +538,25 @@ internal class CampaignLedger(
             }
             "dbResetObserved" -> {
                 val p=participant(a,e)
-                if(p.text("state") in setOf("Ended","Fenced","Revoking"))return result(p.text("state"))
-                if(p.text("state")=="Reserved") {revokeRow(p);return result("Ended")}
+                if(p.text("state")=="Ended")return result("Ended")
+                // Validate the still-owned original DB before recording any observation,
+                // including Fenced/Revoking/Reserved. An old DB cannot re-fence a new binding.
                 if(p.text("dbUuid")!=c.text("boundDbUuid"))throw ControlError("Stale")
                 if(!a.isNull("observedDbUuid") && a.text("observedDbUuid")==c.text("boundDbUuid"))return result(p.text("state"))
                 c.put("resetState","InProgress");save(c)
                 if(!stopped()) {
                     val id=uuid();val gen=inc(c.number("barrierGeneration"));c.put("barrierGeneration",gen);save(c)
-                    put("barrier",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to "db_reset_observed","generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+30000)))
+                    put("barrier",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to "db_reset_observed","generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+30000,"origin" to "native_db_reset","actualReleaseConfirmed" to false)))
                 }
-                all("participant").forEach {revokeRow(it)};result("Stopped")
+                val neverEntered=p.text("state")=="Reserved"
+                all("participant").forEach {revokeRow(it)}
+                result(if(neverEntered)"Ended" else "Stopped")
             }
             "finishDriverWithoutPlan" -> {
                 val p=participant(a,e);if(p.text("unit")!="driver")invalid()
                 val outcome=a.text("outcome");if(outcome !in setOf("stopped","failed","yield"))invalid()
-                if(p.text("state")=="Ended")result("Ended")
-                else if(!a.flag("resourcesEnded") || !canEnd(p))result("Busy")
-                else {endRow(p,if(p.text("state")=="Reserved")"never_entered" else outcome);result("Ended")}
+                if(!a.flag("resourcesEnded") || !canEnd(p))result("Busy")
+                else {endRow(p,when(p.text("state")){"Reserved"->"never_entered";"Ended"->p.optString("endReason",outcome);else->outcome});result("Ended")}
             }
             else -> throw ControlError("Unsupported")
         }
@@ -431,6 +565,26 @@ internal class CampaignLedger(
         val c=control()
         val b=c.optJSONObject("bootstrap")
         if(c.text("health")=="Recovering" && b?.optString("engineId")==engine) {c.remove("bootstrap");save(c)}
+    } }
+    /** ENGINE-ORPHAN 4.1 waiters of THIS ledger: woken only from committed bootstrap-row removals. */
+    internal val bootstrapWaiters=BootstrapAvailabilityWaiters()
+    /** Check the CURRENT row and register in the same ledger critical section (no lost transition). */
+    @Synchronized internal fun registerBootstrapWaiter(session:NativeCompletionSession,waiterId:String,generation:Long,delivery:BootstrapAvailabilityWaiters.Delivery):JSONObject? {
+        checkOwner()
+        return tx {
+            val b=control().optJSONObject("bootstrap")
+            val releasedNow=b==null || b.optString("engineId")==session.engineId || bootstrapGate.drainedOrphan(b.text("id"),b.text("engineId"))
+            bootstrapWaiters.register(session,waiterId,generation,b?.optString("id"),releasedNow,delivery)
+        }
+    }
+    /** ENGINE-ORPHAN gate of THIS ledger (process memory). Storage reaches it through ControlBootstrapIo. */
+    internal val bootstrapGate=BootstrapIoGate {engine,capability ->detachedBootstrapDrained(engine,capability);v2.sourceLostDispositionFor(engine)}
+    /** Native DetachedBootstrapDrained: exact original row CAS after actual rundown. Not bootstrapActualEnd: no
+     * request/receipt/ACK is created for the dead consumer and bound/reset/auth data is never written. */
+    @Synchronized internal fun detachedBootstrapDrained(engine:String,capability:String) {checkOwner();tx {
+        val c=control();val b=c.optJSONObject("bootstrap")
+        if(c.text("health")=="Recovering" && b!=null && b.optString("id")==capability && b.optString("engineId")==engine &&
+            bootstrapGate.drainedOrphan(capability,engine)) {c.remove("bootstrap");save(c);afterCommit {bootstrapGate.forget(capability);bootstrapWaiters.rowRemoved(capability)}}
     } }
     @Synchronized fun detached(engine:String) { checkOwner();tx { all("participant").filter {it.optString("engineId")==engine}.forEach {revokeRow(it)} } }
 }

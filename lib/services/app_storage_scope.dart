@@ -3,9 +3,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Compile-time flavor, never a user/server-controlled runtime setting.
 const bool isStagingBuild = appFlavor == 'staging';
+/// The secure-storage namespace of this build (null = plugin default). The native recovery channel clears and
+/// lists exactly this namespace's plugin files.
+const String? appSecureStorageNamespace = isStagingBuild ? 'staging' : null;
 const AndroidOptions appSecureStorageOptions = AndroidOptions(
   resetOnError: false,
-  storageNamespace: isStagingBuild ? 'staging' : null,
+  storageNamespace: appSecureStorageNamespace,
 );
 
 // Match the private DB policy: defer work until the first device unlock.

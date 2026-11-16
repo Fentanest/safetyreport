@@ -25,6 +25,7 @@ import 'package:safetyreport/services/notification_background.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/default_community_store.dart';
 
 const _channelName = 'com.fentanest.mysafetyreport/permissions';
 
@@ -70,6 +71,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('notif-entry-');
     await databaseFactory.setDatabasesPath(dir.path);
+    await prepareDefaultCommunityStore();
     await _resetPersonalDb();
     try {
       await CommunityStore.closeForTest('${dir.path}/community.db');
@@ -149,7 +151,7 @@ void main() {
   test('revoked user still drains personally', () async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppPrefsKeys.sharingSelected, true);
-    final store = await CommunityStore.open(
+    final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );

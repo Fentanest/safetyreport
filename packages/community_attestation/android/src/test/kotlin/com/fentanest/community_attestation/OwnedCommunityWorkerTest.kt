@@ -88,6 +88,33 @@ class OwnedCommunityWorkerTest {
         created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready,id,revision,"closed"))
         assertTrue(result.get(10,TimeUnit.SECONDS) is ListenableWorker.Result.Success);assertEquals(1,created.destroyed)
     }
+    @Test fun actualEightMinuteDeadlineKeepsOriginalEngineForUnassignedCancelAck()=stoppedUnassigned(false)
+    @Test fun actualOnStoppedKeepsOriginalEngineForUnassignedCancelAck()=stoppedUnassigned(true)
+    @Suppress("UNCHECKED_CAST") private fun stoppedUnassigned(onStopped:Boolean) {
+        val (worker,result)=start();val channel="com.fentanest.mysafetyreport/campaign_control_v2"
+        fun invoke(method:String,args:JSONObject)=JSONObject(created.messenger.invoke(channel,method,codec(args) as Map<String,Any?>))
+        val status=invoke("status",obj("protocol" to 2));val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
+        val issue=obj("protocol" to 2,"ledgerEpoch" to status.text("ledgerEpoch"),"processEpoch" to status.text("processEpoch"),"rootId" to status.text("rootId"),
+            "producer" to "dartRoot","producerCapability" to status.get("producerCapability"),"intentOrdinal" to 1L,"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to "work")
+        val ticket=invoke("issueIntentTicket",issue).getJSONObject("ticket")
+        if(onStopped)worker.onStopped() else shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(8))
+        val stopped=java.util.concurrent.CompletableFuture<Boolean>();created.session.submit {stopped.complete(created.session.closing)}
+        assertTrue(stopped.get(10,TimeUnit.SECONDS));assertTrue(created.session.root!!.admissionClosed);assertFalse(created.session.detached);assertEquals(0,created.destroyed)
+        // The issue reply may have been lost before the native stop callback.
+        assertEquals(canonical(ticket),canonical(invoke("issueIntentTicket",issue).getJSONObject("ticket")))
+        try {invoke("stageRequest",obj("ticket" to ticket,"expectedNext" to 1L,"command" to obj("businessMethod" to "beginBootstrap","payload" to JSONObject())));fail()}catch(e:FlutterException){assertEquals("CompletionPending",e.code)}
+        val cancelled=invoke("cancelUnaccepted",obj("ticket" to ticket,"unassignedPhase" to "cancel"))
+        assertEquals("Cancelled",cancelled.text("disposition"));assertFalse(cancelled.flag("grant"));assertEquals(0,created.destroyed)
+        assertTrue(created.session.nativeControlSnapshot().getJSONObject("producers").getJSONObject("dartRoot").getJSONObject("work").flag("pendingCancel"))
+        invoke("cancelUnaccepted",obj("ticket" to ticket,"unassignedPhase" to "ack"))
+        val binding=ready["controlBinding"] as Map<*,*>;val id=uuid();val revision=8L
+        val notice=obj("protocol" to 2,"ledgerEpoch" to binding["ledgerEpoch"],"processEpoch" to binding["processEpoch"],"rootId" to binding["rootId"],"generation" to binding["generation"],
+            "producer" to "dartRoot","producerCapability" to binding["producerCapability"],"sessionId" to created.session.sessionId,"completionId" to id,"ownerRevision" to revision)
+        assertEquals("OwnedScopeClosed",invoke("finishOwnedScope",notice).text("disposition"))
+        created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready,id,revision,"closed"))
+        assertEquals(1,created.destroyed);assertTrue(created.messenger.lastReplyPrecededDestroy);assertEquals(0,ledger.v2Count("request_stream"));assertEquals(0,ledger.v2Count("request_producer"))
+        result.cancel(true) // WM result itself was never treated as a join/teardown proof.
+    }
     private fun initializeWorkManager() {
         androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app,Configuration.Builder().setExecutor(androidx.work.testing.SynchronousExecutor()).setTaskExecutor(androidx.work.testing.SynchronousExecutor()).build())
     }
@@ -166,11 +193,13 @@ class OwnedCommunityWorkerTest {
     }
     private class Messenger:BinaryMessenger {
         val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
+        private val progress=TestCompletionReceiver()
         var replied=false;var lastReplyPrecededDestroy=false
         override fun send(channel:String,message:ByteBuffer?){fail()}
-        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){fail()}
+        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){progress.receive(message,callback)}
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
         @Suppress("UNCHECKED_CAST") fun invoke(channel:String,method:String,args:Map<String,Any?>?):Map<String,Any?> {
+            progress.remember(method,args)
             val input=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,args));input.flip();val responses=LinkedBlockingQueue<ByteBuffer>();replied=false
             handlers.getValue(channel).onMessage(input) {reply ->reply!!.flip();replied=true;responses.add(reply)}
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)

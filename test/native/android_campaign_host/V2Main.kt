@@ -13,16 +13,18 @@ object CampaignV2Host {
         val directory=File(args[0]).also {it.mkdirs()};var now=1000000L
         val state=CampaignHostStorage(File(directory,"android-control.db").path) {now}
         var golden:CampaignV2GoldenDriver?=null
+        val progress=CompletionHostPort({state.session},{println(it.toString());System.out.flush()},true)
         try {
-            generateSequence(::readLine).forEach {line ->
+            progress.commands().forEach {c ->
                 var lifecycle=false
                 val response=try {
-                    val c=JSONObject(line);require(!c.has("expect"))
+                    require(!c.has("expect"))
                     val op=if(c.optString("method").startsWith("worker."))c.getString("method") else c.optString("op")
                     when(op) {
                         "new_session"->{state.newSession(c.text("kind"),c.optString("task").takeIf {it.isNotEmpty()});state.snapshot()}
                         "use_session"->{state.useSession(c.text("sessionId"));state.snapshot()}
                         "currentSession","current_session","snapshot"->state.snapshot()
+                        "stop_admission"->state.serial {state.session.stopAdmission();state.snapshot()}
                         "worker.ready","worker_ready"->{
                             lifecycle=true
                             val args=c.opt("args") ?: JSONObject.NULL
@@ -69,7 +71,7 @@ object CampaignV2Host {
                 }catch(e:Exception) {val code=(e as? ControlError)?.code ?: "Fault";controlV2ErrorEnvelope(code,lifecycle)}
                 println(response.toString());System.out.flush()
             }
-        }finally {golden?.close();state.close()}
+        }finally {progress.close();golden?.close();state.close()}
     }
 }
 
@@ -78,7 +80,7 @@ private class CampaignHostStorage(private val path:String,private val now:()->Lo
     private var current:CampaignLedger?=null
     private val sessions=linkedMapOf<String,NativeCompletionSession>()
     private val tasks=mutableMapOf<String,String>()
-    var session=NativeCompletionSession.engine()
+    @Volatile var session=NativeCompletionSession.engine()
         private set
     init {sessions[session.sessionId]=session}
     val initialized get()=current!=null
@@ -120,7 +122,8 @@ private class CampaignHostStorage(private val path:String,private val now:()->Lo
         }else null
         return obj("initialized" to initialized,"controlFilePresent" to File(path).exists(),"rows" to rows(),"lanes" to lanes,
             "currentSession" to session.describe(),"controlBinding" to session.currentBinding(),"scopeClosed" to session.scopeClosed,
-            "activeSessionCount" to sessions.size,"rootCount" to if(initialized)ledger.v2Count("request_stream") else null)
+            "activeSessionCount" to sessions.size,"rootCount" to if(initialized)ledger.v2Count("request_stream") else null,
+            "controlState" to session.nativeControlSnapshot())
     }
     fun restart(){close();session=NativeCompletionSession.engine();sessions[session.sessionId]=session}
     override fun close(){sessions.values.forEach {it.serial.shutdownNow()};sessions.clear();tasks.clear();opened?.close();opened=null;current=null}

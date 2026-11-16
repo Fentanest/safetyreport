@@ -1,4 +1,10 @@
 import '../community/sharing/sharing_status.dart';
+import '../community/sharing/sharing_assembly.dart' show SharingScope;
+import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/community_assembly.dart';
+import '../community/gate/community_gate.dart';
+import '../providers/report_provider.dart';
+import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
@@ -119,7 +125,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
     }
     final uploader = await buildDefaultUploader(
       gate: CommunityWiring.gateCheck(),
-      sharing:sharing,
+      sharing: sharing,
     );
     final status = await uploader.uploadStatus();
     return CommunityPanelData(
@@ -158,7 +164,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
 Future<String> runCommunityUploadNow({SharingStatusService? sharing}) async {
   final uploader = await buildDefaultUploader(
     gate: CommunityWiring.gateCheck(),
-    sharing:sharing,
+    sharing: sharing,
   );
   return uploadRunMessage(await uploader.requestCommunityUpload('manual'));
 }
@@ -166,7 +172,7 @@ Future<String> runCommunityUploadNow({SharingStatusService? sharing}) async {
 Future<String> runCommunityReshareNow({SharingStatusService? sharing}) async {
   final uploader = await buildDefaultUploader(
     gate: CommunityWiring.gateCheck(),
-    sharing:sharing,
+    sharing: sharing,
   );
   return uploadRunMessage(await uploader.requestReshare());
 }
@@ -225,17 +231,47 @@ String uploadErrorText(String? code) {
   return '공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
 }
 
+/// 공유 카드가 쓰는 공유 판정. 비어 있을 수 없다(검수 2회차 P3): 이 isolate에 판정
+/// 서비스가 없으면 사유를 가진 값을 넘겨, 카드가 버튼을 조용히 막지 않고 사유를 보인다.
+sealed class UploadPanelSharing {
+  const UploadPanelSharing();
+
+  /// 이 isolate에 설치된 판정 서비스. 없으면(앱 시작 때 공유 저장소를 열지 못함) 사유 값.
+  factory UploadPanelSharing.installed() {
+    final service = SharingScope.service;
+    return service == null
+        ? const UploadPanelSharingUnavailable()
+        : UploadPanelSharingReady(service);
+  }
+}
+
+final class UploadPanelSharingReady extends UploadPanelSharing {
+  const UploadPanelSharingReady(this.service);
+  final SharingStatusService service;
+}
+
+/// 판정 서비스가 설치되지 않았다(앱 시작 때 공용 저장소를 열지 못함). '다시 보내기'를 누르면
+/// 앱 안에서 저장소를 다시 열어 시작과 같은 조립을 하고 이어서 보낸다(검수 3회차 P2).
+final class UploadPanelSharingUnavailable extends UploadPanelSharing {
+  const UploadPanelSharingUnavailable();
+}
+
 /// 필터 바 아래에 두는 접이식 카드 호스트 (스스로 로드·새로고침).
 class CommunityUploadPanelHost extends StatefulWidget {
   const CommunityUploadPanelHost({
     super.key,
     this.serverClient,
-    this.sharing,
+    required this.sharing,
     this.loader = loadCommunityPanelData,
+    this.recover,
   });
 
   final CommunityServerUploadClient? serverClient;
-  final SharingStatusService? sharing;
+  final UploadPanelSharing sharing;
+
+  /// 앱 안 회복. 비우면 제품 회복([CommunityAssembly.recoverInApp] — 앱의 게이트·공유 작업
+  /// 시작을 쓴다). 시험은 이 인자로 회복 결과를 넣는다.
+  final Future<CommunityRecovery> Function(BuildContext context)? recover;
   final Future<CommunityPanelData> Function({
     CommunityServerUploadClient? serverClient,
   })
@@ -280,10 +316,118 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     return _running || active.contains(data.rawBackfill?['state']);
   }
 
+  /// 지금 판정. 처음엔 위젯 값, 앱 안 회복 뒤에는 설치된 값을 다시 읽는다.
+  late UploadPanelSharing _sharing = widget.sharing;
+
+  @override
+  void didUpdateWidget(covariant CommunityUploadPanelHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sharing != widget.sharing) _sharing = widget.sharing;
+  }
+
+  /// 업로드 쪽 기존 계약(`buildDefaultUploader`의 선택 인자)에 넘기는 값. 그 계약의
+  /// 선택형은 UPLOAD 갈래 소유라 여기서는 형을 그대로 옮긴다.
+  SharingStatusService? get _serviceForUploader => switch (_sharing) {
+    UploadPanelSharingReady(:final service) => service,
+    UploadPanelSharingUnavailable() => null,
+  };
+
+  Future<CommunityRecovery> _recover() {
+    final override = widget.recover;
+    if (override != null) return override(context);
+    return CommunityAssembly.recoverInApp(
+      gate: context.read<CommunityGate>(),
+      startSharingWork: context.read<ReportProvider>().startSharingWork,
+    );
+  }
+
+  /// '신고 내용 다시 보내기'. 판정이 없으면 앱 안에서 회복해 이어서 보낸다. 회복하지 못하면
+  /// 실제 상태를 보인다(재시작을 처방하지 않는다). 보내기 실패도 보인다.
+  Future<void> _retryRaw() async {
+    if (_sharing is UploadPanelSharingUnavailable) {
+      setState(() {
+        _running = true;
+        _notice = null;
+      });
+      final CommunityRecovery recovery;
+      try {
+        recovery = await _recover();
+      } catch (error) {
+        // 회복 중간 단계가 실패했다. 회복은 되풀이할 수 있으므로(남은 단계를 잇는다) 다시 누르면
+        // 이어서 준비한다. 원래 오류 종류는 진단에 남긴다.
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'community_recovery_failed',
+          error: error,
+        );
+        if (mounted) {
+          setState(() {
+            _running = false;
+            _notice =
+                '공유 기능을 준비하다 멈췄어요. 신고 내용은 그대로예요. 다시 누르면 이어서 준비해요. '
+                "계속되면 설정의 '버그 제보하기'로 알려 주세요.";
+          });
+        }
+        return;
+      } finally {
+        if (mounted) setState(() => _running = false);
+      }
+      if (!mounted) return;
+      switch (recovery) {
+        case CommunityRecovered():
+          setState(() => _sharing = UploadPanelSharing.installed());
+        case CommunityStoreStillUnavailable():
+          setState(
+            () => _notice =
+                '휴대폰 안의 공유 저장소를 열지 못했어요. 신고 내용은 그대로예요. '
+                "문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+          );
+          return;
+        case CommunityRecoveryGateStorePresent():
+          setState(
+            () => _notice =
+                '공유 기능을 다시 준비하지 못했어요. 신고 내용은 그대로예요. '
+                "문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+          );
+          return;
+      }
+    }
+    switch (_sharing) {
+      case UploadPanelSharingUnavailable():
+        // 회복했다고 했는데 설치된 판정이 없다: 조립 결과와 맞지 않는 상태를 드러낸다.
+        throw StateError('sharing_not_installed_after_recovery');
+      case UploadPanelSharingReady(:final service):
+        setState(() {
+          _running = true;
+          _notice = null;
+        });
+        try {
+          await RawBackfillRuntime.retry(sharing: service);
+        } catch (error) {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.error,
+            code: 'raw_backfill_retry_failed',
+            error: error,
+          );
+          if (mounted) {
+            setState(() => _notice = '신고 내용을 다시 보내지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+          }
+        } finally {
+          if (mounted) setState(() => _running = false);
+        }
+        await _reload();
+    }
+  }
+
   Future<void> _reload() async {
     final data = await (widget.loader == loadCommunityPanelData
-          ? loadCommunityPanelData(serverClient:widget.serverClient,sharing:widget.sharing)
-          : widget.loader(serverClient: widget.serverClient));
+        ? loadCommunityPanelData(
+            serverClient: widget.serverClient,
+            sharing: _serviceForUploader,
+          )
+        : widget.loader(serverClient: widget.serverClient));
     if (!mounted) return;
     setState(() => _data = data);
     _refresh?.cancel();
@@ -303,7 +447,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
         await widget.serverClient!.run();
         result = runMessage('requested');
       } else {
-        result = await runCommunityUploadNow(sharing:widget.sharing);
+        result = await runCommunityUploadNow(sharing: _serviceForUploader);
       }
       if (!mounted) return;
       setState(() => _notice = result);
@@ -328,13 +472,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
           running: _running,
           notice: _notice,
           onUploadNow: _uploadNow,
-          // 원문 보충 다시 시도는 공유 판정 서비스가 있을 때만 누를 수 있다.
-          onRetryRaw: widget.sharing == null
-              ? null
-              : () async {
-                  await RawBackfillRuntime.retry(sharing: widget.sharing!);
-                  await _reload();
-                },
+          onRetryRaw: () => unawaited(_retryRaw()),
         ),
       ],
     );

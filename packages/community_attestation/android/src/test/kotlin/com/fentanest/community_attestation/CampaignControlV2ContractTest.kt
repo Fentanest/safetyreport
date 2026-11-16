@@ -37,6 +37,16 @@ class CampaignControlV2ContractTest {
         }
         assertEquals(2,tickets.size)
     }
+    /** The native copy of x-sourceEvidenceRules (incl. coverage.catalogSha256, which the pinned native audit
+     * stores and NativeRecoveryAudit.intake() requires) must equal the contract, and the contract hash must be the
+     * actual catalog file hash. A stale copy makes every audit pinned under the contract hash unusable. */
+    @Test fun nativeSourceEvidenceRulesEqualContractAndActualCatalog() {
+        val rules=asset("schema.json").getJSONObject("x-sourceEvidenceRules")
+        assertEquals(canonical(rules),canonical(controlV2SourceEvidenceRules))
+        val catalog=File(folder(),rules.getJSONObject("coverage").getString("catalogFile")).readBytes()
+        assertEquals(MessageDigest.getInstance("SHA-256").digest(catalog).joinToString("") {"%02x".format(it)},
+            controlV2SourceEvidenceRules.getJSONObject("coverage").getString("catalogSha256"))
+    }
     @Test fun exactMethodsAndSlots() {
         val s=asset("schema.json")
         assertEquals(24,s.getJSONObject("x-businessMethods").length())

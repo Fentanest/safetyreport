@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_ENGINE_ORPHAN_CREATION_SCOPE'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -98,12 +98,25 @@ legacy_row = old_defs['observationReply']['properties'].pop('legacyRow')
 assert legacy_row['anyOf'] == [{'const': 'v275_never_bound'}, {'type': 'null'}]
 assert 'legacyRow' not in old_defs['observationReply']['required']
 assert asset_digest(old_defs['observationReply']) == baseline['changedDefinitions']['observationReply']['originalSha256']
-# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence).
+# optlink-4.9: the error enum gains only 'Busy' (awaitBootstrapAvailability W3 fence) and, by correction E6,
+# 'BootstrapRequired' (native's ordinary-get refusal while a never-bound/recovery-pending family waits for observe).
 codes = old_defs['error']['properties']['code']['enum']
-assert codes[-1] == 'Busy' and codes.count('Busy') == 1
+assert codes[-2:] == ['Busy', 'BootstrapRequired'] and codes.count('Busy') == 1 and codes.count('BootstrapRequired') == 1
+assert schema['x-errors'] == codes
+codes.pop()
 codes.pop()
 assert asset_digest(old_defs['error']) == baseline['changedDefinitions']['error']['originalSha256']
 assert validator.is_valid({'code': 'Busy', 'accepted': None, 'retryable': False})
+assert validator.is_valid({'code': 'BootstrapRequired', 'accepted': None, 'retryable': False})
+# E8 (D271): a D228 adoption's final source phase is the PUBLISHED adoption record; original_creation stays activated.
+legacy_evidence = next(b for b in schema['$defs']['recoverySourceEvidence']['oneOf']
+                       if b['properties']['kind'].get('const') == 'legacy_empty_exception_D228')
+assert legacy_evidence['properties']['phase']['enum'] == ['eligible_input', 'published']
+pending = next(b for b in schema['$defs']['args_recoverControl']['oneOf']
+               if b['properties']['action'].get('const') == 'pendingResolved')
+final_rules = {r['if']['properties']['kind']['const']: r['then']['properties']['phase']['const']
+               for r in pending['properties']['sourceEvidence']['allOf'][1:]}
+assert final_rules == {'original_creation': 'activated', 'legacy_empty_exception_D228': 'published'}, final_rules
 assert schema['x-engineOrphan']['waiter']['busyRetryable'] is False  # B1: re-observe own slot, never timer-retry
 assert schema['x-engineOrphan']['d244']['wireKind'] == schema['x-engineOrphan']['d246']['wireKind'] == 'legacy_empty_exception_D228'
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
@@ -423,6 +436,14 @@ for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'R
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()
+# optlink-4.9.1: L1 is resolved by ENGINE-ORPHAN §5 (D236/D240); no machine-read marker may still call it open.
+for _section in ['x-unassignedTicketCancellation','x-originalCleanupConfirmation']:
+    assert schema[_section]['L1'].startswith('RESOLVED by ENGINE-ORPHAN.md §5'), _section
+_schema_text=json.dumps(schema,ensure_ascii=False)
+assert 'L1 unresolved' not in _schema_text and 'L1 stays unresolved' not in _schema_text
+# L1 resolution covers ONLY bootstrap-only roots; completion/result-delivery roots keep their obligation.
+for _text in [schema['x-completionProgress']['termination'], schema['x-completionProgress']['terminalResultDelivery']['retention']]:
+    assert 'ONLY positively covered bootstrap-only roots' in _text and 'keeps its pending obligation' in _text
 rpc_methods = {o['properties']['method']['const'] for o in schema['$defs']['rpc']['oneOf']}
 assert not rpc_methods & {'bootstrapIoStart', 'bootstrapIoEnd', 'engineGone', 'orphanClaim'}
 for name in ['bootstrapIoStart', 'engineGone']:

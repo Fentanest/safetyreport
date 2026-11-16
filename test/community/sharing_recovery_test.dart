@@ -19,8 +19,11 @@ import 'package:safetyreport/services/official_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+
 import 'fake_account.dart';
 import '../support/auth_protocol_adapter.dart';
+import '../support/default_community_store.dart';
 class _FakeGate extends CommunityGate {
   _FakeGate({required super.accountClient, super.store})
     : super(
@@ -34,8 +37,21 @@ class _FakeGate extends CommunityGate {
   bool personal = true;
   CommunityAccountStatus? cannedStatus;
 
+  /// 막혔을 때의 게이트 상태(기본: 서버 동의 없음).
+  String blockedState = 'consent_required';
+
+  /// 비일시적 쓰기 연결 실패 code(없으면 null).
+  String? writerBlock;
+
   @override
   bool get canEnter => enter;
+
+  @override
+  GateState get state =>
+      GateState(state: enter ? 'ok' : blockedState, canEnter: enter);
+
+  @override
+  String? get writerConnectionBlockCode => writerBlock;
 
   @override
   bool get personalAllowed => personal;
@@ -43,8 +59,11 @@ class _FakeGate extends CommunityGate {
   @override
   CommunityAccountStatus? get lastStatus => cannedStatus;
 
+  bool readFails = false;
+
   @override
   Future<bool> refreshAfterChange() async {
+    if (readFails) return false;
     cannedStatus ??= CommunityAccountStatus.parse(statusJson());
     return true;
   }
@@ -115,9 +134,10 @@ void main() {
     SharingScope.install(SharingStatusService());
     personalDir = await Directory.systemTemp.createTemp('recovery-personal-');
     await databaseFactory.setDatabasesPath(personalDir.path);
+    await prepareDefaultCommunityStore();
     await _resetPersonalDb();
     dir = await Directory.systemTemp.createTemp('recovery-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -252,9 +272,48 @@ void main() {
     });
 
     test('confirm without server consent needs consent', () async {
-      // 가짜 gate는 canEnter가 false이므로 서버 재확인에서 멈춘다.
+      // 가짜 gate는 서버 동의 없음(consent_required)으로 막혀 있다.
       final outcome = await doConfirm();
       expect(outcome, SharingRecoveryOutcome.needsConsent);
+      expect(starts, isEmpty);
+    });
+
+    // 막힌 이유를 하나로 합치지 않는다: 동의 외의 막힘은 그 이유를, 서버를 못 읽으면 다시
+    // 확인을, 쓰기 연결이 막혔으면 동의가 유효해도 시작하지 않고 그 이유를 돌려준다.
+    test('a gate blocked for another reason returns that reason', () async {
+      gate.blockedState = 'official_account_taken';
+      expect(
+        await doConfirm(),
+        const SharingRecoveryBlocked('official_account_taken'),
+      );
+      expect(starts, isEmpty);
+    });
+
+    test('an unread server check asks to check again', () async {
+      gate.readFails = true;
+      expect(await doConfirm(), SharingRecoveryOutcome.checkFailed);
+      expect(starts, isEmpty);
+    });
+
+    test('a blocked upload connection is not reported as started even with '
+        'valid consent', () async {
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      gate.writerBlock = 'official_account_required';
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+      expect(await doConfirm(), SharingRecoveryOutcome.needsOfficialLogin);
+      expect(starts, isEmpty, reason: '연결이 없으면 공유를 시작했다고 끝내지 않는다');
+      expect(
+        lines.where((l) => l.contains('"code":"sharing_recovery_blocked"')),
+        hasLength(1),
+      );
+      gate.writerBlock = 'writer_conflict';
+      expect(
+        await doConfirm(),
+        const SharingRecoveryBlocked('writer_conflict'),
+      );
       expect(starts, isEmpty);
     });
 

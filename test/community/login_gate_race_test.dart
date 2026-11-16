@@ -31,7 +31,7 @@ void main() {
           '$mode/$initial/$point healthy upstream + resumed must not create cooldown',
           () async {
             final dir = await Directory.systemTemp.createTemp('gate-race-');
-            final store = await CommunityStore.open(
+            final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
               path: '${dir.path}/community.db',
               factory: databaseFactoryFfi,
             );

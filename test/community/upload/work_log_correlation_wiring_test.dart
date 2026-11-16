@@ -150,7 +150,7 @@ void main() {
       return null;
     });
     dir = await Directory.systemTemp.createTemp('m4c-wiring-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await store.setContext(ctx());
     await store.setMeta('local_dataset_id', 'local-1');

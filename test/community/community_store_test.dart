@@ -26,13 +26,13 @@ void main() {
       await bad.close();
       try {
         await expectLater(
-          CommunityStore.open(path: path, factory: databaseFactoryFfi),
+          CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi),
           throwsFormatException,
         );
         final repair = await databaseFactoryFfi.openDatabase(path);
         await repair.delete('meta');
         await repair.close();
-        final recovered = await CommunityStore.open(
+        final recovered = await CommunityStore.open(scopeRoot: '$path.scope', 
           path: path,
           factory: databaseFactoryFfi,
         );
@@ -71,7 +71,7 @@ void main() {
     setUp(() async {
       tmp = await Directory.systemTemp.createTemp('community_store_test');
       path = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
     });
 
     tearDown(() async {
@@ -151,7 +151,7 @@ void main() {
           raw.execute("INSERT INTO upload_runs(run_id, trigger, started_at, result) VALUES ('x','recovery','t','cooldown')"),
           throwsA(anything), reason: 'v1 은 새 결과 코드를 받지 않는다(재생성이 필요한 이유)');
       await raw.close();
-      store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
       expect(await store.meta('schema_version'), '5');
       expect(await store.localDatasetId(), 'ds-1');
       final row = (await store.db.rawQuery('SELECT * FROM outbox')).single;

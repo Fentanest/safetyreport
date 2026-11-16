@@ -27,7 +27,7 @@ void main(){
   setUpSecureStorage();SharedPreferences.setMockInitialValues({});
   final dir=await Directory.systemTemp.createTemp('notif84-probe-');
   final path='${dir.path}/community.db';
-  final store=await CommunityStore.open(path:path,factory:databaseFactoryFfiNoIsolate);
+  final store=await CommunityStore.open(scopeRoot: '$path.scope', path:path,factory:databaseFactoryFfiNoIsolate);
   final cfg=testAuthConfig();final cloud=CloudAvailability(store,cfg.supabaseUrl);CloudAvailability.shared=cloud;
   var requests=0;
   final gate=CommunityGate(checkDataOwner:ownerOk,config:cfg,auth:StubAuthService()..setPhase(CommunityAccountPhase.connected),store:store,

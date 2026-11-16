@@ -512,8 +512,7 @@ class _CommunityServerAccountCardState extends State<CommunityServerAccountCard>
             ),
             const SizedBox(height: 8),
             Text(
-              '다시 연결해도 새 계정을 확인하기 전까지 지금 연결은 그대로예요. '
-              '카카오 로그아웃은 서버 설정 화면에서 할 수 있어요. 로그아웃하면 서버에 저장된 신고가 지워져요.',
+              '다시 연결해도 새 계정을 확인하기 전까지 지금 연결은 그대로예요.',
               style: TextStyle(color: muted, fontSize: 12, height: 1.4),
             ),
           ] else

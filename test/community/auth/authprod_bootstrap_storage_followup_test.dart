@@ -107,7 +107,7 @@ void main() {
       expect(opens, 2);
       expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
 
-      f.store = await CommunityStore.open(
+      f.store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path,
         factory: databaseFactoryFfi,
       );

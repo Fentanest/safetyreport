@@ -93,7 +93,7 @@ void main() {
     PathProviderPlatform.instance = _TempPaths(dir.path);
     await LocalDbService.closeDb();
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -133,7 +133,6 @@ void main() {
         communityStore: store,
         retryFile: SyncEngine.retryFileForTest!,
         projectNamespace: 'fold209',
-        captureActive: true,
       );
 
   Future<List<String>> queue() async {

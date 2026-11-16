@@ -157,6 +157,26 @@ fun alias(path: Path) {
 """, 'NewPathWriter.kt');
     expect(checkAllowList(uses, []), hasLength(4));
   });
+  test('copyRecursively (call, import alias, reference) is a native file mutation', () {
+    // Gap reported by the Kotlin file-boundary review (present since 9a1b6b24): a recursive tree copy writes
+    // files outside app_file_storage just like copyTo.
+    final uses = nativeFileWriteUses("""
+import kotlin.io.copyRecursively as cloneTree
+fun copy(from: File, to: File) {
+  from.copyRecursively(to, overwrite = true)
+  cloneTree(from, to)
+  val reference = File::copyRecursively
+}
+""", 'TreeCopy.kt');
+    // The call, the aliased import (reported at the import line, as for other aliases) and the reference.
+    expect(uses.map((u) => u.operation).toSet(), {
+      'copyRecursively',
+      'import:copyRecursively',
+      'reference:copyRecursively',
+    });
+    expect(uses.every((u) => u.isMutation), isTrue);
+    expect(checkAllowList(uses, []), hasLength(3));
+  });
   test('native argument-taking filesystem deletes remain mutations', () {
     final uses = nativeFileWriteUses("""
 fun remove(path: java.nio.file.Path) {
@@ -194,12 +214,22 @@ fun read(db: android.database.sqlite.SQLiteDatabase) {
     expect(source, contains('ensureExportsDirectory()'));
   });
   test(
-    'CampaignLedger five deletes are typed SQL, shadowed receivers stay guarded',
+    'CampaignLedger deletes are all typed SQL row deletes, shadowed receivers stay guarded',
     () {
       const path =
           'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt';
       final uses = nativeFileWriteUses(File(path).readAsStringSync(), path);
-      expect(uses.where((u) => u.operation == 'delete'), hasLength(5));
+      final deletes = uses.where((u) => u.operation == 'delete').toList();
+      // Exact current sites: the reset loop over SQL tables and the generic
+      // v2Delete(table,id) row delete (control v2 path 11e34072). The Kotlin
+      // ledger lane removed the delivery, intent and two unit_retry deletes
+      // together with the retired campaign products (integration 9f2ccb9a).
+      // Every one is db.delete(...) on a SQL table; a new site must be
+      // reviewed here, never a file delete.
+      expect(deletes, hasLength(2));
+      for (final use in deletes) {
+        expect(use.code, contains('db.delete('), reason: 'line ${use.line}');
+      }
       expect(uses.every((u) => !u.isMutation), isTrue);
       final mutants = nativeFileWriteUses("""
 import android.database.sqlite.SQLiteDatabase

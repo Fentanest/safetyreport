@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import '../support/community_test_scope.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -19,6 +20,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('onboarding_db_');
     await databaseFactory.setDatabasesPath(dir.path);
+    // 명시 주입(강제 복원): 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
+    await useCommunityScopeRoot(dir);
   });
   tearDown(() async {
     await LocalDbService.closeDb();
@@ -37,7 +40,7 @@ void main() {
       expect(await LocalDbService.adoptOwnerIfEmpty('920001'), 'ok');
       expect(await LocalDbService.dbOwner(), '920001');
       expect(await LocalDbService.checkOwner('920002'), 'mismatch');
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       expect(
         await store.meta('schema_version'),
         '$communityStoreSchemaVersion',

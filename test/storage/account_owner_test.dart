@@ -147,10 +147,10 @@ void main() {
       'value': '불수용',
       'updated_at': 1,
     });
-    final store = await CommunityStore.open();
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     final dataset = await store.localDatasetId();
     expect(await _count('reports'), 3);
-    final info = await LocalDbService.wipeReportData('kakao_logout');
+    final info = await LocalDbService.wipeReportData('kakao_logout', scopeRoot: '${dir.path}/scope');
     expect(await store.localDatasetId(), isNot(dataset), reason: '지운 자료의 공유 대기 사본이 다음 계정으로 가지 않게 먼저 선회전');
     expect(await _count('reports'), 0);
     expect(await _count('report_override'), 0);
@@ -174,7 +174,7 @@ void main() {
     expect(await LocalDbService.adoptOwnerIfEmpty('910002'), 'quarantined');
     expect(await LocalDbService.dbOwner(), isNull);
     expect(await _count('reports'), 3);
-    await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002');
+    await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002', scopeRoot: '${dir.path}/scope');
     expect(await LocalDbService.checkOwner('910002'), 'ok');
     expect(await _count('reports'), 0);
     expect(await LocalDbService.checkOwner('910001'), 'mismatch');
@@ -278,7 +278,7 @@ void main() {
       await DirectKakaoOwner.instance.forgetForTest();
       final path = await _serverDb(dir, '910001');
       await expectLater(
-        LocalDbService.importFromServerDb(path),
+        LocalDbService.importFromServerDb(path, ticket: null, scopeRoot: '$path.scope'),
         throwsA(
           isA<ForeignDatabaseException>().having(
             (e) => e.toString(),
@@ -296,24 +296,24 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('native_config_generation', 1);
       await expectLater(
-        LocalDbService.importFromServerDb(path, ticket: stale),
+        LocalDbService.importFromServerDb(path, ticket: stale, scopeRoot: '$path.scope'),
         throwsA(isA<ForeignDatabaseException>()),
       );
       final fresh = await freshTicketForTest(path);
-      expect(await LocalDbService.importFromServerDb(path, ticket: fresh), 1);
+      expect(await LocalDbService.importFromServerDb(path, ticket: fresh, scopeRoot: '$path.scope'), 1);
     });
 
     test('one success consumes the ticket; a second entry needs a new verify', () async {
       final first = await _serverDb(dir, '910001', id: 's1');
       final used = await freshTicketForTest(first);
-      expect(await LocalDbService.importFromServerDb(first, ticket: used), 1);
+      expect(await LocalDbService.importFromServerDb(first, ticket: used, scopeRoot: '$first.scope'), 1);
       final second = await _serverDb(dir, '910001', id: 's2');
       await expectLater(
-        LocalDbService.importFromServerDb(second, ticket: used),
+        LocalDbService.importFromServerDb(second, ticket: used, scopeRoot: '$second.scope'),
         throwsA(isA<ForeignDatabaseException>()),
       );
       final fresh = await freshTicketForTest(second);
-      expect(await LocalDbService.importFromServerDb(second, ticket: fresh), 1);
+      expect(await LocalDbService.importFromServerDb(second, ticket: fresh, scopeRoot: '$second.scope'), 1);
     });
   });
 }

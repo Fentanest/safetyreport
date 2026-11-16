@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'community_auth_service.dart';
+import 'app_platform_capabilities.dart';
 import 'native_work_scheduler.dart';
 import 'secure_storage_migration.dart';
 import '../community/sharing/sharing_assembly.dart';
@@ -186,6 +187,11 @@ class WorkLog {
   static SharingStatusService? _diagnosticsBinding;
   static bool _periodicInstalled = false;
   static bool _hadReservations = false;
+  // D204: the sharing status check (community-status-check-v3) is a sharing worker. It is reserved only after the
+  // Dart sharing judgment says sharing is active, and a phone whose judgment is known-inactive keeps none — older
+  // versions reserved it at every app start, so a known-inactive judgment cancels it once per process by name.
+  static bool _statusCheckInstalled = false;
+  static bool _statusCheckCleared = false;
   static Future<void> _scheduleTail = Future.value();
   static final diagnosticsScheduling = ValueNotifier(
     const DiagnosticsSchedulingStatus(
@@ -296,11 +302,32 @@ class WorkLog {
           _hadReservations = false;
           _periodicInstalled = false;
         }
+        // iOS never reserves native work (NativeWorkScheduler refuses it there), so there is nothing to cancel.
+        if (!isIosApp && !_statusCheckCleared) {
+          await const NativeWorkScheduler().cancelByUniqueName(
+            communityStatusTaskName,
+          );
+          _statusCheckCleared = true;
+          _statusCheckInstalled = false;
+        }
         _diagnosticsStatus(
           DiagnosticsSchedulingState.inactive,
           'sharing_inactive',
         );
         return;
+      }
+      if (!_statusCheckInstalled) {
+        await NativeWorkScheduler.ensureStatusCheck();
+        _statusCheckInstalled = true;
+        _statusCheckCleared = false;
+        if (!identical(_diagnosticsBinding, service) ||
+            !identical(SharingScope.service, service)) {
+          _diagnosticsStatus(
+            DiagnosticsSchedulingState.unbound,
+            'sharing_scope_changed',
+          );
+          return;
+        }
       }
       if (!_periodicInstalled) {
         await const NativeWorkScheduler().registerPeriodicTask(
@@ -367,6 +394,7 @@ class WorkLog {
     _watchingAuth = false;
     _diagnosticsBinding = null;
     _periodicInstalled = _hadReservations = false;
+    _statusCheckInstalled = _statusCheckCleared = false;
     _scheduleTail = Future.value();
     diagnosticsScheduling.value = const DiagnosticsSchedulingStatus(
       DiagnosticsSchedulingState.unbound,

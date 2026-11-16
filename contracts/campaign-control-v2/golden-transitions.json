@@ -4399,7 +4399,7 @@
           "adoptionOperationId": "00000000-0000-4000-8000-000000000008",
           "creationScopeId": "00000000-0000-4000-8000-000000000005",
           "dbUuid": "00000000-0000-4000-8000-000000000007",
-          "phase": "activated",
+          "phase": "published",
           "intakeReadSet": {
             "version": 1,
             "reads": {

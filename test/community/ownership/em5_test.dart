@@ -27,7 +27,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('own-r3-');
-    store = await CommunityStore.open(path: '${dir.path}/community.db', factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await store.setMeta('db_incarnation', 'db-fixture');
     await store.db.execute(AuthCommitFence.schema);
     await store.db.insert('auth_authority', {'id': 1, 'format_version': 1, 'db_incarnation': 'db-fixture', 'auth_generation': 1, 'phase': 'stable', 'owner_id': '33333333-3333-4333-8333-333333333333', 'login_instance': 'login-b'});

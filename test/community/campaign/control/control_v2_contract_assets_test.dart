@@ -70,7 +70,12 @@ void main() {
       ).readAsBytesSync();
       expect(sha256.convert(bytes).toString(), controlV2SchemaSha256);
       expect(jsonDecode(controlV2SchemaJson), schema);
-      final encoded = jsonEncode(schema);
+      // sha256 digests are hex and may contain a retired short name by chance (e.g. "…cbd27…"); they are values, not
+      // wire names, so they are masked before looking for retired names.
+      final encoded = jsonEncode(
+        schema,
+      ).replaceAll(RegExp(r'[0-9a-f]{64}'), '<sha256>');
+      expect(encoded, contains('<sha256>'));
       for (final retired in [
         'co2',
         'ro2',

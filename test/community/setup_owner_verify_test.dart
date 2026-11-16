@@ -200,7 +200,9 @@ void main() {
     await tester.pumpAndSettle();
     await _enterLogin(tester);
     expect(events, ['login:user:pw1']);
-    expect(find.textContaining('준비하고 있어요'), findsOneWidget);
+    // 키 없음은 다시 눌러도 풀리지 않는 앱 설정 오류다(총괄 지시 2026-11-15): 사실대로 알린다.
+    expect(find.textContaining('앱 설정 오류'), findsOneWidget);
+    expect(find.textContaining('다시 눌러 주세요'), findsNothing);
     expect(events.where((e) => e.startsWith('activate:')), isEmpty);
   });
 

@@ -15,6 +15,7 @@ import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/services/worker_finish.dart';
 import '../../support/auth_product_host_fixture.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import '../../support/fixture_first_bind.dart';
 
 const _work = MethodChannel('com.fentanest.mysafetyreport/community_work');
 const _codec = StandardMethodCodec();
@@ -129,6 +130,7 @@ void main() {
         );
         try {
           await AuthControlBootstrap(
+            firstBind: FixtureFirstBind(),
             client: client,
             newId: controlV2NewNonce,
             bootstrapDb: () async => AuthProductHostFixture.dbUuid,
@@ -246,6 +248,7 @@ void main() {
       );
       try {
         await AuthControlBootstrap(
+          firstBind: FixtureFirstBind(),
           client: client,
           newId: controlV2NewNonce,
           bootstrapDb: () async => AuthProductHostFixture.dbUuid,

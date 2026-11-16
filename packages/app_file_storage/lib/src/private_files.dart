@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'darwin_storage_platform.dart';
+import 'database_storage.dart' show DatabaseStorage;
 import 'storage_platform.dart';
 
 /// Private file writes. Public destinations must use [PublicFileStorage].
@@ -24,6 +25,35 @@ class PrivateFiles {
         path.startsWith('/storage/') ||
         path.startsWith('/sdcard/')) {
       throw ArgumentError('휴대폰 공용 폴더는 공용 저장 기능을 사용해 주세요.');
+    }
+  }
+
+  /// Exclusive lock on [file] for the OWNER creation guard (file-write boundary; the lock file is touched only
+  /// by this module). One holder per path in the whole process (a POSIX lock alone lets a second acquire in the
+  /// same process succeed), non-blocking across processes ([PrivateFileHoldBusy] when held elsewhere), and
+  /// [PrivateFileHold.verify] compares the file identity before every guarded transition
+  /// ([PrivateFileHoldChanged] when the path no longer names the locked file). Android: native process-wide
+  /// registry, dev/ino of the held fd. Elsewhere: in-process registry and type/mode/mtime/ctime (a re-created
+  /// file cannot restore its ctime). The branch follows the injectable storage platform, never a direct
+  /// platform check.
+  static Future<PrivateFileHold> holdExclusiveLock(File file) async {
+    final path = file.absolute.path;
+    _check(path);
+    if (DatabaseStorage.platform.coordinated) {
+      final id = await _holdCall('holdExclusiveLock', {'path': path});
+      if (id is! String || id.isEmpty) throw StateError('hold_unconfirmed');
+      return _NativeHold(id);
+    }
+    return _LocalHold.acquire(File(path));
+  }
+
+  static Future<Object?> _holdCall(String method, Map<String, Object?> args) async {
+    try {
+      return await DatabaseStorage.channel.invokeMethod<Object?>(method, args);
+    } on PlatformException catch (e) {
+      if (e.code == 'HOLD_BUSY') throw const PrivateFileHoldBusy();
+      if (e.code == 'HOLD_CHANGED') throw const PrivateFileHoldChanged();
+      rethrow;
     }
   }
 
@@ -442,5 +472,105 @@ class PrivateStagingFile {
     }
     _complete = true;
     return count;
+  }
+}
+
+/// Another holder (this process or another) has the exclusive lock now. The acquire never waits.
+final class PrivateFileHoldBusy implements Exception {
+  const PrivateFileHoldBusy();
+  @override
+  String toString() => 'PrivateFileHoldBusy';
+}
+
+/// The held path no longer names the locked file (deleted or replaced).
+final class PrivateFileHoldChanged implements Exception {
+  const PrivateFileHoldChanged();
+  @override
+  String toString() => 'PrivateFileHoldChanged';
+}
+
+/// An exclusive hold from [PrivateFiles.holdExclusiveLock].
+abstract interface class PrivateFileHold {
+  /// Throws [PrivateFileHoldChanged] when the path no longer names the locked file.
+  Future<void> verify();
+  Future<void> release();
+}
+
+final class _NativeHold implements PrivateFileHold {
+  _NativeHold(this._id);
+  final String _id;
+  bool _open = true;
+  @override
+  Future<void> verify() async {
+    if (!_open) throw StateError('hold_released');
+    await PrivateFiles._holdCall('verifyExclusiveLock', {'id': _id});
+  }
+
+  @override
+  Future<void> release() async {
+    if (!_open) return;
+    _open = false;
+    await PrivateFiles._holdCall('releaseExclusiveLock', {'id': _id});
+  }
+}
+
+final class _LocalHold implements PrivateFileHold {
+  _LocalHold._(this._key, this._path, this._handle, this._snapshot);
+  static final _held = <String>{};
+  final String _key, _path;
+  final RandomAccessFile _handle;
+  final FileStat _snapshot;
+  bool _open = true;
+
+  static Future<PrivateFileHold> acquire(File file) async {
+    final key = p.join(
+      Directory(p.dirname(file.path)).resolveSymbolicLinksSync(),
+      p.basename(file.path),
+    );
+    if (!_held.add(key)) throw const PrivateFileHoldBusy();
+    RandomAccessFile? handle;
+    try {
+      handle = await File(key).open(mode: FileMode.append);
+      try {
+        await handle.lock(FileLock.exclusive);
+      } on FileSystemException {
+        throw const PrivateFileHoldBusy();
+      }
+      return _LocalHold._(key, key, handle, FileStat.statSync(key));
+    } catch (_) {
+      try {
+        await handle?.close();
+      } catch (_) {}
+      _held.remove(key);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> verify() async {
+    if (!_open) throw StateError('hold_released');
+    final now = FileStat.statSync(_path);
+    if (now.type != FileSystemEntityType.file ||
+        now.type != _snapshot.type ||
+        now.mode != _snapshot.mode ||
+        now.modified != _snapshot.modified ||
+        now.changed != _snapshot.changed) {
+      throw const PrivateFileHoldChanged();
+    }
+  }
+
+  @override
+  Future<void> release() async {
+    if (!_open) return;
+    _open = false;
+    try {
+      await _handle.unlock();
+    } finally {
+      try {
+        await _handle.close();
+      } finally {
+        _held.remove(_key);
+      }
+    }
   }
 }

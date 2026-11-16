@@ -30,7 +30,7 @@ void main() {
   ]) {
     test('existing account: $scenario remains verified during login', () async {
       final dir = await Directory.systemTemp.createTemp('gate-security-');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi,
       );
@@ -146,7 +146,7 @@ void main() {
       'new login $action + repeated resume stays closed without cooldown',
       () async {
         final dir = await Directory.systemTemp.createTemp('gate-new-exit-');
-        final store = await CommunityStore.open(
+        final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
           path: '${dir.path}/community.db',
           factory: databaseFactoryFfi,
         );

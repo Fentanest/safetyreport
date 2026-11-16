@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
@@ -83,6 +84,31 @@ Report reportFor(String id) => Report(
   processContent: '',
   attachedPhotos: '',
 );
+
+
+CommunityStore? testStore;
+
+Future<CommunityStore> openTestStore() async {
+  // 명시 주입용 시험 저장소: 매 호출에 scopeRoot를 넘긴다(전역 가변 정적 없음).
+  final dir = await Directory.systemTemp.createTemp('sr_dbopt_test_community_');
+  final store = await CommunityStore.open(
+    scopeRoot: '${dir.path}/scope',
+    path: '${dir.path}/community.db',
+    factory: databaseFactoryFfi,
+  );
+  return store;
+}
+
+Future<void> closeTestStore(CommunityStore store) async {
+  final path = store.path;
+  try {
+    await store.db.close();
+  } catch (_) {}
+  await CommunityStore.closeForTest(path);
+  try {
+    await Directory(File(path).parent.path).delete(recursive: true);
+  } catch (_) {}
+}
 
 Future<void> resetDb() async {
   DbOptimize.resetForTest();
@@ -172,12 +198,18 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
     DbOptimize.rawFileDirForTest = tempRawDir;
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 저장소로 고정한다.
+    testStore = await openTestStore();
+    DbOptimize.openStoreForTest = () async => testStore;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
     DbOptimize.loginRetryInterval = const Duration(milliseconds: 1);
   });
   tearDown(() async {
     await resetDb();
+    final pendingStore = testStore;
+    testStore = null;
+    if (pendingStore != null) await closeTestStore(pendingStore);
   });
 
   test('파서 버전은 mobile-parser-13', () {
@@ -505,7 +537,7 @@ void main() {
     expect((result.stats['skipped'] as Map)['not_found'], 1);
     expect(result.stats['refetched'], ids.length - 1);
     final logText = (DbOptimizeState.jobForStatus()!['log'] as List).join('\n');
-    expect(logText, contains('${ids.first} 건너뜀(not_found'));
+    expect(logText, contains('${ids.first} 서버에서 찾을 수 없어 건너뛰었어요'));
     expect((await DbOptimize.readMeta())!['done'], isTrue);
   });
 

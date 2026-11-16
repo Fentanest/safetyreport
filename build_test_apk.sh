@@ -77,12 +77,10 @@ fi
 "$FLUTTER_BIN" --version
 "$FLUTTER_BIN" pub get
 
-# 직접 카카오 로그인 키(폰 DB 주인 확인용). 있으면 주입하고, 없으면 키 없이
-# 빌드된다 — 실행 시 주인 확인이 '설정되지 않음'으로 명확히 실패한다. 값은 로그에 찍지 않는다.
-KAKAO_DART_DEFINE_ARGS=()
-if [[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]]; then
-    KAKAO_DART_DEFINE_ARGS=("--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
-fi
+# 직접 카카오 로그인 키(폰 DB 주인 확인용). 앱과 manifest가 같은 dart-define 값을 쓰고, 키가 없으면
+# Gradle이 패키징을 멈추므로 여기서 먼저 분명히 멈춘다(키 없는 APK는 만들지 않는다). 값은 로그에 찍지 않는다.
+[[ -n "${KAKAO_NATIVE_APP_KEY:-}" ]] || { echo '❌ KAKAO_NATIVE_APP_KEY 가 비어 있습니다 (직접 카카오 로그인 키 필요).' >&2; exit 1; }
+KAKAO_DART_DEFINE_ARGS=("--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY")
 
 if [[ "$MODE" == "release" ]]; then
     "$FLUTTER_BIN" build apk --release \

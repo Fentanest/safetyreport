@@ -219,7 +219,19 @@ void main() {
     FlutterError.onError = errors.add;
     try {
       final source = await _pump(tester, path!);
-      expect(source.requests.length, 1, reason: '첫 레이아웃은 전체 조회를 반복하지 않는다');
+      // 8b5716b2: 첫 조회는 전국(범위 없음), 지도가 붙은 첫 프레임 뒤 현재 영역으로 정확히 한 번 더 읽는다
+      // (기본 시험 report_map_screen_test '첫 진입은 제스처·위치 없이도 … 정확히 1회 더 한다'와 같은 기대).
+      expect(
+        source.requests.length,
+        2,
+        reason: '첫 레이아웃은 전국 1회 + 현재 영역 1회, 그 뒤 반복하지 않는다',
+      );
+      expect(source.requests.first, isNull, reason: '첫 조회는 전국 집계');
+      expect(
+        source.requests[1],
+        hasLength(4),
+        reason: '두 번째 조회는 화면 영역 범위를 가진다',
+      );
       final map = find.byType(FlutterMap);
       await tester.ensureVisible(find.byTooltip('현재 위치'));
       await _settle(tester);
@@ -228,14 +240,14 @@ void main() {
       await _settle(tester);
       await tester.drag(map, const Offset(50, 0));
       await _settle(tester);
-      expect(source.requests.length, 2);
+      expect(source.requests.length, 3);
       final oldPoints = {
         for (final p in source.lastPayload!.points) (p.lat, p.lng),
       };
       final oldBounds = source.requests.last!;
       tester.view.physicalSize = const Size(800, 400);
       await _settle(tester);
-      expect(source.requests.length, 3, reason: '회전된 실제 지도 크기로 한 번 다시 조회한다');
+      expect(source.requests.length, 4, reason: '회전된 실제 지도 크기로 한 번 다시 조회한다');
       expect(
         _sameBounds(source.requests.last, _bounds(controller.camera)),
         isTrue,

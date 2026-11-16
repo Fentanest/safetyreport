@@ -7,7 +7,6 @@ import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'services/app_prefs_keys.dart';
-import 'services/native_work_scheduler.dart';
 import 'services/work_log.dart';
 import 'widgets/app_splash.dart';
 import 'screens/client_retirement_screen.dart';
@@ -17,8 +16,6 @@ import 'services/cache_hygiene.dart';
 import 'services/db_failure.dart';
 import 'services/notification_background.dart';
 import 'community/upload_hooks.dart';
-import 'community/cloud_availability.dart';
-import 'services/community_auth_config.dart';
 import 'widgets/cloud_delay_banner.dart';
 import 'services/client_compatibility.dart';
 import 'services/server_contract.dart';
@@ -60,7 +57,7 @@ import 'services/db_optimize_state.dart';
 import 'services/permission_service.dart';
 import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
-import 'community/community_wiring.dart';
+import 'community/community_assembly.dart';
 import 'community/gate/community_gate.dart';
 import 'community/sharing/sharing_assembly.dart';
 import 'community/sharing/sharing_recovery.dart';
@@ -70,7 +67,6 @@ import 'services/app_version.dart';
 import 'community/upload_pause.dart';
 import 'community/raw_backfill_runtime.dart';
 import 'widgets/sr_snack_bar.dart';
-import 'community/backfill_progress.dart';
 import 'community/notify/user_action_notifier.dart';
 import 'announcements/announcement_presenter.dart';
 import 'screens/update_required_screen.dart';
@@ -98,6 +94,9 @@ import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
+import 'services/runner_legacy_transfer_evidence.dart';
+import 'services/transfer_intake_runner.dart';
+import 'widgets/app_exit_cleanup_overlay.dart';
 import 'community/diagnostics/runtime_diagnostics.dart';
 
 @pragma('vm:entry-point')
@@ -132,11 +131,23 @@ Future<void> _mainWithoutWorkLog() async {
   if (storageReadiness != SecureStorageReadiness.ready) {
     _bootstrapLogResult = WorkResult.deferred;
     runApp(
-      SecureStorageRecoveryApp(readiness: storageReadiness, onRecovered: main),
+      SecureStorageRecoveryApp(
+        readiness: storageReadiness,
+        onRecovered: main,
+        // D256 escape: this app start is counted by the screen (failure shown there, never swallowed).
+        countThisStart: true,
+      ),
     );
     return;
   }
-  unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
+  // optlink-4.9.1 F6 (D245): decide transferred-in shared files (T2) and quarantine them (T3) BEFORE any shared
+  // consumer reads or writes them (community task registration, community store, auth/product bootstrap).
+  // An unfinished quarantine keeps the community side closed for this session; the next start resumes it.
+  final transfer = await TransferIntakeRunner().run();
+  // The CREATION-SCOPE §5 legacy adoption judges with this same F6 reading (never a second, later one).
+  MainProcessTransferEvidence.record(transfer);
+  // D204: the sharing status check is reserved only after the Dart sharing judgment (WorkLog sharing scheduling),
+  // never here for every phone.
   await BundledSqlite.initialize();
   // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가
@@ -148,28 +159,18 @@ Future<void> _mainWithoutWorkLog() async {
   // 아래 네 준비는 서로 기다릴 필요가 없어 함께 기다린다(SQ-P12). 순서가 필요한 보안 저장소 확인과 DB 엔진 초기화는 위에서 먼저 끝냈다.
   // 각 단계의 실패 처리는 예전과 같다(카카오 세션 복원 실패만 시작을 멈춘다).
   final communityAuth = CommunityAuthService.instance;
-  final communityStoreFuture = CommunityStore.open().then<CommunityStore?>(
-    (store) {
-      unawaited(
-        SharedPreferences.getInstance().then(
-          (p) => p.remove('community_bootstrap_failure'),
-        ),
-      );
-      return store;
-    },
-    onError: (Object _) {
-      _bootstrapLogResult = WorkResult.bootstrapFailed;
-      unawaited(
-        SharedPreferences.getInstance().then(
-          (p) => p.setString(
-            'community_bootstrap_failure',
-            'community_db_open_failed',
+  // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함). F6 전송 격리가
+  // 끝나지 않은 세션은 그 실패를 그대로 넘겨 열지 않는다(저장소 계층 fence도 같은 이유로 막는다).
+  final communityStoreFuture = CommunityAssembly.openStore(
+    open: transfer.communityAllowed
+        ? CommunityStore.open
+        : () => Future<CommunityStore>.error(
+            transfer.failure ?? StateError('transfer_quarantine_open'),
           ),
-        ),
-      );
-      return null;
-    },
-  );
+  ).then((store) {
+    if (store == null) _bootstrapLogResult = WorkResult.bootstrapFailed;
+    return store;
+  });
   await Future.wait<void>([
     // Standalone 하루 1회 로그인 점검(BackgroundLoginCheck). 등록/해제는 ReportProvider 가 모드에 따라 한다.
     () async {
@@ -195,11 +196,7 @@ Future<void> _mainWithoutWorkLog() async {
   await reportProvider.init();
   final preparedStore = await communityStoreFuture;
   if (preparedStore != null) {
-    CloudAvailability.shared = CloudAvailability(
-      preparedStore,
-      CommunityAuthConfig.fromEnvironment.supabaseUrl,
-    );
-    await CloudAvailability.shared!.deadline();
+    await CommunityAssembly.prepareStoreServices(preparedStore);
   }
   CommunityAuthLinkChannel.start((link) async {
     if (!reportProvider.isStandaloneDemo) {
@@ -257,21 +254,8 @@ Future<void> _mainWithoutWorkLog() async {
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
-    // 공유 상태 조립(FLOW 단일 입구): gate의 새 판정을 서버 확인으로 잇는다.
-    // 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
-    await installSharingScope(
-      store: communityStore,
-      requireFreshSharing: () => gate.requireFresh(),
-    );
-    // 조립된 서비스를 wire에 넘긴다 — wire가 설치·bind·starter를 붙인다.
-    // (먼저 wire하면 service가 없어 bind·starter가 빠진다.)
-    CommunityWiring.wire(
-      communityGate: gate,
-      store: communityStore,
-      assembledSharingStatus: SharingScope.service,
-    );
-    // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
-    unawaited(BackfillProgress.report(communityStore, start: true));
+    // 공유 조립(시작). 시작 때 열지 못했으면 공유 카드가 같은 함수로 앱 안에서 회복한다.
+    await CommunityAssembly.assembleSharing(store: communityStore, gate: gate);
   }
   unawaited(WorkLog.initialize());
   runApp(
@@ -527,14 +511,16 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      builder: (context, child) =>
-          context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-          ? (child ?? const SizedBox.shrink())
-          : ClientNoticeHost(
-              child: CommunityAuthPrompt(
-                child: child ?? const SizedBox.shrink(),
+      // ENGINE-ORPHAN 6: "정리 중" notice while the app closes itself (AppExit.cleanup).
+      builder: (context, child) => AppExitCleanupOverlay(
+        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+            ? (child ?? const SizedBox.shrink())
+            : ClientNoticeHost(
+                child: CommunityAuthPrompt(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
-            ),
+      ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,
@@ -1339,6 +1325,11 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     final injected = widget.exitApp;
     if (injected != null) {
       await injected();
+      return;
+    }
+    // ENGINE-ORPHAN 6: the engine ends only after its owned control cleanup actually completed.
+    if (!await AppExit.waitOwnedControlBeforeExit()) {
+      if (mounted) setState(() => _exiting = false);
       return;
     }
     await AppExit.closeDatabaseBeforeExit();

@@ -1,4 +1,6 @@
 import 'manifest_result.dart';
+import 'auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'diagnostics/runtime_diagnostics.dart';
 import '../services/sync_operation_admission.dart';
 import 'dart:async';
 
@@ -55,6 +57,12 @@ class CommunityUploadHooks {
   /// (community/capture/fine_estimate_resend.dart). T6 미병합 기본값: null(no-op) — 연결이
   /// 없을 때는 보낼 게 없다.
   static Future<void> Function()? resendFineEstimate;
+
+  /// Intentional "no resend in this configuration" marker. Assign this instead
+  /// of leaving [resendFineEstimate] null: null always means unwired and
+  /// [resendFineEstimateNow] throws. (Client mode never calls resend; if a
+  /// future configuration must express "none", it assigns this explicitly.)
+  static Future<void> resendFineEstimateNone() async {}
 
   /// T6 `onContributionsDeleted()` — 공유 자료 삭제 성공 뒤 확정된 표시 적용. 남은 표시가 없으면 true(Sol 4차 1).
   static Future<bool> Function()? onContributionsDeleted;
@@ -184,10 +192,37 @@ class CommunityUploadHooks {
 
   static Future<void> resendFineEstimateNow() async {
     final fn = resendFineEstimate;
-    if (fn == null) return;
+    if (fn == null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: 'bootstrap_unavailable',
+        method: 'resend_fine_estimate',
+      );
+      // Unwired resend must surface: a missing callback is a wiring bug, not
+      // a successful no-op. Intentional "none" assigns [resendFineEstimateNone].
+      throw StateError('resend_fine_estimate_unwired');
+    }
     try {
       await fn();
-    } catch (_) {}
+    } catch (error) {
+      // This optional sharing follow-up must not undo a private edit. Its
+      // failure is still observable; unavailable is never called unselected.
+      const missing = {
+        'sharing_status_unavailable',
+        'local_capture_origin_unavailable',
+      };
+      final unverified =
+          (error is AuthFenceWait && missing.contains(error.code)) ||
+          (error is StateError && missing.contains(error.message));
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: unverified ? 'preparation_unverified' : 'unavailable',
+        method: 'resend_fine_estimate',
+        error: error,
+      );
+    }
   }
 
   /// 로컬 차단까지 끝나 남은 표시가 없으면 true. 적용 실패·표시 남음이면 false —

@@ -25,7 +25,7 @@ intent/delivery 계획은 영속화한다. iOS OS 예약 backend는 S3 담당이
 
 - 계약 표: `docs/reviews/2026-11-12-ios-s2b-contract.md`.
 - Mac native: `python3 test/native/ios_session_fence/run.py`, `python3 test/native/ios_campaign/run.py`.
-- native+실제 SQLite+합성 인증: native host를 빌드한 뒤 `flutter test --no-pub --concurrency=2 test/native/ios_campaign/session_flow.dart`.
+- native+실제 SQLite+합성 인증 `session_flow`는 폐지된 v1 배선(`CampaignSliceWiring`)에 묶여 있어 2026-11-15 D261로 원문을 `test/native/ios_campaign/.reference/session_flow.dart.reference`에 보존했다. iOS native 제어를 v2로 옮길 때 v2로 다시 작성하며, 그 전에는 iOS 출시 차단 항목이다(DEFERRED_IOS, [대응표](../testing/retired-v3-campaign-test-map.md)).
 - `test/support/native_campaign_contract.dart`는 공개 채널 시나리오1개이며 Mac Swift backend와 iOS XCTest에서 실행했다. Android MethodChannel 실행은 NOT_RUN이다. 새 압력 비교만 원본 Kotlin/JDBC host와 Swift/S1에 같은 단언을 적용했다. 전체 Kotlin JUnit 이식이 아니며 [계약별 시험 대응표](../reviews/2026-11-12-ios-s2-contract-coverage.md)를 따른다.
 - 제품 XCTest target은 `integration_test/ios_auth_control_host.dart`, 테스트는 `RunnerTests/IOSAuthControlTests`다. 같은 fixture는 앞 세션의 키체인 lifecycle 검증도 호출한다.
 - 외부 종료 시험은 `tool/ios_s2/run_simulator_boundaries.py <UDID> <Runner.app>`이며 fixture의 latch/보호 예약/보호 진입 marker에서만 자기 앱 PID를 종료한다. 테스트 제어 채널과 환경 변수 처리는 제품 main에 포함되지 않는다.

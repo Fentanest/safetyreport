@@ -17,7 +17,7 @@ void main() {
       final root = await Directory.systemTemp.createTemp('sr_stage_scale_');
       await databaseFactory.setDatabasesPath(root.path);
       SharedPreferences.setMockInitialValues({});
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', 
         path: '${root.path}/community.db',
         factory: databaseFactoryFfi,
       );

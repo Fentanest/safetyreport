@@ -225,20 +225,54 @@ Object? _decode(List<int>? body) {
   return (code, rid is String ? rid : null);
 }
 
+/// Pure ORIGINAL result-field rules, shared with readonly stored projections.
+/// A stored projection is local history, never a reconstructed wire ACK or a
+/// current server authorization/normal-v3 completion proof.
+bool validUploadAckEventId(Object? value) =>
+    value is String && value.isNotEmpty;
+bool validUploadAckProjection(Object? value) =>
+    value == null || projections.contains(value);
+bool validUploadDurableAckFields(Object? status, Object? receipt) =>
+    durableStatuses.contains(status) &&
+    receipt is String &&
+    _uuid.hasMatch(receipt);
+
+final class HistoricalUploadAckProjection {
+  HistoricalUploadAckProjection._(
+    this.eventId,
+    this.status,
+    this.receiptId,
+    this.projectionStatus,
+  );
+  final String eventId, status, receiptId;
+  final String? projectionStatus;
+  factory HistoricalUploadAckProjection.fromJournal(Map row) {
+    if (!validUploadAckEventId(row['event_id']) ||
+        !validUploadAckProjection(row['projection_status']) ||
+        !validUploadDurableAckFields(row['ack_status'], row['receipt_id'])) {
+      throw const FormatException('historical_ack_projection_invalid');
+    }
+    return HistoricalUploadAckProjection._(
+      row['event_id'] as String,
+      row['ack_status'] as String,
+      row['receipt_id'] as String,
+      row['projection_status'] as String?,
+    );
+  }
+}
+
 bool _validResult(Object? item) {
   if (item is! Map) return false;
   final eventId = item['event_id'];
-  if (eventId is! String || eventId.isEmpty) return false;
+  if (!validUploadAckEventId(eventId)) return false;
   final status = item['status'];
   final durable = item['durable'];
   if (durable is! bool) return false;
   final projection = item['projection_status'];
-  if (projection != null && !projections.contains(projection)) return false;
+  if (!validUploadAckProjection(projection)) return false;
   if (durable) {
     final receipt = item['receipt_id'];
-    return durableStatuses.contains(status) &&
-        receipt is String &&
-        _uuid.hasMatch(receipt);
+    return validUploadDurableAckFields(status, receipt);
   }
   final err = item['error'];
   return nonDurableStatuses.contains(status) &&

@@ -204,6 +204,9 @@ void main() {
       expect(await storage.readAll(), before);
       expect(requests, 0);
     },
+    // Three real host-process restarts (each a new JVM host) — like the other multi-process host tests, the bound is a
+    // hang detector, not a speed assertion. The 30 s default was exceeded under verify's concurrent host load.
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   test(

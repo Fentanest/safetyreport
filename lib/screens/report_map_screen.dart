@@ -31,7 +31,6 @@ import '../widgets/report_map_overlays.dart';
 import 'report_list_screen.dart';
 import 'settings_screen.dart';
 import 'sharing_setup_screen.dart';
-import '../community/sharing/sharing_assembly.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/external_link.dart';
@@ -551,7 +550,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                             child: CommunityUploadPanelHost(
-                              sharing: SharingScope.service,
+                              sharing: UploadPanelSharing.installed(),
                               loader:
                                   widget.communityPanelLoader ??
                                   loadCommunityPanelData,

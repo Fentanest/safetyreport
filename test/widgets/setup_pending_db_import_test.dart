@@ -245,6 +245,17 @@ void main() {
       for (final f in dbDir.listSync()) {
         f.deleteSync(recursive: true);
       }
+      // OWNER: a NEW community store needs its original creation record under a
+      // confirmed root, which a host test has no platform root for
+      // (rootUnavailable). Create it here with an explicit test root, as OWNER's
+      // own tests do, and close it; the import's default open then reopens the
+      // existing file (no root needed), like a phone after its first start.
+      final community = '${dbDir.path}/community.db';
+      await CommunityStore.open(
+        path: community,
+        scopeRoot: '${dbDir.path}/creation-scope',
+      );
+      await CommunityStore.closeForTest(community);
     });
   }
 
@@ -393,7 +404,6 @@ void main() {
     await login(tester, identity);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
-    expect(find.textContaining('필요 없어진 앱 사본은 정리하고'), findsOneWidget);
     await tester.tap(find.text('버리고 빈 DB로 시작'));
     await settle(tester);
 

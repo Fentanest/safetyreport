@@ -130,3 +130,8 @@ Object? responseToResultOrThrow(Object? response) {
   }
   return response;
 }
+
+/// SR patch P11 (ENGINE-ORPHAN 3.4): zone value carrying the control body scope (its scope reservation id).
+/// Every helper request issued in that zone is tagged `srScope`, so the helper binds that body's
+/// transactions/cursors to the scope. Set only by the app's fenced bootstrap entry.
+final Object srControlScopeZoneKey = Object();

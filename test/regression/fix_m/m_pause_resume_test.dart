@@ -10,6 +10,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/update_requirement.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload_pause.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../community/uploader_test.dart' as u;
@@ -50,6 +51,8 @@ void main() {
 
   test('R1-1: 재개 시각이 지났는데 중지가 남아도 업로더가 쉬지 않고 돌지 않는다(다음 시도 ≥ 60초)', () async {
     await _storeOverduePause(store);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('sharing_selected_v1', true);
     var runs = 0, requests = 0;
     final controller = CommunityUploadController();
     controller.start(
@@ -65,6 +68,7 @@ void main() {
           if (m.contains('(cooldown)')) runs++;
         },
       ),
+      sharing: SharingStatusService(serverCheck: () async => SharingServerDecision.allowed),
     );
     await Future<void>.delayed(const Duration(seconds: 2));
     final scheduled = controller.scheduledAt;

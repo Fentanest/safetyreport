@@ -53,8 +53,8 @@ void main() {
           ? null
           : (kakaoId: id, fingerprint: 'fixture', connectedAt: 'fixture');
     };
-    store = await CommunityStore.open();
-    await LocalDbService.prepareOfficialAccountChange(
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
       resetRequired: false,
       targetUsername: 'account-a',
         scopeReader: fakeScopeReader(),
@@ -98,7 +98,7 @@ void main() {
       bool? admitted;
       Object? guard;
       try {
-        await LocalDbService.prepareOfficialAccountChange(
+        await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
           resetRequired: true,
           targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
@@ -127,7 +127,7 @@ void main() {
         return false;
       };
       await expectLater(
-        LocalDbService.prepareOfficialAccountChange(
+        LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
           resetRequired: true,
           targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
@@ -158,7 +158,7 @@ void main() {
         return true;
       };
       await expectLater(
-        LocalDbService.prepareOfficialAccountChange(
+        LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
           resetRequired: true,
           targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
@@ -269,7 +269,7 @@ void main() {
     'local reports without official metadata remain usable; legacy mismatch is ignored',
     () async {
       final dataset = await store.localDatasetId();
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-a',
         scopeReader: fakeScopeReader(),
@@ -280,7 +280,7 @@ void main() {
         'official_account_key',
         datasetKeyForOfficialId('account-b'),
       );
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         resetRequired: false,
         targetUsername: 'account-a',
         scopeReader: fakeScopeReader(),
@@ -452,7 +452,7 @@ void main() {
       return realPublisher!(file);
     };
     var released = false;
-    await LocalDbService.prepareOfficialAccountChange(
+    await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
       targetUsername: 'account-b',
       scopeReader: fakeScopeReader(),
       resetRequired: true,
@@ -478,7 +478,7 @@ void main() {
       LocalDbService.accountBackupDirectory = () => Directory(file.path);
       var released = false;
       await expectLater(
-        LocalDbService.prepareOfficialAccountChange(
+        LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
           targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
           resetRequired: true,
@@ -503,7 +503,7 @@ void main() {
     () async {
       // D213: revocation 경로에서는 release를 부르지 않으므로 실패하는 release를
       // 넘겨도 끝까지 간다. 불확실성 중단은 fence-ack 시험(guard_test)이 맡는다.
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
         resetRequired: true,
@@ -516,7 +516,7 @@ void main() {
         await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
         isNull,
       );
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
         resetRequired: true,
@@ -530,7 +530,7 @@ void main() {
   test(
     'remote mismatch resets even when candidate matches current settings',
     () async {
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
         resetRequired: true,
@@ -552,7 +552,7 @@ void main() {
         'ID': 'demo-1',
         'category': 'traffic',
       });
-      await LocalDbService.prepareOfficialAccountChange(
+      await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
         resetRequired: true,
@@ -568,7 +568,7 @@ void main() {
 
   test('account cannot change while confirmation is open', () async {
     await expectLater(
-      LocalDbService.prepareOfficialAccountChange(
+      LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         targetUsername: 'account-b',
         scopeReader: fakeScopeReader(),
         resetRequired: true,

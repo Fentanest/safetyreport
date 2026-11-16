@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'fixture_first_bind.dart';
 
 /// Real Kotlin-host restart fixture for the authprod restart/recovery tests.
 ///
@@ -259,6 +260,7 @@ final class AuthProductRestartFixture {
     );
     try {
       final result = await AuthControlBootstrap(
+        firstBind: FixtureFirstBind(),
         client: fixture.client,
         bootstrapDb: () async => dbUuid,
         newId: controlV2NewNonce,

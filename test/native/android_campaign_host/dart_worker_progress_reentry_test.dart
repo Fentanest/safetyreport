@@ -16,6 +16,7 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/services/worker_finish.dart';
 import '../../support/auth_product_host_fixture.dart';
 import '../../community/auth/auth_fence_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -93,6 +94,7 @@ void main() {
           broker.observeWorkerReady(await readWorkerReady(channel));
           final session = broker.bindWorkerSession(WorkerMode.legacy)!;
           final bootstrap = await AuthControlBootstrap(
+            firstBind: FixtureFirstBind(),
             client: client,
             newId: controlV2NewNonce,
             bootstrapDb: () async =>

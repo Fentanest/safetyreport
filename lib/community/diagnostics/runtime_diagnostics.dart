@@ -11,6 +11,7 @@ import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
+import '../creation_scope_record.dart' show CreationScopeException;
 
 enum RuntimeDiagEvent {
   authTransition,
@@ -104,6 +105,7 @@ class RuntimeDiagnostics {
   }
 
   static const _methods = {
+    'recoverControl',
     'status',
     'processIncarnation',
     'issueIntentTicket',
@@ -171,6 +173,7 @@ class RuntimeDiagnostics {
     'Revoking',
     'Stopped',
     'Busy',
+    'BootstrapRequired',
     'AlreadyEntered',
     'Coalesced',
     'Drained',
@@ -214,6 +217,60 @@ class RuntimeDiagnostics {
     'install_join',
     'transition_provider_unavailable',
     'store_unavailable',
+    // 공용 저장소·보류 작업·원문 보충·개인 저장 표시의 실패(원인 수리 검수 3회차 P3).
+    'community_db_open_failed',
+    // 공용 저장소 열기의 typed 실패(OWNER 원 생성 기록·F6 전송 격리 대기) — CommunityAssembly.openFailureCode.
+    'community_transfer_quarantine_pending',
+    'community_creation_root_unavailable',
+    'community_creation_parent_missing',
+    'community_creation_record_unreadable',
+    'community_creation_record_malformed',
+    'community_creation_record_foreign',
+    'community_creation_write_failed',
+    // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
+    'local_owner_not_configured',
+    // CREATION-SCOPE §4 첫 bind 거절 사유(D253 정렬: ActivationFirstBind·reader·port·activateThenFirstBind 공통).
+    'creation_absent',
+    'creation_unreadable',
+    'creation_malformed',
+    'creation_foreign',
+    'creation_receipt_absent',
+    'creation_receipt_malformed',
+    'creation_receipt_legacy',
+    'creation_binding_mismatch',
+    'creation_db_mismatch',
+    'creation_not_published',
+    'creation_operation_changed',
+    'creation_lock_busy',
+    'creation_lock_changed',
+    'creation_released',
+    'activation_binding_changed',
+    'activation_order_unknown',
+    'activation_unconfirmed',
+    'sql_activation_unconfirmed',
+    'native_already_bound',
+    'native_bound_other_db',
+    // CREATION-SCOPE §5 legacy adoption gateway 거절 사유(D265, legacyAdoptionRefusalReason).
+    'legacy_transferred',
+    'legacy_transfer_unresolved',
+    'legacy_quarantine_in_progress',
+    'legacy_trace_present',
+    'legacy_read_unreadable',
+    'legacy_read_malformed',
+    'legacy_native_intake_unavailable',
+    'legacy_recovery_out_of_phase',
+    'legacy_transfer_intake_failed',
+    'legacy_transfer_intake_unavailable',
+    'deferred_start_failed',
+    'raw_backfill_retry_failed',
+    'raw_backfill_wake_schedule_failed',
+    'personal_save_mark_failed',
+    'upload_pause_unreadable',
+    'upload_pause_malformed',
+    'community_recovery_gate_store_present',
+    'community_recovery_failed',
+    'sharing_recovery_blocked',
+    'sharing_status_unknown',
     'db_replaced',
     'db_unverified',
     'auth_session_mismatch',
@@ -261,6 +318,19 @@ class RuntimeDiagnostics {
     'yield',
     'stopped',
     'failure',
+    // DbOptimize 사용자 노출 note의 닫힌 어휘(화면에는 쉬운 말만, 종류는 여기로).
+    // 바꾸면 test/services/db_optimize_user_text_test.dart의 매핑 표도 함께 고친다.
+    'local_reparse_record_failed',
+    'community_store_unavailable',
+    'personal_saved_sharing_mark_pending',
+    'lease_busy',
+    'fetch_failed',
+    'fetch_failed_retryable',
+    'missing_result',
+    'timeout',
+    'no_report',
+    'row_changed',
+    'parse_failed',
     'incomplete',
     'end_unconfirmed',
     'close_unconfirmed',
@@ -279,6 +349,8 @@ class RuntimeDiagnostics {
     StateError() => 'state',
     ArgumentError() => 'argument',
     FormatException() => 'format',
+    // OWNER typed 실패는 코드까지 남긴다(자체 enum이라 안전, 외부 입력 아님).
+    CreationScopeException(:final code) => 'creation_scope_${code.name}',
     _ => 'other',
   };
 
@@ -396,6 +468,7 @@ class RuntimeDiagnostics {
     'gate_owner',
     'gate_adopt',
     'gate_refresh',
+    'publish_deferred',
   };
   static const _localDbMethods = {
     'dbConnect',

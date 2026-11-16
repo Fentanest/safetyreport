@@ -211,7 +211,7 @@ void main() {
     seq = 100;
     revision = '9';
     dir = await Directory.systemTemp.createTemp('campaign-sender-');
-    cstore = await CommunityStore.open(
+    cstore = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await cstore.setContext(liveCtx());
     await cstore.setMeta('local_dataset_id', 'local-1');

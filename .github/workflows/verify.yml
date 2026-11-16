@@ -30,6 +30,9 @@ jobs:
       - name: Install contract schema validator
         if: inputs.staging_contracts == true
         run: python -m pip install jsonschema==4.25.1
+      # D255 출고 검사(CREATION-SCOPE §4): PR·출고 verify 모두 같은 검사로 멈춘다.
+      - name: Release gate - first bind through creation activation
+        run: python3 tool/release_gate_first_bind.py
       - name: Verify with pinned SDK and fixtures
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}

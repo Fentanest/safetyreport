@@ -11,7 +11,10 @@ String serverErrorMessage(
   String? code, {
   String fallback = serverRequestFailedMessage,
 }) => switch (code) {
-  'auth_required' || 'kakao_required' => kakaoSignInRequiredMessage,
+  'auth_required' ||
+  'kakao_required' ||
+  'kakao_reauth_required' ||
+  'session_unreadable' => kakaoSignInRequiredMessage,
   'session_revoked' => '카카오 로그인이 만료됐어요. 다시 로그인해 주세요.',
   'consent_required' ||
   'consent_missing' ||
@@ -20,14 +23,25 @@ String serverErrorMessage(
   'consent_outdated' ||
   'policy_mismatch' => '동의 내용이 바뀌었어요. 새 내용을 확인하고 다시 동의해 주세요.',
   'stale_grant' => '동의 상태가 바뀌었어요. 최신 상태를 다시 확인해 주세요.',
-  'writer_superseded' => '다른 휴대폰에서 공유를 시작했어요. 이 휴대폰에서 다시 연결해 주세요.',
+  'writer_superseded' ||
+  'connection_superseded' => '다른 휴대폰에서 공유를 시작했어요. 이 휴대폰에서 다시 연결해 주세요.',
   'writer_conflict' => '다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.',
   'connection_unknown' ||
   'connection_revoked' ||
   'connection_session_mismatch' ||
   'connection_mode_mismatch' => '계정 연결을 다시 확인해 주세요.',
   'connection_suspended' ||
-  'contributor_suspended' => '이 계정은 지금 공유할 수 없어요. 운영자에게 문의해 주세요.',
+  'contributor_suspended' ||
+  'suspended' => '이 계정은 지금 공유할 수 없어요. 운영자에게 문의해 주세요.',
+  // 게이트 상태(공유 다시 시작 안내가 막힌 이유로 보인다).
+  // 첫 확인 전·상태가 오래됨처럼 다시 누르면 풀리는 경우와, 로컬 DB를 못 엶·자료 주인 미확인·
+  // 서버의 신고자 상태처럼 계속되는 경우가 모두 이 상태라 둘 다 사실인 말로 쓴다.
+  'verification_required' =>
+    "공유 상태를 아직 확인하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+  'revoke_pending' => '공유 동의를 철회하는 중이에요. 철회가 끝나면 다시 동의할 수 있어요.',
+  'sharing_unselected' => '공유를 켜지 않았어요. 공유 설정에서 공유를 켜 주세요.',
+  'reconnect_preparation_failed' =>
+    '이 휴대폰으로 공유를 옮길 준비를 하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
   'rate_limited' => '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.',
   'busy' ||
   'service_unavailable' ||
@@ -46,6 +60,7 @@ String serverErrorMessage(
   'supplement_hash_mismatch' ||
   'client_observation_hash_mismatch' => '보낼 내용이 맞는지 확인하지 못했어요. 다시 시도해 주세요.',
   'payload_too_large' => '보낼 내용이 너무 커요. 앱을 업데이트하고 다시 시도해 주세요.',
+  'update_required' ||
   'client_upgrade_required' ||
   'CLIENT_UPGRADE_REQUIRED' ||
   'SERVER_UPGRADE_REQUIRED' ||

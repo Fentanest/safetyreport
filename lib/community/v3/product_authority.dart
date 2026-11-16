@@ -166,17 +166,34 @@ class NormalProductAuthority {
             retryable: true,
           );
         }
-        Future<void> guard(Transaction tx, AuthWriteContext context) async {
+        Future<void> before(Transaction tx, AuthWriteContext context) async {
           await _participation?.requireInTx(tx);
           await _operation.requireCurrent(fence, ticket, tx);
           await admission.requireInTx(tx, context);
         }
 
-        return fence.withAuthWrite<_Result<T>>(
+        var ownWriteChecked = false;
+        String? ownership;
+        Future<void> after(Transaction tx, AuthWriteContext context) async {
+          await _participation?.requireInTx(tx);
+          ownership = await _operation.requireCurrentAfterOwnWrite(
+            fence,
+            ticket,
+            tx,
+          );
+          ownWriteChecked = true;
+          await admission.requireInTx(tx, context);
+        }
+
+        final result = await fence.withAuthWrite<_Result<T>>(
           ticket: ticket,
-          rules: AuthWriteRules(before: guard, after: guard),
+          rules: AuthWriteRules(before: before, after: after),
           action: (tx, _) async => _Result(await action(tx)),
         );
+        // Committed: this transaction's own ownership publication becomes the
+        // expected value. A rolled-back write never reaches this line.
+        if (ownWriteChecked) _operation.adoptCommittedOwnership(ownership);
+        return result;
       }
 
       final result = _participation == null
@@ -240,11 +257,15 @@ class _NormalOperation {
     this.accessRevision,
     this.authStamp,
     this.scope,
-    this.ownershipValue,
+    this._ownershipValue,
   );
   final String dbUuid, workGeneration, accessRevision, authStamp;
   final AuthScopeSnapshot scope;
-  final String? ownershipValue;
+
+  /// Expected sharing ownership control. Changes only to a value this same
+  /// operation wrote inside its own exclusive authority transaction, and only
+  /// after that transaction committed ([adoptCommittedOwnership]).
+  String? _ownershipValue;
 
   static Future<String?> readSharingOwnership(
     CommunityStore store,
@@ -314,6 +335,48 @@ class _NormalOperation {
     AuthTicket ticket,
     DatabaseExecutor executor,
   ) async {
+    await _requireOriginal(fence, ticket, executor);
+    if (await readSharingOwnership(
+          fence.store,
+          dbUuid,
+          ticket.ownerId,
+          executor,
+        ) !=
+        _ownershipValue) {
+      throw const AuthFenceWait('ownership_control_changed');
+    }
+    await _requireRevisions(fence, executor);
+  }
+
+  /// After-guard of ONE exclusive authority transaction whose before-guard
+  /// already matched [_ownershipValue] via [requireCurrent]. No other writer
+  /// can commit inside that transaction, so a different value here is this
+  /// operation's own publication (the ownership gate runs its SQL through
+  /// this writer). Blocked/invalid still throws in [readSharingOwnership].
+  /// Returns the value to adopt once the transaction has committed.
+  Future<String?> requireCurrentAfterOwnWrite(
+    AuthCommitFence fence,
+    AuthTicket ticket,
+    Transaction tx,
+  ) async {
+    await _requireOriginal(fence, ticket, tx);
+    final value = await readSharingOwnership(
+      fence.store,
+      dbUuid,
+      ticket.ownerId,
+      tx,
+    );
+    await _requireRevisions(fence, tx);
+    return value;
+  }
+
+  void adoptCommittedOwnership(String? value) => _ownershipValue = value;
+
+  Future<void> _requireOriginal(
+    AuthCommitFence fence,
+    AuthTicket ticket,
+    DatabaseExecutor executor,
+  ) async {
     if (executor is Transaction) {
       await fence.verifyExecutionDbInTx(executor, ticket.execution);
     } else {
@@ -325,15 +388,12 @@ class _NormalOperation {
         !await ticket.scope.matches(executor)) {
       throw const AuthFenceWait('original_operation_changed');
     }
-    if (await readSharingOwnership(
-          fence.store,
-          dbUuid,
-          ticket.ownerId,
-          executor,
-        ) !=
-        ownershipValue) {
-      throw const AuthFenceWait('ownership_control_changed');
-    }
+  }
+
+  Future<void> _requireRevisions(
+    AuthCommitFence fence,
+    DatabaseExecutor executor,
+  ) async {
     if ((await fence.store.meta('work_generation', executor) ?? '0') !=
         workGeneration) {
       throw const AuthFenceWait('work_generation_changed');

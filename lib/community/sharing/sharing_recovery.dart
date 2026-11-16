@@ -10,6 +10,7 @@ import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../community_store.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/community_gate.dart';
 import 'sharing_assembly.dart';
 
@@ -105,9 +106,9 @@ class SharingRecovery {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(confirmedKey, true);
     final refreshed = await gate.refreshAfterChange();
-    if (!refreshed || !gate.canEnter) {
-      return SharingRecoveryOutcome.needsConsent;
-    }
+    if (!refreshed) return SharingRecoveryOutcome.checkFailed;
+    final blocker = _blocker(gate);
+    if (blocker != null) return blocker;
     final grantId = gate.lastStatus?.consentGrantId;
     if (grantId == null || grantId.isEmpty) {
       return SharingRecoveryOutcome.needsConsent;
@@ -156,6 +157,27 @@ class SharingRecovery {
     if (progress == null) return SharingRecoveryOutcome.failed;
     await prefs.setString(grantKey, grantId);
     return SharingRecoveryOutcome.started;
+  }
+
+  /// 공유를 시작할 수 없게 막은 실제 이유. null이면 막힘 없음.
+  /// 동의가 유효해도(canEnter) 쓰기 연결이 일시 오류가 아닌 이유로 막혔으면 공유를 시작했다고
+  /// 끝내지 않는다 — 연결이 없어 업로드가 진행되지 않으므로 그 이유를 돌려주고 진단에 남긴다.
+  static SharingRecoveryOutcome? _blocker(CommunityGate gate) {
+    final writerBlock = gate.writerConnectionBlockCode;
+    if (writerBlock != null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_recovery_blocked',
+      );
+      return writerBlock == 'official_account_required'
+          ? SharingRecoveryOutcome.needsOfficialLogin
+          : SharingRecoveryBlocked(writerBlock);
+    }
+    if (gate.canEnter) return null;
+    final state = gate.state.state;
+    if (state == 'consent_required') return SharingRecoveryOutcome.needsConsent;
+    return SharingRecoveryBlocked(state);
   }
 
   /// 시작 재시도(확인 뒤 죽었을 때 다음 시작·게이트 통과 때). 멱등하다.
@@ -284,17 +306,63 @@ class SharingRecovery {
   }
 }
 
-/// 확인(안내) 뒤 공유 시작의 결과.
-enum SharingRecoveryOutcome {
-  /// 공유 시작 작업이 생겼다(또는 이미 있었다).
-  started,
+/// 확인(안내) 뒤 공유 시작의 결과. 막힌 이유를 버리지 않는다 — 카드가 실제로 할 일을 보인다.
+sealed class SharingRecoveryOutcome {
+  const SharingRecoveryOutcome();
 
-  /// 서버에 유효 동의가 없다. 공유 설정 화면에서 다시 동의한다.
-  needsConsent,
+  /// 공유 시작 작업이 생겼다(또는 이미 있었다).
+  static const started = SharingRecoveryStarted._();
+
+  /// 서버에 유효 동의가 없다(동의가 다시 필요). 공유 설정 화면에서 다시 동의한다.
+  static const needsConsent = SharingRecoveryNeedsConsent._();
+
+  /// 안전신문고 로그인이 없어 공유를 시작할 수 없다(쓰기 연결 `official_account_required`).
+  static const needsOfficialLogin = SharingRecoveryNeedsOfficialLogin._();
+
+  /// 서버 상태를 지금 읽지 못했다. 다시 누르면 다시 확인한다.
+  static const checkFailed = SharingRecoveryCheckFailed._();
 
   /// 전송 작업이 아직 붙지 않았다. 다음 업데이트 뒤에 이어서 할 수 있다.
-  pendingSetup,
+  static const pendingSetup = SharingRecoveryPendingSetup._();
 
   /// 지금은 시작하지 못했다. 다음 기회에 다시 시도한다.
-  failed,
+  static const failed = SharingRecoveryFailed._();
+}
+
+final class SharingRecoveryStarted extends SharingRecoveryOutcome {
+  const SharingRecoveryStarted._();
+}
+
+final class SharingRecoveryNeedsConsent extends SharingRecoveryOutcome {
+  const SharingRecoveryNeedsConsent._();
+}
+
+final class SharingRecoveryNeedsOfficialLogin extends SharingRecoveryOutcome {
+  const SharingRecoveryNeedsOfficialLogin._();
+}
+
+final class SharingRecoveryCheckFailed extends SharingRecoveryOutcome {
+  const SharingRecoveryCheckFailed._();
+}
+
+final class SharingRecoveryPendingSetup extends SharingRecoveryOutcome {
+  const SharingRecoveryPendingSetup._();
+}
+
+final class SharingRecoveryFailed extends SharingRecoveryOutcome {
+  const SharingRecoveryFailed._();
+}
+
+/// 게이트가 다른 이유로 막혔다(공식 계정 불일치·다른 기기 사용·쓰기 연결 충돌·카카오 로그인 등).
+/// [code]는 게이트 상태 또는 쓰기 연결 실패 code — 카드는 그 code의 쉬운 안내를 보인다.
+final class SharingRecoveryBlocked extends SharingRecoveryOutcome {
+  const SharingRecoveryBlocked(this.code);
+  final String code;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SharingRecoveryBlocked && other.code == code;
+
+  @override
+  int get hashCode => code.hashCode;
 }

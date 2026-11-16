@@ -9,6 +9,13 @@ import '../campaign/control/ownership.dart';
 import 'auth_commit_fence.dart';
 import 'auth_control_bootstrap.dart';
 import 'auth_control_sharing.dart';
+import 'bootstrap_first_bind.dart';
+import '../creation_activation_port.dart';
+import '../creation_identity_reader.dart';
+import '../campaign/control/legacy_adoption_gateway.dart';
+import '../campaign/control/legacy_adoption_intake.dart';
+import '../campaign/control/legacy_adoption_store.dart';
+import '../../services/runner_legacy_transfer_evidence.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 
 Future<ControlReply> _original(
@@ -782,14 +789,79 @@ void registerM1fAuthProduct({
         AuthControlWiring.invoker ?? methodChannelInvoker(),
         newRequestId: newUuidV4,
       );
-      var status = await client.status();
-      final old = status.data['boundDbUuid'] as String?;
+      // CREATION-SCOPE §5 (E5–E8): the legacy adoption inputs (OWNER's actual reader and recorder, this
+      // process's F6 reading, the native intake observation) for the store [open] returns.
+      Future<void> adoptionStep(
+        Future<void> Function({
+          required CommunityStore store,
+          required FileCreationIdentityReader identity,
+          required OwnerLegacyIntakeSource owner,
+          required FileLegacyAdoptionRecorder recorder,
+        }) step,
+      ) async {
+        final store = await open();
+        await step(
+          store: store,
+          identity: FileCreationIdentityReader(
+            logicalStore: store.path,
+            scopeRoot: store.creationScopeRoot,
+          ),
+          owner:
+              AuthControlWiring.legacyOwnerIntake ??
+              const OwnerLegacyIntakeReader(),
+          recorder: FileLegacyAdoptionRecorder(
+            scopeRoot: store.creationScopeRoot,
+          ),
+        );
+      }
+
+      ControlReply status;
+      try {
+        status = await client.status();
+      } on ControlError catch (error) {
+        if (error.code != 'BootstrapRequired') rethrow;
+        // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
+        await adoptionStep(
+          ({required store, required identity, required owner, required recorder}) =>
+              approveHeldLegacyStore(
+                transport: client.transport,
+                logicalStore: store.path,
+                scopeRoot: store.creationScopeRoot,
+                identity: identity,
+                native: ObservedNativeLegacyIntake(client.transport),
+                owner: owner,
+                transfer: const MainProcessTransferEvidence(),
+                recorder: recorder,
+                newId: newUuidV4,
+              ),
+        );
+        status = await client.status();
+      }
+      final opened = status.data;
+      final old = opened['boundDbUuid'] as String?;
       if (old == null || status.code == 'Recovering') {
         final result = await AuthControlBootstrap(
           client: client,
           newId: newUuidV4,
+          // D253: the first bind reads the creation record of the store this bootstrap opened (already open by
+          // the time the bind runs), under the creation root that store was opened with.
+          firstBind: _OpenedStoreFirstBind(open),
           bootstrapDb: () async {
             if (old == null) {
+              // A never-bound ledger over a pre-4.9 store with no creation record: adopt it first, so the D read
+              // here is the adoption's D and the first bind activates its record (E5–E7).
+              await adoptionStep(
+                ({required store, required identity, required owner, required recorder}) =>
+                    adoptUnrecordedStore(
+                      nativeStatus: opened,
+                      logicalStore: store.path,
+                      identity: identity,
+                      native: ObservedNativeLegacyIntake(client.transport),
+                      owner: owner,
+                      transfer: const MainProcessTransferEvidence(),
+                      recorder: recorder,
+                    ),
+              );
               return AuthControlWiring.ensureDbIncarnation(await open());
             }
             final local = await AuthControlWiring.readDbIncarnation(
@@ -843,8 +915,40 @@ void registerM1fAuthProduct({
       );
     } on ControlError catch (error) {
       throw AuthControlInstallationWait('native_${error.code}', error);
+    } on CreationActivationRefused catch (error) {
+      // A legacy adoption refusal keeps its typed reason (diagnostics allowlist), like the first-bind refusals.
+      throw AuthControlInstallationWait(error.reason, error);
     } on MissingPluginException catch (error) {
       throw AuthControlInstallationWait('native_Unavailable', error);
     }
   };
+}
+
+/// CREATION-SCOPE §4 first bind for the product gateway: [ActivationFirstBind] with OWNER's file port and reader
+/// for the community store that `bootstrapDb` opened (same path, same creation root).
+final class _OpenedStoreFirstBind implements BootstrapFirstBind {
+  const _OpenedStoreFirstBind(this._store);
+  final Future<CommunityStore> Function() _store;
+
+  @override
+  Future<T> bind<T>({
+    required String capability,
+    required String dbUuid,
+    required Future<Map<String, Object?>> Function() nativeStatus,
+    required Future<T> Function() verify,
+  }) async {
+    final store = await _store();
+    return ActivationFirstBind(
+      owner: FileCreationActivationPort(scopeRoot: store.creationScopeRoot),
+      identity: FileCreationIdentityReader(
+        logicalStore: store.path,
+        scopeRoot: store.creationScopeRoot,
+      ),
+    ).bind<T>(
+      capability: capability,
+      dbUuid: dbUuid,
+      nativeStatus: nativeStatus,
+      verify: verify,
+    );
+  }
 }

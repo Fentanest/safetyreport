@@ -291,4 +291,60 @@ void main() {
       );
     },
   );
+  test(
+    'original H event crosswalk compares immutable journal, content and binding values',
+    () {
+      final proof = {
+        'journal_event_id': 'old-journal',
+        'journal_revision': 7,
+        'source_report_id': 'source',
+        'raw_sha256': 'a' * 64,
+        'supplement_sha256': 'b' * 64,
+        'connection_id': 'old-C',
+        'consent_grant_id': 'old-G',
+        'writer_epoch': 3,
+      };
+      final event = {
+        'source_report_id': 'source',
+        'raw': {'sha256': 'a' * 64},
+        'supplement_sha256': 'b' * 64,
+      };
+      final observation = {
+        'journal_event_id': 'old-journal',
+        'journal_revision': 7,
+        'binding': {
+          'connection_id': 'old-C',
+          'consent_grant_id': 'old-G',
+          'writer_epoch': 3,
+        },
+      };
+      expect(
+        legacyHandoffObservationMatches(
+          observation: observation,
+          event: event,
+          proof: proof,
+        ),
+        true,
+      );
+      expect(
+        legacyHandoffObservationMatches(
+          observation: null,
+          event: event,
+          proof: proof,
+        ),
+        false,
+      );
+      for (final key in proof.keys) {
+        expect(
+          legacyHandoffObservationMatches(
+            observation: observation,
+            event: event,
+            proof: {...proof, key: null},
+          ),
+          false,
+          reason: key,
+        );
+      }
+    },
+  );
 }

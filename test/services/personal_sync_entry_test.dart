@@ -1,4 +1,17 @@
 import 'dart:async';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:safetyreport/community/v3/app_runtime.dart'
+    show collectV3OutboxInputs, v3QueueFence;
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
+import 'package:safetyreport/community/v3/upload.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/services/file_storage.dart'
+    show DatabaseStorageBusy;
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
@@ -7,6 +20,7 @@ import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
 import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/community/upload/share_upload_defaults.dart';
+import 'package:safetyreport/community/upload/persistent_share_upload_service.dart';
 import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/upload/share_full_sync_job.dart';
 import 'dart:convert';
@@ -35,6 +49,8 @@ import 'package:safetyreport/services/maintenance_service.dart'
 import 'package:safetyreport/services/sync_engine.dart';
 import '../support/kakao_owner.dart';
 import '../support/capture_judge.dart';
+import '../community/v3/upload_test.dart' as wire_fixture;
+import '../community/v3/resume_review_regression_test.dart' as signing;
 
 class _HeldSession implements auth.AuthSessionReader {
   @override
@@ -43,6 +59,15 @@ class _HeldSession implements auth.AuthSessionReader {
         owner: '33333333-3333-4333-8333-333333333333',
         loginInstance: 'hold-login',
       );
+}
+
+class _StartDbFailure extends DatabaseException {
+  _StartDbFailure(this.resultCode) : super('SECRET account/path/SQL');
+  final int resultCode;
+  @override
+  int? getResultCode() => resultCode;
+  @override
+  Object? get result => null;
 }
 
 class _Paths extends PathProviderPlatform {
@@ -101,7 +126,7 @@ void main() {
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.appMode: 'standalone',
     });
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -197,6 +222,110 @@ void main() {
         "SELECT key FROM sync_meta WHERE key GLOB 'community_capture_commit_v1:*'",
       ),
       isEmpty,
+    );
+  }
+
+  for (final scenario in [
+    (
+      error: CaptureStoreUnavailable('local_capture_scope_unavailable'),
+      code: 'preparation_unverified',
+      kind: 'state',
+      message: '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: StateError('SECRET account/path/SQL'),
+      code: 'unavailable',
+      kind: 'state',
+      message: '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: const AuthFenceWait('auth_session_mismatch'),
+      code: 'auth_session_mismatch',
+      kind: 'other',
+      message: '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: _StartDbFailure(13),
+      code: 'store_unavailable',
+      kind: 'sqlite',
+      message:
+          '휴대폰 저장공간이 부족해 개별 확인을 시작하지 못했어요. 공간을 비운 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: _StartDbFailure(5),
+      code: 'StorageWait',
+      kind: 'sqlite',
+      message:
+          '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: const DatabaseStorageBusy(),
+      code: 'StorageWait',
+      kind: 'other',
+      message:
+          '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: _StartDbFailure(10),
+      code: 'store_unavailable',
+      kind: 'sqlite',
+      message:
+          '휴대폰 저장소에서 읽거나 쓰는 중 오류가 났어요. 개별 확인을 시작하지 않았어요. 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+  ]) {
+    test(
+      'actual drain start failure records ${scenario.code}/${scenario.kind} without private details: ${scenario.error.runtimeType}/${scenario.error is DatabaseException ? (scenario.error as DatabaseException).getResultCode() : ''}',
+      () async {
+        final diagnostics = <String>[];
+        final events = <SyncEvent>[];
+        RuntimeDiagnostics.sink = diagnostics.add;
+        final subscription = SyncEngine.events.listen(events.add);
+        addTearDown(() async {
+          RuntimeDiagnostics.sink = null;
+          await subscription.cancel();
+        });
+        SyncEngine.openCommunityStoreForTest = () async => throw scenario.error;
+        await StandalonePendingQueueStore.append([number(ids.first)]);
+        expect(
+          await StandaloneAutoSyncService.drainIfPending(
+            backgroundWorker: true,
+            // The community store cannot open in this scenario: the backfill
+            // side's explicit personal-only judgment for exactly that case.
+            sharing: personalOnlyInTest,
+          ),
+          false,
+        );
+        await Future<void>.delayed(Duration.zero);
+        final records = diagnostics
+            .map(
+              (line) =>
+                  jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+                      as Map,
+            )
+            .where(
+              (row) =>
+                  row['event'] == 'backgroundCheck' && row['stage'] == 'error',
+            );
+        expect(records, hasLength(1));
+        expect(records.single['code'], scenario.code);
+        expect(records.single['error'], scenario.kind);
+        expect(
+          events
+              .where((e) => e.type == SyncEventType.log)
+              .map((e) => e.message),
+          contains(scenario.message),
+        );
+        expect(diagnostics.join(), isNot(contains('SECRET')));
+        expect(events.map((e) => e.message).join(), isNot(contains('SECRET')));
+        expect(
+          StandalonePendingQueueStore.read(
+            await SharedPreferences.getInstance(),
+          ),
+          [number(ids.first)],
+        );
+        expect(details, 0);
+        expect(await store.db.query('source_journal'), isEmpty);
+      },
     );
   }
 
@@ -442,6 +571,277 @@ void main() {
       );
     },
   );
+  for (final previous in ['offline', 'denied']) {
+    test(
+      'reconsent full job sends $previous private observations exactly once across pause and resume',
+      () async {
+        final prior = await knownGrant();
+        await store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode({'revocation_revision': 1}),
+        );
+        final oldSharing = SharingStatusService(
+          store: store,
+          serverCheck: () async => previous == 'denied'
+              ? SharingServerDecision.denied
+              : SharingServerDecision.unknown,
+        );
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final response = detail(id);
+          return (result: response, envelope: {'result': response});
+        };
+        final personalOnly = await SyncEngine.start(
+          fullSync: true,
+          preserveDataset: true,
+          backgroundWorker: true,
+          sharing: oldSharing,
+        );
+        expect(personalOnly.failed, false);
+        expect(details, 3);
+        expect(
+          await (await LocalDbService.db).query('report_detail_raw'),
+          hasLength(3),
+        );
+        expect(await store.db.query('source_journal'), isEmpty);
+        expect(await store.db.query('outbox'), isEmpty);
+
+        const grant = '66666666-6666-4666-8666-666666666667';
+        final ctx = {
+          'dataset_key': prior['dataset_key'],
+          'contributor_fingerprint': prior['contributor_fingerprint'],
+          'connection_id': '55555555-5555-4555-8555-555555555555',
+          'consent_grant_id': grant,
+          'writer_epoch': 8,
+          'policy_version': 'test',
+        };
+        await store.setContext(ctx);
+        await store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode({
+            ...prior,
+            'grant_id': grant,
+            'connection_id': ctx['connection_id'],
+            'writer_epoch': 8,
+            'revocation_revision': 2,
+          }),
+        );
+        final sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async => SharingServerDecision.allowed,
+        );
+        details = 0;
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final response = {...detail(id), 'C_TITLE': 'fresh-reconsent'};
+          return (result: response, envelope: {'result': response});
+        };
+        final failures = <Object>[];
+        final due = <DateTime?>[];
+        late PersistentShareUploadService service;
+        late ShareUploadScope scope;
+        var interrupted = false;
+        service = buildDefaultShareUploadService(
+          store: store,
+          sharing: sharing,
+          projectNamespace: 'synthetic-namespace',
+          jobWrite: store.transaction,
+          collectorWrite: <T>(action) async {
+            final value = await store.transaction(action);
+            final checked = await store.db.rawQuery(
+              'SELECT key FROM meta WHERE key GLOB ?',
+              ['${shareFullSyncKey(scope)}:collected:*'],
+            );
+            if (!interrupted && checked.isNotEmpty) {
+              interrupted = true;
+              await service.pause(scope);
+            }
+            return value;
+          },
+          scheduleExistingWake: (_, at) async {
+            due.add(at);
+          },
+          reportFailure: (error, _) {
+            failures.add(error);
+          },
+          backgroundWorker: true,
+        );
+        scope = (await service.currentScope())!;
+        await service.startOrResume(
+          scope,
+          reason: ShareUploadStartReason.consentGranted,
+        );
+        await service.idle();
+        expect(interrupted, true);
+        expect(details, 1);
+        expect(failures, isEmpty);
+        expect((await service.readProgress(scope))!.collectionComplete, false);
+        expect(await store.db.query('source_journal'), hasLength(1));
+
+        await store.acquireLease(
+          'upload',
+          'reconsent-test',
+          const Duration(minutes: 10),
+        );
+        final local = scope.localDatasetId;
+        final fence = v3QueueFence(
+          store: store,
+          local: local,
+          context: ctx,
+          leaseOwner: 'reconsent-test',
+        );
+        final state = SqlV3State(
+          store.db,
+          v3StateScope(
+            owner: scope.ownerId,
+            local: local,
+            dataset: scope.datasetKey,
+          ),
+        );
+        final source = V3StoredSource(
+          db: await LocalDbService.db,
+          current: () => fence(store.db),
+        );
+        final queue = V3SourceQueue(
+          store.db,
+          v3NormalQueueScope(
+            namespace: scope.projectNamespace,
+            owner: scope.ownerId,
+            local: local,
+            context: ctx,
+          ),
+          current: fence,
+          writeExecutor: store.transaction,
+        );
+        final bridge = NormalCaptureBridge(
+          queue: queue,
+          source: source,
+          state: state,
+          stateIn: state.inExecutor,
+          scope: scope,
+          context: ctx,
+          sharing: sharing,
+        );
+        await bridge.initialize();
+        final server = wire_fixture.Api()..receiptState = 'published';
+        var actual = 0, sequence = 0;
+        final client = MockClient((request) async {
+          actual++;
+          final body =
+              (jsonDecode(
+                        utf8.decode(
+                          request.headers['Content-Encoding'] == 'gzip'
+                              ? gzip.decode(request.bodyBytes)
+                              : request.bodyBytes,
+                        ),
+                      )
+                      as Map)
+                  .cast<String, Object?>();
+          final receipt = request.url.path.endsWith('/receipts');
+          final value = await server.post(
+            receipt ? 'community-ingest-v3/receipts' : 'community-ingest-v3',
+            body,
+            compressed: !receipt,
+          );
+          return http.Response(jsonEncode(value), 200);
+        });
+        addTearDown(client.close);
+        final api = V3Http(
+          origin: 'https://reconsent.invalid',
+          publicKey: 'synthetic',
+          client: client,
+          token: ({rejected}) async => 'synthetic',
+          current: () => fence(store.db),
+        );
+        Future<void> pump() async {
+          await bridge.link();
+          final drain = await collectV3OutboxInputs(
+            source: source,
+            queue: queue,
+            discoverStored: false,
+            refreshSource: (_) => bridge.link(pageBudget: 1).then((_) {}),
+            inputFor: bridge.inputFor,
+          );
+          final result =
+              await V3Upload(
+                api: api,
+                state: state,
+                session: () async => wire_fixture.issued(overrides: ctx),
+                sequence: (_) async => ++sequence,
+                sign: (_) async => signing.der(),
+                current: () => fence(store.db),
+                runId: () async => 'new-grant-job',
+                journalEvidence: bridge.journalEvidence,
+              ).run(
+                inputs: drain.inputs,
+                observations: drain.observations,
+                version: '2.7.6',
+                trigger: 'sync',
+                datasetKey: scope.datasetKey,
+                accountId: scope.ownerId,
+                binding: {
+                  for (final key in [
+                    'connection_id',
+                    'consent_grant_id',
+                    'writer_epoch',
+                  ])
+                    key: ctx[key],
+                },
+              );
+          await queue.acknowledgeSettlements(result.settlements, state: state);
+        }
+
+        await pump();
+        expect(server.sent, hasLength(1));
+        await service.startOrResume(
+          scope,
+          reason: ShareUploadStartReason.resume,
+        );
+        await service.idle();
+        expect(failures, isEmpty);
+        expect(
+          details,
+          3,
+          reason:
+              'same grant checkpoint resumes after the first committed government observation',
+        );
+        await pump();
+        await pump();
+        expect(server.sent, hasLength(3));
+        final sentIds = server.sent
+            .map(
+              (body) =>
+                  ((body['events'] as List).single as Map)['source_report_id'],
+            )
+            .toList();
+        expect(sentIds.toSet(), ids.toSet());
+        for (final id in ids) {
+          expect(sentIds.where((sent) => sent == id), hasLength(1));
+        }
+        for (final body in server.sent) {
+          expect(body['consent_grant_id'], grant);
+          expect(
+            (((body['events'] as List).single as Map)['raw'] as Map)['body'],
+            contains('fresh-reconsent'),
+          );
+        }
+        final progress = (await service.readProgress(scope))!;
+        expect(progress.collectionComplete, true);
+        expect(progress.checkedReports, 3);
+        expect(progress.completedReports, 3);
+        expect(progress.pendingReports, 0);
+        final before = actual;
+        await service.startOrResume(
+          scope,
+          reason: ShareUploadStartReason.resume,
+        );
+        await service.idle();
+        await pump();
+        expect(actual, before);
+        expect(details, 3);
+      },
+    );
+  }
   for (final automatic in [false, true]) {
     test(
       'D220 actual ${automatic ? "notification drain" : "SyncEngine.start"} completes private rows under confirmed ownership hold',

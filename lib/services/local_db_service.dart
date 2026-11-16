@@ -356,6 +356,15 @@ class LocalDbService {
   /// 올려서 받는 서버 DB 하한(2026-10-17 명세 2절). 6 미만은 지금처럼 거절한다.
   static const serverMinSupportedSchema = 6;
 
+  /// 시험 전용 명시 루트: 커뮤니티 dataset 선회전이 필요할 때만 쓴다.
+  ///
+  /// null이면 제품 경로(플랫폼 확정 루트, 데스크탑은 typed 거절) 그대로다 —
+  /// 기본값을 가리지 않는다. 시험 setup에서 자기 임시 폴더로 지정하고
+  /// tearDown에서 null로 되돌린다. 직접 여는 호출은 각 API의 `scopeRoot`
+  /// 인자로 넘긴다.
+  @visibleForTesting
+  static String? communityScopeRootForTest;
+
   static Future<Database> _open() async {
     final path = await getDbPath();
     DatabaseStorage.onDrain = (requested) async {
@@ -387,6 +396,7 @@ class LocalDbService {
       await resetLegacyDatabase(
         path,
         beforeReset: basename(path) == demoDbFileName ? () async {} : null,
+        scopeRoot: communityScopeRootForTest,
       );
     });
     final database = await openAppDatabase(
@@ -715,6 +725,9 @@ class LocalDbService {
     void Function()? checkMemoryScope,
     Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
     SharedScopeReader Function(CommunityStore store)? scopeReader,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) => runZoned(
     () => _OfficialAccountChange.run(
       resetRequired: resetRequired,
@@ -726,6 +739,7 @@ class LocalDbService {
       checkMemoryScope: checkMemoryScope,
       releaseBinding: releaseBinding,
       scopeReader: scopeReader,
+      scopeRoot: scopeRoot,
     ),
     zoneValues: {_realDatabaseKey: true},
   );
@@ -852,8 +866,11 @@ class LocalDbService {
   }
 
   /// 직전 직접 확인의 일회용 티켓을 검증·소모한다. 파일 잠금 안에서, 파괴적
-  /// 작업 전에 부른다. 성공·실패와 무관하게 소모되며, 실패한 진입의 재시도는
-  /// 새 확인이 필요하다. 없거나·위조거나·범위가 바뀌었으면 거절한다.
+  /// 작업 전에 부른다. 검증에 통과하면 소모되며(이후 단계의 성공·실패와
+  /// 무관하게 같은 티켓으로 다시 들어올 수 없다), 검증 실패·claim 전 읽기
+  /// 실패는 소모하지 않는다(옛 티켓의 실패가 새 티켓을 소모하지 않음).
+  /// 실패한 진입의 재시도는 새 확인이 필요하다. 없거나·위조거나·범위가
+  /// 바뀌었으면 거절한다.
   static Future<void> _claimImportTicket({
     required ImportOwnerTicket? ticket,
     required ImportPurpose purpose,
@@ -949,18 +966,24 @@ class LocalDbService {
   static Future<Map<String, Object?>> wipeReportData(
     String reason, {
     String? thenOwner,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     _refuseDuringBackgroundWork('신고 내역을 지울');
     // 백업·복원과 같은 파일 배타 구간: 막 시작한 작업은 끝날 때까지 기다리고, 그동안 새 동기화·화면은 [db] 에서 기다린다
     // (지우는 도중이나 지운 뒤에 옛 작업이 신고를 다시 쓰지 않게 — Codex 검수 P1).
-    return _withFileExclusive(() => _wipeReportDataLocked(reason, thenOwner));
+    return _withFileExclusive(
+      () => _wipeReportDataLocked(reason, thenOwner, scopeRoot: scopeRoot),
+    );
   }
 
   static Future<Map<String, Object?>> _wipeReportDataLocked(
     String reason,
-    String? thenOwner,
-  ) async {
-    await _rotateCommunityDataset(reason);
+    String? thenOwner, {
+    String? scopeRoot,
+  }) async {
+    await _rotateCommunityDataset(reason, scopeRoot: scopeRoot);
     final d = await db;
     final cleared = await d.transaction(
       (txn) => _clearPersonalReportTables(txn, thenOwner),
@@ -1226,6 +1249,9 @@ class LocalDbService {
   static Future<Map<String, Object?>?> resetLegacyDatabase(
     String path, {
     Future<void> Function()? beforeReset,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     if (!File(path).existsSync()) return null;
     final db = await openAppDatabase(
@@ -1270,7 +1296,11 @@ class LocalDbService {
         // Read through the transaction that already owns the source lock; the
         // separate destination never ATTACHes or reopens the locked source.
         await copyReadOnlyDatabaseSnapshot(path, backup, sourceSnapshot: txn);
-        await (beforeReset ?? () => _rotateCommunityDataset('legacy_reset'))();
+        await (beforeReset ??
+            () => _rotateCommunityDataset(
+                  'legacy_reset',
+                  scopeRoot: scopeRoot,
+                ))();
 
         for (final r in await txn.rawQuery(
           "SELECT name FROM sqlite_master WHERE type='view'",
@@ -5348,9 +5378,10 @@ class LocalDbService {
 
   /// 가장 최근 가져오기·복원 직전 사본으로 되돌린다(감사 SOL-05). 되돌리기도 복원이라
   /// 일회용 티켓이 필요하다. 사본이 없으면 false.
-  /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
+  /// [ticket]은 반드시 넘긴다(생략 불가). 없거나 무효하면 거절한다.
+  /// 취소했으면 호출하지 말고 조용히 끝낸다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<bool> revertToPreviousImport({
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
   }) async {
     final latest = await latestImportBackup();
     if (latest == null) return false;
@@ -5775,13 +5806,20 @@ class LocalDbService {
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<int> importFromServerDb(
     String serverDbPath, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     requireProductionSource();
     _refuseDuringBackgroundWork('서버 DB 가져오기를');
     try {
       return await _withFileExclusive(
-        () => _importFromServerDbLocked(serverDbPath, ticket: ticket),
+        () => _importFromServerDbLocked(
+          serverDbPath,
+          ticket: ticket,
+          scopeRoot: scopeRoot,
+        ),
       );
     } finally {
       // 파일 잠금이 풀린 뒤 — 성공·실패 공통 종료에서 새 DB 의 최적화를 재판단한다.
@@ -5792,6 +5830,7 @@ class LocalDbService {
   static Future<int> _importFromServerDbLocked(
     String serverDbPath, {
     required ImportOwnerTicket? ticket,
+    String? scopeRoot,
   }) async {
     final destination = await getDbPath();
     final owner = await currentKakaoId();
@@ -6070,12 +6109,13 @@ class LocalDbService {
         destination: destination,
         owner: owner,
         generation: generation,
+        scopeRoot: scopeRoot,
       );
       _invalidateProjectRowsCache();
       if (pcCurrentStandard) {
         // 표시를 못 남겨도 가져오기는 끝났다 — 그 경우 예전처럼 다시 불러오기를 한 번 한다.
         try {
-          final store = await CommunityStore.open();
+          final store = await CommunityStore.open(scopeRoot: scopeRoot);
           await store.setMeta(
             '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
             pcImportStandardVersion,
@@ -6105,6 +6145,7 @@ class LocalDbService {
     required String destination,
     required String? owner,
     required int generation,
+    String? scopeRoot,
   }) async {
     Future<void> checkScope() async {
       final preferences = await SharedPreferences.getInstance();
@@ -6121,7 +6162,7 @@ class LocalDbService {
 
     await checkScope();
     await closeDb();
-    final store = await CommunityStore.open();
+    final store = await CommunityStore.open(scopeRoot: scopeRoot);
     await LocalDatabaseExchange.recover(destination, store: store);
     final pendingUndo = File(
       '$destination.import-undo-pending-${newUuidV4()}.db',
@@ -6202,9 +6243,12 @@ class LocalDbService {
   /// 교체가 실패해도 되돌리지 않는다(초기화 1회 추가 비용). 저장소를 열지 못하면 중단한다.
   /// 개인 DB 를 다른 데이터셋으로 바꾸기 직전: 커뮤니티 dataset 을 선회전한다(S-20, PC exchange.restore 와 같은 규칙).
   /// 실패하면 교체하지 않는다 — 옛 journal 과 새 개인 DB 신고가 섞이는 것을 막는다(Sol 통합 검토 H-02).
-  static Future<void> _rotateCommunityDataset(String reason) async {
+  static Future<void> _rotateCommunityDataset(
+    String reason, {
+    String? scopeRoot,
+  }) async {
     try {
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: scopeRoot);
       await store.deactivateContext(reason);
       await store.rotateDataset(reason);
     } catch (e) {
@@ -6232,8 +6276,11 @@ class LocalDbService {
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
   static Future<void> replaceFromBackup(
     String backupDbPath, {
-    ImportOwnerTicket? ticket,
+    required ImportOwnerTicket? ticket,
     ImportPurpose purpose = ImportPurpose.backupRestore,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     _refuseDuringBackgroundWork('백업 복원을');
     try {
@@ -6242,6 +6289,7 @@ class LocalDbService {
           backupDbPath,
           ticket: ticket,
           purpose: purpose,
+          scopeRoot: scopeRoot,
         ),
       );
       return;
@@ -6255,6 +6303,7 @@ class LocalDbService {
     String backupDbPath, {
     required ImportOwnerTicket? ticket,
     required ImportPurpose purpose,
+    String? scopeRoot,
   }) async {
     final destination = await getDbPath();
     final owner = await currentKakaoId();
@@ -6352,6 +6401,7 @@ class LocalDbService {
         destination: destination,
         owner: owner,
         generation: generation,
+        scopeRoot: scopeRoot,
       );
       _invalidateProjectRowsCache();
     } finally {

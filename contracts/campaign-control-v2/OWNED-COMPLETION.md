@@ -346,7 +346,7 @@ Auto terminal state from stop/expiry is not original acknowledgment. Keep partic
 and permit rows until original ordinary end/finish or applicable permit cleanup returns
 Ended/Closed with native confirmation in the execute tx;then ACK/ref checks permit GC.
 The collector still owns suppress/join/SQL close and pending intent replay. Allocation
-ACK/Foreign/TTL/detach cannot close that obligation. ProcessGone and unresolved L1 are
+ACK/Foreign/TTL/detach cannot close that obligation. ProcessGone and unresolved L1 are [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 separate;ticket cancellation cannot erase a related original resource cleanup.
 
 ## optlink-4.5 native completion progress
@@ -368,7 +368,7 @@ ONLY already committed immutable reply+original packet digest through same callb
 ResultReceived confirms original private source acceptance. Until then keep result
 delivery armed independently of event Received/Closed/root closure. No timer finish,
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
-reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
+reply waits for actual progress. Handler never awaits finish. L1 stays unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## optlink-4.9 controlled return/pop/onTaskStopped and bootstrap rundown
 

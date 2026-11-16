@@ -5,6 +5,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart'
+    show normalContributor;
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
 import 'package:safetyreport/services/notification_access.dart';
@@ -100,7 +103,7 @@ void main() {
     PathProviderPlatform.instance = _TempPaths(dir.path);
     await LocalDbService.closeDb();
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -149,7 +152,6 @@ void main() {
         communityStore: store,
         retryFile: SyncEngine.retryFileForTest!,
         projectNamespace: 'diagnosis',
-        captureActive: true,
       );
 
   void respondWith(Map<String, dynamic> detail) {
@@ -157,17 +159,26 @@ void main() {
         (result: detail, envelope: {'result': detail});
   }
 
-  Future<void> drainQueued() async {
+  Future<void> drainQueued({SharingStatusService? sharing}) async {
     expect(
-      await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true),
+      // Merge: UPLOAD's real-service caller (sharing given) keeps its shared
+      // judgment; every other caller states the backfill side's explicit
+      // personal-only judgment (non-null LocalCaptureJudge).
+      await StandaloneAutoSyncService.drainIfPending(
+        backgroundWorker: true,
+        sharing: sharing ?? personalOnlyInTest,
+      ),
       isTrue,
     );
   }
 
-  Future<List<Map<String, dynamic>>> drain(Map<String, dynamic> detail) async {
+  Future<List<Map<String, dynamic>>> drain(
+    Map<String, dynamic> detail, {
+    SharingStatusService? sharing,
+  }) async {
     respondWith(detail);
     await StandalonePendingQueueStore.append([_number]);
-    await drainQueued();
+    await drainQueued(sharing: sharing);
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     expect(StandalonePendingQueueStore.read(prefs), isEmpty);
@@ -200,6 +211,68 @@ void main() {
     await reloaded.load();
     expect(notified, 0);
   }
+
+  for (final code in [
+    'native_CapacityWait',
+    'community_blocked',
+    'needs_foreground',
+    'notification_scope_changed',
+  ]) {
+    test('문자 큐는 $code 거절에 ACK하지 않고 재시도 때 동일 신고를 확인한다', () async {
+      await save(_detail(complete: false));
+      const key = 'inbox.queue.native.notification.rejected-sms';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, _number);
+      var fetches = 0;
+      StandaloneApiService.detailForTest = (_) async {
+        fetches++;
+        return (result: _detail(), envelope: {'result': _detail()});
+      };
+      expect(
+        await StandaloneAutoSyncService.drainIfPending(
+          backgroundWorker: true,
+          sharing: personalOnlyInTest,
+          validateScope: () async => throw PlatformException(code: code),
+        ),
+        isFalse,
+      );
+      expect(fetches, 0);
+      await prefs.reload();
+      expect(prefs.getString(key), _number);
+      await drainQueued();
+      expect(fetches, 1);
+      expect(prefs.containsKey(key), isFalse);
+    });
+  }
+
+  test('인식한 문자 알림은 계정 확인 거절 뒤에도 남고 승인 뒤 같은 항목을 처리한다', () async {
+    await save(_detail(complete: false));
+    const key = 'inbox.queue.native.notification.synthetic-sms';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, _number);
+    var allowed = false;
+    var fetches = 0;
+    SyncEngine.localAccessAllowed = () async => allowed;
+    StandaloneApiService.detailForTest = (_) async {
+      fetches++;
+      return (result: _detail(), envelope: {'result': _detail()});
+    };
+    expect(
+      await StandaloneAutoSyncService.drainIfPending(
+        backgroundWorker: true,
+        sharing: personalOnlyInTest,
+      ),
+      isFalse,
+    );
+    expect(fetches, 0);
+    expect(prefs.getString(key), _number);
+    expect(StandalonePendingQueueStore.read(prefs), [_number]);
+    allowed = true;
+    await drainQueued();
+    expect(fetches, 1);
+    expect(prefs.containsKey(key), isFalse);
+    expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+  });
 
   test('동일 상세 재조회는 신고 1행과 synced_at를 유지하고 완료 신호만 보낸다', () async {
     await save(_detail());
@@ -437,12 +510,18 @@ void main() {
       return (result: detail, envelope: {'result': detail});
     };
     await StandalonePendingQueueStore.append([_number]);
-    final background = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
+    final background = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
       backgroundWorker: true,
     );
     await entered.future;
     try {
-      expect(await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest), isFalse);
+      expect(
+        await StandaloneAutoSyncService.drainIfPending(
+          sharing: personalOnlyInTest,
+        ),
+        isFalse,
+      );
     } finally {
       release.complete();
       expect(await background, isTrue);
@@ -552,28 +631,51 @@ void main() {
       late AccessEvidence evidence;
       late SharedPreferences prefs;
       late DateTime checkedAt;
+      late SharingStatusService sharing;
+      late String fingerprint;
 
       setUp(() async {
         FlutterSecureStorage.setMockInitialValues({});
         prefs = await SharedPreferences.getInstance();
+        const owner = '33333333-3333-4333-8333-333333333333';
+        fingerprint = normalContributor(owner);
+        await prefs.setBool('sharing_selected_v1', true);
         await store.setMeta('db_incarnation', 'notification-db');
         await store.setContext({
-          'contributor_fingerprint': 'fp1',
+          'contributor_fingerprint': fingerprint,
           'dataset_key': 'ds1',
-          'connection_id': 'same-connection',
+          'connection_id': '55555555-5555-4555-8555-555555555555',
           'writer_epoch': 1,
-          'consent_grant_id': 'grant-1',
+          'consent_grant_id': '66666666-6666-4666-8666-666666666666',
           'policy_version': 'p1',
           'consent_text_sha256': 'synthetic',
           'source_app': 'safetyreport-mobile',
           'source_mode': 'standalone',
         });
+        await store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode({
+            'owner_id': owner,
+            'dataset_key': 'ds1',
+            'contributor_fingerprint': fingerprint,
+            'grant_id': '66666666-6666-4666-8666-666666666666',
+            'connection_id': '55555555-5555-4555-8555-555555555555',
+            'writer_epoch': 1,
+            'local_dataset_id': await store.localDatasetId(),
+            'db_incarnation': 'notification-db',
+            'revocation_revision': 0,
+          }),
+        );
+        sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async => SharingServerDecision.unknown,
+        );
         checkedAt = DateTime.now().subtract(const Duration(days: 6));
         await ConsentHistory(store).event(
-          'fp1',
+          fingerprint,
           'ok',
           'server-status',
-          grant: 'grant-1',
+          grant: '66666666-6666-4666-8666-666666666666',
           status: {
             'consent': {'state': 'active'},
             'contributor': {'status': 'active'},
@@ -581,10 +683,10 @@ void main() {
         );
         await ConsentHistory(
           store,
-        ).markG1('fp1', 'member', 'ds1', successfulAt: checkedAt);
+        ).markG1(fingerprint, 'member', 'ds1', successfulAt: checkedAt);
         binding = AccessBinding(
           namespace: 'diagnosis',
-          owner: 'fp1',
+          owner: fingerprint,
           memberKey: 'synthetic-member',
           dataset: 'ds1',
           local: await store.localDatasetId(),
@@ -645,7 +747,7 @@ void main() {
         () async {
           await authorize();
           final before = await evidence.lastSuccess();
-          final changes = await drain(_detail());
+          final changes = await drain(_detail(), sharing: sharing);
           expect(changes, hasLength(1));
           expect(StandalonePendingQueueStore.read(prefs), isEmpty);
           expect((await LocalDbService.getReport(_id))!.result, isNotEmpty);
@@ -654,7 +756,7 @@ void main() {
             orderBy: 'source_revision DESC',
           );
           expect(rows.first['personal_save_state'], 'saved');
-          expect(rows.first['contributor_fingerprint'], 'fp1');
+          expect(rows.first['contributor_fingerprint'], fingerprint);
           expect(rows.first['dataset_key'], 'ds1');
           expect(
             (await store.context())!['state'],
@@ -683,7 +785,8 @@ void main() {
           await StandalonePendingQueueStore.append([_number]);
           StandaloneApiService.detailForTest = (_) async =>
               throw const AuthTemporarilyUnavailableException('synthetic');
-          await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
+          await StandaloneAutoSyncService.drainIfPending(
+            sharing: personalOnlyInTest,
             backgroundWorker: true,
           );
           expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);
@@ -699,7 +802,7 @@ void main() {
       );
 
       test(
-        'explicit denial during official fetch stops personal write and queue ACK',
+        'D185 explicit sharing denial during official fetch keeps personal write and queue ACK; shared journal zero',
         () async {
           await authorize();
           await StandalonePendingQueueStore.append([_number]);
@@ -708,11 +811,20 @@ void main() {
             await evidence.reject('consent_revoked');
             return (result: _detail(), envelope: {'result': _detail()});
           };
-          await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
+          await StandaloneAutoSyncService.drainIfPending(
             backgroundWorker: true,
+            sharing: sharing,
           );
-          expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);
-          expect(await (await LocalDbService.db).query('reports'), before);
+          expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+          final after = await (await LocalDbService.db).query('reports');
+          expect(after, hasLength(before.length));
+          expect(after, isNot(before));
+          expect(
+            (await LocalDbService.getReport(_id))!.processContent,
+            '합성 답변',
+          );
+          expect(await store.db.query('source_journal'), isEmpty);
+          expect(await store.db.query('outbox'), isEmpty);
           expect(await evidence.valid(binding, DateTime.now()), isNull);
         },
       );

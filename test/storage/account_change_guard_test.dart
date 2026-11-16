@@ -31,7 +31,7 @@ import 'package:sqflite_common/src/mixin/factory.dart';
 Future<void> _takeLease((String, SendPort) args) async {
   configureDarwinHostForTest();
   final (path, reply) = args;
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '$path.scope', 
     path: path,
     factory: databaseFactoryFfi,
   );
@@ -111,7 +111,7 @@ void main() {
       }
       return true;
     };
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await LocalDbService.prepareOfficialAccountChange(
       resetRequired: false,
       targetUsername: 'account-a',
@@ -339,7 +339,10 @@ void main() {
   test(
     'P/R/W/F use both DBs, preserve backup and finish without nested rotation',
     () async {
-      expect(await prepare().timeout(const Duration(seconds: 5)), isTrue);
+      // Wait for the actual preparation (two DBs, preserved backup) to finish.
+      // A fixed 5s wall-clock cap failed under full-suite load (prepare takes
+      // ~1-2s alone); a real hang still fails at the test timeout.
+      expect(await prepare(), isTrue);
       await finished();
       final db = await LocalDbService.db;
       expect(await db.query('reports'), isEmpty);
@@ -492,7 +495,8 @@ void main() {
         ));
         try {
           expect(
-            await replies.first.timeout(const Duration(seconds: 5)),
+            // The worker isolate's actual lease reply; no wall-clock cap.
+            await replies.first,
             isTrue,
           );
         } finally {
@@ -730,53 +734,50 @@ void main() {
     },
   );
 
-  test(
-    'restart with a swapped session is rejected at the gate',
-    () async {
-      // prepared까지 간 뒤 세션이 바뀌면, 같은 changeId 재개라도 fence가
-      // 외부 stamp 불일치로 wait한다. 세션 유무 판정이 아니라 기록 대조다.
-      final sessions = FakeStrictSessionReader();
-      var swapped = false;
-      sessions.handler = () async => swapped
-          ? usableInspection(
-              sourceStamp: 'swapped-session',
-              ownerId: 'legacy-user',
-              loginInstance: 'legacy-instance',
-              kakaoMemberId: '910002',
-            )
-          : SharedSessionInspection(
-              kind: SharedSessionKind.absent,
-              sourceStamp: 'original-absent',
-            );
-      Future<bool> prepareWithSessions() =>
-          LocalDbService.prepareOfficialAccountChange(
-            resetRequired: true,
-            targetUsername: 'account-b',
-            confirmReset: () async => true,
-            releaseBinding: ({guard}) async {},
-            scopeReader: fakeScopeReader(sessions: sessions),
+  test('restart with a swapped session is rejected at the gate', () async {
+    // prepared까지 간 뒤 세션이 바뀌면, 같은 changeId 재개라도 fence가
+    // 외부 stamp 불일치로 wait한다. 세션 유무 판정이 아니라 기록 대조다.
+    final sessions = FakeStrictSessionReader();
+    var swapped = false;
+    sessions.handler = () async => swapped
+        ? usableInspection(
+            sourceStamp: 'swapped-session',
+            ownerId: 'legacy-user',
+            loginInstance: 'legacy-instance',
+            kakaoMemberId: '910002',
+          )
+        : SharedSessionInspection(
+            kind: SharedSessionKind.absent,
+            sourceStamp: 'original-absent',
           );
-      AccountChangeGuard.afterFenceForTest = (step, g) async {
-        if (step == 'C') throw StateError('save acknowledgement lost');
-      };
-      await expectLater(prepareWithSessions(), throwsStateError);
-      AccountChangeGuard.afterFenceForTest = null;
-      await stopped('local_revoked', calls: 0);
-      swapped = true;
-      await LocalDbService.closeDb();
-      // 바뀐 세션은 판정 진입에서 shared_owner_mismatch로 unavailable이 된다.
-      // fence까지 가지 않고 fail-closed로 닫혀도 된다.
-      await expectLater(
-        prepareWithSessions(),
-        throwsA(isA<ForeignDatabaseException>()),
-      );
-      expect(await digest(await LocalDbService.db), before);
-      expect(
-        await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
-        'true',
-      );
-    },
-  );
+    Future<bool> prepareWithSessions() =>
+        LocalDbService.prepareOfficialAccountChange(
+          resetRequired: true,
+          targetUsername: 'account-b',
+          confirmReset: () async => true,
+          releaseBinding: ({guard}) async {},
+          scopeReader: fakeScopeReader(sessions: sessions),
+        );
+    AccountChangeGuard.afterFenceForTest = (step, g) async {
+      if (step == 'C') throw StateError('save acknowledgement lost');
+    };
+    await expectLater(prepareWithSessions(), throwsStateError);
+    AccountChangeGuard.afterFenceForTest = null;
+    await stopped('local_revoked', calls: 0);
+    swapped = true;
+    await LocalDbService.closeDb();
+    // 바뀐 세션은 판정 진입에서 shared_owner_mismatch로 unavailable이 된다.
+    // fence까지 가지 않고 fail-closed로 닫혀도 된다.
+    await expectLater(
+      prepareWithSessions(),
+      throwsA(isA<ForeignDatabaseException>()),
+    );
+    expect(await digest(await LocalDbService.db), before);
+    expect(
+      await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+      'true',
+    );
+  });
 
   test(
     'new data after W ambiguity is preserved and is not finalized blindly',

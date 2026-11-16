@@ -193,7 +193,7 @@ void main() {
     // P3-B: onRequest → recordUploadSessionAttempt → v3_corr → health
     // 한 줄 연결. 거절(reject)돼도 attempt id는 전송 전에 기록된다.
     final cdir = await Directory.systemTemp.createTemp('v3-corr-chain-');
-    final cstore = await CommunityStore.open(
+    final cstore = await CommunityStore.open(scopeRoot: '${'${cdir.path}/c.db'}.scope', 
         path: '${cdir.path}/c.db', factory: databaseFactoryFfi);
     addTearDown(() async {
       await CommunityStore.closeForTest(cstore.path);
@@ -243,7 +243,7 @@ void main() {
 
   test('concurrent first resolves agree on one id (P2-C)', () async {
     final cdir = await Directory.systemTemp.createTemp('v3-resolve-race-');
-    final cstore = await CommunityStore.open(
+    final cstore = await CommunityStore.open(scopeRoot: '${'${cdir.path}/c.db'}.scope', 
         path: '${cdir.path}/c.db', factory: databaseFactoryFfi);
     addTearDown(() async {
       await CommunityStore.closeForTest(cstore.path);
@@ -262,7 +262,7 @@ void main() {
 
   test('sustained rejections keep attempt rows at the cap (P3-A)', () async {
     final cdir = await Directory.systemTemp.createTemp('v3-reject-cap-');
-    final cstore = await CommunityStore.open(
+    final cstore = await CommunityStore.open(scopeRoot: '${'${cdir.path}/c.db'}.scope', 
         path: '${cdir.path}/c.db', factory: databaseFactoryFfi);
     addTearDown(() async {
       await CommunityStore.closeForTest(cstore.path);

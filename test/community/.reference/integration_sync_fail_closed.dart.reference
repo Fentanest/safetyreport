@@ -1,0 +1,28 @@
+  group('sync fail-closed (Sol H-01)', () {
+    for (final active in [false, true]) {
+      test(
+        'no community store (captureActive=$active) → CaptureStoreUnavailable before any personal save',
+        () async {
+          final retry = File(
+            '${Directory.systemTemp.path}/retry-${DateTime.now().microsecondsSinceEpoch}.json',
+          );
+          await expectLater(
+            SyncEngine.captureAndSaveDetail(
+              cNo: 'R1',
+              item: const {},
+              detail: const {},
+              trigger: 'realtime',
+              tracker: CaptureTracker(),
+              communityStore: null,
+              retryFile: retry,
+              projectNamespace: 'ns',
+              captureActive: active,
+            ),
+            throwsA(isA<CaptureStoreUnavailable>()),
+          );
+          expect(retry.existsSync(), isFalse, reason: '개인 저장 경로에 들어가지 않았다');
+        },
+      );
+    }
+  });
+

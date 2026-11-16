@@ -1,5 +1,6 @@
 import '../community/upload_hooks.dart';
 import '../community/sharing/sharing_status.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/capture/local_capture_draft.dart';
 import '../community/capture/original_observation_scope.dart';
 import '../community/capture/raw_capture_source.dart';
@@ -82,6 +83,90 @@ class SaveTransient implements Exception {
   @override
   String toString() => 'SaveTransient($note)';
 }
+
+/// 사용자 화면·상태·영속 로그에는 쉬운 말만 둔다(D123). 원 오류 종류는
+/// 닫힌 runtime_diagnostics 분류(`error`)로만 기록한다(릴리스 난독화 대비).
+/// 판정 로직은 건드리지 않는다 — 문구·진단만.
+void _emitReparseDiag(String code, [Object? error]) {
+  RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.backgroundCheck,
+    RuntimeDiagStage.error,
+    code: code,
+    error: error,
+  );
+}
+
+/// 화면 로그에 싣는 note의 쉬운 말. 한글이 이미 있으면 그대로 두고, 알려진
+/// 닫힌 token은 뜻을 풀고, 모르는 값·원 예외 텍스트는 사실과 어긋나지 않는 중립 문구로 둔다.
+/// tally 키·throw reason 등 판정·통계 값은 건드리지 않는다.
+String _reparseNoteKorean(String note) {
+  if (note.isEmpty) return note;
+  if (note.startsWith('community_store_unavailable')) {
+    return '공유 저장소를 열지 못했어요';
+  }
+  if (note.startsWith('row_changed')) {
+    return '다른 곳에서 먼저 저장했어요';
+  }
+  if (_hasReparseClassName(note)) return '원인을 알 수 없어요';
+  switch (note) {
+    case 'local_reparse_record_failed':
+      return '재파싱 기록을 못 했어요';
+    case 'lease_busy':
+      return '다른 작업이 처리 중이에요';
+    case 'personal_saved_sharing_mark_pending':
+      return '공유 확인은 다음에 다시 해요';
+    case 'fetch_failed':
+    case 'fetch_failed_retryable':
+    case 'fetch_failed_permanent':
+    case 'fetch_failed_auth':
+      return '다시 받아오지 못했어요';
+    case 'missing_result':
+      return '받은 내용이 비어 있어요';
+    case 'timeout':
+      return '시간이 초과됐어요';
+    default:
+      break;
+  }
+  // 순수 한글(영문 없음)만 그대로 둔다. 한글이 섞인 영문 token·원문은 버린다.
+  if (RegExp(r'[가-힣]').hasMatch(note) &&
+      !RegExp(r'[A-Za-z]').hasMatch(note)) {
+    return note;
+  }
+  return '원인을 알 수 없어요';
+}
+
+/// 원 note의 영문 클래스 이름(릴리스 난독화 대상·D123) 판별.
+bool _hasReparseClassName(String s) => RegExp(
+  r'[A-Za-z_][A-Za-z0-9_]*Exception\b|[A-Za-z_][A-Za-z0-9_]*Error\b',
+).hasMatch(s);
+
+/// 위 note에 대응하는 진단 code(허용 어휘만, 없으면 null).
+/// null이면 호출 쪽이 결과에 맞는 일반 code를 둔다.
+String? _reparseNoteCode(String note) {
+  if (note.startsWith('community_store_unavailable')) {
+    return 'community_store_unavailable';
+  }
+  switch (note) {
+    case 'local_reparse_record_failed':
+    case 'personal_saved_sharing_mark_pending':
+    case 'lease_busy':
+    case 'fetch_failed':
+    case 'fetch_failed_retryable':
+    case 'missing_result':
+    case 'timeout':
+      return note;
+    default:
+      return null;
+  }
+}
+
+/// 시험 전용: note 매핑의 누락을 단언한다(제품 동작 변경 없음).
+@visibleForTesting
+String reparseNoteKoreanForTest(String note) => _reparseNoteKorean(note);
+
+/// 시험 전용: null이면 매핑 누락(호출 쪽이 중립 code로 둔다).
+@visibleForTesting
+String? reparseNoteCodeForTest(String note) => _reparseNoteCode(note);
 
 /// lease 대기 중 중지·DB 닫기 — 라운드를 멈추라는 내부 신호(오류 아님).
 class _OptimizeStop implements Exception {}
@@ -593,9 +678,11 @@ class DbOptimize {
   // 새 진단만 코드로 만든다. 저장된 로그·note와 원래 오류 분류는 건드리지 않는다.
   static String _fetchFailureNote(Object error, String outcome) {
     final raw = error.toString();
-    // 이미 코드이거나 한글 안내인 값은 보존한다.
-    if (RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(raw) ||
-        RegExp(r'[가-힣]').hasMatch(raw)) {
+    // 닫힌 코드는 그대로 둔다.
+    if (RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(raw)) return raw;
+    // 한글 안내는 영문 token·예외 원문이 섞여 있지 않을 때만 그대로 둔다.
+    if (RegExp(r'[가-힣]').hasMatch(raw) &&
+        !RegExp(r'[A-Za-z]').hasMatch(raw)) {
       return raw;
     }
     return 'fetch_failed_$outcome';
@@ -669,9 +756,8 @@ class DbOptimize {
         supplementFiles: supplementAttachmentFiles(envelope),
       );
     } catch (e) {
-      DbOptimizeState.appendLog(
-        '$reportId 건너뜀(parse_failed: ${e.runtimeType})',
-      );
+      DbOptimizeState.appendLog('$reportId 내용을 읽지 못해 건너뛰었어요.');
+      _emitReparseDiag('parse_failed', e);
       return null;
     }
   }
@@ -722,15 +808,11 @@ class DbOptimize {
                 ? await openStoreForTest!()
                 : await CommunityStore.open());
     } catch (e) {
-      DbOptimizeState.appendLog(
-        '${report.id} 저장 실패(community_store_unavailable)',
-      );
-      throw SaveTransient('community_store_unavailable: $e');
+      DbOptimizeState.appendLog('${report.id} 공유 저장소를 열지 못했어요.');
+      throw SaveTransient('community_store_unavailable', cause: e);
     }
     if (store == null) {
-      DbOptimizeState.appendLog(
-        '${report.id} 저장 실패(community_store_unavailable)',
-      );
+      DbOptimizeState.appendLog('${report.id} 공유 저장소를 열지 못했어요.');
       throw SaveTransient('community_store_unavailable');
     }
     final leaseStore = store;
@@ -738,7 +820,7 @@ class DbOptimize {
         ? Map<String, Object?>.from(preRead)
         : await LocalDbService.readReparseBase(report.id);
     if (base == null) {
-      DbOptimizeState.appendLog('${report.id} 건너뜀(no_report)');
+      DbOptimizeState.appendLog('${report.id} 휴대폰에 내용이 없어 건너뛰었어요.');
       throw ReparseSkipped('no_report');
     }
     CaptureResult? cap;
@@ -822,8 +904,11 @@ class DbOptimize {
         }
       }
     } on ReparseSkipped catch (e) {
-      final reason = e.reason.isEmpty ? 'skipped' : e.reason;
-      DbOptimizeState.appendLog('${report.id} 건너뜀($reason)');
+      DbOptimizeState.appendLog('${report.id} 건너뛰었어요.');
+      _emitReparseDiag(
+        e.reason == 'no_report' ? 'no_report' : 'skipped',
+        e,
+      );
       rethrow;
     } on ReparseConflict {
       rethrow;
@@ -832,7 +917,8 @@ class DbOptimize {
     } on _OptimizeStop {
       rethrow;
     } catch (e) {
-      DbOptimizeState.appendLog('${report.id} 저장 실패(${e.runtimeType})');
+      DbOptimizeState.appendLog('${report.id} 저장을 못 했어요. 다음에 다시 시도해요.');
+      _emitReparseDiag('local_reparse_record_failed', e);
       try {
         await markPersonalSave(
           capturedBeforePersonalSave?.eventId,
@@ -840,17 +926,15 @@ class DbOptimize {
           store: store,
         );
       } catch (_) {}
-      throw SaveTransient(
-        'local_reparse_record_failed:${e.runtimeType}',
-        cause: e,
-      );
+      throw SaveTransient('local_reparse_record_failed', cause: e);
     }
     try {
       await markPersonalSave(cap?.eventId, true, store: store);
     } catch (error) {
       DbOptimizeState.appendLog(
-        '${report.id} 개인 내용은 저장했어요. 공유 저장 확인에 실패해 다시 확인해야 해요. (${error.runtimeType})',
+        '${report.id} 개인 내용은 저장했어요. 공유 확인은 다음에 다시 해요.',
       );
+      _emitReparseDiag('personal_saved_sharing_mark_pending', error);
       if (cap?.eventId != null) {
         CommunityUploadHooks.wakeCollectionUpload(trigger: 'realtime');
       }
@@ -882,8 +966,10 @@ class DbOptimize {
     RawDetailUpsert? rawDetail,
     Map<String, Object?> rawFields = const {},
   }) async {
-    void pending(String reason) =>
-        DbOptimizeState.appendLog('$id 공유 준비가 필요해 개인 재파싱만 진행해요. ($reason)');
+    void pending(String reason) {
+      DbOptimizeState.appendLog('$id 공유 준비가 필요해 개인 재파싱만 진행해요.');
+      debugPrint('reparse_pending:$reason id=$id');
+    }
     try {
       final draft = await LocalCaptureDraft.beforeFetch(
         sharing: sharing,
@@ -948,7 +1034,7 @@ class DbOptimize {
       // record failure remains an error/retry, not an unavailable-server skip.
       // No-selection/revocation/hold above are ordinary private-only saves.
       DbOptimizeState.appendLog(
-        '$id 공유 관측을 휴대폰에 기록하지 못해 이 신고의 재파싱을 다시 시도해야 해요. (${error.runtimeType})',
+        '$id 공유 관측을 휴대폰에 기록하지 못해 이 신고의 재파싱을 다시 시도해야 해요.',
       );
       rethrow;
     }
@@ -1097,6 +1183,7 @@ class DbOptimize {
     }
 
     void recordTransient(String reportId, String note) {
+      final text = _reparseNoteKorean(note);
       final count = (attempts[reportId] ?? 0) + 1;
       attempts[reportId] = count;
       if (count >= maxRetryAttempts) {
@@ -1108,11 +1195,11 @@ class DbOptimize {
         }
         DbOptimizeState.appendLog(
           '$reportId 보류(일시 실패가 계속돼 다음 회차에 다시 시도해요'
-          '${note.isEmpty ? '' : ': $note'})',
+          '${text.isEmpty ? '' : ': $text'})',
         );
       } else {
         DbOptimizeState.appendLog(
-          '$reportId 일시 실패($note), 나중에 다시 시도해요($count/$maxRetryAttempts)',
+          '$reportId 일시 실패($text), 나중에 다시 시도해요($count/$maxRetryAttempts)',
         );
       }
     }
@@ -1127,7 +1214,13 @@ class DbOptimize {
     /// 처리 완료로 세지 않는다 — 보류에 남겨 다음 회차에 다시 시도한다.
     void carryNext(String reportId, String note) {
       holds.add(reportId);
-      DbOptimizeState.appendLog('$reportId 다음 회차에 다시 시도해요($note)');
+      final concurrent = note.startsWith('row_changed');
+      DbOptimizeState.appendLog(
+        concurrent
+            ? '$reportId 다른 곳에서 먼저 저장해 다음 회차에 다시 시도해요.'
+            : '$reportId 다음 회차에 다시 시도해요.',
+      );
+      _emitReparseDiag(concurrent ? 'row_changed' : 'deferred');
     }
 
     Future<void> writeProgress(String cursorId) => writeMeta({
@@ -1158,7 +1251,7 @@ class DbOptimize {
       final base = await LocalDbService.readReparseBase(reportId);
       if (base == null) {
         tally(skipped: 'no_report');
-        DbOptimizeState.appendLog('$reportId 건너뜀(no_report)');
+        DbOptimizeState.appendLog('$reportId 휴대폰에 내용이 없어 건너뛰었어요.');
         recordResolved(reportId);
         return 'resolved';
       }
@@ -1167,7 +1260,7 @@ class DbOptimize {
         final result = envelope['result'];
         if (result is! Map<String, dynamic>) {
           tally(skipped: 'result_not_object');
-          DbOptimizeState.appendLog('$reportId 건너뜀(result 없음)');
+          DbOptimizeState.appendLog('$reportId 받은 내용이 없어 건너뛰었어요.');
           recordResolved(reportId);
           return 'resolved';
         }
@@ -1210,7 +1303,11 @@ class DbOptimize {
         } on _OptimizeStop {
           rethrow;
         } on SaveTransient catch (e) {
-          recordTransient(reportId, '저장 실패(${e.note})');
+          _emitReparseDiag(
+            _reparseNoteCode(e.note) ?? 'failed',
+            e.cause ?? e,
+          );
+          recordTransient(reportId, e.note);
           return 'deferred';
         }
         recordResolved(reportId);
@@ -1238,30 +1335,24 @@ class DbOptimize {
         );
         DbOptimizeState.appendLog(
           '로그인이 필요해서 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 이어서 해요'
-          '${fetched.note.isEmpty ? '' : ': ${fetched.note}'})',
+          "${fetched.note.isEmpty ? '' : ': ${_reparseNoteKorean(fetched.note)}'})",
         );
         return 'auth';
       }
       if (fetched.outcome == 'permanent') {
         tally(skipped: 'not_found');
         DbOptimizeState.appendLog(
-          '$reportId 건너뜀(not_found${fetched.note.isEmpty ? '' : ': ${fetched.note}'})',
+          '$reportId 서버에서 찾을 수 없어 건너뛰었어요'
+          "${fetched.note.isEmpty ? '' : '(${_reparseNoteKorean(fetched.note)})'}",
         );
         recordResolved(reportId);
         return 'resolved';
       }
       if (fetched.outcome == 'retryable') {
-        recordTransient(
-          reportId,
-          fetched.note.isEmpty ? 'fetch_failed' : fetched.note,
-        );
-        return 'deferred';
-      }
-      if (fetched.outcome != 'ok' || fetched.envelope == null) {
-        recordTransient(
-          reportId,
-          fetched.note.isEmpty ? fetched.outcome : fetched.note,
-        );
+        final note =
+            fetched.note.isEmpty ? 'fetch_failed' : fetched.note;
+        _emitReparseDiag(_reparseNoteCode(note) ?? 'backoff');
+        recordTransient(reportId, note);
         return 'deferred';
       }
       final data = fetched.envelope!;
@@ -1269,7 +1360,7 @@ class DbOptimize {
       final result = data['result'];
       if (result is! Map<String, dynamic>) {
         tally(skipped: 'result_not_object');
-        DbOptimizeState.appendLog('$reportId 건너뜀(result 없음)');
+        DbOptimizeState.appendLog('$reportId 받은 내용이 없어 건너뛰었어요.');
         recordResolved(reportId);
         return 'resolved';
       }
@@ -1301,7 +1392,8 @@ class DbOptimize {
         try {
           await StandalonePendingQueueStore.append([number]);
         } catch (e) {
-          recordTransient(reportId, '대기 목록에 올리지 못했어요($e)');
+          _emitReparseDiag('deferred', e);
+          recordTransient(reportId, '대기 목록에 올리지 못했어요');
           return 'deferred';
         }
         await markDrainDeferred();
@@ -1351,7 +1443,11 @@ class DbOptimize {
       } on _OptimizeStop {
         rethrow;
       } on SaveTransient catch (e) {
-        recordTransient(reportId, '저장 실패(${e.note})');
+        _emitReparseDiag(
+          _reparseNoteCode(e.note) ?? 'failed',
+          e.cause ?? e,
+        );
+        recordTransient(reportId, e.note);
         return 'deferred';
       }
       recordResolved(reportId);
@@ -1521,7 +1617,7 @@ class DbOptimize {
         DbOptimizeState.update(state: 'paused', stage: stage, message: message);
         DbOptimizeState.appendLog(log);
       }
-      await runDeferredStarters();
+      await _runDeferredStartersFromExit();
       return OptimizeRunResult(
         total: total,
         done: doneCount,
@@ -1795,7 +1891,7 @@ class DbOptimize {
         await hook();
       } catch (_) {}
     }
-    await runDeferredStarters();
+    await _runDeferredStartersFromExit();
   }
 
   /// 보류 요청 시작(수동 1건 합침 + drain 1회). 실제로 시작된 뒤에만 보류를 지운다
@@ -1808,25 +1904,63 @@ class DbOptimize {
     // 중첩 호출이 같은 보류를 두 번 시작하지 않게 — 유실이 아닌 중복 방지가 목적.)
     if (_dispatchingDeferred) return;
     _dispatchingDeferred = true;
+    final failed = <String>[];
+    Object? firstError;
+    StackTrace? firstStack;
+    // 한 시작점이 실패해도 다른 시작점은 시도한다. 실패는 삼키지 않는다: 원래 오류 종류를
+    // 진단에, 쉬운 말 한 줄을 작업 기록에 남기고 끝에 호출자에게 알린다. 보류 요청은 지우지
+    // 않으므로 다음 기회에 다시 시작한다.
+    Future<void> attempt(
+      String which,
+      Future<bool> Function()? starter,
+      Future<bool> Function() deferred,
+      String key,
+    ) async {
+      try {
+        if (starter != null && await deferred()) {
+          if (await starter()) await _clearDeferredLogged(key);
+        }
+      } catch (error, stack) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'deferred_start_failed',
+          error: error,
+        );
+        DbOptimizeState.appendLog('미뤄 둔 동기화를 시작하지 못했어요. 다음 기회에 다시 시작해요.');
+        failed.add(which);
+        firstError ??= error;
+        firstStack ??= stack;
+      }
+    }
+
     try {
-      try {
-        final starter = manualStarter;
-        if (starter != null && await hasDeferredManual()) {
-          if (await starter()) {
-            await _clearDeferredLogged(deferredManualKey);
-          }
-        }
-      } catch (_) {}
-      try {
-        final starter = drainStarter;
-        if (starter != null && await isDrainDeferred()) {
-          if (await starter()) {
-            await _clearDeferredLogged(deferredDrainKey);
-          }
-        }
-      } catch (_) {}
+      await attempt(
+        'manual',
+        manualStarter,
+        hasDeferredManual,
+        deferredManualKey,
+      );
+      await attempt('drain', drainStarter, isDrainDeferred, deferredDrainKey);
     } finally {
       _dispatchingDeferred = false;
+    }
+    if (failed.isNotEmpty) {
+      Error.throwWithStackTrace(
+        DeferredStartFailed(failed, firstError!),
+        firstStack!,
+      );
+    }
+  }
+
+  /// 내부 종료 경로(최적화 끝·오류·쉼, 동기화 끝 알림)에서 보류 시작점을 부른다. 시작점
+  /// 실패는 [runDeferredStarters]가 이미 기록했고 보류 요청은 남아 있으므로, 그 typed 실패만
+  /// 받아 종료 흐름을 이어 간다(다른 예외는 그대로 올라간다).
+  static Future<void> _runDeferredStartersFromExit() async {
+    try {
+      await runDeferredStarters();
+    } on DeferredStartFailed {
+      // 기록됨(진단·작업 기록). 보류는 다음 기회에 다시 시작한다.
     }
   }
 
@@ -1841,7 +1975,8 @@ class DbOptimize {
         await LocalDbService.deleteMeta(key);
       }
     } catch (e) {
-      DbOptimizeState.appendLog('보류 삭제 실패(다음에 다시 시작할 수 있음: ${e.runtimeType})');
+      DbOptimizeState.appendLog('보류 기록을 지우지 못했어요. 다음에 다시 시작할 수 있어요.');
+      _emitReparseDiag('deferred', e);
     }
   }
 
@@ -1888,9 +2023,7 @@ class DbOptimize {
         '${DateTime.now().millisecondsSinceEpoch}',
       );
     } catch (_) {}
-    try {
-      await runDeferredStarters();
-    } catch (_) {}
+    await _runDeferredStartersFromExit();
     if (_running == null && _restArmed && _startAllowedNow) {
       _restArmed = false;
       var need = false;
@@ -1956,8 +2089,7 @@ class DbOptimize {
     if (blocksSync) return;
     _notifyingSyncFinished = true;
     try {
-      await runDeferredStarters();
-    } catch (_) {
+      await _runDeferredStartersFromExit();
     } finally {
       _notifyingSyncFinished = false;
     }
@@ -2042,7 +2174,7 @@ class DbOptimize {
   /// 작업 예외(error) 뒤: 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
   /// 최적화는 다음 기회에 다시 시도한다(메타는 done=false 그대로).
   static Future<void> _afterError() async {
-    await runDeferredStarters();
+    await _runDeferredStartersFromExit();
   }
 
   // ── 시작/종료 ──────────────────────────────────────────────────────────────
@@ -2177,7 +2309,7 @@ class DbOptimize {
         _restArmed = false;
         // 최적화는 done 이어도 미뤄 둔 보류 요청이 있으면 기동 경로에서 시작한다
         // (서버와 같음 — done=true 기록 직후 끝났어도 유실 없음).
-        await runDeferredStarters();
+        await _runDeferredStartersFromExit();
         return;
       }
       _lastIsSyncing = isSyncing;
@@ -2200,7 +2332,7 @@ class DbOptimize {
           );
           // 보류 요청 배출은 기다리지 않는다 — 배출한 동기화의 성공 wake 가 바로
           // 재판단할 수 있게(_running 이 그동안 남아 있으면 wake 가 사라진다).
-          unawaited(runDeferredStarters());
+          unawaited(_runDeferredStartersFromExit());
           return;
         }
       }
@@ -2243,14 +2375,17 @@ class DbOptimize {
             });
           } catch (e) {
             // 로그를 먼저 남기고 상태를 바꾼다 — 표시줄이 error 스냅샷에 로그를 함께 싣게.
-            DbOptimizeState.appendLog('오류로 멈춤(${e.runtimeType})');
+            // 화면·영속 글은 쉬운 말로, 원 종류는 진단으로만 남긴다(D123).
+            const stopped = '오류로 멈췄어요. 다음에 다시 시도해요.';
+            DbOptimizeState.appendLog(stopped);
+            _emitReparseDiag('failed', e);
             DbOptimizeState.update(
               state: 'error',
               stage: 'error',
-              message: e.runtimeType.toString(),
+              message: stopped,
             );
             // 새 프로세스에서도 표시줄에 보이도록 마지막 오류를 영속한다.
-            await persistLastError(e.runtimeType.toString());
+            await persistLastError(stopped);
             // 작업 예외(error) 뒤 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
             // 최적화는 다음 기회에 다시 시도한다. 표시줄은 error 를 '작업 완료'가 아닌 '오류'로 보인다.
             try {
@@ -2309,4 +2444,15 @@ class DbOptimize {
     _retryTimer?.cancel();
     _retryTimer = null;
   }
+}
+
+/// 보류 시작점(수동 동기화·대기 목록 확인)을 시작하지 못했다. [failed]는 실패한 시작점
+/// (`manual`·`drain`), [cause]는 첫 원래 오류. 보류 요청은 남아 있다.
+class DeferredStartFailed implements Exception {
+  DeferredStartFailed(this.failed, this.cause);
+  final List<String> failed;
+  final Object cause;
+
+  @override
+  String toString() => 'DeferredStartFailed(${failed.join(',')})';
 }

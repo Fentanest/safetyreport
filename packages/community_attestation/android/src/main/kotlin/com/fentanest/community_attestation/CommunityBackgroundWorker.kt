@@ -30,10 +30,17 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         internal var engineFactoryForTest:((Context)->OwnedWorkerEngine)?=null
         const val CONTROL = "com.fentanest.mysafetyreport/community_work"
         const val DIAGNOSTICS_TASK = "community-diagnostics-v1"
+        const val DIAGNOSTICS_TAG = "community-task:$DIAGNOSTICS_TASK"
         private val diagnosticsIntervalMs = TimeUnit.MINUTES.toMillis(15)
         private const val legacyDiagnosticsRetry = "community-diagnostics-retry-v1"
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
+        /** Cancel this exact task tag, including deadline-specific unique work.
+         * Completion acknowledges the WorkManager request, not an original body's actual end. */
+        internal fun cancelDiagnostics(context: Context): Map<String,Boolean> {
+            WorkManager.getInstance(context).cancelAllWorkByTag(DIAGNOSTICS_TAG).result.get()
+            return mapOf("cancelRequested" to true)
+        }
         internal fun diagnosticsRemaining(last: Long, now: Long): Long =
             if(last > 0 && now >= last) (diagnosticsIntervalMs - (now-last)).coerceAtLeast(0) else 0
 
@@ -62,7 +69,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             // periodic work, including when the caller is itself a retry Worker.
             val request=OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java)
                 .setInputData(Data.Builder().putString("task",DIAGNOSTICS_TASK).build())
-                .addTag("community-task:$DIAGNOSTICS_TASK")
+                .addTag(DIAGNOSTICS_TAG)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setInitialDelay(remaining,TimeUnit.MILLISECONDS).build()
             WorkManager.getInstance(context).enqueueUniqueWork("community-diagnostics-next-v2:$last",ExistingWorkPolicy.KEEP,request).result.get()
@@ -174,9 +181,12 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                                     reply.success(codec(value))
                                     if(call.method=="finish") {
                                         val args=call.arguments as Map<*,*>
-                                        report(args["outcome"] as String)
-                                        // The matching completion ACK is sent before engine teardown.
-                                        destroyConfirmed()
+                                        // Native commit is not source receipt. Keep this original
+                                        // engine/result alive until its fixed result is actually ACKed.
+                                        session.whenCompletionResultReceived {main.post {
+                                            report(args["outcome"] as String)
+                                            destroyConfirmed()
+                                        }}
                                     }
                                 }
                             }catch(e:Exception) {

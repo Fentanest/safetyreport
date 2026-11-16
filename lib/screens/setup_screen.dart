@@ -12,6 +12,7 @@ import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
 import '../services/local_owner/local_owner_identity.dart';
+import '../services/local_owner/owner_failure_report.dart';
 import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
@@ -485,7 +486,7 @@ class _SetupScreenState extends State<SetupScreen> {
           return null;
         case LocalOwnerFailure(:final kind):
           if (mounted) {
-            setState(() => _ownerError = _ownerFailureMessage(kind));
+            setState(() => _ownerError = reportOwnerFailure(kind));
           }
           return null;
       }
@@ -520,19 +521,6 @@ class _SetupScreenState extends State<SetupScreen> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  String _ownerFailureMessage(LocalOwnerFailureKind kind) {
-    switch (kind) {
-      case LocalOwnerFailureKind.network:
-        return '카카오에 연결하지 못했어요. 네트워크를 확인하고 다시 눌러 주세요.';
-      case LocalOwnerFailureKind.unavailable:
-        return '카카오 로그인을 지금 쓸 수 없어요. 다시 눌러 주세요.';
-      case LocalOwnerFailureKind.notConfigured:
-        return '카카오 확인 기능을 준비하고 있어요. 잠시 뒤 다시 눌러 주세요.';
-      case LocalOwnerFailureKind.unknown:
-        return '자료 주인을 확인하지 못했어요. 다시 눌러 주세요.';
     }
   }
 

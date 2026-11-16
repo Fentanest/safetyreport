@@ -8,6 +8,7 @@ import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import '../../../support/auth_product_host_fixture.dart';
+import '../../../support/fixture_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -60,6 +61,7 @@ void main() {
         );
         try {
           await AuthControlBootstrap(
+            firstBind: FixtureFirstBind(),
             client: client,
             newId: controlV2NewNonce,
             bootstrapDb: () async => AuthProductHostFixture.dbUuid,

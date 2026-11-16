@@ -219,7 +219,7 @@ ticket cancel/ack. Wrong/no-current queries allocate0;ordinary work stage remain
 publication-program-binding checks original persisted sourceCheckId/candidateEpoch,
 independent entry epoch,nonnull control binding and real private proof/OS-lock/commit/
 fsync/alias checks. OWNER storage sole writer,Kotlin actual typed consumer. L1 remains
-UNRESOLVED pending engine-loss scope;do not claim source-lost pin recovery complete.
+UNRESOLVED pending engine-loss scope;do not claim source-lost pin recovery complete. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 Source coverage adds personal capture_retry raw reader68/neutral exclusion8;known
 personal-only frames neutral,unsupported/read failure rejects. See CORRECTION-45.md.
 
@@ -230,7 +230,7 @@ original applicable abandon/actualTxnEnd/closeProtected returns Closed,confirmin
 same authenticated owner+actual end checks. Then original consume/ACK/no refs allows GC.
 30/32/34/19/44 harnesses must not use early-GC Foreign as successful never-run cleanup.
 33 unknown/genuinely already-confirmed collected handle remains Foreign. Runtime native
-flags plus actual Dart join/replay evidence required;L1 source-loss still unresolved.
+flags plus actual Dart join/replay evidence required;L1 source-loss still unresolved. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 Item5 completion-progress-wakeup:actual Android/Dart and supported iOS native memory
 callback (not D227). Host actual production serial hold/release task plus actual event
@@ -246,7 +246,7 @@ are actual candidates. Emit only after commit/ledger unlock,asynchronous outside
 serial/locks;no ledger→session lock/invoke. Delivery/transport ACK bookkeeping does not
 enter counted owner-work queue or produce self-progress. Required workerFinish regression:
 store fixed value→queued>1 Pending→changed packet rejects/value unchanged→real progress→
-same packet succeeds. Keep original source/engine identity;L1 loss remains undecided.
+same packet succeeds. Keep original source/engine identity;L1 loss remains undecided. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 Actual2d62d88e boundary:control root already closed while workerFinish Pending and
 finishReply absent. Test wake delivered then same packet ACK;scopeClosed/root.closed
