@@ -93,7 +93,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
             return reply(session)
         }
         try {
-            val retained=journal.read()
+            val retained=journal.read()?.let {if(it.format==1 && it.origin==RecoveryOrigin.CONTROL)journal.migrateControlPlanToFormat2(it) else it}
             if(retained!=null) {
                 val audit=retained.nativeAudit ?: throw ControlError("Fault")
                 originalAudit=NativeRecoveryAudit(audit).also {it.intake()}
@@ -120,12 +120,17 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                     }
                     RecoveryProbeKind.FAULT->{failure=probe.reason;return reply(session)}
                     else->{
+                        // A family without an original bound DB still becomes this cold owner's plan
+                        // (case 51); required supplement A is enforced where approval is decided:
+                        // the source notice can never match a missing bound (K1b), so it is never
+                        // read as a new install. The originals stay preserved in the archive.
                         plan=RecoveryPlan.planned(probe.inventory,probe.continuity,if(probe.continuity!=null)RecoveryOrigin.CONTROL else RecoveryOrigin.NONE).copy(nativeAudit=originalAudit!!.encoded)
                         journal.commit(plan!!)
                     }
                 }
             }
-            val p=plan!!;binding=ControlRecoveryBinding(session,p.recoveryId,p.candidateEpoch)
+            val p=plan!!;val b=ControlRecoveryBinding(session,p.recoveryId,p.candidateEpoch);binding=b
+            if(p.origin==RecoveryOrigin.CONTROL)advanceControl(b)
             return reply(session)
         }catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.STORAGE_IO,mapControlError=false);return reply(session)}
     }
@@ -148,7 +153,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         if(io.inventory().any {it.present})return false
         if(pin.audit.json().getJSONObject("sources").keys().asSequence().any {pin.audit.json().getJSONObject("sources").getString(it)!="absent"})return false
         val names=try {app.noBackupFilesDir.listFiles()?.map {it.name} ?: throw java.io.IOException("native inventory unavailable")}catch(_:SecurityException){throw ControlError("Fault")}
-        return names.none {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-") || it.contains(".corrupt.") || it.contains(".manifest.json")}
+        return names.none {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-") || it.contains(".corrupt.") || it.contains(".manifest.json") || it in ControlPublishNames.ALL}
     }
     private fun resumeChecks(retained:RecoveryPlan) {
         when(retained.origin) {
@@ -162,9 +167,51 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                 RecoveryJournalPhase.APPROVED->Unit // post-approval move/delete is the normal state; no inventory compare.
                 else->{failure=RecoveryReason.UNSUPPORTED_SOURCE;return}
             }
+            RecoveryOrigin.CONTROL->when(retained.phase) {
+                // Before the move: the original family must be the planned one, unless this
+                // operation's own move already started (the manifest then resumes it).
+                RecoveryJournalPhase.PLANNED->if(io.inventory()!=retained.inventory && !archive.operationStarted(retained)){failure=RecoveryReason.SOURCE_CHANGED;return}
+                RecoveryJournalPhase.ARCHIVED->{
+                    if(!archive.archiveIntact(retained)){failure=RecoveryReason.ARCHIVE_MISMATCH;return}
+                    if(io.inventory().any {it.present}){failure=RecoveryReason.CANONICAL_INVALID;return}
+                }
+                // Publication in progress: OWNER's publish journal decides the re-entry.
+                RecoveryJournalPhase.CANDIDATE->if(!archive.archiveIntact(retained)){failure=RecoveryReason.ARCHIVE_MISMATCH;return}
+                RecoveryJournalPhase.AWAITING_SOURCE->{
+                    if(!archive.archiveIntact(retained)){failure=RecoveryReason.ARCHIVE_MISMATCH;return}
+                    if(!candidatePublished(retained)){failure=RecoveryReason.CANONICAL_INVALID;return}
+                }
+                // Source notices and approval of control-only recovery are not wired yet (K1b).
+                else->{failure=RecoveryReason.UNSUPPORTED_SOURCE;return}
+            }
             else->{
                 if(retained.phase!=RecoveryJournalPhase.PLANNED || io.inventory()!=retained.inventory){failure=RecoveryReason.UNSUPPORTED_SOURCE;return}
             }
+        }
+    }
+    private fun candidatePublished(plan:RecoveryPlan)=try {ControlRecoveryCandidate(io,journal,uuid()).checkPublished(plan);true}
+        catch(e:ControlError){throw e}catch(e:java.io.IOException){throw e}catch(_:Exception){false}
+    /** D221 control-only cold path inside one observe (plan v2 §1.2-2): checked archive of the
+     * original family, complete gated stage, publication authorization pinned in the journal,
+     * no-clobber publication. Every step is idempotent and re-entered from the journal phase. */
+    private fun advanceControl(b:ControlRecoveryBinding) {
+        var p=plan!!
+        try {
+            if(p.phase==RecoveryJournalPhase.PLANNED){p=archive.preserve(p);plan=p}
+            if(p.phase==RecoveryJournalPhase.ARCHIVED) {
+                val candidate=ControlRecoveryCandidate(io,journal,uuid())
+                val artifact=candidate.stage(p)
+                p=p.copy(phase=RecoveryJournalPhase.CANDIDATE,candidateHash=artifact.sha256,publication=RecoveryPublication(b.sourceCheckId,candidate.nextEntryEpoch(),artifact.sha256))
+                journal.commit(p);plan=p
+                io.step("candidate_publication_pinned")
+            }
+            if(p.phase==RecoveryJournalPhase.CANDIDATE) {
+                ControlRecoveryCandidate(io,journal,uuid()).publish(app,p,owner)
+                io.step("candidate_published")
+                p=p.copy(phase=RecoveryJournalPhase.AWAITING_SOURCE);journal.commit(p);plan=p
+            }
+        }catch(e:ControlRecoveryCandidate.PublicationRefused) {
+            failure=if(e.code==com.fentanest.app_file_storage.PublishRefusal.OWNER_DETACHED)RecoveryReason.STORAGE_IO else RecoveryReason.CANONICAL_INVALID
         }
     }
     /** K2 legacy source port. All inputs are the contract's typed fields only

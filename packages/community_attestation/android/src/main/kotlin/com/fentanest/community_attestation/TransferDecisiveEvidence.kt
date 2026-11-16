@@ -49,7 +49,7 @@ private fun TransferDecisiveEvidence.controlFamily(root:File):TransferRead {
             if(!isPlainFile(f))return TransferRead.UNREADABLE
             present=true
         } else if(n.startsWith("campaign_control") && !n.startsWith("campaign_control_probe-")) {
-            if(!(n.startsWith("campaign_control_recovery_v1.json")||n.contains(".manifest.json")||n.contains(".stage-")||n.contains(".corrupt.")))return TransferRead.UNREADABLE
+            if(!(n.startsWith("campaign_control_recovery_v1.json")||n.contains(".manifest.json")||n.contains(".stage-")||n.contains(".corrupt.")||n in ControlPublishNames.ALL))return TransferRead.UNREADABLE
             if(!isPlainFile(f))return TransferRead.UNREADABLE
             present=true
         }

@@ -94,14 +94,21 @@ internal object CampaignControl {
             throw ControlError("BootstrapRequired")
         }
         try {
-            // Quarantine first: a disputed directory is refused before any probe or
+            // A retained recovery plan owns the original family and its own archive operation:
+            // route to observe BEFORE any read of the original or of a quarantine manifest. Even a
+            // read-only open rewrites SQLite's -shm, which the plan's recorded inventory must still
+            // match after a restart, and the plan's in-progress move is resumed only by observe
+            // (never another operation). Only an approved D228 plan continues to the open below.
+            val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
+            if(retained!=null && !(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))holdRouting()
+            // Quarantine next: a disputed directory is refused before any probe or
             // pin write touches it (interrupted manifests stay byte-identical).
             val controlFile=File(app.noBackupFilesDir,"campaign_control_v1.db")
             val earlyQuarantine=NativeStorage.quarantineFiles(app,controlFile.path)
             if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
             if(!controlFile.exists() && listOf("-wal","-shm","-journal").any {File(controlFile.path+it).exists()})throw ControlError("Fault")
-            // Read-only integrity verdict before any pin or open: a corrupt family is
-            // refused without writing anything. A 0-byte main with empty/absent
+            // Read-only control-row verdict before any pin or open: an unreadable control row
+            // is refused without writing anything. A 0-byte main with empty/absent
             // sidecars is not corruption (D228 empty input); it skips the open check.
             val skippableEmpty=controlFile.exists() && controlFile.length()==0L &&
                 listOf("-wal","-shm","-journal").all {suffix ->val side=File(controlFile.path+suffix);!side.exists() || side.length()==0L}
@@ -116,14 +123,19 @@ internal object CampaignControl {
             catch(e:android.database.SQLException){throw ControlError("Fault")}
             catch(e:java.sql.SQLException){throw ControlError("Fault")}
             val preFp=measuredFingerprintPresent(preProbe.controlMetadata)
-            // A pending adoption/recovery plan routes to observe first instead of opening.
-            val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
-            if(retained!=null) {
-                if(!(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))holdRouting()
-            }else {
-                // Empty (0-byte or eligible-shape) control input routes to observe first;
-                // a genuinely absent family is fresh genesis and opens normally.
-                if(preProbe.kind==RecoveryProbeKind.NEEDS_SOURCE && preProbe.inventory.any {it.present})holdRouting()
+            if(retained==null) {
+                when(preProbe.kind) {
+                    // The probe could not prove the control row: the original stays preserved.
+                    RecoveryProbeKind.FAULT->throw ControlError("Fault")
+                    // D221: a readable control row with damaged auxiliary rows/pages is cold recovery
+                    // input, never an ordinary open (init would clear the damaged process tables
+                    // without preserving them). Same verdict as recoverControl observe.
+                    RecoveryProbeKind.CONTROL_ONLY->holdRouting()
+                    // Empty (0-byte or eligible-shape) control input routes to observe first;
+                    // a genuinely absent family is fresh genesis and opens normally.
+                    RecoveryProbeKind.NEEDS_SOURCE->if(preProbe.inventory.any {it.present})holdRouting()
+                    RecoveryProbeKind.HEALTHY->Unit
+                }
             }
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
             var opened:SQLiteDatabase?=null
@@ -180,7 +192,9 @@ internal object CampaignControl {
         var probe:SQLiteDatabase?=null
         try {
             probe=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { })
-            probe.rawQuery("PRAGMA quick_check",null).use {if(!it.moveToFirst() || it.getString(0)!="ok")throw ControlError("Fault")}
+            // Only the control row decides here. Whole-file integrity (quick_check) is the probe's
+            // verdict on a work copy: auxiliary damage is control-only recovery input (D221), not a
+            // sticky Fault before routing.
             val count=probe.rawQuery("SELECT count(*) FROM control",null).use {it.moveToFirst();it.getLong(0)}
             if(count!=1L)throw ControlError("Fault")
             val c=probe.rawQuery("SELECT body FROM control WHERE id='1'",null).use {if(!it.moveToFirst())throw ControlError("Fault");JSONObject(it.getString(0))}

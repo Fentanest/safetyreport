@@ -56,6 +56,30 @@ internal class ControlRecoveryArchive(private val app:Context,private val owner:
         cold()
         return try {completed(plan);true}catch(_:Exception){false}
     }
+    /** True when the checked archive of this operation still holds exactly the planned original
+     * family (bytes and manifest). Unlike [completed] it does not require the canonical name to be
+     * absent: after D221 publication the canonical name is the gated candidate. */
+    internal fun archiveIntact(plan:RecoveryPlan):Boolean {
+        cold()
+        return try {
+            for(part in plan.inventory) {
+                val target=io.file("campaign_control_v1.db${part.suffix}.corrupt.${plan.archiveOperation}")
+                if(part.present)require(target.isFile && target.length()==part.size && hash(target)==part.sha256) else require(!target.exists())
+            }
+            val manifests=NativeStorage.quarantineFiles(app,io.file("campaign_control_v1.db").path).inspectBeforeOpen()
+            require(manifests.status in setOf("clean","clean_with_archive"))
+            if(plan.inventory.any {it.present}) {
+                val manifest=manifests.operations.single {it.operation==plan.archiveOperation}
+                checkManifest(manifest,plan);require(manifest.phase=="complete")
+            }
+            true
+        }catch(e:ControlError){throw e}catch(_:Exception){false}
+    }
+    /** The planned move already has a manifest for this operation (a crash after capture). */
+    internal fun operationStarted(plan:RecoveryPlan):Boolean {
+        cold()
+        return NativeStorage.quarantineFiles(app,io.file("campaign_control_v1.db").path).inspectBeforeOpen().operations.any {it.operation==plan.archiveOperation}
+    }
     private fun moveToArchive(plan:RecoveryPlan) {
         if(plan.inventory.none {it.present}) {completed(plan);return}
         require(!io.file(plan.stageBasename).exists())
@@ -73,6 +97,7 @@ internal class ControlRecoveryArchive(private val app:Context,private val owner:
             val captured=facade.captureForOwner(plan.archiveOperation,destinations,owner.storageProof())
             checkManifest(captured,plan);cold();require(io.inventory()==plan.inventory)
             facade.persistForOwner(captured,owner.storageProof())
+            io.step("archive_manifest_committed")
         }else checkManifest(matching.single(),plan)
         cold();facade.resumeForOwner(owner.storageProof());cold()
         inspected=facade.inspectBeforeOpen()
