@@ -102,6 +102,9 @@ Future<String> adoptLegacyStore({
           observation.origin == ControlRecoveryOrigin.legacyEmptyException
           ? NativeLegacyRow.v275NeverBound
           : NativeLegacyRow.none;
+    case NativeControlRecoveryRequired():
+      // A damaged control-only family keeps its bound continuity: it is never a legacy adoption (D221 §2.3).
+      throw const CreationActivationRefused('legacy_recovery_control_only');
   }
   // Every reading is taken before any own adoption change.
   final transferEvidence = await transfer.read(logicalStore);
@@ -152,8 +155,46 @@ final class NativeAdoptionRequired extends NativeOpening {
   final ControlRecoveryReply observation;
 }
 
-/// Status first; BootstrapRequired is native's routing answer for a never-bound legacy family, not a failure,
-/// so the gateway turns to observe. Every other native error propagates unchanged. Native that refuses with
+/// D221 (RECOVERY-PLAN v2 §1.1, §7.5): native refused ordinary use with BootstrapRequired because the control
+/// family is damaged but its continuity row is readable (control-only). [observation] is the observe reply
+/// whose plan has origin `verified_control_only`; only the Dart private source may answer it, never the
+/// legacy adoption judgment.
+final class NativeControlRecoveryRequired extends NativeOpening {
+  NativeControlRecoveryRequired(this.observation) {
+    if (observation.state != ControlRecoveryState.recovering ||
+        observation.origin != ControlRecoveryOrigin.verifiedControlOnly) {
+      throw ArgumentError.value(observation, 'observation');
+    }
+  }
+  final ControlRecoveryReply observation;
+}
+
+/// The opening for a recovering observation, by the plan's native origin (D221 §2.3 router):
+/// `legacy_empty_exception_D228` and `none` (the D228 empty family before its first source) stay the legacy
+/// adoption exactly as before; `verified_control_only` goes to the control-only source; an origin no Android
+/// Dart workflow answers (`original_creation`, `deferred_ios`) is a typed refusal — nothing is judged, recorded
+/// or notified. A non-recovering observation after BootstrapRequired is a protocol error.
+NativeOpening nativeOpeningForObservation(ControlRecoveryReply observation) {
+  if (observation.state != ControlRecoveryState.recovering) {
+    throw const ControlV2ProtocolError('bootstrap_required_without_plan');
+  }
+  return switch (observation.origin) {
+    ControlRecoveryOrigin.none ||
+    ControlRecoveryOrigin.legacyEmptyException => NativeAdoptionRequired(
+      observation,
+    ),
+    ControlRecoveryOrigin.verifiedControlOnly =>
+      NativeControlRecoveryRequired(observation),
+    ControlRecoveryOrigin.originalCreation ||
+    ControlRecoveryOrigin.deferredIos => throw const CreationActivationRefused(
+      'recovery_origin_unsupported',
+    ),
+  };
+}
+
+/// Status first; BootstrapRequired is native's routing answer for a never-bound legacy family or a damaged
+/// control-only family, not a failure, so the gateway turns to observe and routes by the plan's origin
+/// ([nativeOpeningForObservation]). Every other native error propagates unchanged. Native that refuses with
 /// BootstrapRequired must report the plan it is waiting on; an observation without one is a protocol error.
 Future<NativeOpening> openNativeLedger(ControlV2Transport transport) async {
   try {
@@ -161,11 +202,7 @@ Future<NativeOpening> openNativeLedger(ControlV2Transport transport) async {
   } on ControlV2NativeError catch (error) {
     if (error.code != 'BootstrapRequired') rethrow;
   }
-  final observation = await transport.observeRecovery();
-  if (observation.state != ControlRecoveryState.recovering) {
-    throw const ControlV2ProtocolError('bootstrap_required_without_plan');
-  }
-  return NativeAdoptionRequired(observation);
+  return nativeOpeningForObservation(await transport.observeRecovery());
 }
 
 /// [NativeLegacyIntakeSource] from the original native observation: recoverControl observe after status
@@ -260,14 +297,18 @@ Future<void> approveHeldLegacyStore({
   required LegacyAdoptionRecorder recorder,
   required String Function() newId,
 }) async {
-  final observation = await transport.observeRecovery();
-  if (observation.state != ControlRecoveryState.recovering) {
-    throw const ControlV2ProtocolError('bootstrap_required_without_plan');
+  final opening = nativeOpeningForObservation(
+    await transport.observeRecovery(),
+  );
+  if (opening is! NativeAdoptionRequired) {
+    // D221 §2.3: the caller routes a control-only plan to its source; it never reaches the adoption.
+    throw const CreationActivationRefused('legacy_recovery_control_only');
   }
+  final observation = opening.observation;
   final current = await identity.readCurrent();
   if (_adoptionPending(current)) {
     await adoptLegacyStore(
-      opening: NativeAdoptionRequired(observation),
+      opening: opening,
       logicalStore: logicalStore,
       native: native,
       owner: owner,

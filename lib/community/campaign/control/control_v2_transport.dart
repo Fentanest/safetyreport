@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
+import 'control_recovery_approval.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'completion_progress_types.dart';
@@ -568,6 +569,43 @@ final class ControlV2Transport {
       'recoveryReply',
     );
     return ControlRecoveryReply.fromWire(reply);
+  }
+
+  /// One source notice of a verified control-only cold recovery (D221 §1.2), answering [latest]. Native checks
+  /// binding, continuity↔program, archive and candidate and refuses with a typed ControlV2NativeError; the
+  /// reply is an observation only (recovered/approved is not consent or a send permission).
+  Future<ControlRecoveryReply> resolveControlRecovery(
+    ControlRecoveryStep step, {
+    required ControlRecoveryReply latest,
+    required ControlRecoverySourceProof proof,
+  }) async {
+    if (_completionSealed || (_admissionSealed && _identity == null)) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw(
+      'recoverControl',
+      controlRecoveryArgs(step: step, latest: latest, proof: proof),
+      'recoveryReply',
+    );
+    return ControlRecoveryReply.fromWire(reply);
+  }
+
+  /// Read-only native inspection of the EXISTING checked sequence and key identity for [scopeHash] while the
+  /// control-only recovery [latest] waits for its source (D221 §1.3). Never increments or creates a key; an
+  /// absent sequence is a typed [MissingRecoverySequence], never 0.
+  Future<ControlRecoverySequenceReply> inspectSequence({
+    required ControlRecoveryReply latest,
+    required String scopeHash,
+  }) async {
+    if (_completionSealed || (_admissionSealed && _identity == null)) {
+      throw const ControlV2Wait('engine_scope_closed');
+    }
+    final reply = await _rpcRaw(
+      'recoverControl',
+      controlRecoveryInspectSequenceArgs(latest: latest, scopeHash: scopeHash),
+      'recoverySequenceReply',
+    );
+    return ControlRecoverySequenceReply.fromWire(reply);
   }
 
   Future<Map<String, Object?>> status() async {
