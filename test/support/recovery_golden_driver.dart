@@ -74,12 +74,9 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
       RecoveryGoldenGap.nativeRecoveryPath,
   'recovery_run_supported_original_exchange_source':
       RecoveryGoldenGap.userDecisionU2,
-  'recovery_hold_remote_unknown_original_frozen_batch':
-      RecoveryGoldenGap.nativeRecoveryPath,
-  'recovery_validate_without_sign_or_allocate':
-      RecoveryGoldenGap.nativeRecoveryPath,
-  'recovery_approve_then_existing_normal_resume':
-      RecoveryGoldenGap.nativeRecoveryPath,
+  'recovery_hold_remote_unknown_original_frozen_batch': null,
+  'recovery_validate_without_sign_or_allocate': null,
+  'recovery_approve_then_existing_normal_resume': null,
   'recovery_original_source_chain_vs_foreign_normal_work':
       RecoveryGoldenGap.nativeRecoveryPath,
   'recovery_run_unselected_personal_entrypoints':
@@ -242,6 +239,10 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         _finishAuthPending(),
       'recovery_check_unsupported_original_pending' =>
         _unsupportedAuthPending(),
+      'recovery_hold_remote_unknown_original_frozen_batch' =>
+        _holdRemoteUnknown(),
+      'recovery_validate_without_sign_or_allocate' => _validateWithoutSign(),
+      'recovery_approve_then_existing_normal_resume' => _approveThenResume(),
       'recovery_inject_source_fault_matrix' => _faultMatrix(
         (args['faults'] as List).cast<String>(),
       ),
@@ -530,6 +531,196 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
           refused is ControlRecoveryRefused &&
           refused.reason == 'auth_pending_unsupported' &&
           row?['pending_op_id'] == _pendingOp,
+      'failure': _describe(failure),
+    };
+  }
+
+  /// The synthetic published test key (private 1 → public G), used both to sign the retained batch and as the
+  /// host's existing public key fixture (`import_existing_public_key`, ControlRecoveryNativeHost).
+  static Map<String, Object?> _fixtureJwk() {
+    final domain = ECDomainParameters('prime256v1');
+    String coord(BigInt n) => base64UrlEncode(
+      List<int>.generate(
+        32,
+        (i) => ((n >> ((31 - i) * 8)) & BigInt.from(255)).toInt(),
+      ),
+    ).replaceAll('=', '');
+    return {
+      'kty': 'EC',
+      'crv': 'P-256',
+      'x': coord(domain.G.x!.toBigInteger()!),
+      'y': coord(domain.G.y!.toBigInteger()!),
+    };
+  }
+
+  Map<String, Object?>? _frozenBody;
+
+  /// Durable effects a sign/allocate/ensureKey/loader/cursor move would leave: the retained v3 client state,
+  /// the source cursor/queue rows, the native sequence files and the existing-key fixture.
+  Future<Map<String, Object?>> _uploadState() async {
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+    );
+    final Map<String, Object?> state = {};
+    try {
+      final tables = {
+        for (final r in await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table'",
+        ))
+          r['name'],
+      };
+      for (final t in [
+        'v3_client_state',
+        'v3_source_cursor',
+        'v3_source_queue',
+      ]) {
+        state[t] = tables.contains(t)
+            ? await db.query(t, orderBy: 'rowid')
+            : const <Object?>[];
+      }
+    } finally {
+      await db.close();
+    }
+    state['sequence'] = {
+      for (final e in directory.listSync(recursive: true))
+        if (e is File && e.uri.pathSegments.last.startsWith('sequence-'))
+          e.uri.pathSegments.last: base64Encode(e.readAsBytesSync()),
+    };
+    final key = File('${directory.path}/recovery-host-public-jwk.json');
+    state['key'] = key.existsSync() ? key.readAsStringSync() : null;
+    return state;
+  }
+
+  Map<String, Object?>? _uploadBefore;
+
+  /// Case 52 step 1: a control-only original holding a coherent remote-unknown frozen batch (signed, never
+  /// ACKed) with the host's existing key and a counter past the batch sequence; a cold restart of the native
+  /// alone (status → hold routing) leaves the request and the counter untouched.
+  Future<Map<String, Object?>> _holdRemoteUnknown() async {
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    final body = _frozenBody = await _signedBatch();
+    final scope = v3Hash(production.issued().sessionId);
+    final setup = await RecoveryHostGeneration.start(directory);
+    try {
+      await setup.command({
+        'op': 'import_existing_public_key',
+        'publicKeyJwk': _fixtureJwk(),
+      });
+      for (var i = 0; i < 20; i++) {
+        await setup.command({'op': 'allocate_sequence', 'scopeHash': scope});
+      }
+    } finally {
+      await setup.close();
+    }
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    try {
+      final state = SqlV3State(db, 'original-scope');
+      await state.initialize();
+      await state.write(
+        'batch:${(body['events'] as List).first['event_id']}',
+        body,
+      );
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      await db.close();
+    }
+    final held = await _uploadState();
+    _uploadBefore = held;
+    final cold = await RecoveryHostGeneration.start(directory);
+    final Map<Object?, Object?>? status;
+    try {
+      status = await cold.invoke('status', {'protocol': 2});
+    } finally {
+      await cold.close();
+    }
+    final after = await _uploadState();
+    return {
+      'originalRequestChanged':
+          jsonEncode(after['v3_client_state']) !=
+          jsonEncode(held['v3_client_state']),
+      'originalSequenceChanged':
+          jsonEncode(after['sequence']) != jsonEncode(held['sequence']),
+      'coldStatus': status?['code'],
+    };
+  }
+
+  /// Case 52 step 2: the product start recovers; the source validates the retained batch with the existing
+  /// key/counter only. Each count is the number of durable effects of that kind (state diff), not a guess.
+  Future<Map<String, Object?>> _validateWithoutSign() async {
+    final before = _uploadBefore ?? (throw StateError('step_1_first'));
+    final (failure, wire) = await _startProduct();
+    final after = await _uploadState();
+    List<String> keys(Object? rows) => [
+      for (final r in (rows as List).cast<Map>()) '${r['key']}',
+    ];
+    final newKeys = keys(
+      after['v3_client_state'],
+    ).where((k) => !keys(before['v3_client_state']).contains(k)).toList();
+    final approved = wire.recoveryReplies.any(
+      (r) => r['state'] == 'recovered' && r['phase'] == 'approved',
+    );
+    return {
+      'nextSequenceCallCount':
+          jsonEncode(after['sequence']) == jsonEncode(before['sequence'])
+          ? 0
+          : 1,
+      'newSignatureCount': newKeys
+          .where((k) => k.startsWith('batch:') || k.startsWith('qbatch:'))
+          .length,
+      'newPostCount': newKeys
+          .where(
+            (k) =>
+                k.startsWith('ack:') ||
+                k.startsWith('receipt:') ||
+                k.startsWith('tracking:'),
+          )
+          .length,
+      'ensureKeyCallCount': after['key'] == before['key'] ? 0 : 1,
+      'normalLoaderCallCount':
+          jsonEncode(after['v3_source_queue']) ==
+              jsonEncode(before['v3_source_queue'])
+          ? 0
+          : 1,
+      'cursorMovedCount':
+          jsonEncode(after['v3_source_cursor']) ==
+              jsonEncode(before['v3_source_cursor'])
+          ? 0
+          : 1,
+      'approved': approved,
+      'failure': _describe(failure),
+      'inspectedScopes': wire.notices
+          .where((n) => n == 'inspectSequence')
+          .length,
+    };
+  }
+
+  /// Case 52 step 3: after approval a further ordinary app start resumes; the original frozen request stays
+  /// byte-identical and no ACK is fabricated.
+  Future<Map<String, Object?>> _approveThenResume() async {
+    final before = _uploadBefore ?? (throw StateError('step_1_first'));
+    final (failure, _) = await _startProduct();
+    final after = await _uploadState();
+    final rows = (after['v3_client_state'] as List).cast<Map>();
+    final id = (_frozenBody!['events'] as List).first['event_id'];
+    final batch = rows.where((r) => r['key'] == 'batch:$id').toList();
+    final beforeBatch = (before['v3_client_state'] as List)
+        .cast<Map>()
+        .where((r) => r['key'] == 'batch:$id')
+        .toList();
+    return {
+      'originalFrozenRequestPreserved':
+          batch.length == 1 && jsonEncode(batch) == jsonEncode(beforeBatch),
+      'fabricatedAckCount': rows
+          .where(
+            (r) =>
+                '${r['key']}'.startsWith('ack:') ||
+                '${r['key']}'.startsWith('qack:'),
+          )
+          .length,
       'failure': _describe(failure),
     };
   }

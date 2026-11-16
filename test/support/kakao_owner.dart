@@ -112,9 +112,7 @@ Future<void> stampOwner(
   DatabaseExecutor db, {
   String table = 'sync_meta',
   String owner = testKakaoId,
-}) =>
-    db.insert(
-      table,
-      {'key': LocalDbService.kakaoMemberMetaKey, 'value': owner},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+}) => db.insert(table, {
+  'key': LocalDbService.kakaoMemberMetaKey,
+  'value': owner,
+}, conflictAlgorithm: ConflictAlgorithm.replace);

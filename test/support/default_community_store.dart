@@ -13,6 +13,9 @@ import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 Future<void> prepareDefaultCommunityStore() async {
   final dir = await getDatabasesPath();
   final path = p.join(dir, communityStoreFileName);
-  await CommunityStore.open(path: path, scopeRoot: p.join(dir, 'creation-scope'));
+  await CommunityStore.open(
+    path: path,
+    scopeRoot: p.join(dir, 'creation-scope'),
+  );
   await CommunityStore.closeForTest(path);
 }

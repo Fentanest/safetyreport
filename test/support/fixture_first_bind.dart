@@ -26,8 +26,13 @@ final class FixtureFirstBind implements BootstrapFirstBind {
     required Future<T> Function() verify,
   }) {
     // One record per fixture and D: a re-entry (lost bind reply, retry) continues the same record forward.
-    final owner = _owner?.dbUuid == dbUuid ? _owner! : (_owner = _MemoryOwner(dbUuid));
-    return ActivationFirstBind(owner: owner, identity: _MemoryReader(dbUuid)).bind<T>(
+    final owner = _owner?.dbUuid == dbUuid
+        ? _owner!
+        : (_owner = _MemoryOwner(dbUuid));
+    return ActivationFirstBind(
+      owner: owner,
+      identity: _MemoryReader(dbUuid),
+    ).bind<T>(
       capability: capability,
       dbUuid: dbUuid,
       nativeStatus: nativeStatus,
@@ -79,7 +84,9 @@ final class _MemoryOwner implements CreationActivationPort, OwnerCreationGuard {
   Future<CreationRecordObservation> observe() async => _seen();
 
   @override
-  Future<CreationRecordObservation> pinActivating(CreationActivationBinding value) async {
+  Future<CreationRecordObservation> pinActivating(
+    CreationActivationBinding value,
+  ) async {
     log.add('pinActivating');
     phase = CreationRecordPhase.activating;
     binding = value;

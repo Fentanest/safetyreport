@@ -74,7 +74,10 @@ final class RecoveryHostGeneration {
   Future<Map<Object?, Object?>?> invoke(
     String method,
     Map<String, Object?> args,
-  ) {
+  ) => command({'method': method, 'args': args});
+
+  /// One raw host command (also the host's own fixture ops such as `import_existing_public_key`).
+  Future<Map<Object?, Object?>?> command(Map<String, Object?> input) {
     final before = _tail;
     final finished = Completer<void>();
     _tail = finished.future;
@@ -84,7 +87,7 @@ final class RecoveryHostGeneration {
         if (_done) throw StateError('native_host_closed');
         final reply = Completer<Map<String, Object?>>();
         _waiting.add(reply);
-        _process.stdin.writeln(jsonEncode({'method': method, 'args': args}));
+        _process.stdin.writeln(jsonEncode(input));
         await _process.stdin.flush();
         return await reply.future;
       } finally {
