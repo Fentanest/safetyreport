@@ -1,0 +1,361 @@
+// D282-1: 카카오 연결 끊기·탈퇴 때 서버 계정을 지운다. 같은 카카오로 다시 로그인하면 서버 사용자 id 가
+// 새로 생긴다. 통합 시험: 계정 삭제 → 같은 카카오 재로그인 → 재동의 → 전체 다시 올림이 개인 자료를
+// 지우지 않고 끝나는지(M-a·M-b·M-c를 한 흐름에서). 철회를 누른 채 계정이 지워진 경우도 함께 본다.
+// 실제: CommunityAuthService(가짜 HTTP)·CommunityGate·CommunityStore·개인 DB(LocalDbService).
+// 가짜: Supabase auth HTTP, community-account HTTP(FakeAccountServer), 전체 올림의 수집기.
+// 값은 모두 합성 값이다(회원번호·토큰·계정 id).
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/soft_reset.dart';
+import 'package:safetyreport/community/upload/persistent_share_upload_service.dart';
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
+import 'package:safetyreport/community/upload/share_job_progress.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/notification_access.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/auth_protocol_adapter.dart';
+import 'fake_account.dart';
+
+const _member = '920001';
+const _deletedUser = 'user-deleted';
+const _newUser = 'user-new';
+
+String _fingerprint(String userId) => sha256
+    .convert(utf8.encode('sr-community-account|v1|$userId'))
+    .toString()
+    .substring(0, 32);
+
+Report _report(int i) => Report(
+  id: 'r-$i',
+  reportNumber: 'SPP-2611-00001$i',
+  name: '신호위반',
+  date: '2026-11-0$i',
+  responseDate: '2026-11-1$i',
+  agency: '시험기관',
+  manager: '담당',
+  status: '수용',
+  result: '수용',
+  fineInfo: '',
+  penaltyPoints: '',
+  carNumber: '1$i가0000',
+  law: '도로교통법 제5조',
+  location: '시험 위치 $i',
+  occurrenceDate: '2026-11-0$i',
+  occurrenceTime: '08:0$i',
+  reportContent: '본문 $i',
+  processContent: '처리 $i',
+  rating: null,
+  ratingCause: '',
+  pollStatus: '참여 가능',
+);
+
+/// Supabase auth 가짜. 지워진 계정의 refresh 는 거절된다.
+class _Auth {
+  final requests = <http.Request>[];
+  String userId = _deletedUser;
+  late final client = MockClient((req) async {
+    requests.add(req);
+    switch (req.url.path) {
+      case '/auth/v1/user':
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'id': userId,
+              'user_metadata': {'nickname': '시험'},
+              'identities': [
+                {
+                  'provider': 'kakao',
+                  'id': _member,
+                  'identity_data': {'provider_id': _member, 'sub': _member},
+                },
+              ],
+            }),
+          ),
+          200,
+        );
+      case '/auth/v1/token':
+        return http.Response(jsonEncode({'error': 'invalid_grant'}), 400);
+      case '/auth/v1/logout':
+        return http.Response('', 204);
+    }
+    return http.Response('not found', 404);
+  });
+}
+
+Future<void> _resetPersonalDb() async {
+  await LocalDbService.closeDb();
+  final path = await LocalDbService.getDbPath();
+  await deleteDatabase(path);
+  for (final ext in ['-wal', '-shm', '-journal']) {
+    final f = File('$path$ext');
+    if (f.existsSync()) await f.delete();
+  }
+}
+
+Future<int> _reportCount() async =>
+    (await (await LocalDbService.db).rawQuery(
+          'SELECT count(*) AS n FROM reports',
+        )).first['n']
+        as int;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+
+  late Directory tmp;
+  late String dbPath;
+  late CommunityStore store;
+  late _Auth fakeAuth;
+  late CommunityAuthService auth;
+  late Map<String, Object?> current;
+  late FakeAccountServer server;
+  final now = DateTime.now();
+
+  setUp(() async {
+    installAuthProtocolAdapter();
+    tmp = await Directory.systemTemp.createTemp('account_rejoin_test');
+    await databaseFactory.setDatabasesPath(tmp.path);
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'official',
+      AppPrefsKeys.sharingSelected: true,
+    });
+    await _resetPersonalDb();
+    final expires = now.add(const Duration(hours: 1));
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: jsonEncode({
+        'v': 1,
+        'access_token': 'acc-deleted',
+        'refresh_token': 'ref-deleted',
+        'expires_at': expires.millisecondsSinceEpoch ~/ 1000,
+        'user_id': _deletedUser,
+        'login_instance': 'login-deleted',
+        'display_name': '시험',
+        'has_email': false,
+        'connected_at': '2026-11-01T01:00:00Z',
+        'state': 'active',
+        'kakao_id': _member,
+      }),
+    });
+    dbPath = '${tmp.path}/community.db';
+    store = await CommunityStore.open(
+      scopeRoot: '$dbPath.scope',
+      path: dbPath,
+      factory: databaseFactoryFfi,
+    );
+    fakeAuth = _Auth();
+    auth = CommunityAuthService(
+      config: testAuthConfig(),
+      client: fakeAuth.client,
+      storage: const FlutterSecureStorage(),
+      launcher: (_) async => true,
+    );
+    await auth.load();
+    // 이 폰의 개인 신고 자료: 카카오 회원 _member 의 것.
+    for (var i = 1; i <= 3; i++) {
+      await LocalDbService.upsertReport(_report(i), 'traffic', '자동차·교통위반-신호위반');
+    }
+    expect(await LocalDbService.adoptOwnerIfEmpty(_member), 'ok');
+    current = statusJson(fingerprint: _fingerprint(_deletedUser));
+    server = FakeAccountServer(status: () => current);
+  });
+
+  tearDown(() async {
+    CommunityReset.resetForTest();
+    CommunityReset.pauseForegroundRetry();
+    await CommunityStore.closeForTest(dbPath);
+    await _resetPersonalDb();
+    await tmp.delete(recursive: true);
+    clearAuthProtocolAdapter();
+  });
+
+  Future<GateState> settle(
+    CommunityGate gate,
+    bool Function(GateState) done,
+  ) async {
+    for (var i = 0; i < 100; i++) {
+      final state = await gate.refreshNow();
+      if (done(state)) return state;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return gate.state;
+  }
+
+  for (final withdrawalPending in [false, true]) {
+    test(
+      'account deleted ${withdrawalPending ? 'while a withdrawal was pending' : 'by Kakao unlink'}'
+      ' → same Kakao login → consent → full upload, personal reports kept',
+      () async {
+        final gate = CommunityGate(
+          config: testAuthConfig(),
+          auth: auth,
+          store: store,
+          accountClient: server.accountClient(),
+          configStatus: () => 'ok',
+          appMode: () => 'standalone',
+          officialAccountId: () async => 'official',
+        );
+        addTearDown(gate.dispose);
+
+        // 1. 지워질 계정으로 공유하던 폰.
+        expect((await gate.refreshNow()).canEnter, isTrue);
+        expect(
+          (await store.activeContext())!['contributor_fingerprint'],
+          _fingerprint(_deletedUser),
+        );
+        if (withdrawalPending) {
+          await CommunityReset.begin(
+            store,
+            'grant-1',
+            auth: auth,
+            client: server.accountClient(),
+          );
+          // 철회 요청이 서버에 닿기 전에 카카오 쪽에서 계정이 지워졌다.
+          CommunityReset.pauseForegroundRetry();
+          expect((await CommunityReset.pending(store))!['kakao_id'], _member);
+        }
+
+        // 2. 서버가 계정을 지웠다. 같은 카카오로 다시 로그인하면 새 사용자 id 다.
+        fakeAuth.userId = _newUser;
+        current = statusJson(
+          consentState: 'none',
+          fingerprint: _fingerprint(_newUser),
+        );
+        final exp = now.add(const Duration(hours: 1));
+        expect(
+          await auth.offerAuthenticationTokens({
+            'access_token': 'acc-new',
+            'refresh_token': 'ref-new',
+            'token_type': 'bearer',
+            'expires_in': 3600,
+            'expires_at': exp.millisecondsSinceEpoch ~/ 1000,
+            'user': {'id': _newUser},
+          }),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        // M-b: 같은 회원번호면 "계정이 바뀌어요" 경고가 없다.
+        expect(auth.state.value.candidate!.isDifferentAccount, isFalse);
+        expect(await auth.confirmCandidate(), isTrue);
+        expect(await auth.sessionFingerprint(), _fingerprint(_newUser));
+
+        // M-c: 철회 대기가 남아 "철회 중인 계정으로 다시 로그인" 안내에 갇히지 않는다.
+        final asked = await settle(gate, (s) => s.state == 'consent_required');
+        expect(asked.state, 'consent_required');
+        expect(await CommunityReset.pending(store), isNull);
+        expect(gate.revokeAccountMismatch, isFalse);
+        expect(auth.state.value.phase, CommunityAccountPhase.connected);
+        expect(
+          server.requests.where((r) => r.url.path.endsWith('/consent-revoke')),
+          isEmpty,
+        );
+
+        // M-a: 재동의 전 알림 백그라운드 확인이 "다른 계정 자료"로 막지 않는다.
+        final ctx = await store.context();
+        expect(ctx!['state'], 'inactive');
+        if (withdrawalPending) {
+          // 철회 마무리가 문맥을 지운 뒤 게이트가 남긴 빈 비활성 줄: 지문·공식 계정 기록이 없다.
+          expect(ctx['contributor_fingerprint'], isNull);
+          expect(ctx['dataset_key'], isNull);
+        } else {
+          // 옛 계정 지문을 가진 비활성 문맥이 남아 있다.
+          expect(ctx['contributor_fingerprint'], _fingerprint(_deletedUser));
+        }
+        final prefs = await SharedPreferences.getInstance();
+        String? failure;
+        await verifyNotificationAccess(
+          store: store,
+          prefs: prefs,
+          readBinding: () async {
+            failure = null;
+            return AccessBinding.current(
+              store,
+              prefs,
+              auth: auth,
+              namespace: 'test-namespace',
+              onBlocked: (reason) => failure = reason,
+            );
+          },
+          bindingFailure: () => failure,
+          refresh: (_) async => HeadlessGate.needsForeground,
+          action: (_) async {},
+        );
+        expect(failure, isNull);
+        // 남는 사유는 "다시 동의해 주세요"뿐이다(다른 계정·다른 공식 계정 차단이 아니다).
+        expect(
+          await AccessEvidence(store, prefs).rejection(),
+          'consent_required',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(gate.state.state, isNot('db_owner_mismatch'));
+
+        // 3. 새 계정으로 다시 동의.
+        current = statusJson(fingerprint: _fingerprint(_newUser));
+        (current['consent'] as Map)['grant_id'] = 'grant-new';
+        final ok = await settle(gate, (s) => s.canEnter);
+        expect(ok.canEnter, isTrue);
+        final active = (await store.activeContext())!;
+        expect(active['contributor_fingerprint'], _fingerprint(_newUser));
+        expect(gate.lastStatus!.consentGrantId, 'grant-new');
+
+        // 4. 새 동의로 전체 다시 올림. 수집기는 가짜다(개인 DB 를 읽기만 한다).
+        final scope = ShareUploadScope(
+          projectNamespace: 'test-namespace',
+          ownerId: _newUser,
+          datasetKey: active['dataset_key'] as String,
+          localDatasetId: await store.localDatasetId(),
+          consentGrantId: 'grant-new',
+        );
+        final jobs = ShareFullSyncJobs(db: store.db, write: store.transaction);
+        var collected = 0;
+        final failures = <Object>[];
+        final uploads = PersistentShareUploadService(
+          jobs: jobs,
+          sharing: SharingStatusService(
+            serverCheck: () async => SharingServerDecision.allowed,
+          ),
+          currentScope: () async => scope,
+          collect: (attempt, shouldContinue) async {
+            collected = await _reportCount();
+            return const ShareCollectionOutcome(complete: true);
+          },
+          progress: (s, job) =>
+              readShareJobProgress(db: store.db, scope: s, job: job),
+          scheduleExistingWake: (_, _) async {},
+          reportFailure: (error, _) => failures.add(error),
+        );
+        await uploads.startOrResume(
+          scope,
+          reason: ShareUploadStartReason.consentGranted,
+        );
+        await uploads.idle();
+        final progress = (await uploads.readProgress(scope))!;
+        expect(progress.collectionComplete, isTrue);
+        expect(failures, isEmpty);
+        expect(collected, 3, reason: '전체 다시 올림이 모든 신고를 본다');
+
+        // 개인 자료는 지워지지 않았고 주인도 그대로다.
+        expect(await _reportCount(), 3);
+        expect(await LocalDbService.dbOwner(), _member);
+        expect(gate.state.state, isNot('db_owner_mismatch'));
+      },
+    );
+  }
+}

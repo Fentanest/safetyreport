@@ -1655,6 +1655,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           : sessionStatus();
       _assertCurrent(authGen, checkedMode);
       if (session != 'valid' && await _holdRevokePending()) return _state;
+      // A withdrawal whose account was deleted on the server cannot finish
+      // with that account; the same Kakao member signed in again ends it here
+      // (before this check's access attempt), instead of being told forever to
+      // sign in with the withdrawing account. Another member is unchanged.
+      if (session == 'valid' && currentStore != null) {
+        await CommunityReset.finishIfRejoined(currentStore, auth: _auth);
+        _assertCurrent(authGen, checkedMode);
+      }
       if (config != 'ok' || session != 'valid') {
         final next = evaluateGate(config: config, session: session);
         _apply(next);

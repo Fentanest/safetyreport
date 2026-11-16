@@ -21,6 +21,15 @@ import 'package:safetyreport/services/notification_access.dart';
 class BindingAuth extends StubAuthService {
   int reads = 0;
   bool changeLogin = false;
+
+  /// Server account fingerprint of the signed-in session (a new account id
+  /// gives a new fingerprint).
+  String fingerprint = 'fp-32hex';
+  @override
+  Future<String?> sessionFingerprint() async =>
+      state.value.phase == CommunityAccountPhase.disconnected
+      ? null
+      : fingerprint;
   @override
   Future<ExternalAuthSession?> externalAuthSession() async =>
       ExternalAuthSession(
@@ -509,6 +518,136 @@ void main() {
       expect(denial, 'db_owner_mismatch');
     },
   );
+
+  // D282-1: Kakao unlink deletes the server account. The same Kakao member
+  // signing in again gets a NEW account id; the old (inactive) context still
+  // carries the deleted account's fingerprint. Synthetic values only.
+  group('same Kakao member back with a new server account', () {
+    const member = '910001';
+    Future<BindingAuth> seedOldContext({required bool active}) async {
+      await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'official');
+      final ctx = (await store.context())!;
+      await store.setContext({
+        for (final key in contextFields) key: ctx[key],
+        'contributor_fingerprint': 'fp-deleted-account',
+        'dataset_key': datasetKeyForOfficialId('official'),
+      });
+      if (!active) {
+        await store.deactivateContext('gate:kakao_reauth_required');
+      }
+      return BindingAuth()
+        ..fingerprint = 'fp-new-account'
+        ..kakaoId = member
+        ..setPhase(CommunityAccountPhase.connected);
+    }
+
+    Future<(AccessBinding?, String?)> read(
+      BindingAuth auth, {
+      String owner = member,
+    }) async {
+      String? denial;
+      final binding = await AccessBinding.current(
+        store,
+        prefs,
+        auth: auth,
+        namespace: u.kNs,
+        dbOwner: () async => owner,
+        onBlocked: (reason) => denial = reason,
+      );
+      return (binding, denial);
+    }
+
+    test('inactive old context: no scope and no owner denial', () async {
+      final (binding, denial) = await read(await seedOldContext(active: false));
+      expect(binding, isNull, reason: 'the new account must consent again');
+      expect(denial, isNull);
+    });
+
+    test('active context of another account still blocks', () async {
+      final (binding, denial) = await read(await seedOldContext(active: true));
+      expect(binding, isNull);
+      expect(denial, 'db_owner_mismatch');
+    });
+
+    test('a different Kakao member still blocks', () async {
+      final (binding, denial) = await read(
+        await seedOldContext(active: false),
+        owner: '910002',
+      );
+      expect(binding, isNull);
+      expect(denial, 'db_owner_mismatch');
+    });
+
+    test(
+      'placeholder inactive row (finished withdrawal): no denial at all',
+      () async {
+        await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+        await prefs.setString(AppPrefsKeys.standaloneUsername, 'official');
+        await store.transaction((tx) => tx.delete('context'));
+        await store.deactivateContext('gate:consent_required');
+        final ctx = (await store.context())!;
+        expect(ctx['contributor_fingerprint'], isNull);
+        expect(ctx['dataset_key'], isNull);
+        final (binding, denial) = await read(
+          BindingAuth()
+            ..fingerprint = 'fp-new-account'
+            ..kakaoId = member
+            ..setPhase(CommunityAccountPhase.connected),
+        );
+        expect(binding, isNull);
+        expect(denial, isNull);
+      },
+    );
+
+    test(
+      'inactive row recording another official account still blocks',
+      () async {
+        final auth = await seedOldContext(active: false);
+        await prefs.setString(
+          AppPrefsKeys.standaloneUsername,
+          'other-official',
+        );
+        final (binding, denial) = await read(auth);
+        expect(binding, isNull);
+        expect(denial, 'official_account_mismatch');
+      },
+    );
+
+    for (final active in [false, true]) {
+      test(
+        'notification background check stores '
+        '${active ? 'the owner denial for an active context' : 'no denial for the inactive context'}',
+        () async {
+          final auth = await seedOldContext(active: active);
+          String? failure;
+          final decision = await verifyNotificationAccess(
+            store: store,
+            prefs: prefs,
+            readBinding: () async {
+              failure = null;
+              return AccessBinding.current(
+                store,
+                prefs,
+                auth: auth,
+                namespace: u.kNs,
+                dbOwner: () async => member,
+                onBlocked: (reason) => failure = reason,
+              );
+            },
+            bindingFailure: () => failure,
+            refresh: (_) async => HeadlessGate.needsForeground,
+            action: (_) async {},
+          );
+          expect(decision.allowed, false);
+          expect(
+            await evidence.rejection(),
+            active ? 'db_owner_mismatch' : isNull,
+          );
+        },
+      );
+    }
+  });
 
   test(
     'login identity changing while reading personal ownership never creates a scope',

@@ -164,10 +164,24 @@ class AccessBinding {
         after?.usable != true) {
       return null;
     }
-    if (ctx != null && ctx['contributor_fingerprint'] != owner) {
+    // The personal data owner is the Kakao member, already proven equal above.
+    // An INACTIVE context left by a server account that was deleted (Kakao
+    // unlink, D282-1) carries the old account fingerprint; the same member
+    // signing in again gets a new account id. That is not someone else's data:
+    // no binding (the new account must consent again), but no owner denial.
+    // An ACTIVE context of another account still blocks.
+    if (ctx != null &&
+        ctx['state'] == 'active' &&
+        ctx['contributor_fingerprint'] != owner) {
       onBlocked?.call('db_owner_mismatch');
     }
-    if (ctx != null && ctx['dataset_key'] != dataset) {
+    // An inactive row that records no official account (the placeholder
+    // [CommunityStore.deactivateContext] inserts after a finished withdrawal
+    // deleted the context) is unknown, not a different official account.
+    // A recorded different account, or any active context, still blocks.
+    if (ctx != null &&
+        (ctx['state'] == 'active' || ctx['dataset_key'] != null) &&
+        ctx['dataset_key'] != dataset) {
       onBlocked?.call('official_account_mismatch');
     }
     if (ctx == null ||
