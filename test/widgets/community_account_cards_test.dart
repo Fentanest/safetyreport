@@ -265,7 +265,7 @@ void main() {
         _status('confirm_required'),
         ['연결한 서버를 확인해 주세요.', '서버가확인한아주긴카카오닉네임사용자', '이 계정으로 연결', '바뀌어요'],
       ),
-      'connected': (_status('connected'), ['연결됨', '연결된서버계정', '서버 설정 화면에서']),
+      'connected': (_status('connected'), ['연결됨', '연결된서버계정', '지금 연결은 그대로예요']),
       'reauth_required': (_status('reauth_required'), ['다시 로그인 필요', '다시 연결']),
       'no permission': (
         _status('disconnected', canManage: false),
@@ -301,6 +301,8 @@ void main() {
             }
             // 1회용 연결 링크는 화면에 글자로 나오지 않는다.
             expect(find.textContaining('safeauth/#r='), findsNothing);
+            // 앱에 없는 카카오 로그아웃을 안내하지 않는다(사용자 결정, 2026-11-16).
+            expect(find.textContaining('로그아웃'), findsNothing);
           });
         }
       }
