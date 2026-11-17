@@ -1,3 +1,9 @@
+## 2026-11-18 — Gradle 감시의 남은 거짓 경보: 488초 동안 조용한 시험
+
+- 48e6fd22 뒤 전체 verify(5e019e34)는 13단계 모두 PASS였지만 `gradle-attestation`에 `STALL_DUMPED` 1건이 남았다. 기록의 마지막 줄과 결과 XML: `P2StartupObservationTest.recordActualCreationProcessTerminationAtEveryStartupStage`가 STARTED 뒤 489초 동안 한 줄도 쓰지 않는다(시작 단계마다 실제 하위 프로세스를 띄워 끊고, 그 결과를 2개씩 비교한다). 멈춘 것이 아니라 진행이 로그에 안 나왔다.
+- 수리: 그 시험이 하위 프로세스를 하나 띄울 때마다와 비교 하나가 끝날 때마다 `progress: …` 한 줄을 찍고, `tool/gradle_test_progress.init.gradle`이 `progress: `로 시작하는 시험 출력을 로그로 넘긴다. 단언·시험 동작은 그대로, 감시 문턱(300초) 그대로.
+- 확인: 호스트를 다시 빌드한 뒤 감시 단계 `gradle-attestation`만 실제 문턱으로 돌림 — PASS 983초, `STALL_DUMPED` 0, 감시 파일이 자라지 않은 가장 긴 간격 121초(5초마다 크기 기록), `progress:` 211줄·시험 시작/끝 1048줄.
+
 ## 2026-11-18 — 두 위젯 시험이 공용 기본 DB 폴더를 같이 쓰던 결함
 
 - 원인(시험): `test/widgets/account_recovery_route_test.dart`(29836d65)·`test/widgets/unshared_home_route_test.dart`(9ac9586d)는 `databaseFactory.setDatabasesPath`로 DB 폴더를 자기 임시 폴더로 옮기지 않아 기본 DB 경로(`LocalDbService.getDbPath`, 기본 커뮤니티 저장소 — 둘 다 `getDatabasesPath()`)가 sqflite_common_ffi의 한 폴더, 즉 이 checkout의 모든 시험 프로세스가 같이 쓰는 곳이었다. 병렬로 도는 다른 파일이 `standalone_reports.db`를 잡고 있으면 `seed()`의 `LocalDbService.db`(`account_recovery_route_test.dart:169`)가 `DatabaseStorageBusy`로 실패했고, `_cleanDefaultDbs`는 다른 파일의 DB를 지울 수 있었다. 다른 시험 164개 파일은 이미 `setDatabasesPath`로 격리한다. 48e6fd22 전체 verify에서 2건 실패.

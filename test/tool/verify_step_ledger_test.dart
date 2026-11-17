@@ -305,6 +305,7 @@ void main() {
     final init = File('tool/gradle_test_progress.init.gradle').readAsStringSync();
     expect(init, contains('events TestLogEvent.STARTED, TestLogEvent.PASSED, TestLogEvent.SKIPPED, TestLogEvent.FAILED'));
     expect(init, contains("event.message.startsWith('native case ')"));
+    expect(init, contains("event.message.startsWith('progress: ')"));
     expect(verify.indexOf('run_step native-hosts '), lessThan(attestation));
     expect(verify.substring(attestation), contains(r'| tee "$verify_root/gradle-attestation.log"'));
     expect(verify, contains(r'run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation'));

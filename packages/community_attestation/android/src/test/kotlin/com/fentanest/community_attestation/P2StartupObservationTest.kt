@@ -51,6 +51,9 @@ class P2StartupObservationTest {
     }
     private fun sha(file:File)=MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString(""){"%02x".format(it)}
     private fun run(dir:File,version:String,label:String,legacy:File,cut:String=""):JSONObject {
+        // One line per real child process: these tests run for minutes, and verify's stall watcher reads test
+        // progress from lines starting with "progress: " (tool/gradle_test_progress.init.gradle).
+        println("progress: P2 startup child $label ($version)")
         dir.mkdirs();val facts=File(evidence,"$label-$version-facts.json");facts.delete();val log=File(evidence,"$label-$version-child.log")
         val cp=(if(version=="v275")listOf(legacy.path)+paths() else paths()).joinToString(File.pathSeparator)
         val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m","-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
@@ -73,7 +76,7 @@ class P2StartupObservationTest {
     private fun compareAll(seeds:List<Pair<String,File>>,legacy:File,summary:String) {
         val pool=Executors.newFixedThreadPool(2)
         try {
-            val jobs=seeds.map {(name,dir)->pool.submit<JSONObject>{compare(dir,name,legacy)}}
+            val jobs=seeds.map {(name,dir)->pool.submit<JSONObject>{compare(dir,name,legacy).also {println("progress: P2 compared $name")}}}
             val all=JSONArray();jobs.forEach {all.put(it.get(20,TimeUnit.MINUTES))}
             File(evidence,summary).writeText(obj("observationOnly" to true,"automaticRecoveryImplemented" to false,"cases" to all).toString(2))
         }finally {pool.shutdownNow();check(pool.awaitTermination(60,TimeUnit.SECONDS))}
