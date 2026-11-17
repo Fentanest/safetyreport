@@ -1,0 +1,165 @@
+// D274 "공유 새로 시작" — 덩어리 사이 인터페이스 I0-6(설계 `.team/reports/D274-RESTART-DESIGN-v4.md`
+// v4.2 §5.2). R2(판정·확인 기록·시작 단계)가 만들고 F1·F2(화면)가 그린다. 여기에는 값만 있고
+// 판정·입출력은 없다. 화면 문구는 D306 승인 글을 화면 쪽이 글자 그대로 쓴다(이 파일에 문구 0).
+//
+// wire 문자열은 OWNER 채널 응답(I0-4)·확인 기록(I0-1)·닫힌 이유 목록(I0-3)과 같다. 모르는 값은
+// [fromWire]가 `null`을 돌려주고, 부르는 쪽이 형식 위반으로 다룬다(조용히 다른 값으로 바꾸지 않는다).
+
+/// 재시작 대상 판정 값(설계 §1.2). 이 다섯만 제안·확인 기록에 쓰인다.
+enum SharingRestartVerdict {
+  /// control 행 `resetState=InProgress`, 교체 대상 없음 — 돌아갈 경로가 없다.
+  resetWithoutWorkflow('reset_without_workflow'),
+
+  /// 보조 손상인데 공유 저장소와 묶인 기록(bound)이 없다.
+  unboundDamage('unbound_damage'),
+
+  /// 복구를 마친 뒤 제어 기록이 다시 손상됐다(D303).
+  damagedAfterRecovery('damaged_after_recovery'),
+
+  /// 제어 행이 실제로 틀렸거나 main 없이 짝 파일만 있다(D305). I/O 실패·읽는 중 바뀜은 아니다.
+  controlRowUnreadable('control_row_unreadable'),
+
+  /// 복구 계획이 독립 기록 확인에서 원천 **내용** 사실로 멈췄다(v4.2, 결정 6).
+  /// 두 cold start에서 같은 [SharingRestartSourceReason]일 때만 옮긴다.
+  sourceMismatchDuringRecovery('source_mismatch_during_recovery');
+
+  const SharingRestartVerdict(this.wire);
+  final String wire;
+
+  static SharingRestartVerdict? fromWire(Object? wire) {
+    for (final v in values) {
+      if (v.wire == wire) return v;
+    }
+    return null;
+  }
+}
+
+/// [SharingRestartVerdict.sourceMismatchDuringRecovery]의 원천 내용 이유(I0-3 `sourceReason`).
+/// I/O와 형식이 섞인 이유(`source_unreadable`·`auth_unreadable`)와 진행 오류는 여기에 없다.
+enum SharingRestartSourceReason {
+  /// native: 공유 저장소의 D가 묶인 D와 다르다.
+  unsupportedSource('unsupported_source'),
+  sourceCommunityAbsent('source_community_absent'),
+  sourceUuidAbsent('source_uuid_absent'),
+  sourceMalformed('source_malformed'),
+  authScopeInconsistent('auth_scope_inconsistent');
+
+  const SharingRestartSourceReason(this.wire);
+  final String wire;
+
+  static SharingRestartSourceReason? fromWire(Object? wire) {
+    for (final v in values) {
+      if (v.wire == wire) return v;
+    }
+    return null;
+  }
+}
+
+/// 제안하지 않거나 적용하지 않은 이유(I0-3 닫힌 목록 전부). native 판정 port의 `not_eligible`·
+/// `unreadable` 이유와 Dart 쪽 조건(설계 §1.3)의 이유, 재판정에서 원천 이유가 바뀐 경우를 담는다.
+enum SharingRestartRefusal {
+  // native `not_eligible`
+  healthy('healthy'),
+  recoveryInProgress('recovery_in_progress'),
+  archiveOrCandidateMismatch('archive_or_candidate_mismatch'),
+  quarantineUnfinished('quarantine_unfinished'),
+  unsupportedSchema('unsupported_schema'),
+  legacyAdoptionInProgress('legacy_adoption_in_progress'),
+  // native `unreadable`
+  journalUnreadable('journal_unreadable'),
+  probeIoFailed('probe_io_failed'),
+  probeChangedWhileReading('probe_changed_while_reading'),
+  probeUnexpected('probe_unexpected'),
+  lineageUnclassified('lineage_unclassified'),
+  portMissing('port_missing'),
+  portThrew('port_threw'),
+  // Dart 쪽 조건
+  transferUnresolved('transfer_unresolved'),
+  transferInProgress('transfer_in_progress'),
+  personalAccountChange('personal_account_change'),
+  deletionPending('deletion_pending'),
+  sharedStoreUnreadable('shared_store_unreadable'),
+  officialScopePending('official_scope_pending'),
+  kakaoUnlinked('kakao_unlinked'),
+  notAndroid('not_android'),
+  // 재판정: 제안 때와 원천 내용 이유가 다르다(두 cold start 같은 이유 조건, v4.2)
+  sourceReasonChanged('source_reason_changed');
+
+  const SharingRestartRefusal(this.wire);
+  final String wire;
+
+  static SharingRestartRefusal? fromWire(Object? wire) {
+    for (final v in values) {
+      if (v.wire == wire) return v;
+    }
+    return null;
+  }
+}
+
+/// 멈춘 공유 화면에서 "공유 새로 시작"을 보일지에 대한 R2 판정 결과.
+sealed class SharingRestartOffer {
+  const SharingRestartOffer();
+}
+
+/// 제안한다. [sourceReason]은 [verdict]가 원천 이유 판정일 때만 있다.
+final class RestartOffered extends SharingRestartOffer {
+  const RestartOffered(this.verdict, {this.sourceReason});
+  final SharingRestartVerdict verdict;
+  final SharingRestartSourceReason? sourceReason;
+}
+
+/// 제안하지 않는다(대상이 아니거나 막는 조건이 있다).
+final class RestartNotOffered extends SharingRestartOffer {
+  const RestartNotOffered(this.reason);
+  final SharingRestartRefusal reason;
+}
+
+/// 판정에 필요한 판독이 실패했다 — 알 수 없음은 없음이 아니다. 제안 0.
+final class RestartOfferUnknown extends SharingRestartOffer {
+  const RestartOfferUnknown(this.reason);
+  final SharingRestartRefusal reason;
+}
+
+/// 공유 저장소에 삭제 대기가 있다. 기존 다시 요청 흐름으로 삭제를 먼저 끝낸 뒤 제안한다(총괄 결정 1).
+final class RestartNeedsDeletionFirst extends SharingRestartOffer {
+  const RestartNeedsDeletionFirst();
+}
+
+/// 카카오 연결 끊김이 확인됐다. 공유 끔과 1회 안내(D290·D296)를 먼저 한다.
+final class RestartNeedsUnlinkHandling extends SharingRestartOffer {
+  const RestartNeedsUnlinkHandling();
+}
+
+/// 화면이 그리는 공유 새로 시작 상태(FLOW). R2가 정하고 F2가 그린다. 정상으로 돌아간 경우
+/// (`now_healthy`)는 상태를 만들지 않는다 — 공유가 평소대로 돈다.
+sealed class CommunityRestartState {
+  const CommunityRestartState();
+}
+
+/// 안내 + [공유 새로 시작] 버튼(D306 문구 1·2). 확인 창은 문구 3.
+final class CommunityRestartOffered extends CommunityRestartState {
+  const CommunityRestartOffered(this.verdict);
+  final SharingRestartVerdict verdict;
+}
+
+/// 확인을 기록했다. 다음 시작에 적용된다(D306 문구 4). 이 프로세스에서는 아무것도 옮기지 않았다.
+final class CommunityRestartPendingRelaunch extends CommunityRestartState {
+  const CommunityRestartPendingRelaunch();
+}
+
+/// 다음 시작의 재판정에서 적용하지 않았다(정상 복귀 `healthy`는 여기 오지 않는다).
+final class CommunityRestartNotApplied extends CommunityRestartState {
+  const CommunityRestartNotApplied(this.reason);
+  final SharingRestartRefusal reason;
+}
+
+/// 확인 기록을 읽지 못했다. 공유는 닫히고, 버그 제보 안내에 머문다(D273 둘째 문구, 총괄 결정 5).
+/// 개인 기능은 막지 않는다.
+final class CommunityRestartRequestUnreadable extends CommunityRestartState {
+  const CommunityRestartRequestUnreadable();
+}
+
+/// 삭제 요청을 먼저 끝내라는 안내(총괄 결정 1). 문구는 총괄이 정한다(설계 §6.1 끝).
+final class CommunityRestartDeletionFirst extends CommunityRestartState {
+  const CommunityRestartDeletionFirst();
+}
