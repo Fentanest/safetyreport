@@ -26,7 +26,7 @@ Map<String, Object?> _evidence({
     'phase': null,
   },
 }) => {
-  'version': 1,
+  'version': 2,
   'sharedFiles': {
     for (final f in transferSharedFiles)
       f: present.contains(f)
@@ -47,6 +47,13 @@ Map<String, Object?> _evidence({
     'state': 'absent',
     'value': null,
     'reason': 'noSharedDb',
+  },
+  'userRestart': {'state': 'none', 'id': null},
+  'communityRows': {
+    'state': 'absent',
+    'authorityTable': null,
+    'authority': null,
+    'deletionPending': null,
   },
 };
 
@@ -341,7 +348,7 @@ void main() {
       final failed = await runner().run();
       expect(failed.decision, isA<TransferUnresolved>());
       expect(failed.communityAllowed, isFalse);
-      answer = (m) => m == 'transferEvidence' ? {'version': 2} : null;
+      answer = (m) => m == 'transferEvidence' ? {'version': 3} : null;
       final malformed = await runner().run();
       expect(malformed.decision, isA<TransferUnresolved>());
       expect(malformed.communityAllowed, isFalse);
@@ -485,7 +492,11 @@ void main() {
         _ => null,
       };
       final out = await runner().run();
-      expect(out.communityAllowed, isTrue, reason: 'legacy-adoption input only');
+      expect(
+        out.communityAllowed,
+        isTrue,
+        reason: 'legacy-adoption input only',
+      );
       expect(out.manifestFailure, isA<PlatformException>());
       expect(out.manifestIncarnations, isEmpty);
       final transfer = legacyTransferEvidenceFromF6(

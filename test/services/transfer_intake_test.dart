@@ -335,9 +335,9 @@ void main() {
     );
   });
 
-  group('transferEvidence wire v1 (strict)', () {
+  group('transferEvidence wire v2 (strict)', () {
     Map<String, Object?> wire() => {
-      'version': 1,
+      'version': 2,
       'sharedFiles': <String, Object?>{
         for (final f in files)
           f: <String, Object?>{'state': 'present', 'bytes': 4096},
@@ -356,6 +356,13 @@ void main() {
         'state': 'present',
         'value': '0f8fad5b-d9cb-469f-a165-70867728950e',
         'reason': 'read',
+      },
+      'userRestart': {'state': 'none', 'id': null},
+      'communityRows': {
+        'state': 'present',
+        'authorityTable': false,
+        'authority': <Object?>[],
+        'deletionPending': <Object?>[],
       },
     };
 
@@ -406,6 +413,13 @@ void main() {
               'state': 'absent',
               'value': null,
               'reason': 'noSharedDb',
+            }
+            // v2: no community.db is the one fact both replies share (design v4.5a).
+            ..['communityRows'] = {
+              'state': 'absent',
+              'authorityTable': null,
+              'authority': null,
+              'deletionPending': null,
             },
         )!;
         expect(none.sharedDbIncarnation.reason, 'noSharedDb');
@@ -492,7 +506,7 @@ void main() {
       'anything malformed is rejected as a whole (caller treats it as unreadable)',
       () {
         final mutations = <String, void Function(Map<String, Object?>)>{
-          'version': (w) => w['version'] = 2,
+          'version': (w) => w['version'] = 1,
           'extra top key': (w) => w['extra'] = 1,
           'missing ledger': (w) => w.remove('ledger'),
           'unknown ledger': (w) => w['ledger'] = 'maybe',

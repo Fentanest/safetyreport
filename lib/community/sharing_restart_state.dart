@@ -79,6 +79,9 @@ enum SharingRestartRefusal {
   lineageUnclassified('lineage_unclassified'),
   portMissing('port_missing'),
   portThrew('port_threw'),
+
+  /// Dart가 port 응답을 판독하지 못했다(키·값이 I0-4와 다름). native wire가 아니라 Dart 이유다.
+  portReplyMalformed('port_reply_malformed'),
   // Dart 쪽 조건
   transferUnresolved('transfer_unresolved'),
   transferInProgress('transfer_in_progress'),

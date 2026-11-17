@@ -1,0 +1,248 @@
+// D274 "공유 새로 시작" 사용자 확인 기록(설계 v4.3 §2.1, I0-1).
+//
+// 경로: `<noBackupFilesDir>/sharing-restart/request.json`. creation-scope 밖이다(그 폴더는 재시작이 옮긴다).
+// 쓰기는 OWNER 개인 파일 모듈(원자 교체). 키는 정확히 8개이고, 하나라도 어긋나면 형식 위반이다.
+// 읽지 못한 기록은 "없음"이 아니다(typed 실패) — 앱은 이 기록을 지우거나 덮어 "없음"으로 만들지 않는다
+// (총괄 결정 5). native(R1)는 같은 파일의 `formatVersion`·`state`만 읽어 `requested`·읽기 실패일 때 제어 열기를
+// 비고착으로 미룬다.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:app_file_storage/app_file_storage.dart' show PrivateFiles;
+import 'package:path/path.dart' as p;
+
+import '../community/creation_scope_record.dart';
+import '../community/sharing_restart_state.dart';
+
+enum SharingRestartRequestState {
+  requested('requested'),
+  applied('applied'),
+  notApplied('not_applied');
+
+  const SharingRestartRequestState(this.wire);
+  final String wire;
+}
+
+/// `outcome`의 닫힌 값: `applied`, `now_healthy`, 또는 [SharingRestartRefusal]의 wire.
+abstract final class SharingRestartOutcome {
+  static const applied = 'applied';
+  static const nowHealthy = 'now_healthy';
+}
+
+final class SharingRestartRecord {
+  const SharingRestartRecord({
+    required this.restartId,
+    required this.state,
+    required this.eligibility,
+    required this.sourceReason,
+    required this.requestedAtSec,
+    required this.quarantineId,
+    required this.outcome,
+  });
+
+  static const formatVersion = 1;
+  static final _uuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
+
+  final String restartId;
+  final SharingRestartRequestState state;
+  final SharingRestartVerdict eligibility;
+
+  /// [eligibility]가 [SharingRestartVerdict.sourceMismatchDuringRecovery]일 때만 있다.
+  final SharingRestartSourceReason? sourceReason;
+  final int requestedAtSec;
+
+  /// `applied`일 때 [restartId]와 같다. 그 밖에는 null.
+  final String? quarantineId;
+
+  /// `requested`일 때 null. `applied`일 때 `applied`. `not_applied`일 때 `now_healthy` 또는 거절 이유 wire.
+  final String? outcome;
+
+  /// 사용자가 확인한 직후의 기록.
+  factory SharingRestartRecord.requested({
+    required String restartId,
+    required SharingRestartVerdict eligibility,
+    SharingRestartSourceReason? sourceReason,
+    required int requestedAtSec,
+  }) => SharingRestartRecord(
+    restartId: restartId,
+    state: SharingRestartRequestState.requested,
+    eligibility: eligibility,
+    sourceReason: sourceReason,
+    requestedAtSec: requestedAtSec,
+    quarantineId: null,
+    outcome: null,
+  ).._validate();
+
+  SharingRestartRecord applied() => SharingRestartRecord(
+    restartId: restartId,
+    state: SharingRestartRequestState.applied,
+    eligibility: eligibility,
+    sourceReason: sourceReason,
+    requestedAtSec: requestedAtSec,
+    quarantineId: restartId,
+    outcome: SharingRestartOutcome.applied,
+  ).._validate();
+
+  /// 재판정에서 적용하지 않았다. [outcome]은 `now_healthy` 또는 [SharingRestartRefusal] wire.
+  SharingRestartRecord notApplied(String outcome) => SharingRestartRecord(
+    restartId: restartId,
+    state: SharingRestartRequestState.notApplied,
+    eligibility: eligibility,
+    sourceReason: sourceReason,
+    requestedAtSec: requestedAtSec,
+    quarantineId: null,
+    outcome: outcome,
+  ).._validate();
+
+  Map<String, Object?> toWire() => {
+    'formatVersion': formatVersion,
+    'restartId': restartId,
+    'state': state.wire,
+    'eligibility': eligibility.wire,
+    'sourceReason': sourceReason?.wire,
+    'requestedAtSec': requestedAtSec,
+    'quarantineId': quarantineId,
+    'outcome': outcome,
+  };
+
+  static const _keys = {
+    'formatVersion',
+    'restartId',
+    'state',
+    'eligibility',
+    'sourceReason',
+    'requestedAtSec',
+    'quarantineId',
+    'outcome',
+  };
+
+  /// 엄격한 판독. 어떤 위반이든 [FormatException].
+  static SharingRestartRecord fromWire(Object? wire) {
+    if (wire is! Map) throw const FormatException('not an object');
+    final keys = wire.keys.toSet();
+    if (keys.length != _keys.length || !keys.containsAll(_keys)) {
+      throw const FormatException('key set');
+    }
+    if (wire['formatVersion'] != formatVersion) {
+      throw const FormatException('formatVersion');
+    }
+    final id = wire['restartId'];
+    final at = wire['requestedAtSec'];
+    final q = wire['quarantineId'];
+    final o = wire['outcome'];
+    final state = SharingRestartRequestState.values
+        .where((s) => s.wire == wire['state'])
+        .firstOrNull;
+    final verdict = SharingRestartVerdict.fromWire(wire['eligibility']);
+    final rawReason = wire['sourceReason'];
+    final reason = rawReason == null
+        ? null
+        : SharingRestartSourceReason.fromWire(rawReason);
+    if (id is! String ||
+        at is! int ||
+        state == null ||
+        verdict == null ||
+        (rawReason != null && reason == null) ||
+        (q != null && q is! String) ||
+        (o != null && o is! String)) {
+      throw const FormatException('value');
+    }
+    return SharingRestartRecord(
+      restartId: id,
+      state: state,
+      eligibility: verdict,
+      sourceReason: reason,
+      requestedAtSec: at,
+      quarantineId: q as String?,
+      outcome: o as String?,
+    ).._validate();
+  }
+
+  void _validate() {
+    if (!_uuid.hasMatch(restartId)) throw const FormatException('restartId');
+    if (requestedAtSec < 0) throw const FormatException('requestedAtSec');
+    final sourceVerdict =
+        eligibility == SharingRestartVerdict.sourceMismatchDuringRecovery;
+    if (sourceVerdict != (sourceReason != null)) {
+      throw const FormatException('sourceReason');
+    }
+    final ok = switch (state) {
+      SharingRestartRequestState.requested =>
+        quarantineId == null && outcome == null,
+      SharingRestartRequestState.applied =>
+        quarantineId == restartId && outcome == SharingRestartOutcome.applied,
+      SharingRestartRequestState.notApplied =>
+        quarantineId == null &&
+            (outcome == SharingRestartOutcome.nowHealthy ||
+                SharingRestartRefusal.fromWire(outcome) != null),
+    };
+    if (!ok) throw const FormatException('state');
+  }
+}
+
+sealed class SharingRestartRequestRead {
+  const SharingRestartRequestRead();
+}
+
+final class RestartRequestAbsent extends SharingRestartRequestRead {
+  const RestartRequestAbsent();
+}
+
+final class RestartRequestPresent extends SharingRestartRequestRead {
+  const RestartRequestPresent(this.record);
+  final SharingRestartRecord record;
+}
+
+/// 읽지 못했거나 형식이 틀리다. 없음이 아니다.
+final class RestartRequestUnreadable extends SharingRestartRequestRead {
+  const RestartRequestUnreadable(this.reason);
+
+  /// `request_unreadable` | `request_malformed`.
+  final String reason;
+}
+
+final class SharingRestartRequestStore {
+  SharingRestartRequestStore({String? noBackupRoot}) : _root = noBackupRoot;
+
+  static const directory = 'sharing-restart';
+  static const fileName = 'request.json';
+  final String? _root;
+
+  /// 루트는 OWNER가 확정한 no-backup 루트다(creation-scope family 디렉터리의 부모, `dbNoBackupRoot`).
+  Future<File> file() async {
+    final root = _root ?? p.dirname(await CreationScopeRoots.resolve());
+    return File(p.join(root, directory, fileName));
+  }
+
+  Future<SharingRestartRequestRead> read() async {
+    final File target;
+    try {
+      target = await file();
+      if (!await CreationScopeRecord.slotExists(target)) {
+        return const RestartRequestAbsent();
+      }
+    } catch (_) {
+      return const RestartRequestUnreadable('request_unreadable');
+    }
+    final String raw;
+    try {
+      raw = await target.readAsString();
+    } catch (_) {
+      return const RestartRequestUnreadable('request_unreadable');
+    }
+    try {
+      return RestartRequestPresent(
+        SharingRestartRecord.fromWire(jsonDecode(raw)),
+      );
+    } on FormatException {
+      return const RestartRequestUnreadable('request_malformed');
+    }
+  }
+
+  /// 원자 교체로 쓴다. 실패는 그대로 던진다(호출자는 "확인됨"으로 다루지 않는다).
+  Future<void> write(SharingRestartRecord record) async {
+    await PrivateFiles.writeText(await file(), jsonEncode(record.toWire()));
+  }
+}

@@ -325,6 +325,7 @@ class AuthAuthoritySnapshot {
   String? get ownerId => row['owner_id'] as String?;
   String? get loginInstance => row['login_instance'] as String?;
   String? get pendingOpId => row['pending_op_id'] as String?;
+  String? get transitionKind => row['transition_kind'] as String?;
   String get stamp => jsonEncode(row);
 }
 
@@ -378,77 +379,94 @@ class AuthCommitFence {
   ]) async {
     final ex = executor ?? store.db;
     try {
-      if ((await ex.rawQuery(
+      final tablePresent = (await ex.rawQuery(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
-      )).isEmpty) {
-        return null;
-      }
-      final rows = await ex.query('auth_authority', where: 'id=1');
-      if (rows.isEmpty) return null;
-      _require(rows.length == 1, 'auth_row_invalid');
-      final r = rows.single;
-      final g = r['auth_generation'];
-      _require(
-        r['format_version'] == 1 &&
-            _text(r['db_incarnation']) &&
-            g is int &&
-            g > 0 &&
-            g <= authGenerationMax,
-        'auth_row_invalid',
+      )).isNotEmpty;
+      return authorityFromRows(
+        tablePresent: tablePresent,
+        rows: tablePresent
+            ? await ex.query('auth_authority', where: 'id=1')
+            : const [],
       );
-      final phase = _phase(r['phase']);
-      final owner = r['owner_id'], login = r['login_instance'];
-      _require(
-        (owner == null && login == null) || (_text(owner) && _text(login)),
-        'auth_row_invalid',
-      );
-      final receipt = r['last_completed_op_id'];
-      _require(
-        receipt == null
-            ? [
-                r['last_completed_descriptor'],
-                r['last_completed_generation'],
-                r['last_completed_phase'],
-              ].every((v) => v == null)
-            : _text(receipt) &&
-                  _text(r['last_completed_descriptor']) &&
-                  r['last_completed_generation'] is int &&
-                  (r['last_completed_generation'] as int) > 0 &&
-                  (r['last_completed_generation'] as int) <= (g as int) &&
-                  [
-                    'stable',
-                    'logged_out',
-                    'reauth_required',
-                  ].contains(r['last_completed_phase']),
-        'auth_row_invalid',
-      );
-      if (phase == AuthPhase.stable) {
-        _require(_text(owner) && _text(login), 'auth_row_invalid');
-      }
-      if (phase == AuthPhase.loggedOut) {
-        _require(owner == null && login == null, 'auth_row_invalid');
-      }
-      if (phase == AuthPhase.transitioning) {
-        _require(
-          _text(r['pending_op_id']) &&
-              _text(r['transition_kind']) &&
-              _text(r['target_descriptor']),
-          'auth_row_invalid',
-        );
-      } else {
-        _require(
-          r['pending_op_id'] == null &&
-              r['transition_kind'] == null &&
-              r['target_descriptor'] == null,
-          'auth_row_invalid',
-        );
-      }
-      return AuthAuthoritySnapshot._(Map.unmodifiable(r));
     } on AuthFenceWait {
       rethrow;
     } catch (_) {
       throw const AuthStorageWait();
     }
+  }
+
+  /// The authority row checks without a database (D274 B′, design v4.5): [tablePresent] is the
+  /// `sqlite_master` answer for `auth_authority`, [rows] every row of `id=1` exactly as sqflite returned them
+  /// (or as the native strict copy read hands them over, unwrapped to the same Dart types). The same function
+  /// interprets both, so there is one interpreter. Throws [AuthFenceWait] `auth_row_invalid`.
+  static AuthAuthoritySnapshot? authorityFromRows({
+    required bool tablePresent,
+    required List<Map<String, Object?>> rows,
+  }) {
+    if (!tablePresent) {
+      _require(rows.isEmpty, 'auth_row_invalid');
+      return null;
+    }
+    if (rows.isEmpty) return null;
+    _require(rows.length == 1, 'auth_row_invalid');
+    final r = rows.single;
+    final g = r['auth_generation'];
+    _require(
+      r['format_version'] == 1 &&
+          _text(r['db_incarnation']) &&
+          g is int &&
+          g > 0 &&
+          g <= authGenerationMax,
+      'auth_row_invalid',
+    );
+    final phase = _phase(r['phase']);
+    final owner = r['owner_id'], login = r['login_instance'];
+    _require(
+      (owner == null && login == null) || (_text(owner) && _text(login)),
+      'auth_row_invalid',
+    );
+    final receipt = r['last_completed_op_id'];
+    _require(
+      receipt == null
+          ? [
+              r['last_completed_descriptor'],
+              r['last_completed_generation'],
+              r['last_completed_phase'],
+            ].every((v) => v == null)
+          : _text(receipt) &&
+                _text(r['last_completed_descriptor']) &&
+                r['last_completed_generation'] is int &&
+                (r['last_completed_generation'] as int) > 0 &&
+                (r['last_completed_generation'] as int) <= (g as int) &&
+                [
+                  'stable',
+                  'logged_out',
+                  'reauth_required',
+                ].contains(r['last_completed_phase']),
+      'auth_row_invalid',
+    );
+    if (phase == AuthPhase.stable) {
+      _require(_text(owner) && _text(login), 'auth_row_invalid');
+    }
+    if (phase == AuthPhase.loggedOut) {
+      _require(owner == null && login == null, 'auth_row_invalid');
+    }
+    if (phase == AuthPhase.transitioning) {
+      _require(
+        _text(r['pending_op_id']) &&
+            _text(r['transition_kind']) &&
+            _text(r['target_descriptor']),
+        'auth_row_invalid',
+      );
+    } else {
+      _require(
+        r['pending_op_id'] == null &&
+            r['transition_kind'] == null &&
+            r['target_descriptor'] == null,
+        'auth_row_invalid',
+      );
+    }
+    return AuthAuthoritySnapshot._(Map.unmodifiable(r));
   }
 
   Future<void> _requireDbIdentity(

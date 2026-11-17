@@ -60,7 +60,7 @@ void main() {
       'probe_unexpected',
       'lineage_unclassified',
       'port_missing',
-      'port_threw',
+      'port_threw', 'port_reply_malformed',
       'transfer_unresolved',
       'transfer_in_progress',
       'personal_account_change',

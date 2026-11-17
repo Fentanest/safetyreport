@@ -5,6 +5,8 @@
 // themselves are native (app_file_storage `transferEvidence`, with the Kotlin native and OWNER readers
 // plugged in at plugin composition) plus the Dart read of the shared catalog prefs keys (D248).
 
+import 'dart:convert' show base64Decode;
+
 /// One strict read. `unreadable` covers read failure, partial/unsupported content and missing readers.
 enum TransferRead { absent, present, unreadable }
 
@@ -21,6 +23,40 @@ class TransferIncarnation {
   final TransferRead state;
   final String? value;
   final String reason; // 'read' | 'noSharedDb'
+}
+
+/// D274 B′ (design v4.5 I0-5): raw community rows the native strict copy read hands over, unwrapped to the
+/// Dart types sqflite returns (int/String/null/double/Uint8List). Never interpreted here — the Dart readers
+/// (`AuthCommitFence.authorityFromRows`, `deletionPendingFromMeta`) are the only interpreters. Never logged
+/// (account identifiers inside).
+class TransferCommunityRows {
+  const TransferCommunityRows._(
+    this.state,
+    this.authorityTable,
+    this.authority,
+    this.deletionPending,
+  );
+  const TransferCommunityRows.absent()
+    : this._(TransferRead.absent, null, null, null);
+  const TransferCommunityRows.unreadable()
+    : this._(TransferRead.unreadable, null, null, null);
+  const TransferCommunityRows.present({
+    required bool authorityTable,
+    required List<Map<String, Object?>> authority,
+    required List<Map<String, Object?>> deletionPending,
+  }) : this._(TransferRead.present, authorityTable, authority, deletionPending);
+
+  final TransferRead state;
+  final bool? authorityTable;
+
+  /// Every `auth_authority` row with `id=1` (row count judged by the reader).
+  final List<Map<String, Object?>>? authority;
+
+  /// Every meta row whose key starts with `deletion_pending:` (`key`, `value`).
+  final List<Map<String, Object?>>? deletionPending;
+
+  @override
+  String toString() => 'TransferCommunityRows(${state.name})';
 }
 
 /// T2(a) = the decisive set (non-transferable stores only, D247) was all read Absent;
@@ -49,6 +85,9 @@ class TransferEvidence {
       null,
       'noSharedDb',
     ),
+    this.userRestart = TransferQuarantineState.none,
+    this.userRestartId,
+    this.communityRows = const TransferCommunityRows.absent(),
   });
 
   /// T1 shared family (generated list), each file read by native.
@@ -74,9 +113,17 @@ class TransferEvidence {
   final String? quarantinePhase;
   final TransferIncarnation sharedDbIncarnation;
 
-  static const wireVersion = 1;
+  /// D274 (design v4.5 I0-5): the user-confirmed restart quarantine on disk. `complete` = this installation's
+  /// own history (§2.6): T2(a) is false.
+  final TransferQuarantineState userRestart;
+  final String? userRestartId;
 
-  /// Strict parse of the native `transferEvidence` reply (version 1). Any missing/extra key, unknown
+  /// D274 B′: raw community rows from the same native copy as [sharedDbIncarnation].
+  final TransferCommunityRows communityRows;
+
+  static const wireVersion = 2;
+
+  /// Strict parse of the native `transferEvidence` reply (version 2). Any missing/extra key, unknown
   /// value or a shared file list different from [expectedSharedFiles] returns null: the caller treats
   /// null as unreadable (never Absent, never T).
   static TransferEvidence? fromWire(
@@ -126,6 +173,8 @@ class TransferEvidence {
       'personalAccountChange',
       'quarantine',
       'sharedDbIncarnation',
+      'userRestart',
+      'communityRows',
     });
     if (top['version'] != wireVersion) throw const FormatException('version');
     final files = _object(top['sharedFiles'], expectedFiles.toSet());
@@ -181,6 +230,21 @@ class TransferEvidence {
       _ => false,
     };
     if (!incOk) throw const FormatException('incarnation');
+    final restart = _object(top['userRestart'], const {'state', 'id'});
+    final rState = _enum(TransferQuarantineState.values, restart['state']);
+    final rId = restart['id'];
+    if (!(rState == TransferQuarantineState.none
+        ? rId == null
+        : rId is String && _uuidLike(rId))) {
+      throw const FormatException('userRestart');
+    }
+    final rows = _communityRows(top['communityRows']);
+    // design v4.5a: communityRows has its own read state. Only "no community.db" is shared: rows `absent`
+    // exactly when the incarnation reply says `noSharedDb` (a DB without a db_incarnation row is incarnation
+    // `absent`/`read` but rows `present`).
+    if ((rows.state == TransferRead.absent) != (incReason == 'noSharedDb')) {
+      throw const FormatException('communityRows');
+    }
     return TransferEvidence(
       sharedFiles: shared,
       sharedPrefsKeys: keys,
@@ -211,7 +275,85 @@ class TransferEvidence {
         incValue as String?,
         incReason as String,
       ),
+      userRestart: rState,
+      userRestartId: rId as String?,
+      communityRows: rows,
     );
+  }
+
+  static TransferCommunityRows _communityRows(Object? wire) {
+    final m = _object(wire, const {
+      'state',
+      'authorityTable',
+      'authority',
+      'deletionPending',
+    });
+    final state = _enum(TransferRead.values, m['state']);
+    if (state != TransferRead.present) {
+      if (m['authorityTable'] != null ||
+          m['authority'] != null ||
+          m['deletionPending'] != null) {
+        throw const FormatException('communityRows');
+      }
+      return state == TransferRead.absent
+          ? const TransferCommunityRows.absent()
+          : const TransferCommunityRows.unreadable();
+    }
+    final table = m['authorityTable'];
+    final authority = m['authority'];
+    final deletion = m['deletionPending'];
+    if (table is! bool || authority is! List || deletion is! List) {
+      throw const FormatException('communityRows');
+    }
+    Map<String, Object?> row(Object? raw) {
+      if (raw is! Map || raw.isEmpty) throw const FormatException('row');
+      final out = <String, Object?>{};
+      for (final e in raw.entries) {
+        final k = e.key;
+        if (k is! String || k.isEmpty) throw const FormatException('column');
+        out[k] = _unwrap(e.value);
+      }
+      return out;
+    }
+
+    Map<String, Object?> metaRow(Object? raw) {
+      if (raw is! Map ||
+          raw.length != 2 ||
+          raw['key'] is! String ||
+          !raw.containsKey('value')) {
+        throw const FormatException('meta row');
+      }
+      return {'key': raw['key'], 'value': _unwrap(raw['value'])};
+    }
+
+    return TransferCommunityRows.present(
+      authorityTable: table,
+      authority: [for (final r in authority) row(r)],
+      deletionPending: [for (final r in deletion) metaRow(r)],
+    );
+  }
+
+  /// The typed value envelope `{"t","v"}` → the Dart type sqflite returns for that SQLite storage class.
+  static Object? _unwrap(Object? envelope) {
+    final e = _object(envelope, const {'t', 'v'});
+    final v = e['v'];
+    switch (e['t']) {
+      case 'int' when v is int:
+        return v;
+      case 'text' when v is String:
+        return v;
+      case 'null' when v == null:
+        return null;
+      case 'real' when v is num:
+        return v.toDouble();
+      case 'blob' when v is String:
+        try {
+          return base64Decode(v);
+        } on FormatException {
+          throw const FormatException('blob');
+        }
+    }
+    throw const FormatException('envelope');
   }
 
   /// Quarantine ids are native-minted UUIDs; tests use short fixed ids, so only shape is checked here.
@@ -265,7 +407,11 @@ TransferDecision decideTransfer(TransferEvidence e) {
     e.nativeWorkState,
   ];
   // T2(a): true only when every decisive store was positively read Absent; null = undecidable.
-  final bool? a = decisive.contains(TransferRead.present)
+  // D274 §2.6: a complete user-confirmed restart quarantine is this installation's own history, never a
+  // transferred-in one (the shared prefs keys that reappear before the new genesis are not copied content).
+  final bool? a =
+      decisive.contains(TransferRead.present) ||
+          e.userRestart == TransferQuarantineState.complete
       ? false
       : decisive.contains(TransferRead.unreadable)
       ? null
