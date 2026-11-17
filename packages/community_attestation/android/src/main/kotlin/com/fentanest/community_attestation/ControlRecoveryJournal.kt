@@ -10,7 +10,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Limited to the fixed native control namespace; no public path or file-management ABI. */
-internal class ControlRecoveryIo(private val app:Context,directory:File,private val proof:()->Unit) {
+internal class ControlRecoveryIo(app:Context,directory:File,private val proof:()->Unit) {
     val root=directory.canonicalFile
     internal val recovery=RecoveryFileIo.open(app,root)
     internal var cutForTest:((String)->Unit)?=null
@@ -20,10 +20,8 @@ internal class ControlRecoveryIo(private val app:Context,directory:File,private 
      * `campaign_control*` name). Only [ControlRecoveryOriginAudit.store] uses it, under its process-wide lock. */
     fun atomicStaging():RecoveryFileIo {
         check()
-        val dir=File(root,STAGING)
-        if(java.nio.file.Files.isSymbolicLink(dir.toPath()))throw java.io.IOException("control recovery staging")
-        if(!dir.isDirectory && !dir.mkdir() && !dir.isDirectory)throw java.io.IOException("control recovery staging")
-        return RecoveryFileIo.open(app,dir)
+        // The storage owner opens (and creates) the folder: link, escape and non-direct names are refused there.
+        return recovery.ownedSubfolder(STAGING)
     }
     companion object {
         /** The atomic-write staging folder name under the native root (TORN-WRITES). */
