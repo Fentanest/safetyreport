@@ -65,6 +65,7 @@ class OwnershipUploadGate {
     required this.current,
     this.currentInTx,
     this.renewInTx,
+    this.currentForSend,
     DateTime Function()? clock,
     this.snapshotRefresh = const Duration(minutes: 5),
   }) : clock = clock ?? DateTime.now;
@@ -83,6 +84,10 @@ class OwnershipUploadGate {
   /// S2′: the upload lease renewal the send readiness runs inside its write
   /// transaction. Null keeps [readiness] for sends (no separate lease).
   final Future<bool> Function(DatabaseExecutor)? renewInTx;
+
+  /// The send window's [current]: it throws (stops every request) when the
+  /// attempt no longer owns the upload lease. Null keeps [current].
+  final Future<bool> Function()? currentForSend;
   static final changed = ValueNotifier<int>(0);
   static void notifyChanged() => Zone.root.run(() => changed.value++);
   String get key => ownershipUploadKey(dbNamespace, owner);
@@ -357,7 +362,8 @@ class OwnershipUploadGate {
   Future<OwnershipReadiness> sendReadiness() async {
     final renew = renewInTx;
     if (renew == null) return readiness();
-    if (!await current() || !await _identityMatches()) {
+    final check = currentForSend ?? current;
+    if (!await check() || !await _identityMatches()) {
       return const OwnershipUnknown('identity');
     }
     return sql<OwnershipReadiness>((tx) async {

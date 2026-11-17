@@ -403,17 +403,11 @@ void main() {
             ? await independent()
             : await participating(asParticipant);
         expect(cutDone, isTrue);
-        // Existing gap found by this matrix (reported, not part of the cost fix):
-        // after the upload lease is lost, current() answers false (not a throw), the
-        // gate readiness becomes OwnershipUnknown and the ownership-status read is
-        // still sent. No upload (ingest/status) request leaves.
-        expect(
-          routes,
-          cut == 'upload-lease-lost'
-              ? ['community-ingest-v3/ownership-status']
-              : isEmpty,
-          reason: 'no server request after the cut',
-        );
+        // upload-lease-lost was ['community-ingest-v3/ownership-status'] before the
+        // fix after S2′: the gate folded "not the lease owner" into
+        // OwnershipUnknown and the ownership read still left. A run that lost the
+        // upload lease now sends nothing (send window throws context_mismatch).
+        expect(routes, isEmpty, reason: 'no server request after the cut');
         expect(f.server.sent, isEmpty);
         final first = await firstEventId();
         expect(

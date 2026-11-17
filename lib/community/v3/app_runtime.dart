@@ -825,7 +825,9 @@ class V3AppRuntime {
     // (no native permit, no exclusive write). The upload lease must be this
     // attempt's and alive; it is renewed only when less than
     // [_uploadLeaseRenewBefore] is left (every send renews it anyway).
-    Future<bool> current() async {
+    // null: this attempt no longer owns the upload lease (another run took it
+    // or it expired) — a different fact from "not current" (false).
+    Future<bool?> currentOrLeaseLost() async {
       final lease = await writer.verifyRead(
         (tx) => store.leaseRow('upload', tx),
       );
@@ -833,16 +835,37 @@ class V3AppRuntime {
       if (lease == null ||
           lease['owner'] != leaseOwner ||
           !FenceFacts.sqliteGreaterThanText(lease['until'], isoUtc(now))) {
-        return false;
+        return null;
       }
       final until = lease['until'];
       final left = until is String
           ? DateTime.tryParse(until)?.difference(now)
           : null;
       if (left == null || left < _uploadLeaseRenewBefore) {
-        if (!await writer.atomic(renewInTx)) return false;
+        if (!await writer.atomic(renewInTx)) return null;
       }
       return stillCurrent();
+    }
+
+    Future<bool> current() async => await currentOrLeaseLost() ?? false;
+
+    // The send window: a run that lost the upload lease sends NOTHING more —
+    // not even an ownership read (before, the gate folded "not the lease owner"
+    // into OwnershipUnknown and the ownership-status read still left).
+    // "Ownership not known yet" stays OwnershipUnknown (recovery reads go on).
+    Future<bool> currentForSend() async {
+      final state = await currentOrLeaseLost();
+      if (state == null) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      return state;
+    }
+
+    Future<bool> renewForSend(DatabaseExecutor tx) async {
+      if (!await renewInTx(tx)) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      return true;
     }
 
     scopeCurrent = current;
@@ -948,7 +971,8 @@ class V3AppRuntime {
       },
       sql: <T>(action) => writer.atomic((tx) => action(tx)),
       current: current,
-      renewInTx: renewInTx,
+      currentForSend: currentForSend,
+      renewInTx: renewForSend,
       currentInTx: (tx) async =>
           await localFence(tx) && await writer.currentInTx(tx),
     );
