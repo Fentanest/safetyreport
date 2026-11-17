@@ -2233,11 +2233,15 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'sharing-restart/request.json presence and bytes before confirmation and after cancel',
       'control family/journal/pin/creation record sha256 before and after (moved/original bytes)',
       'control row ledgerEpoch (fresh ledger)',
+      'meta deletion_pending:* rows before and after the deletion request completes',
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
       RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
+      // deletionFirstStates: the pending deletion ends only through the central deletion request
+      // (server_completed.dart beginDeletion → server → confirmDeletion), so "offered after deletion" needs it.
+      RecoveryGoldenGap.localServerStack,
     ],
   ),
   'restart_user_confirms_then_same_process': SharingRestartActionPlan(
