@@ -256,25 +256,26 @@ void main() {
       DateTime.now().toUtc().add(const Duration(milliseconds: 300)),
     );
     final fetched = <String>[];
-    await DbOptimize.maybeStart(
+    final firstFetch = Completer<void>();
+    Future<void>? start() => DbOptimize.maybeStart(
       sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
         fetched.add(rid);
+        if (!firstFetch.isCompleted) firstFetch.complete();
         return fetchOk(rid);
       },
       wait: true,
     );
+    await start();
     expect(fetched, isEmpty);
-    for (var i = 0; i < 100 && fetched.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // 타이머가 다시 판단해 가져올 때까지, 그리고 그 실행이 끝날 때까지 제품 신호로 기다린다
+    // (예전: 50ms x 100회 폴링 두 번 — 부하에서 5초 예산이 모자라면 떨어졌다).
+    await firstFetch.future;
     expect(fetched, [held]);
-    for (var i = 0; i < 100; i++) {
-      if ((await DbOptimize.readMeta())?['done'] == true) break;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // 진행 중인 실행이 있으면 maybeStart 는 그 실행에 합류한다(끝났으면 할 일 없음으로 끝난다).
+    await start();
     expect((await DbOptimize.readMeta())!['done'], isTrue);
   });
 
@@ -330,9 +331,16 @@ void main() {
     // 시험은 fetch 주입점으로 같은 경로를 탄다.
     DbOptimize.fetchDetailForTest = (rid) async => spy(rid);
     await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
-    for (var i = 0; i < 100 && fetched.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // wake 가 시작한 실행에 합류해 그 끝을 기다린다(예전: 50ms x 100회 = 5초 예산 폴링).
+    // wake 가 실행을 시작하지 않았으면 이 호출은 새 판단이 되고, 재시도 시각 전이라 가져오지 않는다 —
+    // 아래 값 단언에서 떨어진다.
+    await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+      fetchFn: spy,
+      wait: true,
+    );
     expect(fetched, [held]);
   });
 
