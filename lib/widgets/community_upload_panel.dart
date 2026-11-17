@@ -6,6 +6,7 @@ import '../community/gate/community_gate.dart';
 import '../providers/report_provider.dart';
 import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
+import 'deletion_retry_notice.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
@@ -466,6 +467,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     if (data == null) return const SizedBox.shrink();
     return Column(
       children: [
+        if (!data.clientMode) const DeletionRetryNoticeHost(),
         if (!data.clientMode) const OwnershipUploadCardHost(),
         CommunityUploadPanel(
           data: data,

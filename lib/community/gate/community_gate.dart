@@ -38,6 +38,7 @@ import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
+import '../deletion_retry.dart' show deletionRetryNoticeText;
 import '../community_store.dart';
 import '../upload_hooks.dart';
 import '../notify/user_action_notifier.dart';
@@ -2209,7 +2210,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _checked = true;
       final store = currentStore;
       if (store != null && await deletionState(store: store) == 'unconfirmed') {
-        _notice = '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 설정에서 삭제 요청을 다시 눌러 주세요.';
+        _notice = deletionRetryNoticeText;
       }
       _notifyIfChanged();
       if (!_firstPassFired) {
@@ -3216,9 +3217,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 적용은 이미 한 번 시도됐을 수 있다(requestDeletion) — 표시가 없으면 아무 일도 하지 않으므로 다시 불러도 안전하다.
     final ok = await CommunityUploadHooks.contributionsDeletedNow();
     if (!ok) {
-      _notice =
-          '서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. '
-          '설정에서 삭제 요청을 다시 눌러 주세요.';
+      // 삭제 대기 표시가 남았다: 지도 탭의 '삭제 요청 다시 보내기'로 잇는다(D309).
+      _notice = deletionRetryNoticeText;
     }
     if (_disposed || generation != _authGen || mode != appMode) return false;
     await _clearStoredConnection(generation, mode);

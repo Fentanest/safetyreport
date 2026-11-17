@@ -20,6 +20,7 @@ import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/server_completed.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/community/deletion_retry.dart' show deletionRetryNoticeText;
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
@@ -512,7 +513,9 @@ void main() {
         final cleaned = await g.handleContributionsDeleted();
         expect(cleaned, isFalse, reason: 'prepared 표시가 남아 있으면 정리 완료로 보고하지 않는다');
         expect(await states(), ['prepared']);
-        expect(g.notice, contains('삭제 요청을 다시 눌러'));
+        // D309: 없는 설정 버튼 대신 지도 탭의 '삭제 요청 다시 보내기'를 가리키는 승인 문구.
+        expect(g.notice, deletionRetryNoticeText);
+        expect(g.notice, contains('삭제 요청 다시 보내기'));
         expect(
           deletionOutcomeMessage(outcome, cleaned: cleaned),
           contains('정리하지 못했어요'),
