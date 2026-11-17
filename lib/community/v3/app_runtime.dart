@@ -1,3 +1,4 @@
+import '../auth/fence_facts.dart';
 import '../cloud_availability.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import '../auth/auth_commit_fence.dart' show AuthExecutionContext;
@@ -51,7 +52,7 @@ Future<bool> Function(DatabaseExecutor) v3QueueFence({
   required String local,
   required Map<String, Object?> context,
   String? leaseOwner,
-}) => (ex) async {
+}) => (ex) => FenceFacts.window(ex, () async {
   if (await store.localDatasetId(ex) != local) return false;
   final now = await store.activeContext(ex);
   if (now == null) return false;
@@ -71,7 +72,7 @@ Future<bool> Function(DatabaseExecutor) v3QueueFence({
     return false;
   }
   return leaseOwner == null || lease['owner'] == leaseOwner;
-};
+});
 
 /// Capture (when there is room) and drain the durable outbox: reload each
 /// ready snapshot at send time and compare the identity. A stale ready row

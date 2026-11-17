@@ -1,3 +1,4 @@
+import 'fence_facts.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -108,17 +109,12 @@ class AuthScopeSnapshot {
     'writer_epoch',
   ];
   static Future<AuthScopeSnapshot> read(DatabaseExecutor ex) async {
-    final local = await ex.query(
-      'meta',
-      columns: ['value'],
-      where: 'key=?',
-      whereArgs: ['local_dataset_id'],
-    );
+    final local = await FenceFacts.metaRows(ex, 'local_dataset_id');
     _require(
       local.length == 1 && _text(local.single['value']),
       'scope_unavailable',
     );
-    final rows = await ex.query('context', where: 'id=1');
+    final rows = await FenceFacts.contextRows(ex);
     return AuthScopeSnapshot._(
       local.single['value'] as String,
       rows.isEmpty
@@ -378,12 +374,20 @@ class AuthCommitFence {
   ]) async {
     final ex = executor ?? store.db;
     try {
-      if ((await ex.rawQuery(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
+      if ((await FenceFacts.rows(
+        ex,
+        'sqlite_master:auth_authority',
+        () => ex.rawQuery(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
+        ),
       )).isEmpty) {
         return null;
       }
-      final rows = await ex.query('auth_authority', where: 'id=1');
+      final rows = await FenceFacts.rows(
+        ex,
+        'auth_authority',
+        () => ex.query('auth_authority', where: 'id=1'),
+      );
       if (rows.isEmpty) return null;
       _require(rows.length == 1, 'auth_row_invalid');
       final r = rows.single;
@@ -456,12 +460,7 @@ class AuthCommitFence {
     AuthExecutionContext execution,
   ) async {
     _require(execution.identity.dbUuid == dbUuid, 'db_replaced');
-    final rows = await tx.query(
-      'meta',
-      columns: ['value'],
-      where: 'key=?',
-      whereArgs: ['db_incarnation'],
-    );
+    final rows = await FenceFacts.metaRows(tx, 'db_incarnation');
     if (rows.length > 1 || (rows.isNotEmpty && !_text(rows.single['value']))) {
       throw const AuthFenceWait('db_incarnation_unavailable');
     }
@@ -656,12 +655,19 @@ class AuthCommitFence {
           );
           try {
             return await runZoned(() async {
-              await requireAuthInTx(tx, ticket, context);
-              await rules.before?.call(tx, context);
+              // Same-instant windows (S1): nothing writes between the start
+              // check and before, nor between after and the end check. The
+              // action runs outside both, so after reads afresh.
+              await FenceFacts.window(tx, () async {
+                await requireAuthInTx(tx, ticket, context);
+                await rules.before?.call(tx, context);
+              });
               final value = await action(tx, context);
               _require(value != false, 'write_declined');
-              await rules.after?.call(tx, context);
-              await requireAuthInTx(tx, ticket, context);
+              await FenceFacts.window(tx, () async {
+                await rules.after?.call(tx, context);
+                await requireAuthInTx(tx, ticket, context);
+              });
               return value;
             }, zoneValues: {AuthWriteContext._zone: context, _sqlZone: true});
           } finally {

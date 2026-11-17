@@ -1,3 +1,4 @@
+import '../auth/fence_facts.dart';
 import 'package:crypto/crypto.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
@@ -148,7 +149,10 @@ class NormalProductAuthority {
           throw const V3Failure('normal_admission_busy', retryable: true);
         }
       }
-      await _operation.requireCurrent(fence, ticket, store.db);
+      await FenceFacts.window(
+        store.db,
+        () => _operation.requireCurrent(fence, ticket, store.db),
+      );
       if (!await _isSharingActive()) {
         throw const V3Failure('sharing_not_allowed', retryable: false);
       }
@@ -217,9 +221,11 @@ class NormalProductAuthority {
     final context = AuthWriteContext.current;
     final admission = SyncOperationAdmission.accountFence(store, fence, ticket);
     if (context == null || admission == null) return false;
-    await _participation?.requireInTx(executor);
-    await _operation.requireCurrent(fence, ticket, executor);
-    await admission.requireInTx(executor, context);
+    await FenceFacts.window(executor, () async {
+      await _participation?.requireInTx(executor);
+      await _operation.requireCurrent(fence, ticket, executor);
+      await admission.requireInTx(executor, context);
+    });
     return true;
   }
 

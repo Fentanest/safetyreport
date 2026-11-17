@@ -139,12 +139,15 @@ class FenceFixture {
   );
   String? latch;
   int latchAcquire = 0, latchRelease = 0, effects = 0;
+
+  /// Test hook: wrap the store's factory (e.g. a statement observer).
+  DatabaseFactory? factory;
   Future<void> open({bool seed = true}) async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('auth-fence-');
     store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
-      factory: databaseFactoryFfi,
+      factory: factory ?? databaseFactoryFfi,
     );
     fence = AuthCommitFence(store: store, dbUuid: 'db-1');
     await store.setMeta('db_incarnation', 'db-1');

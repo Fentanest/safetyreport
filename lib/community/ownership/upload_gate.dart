@@ -1,3 +1,4 @@
+import '../auth/fence_facts.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'admission.dart';
@@ -167,16 +168,16 @@ class OwnershipUploadGate {
       current: current ?? () async => true,
       clock: clock,
       sql: <T>(action) => store.transaction<T>((tx) => action(tx)),
-      currentInTx: (tx) async {
+      currentInTx: (tx) => FenceFacts.window(tx, () async {
         if ((await authority.readAuthority(tx))?.stamp != stamp.stamp ||
             await store.meta('db_incarnation', tx) != incarnation ||
             await store.meta('local_dataset_id', tx) != local ||
             await store.meta('work_generation', tx) != generation) {
           return false;
         }
-        final rows = await tx.query('context', where: 'id=1');
+        final rows = await FenceFacts.contextRows(tx);
         return mapEquals(fixed, rows.isEmpty ? null : rows.single);
-      },
+      }),
     );
   }
 
@@ -191,11 +192,9 @@ class OwnershipUploadGate {
   }
 
   Future<bool> _inside(DatabaseExecutor tx) async =>
-      (await tx.query(
-        'meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: ['db_incarnation'],
+      (await FenceFacts.metaRows(
+        tx,
+        'db_incarnation',
       )).any((r) => r['value'] == dbNamespace) &&
       (currentInTx == null || await currentInTx!(tx));
   Future<AccountUploadControl?> _read(DatabaseExecutor tx) async {

@@ -1,0 +1,384 @@
+// Upload cost budget (D310): counts per report, not time. Measures the writes,
+// reads, statements, native permits, sharing checks and secure-storage reads
+// one upload of N reports costs in both modes.
+import 'dart:async';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:community_attestation/community_attestation.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/v3/app_runtime.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'normal_source_fixture.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/services/file_storage.dart';
+import 'package:sqflite_common/sqflite_logger.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryFfi;
+import 'upload_test.dart' as wire;
+import '../auth/auth_fence_fixture.dart';
+import '../fake_account.dart';
+import '../ownership/common_status_test.dart' as ownership;
+import '../../support/capture_judge.dart';
+
+class _Auth extends StubAuthService {
+  int identityReads = 0;
+  @override
+  Future<({String owner, String loginEpoch})?> workLogIdentity() async {
+    identityReads++;
+    return (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope');
+  }
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async {
+    identityReads++;
+    return const ExternalAuthSession(
+        ownerId: NormalSourceFixture.owner,
+        loginInstance: 'original-login-instance',
+        usable: true,
+      );
+  }
+}
+
+class CountingSharing extends SharingStatusService {
+  CountingSharing(this.inner);
+  final SharingStatusService inner;
+  int checks = 0;
+  @override
+  Future<bool> isSharingActive() {
+    checks++;
+    return inner.isSharingActive();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Statement counter over the community store connection.
+class Tally {
+  int statements = 0, writeTx = 0, readTx = 0, autocommitWrites = 0;
+  final _openWrites = <int, bool>{};
+  void reset() {
+    statements = writeTx = readTx = autocommitWrites = 0;
+    _openWrites.clear();
+  }
+
+  static bool _isWrite(String sql) => RegExp(
+    r'^\s*(INSERT|UPDATE|DELETE|REPLACE)',
+    caseSensitive: false,
+  ).hasMatch(sql);
+
+  void onEvent(SqfliteLoggerEvent e) {
+    if (e is SqfliteLoggerBatchEvent) {
+      statements += e.operations.length;
+      final tx = e.transactionId;
+      final writes = e.operations.any((o) => _isWrite(o.sql));
+      if (tx == null) {
+        if (writes) autocommitWrites++;
+      } else if (writes) {
+        _openWrites[tx] = true;
+      }
+      return;
+    }
+    if (e is! SqfliteLoggerSqlEvent) return;
+    final sql = e.sql.trim().toUpperCase();
+    if (sql.startsWith('BEGIN')) return;
+    if (sql.startsWith('COMMIT') || sql.startsWith('ROLLBACK')) {
+      final tx = e.transactionId;
+      if (tx != null && (_openWrites.remove(tx) ?? false)) {
+        writeTx++;
+      } else {
+        readTx++;
+      }
+      return;
+    }
+    statements++;
+    final tx = e.transactionId;
+    if (_isWrite(sql)) {
+      if (tx == null) {
+        autocommitWrites++;
+      } else {
+        _openWrites[tx] = true;
+      }
+    }
+  }
+}
+
+
+class _Units implements AuthBusinessUnitProvider {
+  _Units(this.port);
+  final WritePort port;
+  int started = 0, ended = 0;
+  @override
+  Future<T> withUnit<T>(
+    String uuid,
+    Future<T> Function(AuthExecutionContext) body,
+  ) async {
+    expect(uuid, 'db-1');
+    started++;
+    try {
+      return await AuthExecutionContext.run(port, body);
+    } finally {
+      ended++;
+    }
+  }
+}
+
+
+/// Ordered events: native permits, token callbacks, actual requests.
+final events = <String>[];
+Future<void> Function()? onToken;
+void Function(String route)? onRoute;
+
+class _RecordingPort extends WritePort {
+  @override
+  Future<AuthPermitReservation> beginWrite() async {
+    final r = await super.beginWrite();
+    events.add(r.granted ? 'grant' : 'deny');
+    return r;
+  }
+}
+
+final tally = Tally();
+late CountingSharing countingSharing;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late NormalSourceFixture f;
+  late _Auth auth;
+  late _Units units;
+  late V3Http api;
+  late http.Client client;
+  int sequence = 0;
+  final routes = <String>[];
+  String? lock;
+  String? expectedCollector;
+  Completer<void>? holdRaw;
+  late Completer<void> rawStarted;
+  setUp(() async {
+    f = NormalSourceFixture()
+      ..communityFactory = DatabaseStorage.decorateFactory(
+        databaseFactoryFfi,
+        // Public test API pinned by pubspec.lock; it only observes statements.
+        // ignore: experimental_member_use
+        (coordinated) => SqfliteDatabaseFactoryLogger(
+          coordinated,
+          options: SqfliteLoggerOptions(
+            type: SqfliteDatabaseFactoryLoggerType.all,
+            log: tally.onEvent,
+          ),
+        ),
+      );
+    await f.open();
+    countingSharing = CountingSharing(f.sharing);
+    auth = _Auth();
+    units = _Units(_RecordingPort());
+    events.clear();
+    onToken = null;
+    onRoute = null;
+    sequence = 0;
+    routes.clear();
+    lock = null;
+    expectedCollector = null;
+    holdRaw = null;
+    rawStarted = Completer<void>();
+    await f.store.setMeta('db_incarnation', 'db-1');
+    await f.store.db.execute(AuthCommitFence.schema);
+    await f.store.db.insert('auth_authority', {
+      'id': 1,
+      'format_version': 1,
+      'db_incarnation': 'db-1',
+      'auth_generation': 1,
+      'phase': 'stable',
+      'owner_id': NormalSourceFixture.owner,
+      'login_instance': 'original-login-instance',
+    });
+    AuthCommitFenceBindings.businessUnits = units;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, (call) async {
+          final id = (call.arguments as Map)['lease_id'] as String;
+          if (call.method == 'authLockSessionAcquire') {
+            if (lock != null && lock != id) return false;
+            lock = id;
+            return true;
+          }
+          if (call.method == 'authLockSessionRelease') {
+            expect(lock, id);
+            lock = null;
+            return null;
+          }
+          throw MissingPluginException();
+        });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AndroidAttestationProvider.channel, (
+          call,
+        ) async {
+          expect(AuthExecutionContext.current, isNotNull);
+          expect(units.port.open, 0);
+          if (call.method == 'nextSequence') return ++sequence;
+          if (call.method == 'sign') {
+            return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+          }
+          throw MissingPluginException();
+        });
+    client = MockClient((request) async {
+      expect(
+        AuthExecutionContext.current,
+        isNotNull,
+        reason: 'normal runtime never sends unitless',
+      );
+      expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+      expect(
+        (await f.store.leaseRow('personal_sync'))?['owner'],
+        expectedCollector,
+      );
+      expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
+      final route = request.url.path.split('/functions/v1/').last;
+      routes.add(route);
+      events.add('request:$route');
+      onRoute?.call(route);
+      final body =
+          (jsonDecode(
+                    utf8.decode(
+                      request.headers['content-encoding'] == 'gzip'
+                          ? gzip.decode(request.bodyBytes)
+                          : request.bodyBytes,
+                    ),
+                  )
+                  as Map)
+              .cast<String, Object?>();
+      final Map<String, Object?> response;
+      if (route == 'community-account/status') {
+        response = {'account_upload': ownership.allowedCtl('8')};
+      } else if (route == 'community-ingest-v3/ownership-status') {
+        response = ownership.page();
+      } else {
+        response = await f.server.post(
+          route,
+          body,
+          compressed: route == 'community-ingest-v3',
+        );
+      }
+      if (route == 'community-ingest-v3' && holdRaw != null) {
+        if (!rawStarted.isCompleted) rawStarted.complete();
+        await holdRaw!.future;
+      }
+      return http.Response(jsonEncode(response), 200);
+    });
+    api = V3Http(
+      origin: 'https://example.supabase.co',
+      publicKey: 'synthetic',
+      client: client,
+      token: ({rejected}) async {
+        events.add('token');
+        await onToken?.call();
+        return 'synthetic';
+      },
+      current: () async => true,
+      sendGate: () async => true,
+    );
+  });
+  tearDown(() async {
+    final oldCloud = CloudAvailability.shared;
+    CloudAvailability.shared = null;
+    oldCloud?.dispose();
+    expect(units.port.open, 0);
+    expect(lock, isNull);
+    AuthCommitFenceBindings.businessUnits = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AndroidAttestationProvider.channel, null);
+    client.close();
+    await f.close();
+  });
+  V3AppRuntime runtime({
+    bool inject = true,
+    SyncSqlParticipation? participation,
+  }) => V3AppRuntime.forTesting(
+    auth: auth,
+    identity: (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope'),
+    client: client,
+    api: api,
+    store: f.store,
+    sharing: inject ? countingSharing : null,
+    participation: participation,
+    testUploadSession: () async {
+      expect(AuthExecutionContext.current, isNotNull);
+      return wire.issued();
+    },
+  );
+  Future<Map<String, int>> upload(V3AppRuntime value) => value.upload(
+    f.context,
+    '2.7.5',
+    'realtime',
+    ownsLease: () async =>
+        throw StateError('raw external lease writer forbidden'),
+    leaseOwner: 'synthetic-lease',
+  );
+
+  int sentEvents() =>
+      f.server.sent.fold<int>(0, (a, r) => a + (r['events'] as List).length);
+
+  Future<Map<String, num>> measure(String mode, int n) async {
+    await f.seed(n);
+    for (var i = 1; i <= n; i++) {
+      await f.observe(i, 'body-$i');
+    }
+    tally.reset();
+    countingSharing.checks = 0;
+    auth.identityReads = 0;
+    final permitsBefore = units.port.begin;
+    Future<void> loop(SyncSqlParticipation? permit) async {
+      var calls = 0;
+      while (sentEvents() < n && calls++ < n + 5) {
+        await SyncOperationAdmission.runDetached(
+          () => upload(runtime(participation: permit)),
+        );
+      }
+    }
+    if (mode == 'independent') {
+      await loop(null);
+    } else {
+      await SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(
+          sharing: personalOnlyInTest,
+          () async {
+            expectedCollector =
+                (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+            final permit = SyncOperationAdmission.issueSqlParticipation()!;
+            // Count only the upload, not the collector's own admission.
+            tally.reset();
+            await loop(permit);
+          },
+        ),
+        null,
+        openStore: () async => f.store,
+      );
+      expectedCollector = null;
+    }
+    expect(sentEvents(), n);
+    return {
+      'writeTx': tally.writeTx + tally.autocommitWrites,
+      'readTx': tally.readTx,
+      'sql': tally.statements,
+      'permits': units.port.begin - permitsBefore,
+      'sharing': countingSharing.checks,
+      'identity': auth.identityReads,
+    };
+  }
+
+  for (final mode in ['participating', 'independent']) {
+    for (final n in [1, 5]) {
+      test('cost $mode n=$n', () async {
+        final m = await measure(mode, n);
+        // ignore: avoid_print
+        print('[COST] $mode n=$n $m');
+      }, timeout: const Timeout(Duration(minutes: 5)));
+    }
+  }
+}

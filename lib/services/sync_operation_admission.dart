@@ -1,3 +1,4 @@
+import '../community/auth/fence_facts.dart';
 import 'dart:async';
 import '../community/ownership/admission.dart';
 import '../community/auth/authorized_sql.dart' show AuthSessionReader;
@@ -302,9 +303,8 @@ class SyncOperationAdmission {
     if (cancelled) throw StateError('sync_cancelled');
     if (executor == null) await owner.validateScope?.call();
     if (owner.context != null) {
-      final ctx = await (executor ?? owner.store!.db).query(
-        'context',
-        where: "id=1 AND state='active'",
+      final ctx = await FenceFacts.activeContextRows(
+        executor ?? owner.store!.db,
       );
       // 게이트의 일시 비활성화(poll 의 503·쿨다운)는 동기화를 끊지 않는다 — 그 처리는 capture 의 offline 경로에 맡긴다.
       // 식별 필드가 다를 때와 work_generation 변경만 실패로 본다.
@@ -358,10 +358,11 @@ class SyncOperationAdmission {
       owner.lost = true;
       throw StateError('sync_generation_changed');
     }
-    final rows = await (executor ?? owner.store!.db).query(
-      'leases',
-      where: 'name=? AND owner=? AND until>?',
-      whereArgs: ['personal_sync', owner.leaseId, isoUtc(DateTime.now())],
+    final rows = await FenceFacts.leasesOwnedUntilAfter(
+      executor ?? owner.store!.db,
+      'personal_sync',
+      owner.leaseId,
+      isoUtc(DateTime.now()),
     );
     if (rows.isEmpty || cancelled) {
       owner.lost = true;
@@ -642,10 +643,11 @@ class SyncOperationAdmission {
     final store = owner.store;
     if (store == null) throw StateError('sync_participation_ended');
     final db = executor ?? store.db;
-    final leases = await db.query(
-      'leases',
-      where: 'name=? AND owner=? AND until>?',
-      whereArgs: ['personal_sync', participation._leaseId, isoUtc(DateTime.now())],
+    final leases = await FenceFacts.leasesOwnedUntilAfter(
+      db,
+      'personal_sync',
+      participation._leaseId,
+      isoUtc(DateTime.now()),
     );
     if (leases.isEmpty) throw StateError('sync_participation_scope_changed');
     if ((await store.meta('work_generation', executor) ?? '0') !=
@@ -657,10 +659,7 @@ class SyncOperationAdmission {
       throw StateError('sync_participation_scope_changed');
     }
     if (participation._context != null) {
-      final ctx = await db.query(
-        'context',
-        where: "id=1 AND state='active'",
-      );
+      final ctx = await FenceFacts.activeContextRows(db);
       if (ctx.isEmpty ||
           ![
             'contributor_fingerprint',
