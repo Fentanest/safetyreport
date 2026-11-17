@@ -41,8 +41,6 @@ Map<String, Object?> _evidence({
     'nativeWorkState': 'present',
   },
   'ledger': 'bound',
-  'cRowMismatch': 'absent',
-  'personalAccountChange': 'unreadable',
   'quarantine': quarantine,
   'sharedDbIncarnation': {'state': 'present', 'value': _d, 'reason': 'read'},
   'userRestart': userRestart,
@@ -51,6 +49,7 @@ Map<String, Object?> _evidence({
     'authorityTable': false,
     'authority': <Object?>[],
     'deletionPending': deletion,
+    'creationReceipt': <Object?>[],
   },
 };
 

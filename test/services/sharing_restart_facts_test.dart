@@ -145,9 +145,12 @@ void main() {
               'value': {'t': 'text', 'v': '{"state":"prepared"}'},
             },
           ],
+          'creationReceipt': const [],
         }),
         expectedSharedFiles: const ['databases/community.db'],
         sharedPrefsKeys: TransferRead.absent,
+        cRowMismatch: TransferRead.absent,
+        personalAccountChange: TransferRead.absent,
       )!;
       final viaEnvelope = AuthCommitFence.authorityFromRows(
         tablePresent: true,
@@ -183,9 +186,12 @@ void main() {
             {'c': env},
           ],
           'deletionPending': const [],
+          'creationReceipt': const [],
         }),
         expectedSharedFiles: const ['databases/community.db'],
         sharedPrefsKeys: TransferRead.absent,
+        cRowMismatch: TransferRead.absent,
+        personalAccountChange: TransferRead.absent,
       )?.communityRows.authority!.single['c'];
       expect(one({'t': 'real', 'v': 1}), isA<double>());
       expect(one({'t': 'blob', 'v': 'AQI='}), Uint8List.fromList([1, 2]));
@@ -206,9 +212,12 @@ void main() {
                 {'c': bad},
               ],
               'deletionPending': const [],
+              'creationReceipt': const [],
             }),
             expectedSharedFiles: const ['databases/community.db'],
             sharedPrefsKeys: TransferRead.absent,
+            cRowMismatch: TransferRead.absent,
+            personalAccountChange: TransferRead.absent,
           ),
           isNull,
           reason: '$bad',
@@ -226,18 +235,22 @@ void main() {
           ),
           expectedSharedFiles: const ['databases/community.db'],
           sharedPrefsKeys: TransferRead.absent,
+          cRowMismatch: TransferRead.absent,
+          personalAccountChange: TransferRead.absent,
         );
     const absentRows = {
       'state': 'absent',
       'authorityTable': null,
       'authority': null,
       'deletionPending': null,
+      'creationReceipt': null,
     };
     const presentRows = {
       'state': 'present',
       'authorityTable': false,
       'authority': <Object?>[],
       'deletionPending': <Object?>[],
+      'creationReceipt': <Object?>[],
     };
     expect(parse(absentRows, 'noSharedDb'), isNotNull);
     // A DB without a db_incarnation row: incarnation absent/read, rows present (authority facts kept).
@@ -370,8 +383,6 @@ Map<String, Object?> _wire(
     'nativeWorkState': 'present',
   },
   'ledger': 'bound',
-  'cRowMismatch': 'absent',
-  'personalAccountChange': 'absent',
   'quarantine': {'state': 'none', 'id': null, 'phase': null},
   'sharedDbIncarnation': incarnation,
   'userRestart': {'state': 'none', 'id': null},

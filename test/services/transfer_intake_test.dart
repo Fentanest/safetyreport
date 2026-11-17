@@ -349,8 +349,6 @@ void main() {
         'nativeWorkState': 'absent',
       },
       'ledger': 'neverBound',
-      'cRowMismatch': 'absent',
-      'personalAccountChange': 'present',
       'quarantine': {'state': 'none', 'id': null, 'phase': null},
       'sharedDbIncarnation': {
         'state': 'present',
@@ -363,6 +361,7 @@ void main() {
         'authorityTable': false,
         'authority': <Object?>[],
         'deletionPending': <Object?>[],
+        'creationReceipt': <Object?>[],
       },
     };
 
@@ -370,6 +369,9 @@ void main() {
       w,
       expectedSharedFiles: files,
       sharedPrefsKeys: TransferRead.absent,
+      // D274 O3: Dart-computed (no longer in the native reply).
+      cRowMismatch: TransferRead.absent,
+      personalAccountChange: TransferRead.present,
     );
 
     test('a complete reply parses into the same decision as CS25', () {
@@ -420,6 +422,7 @@ void main() {
               'authorityTable': null,
               'authority': null,
               'deletionPending': null,
+              'creationReceipt': null,
             },
         )!;
         expect(none.sharedDbIncarnation.reason, 'noSharedDb');
@@ -528,7 +531,10 @@ void main() {
               w['quarantine'] = {'state': 'partial', 'id': null, 'phase': null},
           'quarantine id without one': (w) =>
               w['quarantine'] = {'state': 'none', 'id': 'q', 'phase': null},
-          'cRow bool': (w) => w['cRowMismatch'] = true,
+          'native cRowMismatch key (v2 removed it)': (w) =>
+              w['cRowMismatch'] = 'absent',
+          'native personalAccountChange key (v2 removed it)': (w) =>
+              w['personalAccountChange'] = 'absent',
         };
         mutations.forEach((name, mutate) {
           final w = wire();

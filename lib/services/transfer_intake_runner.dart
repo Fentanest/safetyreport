@@ -20,6 +20,7 @@ import '../community/campaign/control/control_v2_transport.dart'
     show controlV2NewNonce;
 import '../community/community_store.dart' show communityStoreFileName;
 import '../community/creation_scope_record.dart';
+import '../community/installation_identity_port.dart';
 import '../community/sharing_restart_state.dart';
 import 'app_storage_scope.dart';
 import 'control_bootstrap_inspection.dart';
@@ -29,6 +30,7 @@ import 'sharing_restart_native.dart';
 import 'sharing_restart_request.dart';
 import 'transfer_family.g.dart';
 import 'transfer_intake.dart';
+import 'transfer_owner_facts.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 
@@ -128,6 +130,8 @@ class TransferIntakeRunner {
     SharingRestartNative? restartNative,
     Future<TransferRead> Function()? readPersonalChange,
     Future<String> Function()? communityKey,
+    Future<InstallationIdentityRead> Function()? installationIdentity,
+    Future<TransferRead> Function()? creationRecord,
   }) : _channel =
            channel ??
            const MethodChannel('com.fentanest.app_file_storage/files'),
@@ -143,7 +147,10 @@ class TransferIntakeRunner {
        _restartNative =
            restartNative ?? ChannelSharingRestartNative(channel: channel),
        _readPersonalChange = readPersonalChange ?? _defaultPersonalChange,
-       _communityKey = communityKey ?? _defaultCommunityKey;
+       _communityKey = communityKey ?? _defaultCommunityKey,
+       _installationIdentity =
+           installationIdentity ?? InstallationIdentityPort.inspectExisting,
+       _creationRecord = creationRecord ?? _defaultCreationRecord;
 
   final MethodChannel _channel;
   final FlutterSecureStorage _secure;
@@ -153,6 +160,28 @@ class TransferIntakeRunner {
   final SharingRestartNative _restartNative;
   final Future<TransferRead> Function() _readPersonalChange;
   final Future<String> Function() _communityKey;
+  final Future<InstallationIdentityRead> Function() _installationIdentity;
+  final Future<TransferRead> Function() _creationRecord;
+
+  static Future<TransferRead> _defaultCreationRecord() async =>
+      creationRecordFamilyRead(await _communityPath());
+
+  /// D274 O3: the reply plus the two values Dart computes (C row from the receipt rows, personal account change
+  /// from the Dart inspection — design §8). Null = malformed reply (the caller treats it as unreadable).
+  Future<TransferEvidence?> _evidenceFrom(
+    Object? wire,
+    TransferRead keys,
+  ) async => TransferEvidence.fromWire(
+    wire,
+    expectedSharedFiles: transferSharedFiles,
+    sharedPrefsKeys: keys,
+    cRowMismatch: await cRowMismatchFrom(
+      TransferEvidence.communityRowsOf(wire),
+      installation: _installationIdentity,
+      creationRecord: _creationRecord,
+    ),
+    personalAccountChange: await _readPersonalChange(),
+  );
 
   static Future<String> _communityPath() async =>
       p.join(await getDatabasesPath(), communityStoreFileName);
@@ -225,12 +254,11 @@ class TransferIntakeRunner {
         prefs.getKeys().any((k) => _matches(k, transferSharedPrefsKeys))
         ? TransferRead.present
         : TransferRead.absent;
-    final evidence = TransferEvidence.fromWire(
+    final evidence = await _evidenceFrom(
       await _transfer(TransferChannel.evidence, {
         'sharedFiles': transferSharedFiles,
       }),
-      expectedSharedFiles: transferSharedFiles,
-      sharedPrefsKeys: keys,
+      keys,
     );
     if (evidence == null) throw const FormatException('transferEvidence');
     return evidence;
@@ -294,7 +322,7 @@ class TransferIntakeRunner {
           android: _android,
           evidence: evidence,
           decision: decision,
-          personalChange: await _readPersonalChange(),
+          personalChange: evidence.personalAccountChange,
           communityFileKey: 'databases/$communityStoreFileName',
         ),
       );
@@ -342,12 +370,11 @@ class TransferIntakeRunner {
     }
     final TransferEvidence? evidence;
     try {
-      evidence = TransferEvidence.fromWire(
+      evidence = await _evidenceFrom(
         await _transfer(TransferChannel.evidence, {
           'sharedFiles': transferSharedFiles,
         }),
-        expectedSharedFiles: transferSharedFiles,
-        sharedPrefsKeys: keysRead,
+        keysRead,
       );
     } catch (error) {
       return TransferIntakeOutcome(

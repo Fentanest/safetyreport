@@ -35,16 +35,24 @@ class TransferCommunityRows {
     this.authorityTable,
     this.authority,
     this.deletionPending,
+    this.creationReceipt,
   );
   const TransferCommunityRows.absent()
-    : this._(TransferRead.absent, null, null, null);
+    : this._(TransferRead.absent, null, null, null, null);
   const TransferCommunityRows.unreadable()
-    : this._(TransferRead.unreadable, null, null, null);
+    : this._(TransferRead.unreadable, null, null, null, null);
   const TransferCommunityRows.present({
     required bool authorityTable,
     required List<Map<String, Object?>> authority,
     required List<Map<String, Object?>> deletionPending,
-  }) : this._(TransferRead.present, authorityTable, authority, deletionPending);
+    List<Object?> creationReceipt = const [],
+  }) : this._(
+         TransferRead.present,
+         authorityTable,
+         authority,
+         deletionPending,
+         creationReceipt,
+       );
 
   final TransferRead state;
   final bool? authorityTable;
@@ -54,6 +62,9 @@ class TransferCommunityRows {
 
   /// Every meta row whose key starts with `deletion_pending:` (`key`, `value`).
   final List<Map<String, Object?>>? deletionPending;
+
+  /// D274 O3: every `meta.creation_receipt` value (0 rows = no receipt; the row count is judged by Dart).
+  final List<Object?>? creationReceipt;
 
   @override
   String toString() => 'TransferCommunityRows(${state.name})';
@@ -125,16 +136,36 @@ class TransferEvidence {
 
   /// Strict parse of the native `transferEvidence` reply (version 2). Any missing/extra key, unknown
   /// value or a shared file list different from [expectedSharedFiles] returns null: the caller treats
-  /// null as unreadable (never Absent, never T).
+  /// null as unreadable (never Absent, never T). D274 O3: [cRowMismatch] and [personalAccountChange] are
+  /// computed by Dart (the native reply no longer carries them); see [communityRowsOf].
   static TransferEvidence? fromWire(
     Object? wire, {
     required List<String> expectedSharedFiles,
     required TransferRead sharedPrefsKeys,
+    required TransferRead cRowMismatch,
+    required TransferRead personalAccountChange,
   }) {
     try {
-      return _parse(wire, expectedSharedFiles, sharedPrefsKeys);
+      return _parse(
+        wire,
+        expectedSharedFiles,
+        sharedPrefsKeys,
+        cRowMismatch,
+        personalAccountChange,
+      );
     } on FormatException {
       return null;
+    }
+  }
+
+  /// The community rows of a reply alone (for the Dart C-row computation before the full parse). A malformed
+  /// reply gives unreadable rows (the full parse then rejects the reply as a whole).
+  static TransferCommunityRows communityRowsOf(Object? wire) {
+    try {
+      if (wire is! Map) throw const FormatException('wire');
+      return _communityRows(wire['communityRows']);
+    } on FormatException {
+      return const TransferCommunityRows.unreadable();
     }
   }
 
@@ -163,14 +194,14 @@ class TransferEvidence {
     Object? wire,
     List<String> expectedFiles,
     TransferRead keys,
+    TransferRead cRow,
+    TransferRead personal,
   ) {
     final top = _object(wire, const {
       'version',
       'sharedFiles',
       'decisive',
       'ledger',
-      'cRowMismatch',
-      'personalAccountChange',
       'quarantine',
       'sharedDbIncarnation',
       'userRestart',
@@ -262,11 +293,8 @@ class TransferEvidence {
       ),
       nativeWorkState: _enum(TransferRead.values, decisive['nativeWorkState']),
       ledger: _enum(TransferLedger.values, top['ledger']),
-      cRowMismatch: _enum(TransferRead.values, top['cRowMismatch']),
-      personalAccountChange: _enum(
-        TransferRead.values,
-        top['personalAccountChange'],
-      ),
+      cRowMismatch: cRow,
+      personalAccountChange: personal,
       quarantine: qState,
       quarantineId: qId as String?,
       quarantinePhase: qPhase as String?,
@@ -287,12 +315,14 @@ class TransferEvidence {
       'authorityTable',
       'authority',
       'deletionPending',
+      'creationReceipt',
     });
     final state = _enum(TransferRead.values, m['state']);
     if (state != TransferRead.present) {
       if (m['authorityTable'] != null ||
           m['authority'] != null ||
-          m['deletionPending'] != null) {
+          m['deletionPending'] != null ||
+          m['creationReceipt'] != null) {
         throw const FormatException('communityRows');
       }
       return state == TransferRead.absent
@@ -302,7 +332,11 @@ class TransferEvidence {
     final table = m['authorityTable'];
     final authority = m['authority'];
     final deletion = m['deletionPending'];
-    if (table is! bool || authority is! List || deletion is! List) {
+    final receipt = m['creationReceipt'];
+    if (table is! bool ||
+        authority is! List ||
+        deletion is! List ||
+        receipt is! List) {
       throw const FormatException('communityRows');
     }
     Map<String, Object?> row(Object? raw) {
@@ -330,6 +364,7 @@ class TransferEvidence {
       authorityTable: table,
       authority: [for (final r in authority) row(r)],
       deletionPending: [for (final r in deletion) metaRow(r)],
+      creationReceipt: [for (final r in receipt) _unwrap(r)],
     );
   }
 
