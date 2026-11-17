@@ -5,6 +5,11 @@
 // piece named, after every earlier step of that case was asserted — a skip is never a PASS. Unlike int14, every
 // expected value is read from contracts/campaign-control-v2/golden-transitions.json and compared here; the
 // driver never sees it. Without the host the cases report NOT_RUN.
+//
+// D274 D2+ (E9): case 50 step 2 runs under its android stepAssignments marker (no original exchange workflow,
+// existing expected values only), and the dart_native supplement `case57-receipt-sources` runs the four
+// receipt-sourced case 57 faults. A supplement variant without an actual construction throws NOT_IMPLEMENTED and
+// FAILS (it is never skipped or counted as a pass). Case 61 is in dart_sharing_restart_golden_test.dart.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -84,6 +89,69 @@ void main() {
         expectGolden(actual, step['expect'] as Map, 'case$id $action');
       }
     }, timeout: const Timeout(Duration(minutes: 20)));
+  }
+
+  // E9 (D274): the case 50 step-2 android marker this driver's handler implements. If the contract drops or
+  // changes the marker (an actual exchange workflow exists), the handler no longer measures what the step asks.
+  test(
+    'case50 step 2 runs under the E9 android marker (no original exchange workflow, D274)',
+    () {
+      final marks =
+          ((scenario(50)['platforms'] as Map)['android']
+                  as Map)['stepAssignments']
+              as List;
+      final step2 = ((scenario(50)['steps'] as List)[1] as Map)['action'];
+      expect(marks, hasLength(1));
+      final mark = marks.single as Map;
+      expect(mark['step'], 2);
+      expect(mark['action'], step2);
+      expect(mark['android'], 'no_original_exchange_workflow_D274');
+      expect(recoveryGoldenActions[step2], isNull, reason: 'real handler');
+    },
+  );
+
+  // E9 (D274): the dart_native supplement case57-receipt-sources (same expected values as case 57).
+  final supplement57 =
+      (loadControlV2Asset('golden-transitions.json')['executionSupplements']
+              as List)
+          .cast<Map>()
+          .singleWhere((s) => s['id'] == 'case57-receipt-sources');
+  final step57 = (supplement57['steps'] as List).cast<Map>().single;
+  final faults57 = ((step57['args'] as Map)['faults'] as List).cast<String>();
+
+  test('case57 supplement: assignment and action table match the contract', () {
+    expect(supplement57['executor'], 'dart_native');
+    expect(supplement57['android'], 'runtime');
+    expect(supplement57['caseIds'], [57]);
+    expect(AndroidRecoveryGoldenDriver.case57ReceiptActions.keys.toSet(), {
+      for (final st in supplement57['steps'] as List) (st as Map)['action'],
+    });
+    expect(
+      AndroidRecoveryGoldenDriver.case57ReceiptConstructions.keys.toSet(),
+      faults57.toSet(),
+    );
+  });
+
+  test('case57-receipt-sources ${step57['action']}', () async {
+    if (notRun()) return;
+    final driver = AndroidRecoveryGoldenDriver();
+    addTearDown(driver.dispose);
+    await driver.reset(const {});
+    final actual = await driver.act(
+      step57['action'] as String,
+      (step57['args'] as Map).cast<String, dynamic>(),
+    );
+    expectGolden(actual, step57['expect'] as Map, 'case57-receipt-sources');
+  }, timeout: const Timeout(Duration(minutes: 20)));
+
+  for (final fault in faults57) {
+    test('case57-receipt-sources variant $fault', () async {
+      if (notRun()) return;
+      final driver = AndroidRecoveryGoldenDriver();
+      addTearDown(driver.dispose);
+      final actual = await driver.receiptSourceVariant(fault);
+      expectGolden(actual, step57['expect'] as Map, 'case57 $fault');
+    }, timeout: const Timeout(Duration(minutes: 5)));
   }
 
   // case 47 per variant: each actual source fault on its own scenario, against the step's golden counts.

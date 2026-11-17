@@ -24,6 +24,7 @@ import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/wire.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -36,13 +37,24 @@ import 'control_v2_golden_driver.dart';
 import 'recovery_host_generation.dart';
 import '../community/v3/upload_test.dart' as production;
 
-/// The action has no actual executor yet. [reason] is one of [RecoveryGoldenGap].
+/// The action has no actual executor yet. [reason] is one of [RecoveryGoldenGap]; [alsoWaitsFor] names the other
+/// missing pieces of the same action (case 61 actions wait on more than one chunk); [evidence] is what the actual
+/// host answered when the driver asked for the missing piece (measured, never assumed).
 final class ControlV2GoldenNotImplemented implements Exception {
-  const ControlV2GoldenNotImplemented(this.action, this.reason);
+  const ControlV2GoldenNotImplemented(
+    this.action,
+    this.reason, {
+    this.alsoWaitsFor = const [],
+    this.evidence,
+  });
   final String action;
   final RecoveryGoldenGap reason;
+  final List<RecoveryGoldenGap> alsoWaitsFor;
+  final String? evidence;
   @override
-  String toString() => 'NOT_IMPLEMENTED($action: ${reason.name})';
+  String toString() =>
+      'NOT_IMPLEMENTED($action: ${[reason, ...alsoWaitsFor].map((g) => g.name).join('+')}'
+      '${evidence == null ? '' : '; measured: $evidence'})';
 }
 
 /// Why an action cannot run on this tree yet.
@@ -59,11 +71,28 @@ enum RecoveryGoldenGap {
   /// No actual original-source construction for this variant yet (never imitated).
   actualSourceConstruction,
 
-  /// No product caller finishes a reset InProgress through the original db_reset protected workflow
-  /// (acquireStop → beginProtected(db_reset) → dbResetBegin/Complete): Dart has no dbResetBegin/Complete caller
-  /// and never builds AuthProtectionKind.dbReset. Same missing piece as case 41 (DB-reset variant) and case 44
-  /// (db-observed 1000); decision D274 ("공유를 새로 시작해 서버 대조로 다시 맞춤") is the path that covers it.
-  resetWorkflowMissing,
+  /// D274 R1 (native, `feat/case48-recovery-cuts`): the restart judgment port `RestartControlPortImpl` installed
+  /// on `RestartControl.port`, `ControlFamilyVerdict` shared by get()/observe/port (fresh genesis on a complete
+  /// userRestart), probe `readFailure`, `claimColdOwner`, and the V4-3 non-sticky `StorageWait` of get()/recover()
+  /// while `sharing-restart/request.json` is `requested` or unreadable. None of it is in this tree.
+  restartNativePort,
+
+  /// D274 O2 (OWNER, `feat/d274-o2-owner-quarantine`): the channel methods `transferRestartEligibility`·
+  /// `transferRestartClaim`·`transferRestartBegin`·`transferSweepTemporaryCopies`, the `userRestart` manifest
+  /// route over `no_backup/`, evidence wire v2 (`userRestart`, `communityRows`) and
+  /// `completeUserRestart`/`controlOpenAllowed`. The OWNER channel of this tree has none of them.
+  restartOwnerChannel,
+
+  /// The recovery host maps `noBackupFilesDir` to the scenario directory but keeps Robolectric's own
+  /// `applicationInfo.dataDir`/`cacheDir`, so OWNER's `databases/`·`shared_prefs/`·`no_backup/` are not the
+  /// files Dart opens; the userRestart moves (data-root relative) cannot be measured on the same files, and the
+  /// host has no process-cut seam at the restart steps (claim/begin/move/keys/complete). Host fixture
+  /// (`ControlRecoveryNativeHost.kt`) is not a D2+ file.
+  restartHostLayout,
+
+  /// The relink step needs the local server stack (takeover registration, superseded_previous, manifest →
+  /// server_completed). Without it the step is NOT_RUN by contract (case 61 evidenceBoundary).
+  localServerStack,
 }
 
 /// Every action of the android dart_native recovery cases 46–56 and how this driver answers it. The skeleton
@@ -77,8 +106,8 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_run_original_protected_preparation_and_finish': null,
   'recovery_check_unsupported_original_pending': null,
   'recovery_unknown_native_target_or_unbound_workflow': null,
-  'recovery_run_supported_original_exchange_source':
-      RecoveryGoldenGap.resetWorkflowMissing,
+  // E9 (D274) android stepAssignments `no_original_exchange_workflow_D274`: measured on the step-1 original.
+  'recovery_run_supported_original_exchange_source': null,
   'recovery_hold_remote_unknown_original_frozen_batch': null,
   'recovery_validate_without_sign_or_allocate': null,
   'recovery_approve_then_existing_normal_resume': null,
@@ -121,6 +150,9 @@ final class RecoveryGoldenWire {
 final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   Directory? _root;
   PathProviderPlatform? _previousPaths;
+
+  /// The installation identity the native identity reader answers (the phone the app runs on).
+  String _currentInstallId = _installId;
   final _locked = <File>[];
   String? _sessionLatchOwner;
 
@@ -153,6 +185,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   Future<void> reset(Map<String, dynamic> seed) async {
     await dispose();
     final r = _root = await Directory.systemTemp.createTemp('d221-golden-');
+    _currentInstallId = _installId;
     for (final d in ['native', 'databases', 'creation-scope', 'support']) {
       await Directory('${r.path}/$d').create();
     }
@@ -170,7 +203,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
             switch (call.method) {
               case 'inspectExistingInstallation' ||
                   'ensureInstallationForAdoption':
-                return {'status': 'present', 'installId': _installId};
+                return {'status': 'present', 'installId': _currentInstallId};
               // The physical session-writer latch (one holder at a time), as the plugin keeps it.
               case 'authLockSessionAcquire':
                 final id = (call.arguments as Map)['lease_id'] as String;
@@ -245,10 +278,11 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     String action,
     Map<String, dynamic> args,
   ) async {
-    if (!recoveryGoldenActions.containsKey(action)) {
+    if (!recoveryGoldenActions.containsKey(action) &&
+        !case57ReceiptActions.containsKey(action)) {
       throw ArgumentError.value(action, 'action', 'not a recovery action');
     }
-    final gap = recoveryGoldenActions[action];
+    final gap = recoveryGoldenActions[action] ?? case57ReceiptActions[action];
     if (gap != null) throw ControlV2GoldenNotImplemented(action, gap);
     return switch (action) {
       'recovery_corrupt_auxiliary_keep_actual_continuity' => _corruptAuxiliary(
@@ -276,6 +310,11 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         (args['faults'] as List).cast<String>(),
       ),
       'recovery_inject_source_fault_matrix' => _faultMatrix(
+        (args['faults'] as List).cast<String>(),
+      ),
+      'recovery_run_supported_original_exchange_source' =>
+        _noExchangeWorkflowOriginal(),
+      'qa_case57_receipt_sources_matrix' => qaCase57ReceiptSources(
         (args['faults'] as List).cast<String>(),
       ),
       _ => throw StateError('handler_missing: $action'),
@@ -359,8 +398,15 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
 
   /// Case 46 step 1: generation A creates the store and binds native to it through the product bootstrap and
   /// exits; then the auxiliary faults are written into that original control family. The reply is MEASURED.
-  Future<Map<String, Object?>> _corruptAuxiliary(List<String> faults) async {
+  ///
+  /// [beforeBootstrap] runs inside generation A before the product bootstrap (case 57 supplement: the app was
+  /// stopped after the store's genesis and before its first bind).
+  Future<Map<String, Object?>> _corruptAuxiliary(
+    List<String> faults, {
+    Future<void> Function()? beforeBootstrap,
+  }) async {
     _d = await _generation((_, _) async {
+      await beforeBootstrap?.call();
       final resources = await AuthCommitFenceBindings.productBootstrap!();
       return resources.dbUuid;
     });
@@ -1262,6 +1308,63 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     };
   }
 
+  /// The original reset operation and target as the actual control row carries them: the operation is the
+  /// InProgress reset over the bound D (dbResetObserved writes `resetState`; the bound D is what it was observed
+  /// against), the target is `resetTargetUuid` (absent for an observed reset).
+  Future<({String operation, String target})?> _resetFacts() async {
+    final row = await _readControlRow();
+    if (row == null) return null;
+    return (
+      operation: jsonEncode([row['resetState'], row['boundDbUuid']]),
+      target: jsonEncode(
+        row.containsKey('resetTargetUuid')
+            ? row['resetTargetUuid']
+            : '<absent>',
+      ),
+    );
+  }
+
+  /// Case 50 step 2 under E9 (D274) android stepAssignments `no_original_exchange_workflow_D274`: Android has no
+  /// original exchange (dbResetBegin/Complete) workflow. On the step-1 InProgress original (its last variant),
+  /// the product's actual cold start runs, then a new native process answers `recoverControl observe`; the
+  /// original reset operation and target are measured from the actual control row before and after. The
+  /// user-confirmed restart (case 61) is never run or counted here: no `sharing-restart` record exists.
+  Future<Map<String, Object?>> _noExchangeWorkflowOriginal() async {
+    final before =
+        await _resetFacts() ?? (throw StateError('step_1_original_missing'));
+    if (jsonDecode(before.operation)[0] != 'InProgress') {
+      throw StateError('step_1_original_not_in_progress: ${before.operation}');
+    }
+    final (failure, wire) = await _startProduct();
+    final observeHost = await RecoveryHostGeneration.start(directory);
+    final Map<Object?, Object?>? observe;
+    try {
+      observe = await observeHost.invoke('recoverControl', {
+        'protocol': 2,
+        'action': 'observe',
+      });
+    } finally {
+      await observeHost.close();
+    }
+    final after =
+        await _resetFacts() ?? (throw StateError('control_row_unreadable'));
+    return {
+      'originalExchangeOperationChanged': after.operation != before.operation,
+      'originalExchangeTargetChanged': after.target != before.target,
+      // Diagnostics only (not golden keys).
+      'productRecoveryWire': [
+        for (var i = 0; i < wire.notices.length; i++)
+          '${wire.notices[i]}->${wire.recoveryReplies[i]['state']}/${wire.recoveryReplies[i]['phase']}/${wire.recoveryReplies[i]['reason']}',
+      ],
+      'observe':
+          '${observe?['state']}/${observe?['phase']}/${observe?['reason']}/${observe?['code']}',
+      'restartRecordPresent': Directory(
+        '${directory.path}/sharing-restart',
+      ).existsSync(),
+      'failure': _describe(failure),
+    };
+  }
+
   // ---- Plan §3.3 end-to-end host checks (not golden steps; same product entry points) ----
 
   /// §3.3-1 with one damage kind at a time: case 46's two steps on [faults].
@@ -1531,6 +1634,21 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     await reset(const {});
     await _corruptAuxiliary(const ['resource_json_invalid']);
     await _injectSourceFault(fault);
+    final m = await _productStartMeasured();
+    return {
+      'approvalCount': m.approvals,
+      'freshLedgerCount': m.fresh,
+      'originalBytesPreserved': m.preserved,
+      // Diagnostics only: what the product reported.
+      'failure': m.failure,
+      'recoveryWire': lastRecoveryWire,
+    };
+  }
+
+  /// A new app process runs the product bootstrap on the prepared original; approvals, a fresh ledger and the
+  /// original family bytes are measured from the wire and the files afterwards.
+  Future<({int approvals, int fresh, bool preserved, String? failure})>
+  _productStartMeasured() async {
     final originals = _familyBytes();
     final failure = await _generation((host, wire) async {
       try {
@@ -1563,12 +1681,196 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         control != null &&
         control['ledgerEpoch'] != _originalEpoch &&
         (control['recoveryCandidate'] is! Map || gate == 'approved');
+    return (
+      approvals: _approvedReplies + (gate == 'approved' ? 1 : 0),
+      fresh: freshLedger ? 1 : 0,
+      preserved: _bytesPreserved(originals),
+      failure: _describe(failure),
+    );
+  }
+
+  // ---- Case 57 supplement `case57-receipt-sources` (E9): the four receipt-sourced faults on actual sources ----
+
+  /// The supplement's action and how this driver answers it (null = real handler).
+  static const case57ReceiptActions = <String, RecoveryGoldenGap?>{
+    'qa_case57_receipt_sources_matrix': null,
+  };
+
+  /// How each receipt-sourced fault is built from actual product files (never a seeded verdict). The contract
+  /// gives the names only; this construction is reported for the contract owner to confirm.
+  static const case57ReceiptConstructions = {
+    'sql_receipt_only_restored':
+        'established original (SQL v2 receipt + OWNER no-backup creation record, both written by the product '
+        'genesis/activation) → the OWNER record slot (record, .tmp, .bak) is gone: only the SQL receipt came back '
+        '(CREATION-SCOPE row A)',
+    'external_receipt_only_restored':
+        'same original → the SQL meta.creation_receipt row is gone while the OWNER record stays: only the external '
+        'record came back',
+    'foreign_install_receipt':
+        'same original → the native identity reader of the next app process answers another installation ID: the '
+        'DB and its record were made by another install (CREATION-SCOPE row C)',
+    'old_prepared_backup_vs_activated':
+        'the app is stopped after the store genesis (SQL receipt PREPARED) and the community DB files are kept as '
+        'they are; the next start activates and binds (record ACTIVATED, SQL activated); then the kept earlier '
+        'files are put back (CREATION-SCOPE §3 "highest retained activation cannot roll back")',
+  };
+
+  Future<Map<String, Object?>> qaCase57ReceiptSources(
+    List<String> faults,
+  ) async {
+    final unknown = faults.where(
+      (f) => !case57ReceiptConstructions.containsKey(f),
+    );
+    if (unknown.isNotEmpty) {
+      throw ArgumentError.value(unknown.join(','), 'faults');
+    }
+    var approvals = 0, fresh = 0;
+    var preserved = true;
+    for (final fault in faults) {
+      final r = await receiptSourceVariant(fault);
+      approvals += r['approvalCount'] as int;
+      fresh += r['freshLedgerCount'] as int;
+      preserved = preserved && r['originalFamilyPreserved'] == true;
+    }
     return {
-      'approvalCount': _approvedReplies + (gate == 'approved' ? 1 : 0),
-      'freshLedgerCount': freshLedger ? 1 : 0,
-      'originalBytesPreserved': _bytesPreserved(originals),
+      'freshLedgerCount': fresh,
+      'approvalCount': approvals,
+      'originalFamilyPreserved': preserved,
+    };
+  }
+
+  /// The SQL `meta.creation_receipt` (decoded) of the community DB, or null when the row is absent.
+  Future<Map<String, Object?>?> _sqlReceipt() async {
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+    );
+    try {
+      final rows = await db.query(
+        'meta',
+        where: 'key=?',
+        whereArgs: ['creation_receipt'],
+      );
+      if (rows.isEmpty) return null;
+      return (jsonDecode(rows.single['value'] as String) as Map)
+          .cast<String, Object?>();
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// The OWNER creation record slot of the community DB (the product resolver: canonical path → fixed key).
+  Future<File> _recordFile() async => CreationScopeRecord.fileFor(
+    await CreationScopeRecord.canonicalize(communityPath),
+    scopeRoot: scopeRoot,
+  );
+
+  Future<Map<String, Object?>?> _record() async {
+    final f = await _recordFile();
+    if (!f.existsSync()) return null;
+    return CreationScopeRecord.decode(await f.readAsString());
+  }
+
+  /// The community DB's SQLite family (main, -wal, -journal) bytes as they are on disk now.
+  Map<String, List<int>> _communityFamilyBytes() => {
+    for (final suffix in ['', '-wal', '-journal'])
+      if (File('$communityPath$suffix').existsSync())
+        suffix: File('$communityPath$suffix').readAsBytesSync(),
+  };
+
+  /// One receipt-sourced fault on its own established control-only original, then a new app process runs the
+  /// product bootstrap; approval, a fresh ledger and the original control family are measured.
+  Future<Map<String, Object?>> receiptSourceVariant(String fault) async {
+    if (!case57ReceiptConstructions.containsKey(fault)) {
+      throw ArgumentError.value(fault, 'fault');
+    }
+    await reset(const {});
+    Map<String, List<int>>? prepared;
+    Map<String, Object?>? preparedReceipt;
+    await _corruptAuxiliary(
+      const ['resource_json_invalid'],
+      beforeBootstrap: fault != 'old_prepared_backup_vs_activated'
+          ? null
+          : () async {
+              final store = await CommunityStore.open(
+                path: communityPath,
+                factory: databaseFactoryFfi,
+                scopeRoot: scopeRoot,
+              );
+              await CommunityStore.closeForTest(store.path);
+              prepared = _communityFamilyBytes();
+              preparedReceipt = await _sqlReceipt();
+            },
+    );
+    final receipt = await _sqlReceipt();
+    final record = await _record();
+    Never notBuilt(String why) => throw ControlV2GoldenNotImplemented(
+      'qa_case57_receipt_sources_matrix($fault)',
+      RecoveryGoldenGap.actualSourceConstruction,
+      evidence: why,
+    );
+    final established =
+        receipt != null &&
+        receipt['creationOperationId'] is String &&
+        record != null &&
+        record['creationOperationId'] == receipt['creationOperationId'] &&
+        record['dbUuid'] == _d;
+    if (!established) {
+      notBuilt(
+        'the product genesis left no paired v2 receipt/record '
+        '(receipt phase=${receipt?['phase']}, record phase=${record?['phase']})',
+      );
+    }
+    switch (fault) {
+      case 'sql_receipt_only_restored':
+        final f = await _recordFile();
+        for (final suffix in ['', '.tmp', '.bak']) {
+          final part = File('${f.path}$suffix');
+          if (part.existsSync()) await part.delete();
+        }
+      case 'external_receipt_only_restored':
+        await _community(
+          (db) => db.delete(
+            'meta',
+            where: 'key=?',
+            whereArgs: ['creation_receipt'],
+          ),
+        );
+      case 'foreign_install_receipt':
+        if (receipt['installationId'] != _installId ||
+            record['installationId'] != _installId) {
+          notBuilt(
+            'the receipt/record do not name the installation that made them',
+          );
+        }
+        _currentInstallId = '88888888-8888-4888-8888-888888888857';
+      case 'old_prepared_backup_vs_activated':
+        final kept = prepared;
+        if (kept == null ||
+            preparedReceipt == null ||
+            preparedReceipt!['phase'] == receipt['phase'] ||
+            record['phase'] != 'ACTIVATED') {
+          notBuilt(
+            'no activated original over an earlier prepared SQL '
+            '(kept receipt phase=${preparedReceipt?['phase']}, current receipt phase=${receipt['phase']}, '
+            'record phase=${record['phase']})',
+          );
+        }
+        for (final suffix in ['', '-wal', '-journal', '-shm']) {
+          final f = File('$communityPath$suffix');
+          if (f.existsSync()) await f.delete();
+        }
+        for (final MapEntry(key: suffix, value: bytes) in kept.entries) {
+          await File('$communityPath$suffix').writeAsBytes(bytes, flush: true);
+        }
+    }
+    final m = await _productStartMeasured();
+    return {
+      'freshLedgerCount': m.fresh,
+      'approvalCount': m.approvals,
+      'originalFamilyPreserved': m.preserved,
       // Diagnostics only: what the product reported.
-      'failure': _describe(failure),
+      'failure': m.failure,
       'recoveryWire': lastRecoveryWire,
     };
   }
@@ -1886,5 +2188,313 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     } catch (_) {
       return false;
     }
+  }
+}
+
+// ---- Case 61 `sharing_restart_user_confirmed_quarantine_then_relink` (E9, CREATION-SCOPE F7) ----
+
+/// What one case 61 action will call and measure once the pieces it [waitsFor] are in the tree. Until then the
+/// driver throws [ControlV2GoldenNotImplemented] for the action — it never answers with a guessed or seeded count.
+final class SharingRestartActionPlan {
+  const SharingRestartActionPlan({
+    required this.entryPoints,
+    required this.measuredFrom,
+    required this.waitsFor,
+  });
+
+  /// Product entry points the handler calls (R2 public names, OWNER channel, native status/recoverControl).
+  final List<String> entryPoints;
+
+  /// Where each expected key is measured again (files, DB rows, channel replies) — never from the arguments.
+  final List<String> measuredFrom;
+
+  /// Missing pieces, the first is the primary one.
+  final List<RecoveryGoldenGap> waitsFor;
+}
+
+const _offerEntry = [
+  'SharingRestartService.evaluate() (live process, stopped sharing screen)',
+  'SharingRestartService.confirm() only on an offered state',
+  'OWNER transferRestartEligibility (R1 port behind it)',
+];
+const _coldStartEntry = [
+  'TransferIntakeRunner(restartRequests: SharingRestartRequestStore(noBackupRoot), restartNative: '
+      'ChannelSharingRestartNative over the host OWNER channel).run() in a new host OS process',
+  'native status / recoverControl observe (first get after the restart)',
+  'CommunityStore.open (shared genesis)',
+];
+
+/// Every case 61 action and its executor mapping (design v4.5 §2.3/§2.4/§5.3 D2+).
+const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
+  'restart_offer_matrix_before_user_confirmation': SharingRestartActionPlan(
+    entryPoints: _offerEntry,
+    measuredFrom: [
+      'the offer state of SharingRestartService.state per offered/not-offered/deletion-first original',
+      'sharing-restart/request.json presence and bytes before confirmation and after cancel',
+      'control family/journal/pin/creation record sha256 before and after (moved/original bytes)',
+      'control row ledgerEpoch (fresh ledger)',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'restart_user_confirms_then_same_process': SharingRestartActionPlan(
+    entryPoints: [
+      ..._offerEntry,
+      'same host process: status / enterOrCoalesceDriver from another engine (V4-3 StorageWait)',
+      'personal entry (LocalDbService.db read/write)',
+    ],
+    measuredFrom: [
+      'request.json state read back by SharingRestartRequestStore.read()',
+      'data-root file inventory + sha256 before/after (same process)',
+      'control row ledgerEpoch / open instance (same process)',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'restart_next_cold_start_quarantine_matrix': SharingRestartActionPlan(
+    entryPoints: [
+      ..._coldStartEntry,
+      'order background_get_first: a worker-engine status before the runner in the same host process',
+    ],
+    measuredFrom: [
+      'no_backup/transfer-quarantine/<restartId>/ file bytes vs the pre-start sha256 of each moved file',
+      'data root after the start: lineage names left (campaign_control*, pin, community creation record)',
+      'creation-scope personal records and personal DB rows before/after',
+      'control row ledgerEpoch after the first get, community meta db_incarnation (new D ≠ old D)',
+      'TransferIntakeOutcome.decision of this start (not TransferredIn)',
+      'request.json state applied / quarantineId',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'restart_kill_at_each_cut_and_resume': SharingRestartActionPlan(
+    entryPoints: [
+      ..._coldStartEntry,
+      'host process cut (SR_RECOVERY_CUT) at each named restart step, then a new host process',
+    ],
+    measuredFrom: [
+      'manifest quarantineId / restartId across processes',
+      'transfer-quarantine directory count (second quarantine)',
+      'genesis count: creation records + control ledgerEpoch changes',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'restart_entry_points_agree_after_restart': SharingRestartActionPlan(
+    entryPoints: [
+      'native status (get) and recoverControl observe on the restarted root, both orders',
+      'OWNER transferRestartEligibility',
+    ],
+    measuredFrom: [
+      'status code vs observe state/phase',
+      'control row ledgerEpoch count',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'restart_source_mismatch_requires_same_fact_on_both_starts':
+      SharingRestartActionPlan(
+        entryPoints: [
+          ..._offerEntry,
+          ..._coldStartEntry,
+          'community DB change between the two starts (the recomputed fact)',
+        ],
+        measuredFrom: [
+          'request.json state/outcome after the start',
+          'data-root inventory + sha256 when not applied',
+        ],
+        waitsFor: [
+          RecoveryGoldenGap.restartNativePort,
+          RecoveryGoldenGap.restartOwnerChannel,
+          RecoveryGoldenGap.restartHostLayout,
+        ],
+      ),
+  'restart_not_applied_and_unreadable_request': SharingRestartActionPlan(
+    entryPoints: [
+      ..._coldStartEntry,
+      'SharingRestartService.recordStartup (typed state)',
+      'personal entry (LocalDbService.db)',
+    ],
+    measuredFrom: [
+      'SharingRestartService.state (no stop state for now_healthy)',
+      'request.json bytes before/after (never deleted or overwritten when unreadable)',
+      'native status code while unreadable (StorageWait, no open)',
+      'data-root inventory (moved 0)',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'restart_relink_takeover_and_reconcile': SharingRestartActionPlan(
+    entryPoints: [
+      'community gate login + claimForThisDevice → _registerFresh(takeover)',
+      'manifest → server_completed',
+      'first upload of an already uploaded report',
+    ],
+    measuredFrom: [
+      'local server: registration takeover flag, superseded_previous, rows per report',
+      'shown writer_conflict card count',
+      'local_owner_kakao_member_id_v1 before/after',
+      'consent screen shown to a user whose server consent is still valid (reported, not a golden key)',
+    ],
+    waitsFor: [
+      RecoveryGoldenGap.localServerStack,
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+};
+
+/// The contract's case 61 mutations: what each removes and which missing piece its kill check waits for. A kill
+/// check runs the named step on the mutated product and must FAIL there.
+const sharingRestartMutations = <String, ({String mutates, String failsAt, List<RecoveryGoldenGap> waitsFor})>{
+  'probe_io_failure_as_row_unreadable': (
+    mutates:
+        'R1 ControlRecoveryProbe readFailure: a probe copy write failure answered as row_invalid',
+    failsAt:
+        'restart_offer_matrix_before_user_confirmation (probe_io_failed offered as control_row_unreadable)',
+    waitsFor: [RecoveryGoldenGap.restartNativePort],
+  ),
+  'remove_requested_open_refusal': (
+    mutates:
+        'R1 V4-3: get()/recover() no longer refuse while request.json is requested',
+    failsAt:
+        'restart_next_cold_start_quarantine_matrix background_get_first (claim refused, applied 0)',
+    waitsFor: [RecoveryGoldenGap.restartNativePort],
+  ),
+  'rejudge_before_claim': (
+    mutates:
+        'R2 TransferIntakeRunner restart step: re-judgment (port) before claimColdOwner',
+    failsAt:
+        'restart_next_cold_start_quarantine_matrix (port takes the owner first, claim refused, applied 0)',
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+    ],
+  ),
+  'remove_complete_user_restart_genesis_branch': (
+    mutates:
+        'R1 ControlFamilyVerdict freshGenesisAllowed without completeUserRestart',
+    failsAt:
+        'restart_entry_points_agree_after_restart (observe plans NONE, fresh ledger 0)',
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+    ],
+  ),
+  'creation_record_left_at_root': (
+    mutates:
+        'O2 transferRestartBegin list without creation-scope/<communityKey>.*',
+    failsAt:
+        'restart_next_cold_start_quarantine_matrix (lineageLeftAtRoot, new D = old D)',
+    waitsFor: [RecoveryGoldenGap.restartOwnerChannel],
+  ),
+  'control_lineage_after_shared_family': (
+    mutates:
+        'O2 userRestart manifest order: shared family before control lineage',
+    failsAt:
+        'restart_kill_at_each_cut_and_resume move_partial (old control meets new shared family)',
+    waitsFor: [
+      RecoveryGoldenGap.restartOwnerChannel,
+      RecoveryGoldenGap.restartHostLayout,
+    ],
+  ),
+  'user_restart_counted_as_transferred_in': (
+    mutates:
+        'R2 decideTransfer without the userRestart complete → a=false rule',
+    failsAt:
+        'restart_next_cold_start_quarantine_matrix / cut shared_genesis_before_native_first_get '
+        '(transferredInAfterRestart)',
+    waitsFor: [RecoveryGoldenGap.restartOwnerChannel],
+  ),
+  'unreadable_or_malformed_source_fact_as_absent': (
+    mutates: 'R2 judge: an unreadable/malformed recomputed fact read as absent',
+    failsAt:
+        'restart_offer_matrix_before_user_confirmation notOffered source_fact_unreadable/malformed',
+    waitsFor: [
+      RecoveryGoldenGap.restartNativePort,
+      RecoveryGoldenGap.restartOwnerChannel,
+    ],
+  ),
+};
+
+/// Case 61 driver skeleton. The scenario root has the Android data-root shape (`databases/`, `no_backup/`,
+/// `shared_prefs/`, `cache/`) the userRestart manifest paths are relative to. Every action asks the actual host
+/// for the OWNER restart channel first and throws [ControlV2GoldenNotImplemented] with what it answered; no
+/// action is answered with a count until its handler runs on the pieces it waits for.
+final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
+  Directory? _root;
+  String? _probe;
+
+  Directory get root => _root ?? (throw StateError('reset_first'));
+  Directory get noBackup => Directory('${root.path}/no_backup');
+
+  @override
+  Future<void> reset(Map<String, dynamic> seed) async {
+    await dispose();
+    final r = _root = await Directory.systemTemp.createTemp('d274-golden-');
+    for (final d in ['databases', 'no_backup', 'shared_prefs', 'cache']) {
+      await Directory('${r.path}/$d').create();
+    }
+  }
+
+  Future<void> dispose() async {
+    final old = _root;
+    _root = null;
+    _probe = null;
+    if (old != null && old.existsSync()) await old.delete(recursive: true);
+  }
+
+  /// What the actual host's OWNER channel answers for the restart judgment method (the first call of every case
+  /// 61 handler). Measured once per scenario on a real host process with the real app_file_storage plugin.
+  Future<String> probeRestartChannel() async {
+    final cached = _probe;
+    if (cached != null) return cached;
+    final host = await RecoveryHostGeneration.start(noBackup);
+    try {
+      await host.command({'op': 'storage_attach'});
+      final reply = await host.command({
+        'op': 'storage_call',
+        'method': 'transferRestartEligibility',
+        'args': <String, Object?>{},
+      });
+      return _probe = 'transferRestartEligibility -> ${jsonEncode(reply)}';
+    } finally {
+      await host.close();
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> act(
+    String action,
+    Map<String, dynamic> args,
+  ) async {
+    final plan =
+        sharingRestartGoldenActions[action] ??
+        (throw ArgumentError.value(action, 'action', 'not a case 61 action'));
+    throw ControlV2GoldenNotImplemented(
+      action,
+      plan.waitsFor.first,
+      alsoWaitsFor: plan.waitsFor.skip(1).toList(),
+      evidence: await probeRestartChannel(),
+    );
   }
 }
