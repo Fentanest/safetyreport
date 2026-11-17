@@ -391,6 +391,20 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
                 "문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
           );
           return;
+        case CommunityRecoveryControlRestartNeeded():
+          setState(
+            () => _notice =
+                '공유를 다시 준비하지 못했어요. 앱을 완전히 종료한 뒤 다시 열어 주세요. '
+                '휴대폰에 저장된 신고는 지우지 마세요.',
+          );
+          return;
+        case CommunityRecoveryControlUnverifiable():
+          setState(
+            () => _notice =
+                '저장된 자료를 확인하지 못해 공유를 멈췄어요. 저장된 신고는 그대로예요. '
+                "앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.",
+          );
+          return;
       }
     }
     switch (_sharing) {
