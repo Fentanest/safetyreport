@@ -1,4 +1,5 @@
 import 'file_storage.dart';
+import 'sharing_restart_native.dart' show ChannelSharingRestartNative;
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_assessment.dart';
@@ -978,11 +979,25 @@ class LocalDbService {
     );
   }
 
+  /// D274 v4.5 검토 ④: 죽은 프로세스가 남긴 native 임시 사본(공유 신고가 담긴 community.db 사본,
+  /// `cacheDir/transfer-incarnation-*`)을 지운다. 그 사본은 Android native만 만든다. 시험은 이 값을 바꾼다.
+  @visibleForTesting
+  static Future<void> Function() sweepTransferTempCopies = _sweepTransferTempCopies;
+
+  static Future<void> _sweepTransferTempCopies() async {
+    if (!Platform.isAndroid) return; // 다른 플랫폼에는 그 사본을 만드는 쪽이 없다.
+    await ChannelSharingRestartNative().sweepTemporaryCopies();
+  }
+
   static Future<Map<String, Object?>> _wipeReportDataLocked(
     String reason,
     String? thenOwner, {
     String? scopeRoot,
   }) async {
+    // 순서(D274 R2): 임시 사본 정리를 **먼저** 한다. 실패하면 그대로 던져 아무것도 지우지 않는다 — 자료 지우기가
+    // 반쯤 된 채(신고는 지웠는데 공유 신고 사본은 남음) 끝나지 않게 한다. 정리는 다시 해도 안전하므로 사용자가
+    // 다시 누르면 처음부터 이어진다.
+    await sweepTransferTempCopies();
     await _rotateCommunityDataset(reason, scopeRoot: scopeRoot);
     final d = await db;
     final cleared = await d.transaction(
