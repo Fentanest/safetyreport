@@ -20,6 +20,8 @@ import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/auth/fence_facts.dart';
 import 'package:safetyreport/community/v3/product_authority.dart'
     show NormalProductAuthority;
+import 'package:safetyreport/community/v3/app_runtime.dart'
+    show V3AppRuntime;
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:sqflite_common/sqflite_logger.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryFfi;
@@ -339,6 +341,8 @@ void main() {
     FenceFacts.debugHits = FenceFacts.debugDirect = 0;
     NormalProductAuthority.debugAtomics = 0;
     NormalProductAuthority.debugVerifies = 0;
+    V3AppRuntime.debugVerifyLeaseRenewals = 0;
+    final clock = Stopwatch()..start();
     final permitsBefore = units.port.begin;
     Future<void> loop(SyncSqlParticipation? permit) async {
       var calls = 0;
@@ -384,16 +388,67 @@ void main() {
       'fenceReadsInWindows': FenceFacts.debugMisses,
       'fenceReadsRemembered': FenceFacts.debugHits,
       'fenceReadsOutside': FenceFacts.debugDirect,
+      'renewals': V3AppRuntime.debugVerifyLeaseRenewals,
+      'seconds': clock.elapsedMilliseconds / 1000,
     };
   }
 
+  // Per-report budget after the fix (D310). Counts, not time: each value is
+  // the slope (N=5 minus N=1)/4. The only time-driven count is current()'s
+  // lease renewal (at most one per 15 s by design); its writes are subtracted
+  // with their own measured count and bounded separately.
+  const budget = {
+    'participating': {
+      'writeTx': 9,
+      'readTx': 36,
+      'sql': 1450,
+      'permits': 12,
+      'sharing': 44,
+      'identity': 40,
+    },
+    'independent': {
+      'writeTx': 32,
+      'readTx': 36,
+      'sql': 1550,
+      'permits': 12,
+      'sharing': 44,
+      'identity': 40,
+    },
+  };
+  // Extra cost of ONE time-driven renewal (an atomic): write transactions
+  // (independent: + personal_sync acquire and release), statements, permits.
+  const perRenewal = {
+    'participating': {'writeTx': 1, 'sql': 60, 'permits': 1, 'sharing': 1},
+    'independent': {'writeTx': 3, 'sql': 80, 'permits': 1, 'sharing': 1},
+  };
+  final measured = <String, Map<int, Map<String, num>>>{};
   for (final mode in ['participating', 'independent']) {
     for (final n in [1, 5]) {
       test('cost $mode n=$n', () async {
         final m = await measure(mode, n);
+        (measured[mode] ??= {})[n] = m;
         // ignore: avoid_print
         print('[COST] $mode n=$n $m');
+        expect(
+          m['renewals']!,
+          lessThanOrEqualTo((m['seconds']! / 15).ceil() + 1),
+          reason: 'current() renews the lease at most once per 15 s',
+        );
       }, timeout: const Timeout(Duration(minutes: 5)));
     }
+    test('per-report budget $mode', () {
+      final a = measured[mode]![1]!, b = measured[mode]![5]!;
+      num slope(String k) => (b[k]! - a[k]!) / 4;
+      final renewals = slope('renewals');
+      for (final entry in budget[mode]!.entries) {
+        final allowance =
+            (perRenewal[mode]![entry.key] ?? 0) * (renewals > 0 ? renewals : 0);
+        expect(
+          slope(entry.key),
+          lessThanOrEqualTo(entry.value + allowance),
+          reason: '$mode ${entry.key} per report (renewals/report $renewals)',
+        );
+      }
+    });
   }
 }

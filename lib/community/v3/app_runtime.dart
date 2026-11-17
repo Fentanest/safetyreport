@@ -337,6 +337,11 @@ Future<IssuedUploadSession> issueCampaignSliceSession({
 }
 
 class V3AppRuntime {
+  /// Test only: lease renewals current() made because less than
+  /// [_uploadLeaseRenewBefore] was left (at most one per 15 s by design).
+  @visibleForTesting
+  static int debugVerifyLeaseRenewals = 0;
+
   V3AppRuntime._(
     this.auth,
     this.identity,
@@ -843,6 +848,7 @@ class V3AppRuntime {
           ? DateTime.tryParse(until)?.difference(now)
           : null;
       if (left == null || left < _uploadLeaseRenewBefore) {
+        V3AppRuntime.debugVerifyLeaseRenewals++;
         if (!await writer.atomic(renewInTx)) return null;
       }
       return stillCurrent();
