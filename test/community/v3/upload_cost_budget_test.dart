@@ -397,24 +397,34 @@ void main() {
   // the slope (N=5 minus N=1)/4. The only time-driven count is current()'s
   // lease renewal (at most one per 15 s by design); its writes are subtracted
   // with their own measured count and bounded separately.
+  //
+  // Bounds = the measured slopes on this branch (d0b7727d; three runs gave the
+  // same values, renewals 0) plus a small margin:
+  // - transactions, native permits, sharing checks and identity reads: no
+  //   margin. They are whole counts and do not vary; one more per report is
+  //   one more fenced write, verify() or check — the regression this guards.
+  // - statements: + 9. That is less than one more fence window per report
+  //   (about 9.4 distinct fence reads per window) and far less than one more
+  //   verify() per report (3 windows, 30+ statements).
+  // To be re-set to the measured values on the integration head.
   const budget = {
     'participating': {
-      'writeTx': 9,
-      'readTx': 36,
-      // 1,531 measured after keeping runSql's own scope pre-check (its
-      // contract, sync_sql_participation_test); was 1,450 at S5 without it.
-      'sql': 1600,
-      'permits': 12,
-      'sharing': 44,
-      'identity': 40,
+      'writeTx': 8,
+      'readTx': 33,
+      // 1,531 measured (runSql keeps its own scope pre-check, its contract —
+      // sync_sql_participation_test).
+      'sql': 1531 + 9,
+      'permits': 11,
+      'sharing': 41,
+      'identity': 37,
     },
     'independent': {
-      'writeTx': 32,
-      'readTx': 36,
-      'sql': 1550,
-      'permits': 12,
-      'sharing': 44,
-      'identity': 40,
+      'writeTx': 30,
+      'readTx': 33,
+      'sql': 1451 + 9,
+      'permits': 11,
+      'sharing': 41,
+      'identity': 37,
     },
   };
   // Extra cost of ONE time-driven renewal (an atomic): write transactions
