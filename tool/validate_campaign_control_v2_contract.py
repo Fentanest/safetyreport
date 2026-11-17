@@ -420,6 +420,9 @@ assert _s57['args']['faults'] + _r57['steps'][0]['args']['faults'] == ['control_
     'external_receipt_only_restored', 'foreign_install_receipt', 'old_prepared_backup_vs_activated']
 assert _r57['steps'][0]['expect'] == _s57['expect'] == {'freshLedgerCount': 0, 'approvalCount': 0, 'originalFamilyPreserved': True}
 assert {x['id'] for x in schema['x-stepExecutorSupplements'] if x.get('caseId') == 57} == {'case57-native-inventory', 'case57-receipt-sources', 'case57-completion'}
+# D315: the two known-defect variants stay in the supplement with unchanged expectations (counted apart, never PASS).
+assert {'external_receipt_only_restored', 'old_prepared_backup_vs_activated'} <= set(_r57['steps'][0]['args']['faults'])
+assert '(D315) 2.7.6 known defects' in (folder/'EXECUTORS.md').read_text() and '[D315:' in (folder/'RECOVERY-QA.md').read_text()
 assert schema['x-barrierLifecycle']['legacyMissingOrigin'] == 'unknown'
 mutations = {m for c in vectors['scenarios'] for m in c.get('killsMutations', [])}
 assert mutations == {'remove_internal_collect', 'remove_normal_confirmed_condition',

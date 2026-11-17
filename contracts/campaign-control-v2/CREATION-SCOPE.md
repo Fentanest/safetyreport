@@ -495,12 +495,18 @@ prefs keep transferring as today (no contract change).
   with a transfer), so such a receipt cannot come from this installation. Any of the three reads
   unreadable/malformed → `unreadable` (never Absent). `absent`: same ID with the matching record; same
   ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
-  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (E9-3) Current ID read Absent while the
-  OWNER creation record is Present: the same rule as Dart F1 (`control_bootstrap_inspection.dart:889-935`
-  — with no current ID there is nothing to compare, and the v2 receipt is local only when it pairs with
-  the record by `creationOperationId`, `logicalStore` and `dbUuid`): paired → `absent` (the same
-  installation that lost only its ID); not paired → AWAITING the contract owner's decision, until then
-  `unreadable` (F1 only marks that pair malformed/Fresh0 and gives no C-row value). (E9-3) A v1 (legacy)
+  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (E9-4, decision on review RV-CROW-CHOICE1)
+  Current ID read Absent while the OWNER creation record is Present — the receipt is a strictly-read v2
+  with a UUID `installationId` and the record is strictly read and well-formed: `present` when the
+  receipt's `creationOperationId`, `dbUuid` or `logicalStore` differs from the record's, or the record's
+  `installationId` differs from the receipt's; `absent` when all these identity values are equal (the same
+  installation whose ID file alone is gone); `unreadable` when the record is unreadable or malformed — a
+  record without an installation ID included (it is not the format-1 record, §3). Only identity is
+  compared: `phase`, `revision` and `activation` are NOT compared (record ACTIVATING with receipt
+  PREPARED is the normal interrupted window and, identity being equal, is `absent`). Genesis must secure
+  (allocate or reuse) the ID before it writes the record and must write that same ID to the record and the
+  receipt (§2 F1, §5 row B), so this branch arises only when the ID store vanished abnormally.
+  (E9-3) A v1 (legacy)
   receipt — no `creationOperationId`, no installation ID — is `unreadable` (reason
   `creation_receipt_legacy`): no mismatch can be proven from it; Dart's reader already refuses it
   (`creation_identity_reader.dart:150-151`, `legacy_adoption_store.dart:430-431`); §5 row (R1) keeps a

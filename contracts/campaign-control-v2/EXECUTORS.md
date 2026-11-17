@@ -151,6 +151,10 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
 57 (E9) the four receipt-sourced faults (SQL meta receipt, OWNER no-backup record) are not
    native inputs; dart_native supplement case57-receipt-sources runs them with the same expected
    values; case57 is COMPLETE only with both executors' evidence.
+   (D315) 2.7.6 known defects: `external_receipt_only_restored` and `old_prepared_backup_vs_activated`
+   fail on the current pair check (`control_bootstrap_inspection.dart:927-941`). Their requirement and
+   expected values are unchanged and they are never removed or skipped; the release gate counts them
+   separately as known defects, never as PASS.
 
 Corrected Kotlin f0b9048e literal catalog0 is separate from initial android_metadata-
 only business-table0. Runtime.halt is actual process exit, not a power-loss claim.
