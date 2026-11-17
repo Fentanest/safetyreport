@@ -6,7 +6,8 @@ part of 'control_v2_golden_driver.dart';
 // unexecuted adapter/cut INCOMPLETE and release-blocking.
 const _contractReviewApproved = false;
 const _contractRevision = 'optlink-4.9';
-const _deferredIos = <int>{46, 47, 48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 59};
+// E9 (D274): case61 (user-confirmed sharing restart) follows D227 like the other recovery cases.
+const _deferredIos = <int>{46, 47, 48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 59, 61};
 Never _invalid() => throw const ControlV2ProtocolError('selected_profile');
 Map _map(Object? value) => value is Map ? value : _invalid();
 List _list(Object? value) => value is List ? value : _invalid();
@@ -56,7 +57,7 @@ final class ControlV2SelectedProfile {
     final ids = _list(
       frozen['scenarios'],
     ).map((c) => _map(c)['caseId']).toList();
-    if (!_same(ids, List.generate(60, (i) => i + 1))) _invalid();
+    if (!_same(ids, List.generate(61, (i) => i + 1))) _invalid();
     final ios = profile.assignment(platform: 'ios');
     if (!_same(
       ios.deferredIds.toList()..sort(),

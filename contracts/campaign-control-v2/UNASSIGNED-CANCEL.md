@@ -1,7 +1,7 @@
 # optlink-4.4 — original unassigned ticket cancellation
 
 Choose (a): extend existing cancelUnaccepted, endpoint0/business24/channel12.
-Old {handle} branch is unchanged; all other definitions,numbered60,key vectors and
+Old {handle} branch is unchanged; all other definitions,numbered60 [E9: +case61, see CREATION-SCOPE F7],key vectors and
 intake catalog/hash are unchanged. Only exact args_cancelUnaccepted is extended.
 
 ## Actual cause / minimum host support

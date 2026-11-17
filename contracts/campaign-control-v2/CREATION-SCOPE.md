@@ -233,6 +233,10 @@ quarantined and reset: "is it a trace" and "is it quarantined on transfer" are t
 own server query, Kakao login, consent and gate writes. Those later own writes (gate ok, context activation,
 processing identity, setup_progress, sharing_had_valid_consent_v1) are the SAME adoption's expected
 transitions, never re-read as traces against the immutable initial vector.
+(E9, D274) Exception: a completed user-confirmed sharing restart (§6 F7) is a new installation unit
+of the shared side. Its pin (`native_origin_audit_v1.json`, the durably pinned initial vector) is
+quarantined with the control lineage, and the first open/observe after the restart measures again;
+the old vector is never input of the new installation.
 
 (D251) The same value rule applies to native shared work state (`native.shared_work`, read by the Kotlin
 native inventory). v2.7.5 app start, with no login, registers exactly three CommunityBackgroundWorker tasks
@@ -494,7 +498,8 @@ prefs keep transferring as today (no contract change).
   create them on its first start. An empty (0B/literal) control file is PRESENT (D228 input), not
   Absent. T2 runs at the original creator/open boundary of the first start, before the copied shared
   family is opened or used as input. An unreadable/partial read is never Absent and follows the
-  existing Fault/recovery rows. T2 is evaluated before D228/F3/D244/D246.
+  existing Fault/recovery rows. T2 is evaluated before D228/F3/D244/D246. (E9) A complete
+  `userRestart` manifest (F7) makes (a) false: the restart is this installation's own history.
 - T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
   manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable
@@ -538,7 +543,10 @@ prefs keep transferring as today (no contract change).
   receipts/records (C row unchanged). The quarantine I/O is a 4.8 §7 coverage row under the record
   owner's lease; a crash resumes the same quarantine (manifest first), never a second genesis.
   (T-b) T3's new genesis is its own route (original_creation after quarantine); it is NOT evaluated
-  against row B's no-retained-history condition. Transferred personal DB/prefs rows (which move per
+  against row B's no-retained-history condition. (E9) The F7 user-confirmed restart reuses this
+  quarantine with its own route `userRestart` and reason `user_confirmed_restart` under the same
+  `no_backup/transfer-quarantine/<id>/` namespace; its allowed `no_backup/` names are only those of F7.
+  Transferred personal DB/prefs rows (which move per
   D245) are governed only by T4.
 - T4 Personal account-change catalog rows (official_account_change_phase/restart/pending,
   .exchange*) present at T2 are never silently reset; OWNER-defined explained state. Personal reports
@@ -556,6 +564,148 @@ prefs keep transferring as today (no contract change).
   and the install-id creation marker, so a same-phone upgrade is not T2(a). STILL NOT RUN (release-blocking): API<28,
   a user who logged in on an older version without the setup screen and then updated to 2.7.5, the v2.7.5
   bootstrap-failure path, and the D2D simulation itself.
+- (F7, correction E9 — D274/D303/D305/D306) **User-confirmed sharing restart (Android).** The only
+  route that ends a stopped shared state that phone-local records can never recover. It is a new
+  installation unit of the SHARED side only; the personal DB, personal prefs/keys and personal creation
+  records are never touched (D220/D245). Source: the D274 restart design v4.3 (§1–§2, interface I0-1..I0-5);
+  the names and values below are fixed and change only by a new correction.
+  - **Automatic restart is zero.** Nothing is offered, written or moved unless the user taps the restart
+    button and then confirms. Cases 42/45/47/57 keep their fresh-ledger-0 expectations: they measure the
+    state WITHOUT user confirmation; case 61 measures the confirmed route. No case's expected value is
+    changed to pass this route.
+  - **Targets — proven from the original sources only** (native verdict port `transferRestartEligibility`,
+    read-only; Dart adds its own conditions; judged twice: when offered and again at the next cold start):
+
+    | verdict (wire) | source condition |
+    |---|---|
+    | `reset_without_workflow` | control row read OK, `resetState=InProgress`, no `resetTargetUuid`; no retained plan, or an approved journal with no family damage. Android has no original exchange workflow to finish it. |
+    | `unbound_damage` | probe `CONTROL_ONLY` whose continuity has no bound, or a retained CONTROL plan whose `continuity.bound` is null. |
+    | `damaged_after_recovery` (D303) | an approved journal (origin `verified_control_only` or `legacy_empty_exception_D228`) AND the family probe is `CONTROL_ONLY`/`NEEDS_SOURCE`, or `FAULT` with `readFailure` `row_invalid`/`main_absent_with_sidecars`. The second damage is never auto-recovered and no publish-journal history name exists for it. |
+    | `control_row_unreadable` (D305) | no retained plan, probe `FAULT` with `readFailure` `row_invalid` or `main_absent_with_sidecars`. |
+    | `source_mismatch_during_recovery` | the retained plan's journal phase is `awaiting_source` AND one of four facts RE-COMPUTED FROM FILES holds (`sourceReason`): `source_community_absent` (community DB file absent), `source_uuid_absent` (community meta `db_incarnation` row absent, read OK and well-formed), `auth_scope_inconsistent` (auth authority `dbUuid` ≠ `db_incarnation`), `bound_incarnation_mismatch` (plan `continuity.bound` ≠ `db_incarnation`). Never derived from a refusal reason string (`source_malformed`, `unsupported_source`). Native never produces this verdict alone: it reports `not_eligible:recovery_in_progress` with `planPhase`/`planBound`; Dart combines its fact reads taken at the same time. Applied only when the next cold start re-computes the SAME `sourceReason`. |
+
+    probe `readFailure` (only with `FAULT`; `kind`/`reason` unchanged): `row_invalid` (more than one row,
+    wrong row count/ID, row JSON/required key/UUID violation, copy-verified `SQLiteDatabaseCorruptException`),
+    `main_absent_with_sidecars`, `io_failed` (copy name exists, copy failure incl. no space, cannot-open/
+    disk-I/O/full), `changed_while_reading`, `unexpected`. Only the first two can make a target.
+  - **Never offered** (`not_eligible:<reason>` or `unreadable:<reason>`, error diagnostic): reasons
+    `healthy`, `recovery_in_progress` (journal phases `planned`/`archived`/`candidate`/`awaiting_source`/
+    `awaiting_pending`/`approving` and their progress errors `pending_inconsistent`/`sequence_unknown`/
+    `source_changed`/`CompletionPending`, except the four facts above), `archive_or_candidate_mismatch`,
+    `quarantine_unfinished`, `unsupported_schema`, `legacy_adoption_in_progress`; unreadable reasons
+    `journal_unreadable`, `probe_io_failed`, `probe_changed_while_reading`, `probe_unexpected`,
+    `lineage_unclassified`, `port_missing`, `port_threw`. Any unreadable or malformed source-fact read is
+    no offer (never "fact absent"). Dart conditions (closed list): `transfer_unresolved`,
+    `transfer_in_progress`, `personal_account_change` (T4 rows are never silently reset),
+    `deletion_pending` (finish the existing deletion re-request first, then offer), `shared_store_unreadable`,
+    `official_scope_pending`, `kakao_unlinked` (D298 check runs BEFORE quarantine; "unknown" is retried once),
+    `not_android` (D227). Space shortage or a concurrent write is never turned into "record unreadable".
+  - **Verdict port rules:** runs inside the `CampaignControl` monitor. If this process holds an open
+    ledger instance it judges from that row only (no copy; only `reset_without_workflow` or `healthy`).
+    Otherwise it reads OWNER `controlOpenAllowed`, the recovery journal (read only) and a probe copy made
+    under `cacheDir/restart-probe/` (left-over copies there are deleted when the port starts; the copy is
+    deleted after use). It never opens the original family. Writes zero to the original family, journal,
+    pin, plans, archives and OWNER manifests; it may take `campaign_owner.lock` (not lineage). One verdict
+    table (`ControlFamilyVerdict`) serves `get()`, observe and the port.
+  - **Confirmation record** (OWNER no-backup, outside `creation-scope/`):
+    `<noBackupFilesDir>/sharing-restart/request.json`, written with `PrivateFiles.writeText` (atomic) right
+    after the confirmation, in the same process; nothing else is moved then. Exactly eight keys:
+    `formatVersion`=1, `restartId` (lower-case UUID v4), `state` ∈ {`requested`,`applied`,`not_applied`},
+    `eligibility` ∈ the five verdicts, `sourceReason` (string from the four facts only when
+    `eligibility`=`source_mismatch_during_recovery`, otherwise null), `requestedAtSec` (UTC integer),
+    `quarantineId` (`restartId` or null), `outcome` (null, `applied`, `now_healthy`,
+    `source_reason_changed` or a not-eligible reason). No account, token, report content or path. A write
+    failure is a typed failure, never "confirmed". Native reads only `formatVersion` and `state`; absent =
+    none; unreadable/invalid JSON/unknown state is handled as `requested`. The app never deletes or
+    overwrites an unreadable record (it is not "absent"): sharing stays fenced, personal use continues,
+    the D273 second message and the bug report are the exit.
+  - **Same process after confirmation: zero moves, zero fresh ledgers;** an open instance is returned as
+    before (case 51). While the record is `requested` or unreadable, `get()`/status and `recover()` refuse
+    with the existing non-sticky `StorageWait` (`get()`: after the instance/recovery checks and before the
+    owner lock, outside the sticky-failure block; `recover()`: first statement inside its monitor). The
+    same non-sticky `StorageWait` applies while an unfinished `userRestart` manifest exists (OWNER
+    `controlOpenAllowed`, asked first in the verdict table).
+  - **Next cold start** (inside `TransferIntakeRunner.run()`, right after the fence, before T2):
+    (1) read the record; none/`applied`/`not_applied` → unchanged flow; unreadable → fence kept, typed
+    `sharing_restart_request_unreadable`. (2) `requested` → claim the cold owner FIRST
+    (`transferRestartClaim`; refused only when the monitor's `owner` is already set — a defect signal, the
+    record stays `requested`). (3) under that owner: an unfinished manifest of this id resumes without
+    re-judging; a complete one goes to (6); with no manifest re-judge (port reusing the claimed owner +
+    Dart conditions); not a target → `not_applied` with the reason (`now_healthy` shows no stop message and
+    sharing runs normally), nothing moved. (4) `transferRestartBegin`. (5) move → record keys → reset
+    shared keys → complete (T3 order). (6) record → `applied`, `quarantineId`=`restartId`. (7) release the
+    fence; T2 runs and yields `NotTransferred`. Re-judge before claim is a defect (the port would take the
+    owner and the claim would always refuse).
+  - **Quarantine — one manifest, one id (`restartId`)**, OWNER `TransferQuarantine`, manifest key set
+    unchanged, route `userRestart`, reason `user_confirmed_restart`, under
+    `no_backup/transfer-quarantine/<restartId>/` (a namespace native inventory already classifies; a
+    `campaign_control`-prefixed directory at the root is not allowed). Move order = `files` order: control
+    lineage → pin → creation records → shared family. `no_backup/` paths are allowed ONLY in a `userRestart`
+    manifest and ONLY these names: `campaign_control_v1.db` and `-wal`/`-shm`/`-journal`;
+    `campaign_control_recovery_v1.json` and `.new`/`.bak`; `campaign_control_v1.db*.corrupt.<op>`; every
+    name containing `.manifest.json` of the control quarantine (`campaign_control_v1.db.quarantine-<op>.manifest.json`);
+    `campaign_control_v1.db.stage-*`; `campaign_control_v1.db.publish-stage`/`.publish-journal`/
+    `.publish-journal.tmp`/`.publish-lock`; `native_origin_audit_v1.json` (the pin); left-over
+    `campaign_control_probe-*`; `creation-scope/<communityKey>.creation-record.json` (+`.tmp`/`.bak`, its
+    `origin` is the D228 adoption mark and moves with it) and `creation-scope/<communityKey>.control-recovery-program.json`;
+    then the shared family and shared catalog keys (raw values recorded, then reset, T-c). An unknown
+    `campaign_control*` name refuses begin. Never moved: `campaign_owner.lock`,
+    `community_attestation/sequence-*` and `runtime.lock` (counters only increase), `work_logs/`,
+    `androidx.work.workdb*`, every other `creation-scope/` key (the personal DB creation record stays
+    byte-identical), `sharing-restart/request.json`. Bytes are moved, never rewritten (an SQLite-unreadable
+    family included); each file's size and sha256 are in the manifest before the commit rename; a cut
+    resumes the same id.
+  - **Completion = the `userRestart` manifest is `complete`** and lists the control family
+    (`completeUserRestart`). New-install rule shared by `get()`, observe and the port:
+    `freshGenesisAllowed` = family absent ∧ journal/.new/.bak absent ∧ no root lineage name ∧ (pin absent
+    or all pin sources absent, or `completeUserRestart`). "Family absent + journal absent + pin history"
+    without a complete restart is NOT a fresh genesis on either entry point. The first `get()` after a
+    complete restart opens one new ledger; Dart's first open makes one new PREPARED creation record and one
+    new D (never the old D). No second genesis on resume.
+  - **T2 after a restart:** a complete `userRestart` manifest is this installation's own history, so T2(a)
+    is false (`NotTransferred`), also before the new shared genesis.
+  - **OWNER channel** (`com.fentanest.app_file_storage/files`, app-internal; exactly four new methods
+    `transferRestartEligibility`, `transferRestartClaim`, `transferRestartBegin`,
+    `transferSweepTemporaryCopies`, plus evidence version 2; NOT the control wire —
+    `args_recoverControl`/`recoveryReply`/business24 are unchanged): `transferRestartEligibility` () →
+    exactly {`verdict`, `reason`, `planPhase`, `planBound`}; `verdict` ∈ the four native targets
+    (`reset_without_workflow`, `unbound_damage`, `damaged_after_recovery`, `control_row_unreadable`),
+    `not_eligible`, `unreadable`; `reason` only with the last two; `planPhase` (journal phase wire) and
+    `planBound` (UUID or null) only with `recovery_in_progress`. `transferRestartBegin`
+    {`id`, `communityKey` (64 lower-case hex), `sharedFiles`} (native prepends lineage, pin and the
+    `communityKey` records; the existing `transferQuarantineBegin` is unchanged). `transferRestartClaim` ()
+    → null, or the typed error code `RESTART_CLAIM_REFUSED` with details = reason (`control_already_open`).
+    `transferEvidence` wire version 2: version-1 keys unchanged plus
+    `userRestart` = {`state` ∈ {`none`,`inProgress`,`complete`}, `id` (UUID or null)}; `quarantine` still
+    counts every manifest. Version 2 also carries `communityRows` = {`state` (its OWN reading, not a copy of
+    `sharedDbIncarnation.state`: `absent` = the original community.db is absent; `unreadable` = the copy,
+    the before/after sha256 check, open, quick_check or a row query failed; otherwise `present`),
+    `authorityTable` (bool), `authority` (every
+    row of `SELECT * FROM auth_authority WHERE id=1`, possibly zero or several, column names as SQLite gives
+    them; empty when the table is absent), `deletionPending` (every `{key, value}` of
+    `SELECT key, value FROM meta WHERE substr(key,1,17)='deletion_pending:'`)}, the last three null unless
+    `present`. They are read from the SAME cache copy and connection as `sharedDbIncarnation`; every value
+    is a typed envelope `{"t","v"}` with `t` ∈ {`int`,`text`,`null`,`real`,`blob`} from `Cursor.getType`
+    (blob `v` = standard base64 with padding). Native neither judges nor filters them; Dart decodes each
+    envelope to the type sqflite would return and interprets ONLY with the same pure functions its direct
+    reader uses (`authorityFromRows`, `deletionPendingFromMeta`); the official-account-change pending is
+    the same authority row (`phase=transitioning`, `transition_kind=officialScope`). If the list, sizes or
+    sha256 of the original `community.db`, `-wal`, `-journal` differ before and after the copy, BOTH
+    `sharedDbIncarnation` and `communityRows` are `unreadable` (size alone is not enough). Envelope parity
+    fixture, read by both the Kotlin and the Dart tests:
+    `packages/app_file_storage/test/fixtures/community_rows_envelope_v1.json` (fake rows only; Kotlin must
+    produce each `expected`, Dart's direct sqflite read must equal the decoded envelopes; `deletionPending`
+    order is not part of the contract). Raw rows never
+    reach diagnostics, logs or reports. Left-over `cacheDir/transfer-incarnation-*` copies are deleted when
+    the incarnation read starts and by the argument-less `transferSweepTemporaryCopies` (called by the
+    local data wipe). The community copy is never a source, quarantine or upload input. (The v4.4 snapshot
+    channels `transferRestartCommunitySnapshot`/`…Release` were withdrawn and do not exist.)
+  - **Relink:** the quarantined connection/session keys force the first registration after a restart to
+    be a takeover (`takeover=true`, server `superseded_previous=true`); the server's uploaded list becomes
+    `server_completed`, and the same report never makes a new server row. The phone owner record is not a
+    shared key and stays.
+  - **Open (contract owner choice, not decided here):** the control-wire form of the `recover()` refusal
+    while `requested` (design §7 Q9).
 
 ## 7. Ownership / first vertical evidence / no new control wire
 
@@ -608,8 +758,8 @@ after ACTIVATING/SQL activated → B resumes the SAME record with a new capabili
 CS20 successor op on an existing ACTIVATED slot only with programRef/verified B (F10).
 
 creation-scope-fixtures.json lists required actual artifact tests/executors and
-reference invariants ONLY,not a production reader or runtime verdict. Main60/scalar
-schema remain unchanged. Kill inspection-calls-id,receipt-only-fresh,install-ID-only-
+reference invariants ONLY,not a production reader or runtime verdict. Main60 (61 after E9:
+case61 is the F7 restart; CS fixtures unchanged)/scalar schema remain unchanged. Kill inspection-calls-id,receipt-only-fresh,install-ID-only-
 authority,missing-writer-default-absent,record-after-open,activate-after-bind,prepared-
 rollback,restore-external-enrollment and new-op-on-retry. Every missing physical
 adapter/cut is INCOMPLETE,not PASS. (F9) Each remainingGates item and each CS case not
@@ -622,4 +772,5 @@ private native-port composition/activation lease registration/release;exact SQL-
 parser/genesis write path;first-stage create→recorded file-identity interval;complete
 backup/import exclusion entry points;iOS identity/root/transfer support. Fix in their
 exclusive implementation files before claiming coverage. No new public $defs/RPC,
-key generation,source nonce,server protocol or numbered scenario is needed.
+key generation,source nonce,server protocol or numbered scenario is needed. (E9) F7 adds numbered
+case61 and OWNER-channel methods only; still no new public $defs/control RPC, key, nonce or server protocol.

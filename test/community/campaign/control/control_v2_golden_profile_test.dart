@@ -33,12 +33,12 @@ void main() {
   ControlV2SelectedProfile profile() =>
       ControlV2SelectedProfile.fromAssets(schema: schema, vectors: vectors);
   test(
-    'selected Android60 and iOS47 plus13 blockers stay separately assigned',
+    'selected Android61 and iOS47 plus14 blockers stay separately assigned (E9: case61)',
     () {
       final p = profile();
       final android = p.assignment(platform: 'android');
       final ios = p.assignment(platform: 'ios');
-      expect(android.runtimeIds, hasLength(60));
+      expect(android.runtimeIds, hasLength(61));
       expect(android.deferredIds, isEmpty);
       expect(ios.runtimeIds, hasLength(47));
       expect(ios.deferredIds, [
@@ -55,11 +55,12 @@ void main() {
         57,
         58,
         59,
+        61,
       ]);
       for (final pair in [
         ('native_only', 28, 24, 4),
         ('dart_only', 2, 3, 0),
-        ('dart_native', 30, 20, 9),
+        ('dart_native', 31, 20, 10),
       ]) {
         expect(
           p.assignment(platform: 'android', executor: pair.$1).runtimeIds,
@@ -100,7 +101,7 @@ void main() {
       final wire = report.toJson();
       expect(wire['notRun'], hasLength(47));
       final deferred = wire['deferred'] as List;
-      expect(deferred, hasLength(13));
+      expect(deferred, hasLength(14));
       expect(
         deferred.every(
           (c) =>
@@ -274,6 +275,7 @@ void main() {
         57,
         58,
         59,
+        61,
       ]);
       final report = ControlV2GoldenReport.pending(assignment);
       expect(

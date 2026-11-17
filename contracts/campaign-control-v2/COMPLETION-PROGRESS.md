@@ -3,7 +3,7 @@
 This P1/P2 correction supersedes item5 delivery/termination wording in4.5 only.
 Business24/client→native RPC12/native callback1 unchanged. Existing callback method
 completionProgress gains optional terminalResult;its ACK gains ResultReceived.
-All other old definitions/numbered60/key vectors/catalog68 remain unchanged.
+All other old definitions/numbered60/key vectors/catalog68 remain unchanged. [E9: +case61, see CREATION-SCOPE F7]
 L1 engine/source-loss disposition remains UNRESOLVED;no new orphan recovery. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
 
 ## Binding / first arming / ownership of scheduling

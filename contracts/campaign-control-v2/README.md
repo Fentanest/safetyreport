@@ -1,4 +1,4 @@
-> **Current: optlink-4.9.1 FROZEN, corrections E1–E8** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8):
+> **Current: optlink-4.9.1 FROZEN, corrections E1–E9** (`x-reviewStatus` FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E9):
 > E1 (after freeze): the CREATION-SCOPE §6 secure-storage readiness sentence now matches the D256 review P1 fix —
 > "undecryptable" only on deterministic evidence, otherwise retry-only.
 > E2: the user-chosen escape after a persisting not-established failure (re-checked at the moment of the choice; counter in noBackup), and the prefs classification of the F6/D256 call sites.
@@ -8,6 +8,7 @@
 > E6: the error enum gains `BootstrapRequired` — native's refusal of ordinary get/status while a never-bound or recovery-pending family waits for approval; not retried, the caller proceeds with recoverControl observe (native behavior since the recovery lane).
 > E7 (D270): D228 approval evidence takes `legacyIntakeId` = `adoptionOperationId` (the adoption record's operation) and `creationScopeId` = the record's installation ID from the F2 adoption boundary.
 > E8 (D271): the D228 adoption's final source phase is `published` (the PUBLISHED adoption record), not `activated`: native opens ordinary use only after that approval, and the ordinary bootstrap then activates the record and makes the first bind.
+> E9 (D274/D303/D305): the user-confirmed sharing restart (CREATION-SCOPE §6 F7) — the only exit for a stopped shared state that phone records cannot recover: five proven target verdicts, zero automatic restarts, an OWNER no-backup confirmation record, a cold-start main() step (claim, then re-judge), one `userRestart` quarantine of the whole lineage, the pin exception to Q3, and app-internal OWNER-channel methods (four new methods) and evidence v2 `userRestart`/`communityRows`, whose envelope fixture is `packages/app_file_storage/test/fixtures/community_rows_envelope_v1.json` (control wire unchanged). New case61; case50 step 2 is marked "no original exchange workflow on Android (D274)" with its expected values unchanged; case57's four receipt-sourced faults run on dart_native (supplement `case57-receipt-sources`), its nine faults and expected values unchanged. Cases 42/45/47/57 keep fresh 0 (no user confirmation).
 > D247 limits the F6 T2(a) DECISIVE set to non-transferable stores (noBackup, AndroidKeyStore); transferable
 > native shared state (`community_native_work`, `attestation_spike`) joins the transferred shared family
 > (CREATION-SCOPE §6, catalog `creationScope49.transferBoundary`). D248 also counts the shared catalog
@@ -36,7 +37,7 @@
 
 **D221 Android automatic cold recovery; D228 case59 first-binding exception; D227
 iOS execution deferred. Business24 / channel12, old definitions/examples/cases1–45
-unchanged. Android60 actual assignments; iOS47 actual +13 DEFERRED_IOS blockers.**
+unchanged. Android61 actual assignments; iOS47 actual +14 DEFERRED_IOS blockers (E9: case61).**
 No pending user policy/default exists. schema.x-policyDecisions and golden.policyDecisions
 are the same selected source. Implement the frozen inputs, not earlier draft choices.
 
@@ -240,7 +241,9 @@ Unselected phones access/bootstrap/control-file0, even if a corrupt control file
 exists. Selected-phone control Fault must not become a global personal login/
 collection/notification failure. Preserve the original file family, checked backup/
 manifest and pending facts. No open-family move, hot reset, unknown fresh ledger,
-new incarnation/sequence, fabricated auth Stable or upload ACK. Unknown reset target,
+new incarnation/sequence, fabricated auth Stable or upload ACK (E9: the CREATION-SCOPE F7
+restart is none of these — it moves a closed family under the cold owner only after the user's
+confirmation, and opens a new ledger only after a complete quarantine). Unknown reset target,
 community/auth damage and unsupported schema remain explained Fault with bytes intact.
 Protected destructive/related account work is not permitted without its protection.
 Source/close/rename/fsync/manifest failure must preserve uncertainty and original data.
@@ -249,7 +252,8 @@ An old receipt/process death does not prove a shared HTTP was never received.
 D221 requires verified control-only Android cold recovery in this release. Its
 exact lifecycle and selected policies are below. Cases42/45 retain their original
 unprovable-continuity/failure preservation assertions; success is tested separately.
-Unknown/corrupt states remain fail-closed except the narrowly selected D228 case59.
+Unknown/corrupt states remain fail-closed except the narrowly selected D228 case59
+and the user-confirmed restart of CREATION-SCOPE F7 (E9, case61).
 
 Cases30–45 specify the correction. They are executable transition inputs, not runtime
 results; missing adapters report NOT_IMPLEMENTED. Each platform executes A/B/C and
@@ -327,12 +331,12 @@ path/content/hash. No implicit 206 diagnostics. Existing normal D works without 
 
 ## D227 iOS B — selected execution/release profile
 
-iOS46–53/55–59 are13 exact DEFERRED_IOS, NOT_IMPLEMENTED and iOS release blockers.
+iOS46–53/55–59/61 are14 exact DEFERRED_IOS, NOT_IMPLEMENTED and iOS release blockers (E9: +61).
 They are not PASS/skips/NOT_APPLICABLE. Android PASS is never copied. iOS54 now runs
 healthy→idle, corrupt→deferred/deferred_ios, unselected→control0/personal success;
 non-observe recovery actions reject Unsupported before candidate/approval. Its DTO/
 plugin and simulator SDK/module compile tests are required now. Case60 and original45
-remain actual assignments. iOS counts24 native/3 Dart/20 integration=47 executed plus13
+remain actual assignments. iOS counts24 native/3 Dart/20 integration=47 executed plus14
 deferred; iOS release must reject outstanding blockers. No new scheduler/Integrity.
 
 The existing iOS store already fsyncs stage then renames: owner-only/empty/partial
@@ -344,7 +348,7 @@ safe first creation. See EXECUTORS for exact case owners and build evidence.
 The implementation assignment report is DESIGN-OPTLINK-CONTROL-barrier-fix-assignments.md:
 OWNER creator/strict source; UPLOAD pure read validation; CONTROL Dart source/program/
 DTO/runner; Kotlin native storage/key read; FLOW factory/UI; iOS minimal DTO/build now
-and13 execution obligations before iOS release. First vertical path is unselected
+and14 (E9: +61) execution obligations before iOS release. First vertical path is unselected
 personal creation→later choice plus creation crash, then control-only46 and pending.
 
 ## optlink-4.1 execution/source correction
@@ -359,7 +363,7 @@ case29 step5 is native_only; integration complete needs both fixed-source eviden
 sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use returned
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
 verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
-and old core definitions/examples/first45 objects remain; four actions unchanged.
+and old core definitions/examples/first45 objects remain; four actions unchanged. [E9: +case61, see CREATION-SCOPE F7]
 
 ## optlink-4.4 original unassigned cancellation
 
@@ -371,7 +375,7 @@ real collector join/finish may close. No sequence/business result/grant/new endp
 Native stopAdmission(deadline/onStopped) may precede alive Dart cleanup;ordinary work
 stage stays closed. Assigned/result-won uses original handle cleanup/consume/ACK.
 Reply loss retries exact ticket/phase;unknown is not local success. Business24/channel12,
-original60/key/coverage unchanged. Swift lifetime cleanup is actual,not D227-deferred.
+original60/key/coverage unchanged. Swift lifetime cleanup is actual,not D227-deferred. [E9: +case61, see CREATION-SCOPE F7]
 
 ## optlink-4.5 original terminal cleanup confirmation
 
@@ -381,7 +385,7 @@ original authenticated end/finish→Ended or applicable abandon/actualTxnEnd/clo
 →Closed confirmation in execute tx,then original receipt/cleanup refs clear via ACK.
 Native-only originalEndConfirmed/originalCloseConfirmed,false/unknown until that event.
 Foreign is not successful cleanup. ProcessGone/reset fence and L1 remain separate.
-See CORRECTION-45.md item4 and mandatory supplement;wire definitions/case60 unchanged.
+See CORRECTION-45.md item4 and mandatory supplement;wire definitions/case60 unchanged. [E9: +case61, see CREATION-SCOPE F7]
 
 ## optlink-4.6 item5 P1/P2 precedence
 
@@ -403,7 +407,7 @@ storage lease admitted BEFORE first I/O (optional `controlBootstrap` on existing
 dbConnect/dbBorrow, first admit proven on the same engine's BinaryMessenger identity).
 Native DetachedBootstrapDrained CAS-removes it after real release; B continues in the same
 process/epochs and waits through ONE wake-only lifecycle method awaitBootstrapAvailability
-(channel 12→13, business24/case60 unchanged; control wire0 was never the goal). Source-lost
+(channel 12→13, business24/case60 unchanged [E9: +case61, see CREATION-SCOPE F7]; control wire0 was never the goal). Source-lost
 root disposition needs positive bootstrap coverage (rows0 is not sufficient); L1 closes
 under it with D240's optional signed ticket `purpose:"bootstrap"` (narrows stage to the
 three bootstrap methods; absent=UNKNOWN; old signed bytes unchanged). The waiter carries a
