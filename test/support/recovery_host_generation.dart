@@ -30,6 +30,9 @@ final class RecoveryHostGeneration {
   static Future<RecoveryHostGeneration> start(
     Directory directory, {
     String variable = 'SR_CONTROL_RECOVERY_HOST',
+
+    /// Extra process environment (e.g. the host's own `SR_RECOVERY_CUT` seam name, plan §7.2).
+    Map<String, String>? environment,
   }) async {
     final executable = Platform.environment[variable];
     if (executable == null || !File(executable).existsSync()) {
@@ -37,7 +40,9 @@ final class RecoveryHostGeneration {
     }
     if (!directory.existsSync()) throw StateError('recovery_host_dir_missing');
     return RecoveryHostGeneration._(
-      await Process.start(executable, [directory.path]),
+      await Process.start(executable, [
+        directory.path,
+      ], environment: environment),
       directory,
     );
   }

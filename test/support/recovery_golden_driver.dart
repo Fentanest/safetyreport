@@ -83,12 +83,9 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
       RecoveryGoldenGap.flowTypedStates,
   'recovery_run_selected_typed_phase_transitions':
       RecoveryGoldenGap.flowTypedStates,
-  'recovery_personal_draft_append_during_snapshot_and_final_check':
-      RecoveryGoldenGap.nativeRecoveryPath,
-  'recovery_change_source_or_drop_lease_before_approval':
-      RecoveryGoldenGap.nativeRecoveryPath,
-  'recovery_reenter_original_source_current_validation':
-      RecoveryGoldenGap.nativeRecoveryPath,
+  'recovery_personal_draft_append_during_snapshot_and_final_check': null,
+  'recovery_change_source_or_drop_lease_before_approval': null,
+  'recovery_reenter_original_source_current_validation': null,
 };
 
 const _installId = '99999999-9999-4999-8999-999999999946';
@@ -130,6 +127,10 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   )?
   beforePendingResolved;
   bool sharingActive = true;
+
+  /// Runs after each recoverControl reply reached the app (e.g. while the source holds its snapshot).
+  Future<void> Function(String action, Map<Object?, Object?> reply)?
+  afterRecoveryReply;
   String? _d;
   String? _originalEpoch;
   Map<String, Object?>? _before;
@@ -260,6 +261,12 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'recovery_approve_then_existing_normal_resume' => _approveThenResume(),
       'recovery_original_source_chain_vs_foreign_normal_work' =>
         _chainVsForeign((args['illegalSameConsumer'] as List).cast<String>()),
+      'recovery_personal_draft_append_during_snapshot_and_final_check' =>
+        _draftAppendDuringCheck(),
+      'recovery_change_source_or_drop_lease_before_approval' =>
+        _sourceChangeMatrix((args['faults'] as List).cast<String>()),
+      'recovery_reenter_original_source_current_validation' =>
+        _reenterAfterCut(),
       'recovery_inject_source_fault_matrix' => _faultMatrix(
         (args['faults'] as List).cast<String>(),
       ),
@@ -271,9 +278,18 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   /// the product registration (registerM1fAuthProduct) wired to that host.
   Future<T> _generation<T>(
     Future<T> Function(RecoveryHostGeneration host, RecoveryGoldenWire wire)
-    body,
-  ) async {
-    final host = await RecoveryHostGeneration.start(directory);
+    body, {
+    String? cut,
+  }) async {
+    final host = await RecoveryHostGeneration.start(
+      directory,
+      environment: cut == null
+          ? null
+          : {
+              'SR_RECOVERY_CUT': cut,
+              'SR_RECOVERY_CUT_OUT': '${root.path}/cut-$cut.json',
+            },
+    );
     final wire = RecoveryGoldenWire();
     OwnershipBroker.resetEngineForTest();
     AuthCommitFenceBindings.sessionTransitions = null;
@@ -289,6 +305,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       if (method == 'recoverControl' && reply != null) {
         wire.recoveryReplies.add(reply);
         wire.notices.add(args['action'] as String);
+        await afterRecoveryReply?.call(args['action'] as String, reply);
         if (args['action'] == 'sourceVerified' &&
             reply['phase'] == 'awaiting_pending') {
           await _probeNormalAdmission(host, wire);
@@ -321,20 +338,13 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     RecoveryHostGeneration host,
     RecoveryGoldenWire wire,
   ) async {
-    final probe = CampaignControlClient(
-      host.invoke,
-      newRequestId: controlV2NewNonce,
-      broker: OwnershipBroker(),
-    );
-    try {
-      final ran = await ControlExecutor(
-        control: probe,
-        newRequestId: controlV2NewNonce,
-        broker: probe.broker,
-      ).withDriver<void>(dbUuid: _d!, body: (_, _) async {});
-      if (ran.didRun) wire.normalBeforeApproval++;
-    } on ControlError catch (error) {
-      wire.probeRefusals.add(error.code);
+    final code = await _attempt(host.invoke, 'enterOrCoalesceDriver', {
+      'dbUuid': _d!,
+    }, controlV2NewNonce());
+    if (_grants.contains(code)) {
+      wire.normalBeforeApproval++;
+    } else {
+      wire.probeRefusals.add(code);
     }
   }
 
@@ -490,7 +500,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   }
 
   /// A new app process entered the way the app starts: AuthProductLifecycle.start with the session reader.
-  Future<(Object?, RecoveryGoldenWire)> _startProduct() =>
+  Future<(Object?, RecoveryGoldenWire)> _startProduct({String? cut}) =>
       _generation((host, wire) async {
         try {
           await AuthProductLifecycle.start(
@@ -504,7 +514,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         } catch (error) {
           return (error, wire);
         }
-      });
+      }, cut: cut);
 
   /// Case 49 step 2: the original pending is finished inside the recovery gate, then approval.
   Future<Map<String, Object?>> _finishAuthPending() async {
@@ -909,6 +919,246 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       if ('$error'.contains('no such table')) return null;
       rethrow;
     }
+  }
+
+  /// A coherent remote-unknown original (case 52 setup) without the cold restart.
+  Future<void> _frozenOriginal() async {
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    final body = _frozenBody = await _signedBatch();
+    final scope = v3Hash(production.issued().sessionId);
+    final setup = await RecoveryHostGeneration.start(directory);
+    try {
+      await setup.command({
+        'op': 'import_existing_public_key',
+        'publicKeyJwk': _fixtureJwk(),
+      });
+      for (var i = 0; i < 20; i++) {
+        await setup.command({'op': 'allocate_sequence', 'scopeHash': scope});
+      }
+    } finally {
+      await setup.close();
+    }
+    await _community((db) async {
+      final state = SqlV3State(db, 'original-scope');
+      await state.initialize();
+      await state.write(
+        'batch:${(body['events'] as List).first['event_id']}',
+        body,
+      );
+    });
+  }
+
+  Future<void> _community(Future<void> Function(Database db) body) async {
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    try {
+      await body(db);
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// Case 56 step 1: (a) while the source holds its snapshot (first native sequence read), a personal unsigned
+  /// draft is appended — recovery must neither block it nor restart/refuse for it; (b) on another original, an
+  /// existing frozen request is changed at the same point — that change must not be accepted.
+  Future<Map<String, Object?>> _draftAppendDuringCheck() async {
+    await reset(const {});
+    await _frozenOriginal();
+    var appended = false;
+    Object? appendError;
+    afterRecoveryReply = (action, reply) async {
+      if (action != 'inspectSequence' || appended || appendError != null) {
+        return;
+      }
+      try {
+        // A personal capture with no active sharing context, in the production writer's column set
+        // (community_capture.dart source_journal insert): unsigned, unreferenced by any frozen request.
+        await _community((db) async {
+          final dataset = (await db.query(
+            'meta',
+            where: 'key=?',
+            whereArgs: ['local_dataset_id'],
+          )).single['value'];
+          await db.insert('source_journal', {
+            'event_id': controlV2NewNonce(),
+            'project_namespace': 'personal',
+            'local_dataset_id': dataset,
+            'source_report_id': 'd221-report',
+            'source_revision': 900001,
+            'event_type': 'upsert',
+            'captured_at': DateTime.utc(2026, 11, 17).toIso8601String(),
+            'capture_trigger': 'sync',
+            'schema_version': 1,
+            'parser_version': 'd221',
+            'payload_json': '{}',
+            'payload_sha256': '0' * 64,
+            'eligible': 0,
+            'personal_save_state': 'pending',
+            'blocked_reason': 'no_active_context',
+          });
+        });
+        appended = true;
+      } catch (error) {
+        appendError = error;
+      }
+    };
+    final (failA, wireA) = await _startProduct();
+    afterRecoveryReply = null;
+    final approvedA = wireA.recoveryReplies.any(
+      (r) => r['state'] == 'recovered' && r['phase'] == 'approved',
+    );
+
+    await reset(const {});
+    await _frozenOriginal();
+    var mutated = false;
+    afterRecoveryReply = (action, reply) async {
+      if (action != 'inspectSequence' || mutated) return;
+      await _community((db) async {
+        final state = SqlV3State(db, 'original-scope');
+        final id = (_frozenBody!['events'] as List).first['event_id'];
+        await state.write('batch:$id', {
+          ...(await state.read('batch:$id'))!,
+          'sequence': 13,
+        });
+      });
+      mutated = true;
+    };
+    final (failB, wireB) = await _startProduct();
+    afterRecoveryReply = null;
+    return {
+      'personalDraftAppendSucceeded': appended,
+      'normalGrantBeforeApprovalCount':
+          wireA.normalBeforeApproval + wireB.normalBeforeApproval,
+      'inventoryRestartFromDraftOnlyCount': appended && approvedA ? 0 : 1,
+      'existingFrozenMutationAcceptedCount': mutated
+          ? wireB.recoveryReplies.where((r) => r['state'] == 'recovered').length
+          : 1,
+      'failureA': _describe(failA),
+      'appendError': appendError?.toString(),
+      'failureB': _describe(failB),
+    };
+  }
+
+  /// Case 56 step 2 variants on their own scenarios. `lease_lost` needs the app's storage bridge to hold the
+  /// controlRecoverySource lease against the actual native, which the host Dart cannot route.
+  static const unsupportedSourceChanges = {
+    'lease_lost':
+        'the host Dart does not route DatabaseStorage through the host storage plugin, so the source cannot hold '
+        'a real controlRecoverySource lease to lose (lease covered by O1 ControlRecoverySourceLeaseTest, K1b '
+        'RecoverySourceGateRebindTest, recovery_source_io_scope_test)',
+  };
+
+  Future<Map<String, Object?>> _sourceChangeMatrix(List<String> faults) async {
+    final missing = faults.where(unsupportedSourceChanges.containsKey);
+    if (missing.isNotEmpty) {
+      throw ControlV2GoldenNotImplemented(
+        'recovery_change_source_or_drop_lease_before_approval(${missing.join(',')})',
+        RecoveryGoldenGap.actualSourceConstruction,
+      );
+    }
+    var premature = 0;
+    for (final f in faults) {
+      premature +=
+          (await sourceChangeVariant(f))['prematureNormalGrantCount'] as int;
+    }
+    return {'prematureNormalGrantCount': premature};
+  }
+
+  /// One case 56 step 2 variant on a fresh control-only original. Ordinary work is probed inside the gate and,
+  /// after the interruption, in the next process before the app runs.
+  Future<Map<String, Object?>> sourceChangeVariant(String fault) async {
+    if (unsupportedSourceChanges.containsKey(fault)) {
+      throw ControlV2GoldenNotImplemented(
+        'recovery_change_source_or_drop_lease_before_approval($fault)',
+        RecoveryGoldenGap.actualSourceConstruction,
+      );
+    }
+    await reset(const {});
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    var premature = 0;
+    Object? failure;
+    switch (fault) {
+      case 'source_revision_change':
+        // Between the two notices an original auth pending appears: the program the source verified is no
+        // longer the current original.
+        afterRecoveryReply = (action, reply) async {
+          if (action != 'sourceVerified') return;
+          await _seedAuthPending(descriptor: _loginDescriptor());
+        };
+        final (f, wire) = await _startProduct();
+        afterRecoveryReply = null;
+        failure = f;
+        premature += wire.normalBeforeApproval;
+        premature += wire.recoveryReplies
+            .where((r) => r['state'] == 'recovered')
+            .length;
+      case 'crash_between_approval_commits':
+        final (f, wire) = await _startProduct(
+          cut: 'approval_candidate_committed',
+        );
+        failure = f;
+        premature += wire.normalBeforeApproval;
+        _cutReached = File(
+          '${root.path}/cut-approval_candidate_committed.json',
+        ).existsSync();
+      default:
+        throw ArgumentError.value(fault, 'fault');
+    }
+    premature += await _probeNextProcess();
+    return {
+      'prematureNormalGrantCount': premature,
+      'failure': _describe(failure),
+      'cutReached': _cutReached,
+    };
+  }
+
+  bool _cutReached = false;
+
+  /// A new process before the app runs: ordinary status and ordinary work under its own consumer.
+  Future<int> _probeNextProcess() async {
+    final host = await RecoveryHostGeneration.start(directory);
+    try {
+      final status = await host.invoke('status', {'protocol': 2});
+      final code = await _attempt(host.invoke, 'enterOrCoalesceDriver', {
+        'dbUuid': _d,
+      }, controlV2NewNonce());
+      return (status?['code'] == 'Ready' ? 1 : 0) +
+          (_grants.contains(code) ? 1 : 0);
+    } finally {
+      await host.close();
+    }
+  }
+
+  /// Case 56 step 3: after the cut between the two approval commits, the next app start validates the CURRENT
+  /// source again (a new sourceVerified in this process) before any approval it reports.
+  Future<Map<String, Object?>> _reenterAfterCut() async {
+    if (!_cutReached) throw StateError('step_2_crash_variant_first');
+    final authBefore = jsonEncode(await _authorityRowOrNull());
+    final (failure, wire) = await _startProduct();
+    var validated = false, unchecked = 0;
+    for (var i = 0; i < wire.notices.length; i++) {
+      if (wire.notices[i] == 'sourceVerified') validated = true;
+      if (wire.recoveryReplies[i]['state'] == 'recovered' && !validated) {
+        unchecked++;
+      }
+    }
+    final approved = wire.recoveryReplies.any(
+      (r) => r['state'] == 'recovered' && r['phase'] == 'approved',
+    );
+    return {
+      'sourceRevalidated': validated && approved,
+      'pendingOperationIdChangedCount':
+          jsonEncode(await _authorityRowOrNull()) == authBefore ? 0 : 1,
+      'uncheckedCachedSuccessCount': unchecked,
+      'failure': _describe(failure),
+      'recoveryWire': [
+        for (var i = 0; i < wire.notices.length; i++)
+          '${wire.notices[i]}->${wire.recoveryReplies[i]['state']}/${wire.recoveryReplies[i]['phase']}/${wire.recoveryReplies[i]['reason']}',
+      ],
+    };
   }
 
   /// Case 47 variants this driver can build from actual original sources. The other contract variants have no

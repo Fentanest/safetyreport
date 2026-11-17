@@ -109,4 +109,43 @@ void main() {
       expectGolden(actual, want, 'case47 $fault');
     }, timeout: const Timeout(Duration(minutes: 3)));
   }
+
+  // case 56 step 2 per variant (and step 3 after the approval-commit cut), against the golden steps.
+  final c56 = (scenario(56)['steps'] as List).cast<Map>();
+  final change = c56[1], reenter = c56[2];
+  for (final fault
+      in ((change['args'] as Map)['faults'] as List).cast<String>()) {
+    test('case56 variant $fault', () async {
+      if (notRun()) return;
+      final driver = AndroidRecoveryGoldenDriver();
+      addTearDown(driver.dispose);
+      final Map<String, Object?> actual;
+      try {
+        actual = await driver.sourceChangeVariant(fault);
+      } on ControlV2GoldenNotImplemented catch (gap) {
+        markTestSkipped(
+          'NOT_IMPLEMENTED: $gap — '
+          '${AndroidRecoveryGoldenDriver.unsupportedSourceChanges[fault]}',
+        );
+        return;
+      }
+      expectGolden(actual, change['expect'] as Map, 'case56 $fault');
+      if (fault == 'crash_between_approval_commits') {
+        expect(
+          actual['cutReached'],
+          isTrue,
+          reason: 'the host really halted at the seam',
+        );
+        final again = await driver.act(
+          reenter['action'] as String,
+          (reenter['args'] as Map).cast<String, dynamic>(),
+        );
+        expectGolden(
+          again,
+          reenter['expect'] as Map,
+          'case56 ${reenter['action']}',
+        );
+      }
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
 }
