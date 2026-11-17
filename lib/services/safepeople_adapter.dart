@@ -457,6 +457,18 @@ List<Map<String, dynamic>> supplementAttachmentFiles(
     final row = rounds[number]!;
     final names = row['splmntCFilesArr'], urls = row['splmntUrlRfilesArr'];
     if (names == null && urls == null) continue;
+    // 첨부가 없는 회차: 공식 앱용 응답은 이름 배열 키를 빼고 주소를 빈 배열로 준다
+    // (2026-11-17 S20 실측 42회차: 이름 배열·이름 문자열 3개 모두 없음, 주소 []).
+    // 이름이 어디에도 없을 때만 첨부 없음이다. 이름 문자열이 남아 있는데 배열이 없거나,
+    // 주소가 있는데 이름이 없으면 아래에서 그대로 불일치로 거절한다.
+    if (names == null &&
+        urls is List &&
+        urls.isEmpty &&
+        _text(row['splmntCFiles']).isEmpty &&
+        _text(row['splmntCFilesView']).isEmpty &&
+        _text(row['splmntCRFiles']).isEmpty) {
+      continue;
+    }
     if (names is! List || urls is! List) _fail('native_attachment_mismatch');
     // 보존 기간이 지난 파일은 이름만 남아 있어도 주소가 없으면 표시하지 않는다.
     if (urls.isEmpty) continue;

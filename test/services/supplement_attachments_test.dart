@@ -146,6 +146,92 @@ void main() {
     expect(parse(e).supplementPhotos, '');
     expect(parse(e).supplementFiles, '');
   });
+  // 공식 앱용 응답의 "첨부 없는 보완 회차" 모양(2026-11-17 S20 실측): 이름 배열 키가 없고,
+  // 이름 문자열 3개가 null, 주소는 빈 배열. 값은 합성이고 모양만 같다.
+  Map<String, dynamic> noAttachmentRound(int number) => {
+    'splmntDmndNo': number,
+    'splmntUrlRfilesArr': <String>[],
+    'splmntCFiles': null,
+    'splmntCFilesView': null,
+    'splmntCRFiles': null,
+  };
+  List splmnt(Map<String, dynamic> e) =>
+      ((e['native'] as Map)['detail'] as Map)['splmntList'] as List;
+  void setRounds(Map<String, dynamic> e, List<Object?> rounds) =>
+      ((e['native'] as Map)['detail'] as Map)['splmntList'] = <Object?>[
+        ...rounds,
+      ];
+
+  test('a supplement round with no attachments at all is read as no files', () {
+    final only = envelope();
+    setRounds(only, [noAttachmentRound(1)]);
+    expect(supplementAttachmentFiles(only), isEmpty);
+    final r = parse(only);
+    expect(r.supplementPhotos, '');
+    expect(r.supplementFiles, '');
+    final reparsed = DbOptimize.parseStoredResult(
+      'synthetic',
+      only['result'] as Map<String, dynamic>,
+      envelope: only,
+    );
+    expect(reparsed, isNotNull);
+    expect(reparsed!.supplementFiles, '');
+
+    // Other rounds of the same report keep their files exactly as before.
+    final mixed = envelope();
+    final expected = parse(envelope());
+    setRounds(mixed, [...splmnt(mixed), noAttachmentRound(4)]);
+    final m = parse(mixed);
+    expect(m.supplementPhotos, expected.supplementPhotos);
+    expect(m.supplementFiles, expected.supplementFiles);
+  });
+
+  test('missing name array is still rejected whenever a name or address exists', () {
+    for (final key in ['splmntCFiles', 'splmntCFilesView', 'splmntCRFiles']) {
+      final e = envelope();
+      setRounds(e, [noAttachmentRound(1)..[key] = 'synthetic-name.jpg']);
+      expect(
+        () => parse(e),
+        throwsA(isA<NativeCompatibilityException>()),
+        reason: 'name only in $key',
+      );
+    }
+    final withAddress = envelope();
+    setRounds(withAddress, [
+      noAttachmentRound(1)..['splmntUrlRfilesArr'] = [url('x.jpg')],
+    ]);
+    expect(
+      () => parse(withAddress),
+      throwsA(isA<NativeCompatibilityException>()),
+    );
+  });
+
+  test('count mismatch and non-list values stay rejected', () {
+    final counts = envelope();
+    (splmnt(counts).first as Map)['splmntCFilesArr'] = ['later.png', 'b.jpg'];
+    expect(() => parse(counts), throwsA(isA<NativeCompatibilityException>()));
+    final textNames = envelope();
+    (splmnt(textNames).first as Map)['splmntCFilesArr'] = 'later.png';
+    expect(
+      () => parse(textNames),
+      throwsA(isA<NativeCompatibilityException>()),
+    );
+    final textUrls = envelope();
+    (splmnt(textUrls).first as Map)['splmntUrlRfilesArr'] = url('later.png');
+    expect(
+      () => parse(textUrls),
+      throwsA(isA<NativeCompatibilityException>()),
+    );
+    final emptyNamesKept = envelope();
+    setRounds(emptyNamesKept, [
+      noAttachmentRound(1)..['splmntUrlRfilesArr'] = 'not-a-list',
+    ]);
+    expect(
+      () => parse(emptyNamesKept),
+      throwsA(isA<NativeCompatibilityException>()),
+    );
+  });
+
   test('ambiguous pair or foreign report fails explicitly', () {
     final e = envelope();
     final h =

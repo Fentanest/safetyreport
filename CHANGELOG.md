@@ -1,3 +1,9 @@
+## 2026-11-17 — 첨부 없는 보완 회차가 있는 신고가 저장되지 않던 문제
+
+- 원인: 공식 앱용 응답은 첨부가 없는 보완 회차에서 이름 배열(`splmntCFilesArr`) 키를 빼고 주소 배열을 빈 배열로 준다(이름 문자열 `splmntCFiles`·`splmntCFilesView`·`splmntCRFiles`도 비어 있음). 저장 단계의 보완 첨부 읽기(`supplementAttachmentFiles`)가 "이름·주소 둘 다 없음"만 첨부 없음으로 보고 이 모양을 첨부 불일치로 거절해, 해당 신고가 동기화마다 "신고 상세를 확인하지 못했어요"로 실패하고 저장되지 않았다(S20 실측 42건, 2.7.4부터). 가져오기 단계 검사는 이 모양을 통과시켜 포털 보강도 없었다.
+- 수리: 이름 배열이 없고 이름 문자열 3개가 모두 비어 있으며 주소가 빈 배열일 때만 그 회차를 "첨부 없음"으로 본다. 이름 문자열이 남아 있는데 배열이 없거나, 주소가 있는데 이름이 없거나, 개수가 다르거나, 목록이 아닌 값은 그대로 거절한다. 저장 원본(raw)과 공유 관찰값은 바뀌지 않는다.
+- 시험: 실제 모양의 합성 fixture로 파싱·재파싱(`DbOptimize.parseStoredResult`)·동기화 저장 경로(`captureAndSaveDetail`, 실제 개인 DB)까지 저장되고 보완 첨부 칸이 빈 값인지, 거절이 남아야 하는 모양 각각(이름 문자열만 있음 ×3, 주소만 있음, 개수 다름, 이름·주소가 목록이 아님)을 단언한다. 수리를 빼면 받아들이는 시험 2건이 실패하고, 이름 문자열 검사를 빼면 거절 시험이 실패한다.
+
 ## 2026-11-17 — 2.7.6 내부 시험 빌드 프로필(preview-internal, D291)과 INT14 검사 등록
 
 - `build-apk.yml`에 `preview-internal` 프로필을 더했다: 출시와 같은 코드(운영 flavor·`lib/main.dart`·같은 dart-define, 실제 안전신문고 로그인, 운영 저장소 경로)에 커뮤니티 서버 주소·공개 키만 staging 값을 넣어 Play 내부 테스트 트랙에 올린다. 허용 브랜치·versionName은 `tool/preview_internal_policy.json` 한 곳(`staging_internal_policy.py --profile preview-internal`)이 정한다. `alpha`·`staging-internal`의 동작은 바꾸지 않았다(alpha 업로드 조건은 `!= staging-internal`에서 `== alpha`로 써서 새 프로필이 alpha로 가지 않게 했다).
