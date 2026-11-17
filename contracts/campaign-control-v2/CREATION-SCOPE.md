@@ -484,7 +484,18 @@ prefs keep transferring as today (no contract change).
   quarantine manifests), OWNER creation record family, attestation sequence family and shared native
   work state — was all successfully read Absent, or (b) the C row holds (installation/managed
   target/op identity mismatch) and the native ledger is never-bound (a successfully-read absent
-  ledger counts as never-bound) with no pending/in-flight operation. (D247, optlink-4.9.1) The DECISIVE
+  ledger counts as never-bound) with no pending/in-flight operation. (E9-2, who reads; the meaning above
+  is unchanged) Dart judges the C row from the transferred store's `creationReceipt` (evidence v2
+  `communityRows`) with its existing receipt/record/installation-ID readers; native/OWNER sends no C-row
+  value. (E9-2, review RV-F6-CROW) The C row is `present` only on three successful strict reads: the
+  receipt is v2 with a UUID `installationId`, AND either the strictly-read current installation ID is
+  Present and differs (F1), or it is read Absent while the strictly-read OWNER creation record of the
+  same store is also Absent — a v2 receipt exists on a phone only together with the ID and the record
+  (F1: "SQL-v2 written at genesis with the ID Present at that time"; both are noBackup and never move
+  with a transfer), so such a receipt cannot come from this installation. Any of the three reads
+  unreadable/malformed → `unreadable` (never Absent). `absent`: same ID with the matching record; same
+  ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
+  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (D247, optlink-4.9.1) The DECISIVE
   set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); its shared native work
   state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
   native shared state — `community_native_work` prefs and `attestation_spike` files/prefs — belongs to the
@@ -550,7 +561,9 @@ prefs keep transferring as today (no contract change).
   D245) are governed only by T4.
 - T4 Personal account-change catalog rows (official_account_change_phase/restart/pending,
   .exchange*) present at T2 are never silently reset; OWNER-defined explained state. Personal reports
-  are never quarantined.
+  are never quarantined. (E9-2, who reads; meaning unchanged) Dart reads these rows with its existing
+  personal readers (inspection `personalPending`/`personalRestart`/`personalPhase`/`fileExchange`);
+  evidence v2 carries no `personalAccountChange` value.
 - D244 boundary: a same-phone upgrade user holds the native control row in no-backup (never moved
   by D2D) with its first-open `legacyRowFingerprint`; that is never T2(a), and a pre-4.9 local DB
   without receipt is never the C row of T2(b). Such input stays on the D244/D246/D228/§5 rows. Only
@@ -599,7 +612,8 @@ prefs keep transferring as today (no contract change).
     `transfer_in_progress`, `personal_account_change` (T4 rows are never silently reset),
     `deletion_pending` (finish the existing deletion re-request first, then offer), `shared_store_unreadable`,
     `official_scope_pending`, `kakao_unlinked` (D298 check runs BEFORE quarantine; "unknown" is retried once),
-    `not_android` (D227). Space shortage or a concurrent write is never turned into "record unreadable".
+    `not_android` (D227); Dart also sets `port_reply_malformed` (port reply unreadable) and, at the
+    re-judge, `source_reason_changed`. Space shortage or a concurrent write is never turned into "record unreadable".
   - **Verdict port rules:** runs inside the `CampaignControl` monitor. If this process holds an open
     ledger instance it judges from that row only (no copy; only `reset_without_workflow` or `healthy`).
     Otherwise it reads OWNER `controlOpenAllowed`, the recovery journal (read only) and a probe copy made
@@ -613,8 +627,9 @@ prefs keep transferring as today (no contract change).
     `formatVersion`=1, `restartId` (lower-case UUID v4), `state` ∈ {`requested`,`applied`,`not_applied`},
     `eligibility` ∈ the five verdicts, `sourceReason` (string from the four facts only when
     `eligibility`=`source_mismatch_during_recovery`, otherwise null), `requestedAtSec` (UTC integer),
-    `quarantineId` (`restartId` or null), `outcome` (null, `applied`, `now_healthy`,
-    `source_reason_changed` or a not-eligible reason). No account, token, report content or path. A write
+    `quarantineId` (`restartId` or null), `outcome` (null while `requested`; `applied`; for `not_applied`
+    `now_healthy` or any closed reason wire of this section — native not-eligible/unreadable reasons, Dart
+    condition reasons, `port_reply_malformed`, `source_reason_changed`). No account, token, report content or path. A write
     failure is a typed failure, never "confirmed". Native reads only `formatVersion` and `state`; absent =
     none; unreadable/invalid JSON/unknown state is handled as `requested`. The app never deletes or
     overwrites an unreadable record (it is not "absent"): sharing stays fenced, personal use continues,
@@ -683,12 +698,14 @@ prefs keep transferring as today (no contract change).
     `authorityTable` (bool), `authority` (every
     row of `SELECT * FROM auth_authority WHERE id=1`, possibly zero or several, column names as SQLite gives
     them; empty when the table is absent), `deletionPending` (every `{key, value}` of
-    `SELECT key, value FROM meta WHERE substr(key,1,17)='deletion_pending:'`)}, the last three null unless
-    `present`. They are read from the SAME cache copy and connection as `sharedDbIncarnation`; every value
+    `SELECT key, value FROM meta WHERE substr(key,1,17)='deletion_pending:'`), `creationReceipt` (E9-2: the
+    `value` envelope of every row of `SELECT value FROM meta WHERE key='creation_receipt'`; row count and
+    format are judged by Dart, never by Kotlin)}, the last four null unless `present`. They are read from the SAME cache copy and connection as `sharedDbIncarnation`; every value
     is a typed envelope `{"t","v"}` with `t` ∈ {`int`,`text`,`null`,`real`,`blob`} from `Cursor.getType`
     (blob `v` = standard base64 with padding). Native neither judges nor filters them; Dart decodes each
     envelope to the type sqflite would return and interprets ONLY with the same pure functions its direct
-    reader uses (`authorityFromRows`, `deletionPendingFromMeta`); the official-account-change pending is
+    reader uses (`authorityFromRows`, `deletionPendingFromMeta`, and its existing creation-receipt reader
+    for `creationReceipt`); the official-account-change pending is
     the same authority row (`phase=transitioning`, `transition_kind=officialScope`). If the list, sizes or
     sha256 of the original `community.db`, `-wal`, `-journal` differ before and after the copy, BOTH
     `sharedDbIncarnation` and `communityRows` are `unreadable` (size alone is not enough). Envelope parity
@@ -700,6 +717,11 @@ prefs keep transferring as today (no contract change).
     the incarnation read starts and by the argument-less `transferSweepTemporaryCopies` (called by the
     local data wipe). The community copy is never a source, quarantine or upload input. (The v4.4 snapshot
     channels `transferRestartCommunitySnapshot`/`…Release` were withdrawn and do not exist.)
+    (E9-2) Evidence version 2 has NO `cRowMismatch` and NO `personalAccountChange` key: native/OWNER
+    never computes them (no value from a wrong source that a later reader overwrites). Dart computes the
+    T2(b) C row from `creationReceipt` and the T4 rows from its existing personal readers (§6 T2, T4). The
+    OWNER transfer reader supplies one value only, `creationRecordFamily` (the decisive OWNER creation
+    record family: present/absent/unreadable, same names and listing rule as Dart `CreationScopeRecord`).
   - **Relink:** the quarantined connection/session keys force the first registration after a restart to
     be a takeover (`takeover=true`, server `superseded_previous=true`); the server's uploaded list becomes
     `server_completed`, and the same report never makes a new server row. The phone owner record is not a
