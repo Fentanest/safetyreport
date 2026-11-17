@@ -1,7 +1,8 @@
 // D274 "공유 새로 시작" 사용자 확인 기록(설계 v4.3 §2.1, I0-1).
 //
 // 경로: `<noBackupFilesDir>/sharing-restart/request.json`. creation-scope 밖이다(그 폴더는 재시작이 옮긴다).
-// 쓰기는 OWNER 개인 파일 모듈(원자 교체). 키는 정확히 8개이고, 하나라도 어긋나면 형식 위반이다.
+// 쓰기는 OWNER 개인 파일 모듈(원자 교체). 키는 정확히 9개이고, 하나라도 어긋나면 형식 위반이다
+// (R2 수리 1회차: `failedStarts` 추가 — 시작 단계가 연속으로 끝나지 못한 횟수).
 // 읽지 못한 기록은 "없음"이 아니다(typed 실패) — 앱은 이 기록을 지우거나 덮어 "없음"으로 만들지 않는다
 // (총괄 결정 5). native(R1)는 같은 파일의 `formatVersion`·`state`만 읽어 `requested`·읽기 실패일 때 제어 열기를
 // 비고착으로 미룬다.
@@ -38,6 +39,7 @@ final class SharingRestartRecord {
     required this.requestedAtSec,
     required this.quarantineId,
     required this.outcome,
+    this.failedStarts = 0,
   });
 
   static const formatVersion = 1;
@@ -58,6 +60,22 @@ final class SharingRestartRecord {
 
   /// `requested`일 때 null. `applied`일 때 `applied`. `not_applied`일 때 `now_healthy` 또는 거절 이유 wire.
   final String? outcome;
+
+  /// 이 확인 기록으로 시작 단계가 연속으로 끝나지 못한 횟수(claim 거절·그 밖 실패). 0 이상. 확인할 때 0.
+  /// 2 이상이면 "다시 열어 주세요"는 이미 틀린 약속이라 화면은 D273 둘째 문구로 바꾼다.
+  final int failedStarts;
+
+  /// 시작 단계가 또 끝나지 못했다(상태는 `requested` 그대로, 다음 시작이 다시 한다).
+  SharingRestartRecord failedStart() => SharingRestartRecord(
+    restartId: restartId,
+    state: state,
+    eligibility: eligibility,
+    sourceReason: sourceReason,
+    requestedAtSec: requestedAtSec,
+    quarantineId: quarantineId,
+    outcome: outcome,
+    failedStarts: failedStarts + 1,
+  ).._validate();
 
   /// 사용자가 확인한 직후의 기록.
   factory SharingRestartRecord.requested({
@@ -83,6 +101,7 @@ final class SharingRestartRecord {
     requestedAtSec: requestedAtSec,
     quarantineId: restartId,
     outcome: SharingRestartOutcome.applied,
+    failedStarts: failedStarts,
   ).._validate();
 
   /// 재판정에서 적용하지 않았다. [outcome]은 `now_healthy` 또는 [SharingRestartRefusal] wire.
@@ -94,6 +113,7 @@ final class SharingRestartRecord {
     requestedAtSec: requestedAtSec,
     quarantineId: null,
     outcome: outcome,
+    failedStarts: failedStarts,
   ).._validate();
 
   Map<String, Object?> toWire() => {
@@ -105,6 +125,7 @@ final class SharingRestartRecord {
     'requestedAtSec': requestedAtSec,
     'quarantineId': quarantineId,
     'outcome': outcome,
+    'failedStarts': failedStarts,
   };
 
   static const _keys = {
@@ -116,6 +137,7 @@ final class SharingRestartRecord {
     'requestedAtSec',
     'quarantineId',
     'outcome',
+    'failedStarts',
   };
 
   /// 엄격한 판독. 어떤 위반이든 [FormatException].
@@ -132,6 +154,7 @@ final class SharingRestartRecord {
     final at = wire['requestedAtSec'];
     final q = wire['quarantineId'];
     final o = wire['outcome'];
+    final failed = wire['failedStarts'];
     final state = SharingRestartRequestState.values
         .where((s) => s.wire == wire['state'])
         .firstOrNull;
@@ -146,7 +169,8 @@ final class SharingRestartRecord {
         verdict == null ||
         (rawReason != null && reason == null) ||
         (q != null && q is! String) ||
-        (o != null && o is! String)) {
+        (o != null && o is! String) ||
+        failed is! int) {
       throw const FormatException('value');
     }
     return SharingRestartRecord(
@@ -157,12 +181,14 @@ final class SharingRestartRecord {
       requestedAtSec: at,
       quarantineId: q as String?,
       outcome: o as String?,
+      failedStarts: failed,
     ).._validate();
   }
 
   void _validate() {
     if (!_uuid.hasMatch(restartId)) throw const FormatException('restartId');
     if (requestedAtSec < 0) throw const FormatException('requestedAtSec');
+    if (failedStarts < 0) throw const FormatException('failedStarts');
     final sourceVerdict =
         eligibility == SharingRestartVerdict.sourceMismatchDuringRecovery;
     if (sourceVerdict != (sourceReason != null)) {

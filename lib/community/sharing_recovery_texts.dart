@@ -2,9 +2,8 @@
 // 같은 글을 쓰도록 이곳 하나에만 둔다(D274 R2, 총괄 결정 Q3).
 
 /// 다시 열면 실제로 달라지는 경우에만 보인다(native가 새 프로세스에서 계획을 이어가거나, 엔진 등록이 다시 된다).
-const controlRestartNeededText =
-    '공유를 다시 준비하지 못했어요. 앱을 완전히 종료한 뒤 다시 열어 주세요. '
-    '휴대폰에 저장된 신고는 지우지 마세요.';
+// 한 줄 문자열로 둔다: test/widgets/restart_advice_free_test.dart가 이 문장을 글자 그대로 허용한다(D273).
+const controlRestartNeededText = '공유를 다시 준비하지 못했어요. 앱을 완전히 종료한 뒤 다시 열어 주세요. 휴대폰에 저장된 신고는 지우지 마세요.';
 
 /// 다시 열어도 확인할 수 없는 경우(독립 기록 확인 거절). D306 화면의 미적용·기록 판독 실패에도 같은 글을 쓴다.
 const controlUnverifiableText =

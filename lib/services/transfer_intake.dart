@@ -87,7 +87,6 @@ class TransferEvidence {
     required this.nativeWorkState,
     required this.ledger,
     required this.cRowMismatch,
-    required this.personalAccountChange,
     required this.quarantine,
     this.quarantineId,
     this.quarantinePhase,
@@ -114,9 +113,6 @@ class TransferEvidence {
 
   /// present = installation/managed target/op mismatch positively proven (OWNER).
   final TransferRead cRowMismatch;
-
-  /// T4: personal account-change rows at T2; handed to OWNER, never reset here.
-  final TransferRead personalAccountChange;
   final TransferQuarantineState quarantine;
   final String? quarantineId;
 
@@ -136,23 +132,17 @@ class TransferEvidence {
 
   /// Strict parse of the native `transferEvidence` reply (version 2). Any missing/extra key, unknown
   /// value or a shared file list different from [expectedSharedFiles] returns null: the caller treats
-  /// null as unreadable (never Absent, never T). D274 O3: [cRowMismatch] and [personalAccountChange] are
-  /// computed by Dart (the native reply no longer carries them); see [communityRowsOf].
+  /// null as unreadable (never Absent, never T). D274 O3: [cRowMismatch] is
+  /// computed by Dart (the native reply no longer carries it). The T4 rows are not part of the evidence at all
+  /// (contract E9-2): Dart reads them with its own personal readers where they are judged (the restart step); see [communityRowsOf].
   static TransferEvidence? fromWire(
     Object? wire, {
     required List<String> expectedSharedFiles,
     required TransferRead sharedPrefsKeys,
     required TransferRead cRowMismatch,
-    required TransferRead personalAccountChange,
   }) {
     try {
-      return _parse(
-        wire,
-        expectedSharedFiles,
-        sharedPrefsKeys,
-        cRowMismatch,
-        personalAccountChange,
-      );
+      return _parse(wire, expectedSharedFiles, sharedPrefsKeys, cRowMismatch);
     } on FormatException {
       return null;
     }
@@ -195,7 +185,6 @@ class TransferEvidence {
     List<String> expectedFiles,
     TransferRead keys,
     TransferRead cRow,
-    TransferRead personal,
   ) {
     final top = _object(wire, const {
       'version',
@@ -294,7 +283,6 @@ class TransferEvidence {
       nativeWorkState: _enum(TransferRead.values, decisive['nativeWorkState']),
       ledger: _enum(TransferLedger.values, top['ledger']),
       cRowMismatch: cRow,
-      personalAccountChange: personal,
       quarantine: qState,
       quarantineId: qId as String?,
       quarantinePhase: qPhase as String?,
@@ -407,10 +395,9 @@ class TransferResume extends TransferDecision {
 }
 
 class TransferredIn extends TransferDecision {
-  const TransferredIn(this.route, this.content, this.personalAccountChange);
+  const TransferredIn(this.route, this.content);
   final TransferRoute route;
   final TransferContent content;
-  final TransferRead personalAccountChange;
 }
 
 /// Not transferred-in: continue to D228/F3/D244/D246 and the ordinary rows.
@@ -459,7 +446,6 @@ TransferDecision decideTransfer(TransferEvidence e) {
       return TransferredIn(
         TransferRoute.decisiveAbsent,
         TransferContent.sharedFiles,
-        e.personalAccountChange,
       );
     }
     if (e.sharedPrefsKeys == TransferRead.present) {
@@ -467,7 +453,6 @@ TransferDecision decideTransfer(TransferEvidence e) {
       return TransferredIn(
         TransferRoute.decisiveAbsent,
         TransferContent.sharedPrefsKeysOnly,
-        e.personalAccountChange,
       );
     }
     return const NotTransferred('no shared content');
@@ -493,7 +478,6 @@ TransferDecision decideTransfer(TransferEvidence e) {
     return TransferredIn(
       TransferRoute.cRowNeverBound,
       TransferContent.sharedFiles,
-      e.personalAccountChange,
     );
   }
   if (a == null || b == null) {

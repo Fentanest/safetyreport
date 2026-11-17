@@ -161,27 +161,39 @@ void main() {
     },
   );
 
+  testWidgets('confirming runs the callback to completion once (R2, 검수 P3 ①)', (
+    tester,
+  ) async {
+    final order = <String>[];
+    await pumpNotice(
+      tester,
+      state: const CommunityRestartOffered(
+        SharingRestartVerdict.damagedAfterRecovery,
+      ),
+      onConfirmRestart: () async {
+        order.add('start');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        order.add('end');
+      },
+    );
+    await tester.tap(find.text('공유 새로 시작'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('새로 시작'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(order, ['start', 'end']);
+  });
+
   testWidgets(
-    'confirming runs the callback to completion once (R2, 검수 P3 ①)',
+    'a restart that keeps failing at start shows text D only (no reopen promise)',
     (tester) async {
-      final order = <String>[];
       await pumpNotice(
         tester,
-        state: const CommunityRestartOffered(
-          SharingRestartVerdict.damagedAfterRecovery,
-        ),
-        onConfirmRestart: () async {
-          order.add('start');
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-          order.add('end');
-        },
+        state: const CommunityRestartRepeatedFailure(),
+        onConfirmRestart: () async {},
       );
-      await tester.tap(find.text('공유 새로 시작'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('새로 시작'));
-      await tester.pumpAndSettle();
-      await tester.pump(const Duration(milliseconds: 20));
-      expect(order, ['start', 'end']);
+      expect(find.text(_textD), findsOneWidget);
+      expect(find.text(_textC), findsNothing);
     },
   );
 

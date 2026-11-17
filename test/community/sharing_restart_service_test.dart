@@ -231,13 +231,52 @@ void main() {
       ),
       isA<CommunityRestartRequestUnreadable>(),
     );
+    // R2 수리 1회차: only the first failure keeps the "reopen" promise; from the second on (or when the count could
+    // not be recorded) the approved "확인하지 못해" text.
+    const refused = SharingRestartStepFailure(
+      SharingRestartStepFailure.claimRefused,
+    );
     expect(
       SharingRestartService.startupState(
-        const RestartStepFailed(
-          SharingRestartStepFailure(SharingRestartStepFailure.claimRefused),
-        ),
+        const RestartStepFailed(refused, failedStarts: 1),
       ),
       isA<CommunityRestartPendingRelaunch>(),
     );
+    for (final step in const [
+      RestartStepFailed(refused, failedStarts: 2),
+      RestartStepFailed(refused, failedStarts: 5),
+      RestartStepFailed(refused),
+    ]) {
+      expect(
+        SharingRestartService.startupState(step),
+        isA<CommunityRestartRepeatedFailure>(),
+      );
+    }
   });
+
+  test(
+    'confirm pressed twice while writing writes one record (R2 수리 1회차)',
+    () async {
+      var ids = 0;
+      final s = SharingRestartService(
+        native: _Native(
+          const NativeEligibilityTarget(SharingRestartVerdict.unboundDamage),
+        ),
+        requests: store,
+        readFacts: () async => _facts(),
+        newId: () {
+          ids++;
+          return _id;
+        },
+        nowSec: () => 7,
+        android: true,
+      );
+      await s.evaluate();
+      await Future.wait([s.confirm(), s.confirm()]);
+      expect(ids, 1);
+      await s.confirm(); // already confirmed: nothing more written
+      expect(ids, 1);
+      expect(s.state.value, isA<CommunityRestartPendingRelaunch>());
+    },
+  );
 }

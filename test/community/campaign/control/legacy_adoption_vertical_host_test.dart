@@ -46,7 +46,6 @@ TransferEvidence _neverTransferred() => TransferEvidence(
   nativeWorkState: TransferRead.absent,
   ledger: TransferLedger.neverBound,
   cRowMismatch: TransferRead.absent,
-  personalAccountChange: TransferRead.absent,
   quarantine: TransferQuarantineState.none,
   quarantineId: null,
   quarantinePhase: null,
@@ -94,24 +93,26 @@ void main() {
     await LocalDbService.closeDb().catchError((_) {});
     personalPath = await LocalDbService.getDbPath();
     final personal = await databaseFactory.openDatabase(personalPath);
-    await personal.execute('CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)');
+    await personal.execute(
+      'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+    );
     await personal.close();
     // The native installation port (attestation plugin, D270): Present at the adoption boundary.
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-      attestation,
-      (call) async => switch (call.method) {
-        'inspectExistingInstallation' || 'ensureInstallationForAdoption' => {
-          'status': 'present',
-          'installId': _install,
-        },
-        _ => null,
-      },
-    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          attestation,
+          (call) async => switch (call.method) {
+            'inspectExistingInstallation' || 'ensureInstallationForAdoption' =>
+              {'status': 'present', 'installId': _install},
+            _ => null,
+          },
+        );
     host = await AuthProductHostFixture.createUnboundAndroidChannel();
   });
 
   tearDown(() async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(attestation, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(attestation, null);
     await host.dispose();
     try {
       await CommunityStore.closeForTest(path);
@@ -132,7 +133,9 @@ void main() {
       case _Native.v275Row:
         // The v2.7.5 app-start row (bootstrap failed, never bound): CampaignLedger schema 1 shape.
         final db = await databaseFactoryFfi.openDatabase(control);
-        await db.execute('CREATE TABLE control(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)');
+        await db.execute(
+          'CREATE TABLE control(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)',
+        );
         await db.insert('control', {
           'id': '1',
           'body': jsonEncode({
@@ -166,13 +169,21 @@ void main() {
     await CommunityStore.closeForTest(path);
     recordFile.deleteSync();
     final db = await databaseFactoryFfi.openDatabase(path);
-    await db.delete('meta', where: 'key IN (?, ?)', whereArgs: ['creation_receipt', 'db_incarnation']);
+    await db.delete(
+      'meta',
+      where: 'key IN (?, ?)',
+      whereArgs: ['creation_receipt', 'db_incarnation'],
+    );
     if (incarnation != null) {
       await db.insert('meta', {'key': 'db_incarnation', 'value': incarnation});
     }
     // The context row v2.7.5's required-setup screen leaves (§5.0 neutral): single, inactive, no identity.
     await db.delete('context');
-    await db.insert('context', {'id': 1, 'state': 'inactive', 'inactive_reason': 'mode_unselected'});
+    await db.insert('context', {
+      'id': 1,
+      'state': 'inactive',
+      'inactive_reason': 'mode_unselected',
+    });
     await db.close();
     return CommunityStore.open(path: path, scopeRoot: scope);
   }
@@ -181,10 +192,11 @@ void main() {
     TransferIntakeOutcome(decision, evidence: _neverTransferred()),
   );
 
-  FileCreationIdentityReader identity(CommunityStore store) => FileCreationIdentityReader(
-    logicalStore: store.path,
-    scopeRoot: store.creationScopeRoot,
-  );
+  FileCreationIdentityReader identity(CommunityStore store) =>
+      FileCreationIdentityReader(
+        logicalStore: store.path,
+        scopeRoot: store.creationScopeRoot,
+      );
   OwnerLegacyIntakeReader owner() => OwnerLegacyIntakeReader(
     personalDbPath: personalPath,
     documentsDir: docs.path,
@@ -208,7 +220,9 @@ void main() {
         native: ObservedNativeLegacyIntake(host.client.transport),
         owner: owner(),
         transfer: const MainProcessTransferEvidence(),
-        recorder: FileLegacyAdoptionRecorder(scopeRoot: store.creationScopeRoot),
+        recorder: FileLegacyAdoptionRecorder(
+          scopeRoot: store.creationScopeRoot,
+        ),
         newId: controlV2NewNonce,
       );
       status = await host.client.status();
@@ -230,7 +244,9 @@ void main() {
           native: ObservedNativeLegacyIntake(host.client.transport),
           owner: owner(),
           transfer: const MainProcessTransferEvidence(),
-          recorder: FileLegacyAdoptionRecorder(scopeRoot: store.creationScopeRoot),
+          recorder: FileLegacyAdoptionRecorder(
+            scopeRoot: store.creationScopeRoot,
+          ),
         );
         return AuthControlWiring.ensureDbIncarnation(store);
       },
@@ -242,7 +258,9 @@ void main() {
       await CreationScopeRecord.canonicalize(store.path),
       scopeRoot: store.creationScopeRoot,
     );
-    return file.existsSync() ? CreationScopeRecord.decode(file.readAsStringSync()) : null;
+    return file.existsSync()
+        ? CreationScopeRecord.decode(file.readAsStringSync())
+        : null;
   }
 
   Future<void> expectBoundToRecord(CommunityStore store, String origin) async {
@@ -250,7 +268,11 @@ void main() {
     expect(result.status, ControlBootstrapStatus.ran, reason: result.reason);
     final status = await host.client.status();
     final d = await store.meta('db_incarnation');
-    expect(status.data['boundDbUuid'], d, reason: 'native binds the adopted D = meta.db_incarnation');
+    expect(
+      status.data['boundDbUuid'],
+      d,
+      reason: 'native binds the adopted D = meta.db_incarnation',
+    );
     final r = (await record(store))!;
     expect(r['origin'], origin);
     expect(r['phase'], 'ACTIVATED');
@@ -276,32 +298,52 @@ void main() {
       await expectBoundToRecord(store, 'legacy_never_bound_row_D244');
     });
 
-    test('no native control family with a pre-4.9 store: adopted in the bootstrap store step', () async {
-      await seedNative(_Native.none);
-      final store = await legacyStore();
-      f6(const NotTransferred('no shared content'));
-      await expectBoundToRecord(store, 'legacy_empty_exception');
-    });
+    test(
+      'no native control family with a pre-4.9 store: adopted in the bootstrap store step',
+      () async {
+        await seedNative(_Native.none);
+        final store = await legacyStore();
+        f6(const NotTransferred('no shared content'));
+        await expectBoundToRecord(store, 'legacy_empty_exception');
+      },
+    );
 
-    test('D246 v2.7.5 row with the incarnation its bootstrap wrote: D is kept', () async {
-      await seedNative(_Native.v275Row);
-      final store = await legacyStore(incarnation: _v275D);
-      f6(const NotTransferred('no shared content'));
-      await expectBoundToRecord(store, 'legacy_never_bound_incarnation_D246');
-      expect(await store.meta('db_incarnation'), _v275D);
-    });
+    test(
+      'D246 v2.7.5 row with the incarnation its bootstrap wrote: D is kept',
+      () async {
+        await seedNative(_Native.v275Row);
+        final store = await legacyStore(incarnation: _v275D);
+        f6(const NotTransferred('no shared content'));
+        await expectBoundToRecord(store, 'legacy_never_bound_incarnation_D246');
+        expect(await store.meta('db_incarnation'), _v275D);
+      },
+    );
   });
 
   group('refused: nothing recorded, native not approved', () {
-    Future<void> refused(Future<void> Function() run, String reason, CommunityStore store) async {
+    Future<void> refused(
+      Future<void> Function() run,
+      String reason,
+      CommunityStore store,
+    ) async {
       await expectLater(
         run(),
-        throwsA(isA<CreationActivationRefused>().having((e) => e.reason, 'reason', reason)),
+        throwsA(
+          isA<CreationActivationRefused>().having(
+            (e) => e.reason,
+            'reason',
+            reason,
+          ),
+        ),
       );
       expect(await record(store), isNull);
       expect(await store.meta('creation_receipt'), isNull);
       final observed = await host.client.transport.observeRecovery();
-      expect(observed.state.name, 'recovering', reason: 'native still holds the family for approval');
+      expect(
+        observed.state.name,
+        'recovering',
+        reason: 'native still holds the family for approval',
+      );
     }
 
     test('a shared trace (gate cache says the sharing gate passed)', () async {
@@ -323,45 +365,79 @@ void main() {
       await seedNative(_Native.emptyFile);
       final store = await legacyStore();
       f6(const TransferUnresolved('shared file read failed'));
-      await refused(() => productRun(store), 'legacy_transfer_unresolved', store);
+      await refused(
+        () => productRun(store),
+        'legacy_transfer_unresolved',
+        store,
+      );
     });
 
     test('transferred-in shared files', () async {
       await seedNative(_Native.emptyFile);
       final store = await legacyStore();
-      f6(const TransferredIn(TransferRoute.decisiveAbsent, TransferContent.sharedFiles, TransferRead.absent));
+      f6(
+        const TransferredIn(
+          TransferRoute.decisiveAbsent,
+          TransferContent.sharedFiles,
+        ),
+      );
       await refused(() => productRun(store), 'legacy_transferred', store);
     });
 
     test('no F6 reading in this process (background isolate)', () async {
       await seedNative(_Native.emptyFile);
       final store = await legacyStore();
-      await refused(() => productRun(store), 'legacy_transfer_intake_unavailable', store);
+      await refused(
+        () => productRun(store),
+        'legacy_transfer_intake_unavailable',
+        store,
+      );
     });
   });
 
   group('regressions: nothing to adopt', () {
-    test('new install: genesis record, ordinary first bind of the genesis D', () async {
-      await seedNative(_Native.none);
-      final store = await CommunityStore.open(path: path, scopeRoot: scope);
-      final genesis = (await record(store))!;
-      final result = (await productRun(store))!;
-      expect(result.status, ControlBootstrapStatus.ran, reason: result.reason);
-      expect((await host.client.status()).data['boundDbUuid'], genesis['dbUuid']);
-      final after = (await record(store))!;
-      expect(after['origin'], genesis['origin'], reason: 'no adoption: the genesis record is the one activated');
-      expect(after['creationOperationId'], genesis['creationOperationId']);
-    });
+    test(
+      'new install: genesis record, ordinary first bind of the genesis D',
+      () async {
+        await seedNative(_Native.none);
+        final store = await CommunityStore.open(path: path, scopeRoot: scope);
+        final genesis = (await record(store))!;
+        final result = (await productRun(store))!;
+        expect(
+          result.status,
+          ControlBootstrapStatus.ran,
+          reason: result.reason,
+        );
+        expect(
+          (await host.client.status()).data['boundDbUuid'],
+          genesis['dbUuid'],
+        );
+        final after = (await record(store))!;
+        expect(
+          after['origin'],
+          genesis['origin'],
+          reason: 'no adoption: the genesis record is the one activated',
+        );
+        expect(after['creationOperationId'], genesis['creationOperationId']);
+      },
+    );
 
-    test('an already-bound ledger: nothing is adopted and the binding is unchanged', () async {
-      await seedNative(_Native.none);
-      final store = await CommunityStore.open(path: path, scopeRoot: scope);
-      expect((await productRun(store))!.status, ControlBootstrapStatus.ran);
-      final bound = (await host.client.status()).data['boundDbUuid'];
-      final before = await record(store);
-      expect(await productRun(store), isNull, reason: 'a bound ledger runs no bootstrap and adopts nothing');
-      expect(await record(store), before);
-      expect((await host.client.status()).data['boundDbUuid'], bound);
-    });
+    test(
+      'an already-bound ledger: nothing is adopted and the binding is unchanged',
+      () async {
+        await seedNative(_Native.none);
+        final store = await CommunityStore.open(path: path, scopeRoot: scope);
+        expect((await productRun(store))!.status, ControlBootstrapStatus.ran);
+        final bound = (await host.client.status()).data['boundDbUuid'];
+        final before = await record(store);
+        expect(
+          await productRun(store),
+          isNull,
+          reason: 'a bound ledger runs no bootstrap and adopts nothing',
+        );
+        expect(await record(store), before);
+        expect((await host.client.status()).data['boundDbUuid'], bound);
+      },
+    );
   });
 }
