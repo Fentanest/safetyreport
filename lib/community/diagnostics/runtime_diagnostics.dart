@@ -229,6 +229,10 @@ class RuntimeDiagnostics {
     'community_db_open_failed',
     // 공용 저장소 열기의 typed 실패(OWNER 원 생성 기록·F6 전송 격리 대기) — CommunityAssembly.openFailureCode.
     'community_transfer_quarantine_pending',
+    // D274 §2.3·§2.4 보탬 ①: 공유 새로 시작 단계가 끝나지 못함(확인 기록 판독 실패·claim 거절·그 밖).
+    'sharing_restart_request_unreadable',
+    'sharing_restart_claim_refused',
+    'sharing_restart_step_failed',
     'community_creation_root_unavailable',
     'community_creation_parent_missing',
     'community_creation_record_unreadable',

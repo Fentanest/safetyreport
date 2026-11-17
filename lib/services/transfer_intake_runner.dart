@@ -18,9 +18,60 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/campaign/control/control_v2_transport.dart'
     show controlV2NewNonce;
+import '../community/community_store.dart' show communityStoreFileName;
+import '../community/creation_scope_record.dart';
+import '../community/sharing_restart_state.dart';
 import 'app_storage_scope.dart';
+import 'control_bootstrap_inspection.dart';
+import 'sharing_restart_facts.dart';
+import 'sharing_restart_judge.dart';
+import 'sharing_restart_native.dart';
+import 'sharing_restart_request.dart';
 import 'transfer_family.g.dart';
 import 'transfer_intake.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
+
+/// D274 (design v4.5 §2.3): what the user-confirmed restart step did at this start.
+sealed class SharingRestartStep {
+  const SharingRestartStep();
+}
+
+/// No `requested` record (none, or already applied / not applied at an earlier start).
+final class RestartStepNone extends SharingRestartStep {
+  const RestartStepNone();
+}
+
+/// The restart was applied at this start (quarantine complete, record `applied`).
+final class RestartStepApplied extends SharingRestartStep {
+  const RestartStepApplied();
+}
+
+/// The re-judgment did not apply it. [reason] null = healthy now (no stop text).
+final class RestartStepNotApplied extends SharingRestartStep {
+  const RestartStepNotApplied(this.reason);
+  final SharingRestartRefusal? reason;
+}
+
+/// The step could not finish: the community side stays closed this session, the next start retries.
+final class RestartStepFailed extends SharingRestartStep {
+  const RestartStepFailed(this.failure);
+  final SharingRestartStepFailure failure;
+}
+
+/// Typed failure of the restart step (its code is the runtime diagnostic code).
+final class SharingRestartStepFailure implements Exception {
+  const SharingRestartStepFailure(this.code, [this.cause]);
+
+  /// `sharing_restart_request_unreadable` | `sharing_restart_claim_refused` | `sharing_restart_step_failed`.
+  final String code;
+  final Object? cause;
+  static const requestUnreadable = 'sharing_restart_request_unreadable';
+  static const claimRefused = 'sharing_restart_claim_refused';
+  static const stepFailed = 'sharing_restart_step_failed';
+  @override
+  String toString() => 'SharingRestartStepFailure($code)';
+}
 
 class TransferIntakeOutcome {
   const TransferIntakeOutcome(
@@ -29,7 +80,21 @@ class TransferIntakeOutcome {
     this.evidence,
     this.manifestIncarnations = const [],
     this.manifestFailure,
+    this.restart = const RestartStepNone(),
   });
+
+  /// D274: the restart step of this start.
+  final SharingRestartStep restart;
+
+  TransferIntakeOutcome _withRestart(SharingRestartStep step) =>
+      TransferIntakeOutcome(
+        decision,
+        failure: failure,
+        evidence: evidence,
+        manifestIncarnations: manifestIncarnations,
+        manifestFailure: manifestFailure,
+        restart: step,
+      );
   final TransferDecision decision;
 
   /// The T2 read or the T3 step that failed (kept as is; never folded into "not transferred").
@@ -59,6 +124,10 @@ class TransferIntakeRunner {
     FlutterSecureStorage? secure,
     String Function()? newId,
     bool? android,
+    SharingRestartRequestStore? restartRequests,
+    SharingRestartNative? restartNative,
+    Future<TransferRead> Function()? readPersonalChange,
+    Future<String> Function()? communityKey,
   }) : _channel =
            channel ??
            const MethodChannel('com.fentanest.app_file_storage/files'),
@@ -69,12 +138,43 @@ class TransferIntakeRunner {
              iOptions: appIosSecureStorageOptions,
            ),
        _newId = newId ?? controlV2NewNonce,
-       _android = android ?? Platform.isAndroid;
+       _android = android ?? Platform.isAndroid,
+       _restartRequests = restartRequests ?? SharingRestartRequestStore(),
+       _restartNative =
+           restartNative ?? ChannelSharingRestartNative(channel: channel),
+       _readPersonalChange = readPersonalChange ?? _defaultPersonalChange,
+       _communityKey = communityKey ?? _defaultCommunityKey;
 
   final MethodChannel _channel;
   final FlutterSecureStorage _secure;
   final String Function() _newId;
   final bool _android;
+  final SharingRestartRequestStore _restartRequests;
+  final SharingRestartNative _restartNative;
+  final Future<TransferRead> Function() _readPersonalChange;
+  final Future<String> Function() _communityKey;
+
+  static Future<String> _communityPath() async =>
+      p.join(await getDatabasesPath(), communityStoreFileName);
+
+  /// The personal account-change facts from their Dart source (design §8: the 정본 for the restart). The
+  /// community items of the inspection are unreadable under the fence and are not used here.
+  static Future<TransferRead> _defaultPersonalChange() async {
+    try {
+      return personalChangeFrom(
+        await inspectControlBootstrapSources(
+          communityPath: await _communityPath(),
+        ),
+      );
+    } catch (_) {
+      return TransferRead.unreadable;
+    }
+  }
+
+  static Future<String> _defaultCommunityKey() async =>
+      CreationScopeRecord.keyFor(
+        await CreationScopeRecord.canonicalize(await _communityPath()),
+      );
 
   static bool _matches(String key, List<(String, bool)> catalog) =>
       catalog.any((e) => e.$2 ? key.startsWith(e.$1) : key == e.$1);
@@ -96,14 +196,132 @@ class TransferIntakeRunner {
         failure: error,
       );
     }
-    final outcome = await _decideAndQuarantine();
+    // D274 §2.3: the user-confirmed restart runs inside the fence, BEFORE T2/T3 of this start.
+    final restart = await _restartStep();
+    if (restart case RestartStepFailed(:final failure)) {
+      return TransferIntakeOutcome(
+        const TransferUnresolved('sharing restart step failed'),
+        failure: failure,
+        restart: restart,
+      );
+    }
+    final outcome = (await _decideAndQuarantine())._withRestart(restart);
     if (!outcome.communityAllowed) return outcome;
     try {
       await _transfer(TransferChannel.releaseCommunityFence);
     } catch (error) {
-      return TransferIntakeOutcome(outcome.decision, failure: error);
+      return TransferIntakeOutcome(
+        outcome.decision,
+        failure: error,
+        restart: restart,
+      );
     }
     return outcome;
+  }
+
+  Future<TransferEvidence> _readEvidence(SharedPreferences prefs) async {
+    await prefs.reload();
+    final keys =
+        prefs.getKeys().any((k) => _matches(k, transferSharedPrefsKeys))
+        ? TransferRead.present
+        : TransferRead.absent;
+    final evidence = TransferEvidence.fromWire(
+      await _transfer(TransferChannel.evidence, {
+        'sharedFiles': transferSharedFiles,
+      }),
+      expectedSharedFiles: transferSharedFiles,
+      sharedPrefsKeys: keys,
+    );
+    if (evidence == null) throw const FormatException('transferEvidence');
+    return evidence;
+  }
+
+  /// D274 §2.3 ①~⑥ (v4.3 F-1: claim BEFORE the re-judgment). Nothing moves unless the re-judgment applies.
+  /// A failure leaves the record `requested` (or the manifest open) for the next start; never swallowed.
+  Future<SharingRestartStep> _restartStep() async {
+    final read = await _restartRequests.read();
+    final SharingRestartRecord record;
+    switch (read) {
+      case RestartRequestAbsent():
+        return const RestartStepNone();
+      case RestartRequestUnreadable(:final reason):
+        return RestartStepFailed(
+          SharingRestartStepFailure(
+            SharingRestartStepFailure.requestUnreadable,
+            reason,
+          ),
+        );
+      case RestartRequestPresent(record: final r):
+        if (r.state != SharingRestartRequestState.requested) {
+          return const RestartStepNone();
+        }
+        record = r;
+    }
+    try {
+      await _restartNative.claim();
+    } on RestartClaimRefused catch (e) {
+      return RestartStepFailed(
+        SharingRestartStepFailure(SharingRestartStepFailure.claimRefused, e),
+      );
+    } catch (e) {
+      return RestartStepFailed(
+        SharingRestartStepFailure(SharingRestartStepFailure.stepFailed, e),
+      );
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final evidence = await _readEvidence(prefs);
+      final id = record.restartId;
+      // This restart's own manifest: continue it (no re-judgment once bytes may have moved).
+      if (evidence.userRestartId == id) {
+        if (evidence.userRestart == TransferQuarantineState.inProgress) {
+          if (evidence.quarantinePhase == 'moving') {
+            await _moveRecordReset(prefs, id);
+          } else {
+            await _resetKeys(prefs);
+            await _complete(id);
+          }
+        }
+        await _restartRequests.write(record.applied());
+        return const RestartStepApplied();
+      }
+      final decision = decideTransfer(evidence);
+      final apply = judgeRestartApply(
+        requestedVerdict: record.eligibility,
+        requestedSourceReason: record.sourceReason,
+        native: await _restartNative.eligibility(),
+        facts: restartFactsAtStart(
+          android: _android,
+          evidence: evidence,
+          decision: decision,
+          personalChange: await _readPersonalChange(),
+          communityFileKey: 'databases/$communityStoreFileName',
+        ),
+      );
+      switch (apply) {
+        case RestartApply():
+          await _restartNative.begin(
+            id: id,
+            communityKey: await _communityKey(),
+            sharedFiles: transferSharedFiles,
+          );
+          await _moveRecordReset(prefs, id);
+          await _restartRequests.write(record.applied());
+          return const RestartStepApplied();
+        case RestartNowHealthy():
+          await _restartRequests.write(
+            record.notApplied(SharingRestartOutcome.nowHealthy),
+          );
+          return const RestartStepNotApplied(null);
+        case RestartNotApplied(:final reason):
+          await _restartRequests.write(record.notApplied(reason.wire));
+          return RestartStepNotApplied(reason);
+      }
+    } catch (e) {
+      return RestartStepFailed(
+        SharingRestartStepFailure(SharingRestartStepFailure.stepFailed, e),
+      );
+    }
   }
 
   Future<TransferIntakeOutcome> _decideAndQuarantine() async {
