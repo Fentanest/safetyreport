@@ -387,6 +387,7 @@ void main() {
           )
           .catchError((_) => null);
       Object? first;
+      final stopClock = Stopwatch()..start();
       try {
         first = await h
             .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
@@ -394,8 +395,17 @@ void main() {
       } catch (e) {
         first = '$e';
       }
-      print(
-        'REVIEW startup stop first=$first stats=${await h.handle(const FfiMethodCall("srRawStats"))} fd=${_fds(path).length}',
+      final stopMs = stopClock.elapsedMilliseconds;
+      final stats = await h.handle(const FfiMethodCall("srRawStats"));
+      final fd = _fds(path).length;
+      print('REVIEW startup stop first=$first stats=$stats fd=$fd');
+      // Diagnostics only (shown when this case fails): which order this run took. Nothing is sent before the
+      // stop (an extra round trip there shifts the order). A stop the helper handles before the new worker's
+      // gate cancels it at once; one handled after the gate waits for the worker's own close by design
+      // (sr_raw_workers_io.dart srRawStop), here the 60 s entry — this case only covers the first order.
+      printOnFailure(
+        'stop order: first=$first after ${stopMs}ms, stats=$stats, open fds=$fd -> '
+        '${first == 'exited' ? 'stop before the worker gate (the case under test)' : 'the worker passed its gate before the helper handled the stop (not the order this case covers)'}',
       );
       // Cleanup also detects the difference between a lost stop and a genuinely blocked native call.
       await h

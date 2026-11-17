@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:safetyreport/community/community_store.dart'
     show communityStoreSchemaVersion;
 import 'package:safetyreport/community/v3/canonical.dart';
@@ -467,13 +468,26 @@ void main() {
       final s = await inspect();
       final stream = StreamIterator(readRecoveryFrozenSigningPayloads(db, s));
       expect(await stream.moveNext(), true);
-      // Simulates native verification paused at the yielded original payload.
-      await db
-          .insert('meta', {
-            'key': 'personal_source_cursor',
-            'value': 'while-native-paused',
-          })
-          .timeout(const Duration(seconds: 2));
+      // Simulates native verification paused at the yielded original payload. The requirement is that no SQL
+      // transaction is open at this point. Check that state directly instead of timing a write (a 2 s budget
+      // was exceeded by ordinary fsync latency on a loaded disk): a second connection that may not wait
+      // (busy_timeout=0) gets the exclusive lock only if this connection holds no transaction, read or write.
+      final probe = sqlite.sqlite3.open(db.path);
+      try {
+        probe.execute('PRAGMA busy_timeout=0');
+        expect(
+          () => probe.execute('BEGIN EXCLUSIVE'),
+          returnsNormally,
+          reason: 'the paused payload stream must not hold an SQL transaction',
+        );
+        probe.execute('ROLLBACK');
+      } finally {
+        probe.close();
+      }
+      await db.insert('meta', {
+        'key': 'personal_source_cursor',
+        'value': 'while-native-paused',
+      });
       expect(
         (await db.query(
           'meta',
