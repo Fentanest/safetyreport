@@ -264,11 +264,26 @@ final class SharingRestartRequestStore {
     } catch (_) {
       return const RestartRequestUnreadable('request_unreadable');
     }
-    final String raw;
+    final List<int> bytes;
     try {
-      raw = await target.readAsString();
+      bytes = await target.readAsBytes();
     } catch (_) {
       return const RestartRequestUnreadable('request_unreadable');
+    }
+    // 바이트로 읽어 직접 해독한다(PARITY-2, OWNER `RestartRequest.parse`와 같은 판정). Dart의 UTF-8 해독기는
+    // 앞의 BOM을 조용히 지우므로 먼저 거절한다 — 우리 쓰기로는 BOM이 생기지 않는다. UTF-8이 아닌 바이트도
+    // 형식 위반이다(해독기 allowMalformed: false).
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      return const RestartRequestUnreadable('request_malformed');
+    }
+    final String raw;
+    try {
+      raw = utf8.decode(bytes);
+    } on FormatException {
+      return const RestartRequestUnreadable('request_malformed');
     }
     try {
       return RestartRequestPresent(

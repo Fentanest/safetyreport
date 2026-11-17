@@ -22,12 +22,6 @@ const _divergent = <String, ({String dart, String why})>{
     dart: 'invalid',
     why: 'R2 bbb18de6: formatVersion must be the int 1',
   ),
-  // Dart's UTF-8 decoding (File.readAsString, utf8.decode) drops a leading BOM, so the product read sees a valid
-  // record; the fixture marks it invalid.
-  'byte_order_mark': (
-    dart: 'valid',
-    why: 'Dart UTF-8 decoding drops a leading BOM',
-  ),
 };
 
 void main() {
@@ -73,6 +67,43 @@ void main() {
       }
     });
   }
+
+  group(
+    'bytes: a leading BOM and non-UTF-8 are format violations (총괄 결정 PARITY-2)',
+    () {
+      const valid =
+          '{"formatVersion":1,"restartId":"0f8fad5b-d9cb-469f-a165-70867728950e","state":"requested",'
+          '"eligibility":"control_row_unreadable","sourceReason":null,"requestedAtSec":1,'
+          '"quarantineId":null,"outcome":null,"failedStarts":0}';
+
+      Future<SharingRestartRequestRead> readBytes(List<int> bytes) async {
+        requestFile()
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(bytes);
+        return SharingRestartRequestStore(noBackupRoot: root.path).read();
+      }
+
+      test(
+        'a valid record with a leading BOM is malformed (the decoder would drop it silently)',
+        () async {
+          final r = await readBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(valid)]);
+          expect((r as RestartRequestUnreadable).reason, 'request_malformed');
+          // The same bytes without the BOM are present.
+          expect(
+            await readBytes(utf8.encode(valid)),
+            isA<RestartRequestPresent>(),
+          );
+        },
+      );
+
+      test('bytes that are not UTF-8 are malformed', () async {
+        final bytes = utf8.encode(valid);
+        bytes[5] = 0xFF;
+        final r = await readBytes(bytes);
+        expect((r as RestartRequestUnreadable).reason, 'request_malformed');
+      });
+    },
+  );
 
   group('links are read failures (OWNER parity)', () {
     const valid =
