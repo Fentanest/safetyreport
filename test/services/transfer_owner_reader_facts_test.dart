@@ -35,7 +35,7 @@ TransferEvidence _withoutOwnerReader({
   nativeWorkState: work,
   ledger: ledger,
   cRowMismatch: TransferRead.unreadable,
-  personalAccountChange: TransferRead.unreadable,
+  // R2 66d0ad7f: evidence carries no T4 value (contract E9-2), so no personalAccountChange argument.
   quarantine: TransferQuarantineState.none,
 );
 
@@ -44,7 +44,6 @@ String _describe(TransferDecision d) => switch (d) {
   NotTransferred(:final reason) => 'NotTransferred($reason)',
   TransferUnresolved(:final reason) => 'TransferUnresolved($reason)',
   TransferResume(:final quarantineId) => 'TransferResume($quarantineId)',
-  _ => d.runtimeType.toString(),
 };
 
 void main() {

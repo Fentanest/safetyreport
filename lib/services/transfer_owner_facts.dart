@@ -18,11 +18,32 @@ final _uuid = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
 );
 
+/// 같은 저장소의 OWNER 생성 기록을 엄격히 읽은 결과(`CreationScopeRecord.decode`, 사본 판독기 0).
+sealed class CreationRecordRead {
+  const CreationRecordRead();
+}
+
+/// family(`.creation-record.json`·`.tmp`·`.bak`)가 하나도 없다.
+final class CreationRecordAbsent extends CreationRecordRead {
+  const CreationRecordAbsent();
+}
+
+/// 본 기록을 엄격 판독했다(고정 키 13개·형식 정상).
+final class CreationRecordPresent extends CreationRecordRead {
+  const CreationRecordPresent(this.record);
+  final Map<String, Object?> record;
+}
+
+/// 읽지 못했거나 형식 위반, 또는 본 기록 없이 `.tmp`·`.bak`만 있다(엄격 판독이 아니다).
+final class CreationRecordUnreadable extends CreationRecordRead {
+  const CreationRecordUnreadable();
+}
+
 /// T2(b) C 행. [installation]·[creationRecord]는 필요할 때만 부른다(receipt가 v2이고 그 판독이 필요할 때).
 Future<TransferRead> cRowMismatchFrom(
   TransferCommunityRows rows, {
   required Future<InstallationIdentityRead> Function() installation,
-  required Future<TransferRead> Function() creationRecord,
+  required Future<CreationRecordRead> Function() creationRecord,
 }) async {
   switch (rows.state) {
     case TransferRead.absent:
@@ -58,15 +79,67 @@ Future<TransferRead> cRowMismatchFrom(
           ? TransferRead.absent
           : TransferRead.present;
     case InstallationIdentityAbsent():
-      final record = await creationRecord();
+      final CreationRecordRead record;
+      try {
+        record = await creationRecord();
+      } catch (_) {
+        return TransferRead.unreadable;
+      }
       return switch (record) {
-        TransferRead.absent => TransferRead.present,
-        // ID는 없는데 기록만 있다: 이 설치의 것이라고도 남의 것이라고도 증명되지 않는다.
-        TransferRead.present => TransferRead.unreadable,
-        TransferRead.unreadable => TransferRead.unreadable,
+        CreationRecordAbsent() => TransferRead.present,
+        CreationRecordUnreadable() => TransferRead.unreadable,
+        CreationRecordPresent(record: final r) => _pairFromIdentity(receipt, r),
       };
     case InstallationIdentityUnreadable() || InstallationIdentityUnavailable():
       return TransferRead.unreadable;
+  }
+}
+
+/// 현재 설치 ID는 strict Absent인데 생성 기록이 있다(총괄 결정 `[D274-R2-CROW]`, 검토 `[RV-CROW-CHOICE1]`).
+/// 정체(op·D·logicalStore·설치 ID)만 견준다 — 단계·revision·activation은 견주지 않는다(기록 ACTIVATING + receipt
+/// PREPARED는 정상 끊김 창). 기록에 설치 ID가 없으면 견줄 수 없어 unreadable.
+TransferRead _pairFromIdentity(
+  CommunityCreationReceipt receipt,
+  Map<String, Object?> record,
+) {
+  final recordId = record['installationId'];
+  if (recordId is! String || recordId.isEmpty) return TransferRead.unreadable;
+  final same =
+      record['creationOperationId'] == receipt.creationOperationId &&
+      record['dbUuid'] == receipt.dbUuid &&
+      record['logicalStore'] == receipt.logicalStore &&
+      recordId == receipt.installationId;
+  return same ? TransferRead.absent : TransferRead.present;
+}
+
+/// 같은 저장소의 OWNER 생성 기록을 엄격히 읽는다(기존 판독기 `CreationScopeRecord.decode`).
+Future<CreationRecordRead> creationRecordRead(
+  String communityPath, {
+  String? scopeRoot,
+}) async {
+  try {
+    final canonical = await CreationScopeRecord.canonicalize(communityPath);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    if (await CreationScopeRecord.slotExists(file)) {
+      final decoded = CreationScopeRecord.decode(await file.readAsString());
+      return decoded == null
+          ? const CreationRecordUnreadable()
+          : CreationRecordPresent(decoded);
+    }
+    return switch (await creationRecordFamilyRead(
+      communityPath,
+      scopeRoot: scopeRoot,
+    )) {
+      TransferRead.absent => const CreationRecordAbsent(),
+      // 본 기록 없이 .tmp·.bak만: 엄격 판독된 기록이 아니다.
+      TransferRead.present ||
+      TransferRead.unreadable => const CreationRecordUnreadable(),
+    };
+  } catch (_) {
+    return const CreationRecordUnreadable();
   }
 }
 

@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/services/sharing_restart_request.dart';
 import 'package:safetyreport/services/transfer_family.g.dart';
@@ -33,6 +34,28 @@ String receiptV2({String? installationId = _oldPhone}) => jsonEncode({
   'activation': null,
 });
 
+/// A decoded OWNER creation record (CreationScopeRecord.decode shape) with the same identity as [receiptV2].
+Map<String, Object?> record({
+  String op = 'op-1',
+  String db = '0f8fad5b-d9cb-469f-a165-70867728950e',
+  String store = '/data/databases/community.db',
+  String? installationId = _oldPhone,
+  String phase = 'ACTIVATING',
+  int revision = 2,
+}) => CreationScopeRecord.decode(
+  CreationScopeRecord.encode(
+    creationOperationId: op,
+    logicalStore: store,
+    stage: 'stage',
+    dbUuid: db,
+    creator: 'app',
+    operation: 'genesis',
+    installationId: installationId,
+    phase: phase,
+    revision: revision,
+  ),
+)!;
+
 const receiptV1 =
     '{"v":1,"creator":"app","operation":"genesis","created_at":"2026-01-01T00:00:00Z"}';
 
@@ -49,7 +72,7 @@ void main() {
     Future<TransferRead> crow(
       TransferCommunityRows r, {
       InstallationIdentityRead id = const InstallationIdentityAbsent(),
-      TransferRead record = TransferRead.absent,
+      CreationRecordRead record = const CreationRecordAbsent(),
       List<String>? calls,
     }) => cRowMismatchFrom(
       r,
@@ -129,11 +152,10 @@ void main() {
       () async {
         expect(await crow(rows([receiptV2()])), TransferRead.present);
         expect(
-          await crow(rows([receiptV2()]), record: TransferRead.present),
-          TransferRead.unreadable,
-        );
-        expect(
-          await crow(rows([receiptV2()]), record: TransferRead.unreadable),
+          await crow(
+            rows([receiptV2()]),
+            record: const CreationRecordUnreadable(),
+          ),
           TransferRead.unreadable,
         );
         for (final id in const [
@@ -145,6 +167,116 @@ void main() {
             TransferRead.unreadable,
           );
         }
+      },
+    );
+  });
+
+  group('C row: current ID absent + record present (총괄 결정 [D274-R2-CROW])', () {
+    Future<TransferRead> crow(Map<String, Object?> r) => cRowMismatchFrom(
+      rows([receiptV2()]),
+      installation: () async => const InstallationIdentityAbsent(),
+      creationRecord: () async => CreationRecordPresent(r),
+    );
+
+    test(
+      '(1) same identity, record ACTIVATING vs receipt PREPARED → absent (phase/revision never compared)',
+      () async {
+        // receiptV2 phase 'active', revision 1; the record moved on (ACTIVATING, revision 2): a normal interrupted window.
+        expect(await crow(record()), TransferRead.absent);
+        expect(
+          await crow(record(phase: 'ACTIVATED', revision: 9)),
+          TransferRead.absent,
+        );
+      },
+    );
+
+    test('(2) a different creation op, D or logical store → present', () async {
+      expect(await crow(record(op: 'op-2')), TransferRead.present);
+      expect(
+        await crow(record(db: '7c9e6679-7425-40de-944b-e07fc1f90ae7')),
+        TransferRead.present,
+      );
+      expect(
+        await crow(record(store: '/data/other/community.db')),
+        TransferRead.present,
+      );
+    });
+
+    test(
+      '(3) record installation ID ≠ receipt installation ID → present',
+      () async {
+        expect(
+          await crow(record(installationId: _thisPhone)),
+          TransferRead.present,
+        );
+      },
+    );
+
+    test(
+      '(4) malformed record or a record without an installation ID → unreadable',
+      () async {
+        expect(
+          await crow(record(installationId: null)),
+          TransferRead.unreadable,
+        );
+        expect(
+          await cRowMismatchFrom(
+            rows([receiptV2()]),
+            installation: () async => const InstallationIdentityAbsent(),
+            creationRecord: () async => const CreationRecordUnreadable(),
+          ),
+          TransferRead.unreadable,
+        );
+      },
+    );
+
+    test(
+      'record read: strict decode, tmp/bak only → unreadable, nothing → absent',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('crow_record');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final db = '${dir.path}/databases/community.db';
+        Directory('${dir.path}/databases').createSync();
+        final scope = '${dir.path}/scope';
+        Directory(scope).createSync();
+        expect(
+          await creationRecordRead(db, scopeRoot: scope),
+          isA<CreationRecordAbsent>(),
+        );
+        final canonical = await CreationScopeRecord.canonicalize(db);
+        final file = await CreationScopeRecord.fileFor(
+          canonical,
+          scopeRoot: scope,
+        );
+        final key = CreationScopeRecord.keyFor(canonical);
+        File(
+          '$scope/${CreationScopeRecord.tmpName(key)}',
+        ).writeAsStringSync('x');
+        expect(
+          await creationRecordRead(db, scopeRoot: scope),
+          isA<CreationRecordUnreadable>(),
+        );
+        file.writeAsStringSync('{"format":1}');
+        expect(
+          await creationRecordRead(db, scopeRoot: scope),
+          isA<CreationRecordUnreadable>(),
+        );
+        file.writeAsStringSync(
+          CreationScopeRecord.encode(
+            creationOperationId: 'op-1',
+            logicalStore: canonical,
+            stage: 's',
+            dbUuid: 'd',
+            creator: 'app',
+            operation: 'genesis',
+            installationId: _oldPhone,
+          ),
+        );
+        final read = await creationRecordRead(db, scopeRoot: scope);
+        expect(
+          (read as CreationRecordPresent).record['installationId'],
+          _oldPhone,
+        );
       },
     );
   });
@@ -215,7 +347,7 @@ void main() {
     Future<TransferIntakeOutcome> start(
       Map<String, Object?> wire, {
       InstallationIdentityRead id = const InstallationIdentityAbsent(),
-      TransferRead record = TransferRead.absent,
+      CreationRecordRead record = const CreationRecordAbsent(),
     }) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
@@ -306,7 +438,7 @@ void main() {
             receipts: [receiptV2(installationId: _thisPhone)],
           ),
           id: const InstallationIdentityPresent(_thisPhone),
-          record: TransferRead.present,
+          record: CreationRecordPresent(record()),
         );
         expect(out.decision, isA<NotTransferred>());
       },

@@ -135,7 +135,7 @@ class TransferIntakeRunner {
     Future<TransferRead> Function()? readPersonalChange,
     Future<String> Function()? communityKey,
     Future<InstallationIdentityRead> Function()? installationIdentity,
-    Future<TransferRead> Function()? creationRecord,
+    Future<CreationRecordRead> Function()? creationRecord,
   }) : _channel =
            channel ??
            const MethodChannel('com.fentanest.app_file_storage/files'),
@@ -165,10 +165,10 @@ class TransferIntakeRunner {
   final Future<TransferRead> Function() _readPersonalChange;
   final Future<String> Function() _communityKey;
   final Future<InstallationIdentityRead> Function() _installationIdentity;
-  final Future<TransferRead> Function() _creationRecord;
+  final Future<CreationRecordRead> Function() _creationRecord;
 
-  static Future<TransferRead> _defaultCreationRecord() async =>
-      creationRecordFamilyRead(await _communityPath());
+  static Future<CreationRecordRead> _defaultCreationRecord() async =>
+      creationRecordRead(await _communityPath());
 
   /// D274 O3: the reply plus the C row Dart computes from the receipt rows (contract E9-2; the T4 rows are not
   /// evidence: the restart step reads them, design §8). Null = malformed reply (the caller treats it as unreadable).
