@@ -489,20 +489,23 @@ prefs keep transferring as today (no contract change).
   ledger counts as never-bound) with no pending/in-flight operation. (E9-2, who reads; the meaning above
   is unchanged) Dart judges the C row from the transferred store's `creationReceipt` (evidence v2
   `communityRows`) with its existing receipt/record/installation-ID readers; native/OWNER sends no C-row
-  value. (E9-2, review RV-F6-CROW) The C row is `present` only on three successful strict reads: the
-  receipt is v2 with a UUID `installationId`, AND either the strictly-read current installation ID is
-  Present and differs (F1), or it is read Absent while the strictly-read OWNER creation record of the
-  same store is also Absent — a v2 receipt exists on a phone only together with the ID and the record
-  (F1: "SQL-v2 written at genesis with the ID Present at that time"; both are noBackup and never move
-  with a transfer), so such a receipt cannot come from this installation. Any of the three reads
-  unreadable/malformed → `unreadable` (never Absent); (E9-4) so are more than one `creation_receipt`
-  row, and a v2 receipt whose `installationId` is null or not a UUID. `absent`: same ID with the matching record; same
-  ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
-  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (E9-4, decision on review RV-CROW-CHOICE1)
-  Current ID read Absent while the OWNER creation record is Present — the receipt is a strictly-read v2
-  with a UUID `installationId` and the main record `<key>.creation-record.json` is strictly decoded
-  (`CreationScopeRecord.decode`); "record Absent" above means the whole family (record, `.tmp`, `.bak`)
-  is read absent, and a `.tmp`/`.bak` without the main record is `unreadable`: `present` when the
+  value. (E9-2, review RV-F6-CROW; branches restated by E9-4c) Dart judges in this order. (0) `communityRows.state`: `absent`
+  (no community.db) → `absent`; `unreadable` → `unreadable`. (1) Receipt:
+  no `creation_receipt` row → `absent` (pre-4.9 DB, the D244 boundary below); more than one row, an empty
+  or unparseable value, a v1 receipt (below) or a v2 receipt whose `installationId` is null or not a UUID
+  → `unreadable`. (2) Current installation ID, strictly read: unreadable, or unavailable (corrupt, lock
+  unavailable, unsupported, conflict, an empty ID, a failed channel) → `unreadable`; neither branch
+  applies. (3a) ID Present — two reads only (the receipt and the current ID); the creation record is NOT
+  read: receipt ID ≠ current ID → `present` (F1); equal → `absent` (with or without a local record — a
+  same-phone receipt-only restore is refused by the §5 table row A as Fresh0, not by T2). Requiring a
+  record read here would turn an answer proven by the two values into `unreadable`. (3b) ID read Absent —
+  three reads (the receipt, the current ID read successfully as Absent, the OWNER creation record of the
+  same store): the record family (record, `.tmp`, `.bak`) read absent → `present` — a v2 receipt exists
+  on a phone only together with the ID and the record (F1: "SQL-v2 written at genesis with the ID Present
+  at that time"; both are noBackup and never move with a transfer), so such a receipt cannot come from
+  this installation; the record or its family unreadable or malformed, or a `.tmp`/`.bak` without the
+  main record → `unreadable` (never Absent); the main record `<key>.creation-record.json` strictly
+  decoded (`CreationScopeRecord.decode`) → (E9-4, decision on review RV-CROW-CHOICE1) `present` when the
   receipt's `creationOperationId`, `dbUuid` or `logicalStore` differs from the record's, or the record's
   `installationId` differs from the receipt's; `absent` when all these identity values are equal (the same
   installation whose ID file alone is gone); `unreadable` when the record is unreadable or malformed — a
