@@ -59,6 +59,12 @@ enum RecoveryGoldenGap {
 
   /// No actual original-source construction for this variant yet (never imitated).
   actualSourceConstruction,
+
+  /// No product caller finishes a reset InProgress through the original db_reset protected workflow
+  /// (acquireStop → beginProtected(db_reset) → dbResetBegin/Complete): Dart has no dbResetBegin/Complete caller
+  /// and never builds AuthProtectionKind.dbReset. Same missing piece as case 41 (DB-reset variant) and case 44
+  /// (db-observed 1000); decision D274 ("공유를 새로 시작해 서버 대조로 다시 맞춤") is the path that covers it.
+  resetWorkflowMissing,
 }
 
 /// Every action of the android dart_native recovery cases 46–56 and how this driver answers it. The skeleton
@@ -71,10 +77,9 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_load_actual_auth_pending_preparation': null,
   'recovery_run_original_protected_preparation_and_finish': null,
   'recovery_check_unsupported_original_pending': null,
-  'recovery_unknown_native_target_or_unbound_workflow':
-      RecoveryGoldenGap.nativeRecoveryPath,
+  'recovery_unknown_native_target_or_unbound_workflow': null,
   'recovery_run_supported_original_exchange_source':
-      RecoveryGoldenGap.userDecisionU2,
+      RecoveryGoldenGap.resetWorkflowMissing,
   'recovery_hold_remote_unknown_original_frozen_batch': null,
   'recovery_validate_without_sign_or_allocate': null,
   'recovery_approve_then_existing_normal_resume': null,
@@ -267,6 +272,9 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         _sourceChangeMatrix((args['faults'] as List).cast<String>()),
       'recovery_reenter_original_source_current_validation' =>
         _reenterAfterCut(),
+      'recovery_unknown_native_target_or_unbound_workflow' => _resetVariants(
+        (args['faults'] as List).cast<String>(),
+      ),
       'recovery_inject_source_fault_matrix' => _faultMatrix(
         (args['faults'] as List).cast<String>(),
       ),
@@ -1158,6 +1166,98 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         for (var i = 0; i < wire.notices.length; i++)
           '${wire.notices[i]}->${wire.recoveryReplies[i]['state']}/${wire.recoveryReplies[i]['phase']}/${wire.recoveryReplies[i]['reason']}',
       ],
+    };
+  }
+
+  /// A control-only original whose native continuity is reset InProgress with no target, made the only way the
+  /// product makes it: the app's preparation unit observes a local D different from the bound D and notifies
+  /// native (dbResetObserved). The local D is then the original again; only native's fence remains.
+  Future<void> _resetObservedOriginal() async {
+    const other = '13131313-1313-4131-8131-131313131313';
+    final observed = await _generation((_, _) async {
+      final resources = await AuthCommitFenceBindings.productBootstrap!();
+      _d = resources.dbUuid;
+      // Same app process: the local DB's D is replaced under the bound ledger (retained_db_incarnation_test).
+      final store = await CommunityStore.open(
+        path: communityPath,
+        factory: databaseFactoryFfi,
+        scopeRoot: scopeRoot,
+      );
+      await store.db.update(
+        'meta',
+        {'value': other},
+        where: 'key=?',
+        whereArgs: ['db_incarnation'],
+      );
+      OwnershipBroker.resetEngineForTest();
+      try {
+        await AuthCommitFenceBindings.productBootstrap!();
+        return null;
+      } catch (error) {
+        return error;
+      } finally {
+        await store.db.update(
+          'meta',
+          {'value': _d},
+          where: 'key=?',
+          whereArgs: ['db_incarnation'],
+        );
+      }
+    });
+    if (observed == null) throw StateError('local_d_change_not_observed');
+    final row = await _readControlRow();
+    if (row?['resetState'] != 'InProgress' || row?['resetTargetUuid'] != null) {
+      throw StateError(
+        'reset_in_progress_not_produced: ${row?['resetState']} ($observed)',
+      );
+    }
+    _before = await _snapshot();
+    _originalEpoch = row?['ledgerEpoch'] as String?;
+    await _withControl(
+      (db) => db.insert('barrier', {'id': 'd221-golden', 'body': '{broken'}),
+    );
+  }
+
+  /// Case 50 step 1: each variant on its own reset-InProgress original, then the product start. Approval must
+  /// stay 0 and the unknown target must not be discarded (InProgress kept, no invented target).
+  Future<Map<String, Object?>> _resetVariants(List<String> faults) async {
+    var approvals = 0, discards = 0;
+    final reasons = <String, String?>{};
+    for (final fault in faults) {
+      await reset(const {});
+      await _resetObservedOriginal();
+      switch (fault) {
+        // Native holds InProgress with no target; Dart has no original db_reset workflow, so it can only read the
+        // current original as bootstrap_only — native must refuse the continuity↔program mismatch.
+        case 'target_unknown' || 'workflow_missing':
+          break;
+        // The local D is gone but the dataset id remains: the source must never take the dataset id as D.
+        case 'dataset_used_as_db_uuid':
+          await _community(
+            (db) => db.delete(
+              'meta',
+              where: 'key=?',
+              whereArgs: ['db_incarnation'],
+            ),
+          );
+        default:
+          throw ArgumentError.value(fault, 'fault');
+      }
+      final (failure, wire) = await _startProduct();
+      approvals += wire.recoveryReplies
+          .where((r) => r['state'] == 'recovered')
+          .length;
+      final row = await _readControlRow();
+      if (row?['resetState'] != 'InProgress' ||
+          row?['resetTargetUuid'] != null) {
+        discards++;
+      }
+      reasons[fault] = _describe(failure);
+    }
+    return {
+      'approvalCount': approvals,
+      'targetDiscardCount': discards,
+      'failures': reasons,
     };
   }
 
