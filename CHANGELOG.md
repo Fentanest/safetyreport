@@ -1,3 +1,9 @@
+## 2026-11-17 — verify가 끊긴 flutter 시험을 통과처럼 넘기던 결함 수리
+
+- 원인: flutter 도구는 시험이 도는 중에 SIGTERM을 받으면 "Failing tests: … (did not complete)"를 찍고도 **종료 코드 0**으로 끝난다(이 PC에서 멈추는 시험 하나로 재현: 도구 프로세스에 SIGTERM → exit 0, JSON 결과에 마지막 `done` 없음, 그 시험은 `error`. 시험 프로세스에 SIGTERM이면 79). 그래서 `tool/verify_refactoring.sh`의 `set -e`가 멈추지 않고 다음 단계로 넘어가 마지막 종료 코드가 실패를 가렸다. 파이프·`tee`·`|| true`·서브셸 문제가 아니었다.
+- 수리: `tool/verify_steps.sh`(단계 장부)를 verify가 불러 쓴다. 모든 단계를 처음에 선언하고 `run_step`으로 돌린다(서브셸 안에서 `set -e` 유지, 0이 아니거나 신호로 끝나면 그 단계 FAIL로 verify 종료). 모든 `flutter test`는 JSON 결과도 `tool/check_flutter_test_result.py`로 본다 — 마지막 `done`이 success이고 시작한 시험이 모두 끝나 통과했을 때만 통과. verify 자신이 SIGTERM·SIGINT를 받으면 돌던 단계를 FAIL로 적는다. 끝에 단계·결과(PASS/FAIL/NOT_RUN)·종료 코드 표를 찍고, 모든 단계가 PASS일 때만 0으로 끝난다.
+- 시험: `test/tool/verify_step_ledger_test.dart` — 실제 장부를 bash로 돌려 SIGTERM 뒤 0으로 끝나는 가짜 flutter, 신호로 죽는 단계, 여러 명령 단계 중간 실패, verify 자신의 SIGTERM, 정상 통과, 장부 없이 같은 경우가 통과로 보이는 것, verify가 선언한 단계를 순서대로 모두 장부로 돌리는지. JSON 검사를 빼거나 서브셸의 `set -e`를 빼면 시험이 실패함을 확인했다.
+
 ## 2026-11-17 — 2.7.6 내부 시험 빌드 프로필(preview-internal, D291)과 INT14 검사 등록
 
 - `build-apk.yml`에 `preview-internal` 프로필을 더했다: 출시와 같은 코드(운영 flavor·`lib/main.dart`·같은 dart-define, 실제 안전신문고 로그인, 운영 저장소 경로)에 커뮤니티 서버 주소·공개 키만 staging 값을 넣어 Play 내부 테스트 트랙에 올린다. 허용 브랜치·versionName은 `tool/preview_internal_policy.json` 한 곳(`staging_internal_policy.py --profile preview-internal`)이 정한다. `alpha`·`staging-internal`의 동작은 바꾸지 않았다(alpha 업로드 조건은 `!= staging-internal`에서 `== alpha`로 써서 새 프로필이 alpha로 가지 않게 했다).

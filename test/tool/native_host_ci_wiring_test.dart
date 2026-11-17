@@ -17,7 +17,7 @@ void _before(String text, String first, String then, String where) {
 void main() {
   test('verify builds both hosts and names them before the Dart tests', () {
     final verify = File('tool/verify_refactoring.sh').readAsStringSync();
-    const tests = r'"$flutter_cli" test --no-pub "${test_args[@]}"';
+    const tests = r'flutter_test_checked "$verify_root/flutter-test.json" --no-pub "${test_args[@]}"';
     _before(verify, 'bash tool/build_native_control_hosts.sh all', tests, 'verify_refactoring.sh');
     _before(verify, 'export SR_CONTROL_V2_HOST=', tests, 'verify_refactoring.sh');
     _before(verify, 'export SR_CONTROL_RECOVERY_HOST=', tests, 'verify_refactoring.sh');
