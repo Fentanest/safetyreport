@@ -9,6 +9,14 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart'
+    show ControlRecoveryInstallationWait;
+import 'package:safetyreport/community/auth/recovery/control_recovery_source.dart'
+    show
+        ControlRecoveryRefused,
+        ControlRecoveryWaiting,
+        ControlRecoveryWaitKind;
+import 'package:safetyreport/community/sharing_recovery_texts.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -233,6 +241,99 @@ void main() {
     );
   }
 
+  // D274 R2 (총괄 결정 Q3): the control-only recovery wait shows the approved D273 text on the actual path
+  // (auth state notice), and the restart offer is judged. These replace the F1 upload-panel widget tests: no code
+  // path returned those panel states (in-app recovery never reaches the control router).
+  for (final (name, wait, text) in [
+    (
+      'refused (a source fact reopening does not change)',
+      ControlRecoveryInstallationWait(
+        const ControlRecoveryRefused('source_uuid_absent'),
+      ),
+      controlUnverifiableText,
+    ),
+    (
+      'native phase (a new process continues the plan)',
+      ControlRecoveryInstallationWait(
+        const ControlRecoveryWaiting(
+          'native_preserving',
+          ControlRecoveryWaitKind.nativePhase,
+        ),
+      ),
+      controlRestartNeededText,
+    ),
+    (
+      'engine lease (a new process registers it again)',
+      ControlRecoveryInstallationWait(
+        const ControlRecoveryWaiting(
+          'recovery_source_unregistered',
+          ControlRecoveryWaitKind.engineLease,
+        ),
+      ),
+      controlRestartNeededText,
+    ),
+    (
+      'original obligation (reopening changes nothing: no reopen promise)',
+      ControlRecoveryInstallationWait(
+        const ControlRecoveryWaiting(
+          'recovery_auth_pending_waiting',
+          ControlRecoveryWaitKind.originalObligation,
+        ),
+      ),
+      '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
+    ),
+  ]) {
+    test(
+      'control recovery wait, $name → its approved notice and one restart judgment',
+      () async {
+        var judged = 0;
+        final service = CommunityAuthService(
+          storage: storage,
+          config: CommunityAuthConfig.validate(
+            url: 'https://proj.supabase.test',
+            key: 'sb_publishable_test',
+          ),
+          client: MockClient((_) async => http.Response('', 204)),
+          onControlRecoveryWait: () async => judged++,
+        );
+        addTearDown(service.state.dispose);
+        AuthCommitFenceBindings.productBootstrap = () async {
+          bootstrapCalls++;
+          throw wait;
+        };
+        await service.load();
+        expect(service.state.value.phase, CommunityAccountPhase.preparing);
+        expect(service.state.value.notice, text);
+        await Future<void>.delayed(Duration.zero);
+        expect(judged, 1);
+      },
+    );
+  }
+
+  test(
+    'a plain fence wait keeps the generic notice and judges no restart',
+    () async {
+      var judged = 0;
+      final service = CommunityAuthService(
+        storage: storage,
+        config: CommunityAuthConfig.validate(
+          url: 'https://proj.supabase.test',
+          key: 'sb_publishable_test',
+        ),
+        client: MockClient((_) async => http.Response('', 204)),
+        onControlRecoveryWait: () async => judged++,
+      );
+      addTearDown(service.state.dispose);
+      AuthCommitFenceBindings.productBootstrap = () async {
+        throw const AuthFenceWait('store_unavailable');
+      };
+      await service.load();
+      expect(service.state.value.notice, '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.');
+      await Future<void>.delayed(Duration.zero);
+      expect(judged, 0);
+    },
+  );
+
   test(
     'concurrent failed loads join one install; next load retries and restores view only',
     () async {
@@ -336,7 +437,8 @@ void main() {
       expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       await expectUntouched(session(), stamp);
       await expectLater(
-        AuthProductLifecycle.ensureInstalled(), throwsA(same(failure)),
+        AuthProductLifecycle.ensureInstalled(),
+        throwsA(same(failure)),
       );
       AuthCommitFenceBindings.productBootstrap = () async => resources();
       await auth.load();
@@ -345,34 +447,39 @@ void main() {
     },
   );
 
-  test('SQLite bootstrap read failure completes startup join and retries', () async {
-    final stamp = (await f.fence.readAuthority())!.stamp;
-    DatabaseException? failure;
-    AuthCommitFenceBindings.productBootstrap = () async {
-      bootstrapCalls++;
-      if (bootstrapCalls <= 2) {
-        try {
-          await f.store.db.rawQuery('SELECT * FROM missing_bootstrap_metadata');
-        } on DatabaseException catch (e) {
-          failure = e;
-          rethrow;
+  test(
+    'SQLite bootstrap read failure completes startup join and retries',
+    () async {
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      DatabaseException? failure;
+      AuthCommitFenceBindings.productBootstrap = () async {
+        bootstrapCalls++;
+        if (bootstrapCalls <= 2) {
+          try {
+            await f.store.db.rawQuery(
+              'SELECT * FROM missing_bootstrap_metadata',
+            );
+          } on DatabaseException catch (e) {
+            failure = e;
+            rethrow;
+          }
         }
-      }
-      return resources();
-    };
-    await expectLater(
-      AuthProductLifecycle.start(readSession: f.readSession),
-      throwsA(isA<AuthStorageWait>()),
-    );
-    expect(failure, isA<DatabaseException>());
-    await Future.wait<void>([Future<void>.value(), auth.load()]);
-    expect(auth.state.value.phase, CommunityAccountPhase.preparing);
-    await expectUntouched(session(), stamp);
-    await auth.load();
-    expect(bootstrapCalls, 3);
-    expect(auth.state.value.phase, CommunityAccountPhase.connected);
-    await expectUntouched(session(), stamp);
-  });
+        return resources();
+      };
+      await expectLater(
+        AuthProductLifecycle.start(readSession: f.readSession),
+        throwsA(isA<AuthStorageWait>()),
+      );
+      expect(failure, isA<DatabaseException>());
+      await Future.wait<void>([Future<void>.value(), auth.load()]);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      await expectUntouched(session(), stamp);
+      await auth.load();
+      expect(bootstrapCalls, 3);
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      await expectUntouched(session(), stamp);
+    },
+  );
 
   test(
     'official-account entrance retries failed startup install before admission/effects',

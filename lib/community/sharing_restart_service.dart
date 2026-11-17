@@ -18,6 +18,7 @@ import '../services/sharing_restart_native.dart';
 import '../services/sharing_restart_request.dart';
 import '../services/sqlite_connection.dart';
 import '../services/transfer_intake.dart';
+import '../services/runner_legacy_transfer_evidence.dart';
 import '../services/transfer_intake_runner.dart';
 import 'community_store.dart' show communityStoreFileName;
 import 'diagnostics/runtime_diagnostics.dart';
@@ -44,7 +45,9 @@ final class SharingRestartService {
            nowSec ??
            (() => DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000),
        _android = android ?? Platform.isAndroid,
-       _startupDecision = startupDecision ?? (() => _startup?.decision);
+       _startupDecision =
+           startupDecision ??
+           (() => MainProcessTransferEvidence.outcome?.decision);
 
   static final instance = SharingRestartService();
 
@@ -64,12 +67,16 @@ final class SharingRestartService {
   RestartOffered? _offered;
   Future<void>? _evaluating;
 
-  static TransferIntakeOutcome? _startup;
+  bool _startupLoaded = false;
 
-  /// main()이 시작 단계 결과를 넘긴다. 이번 시작에 적용·미적용된 것만 화면에 남긴다.
-  static void recordStartup(TransferIntakeOutcome outcome) {
-    _startup = outcome;
-    instance.state.value = startupState(outcome.restart);
+  /// 이번 시작의 재시작 단계 결과를 화면 상태로 한 번 옮긴다(main이 기록한 F6 결과, main.dart는 고치지 않는다).
+  /// 이번 시작에 적용·미적용된 것만 남긴다. 이미 판정한 상태가 있으면 덮지 않는다.
+  void loadStartup([TransferIntakeOutcome? outcome]) {
+    if (_startupLoaded) return;
+    final o = outcome ?? MainProcessTransferEvidence.outcome;
+    if (o == null) return;
+    _startupLoaded = true;
+    state.value ??= startupState(o.restart);
   }
 
   /// 시작 단계 결과 → 화면 상태(설계 §2.4 보탬 ①·②).

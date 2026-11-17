@@ -62,9 +62,27 @@ final class ControlRecoveryRefused extends ControlRecoveryOutcome {
 
 /// Not finished yet and nothing failed: native is in a phase this run does not answer, or the original
 /// obligation is legitimately waiting (e.g. an official-scope pending awaiting the user's own login).
+/// What a [ControlRecoveryWaiting] waits for (D274 R2: the screen promises "reopen the app" only where a new
+/// process actually changes the answer).
+enum ControlRecoveryWaitKind {
+  /// Native's plan is in a phase this run does not answer; a new OS process observes and continues it.
+  nativePhase,
+
+  /// The source I/O lease of this engine is not registered (engine lost); a new process registers it again.
+  engineLease,
+
+  /// The original obligation legitimately waits (e.g. official-scope pending awaiting the user's login).
+  /// Reopening does not change it.
+  originalObligation,
+
+  /// A native wait answer (storage busy, …); retrying in this process may already succeed.
+  nativeWait,
+}
+
 final class ControlRecoveryWaiting extends ControlRecoveryOutcome {
-  const ControlRecoveryWaiting(this.reason);
+  const ControlRecoveryWaiting(this.reason, this.kind);
   final String reason;
+  final ControlRecoveryWaitKind kind;
   @override
   String toString() => 'ControlRecoveryWaiting($reason)';
 }
@@ -137,7 +155,10 @@ final class ControlRecoverySource {
     var latest = observed;
     if (latest.phase != ControlRecoveryPhase.awaitingSource &&
         latest.phase != ControlRecoveryPhase.awaitingPending) {
-      return ControlRecoveryWaiting('native_${latest.phase.wire}');
+      return ControlRecoveryWaiting(
+        'native_${latest.phase.wire}',
+        ControlRecoveryWaitKind.nativePhase,
+      );
     }
     // The program this source already recorded for THIS recovery, if any (K1 회신 2): a new OS process sees
     // awaiting_source again although native's journal holds the applied program.
@@ -184,7 +205,12 @@ final class ControlRecoverySource {
       program: program,
       applied: latest,
     );
-    if (waiting != null) return ControlRecoveryWaiting(waiting);
+    if (waiting != null) {
+      return ControlRecoveryWaiting(
+        waiting,
+        ControlRecoveryWaitKind.originalObligation,
+      );
+    }
     final last = await _validate(
       latest,
       ControlRecoveryStep.pendingResolved,
@@ -202,7 +228,10 @@ final class ControlRecoverySource {
   ControlRecoveryOutcome _nativeOutcome(ControlRecoveryReply reply) =>
       reply.state == ControlRecoveryState.fault
       ? ControlRecoveryRefused('native_${reply.reason.wire}')
-      : ControlRecoveryWaiting('native_${reply.phase.wire}');
+      : ControlRecoveryWaiting(
+          'native_${reply.phase.wire}',
+          ControlRecoveryWaitKind.nativePhase,
+        );
 
   /// One validation run inside the lease of [latest]'s sourceCheckId. With [step] the notice is sent inside
   /// the same lease after the final A/F recheck; without it only the program is returned. [expected] is the
@@ -253,9 +282,15 @@ final class ControlRecoverySource {
     } on _Refusal catch (refusal) {
       return ControlRecoveryRefused(refusal.reason);
     } on RecoverySourceIoUnregistered catch (error) {
-      return ControlRecoveryWaiting(error.code);
+      return ControlRecoveryWaiting(
+        error.code,
+        ControlRecoveryWaitKind.engineLease,
+      );
     } on ControlV2Wait catch (wait) {
-      return ControlRecoveryWaiting(wait.reason);
+      return ControlRecoveryWaiting(
+        wait.reason,
+        ControlRecoveryWaitKind.nativeWait,
+      );
     }
   }
 
