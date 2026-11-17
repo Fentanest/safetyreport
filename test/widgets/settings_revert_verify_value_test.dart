@@ -230,14 +230,24 @@ void main() {
   }
 
   Future<void> waitRefreshes(_Provider provider, WidgetTester tester) async {
+    final started = DateTime.now();
+    var loops = 0;
     for (var i = 0; i < 1000 && provider.refreshes == 0; i++) {
+      loops++;
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       // 화면이 띄운 작업의 타이머는 가짜 시간에서 돈다 — 실제 I/O와 함께 가짜 시간도
       // 보낸다(보내지 않으면 DB 닫기가 그 작업을 영원히 기다려 시험이 멈춘다).
       await tester.pump(const Duration(milliseconds: 100));
+      _collectTexts(tester);
     }
+    // 진단만(시험이 실패할 때만 보임): 기다림이 끝났을 때의 상태. 다음 실패에서 복원이
+    // 거절됐는지(안내 문구), 오류였는지, 아직 진행 중이었는지를 가른다.
+    printOnFailure(
+      'waitRefreshes: refreshes=${provider.refreshes} loops=$loops '
+      'real=${DateTime.now().difference(started).inMilliseconds}ms seen=${_seen.toList()}',
+    );
   }
 
   testWidgets('cancelled verify performs no revert', (tester) async {
