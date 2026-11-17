@@ -92,8 +92,10 @@ final class SharingRestartService {
         RestartStepFailed(:final failure)
             when failure.code == SharingRestartStepFailure.requestUnreadable =>
           const CommunityRestartRequestUnreadable(),
-        // 확인 기록은 `requested`로 남아 다음 시작이 다시 한다.
-        RestartStepFailed() => const CommunityRestartPendingRelaunch(),
+        // 확인 기록은 `requested`로 남아 다음 시작이 다시 한다. 첫 실패만 "다시 열면 새로 시작돼요"가 맞는 약속이다.
+        RestartStepFailed(failedStarts: 1) =>
+          const CommunityRestartPendingRelaunch(),
+        RestartStepFailed() => const CommunityRestartRepeatedFailure(),
       };
 
   /// 멈춘 공유 화면에서 제안할지 판정한다. 이미 확인했거나(다음 시작 대기) 시작 단계 결과를 보이는 중이면
@@ -147,7 +149,14 @@ final class SharingRestartService {
 
   /// 사용자가 확인 창에서 [새로 시작]을 눌렀다. 확인 기록만 쓴다(옮기는 것 0). 쓰기 실패는 "확인됨"이 아니다:
   /// 승인된 D273 둘째 문구로 보이고(`CommunityRestartNotApplied`가 그 글을 그린다) error 진단을 남긴다.
-  Future<void> confirm() async {
+  ///
+  /// 진행 중 보호(R2 수리 1회차): 쓰는 동안 다시 불리면 같은 쓰기를 기다린다(기록은 한 번만 쓴다). 끝난 뒤에는
+  /// 제안이 비워져 다시 불려도 쓰지 않는다.
+  Future<void> confirm() =>
+      _confirming ??= _confirm().whenComplete(() => _confirming = null);
+  Future<void>? _confirming;
+
+  Future<void> _confirm() async {
     final offered = _offered;
     if (offered == null) return;
     try {

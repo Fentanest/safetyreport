@@ -285,6 +285,27 @@ void main() {
       );
       expect(calls, ['transferFenceCommunity', 'claim']);
       expect((await record()).state, SharingRestartRequestState.requested);
+      // R2 수리 1회차: the record counts the starts that did not finish.
+      expect((out.restart as RestartStepFailed).failedStarts, 1);
+      expect((await record()).failedStarts, 1);
+      calls.clear();
+      final again = await runner(_FakeNative(calls, refuseClaim: true)).run();
+      expect((again.restart as RestartStepFailed).failedStarts, 2);
+      expect((await record()).failedStarts, 2);
+    },
+  );
+
+  test(
+    'a failure count that cannot be written is reported as no count (never swallowed into "first time")',
+    () async {
+      await requested();
+      final dir = Directory('${root.path}/sharing-restart');
+      Process.runSync('chmod', ['555', dir.path]);
+      addTearDown(() => Process.runSync('chmod', ['755', dir.path]));
+      final out = await runner(_FakeNative(calls, refuseClaim: true)).run();
+      expect(out.restart, isA<RestartStepFailed>());
+      expect((out.restart as RestartStepFailed).failedStarts, isNull);
+      expect(out.communityAllowed, isFalse);
     },
   );
 

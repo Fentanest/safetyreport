@@ -74,6 +74,11 @@ class SharingRestartNotice extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [Text(_textD)],
         );
+      case CommunityRestartRepeatedFailure():
+        return const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(_textD)],
+        );
       case CommunityRestartConfirmFailed():
         return const Column(
           crossAxisAlignment: CrossAxisAlignment.start,

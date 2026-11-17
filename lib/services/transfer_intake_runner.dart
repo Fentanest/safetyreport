@@ -57,8 +57,12 @@ final class RestartStepNotApplied extends SharingRestartStep {
 
 /// The step could not finish: the community side stays closed this session, the next start retries.
 final class RestartStepFailed extends SharingRestartStep {
-  const RestartStepFailed(this.failure);
+  const RestartStepFailed(this.failure, {this.failedStarts});
   final SharingRestartStepFailure failure;
+
+  /// For a readable `requested` record: how many starts in a row this restart did not finish (counted in the
+  /// record, `failedStarts`). Null when the record was unreadable or the count could not be written.
+  final int? failedStarts;
 }
 
 /// Typed failure of the restart step (its code is the runtime diagnostic code).
@@ -166,8 +170,8 @@ class TransferIntakeRunner {
   static Future<TransferRead> _defaultCreationRecord() async =>
       creationRecordFamilyRead(await _communityPath());
 
-  /// D274 O3: the reply plus the two values Dart computes (C row from the receipt rows, personal account change
-  /// from the Dart inspection — design §8). Null = malformed reply (the caller treats it as unreadable).
+  /// D274 O3: the reply plus the C row Dart computes from the receipt rows (contract E9-2; the T4 rows are not
+  /// evidence: the restart step reads them, design §8). Null = malformed reply (the caller treats it as unreadable).
   Future<TransferEvidence?> _evidenceFrom(
     Object? wire,
     TransferRead keys,
@@ -180,7 +184,6 @@ class TransferIntakeRunner {
       installation: _installationIdentity,
       creationRecord: _creationRecord,
     ),
-    personalAccountChange: await _readPersonalChange(),
   );
 
   static Future<String> _communityPath() async =>
@@ -288,11 +291,13 @@ class TransferIntakeRunner {
     try {
       await _restartNative.claim();
     } on RestartClaimRefused catch (e) {
-      return RestartStepFailed(
+      return _failedAgain(
+        record,
         SharingRestartStepFailure(SharingRestartStepFailure.claimRefused, e),
       );
     } catch (e) {
-      return RestartStepFailed(
+      return _failedAgain(
+        record,
         SharingRestartStepFailure(SharingRestartStepFailure.stepFailed, e),
       );
     }
@@ -322,7 +327,7 @@ class TransferIntakeRunner {
           android: _android,
           evidence: evidence,
           decision: decision,
-          personalChange: evidence.personalAccountChange,
+          personalChange: await _readPersonalChange(),
           communityFileKey: 'databases/$communityStoreFileName',
         ),
       );
@@ -346,10 +351,27 @@ class TransferIntakeRunner {
           return RestartStepNotApplied(reason);
       }
     } catch (e) {
-      return RestartStepFailed(
+      return _failedAgain(
+        record,
         SharingRestartStepFailure(SharingRestartStepFailure.stepFailed, e),
       );
     }
+  }
+
+  /// R2 수리 1회차: the step did not finish again. The record stays `requested` (the next start retries) and
+  /// counts it, so the screen stops promising "reopen" from the second time on. A failed count write is not
+  /// swallowed: the step reports no count (the screen then shows the "확인하지 못해" text).
+  Future<RestartStepFailed> _failedAgain(
+    SharingRestartRecord record,
+    SharingRestartStepFailure failure,
+  ) async {
+    final next = record.failedStart();
+    try {
+      await _restartRequests.write(next);
+    } catch (_) {
+      return RestartStepFailed(failure);
+    }
+    return RestartStepFailed(failure, failedStarts: next.failedStarts);
   }
 
   Future<TransferIntakeOutcome> _decideAndQuarantine() async {

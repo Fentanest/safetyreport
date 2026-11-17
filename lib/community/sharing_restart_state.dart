@@ -173,6 +173,12 @@ final class CommunityRestartConfirmFailed extends CommunityRestartState {
   const CommunityRestartConfirmFailed();
 }
 
+/// 시작 단계가 두 번 이상 연속으로 끝나지 못했다(또는 그 횟수를 기록하지 못했다). "다시 열어 주세요"는 이미 틀린
+/// 약속이라 승인된 D273 둘째 문구로 보인다(R2 수리 1회차). 확인 기록은 `requested`로 남아 다음 시작이 계속 다시 한다.
+final class CommunityRestartRepeatedFailure extends CommunityRestartState {
+  const CommunityRestartRepeatedFailure();
+}
+
 /// 삭제 요청을 먼저 끝내라는 안내(총괄 결정 1). 문구는 총괄이 정한다(설계 §6.1 끝).
 final class CommunityRestartDeletionFirst extends CommunityRestartState {
   const CommunityRestartDeletionFirst();

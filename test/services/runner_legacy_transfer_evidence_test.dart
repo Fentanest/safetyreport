@@ -18,7 +18,6 @@ TransferEvidence _neverTransferred() => TransferEvidence(
   nativeWorkState: TransferRead.absent,
   ledger: TransferLedger.neverBound,
   cRowMismatch: TransferRead.absent,
-  personalAccountChange: TransferRead.absent,
   quarantine: TransferQuarantineState.none,
   quarantineId: null,
   quarantinePhase: null,

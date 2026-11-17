@@ -19,7 +19,6 @@ TransferEvidence ev({
   TransferRead work = TransferRead.absent,
   TransferLedger ledger = TransferLedger.neverBound,
   TransferRead cRow = TransferRead.absent,
-  TransferRead personal = TransferRead.absent,
   TransferQuarantineState quarantine = TransferQuarantineState.none,
   String? quarantineId,
 }) => TransferEvidence(
@@ -31,7 +30,6 @@ TransferEvidence ev({
   nativeWorkState: work,
   ledger: ledger,
   cRowMismatch: cRow,
-  personalAccountChange: personal,
   quarantine: quarantine,
   quarantineId: quarantineId,
 );
@@ -324,15 +322,10 @@ void main() {
       );
     });
 
-    test(
-      'T4 personal account-change rows are handed on, never decided away',
-      () {
-        for (final p in TransferRead.values) {
-          final d = decideTransfer(ev(sharedFiles: copied(), personal: p));
-          expect((d as TransferredIn).personalAccountChange, p);
-        }
-      },
-    );
+    // The T4 value is no longer carried in the T2 result (contract E9-2: evidence v2 has no
+    // personalAccountChange; nothing read TransferredIn.personalAccountChange). T4 "never silently reset" is
+    // kept by T3 never touching personal keys (transfer_intake_runner_test: personal kept) and by the restart
+    // judgment refusing on a personal change (sharing_restart_runner_test, sharing_restart_judge_test).
   });
 
   group('transferEvidence wire v2 (strict)', () {
@@ -371,13 +364,11 @@ void main() {
       sharedPrefsKeys: TransferRead.absent,
       // D274 O3: Dart-computed (no longer in the native reply).
       cRowMismatch: TransferRead.absent,
-      personalAccountChange: TransferRead.present,
     );
 
     test('a complete reply parses into the same decision as CS25', () {
       final e = parse(wire())!;
       expect(e.sharedFiles.values.toSet(), {TransferRead.present});
-      expect(e.personalAccountChange, TransferRead.present);
       expectT(
         decideTransfer(e),
         TransferRoute.decisiveAbsent,

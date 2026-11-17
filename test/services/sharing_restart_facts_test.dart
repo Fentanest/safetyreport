@@ -150,7 +150,6 @@ void main() {
         expectedSharedFiles: const ['databases/community.db'],
         sharedPrefsKeys: TransferRead.absent,
         cRowMismatch: TransferRead.absent,
-        personalAccountChange: TransferRead.absent,
       )!;
       final viaEnvelope = AuthCommitFence.authorityFromRows(
         tablePresent: true,
@@ -191,7 +190,6 @@ void main() {
         expectedSharedFiles: const ['databases/community.db'],
         sharedPrefsKeys: TransferRead.absent,
         cRowMismatch: TransferRead.absent,
-        personalAccountChange: TransferRead.absent,
       )?.communityRows.authority!.single['c'];
       expect(one({'t': 'real', 'v': 1}), isA<double>());
       expect(one({'t': 'blob', 'v': 'AQI='}), Uint8List.fromList([1, 2]));
@@ -217,7 +215,6 @@ void main() {
             expectedSharedFiles: const ['databases/community.db'],
             sharedPrefsKeys: TransferRead.absent,
             cRowMismatch: TransferRead.absent,
-            personalAccountChange: TransferRead.absent,
           ),
           isNull,
           reason: '$bad',
@@ -236,7 +233,6 @@ void main() {
           expectedSharedFiles: const ['databases/community.db'],
           sharedPrefsKeys: TransferRead.absent,
           cRowMismatch: TransferRead.absent,
-          personalAccountChange: TransferRead.absent,
         );
     const absentRows = {
       'state': 'absent',
@@ -269,7 +265,6 @@ void main() {
       nativeWorkState: TransferRead.absent,
       ledger: TransferLedger.neverBound,
       cRowMismatch: TransferRead.absent,
-      personalAccountChange: TransferRead.absent,
       quarantine: TransferQuarantineState.complete,
       quarantineId: 'r',
       userRestart: restart,
@@ -302,9 +297,14 @@ void main() {
         sourceReason: SharingRestartSourceReason.boundIncarnationMismatch,
         requestedAtSec: 100,
       );
-      for (final rec in [r, r.applied(), r.notApplied('now_healthy')]) {
+      for (final rec in [
+        r,
+        r.failedStart(),
+        r.applied(),
+        r.notApplied('now_healthy'),
+      ]) {
         final w = rec.toWire();
-        expect(w.keys.toSet().length, 8);
+        expect(w.keys.toSet().length, 9);
         final back = SharingRestartRecord.fromWire(w);
         expect(back.toWire(), w);
       }
@@ -342,6 +342,9 @@ void main() {
           (w) => w['extra'] = 1,
           (w) => w.remove('outcome'),
           (w) => w['formatVersion'] = 2,
+          (w) => w['failedStarts'] = -1,
+          (w) => w['failedStarts'] = '1',
+          (w) => w.remove('failedStarts'),
         ]) {
           final w = Map<String, Object?>.from(base);
           mutate(w);

@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/sharing_recovery_texts.dart';
 import 'package:safetyreport/community/sharing_restart_service.dart';
 import 'package:safetyreport/community/sharing_restart_state.dart';
-import 'package:safetyreport/services/sharing_restart_judge.dart';
 import 'package:safetyreport/services/sharing_restart_native.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 
