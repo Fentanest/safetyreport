@@ -339,6 +339,9 @@ void main() {
       'ownership-hold': 'SyncAdmissionDenied:ownershipBlocked',
       'sharing-off': 'V3Failure:sharing_not_allowed',
       'upload-lease-lost': 'V3Failure:context_mismatch',
+      // busy (V3Failure normal_admission_busy, retryable) becomes storage_wait
+      // because V3Upload.run then records 'retry' and that write is refused by
+      // the same collector lease; its catch maps it (upload.dart:570-580).
       'collector-running': 'V3Failure:storage_wait',
     },
     'participating': {
@@ -362,6 +365,7 @@ void main() {
       'ownership-hold': 'SyncAdmissionDenied:ownershipBlocked',
       'sharing-off': 'V3Failure:sharing_not_allowed',
       'upload-lease-lost': 'V3Failure:context_mismatch',
+      // same mapping as collector-running (upload.dart:570-580)
       'collector-starts': 'V3Failure:storage_wait',
     },
     'participating': {
@@ -401,7 +405,7 @@ void main() {
         expect(
           routes,
           cut == 'upload-lease-lost'
-              ? everyElement('community-ingest-v3/ownership-status')
+              ? ['community-ingest-v3/ownership-status']
               : isEmpty,
           reason: 'no server request after the cut',
         );
@@ -443,11 +447,11 @@ void main() {
         expect(f.server.sent, hasLength(1));
         final id = ((f.server.sent.single['events'] as List).single as Map)['event_id'];
         expect((await batchKeys()), ['batch:$id'], reason: 'no batch for the next report');
-        if (cut != 'upload-lease-lost') {
-          expect(await f.state.read('ack:$id'), isNull, reason: 'late ACK refused');
-          expect(await f.state.read('tracking:$id'), isNull);
-          expect(await f.state.entries('settlement:'), isEmpty);
-        }
+        // I5 included: after the upload lease is lost the in-flight ACK is not
+        // recorded either (its write follows a fence(), upload.dart:1684).
+        expect(await f.state.read('ack:$id'), isNull, reason: 'late ACK refused');
+        expect(await f.state.read('tracking:$id'), isNull);
+        expect(await f.state.entries('settlement:'), isEmpty);
         expect(units.port.open, 0);
       });
     }
