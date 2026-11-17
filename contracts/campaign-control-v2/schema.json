@@ -6851,7 +6851,9 @@
             "const": {
               "variants": [
                 "now_healthy",
-                "request_unreadable"
+                "request_unreadable",
+                "repeated_start_failure",
+                "failed_start_count_unwritable"
               ]
             }
           }
@@ -7085,7 +7087,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "c4e438d1e0cd351b98f1e89e9621a6473a17aa2615fb15c6ad9fdb259c6ea8a9",
+      "catalogSha256": "320780b80fc535191f0c7ddfe2cdddfe5227c208c4f00236d54c02f9e11e6aea",
       "byReadKey": {
         "canonicalUuid": [
           {

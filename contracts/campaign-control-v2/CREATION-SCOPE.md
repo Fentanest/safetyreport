@@ -506,7 +506,8 @@ prefs keep transferring as today (no contract change).
   (`creation_identity_reader.dart:150-151`, `legacy_adoption_store.dart:430-431`); §5 row (R1) keeps a
   v1-receipt DB off D228 (verification/recovery only, otherwise Fault); `absent` would let a transferred
   phone use another installation's shared data. v1 receipts exist only in test builds; v2.7.5 has no
-  receipt writer (§5 row (R1)).
+  receipt writer (§5 row (R1)); verified: the release tags v2.0.0–v2.7.5 (29 tags) contain no code that
+  writes `creation_receipt` (grep 0 in every tag), so no released phone is held by a v1 receipt.
   (D247, optlink-4.9.1) The DECISIVE
   set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); its shared native work
   state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
@@ -635,17 +636,24 @@ prefs keep transferring as today (no contract change).
     table (`ControlFamilyVerdict`) serves `get()`, observe and the port.
   - **Confirmation record** (OWNER no-backup, outside `creation-scope/`):
     `<noBackupFilesDir>/sharing-restart/request.json`, written with `PrivateFiles.writeText` (atomic) right
-    after the confirmation, in the same process; nothing else is moved then. Exactly eight keys:
+    after the confirmation, in the same process; nothing else is moved then. Exactly nine keys (E9-3):
     `formatVersion`=1, `restartId` (lower-case UUID v4), `state` ∈ {`requested`,`applied`,`not_applied`},
     `eligibility` ∈ the five verdicts, `sourceReason` (string from the four facts only when
     `eligibility`=`source_mismatch_during_recovery`, otherwise null), `requestedAtSec` (UTC integer),
     `quarantineId` (`restartId` or null), `outcome` (null while `requested`; `applied`; for `not_applied`
     `now_healthy` or any closed reason wire of this section — native not-eligible/unreadable reasons, Dart
-    condition reasons, `port_reply_malformed`, `source_reason_changed`). No account, token, report content or path. A write
-    failure is a typed failure, never "confirmed". Native reads only `formatVersion` and `state`; absent =
+    condition reasons, `port_reply_malformed`, `source_reason_changed`), `failedStarts` (integer ≥ 0: 0 at
+    the confirmation, +1 each time the next-start step does not finish — claim refused or any other failure
+    — while `state` stays `requested`). No account, token, report content or path. A write
+    failure is a typed failure, never "confirmed". Native reads only `formatVersion` and `state` (never
+    `failedStarts`); absent =
     none; unreadable/invalid JSON/unknown state is handled as `requested`. The app never deletes or
     overwrites an unreadable record (it is not "absent"): sharing stays fenced, personal use continues,
-    the D273 second message and the bug report are the exit.
+    the D273 second message and the bug report are the exit. (E9-3) Screen after a failed start: the
+    first failed start keeps the D306 text 4 ("reopen"); from `failedStarts` ≥ 2, or when the count could
+    not be written, the typed state `CommunityRestartRepeatedFailure` shows the D273 second message
+    instead, so "reopen" is never repeated as a broken promise; the record stays `requested` and the next
+    start retries.
   - **Same process after confirmation: zero moves, zero fresh ledgers;** an open instance is returned as
     before (case 51). While the record is `requested` or unreadable, `get()`/status and `recover()` refuse
     with the existing non-sticky `StorageWait` (`get()`: after the instance/recovery checks and before the
@@ -656,7 +664,7 @@ prefs keep transferring as today (no contract change).
     (1) read the record; none/`applied`/`not_applied` → unchanged flow; unreadable → fence kept, typed
     `sharing_restart_request_unreadable`. (2) `requested` → claim the cold owner FIRST
     (`transferRestartClaim`; refused only when the monitor's `owner` is already set — a defect signal, the
-    record stays `requested`). (3) under that owner: an unfinished manifest of this id resumes without
+    record stays `requested` and `failedStarts` +1). (3) under that owner: an unfinished manifest of this id resumes without
     re-judging; a complete one goes to (6); with no manifest re-judge (port reusing the claimed owner +
     Dart conditions); not a target → `not_applied` with the reason (`now_healthy` shows no stop message and
     sharing runs normally), nothing moved. (4) `transferRestartBegin`. (5) move → record keys → reset

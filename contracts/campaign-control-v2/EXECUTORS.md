@@ -141,7 +141,8 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
    start claim → re-judge → one userRestart quarantine (byte-identical, personal records
    untouched) → one native and one shared genesis, every durable cut resumes the same id,
    status/observe agree, source-mismatch target needs the same re-computed fact on both
-   starts, unreadable request record kept, takeover relink + server_completed, same report
+   starts, unreadable request record kept, repeated failed starts counted (failedStarts) and shown with
+   the D273 second message from the second one (E9-3), takeover relink + server_completed, same report
    new server row0, first upload after relink accepted with the same device key fingerprint (E9-3). Mutations: probe I/O failure as row-unreadable, requested refusal removed,
    re-judge before claim, completeUserRestart branch removed, creation record left at root,
    lineage after shared family, restart counted as transferred-in, unreadable/malformed fact as absent.

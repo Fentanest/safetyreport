@@ -389,6 +389,10 @@ assert all(_e61['restart_offer_matrix_before_user_confirmation'][k] == 0 for k i
     'requestRecordWriteBeforeConfirmCount', 'movedBeforeConfirmCount', 'freshLedgerBeforeConfirmCount', 'automaticRestartCount'])
 assert _e61['restart_user_confirms_then_same_process']['sameProcessMovedCount'] == 0
 assert _e61['restart_relink_takeover_and_reconcile']['firstUploadAcceptedWithSameKeyFingerprint'] is True  # E9-3
+assert _e61['restart_user_confirms_then_same_process']['failedStartsAtConfirm'] == 0  # E9-3 request key 9
+_rf = _e61['restart_not_applied_and_unreadable_request']
+assert _rf['failedStartsAfterTwoFailedStarts'] == 2 and _rf['stateWhileStartsFail'] == 'requested'
+assert _rf['reopenNoticeFromSecondFailedStartCount'] == 0 and _rf['repeatedFailureNoticeShown'] is True and _rf['repeatedFailureNoticeWhenCountUnwritable'] is True
 _q = _e61['restart_next_cold_start_quarantine_matrix']
 assert _q['appliedOnFirstColdStartCount'] == _q['nativeFreshLedgerCount'] == _q['sharedGenesisCount'] == _q['testedVariantCount']
 assert _q['quarantineByteMismatchCount'] == _q['transferredInAfterRestartCount'] == _q['claimRefusedCount'] == 0
