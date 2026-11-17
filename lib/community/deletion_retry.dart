@@ -7,30 +7,67 @@
 // 화면 조각은 `lib/widgets/deletion_retry_notice.dart`. "공유 새로 시작"(D274)도 삭제 대기
 // 상태에서는 같은 함수·조각을 쓸 수 있게 떼어 두었다.
 import 'dart:async';
+import 'dart:convert';
 
 import '../services/server_error_message.dart';
-import 'capture/server_completed.dart' show deletionKeyPrefix;
+import 'capture/server_completed.dart'
+    show deletionCleanupPending, deletionKeyPrefix, deletionState;
 import 'community_store.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import 'gate/community_account_client.dart';
 import 'upload_hooks.dart';
 
 /// 사용자 승인 문구(D309). 글자·띄어쓰기·문장부호를 바꾸지 않는다.
+/// 결과를 모르는 삭제 요청이 남은 경우(prepared 표시).
 const deletionRetryNoticeText =
     "공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 아래 '삭제 요청 다시 보내기'를 눌러 주세요.";
 const deletionRetryButtonText = '삭제 요청 다시 보내기';
 
-/// 이 폰에 삭제 대기 표시(`deletion_pending:*`)가 있는가.
-/// 읽지 못하면 null(모름) — 표시가 있다고 지어내지 않는다. 업로드 쪽은 읽기 실패를
-/// 따로 "막음"으로 다룬다([deletionCleanupPending]).
-Future<bool?> deletionMarkPresent({CommunityStore? store}) async {
+/// 서버에서는 지웠고 이 폰 정리만 남은 경우(confirmed 표시만). 앞 두 문장은 원래 글,
+/// 마지막 문장은 승인 문구의 둘째 문장 그대로(D309 후속 결정).
+const deletionCleanupNoticeText =
+    "서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. 아래 '삭제 요청 다시 보내기'를 눌러 주세요.";
+
+/// "지금 공유"가 삭제 대기로 막혔을 때의 결과 글: 승인 문구의 첫 문장 그대로.
+const deletionUploadStoppedText = '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요.';
+
+/// 이 폰의 삭제 대기 표시(`deletion_pending:*`) 상태.
+enum DeletionMarkState {
+  /// 표시 없음.
+  none,
+
+  /// 결과를 모르는 요청이 남았다(prepared 표시가 하나라도 있음).
+  unconfirmed,
+
+  /// 서버에서는 지웠고(모두 confirmed) 이 폰의 적용만 남았다.
+  cleanupPending,
+}
+
+/// 표시를 읽는다. 읽지 못하면 null(모름) — 표시가 있다고 지어내지 않는다. 업로드 쪽은
+/// 읽기 실패를 따로 "막음"으로 다룬다([deletionCleanupPending]).
+/// 상태 구분은 `server_completed.dart` [deletionState]와 같은 규칙이다(prepared가 있으면
+/// unconfirmed). 다만 그 함수는 읽기 실패를 'cleanup_pending'으로 바꾸므로 여기서 쓰지 않는다.
+Future<DeletionMarkState?> readDeletionMarkState({
+  CommunityStore? store,
+}) async {
   try {
     final s = store ?? await CommunityStore.open();
     final rows = await s.db.rawQuery(
-      'SELECT 1 FROM meta WHERE substr(key,1,?)=? LIMIT 1',
+      'SELECT value FROM meta WHERE substr(key,1,?)=?',
       [deletionKeyPrefix.length, deletionKeyPrefix],
     );
-    return rows.isNotEmpty;
+    if (rows.isEmpty) return DeletionMarkState.none;
+    final confirmedOnly = rows.every((r) {
+      try {
+        final v = jsonDecode('${r['value']}');
+        return v is Map && v['state'] == 'confirmed';
+      } catch (_) {
+        return false; // 손상된 값은 prepared처럼 본다(server_completed.dart와 같음)
+      }
+    });
+    return confirmedOnly
+        ? DeletionMarkState.cleanupPending
+        : DeletionMarkState.unconfirmed;
   } catch (error) {
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.channel,

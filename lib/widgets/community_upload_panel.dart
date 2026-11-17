@@ -6,6 +6,7 @@ import '../community/gate/community_gate.dart';
 import '../providers/report_provider.dart';
 import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
+import '../community/deletion_retry.dart' show deletionUploadStoppedText;
 import 'deletion_retry_notice.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
@@ -179,6 +180,11 @@ Future<String> runCommunityReshareNow({SharingStatusService? sharing}) async {
 }
 
 String uploadRunMessage(UploadRunResult result) {
+  // 삭제 대기 표시로 막혔다(업로드 실행이 다른 막음보다 먼저 이것을 본다 — 앱 모드·데모
+  // 다음): 연결 문제처럼 보이지 않게 그 사실만 말한다(D309 후속).
+  if (result.errorCode == 'deletion_cleanup_pending') {
+    return deletionUploadStoppedText;
+  }
   var text = runMessage(result.result);
   if (result.result == 'cooldown' && result.nextAttemptAt != null) {
     text += ' (${kstLabel(result.nextAttemptAt)}까지)';

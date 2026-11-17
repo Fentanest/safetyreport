@@ -20,7 +20,10 @@ import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/server_completed.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
-import 'package:safetyreport/community/deletion_retry.dart' show deletionRetryNoticeText;
+import 'package:safetyreport/community/deletion_retry.dart'
+    show deletionCleanupNoticeText, deletionRetryNoticeText, deletionUploadStoppedText;
+import 'package:safetyreport/community/upload_pause.dart' show UploadPause;
+import 'package:safetyreport/widgets/community_upload_panel.dart' show uploadRunMessage;
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
@@ -513,9 +516,13 @@ void main() {
         final cleaned = await g.handleContributionsDeleted();
         expect(cleaned, isFalse, reason: 'prepared 표시가 남아 있으면 정리 완료로 보고하지 않는다');
         expect(await states(), ['prepared']);
-        // D309: 없는 설정 버튼 대신 지도 탭의 '삭제 요청 다시 보내기'를 가리키는 승인 문구.
-        expect(g.notice, deletionRetryNoticeText);
-        expect(g.notice, contains('삭제 요청 다시 보내기'));
+        // D309 후속: 서버에서는 지웠고 폰 정리만 남은 경우 — 원래 두 문장 + 지도 탭 버튼을 가리킨다.
+        expect(g.notice, deletionCleanupNoticeText);
+        expect(
+          g.notice,
+          startsWith('서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요.'),
+        );
+        expect(g.notice, contains("아래 '삭제 요청 다시 보내기'를 눌러 주세요."));
         expect(
           deletionOutcomeMessage(outcome, cleaned: cleaned),
           contains('정리하지 못했어요'),
@@ -540,12 +547,22 @@ void main() {
           }),
           openStore: () async => store,
         );
+        // 삭제 대기와 다른 막음(업로드 일시 중지)이 겹치면: 업로드 실행이 삭제 대기를 먼저
+        // 보고 멈추므로 결과는 삭제 대기이고, "지금 공유" 글은 승인 문구 첫 문장이다(D309 후속).
+        await store.setMeta(UploadPause.metaKey, jsonEncode({'paused': true}));
         final run = await uploader.requestCommunityUpload('manual');
         expect(
           (run.result, run.errorCode),
           ('blocked_gate', 'deletion_cleanup_pending'),
         );
+        expect(uploadRunMessage(run), deletionUploadStoppedText);
+        expect(uploadRunMessage(run), '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요.');
         expect(sends, 0);
+        await store.db.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: [UploadPause.metaKey],
+        );
         final blocked = await store.db.rawQuery(
           "SELECT blocked_reason FROM source_journal WHERE source_report_id='L1'",
         );
@@ -571,6 +588,24 @@ void main() {
           "SELECT blocked_reason FROM source_journal WHERE source_report_id='L1'",
         );
         expect(after.single['blocked_reason'], 'deleted_by_user');
+      },
+    );
+
+    test(
+      'a passing check with an unknown deletion left shows the approved notice (D309)',
+      () async {
+        final server = FakeAccountServer(status: () => statusJson());
+        final g = gateWith(server);
+        expect((await g.refreshNow()).canEnter, isTrue);
+        expect(g.notice, isNull);
+        await beginDeletion(store: store);
+        g.invalidate('poll');
+        expect((await g.refreshNow()).canEnter, isTrue);
+        expect(g.notice, deletionRetryNoticeText);
+        expect(
+          g.notice,
+          "공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 아래 '삭제 요청 다시 보내기'를 눌러 주세요.",
+        );
       },
     );
 

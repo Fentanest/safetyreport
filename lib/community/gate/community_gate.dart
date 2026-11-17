@@ -38,7 +38,8 @@ import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
-import '../deletion_retry.dart' show deletionRetryNoticeText;
+import '../deletion_retry.dart'
+    show deletionCleanupNoticeText, deletionRetryNoticeText;
 import '../community_store.dart';
 import '../upload_hooks.dart';
 import '../notify/user_action_notifier.dart';
@@ -3217,8 +3218,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 적용은 이미 한 번 시도됐을 수 있다(requestDeletion) — 표시가 없으면 아무 일도 하지 않으므로 다시 불러도 안전하다.
     final ok = await CommunityUploadHooks.contributionsDeletedNow();
     if (!ok) {
-      // 삭제 대기 표시가 남았다: 지도 탭의 '삭제 요청 다시 보내기'로 잇는다(D309).
-      _notice = deletionRetryNoticeText;
+      // 서버에서는 지웠고 이 폰 정리만 남았다: 원래 글 + 지도 탭 버튼을 가리킨다(D309).
+      _notice = deletionCleanupNoticeText;
     }
     if (_disposed || generation != _authGen || mode != appMode) return false;
     await _clearStoredConnection(generation, mode);

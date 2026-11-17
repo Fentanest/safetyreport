@@ -20,12 +20,16 @@ class DeletionRetryNotice extends StatelessWidget {
     super.key,
     required this.showButton,
     required this.busy,
+    this.cleanupOnly = false,
     this.message,
     this.onResend,
   });
 
   /// 삭제 대기 표시가 있을 때만 참. 거짓이면 결과 문장만 보인다.
   final bool showButton;
+
+  /// 서버에서는 지웠고 이 폰 정리만 남은 표시(confirmed만)면 참 — 그 사실대로 안내한다.
+  final bool cleanupOnly;
   final bool busy;
   final String? message;
   final VoidCallback? onResend;
@@ -41,9 +45,11 @@ class DeletionRetryNotice extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (showButton) ...[
-              const Text(
-                deletionRetryNoticeText,
-                style: TextStyle(fontSize: 13, height: 1.5),
+              Text(
+                cleanupOnly
+                    ? deletionCleanupNoticeText
+                    : deletionRetryNoticeText,
+                style: const TextStyle(fontSize: 13, height: 1.5),
               ),
               const SizedBox(height: 8),
               FilledButton(
@@ -81,7 +87,7 @@ class DeletionRetryNoticeHost extends StatefulWidget {
     this.gate,
     this.auth,
     this.accountClient,
-    this.markPresent,
+    this.markState,
   });
 
   /// 없으면 Provider의 [CommunityGate]를 쓴다(없으면 보이지 않는다).
@@ -89,8 +95,8 @@ class DeletionRetryNoticeHost extends StatefulWidget {
   final CommunityAuthService? auth;
   final CommunityAccountClient? accountClient;
 
-  /// 시험용 주입점. 기본은 [deletionMarkPresent].
-  final Future<bool?> Function()? markPresent;
+  /// 시험용 주입점. 기본은 [readDeletionMarkState].
+  final Future<DeletionMarkState?> Function()? markState;
 
   @override
   State<DeletionRetryNoticeHost> createState() =>
@@ -99,7 +105,7 @@ class DeletionRetryNoticeHost extends StatefulWidget {
 
 class _DeletionRetryNoticeHostState extends State<DeletionRetryNoticeHost> {
   CommunityGate? _gate;
-  bool? _marked;
+  DeletionMarkState? _mark;
   bool _busy = false;
   String? _message;
   int _serial = 0;
@@ -133,9 +139,9 @@ class _DeletionRetryNoticeHostState extends State<DeletionRetryNoticeHost> {
   void _reload() {
     final serial = ++_serial;
     unawaited(() async {
-      final marked = await (widget.markPresent ?? deletionMarkPresent)();
+      final mark = await (widget.markState ?? readDeletionMarkState)();
       if (!mounted || serial != _serial) return;
-      setState(() => _marked = marked);
+      setState(() => _mark = mark);
     }());
   }
 
@@ -176,10 +182,15 @@ class _DeletionRetryNoticeHostState extends State<DeletionRetryNoticeHost> {
 
   @override
   Widget build(BuildContext context) {
-    final marked = _marked == true;
+    final mark = _mark;
+    // 모름(null)·표시 없음이면 버튼을 보이지 않는다.
+    final marked =
+        mark == DeletionMarkState.unconfirmed ||
+        mark == DeletionMarkState.cleanupPending;
     if (!marked && _message == null) return const SizedBox.shrink();
     return DeletionRetryNotice(
       showButton: marked,
+      cleanupOnly: mark == DeletionMarkState.cleanupPending,
       busy: _busy,
       message: _message,
       onResend: () => unawaited(_resend()),

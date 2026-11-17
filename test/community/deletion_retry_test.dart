@@ -115,9 +115,29 @@ void main() {
     'the stuck phone is blocked from uploading while the mark is there',
     () async {
       expect(await marks(), ['prepared']);
-      expect(await deletionMarkPresent(store: store), isTrue);
+      expect(
+        await readDeletionMarkState(store: store),
+        DeletionMarkState.unconfirmed,
+      );
       // 업로드 실행(community_uploader.dart의 첫 막음)과 같은 판정.
       expect(await deletionCleanupPending(store: store), isTrue);
+    },
+  );
+
+  test(
+    'server deleted, only the phone cleanup left: state is cleanupPending',
+    () async {
+      // 처음 표시를 confirmed로(중앙 성공) 두고, 적용을 아직 못 한 폰.
+      await store.db.update('meta', {
+        'value': jsonEncode({'state': 'confirmed'}),
+      }, where: "key LIKE 'deletion_pending:%'");
+      expect(
+        await readDeletionMarkState(store: store),
+        DeletionMarkState.cleanupPending,
+      );
+      // 이 상태에서도 다시 보내기로 끝난다.
+      expect(await resend(), _done);
+      expect(await marks(), isEmpty);
     },
   );
 
@@ -130,7 +150,7 @@ void main() {
       isEmpty,
       reason: 'the old unknown mark is cleared too',
     );
-    expect(await deletionMarkPresent(store: store), isFalse);
+    expect(await readDeletionMarkState(store: store), DeletionMarkState.none);
     expect(await deletionCleanupPending(store: store), isFalse);
   });
 

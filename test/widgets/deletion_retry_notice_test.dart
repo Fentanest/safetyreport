@@ -12,6 +12,8 @@ import 'package:provider/provider.dart';
 import 'package:safetyreport/community/deletion_retry.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart'
+    show UploadRunResult;
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/widgets/deletion_retry_notice.dart';
@@ -102,7 +104,11 @@ void main() {
             gate: gate,
             auth: auth,
             accountClient: client(),
-            markPresent: () async => marks.isNotEmpty,
+            markState: () async => marks.isEmpty
+                ? DeletionMarkState.none
+                : marks.values.every((v) => v == 'confirmed')
+                ? DeletionMarkState.cleanupPending
+                : DeletionMarkState.unconfirmed,
           ),
         ),
       ),
@@ -116,6 +122,49 @@ void main() {
       await pumpHost(tester);
       expect(find.text(_notice), findsOneWidget);
       expect(find.widgetWithText(FilledButton, _button), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'server deleted, phone cleanup left: the restored notice with the same button',
+    (tester) async {
+      marks = {'old': 'confirmed'};
+      await pumpHost(tester);
+      expect(
+        find.text(
+          "서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. 아래 '삭제 요청 다시 보내기'를 눌러 주세요.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(_notice), findsNothing);
+      expect(find.widgetWithText(FilledButton, _button), findsOneWidget);
+    },
+  );
+
+  test(
+    '"지금 공유" blocked by a deletion mark says so; other blocks keep their text',
+    () {
+      expect(
+        uploadRunMessage(
+          const UploadRunResult(
+            runId: 'r',
+            result: 'blocked_gate',
+            errorCode: 'deletion_cleanup_pending',
+          ),
+        ),
+        '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요.',
+      );
+      expect(
+        uploadRunMessage(
+          const UploadRunResult(
+            runId: 'r',
+            result: 'blocked_gate',
+            errorCode: 'update_required',
+          ),
+        ),
+        startsWith('커뮤니티 연결을 확인한 뒤 보내요'),
+        reason: 'only the deletion block changes',
+      );
     },
   );
 
