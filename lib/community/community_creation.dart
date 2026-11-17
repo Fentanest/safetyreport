@@ -217,7 +217,6 @@ Future<void> _insertV2(
   CreationGenesisBinding binding,
   String logicalStore,
 ) async {
-  final install = await InstallationIdentityPort.inspectExisting();
   final canonical = await CreationScopeRecord.canonicalize(logicalStore);
   // D is the bound DB UUID, meta.db_incarnation (CREATION-SCOPE :203), committed with the receipt in this
   // same genesis transaction (:125). The bootstrap's ensureDbIncarnation then returns it instead of minting
@@ -242,9 +241,8 @@ Future<void> _insertV2(
       'operation': creation.operation,
       'created_at': isoUtc(DateTime.now()),
       'creationOperationId': binding.creationOperationId,
-      'installationId': install is InstallationIdentityPresent
-          ? install.installId
-          : null,
+      // record에 쓴 설치 ID 그대로(원천 하나 — 포트를 다시 읽지 않는다, CREATION-SCOPE B행·F1).
+      'installationId': binding.installationId,
       'dbUuid': binding.dbUuid,
       'logicalStore': canonical,
       'phase': 'PREPARED',
@@ -255,25 +253,27 @@ Future<void> _insertV2(
 }
 
 
+/// genesis 트랜잭션이 쓸 binding을 record에서 읽는다. 슬롯 없음·읽기 실패·파손·다른 저장소면 null(legacy·unknown
+/// — receipt를 붙이지 않는다). record가 읽혔는데 op·D·설치 ID가 비면 [CreationScope.genesisBindingOf]가
+/// typed로 던진다: 설치 ID 없는 record로 receipt 없는 genesis를 조용히 진행하지 않는다.
 Future<CreationGenesisBinding?> _readScopeRecord(
   String logicalStore, {
   String? scopeRoot,
 }) async {
+  final String canonical;
+  final Map<String, Object?>? decoded;
   try {
-    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    canonical = await CreationScopeRecord.canonicalize(logicalStore);
     final file = await CreationScopeRecord.fileFor(
       canonical,
       scopeRoot: scopeRoot,
     );
     if (!await file.exists()) return null;
-    final decoded = CreationScopeRecord.decode(await file.readAsString());
-    if (decoded == null) return null;
-    if (decoded['logicalStore'] != canonical) return null;
-    return CreationGenesisBinding(
-      creationOperationId: decoded['creationOperationId'] as String,
-      dbUuid: decoded['dbUuid'] as String,
-    );
+    decoded = CreationScopeRecord.decode(await file.readAsString());
   } catch (_) {
     return null;
   }
+  if (decoded == null) return null;
+  if (decoded['logicalStore'] != canonical) return null;
+  return CreationScope.genesisBindingOf(decoded);
 }

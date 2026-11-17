@@ -61,6 +61,8 @@ abstract final class CommunityAssembly {
         'community_creation_record_malformed',
       CreationScopeFailure.recordForeign => 'community_creation_record_foreign',
       CreationScopeFailure.writeFailed => 'community_creation_write_failed',
+      CreationScopeFailure.installationUnavailable =>
+        'community_creation_installation_unavailable',
     },
     _ => 'community_db_open_failed',
   };

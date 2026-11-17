@@ -754,6 +754,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       case CreationScopeFailure.parentMissing:
       case CreationScopeFailure.recordUnreadable:
       case CreationScopeFailure.writeFailed:
+      case CreationScopeFailure.installationUnavailable:
         return const CreationActivationRefused('creation_unreadable');
     }
   }

@@ -108,6 +108,8 @@ enum CreationScopeFailure {
   recordForeign,
   /// record 쓰기 실패.
   writeFailed,
+  /// genesis가 설치 ID를 확보하지 못함(native 판독 실패·채널 없음 — CREATION-SCOPE B행·F1).
+  installationUnavailable,
 }
 
 final class CreationScopeException implements Exception {

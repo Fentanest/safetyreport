@@ -244,6 +244,7 @@ class RuntimeDiagnostics {
     'community_creation_record_malformed',
     'community_creation_record_foreign',
     'community_creation_write_failed',
+    'community_creation_installation_unavailable',
     // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
     'local_owner_not_configured',
     // CREATION-SCOPE §4 첫 bind 거절 사유(D253 정렬: ActivationFirstBind·reader·port·activateThenFirstBind 공통).

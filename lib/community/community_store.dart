@@ -2,7 +2,6 @@ import 'backfill_store.dart' show backfillSchema;
 import 'creation_scope.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import 'creation_scope_record.dart';
-import 'installation_identity_port.dart';
 // 커뮤니티 공유용 로컬 저장소 `community.db` (contracts/community-ingest/local-store.md).
 //
 // 개인 DB와 별도 파일이다. 일반 DB 백업·복원·clearAll은 이 파일을 건드리지 않는다.
