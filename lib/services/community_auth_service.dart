@@ -248,6 +248,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     AuthSessionChange change,
     Future<void> Function() effect, {
     Future<void> Function()? whenNoSession,
+    Future<bool> Function()? beforeBegin,
   }) async {
     _sessionChanges++;
     try {
@@ -275,6 +276,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
           change,
           effect: effect,
           readSession: externalAuthSession,
+          beforeBegin: beforeBegin,
         );
       } finally {
         StatusReadCache.shared.invalidate();
@@ -1073,6 +1075,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }
 
   Future<bool> _confirmCandidateOnce() async {
+    // 확인된 카카오 끊김의 로컬 정리가 도는 동안에는 새 세션을 저장하지 않는다.
+    // 정리가 끝난 뒤(그 정리는 이 후보를 보고 세션 끊기를 멈춘다) 저장한다.
+    final applying = _kakaoUnlinkApply;
+    if (applying != null) await applying;
     _accountIdentityRevision++;
     final c = _candidate;
     if (c == null) return false;
@@ -1378,6 +1384,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
           current.accessToken != s.accessToken) {
         return _fromCurrent(current);
       }
+      // D290: 이 세션의 마지막 토큰은 "카카오 연결 끊기로 지워진 계정인가"를
+      // 서버에 물을 유일한 증명이다. 토큰을 지우기 전에 칸에 둔다. 칸을 못 쓰면
+      // 토큰도 지우지 않는다(다음 갱신이 같은 400을 받아 다시 여기로 온다).
+      if (!await _saveKakaoUnlinkProbe(s)) {
+        return const CommunityTokenResult(
+          CommunityTokenStatus.temporarilyUnavailable,
+        );
+      }
       throw AuthTransitionRequired(
         ExternalAuthSession(
           ownerId: s.userId,
@@ -1385,6 +1399,20 @@ class CommunityAuthService implements SharedScopeSessionReader {
           usable: s.isActive,
         ),
       );
+    }
+    // D290: 서버는 카카오 끊기로 지우는 중인 계정을 먼저 막는다(`user_banned`). 이 응답은
+    // "다시 로그인"이 아니어서 세션과 토큰을 그대로 두지만, 끊김인지는 물어볼 수 있다.
+    // 물어볼 칸만 둔다(못 써도 토큰이 남아 있어 잃는 것이 없다). 정지 등 다른 이유면
+    // 서버가 "아니오"라고 답하고, 게이트는 같은 세션으로 하루 뒤에야 다시 묻는다.
+    if (res.statusCode == 400 && _errorCode(res) == 'user_banned') {
+      final current = await _readSession();
+      if (current != null &&
+          current.refreshToken == s.refreshToken &&
+          current.userId == s.userId &&
+          current.loginInstance == s.loginInstance &&
+          current.accessToken == s.accessToken) {
+        await _saveKakaoUnlinkProbe(s);
+      }
     }
     // 5xx·429·그 밖의 응답 — 세션은 유지.
     return stillValid
@@ -1415,6 +1443,217 @@ class CommunityAuthService implements SharedScopeSessionReader {
     final code = _errorCode(res);
     if (_invalidGrantCodes.contains(code)) return true;
     return res.statusCode == 400 && code == 'invalid_grant';
+  }
+
+  // ── 카카오 연결 끊김 확인(D290) ────────────────────────────
+
+  /// 끊김을 물을 증명과 그 진행 단계를 두는 칸. 값은 토큰을 담으므로 보안 저장소에만 둔다.
+  static const kakaoUnlinkProbeKey = 'community_kakao_unlink_probe_v1';
+
+  Future<void>? _kakaoUnlinkApply;
+
+  /// 갱신이 invalid grant 로 끝난 자리에서만 부른다. true: 칸이 준비됐다(또는 둘 것이 없다).
+  Future<bool> _saveKakaoUnlinkProbe(_StoredSession s) async {
+    if (s.userId.isEmpty || s.accessToken.isEmpty) return true;
+    try {
+      final existing = KakaoUnlinkProbe._decode(
+        await _storage.read(key: kakaoUnlinkProbeKey),
+      );
+      // 같은 세션에 이미 "예"가 적혀 있으면 덮어쓰지 않는다(적용을 이어 간다).
+      if (existing != null &&
+          existing.stage != KakaoUnlinkStage.ask &&
+          existing.matches(s.userId, s.loginInstance)) {
+        return true;
+      }
+      await _storage.write(
+        key: kakaoUnlinkProbeKey,
+        value: KakaoUnlinkProbe._(
+          userId: s.userId,
+          loginInstance: s.loginInstance,
+          accessToken: s.accessToken,
+          stage: KakaoUnlinkStage.ask,
+        )._encode(),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 칸을 읽는다. 저장소를 읽지 못하면 [AuthStorageWait] — "칸 없음"으로 바꾸지 않는다.
+  Future<KakaoUnlinkProbe?> readKakaoUnlinkProbe() async {
+    final String? raw;
+    try {
+      raw = await _storage.read(key: kakaoUnlinkProbeKey);
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return null;
+    final probe = KakaoUnlinkProbe._decode(raw);
+    // 읽을 수 없는 값은 물을 수도 적용할 수도 없다. 지운다.
+    if (probe == null) await _storage.delete(key: kakaoUnlinkProbeKey);
+    return probe;
+  }
+
+  /// 저장 세션의 주인과 "다시 로그인 필요" 여부, 그리고 로그인이 진행 중인가.
+  /// 네트워크·쓰기 없음. 저장소를 읽지 못하면 [AuthStorageWait].
+  Future<({KakaoUnlinkSession? session, bool loginBusy})>
+  kakaoUnlinkSessionView() async {
+    final s = await _readSessionStrict();
+    return (
+      session: s == null
+          ? null
+          : KakaoUnlinkSession._(
+              userId: s.userId,
+              loginInstance: s.loginInstance,
+              reauthRequired: s.reauthRequired,
+            ),
+      loginBusy: await _loginBusy(),
+    );
+  }
+
+  Future<_StoredSession?> _readSessionStrict() async {
+    final String? raw;
+    try {
+      raw = await _storage.read(key: sessionKey);
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return null;
+    final session = _StoredSession.decode(raw);
+    if (session == null) throw const AuthFenceWait('auth_session_invalid');
+    return session;
+  }
+
+  /// 로그인이 진행 중인가: 메모리의 후보·교환 중·확정 중, 또는 기한(10분) 안의
+  /// 저장된 대기 로그인. 버려진 대기 로그인(기한 지남)과 화면 단계는 보지 않는다.
+  Future<bool> _loginBusy() async {
+    if (_candidate != null || _linkInFlight != null || _confirming != null) {
+      return true;
+    }
+    final String? raw;
+    try {
+      raw = await _storage.read(key: pendingLoginKey);
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return false;
+    final pending = _PendingLogin.decode(raw);
+    return pending != null && !_isPendingExpired(pending);
+  }
+
+  /// 서버가 "끊겼다"고 답한 사실을 그 세션에 묶어 적는다(토큰은 버린다).
+  /// 이 뒤로는 다시 묻지 않고 적용을 이어 간다.
+  Future<KakaoUnlinkProbe> confirmKakaoUnlink(
+    String userId,
+    String? loginInstance,
+  ) => _writeKakaoUnlinkStage(userId, loginInstance, KakaoUnlinkStage.confirmed);
+
+  /// 적용이 끝났다. 안내를 한 번 띄울 차례임을 적는다.
+  Future<KakaoUnlinkProbe> markKakaoUnlinkNotice(KakaoUnlinkProbe probe) =>
+      _writeKakaoUnlinkStage(
+        probe.userId,
+        probe.loginInstance,
+        KakaoUnlinkStage.notice,
+      );
+
+  Future<KakaoUnlinkProbe> _writeKakaoUnlinkStage(
+    String userId,
+    String? loginInstance,
+    KakaoUnlinkStage stage,
+  ) async {
+    final probe = KakaoUnlinkProbe._(
+      userId: userId,
+      loginInstance: loginInstance,
+      accessToken: null,
+      stage: stage,
+    );
+    await _storage.write(key: kakaoUnlinkProbeKey, value: probe._encode());
+    return probe;
+  }
+
+  /// [probe] 가 아직 그 칸이면 지운다. 그 사이 다른 세션의 칸으로 바뀌었으면 두고 false.
+  Future<bool> clearKakaoUnlinkProbe(KakaoUnlinkProbe probe) async {
+    final current = await readKakaoUnlinkProbe();
+    if (current == null) return true;
+    if (current.stage != probe.stage ||
+        !current.matches(probe.userId, probe.loginInstance)) {
+      return false;
+    }
+    await _storage.delete(key: kakaoUnlinkProbeKey);
+    return true;
+  }
+
+  /// 안내를 띄울 차례면 칸을 지우고 true. 한 번만 true 다.
+  Future<bool> takeKakaoUnlinkNotice() async {
+    final current = await readKakaoUnlinkProbe();
+    if (current == null || current.stage != KakaoUnlinkStage.notice) {
+      return false;
+    }
+    await _storage.delete(key: kakaoUnlinkProbeKey);
+    return true;
+  }
+
+  /// 확인된 끊김의 적용(로컬 정리 + 기대한 세션 끊기)을 감싼다. 이 안에서는
+  /// 로그인 확정([confirmCandidate])이 새 세션을 저장하지 않고 끝나기를 기다린다.
+  Future<T> runKakaoUnlinkApply<T>(Future<T> Function() body) async {
+    while (_kakaoUnlinkApply != null) {
+      await _kakaoUnlinkApply;
+    }
+    final done = Completer<void>();
+    _kakaoUnlinkApply = done.future;
+    try {
+      return await body();
+    } finally {
+      _kakaoUnlinkApply = null;
+      done.complete();
+    }
+  }
+
+  /// 서버가 끊김을 확인한 **그 세션만** 이 기기에서 지운다. 서버 로그아웃은 하지 않는다
+  /// (계정이 이미 없다). [disconnect] 와 달리 로그인 후보를 버리지 않고, 저장 세션이
+  /// [probe] 의 것이 아니면 손대지 않는다.
+  ///
+  /// 멈추는 경우는 모두 [AuthFenceWait] 다: 로그인 진행 중(`auth_login_in_progress`),
+  /// 세션이 바뀜(`auth_session_changed`), 계정 변경 줄이 바쁨. 확인은 줄을 잡은 뒤
+  /// 전환을 시작하기 전([beforeBegin])에 하므로, 멈춰도 미완 전환이 남지 않는다.
+  /// 세션이 이미 없으면 할 일이 없다.
+  Future<void> retireKakaoUnlinkedSession(KakaoUnlinkProbe probe) async {
+    /// true: 저장 세션이 [probe] 의 것이다. false: 세션이 이미 없다.
+    Future<bool> expected() async {
+      if (await _loginBusy()) {
+        throw const AuthFenceWait('auth_login_in_progress');
+      }
+      final current = await _readSessionStrict();
+      if (current == null) return false;
+      if (!probe.matches(current.userId, current.loginInstance)) {
+        throw const AuthFenceWait('auth_session_changed');
+      }
+      return true;
+    }
+
+    final inflight = _tokenInFlight;
+    if (inflight != null) {
+      try {
+        await inflight;
+      } catch (_) {}
+    }
+    if (!await expected()) return;
+    _accountIdentityRevision++;
+    await _changeSession(
+      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
+      () async {
+        if (!await expected()) return;
+        await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: 'community_v3_upload_session');
+        await _storage.delete(key: sessionKey);
+      },
+      beforeBegin: () async {
+        await expected();
+        return true;
+      },
+    );
+    await _emitBase();
   }
 
   // ── 연결 해제 / 초기화 ─────────────────────────────────────
@@ -1899,6 +2138,82 @@ class _StoredSession {
       return null;
     }
   }
+}
+
+/// 카카오 끊김 확인의 단계. 뒤로 가지 않는다.
+enum KakaoUnlinkStage {
+  /// 물어볼 토큰이 있다.
+  ask,
+
+  /// 서버가 "끊겼다"고 답했다. 적용을 끝내야 한다.
+  confirmed,
+
+  /// 적용이 끝났다. 안내를 한 번 띄운다.
+  notice,
+}
+
+/// 끊김 확인 칸의 내용. 한 세션(userId + loginInstance)에 묶인다.
+/// 토큰을 담으므로 로그·문자열로 내보내지 않는다(`toString` 을 두지 않는다).
+class KakaoUnlinkProbe {
+  const KakaoUnlinkProbe._({
+    required this.userId,
+    required this.loginInstance,
+    required this.accessToken,
+    required this.stage,
+  });
+  final String userId;
+  final String? loginInstance;
+
+  /// [KakaoUnlinkStage.ask] 일 때만 있다.
+  final String? accessToken;
+  final KakaoUnlinkStage stage;
+
+  bool matches(String userId, String? loginInstance) =>
+      this.userId == userId && this.loginInstance == loginInstance;
+
+  String _encode() => jsonEncode({
+    'v': 1,
+    'user_id': userId,
+    if (loginInstance != null) 'login_instance': loginInstance,
+    if (accessToken != null) 'access_token': accessToken,
+    'stage': stage.name,
+  });
+
+  static KakaoUnlinkProbe? _decode(String? raw) {
+    if (raw == null) return null;
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final userId = j['user_id'];
+      final stage = KakaoUnlinkStage.values.asNameMap()[j['stage']];
+      final token = j['access_token'];
+      if (j['v'] != 1 || userId is! String || userId.isEmpty || stage == null) {
+        return null;
+      }
+      if (stage == KakaoUnlinkStage.ask && (token is! String || token.isEmpty)) {
+        return null;
+      }
+      return KakaoUnlinkProbe._(
+        userId: userId,
+        loginInstance: j['login_instance'] as String?,
+        accessToken: stage == KakaoUnlinkStage.ask ? token as String : null,
+        stage: stage,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// 저장 세션에서 끊김 확인에 필요한 것만.
+class KakaoUnlinkSession {
+  const KakaoUnlinkSession._({
+    required this.userId,
+    required this.loginInstance,
+    required this.reauthRequired,
+  });
+  final String userId;
+  final String? loginInstance;
+  final bool reauthRequired;
 }
 
 /// isolate 간 토큰 갱신 잠금. body 를 잠금 안에서 실행한다.

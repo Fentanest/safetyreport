@@ -291,6 +291,8 @@ abstract final class RoutePolicy {
     'auth/v1/logout?scope=local': EgressKind.authPrep,
     'community-ingest-v3/attestation/nonce': EgressKind.authPrep,
     'community-ingest-v3/attestation/session': EgressKind.authPrep,
+    // D290 신호 함수: 토큰(만료 무관) 또는 토큰 없이 연결 증명으로 묻는다.
+    'community-kakao-unlink-check': EgressKind.authPrep,
   };
 
   static final _challengeReceived = RegExp(
@@ -305,6 +307,13 @@ abstract final class RoutePolicy {
   }
 
   static Iterable<String> get registeredRoutes => _exact.keys;
+
+  /// 이 경로의 429·503 은 그 함수만의 한도·사정이다(신호 함수의 주소별·전체 한도는
+  /// 그 함수 전용 버킷, 503 은 "이 함수가 확인할 수 없음"). 서버 전체가 바쁘다는 뜻이
+  /// 아니므로 공용 대기(업로드·상태 확인까지 멈춤)에 적지 않는다. 호출자가 자기 대기를 둔다.
+  /// 공용 대기 **중에는** 이 경로도 보내지 않는다(입장은 같은 문을 지난다).
+  static bool keepsOwnWait(String route) =>
+      route == 'community-kakao-unlink-check';
 
   static bool requiresAppliedView(EgressKind k) => switch (k) {
     EgressKind.readControl ||
