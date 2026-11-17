@@ -108,6 +108,30 @@ void main() {
     expect(r.stderr, contains('no final "done" event'));
   });
 
+  test('a step whose command is piped through tee keeps its own failure (pipefail)', () async {
+    final r = await _run(
+      'teed() { (exit 4) | tee "${_tmp.path}/teed.log"; }\n'
+      'run_step first true\n'
+      'run_step middle teed\n'
+      'run_step last true',
+    );
+    expect(r.exitCode, 4, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('4')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
+  test('the table shows how long each step that ran took; NOT_RUN has no time', () async {
+    final r = await _run(
+      'run_step first sleep 1\n'
+      'run_step middle false\n'
+      'run_step last true',
+    );
+    expect(r.exitCode, 1);
+    expect(_row(r.stdout as String, 'first'), matches(RegExp(r'^first\s+PASS\s+[12]s\s+0')));
+    expect(_row(r.stdout as String, 'middle'), matches(RegExp(r'^middle\s+FAIL\s+\d+s\s+1')));
+    expect(_row(r.stdout as String, 'last'), matches(RegExp(r'^last\s+NOT_RUN\s+-')));
+  });
+
   test('a step killed by a signal fails verify with the signal in the table', () async {
     final r = await _run(
       'run_step first true\n'
@@ -272,6 +296,13 @@ void main() {
       expect(verify, contains(w));
     }
     expect(verify, contains(r'flutter_test_checked "$verify_root/dart-host-integrations.json"'));
+    // D272: the control/attestation module's own Kotlin tests run in verify, after the hosts its golden case 38
+    // needs are built, watched through their plain console log.
+    final attestation = verify.indexOf('bash android/gradlew -p android :community_attestation:testDebugUnitTest --console=plain 2>&1');
+    expect(attestation, isNonNegative);
+    expect(verify.indexOf('run_step native-hosts '), lessThan(attestation));
+    expect(verify.substring(attestation), contains(r'| tee "$verify_root/gradle-attestation.log"'));
+    expect(verify, contains(r'run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation'));
     // A bare flutter test call is allowed only where its JSON result is checked right after it (INT14).
     final bare = RegExp(r'^\s*"\$flutter_cli" test ', multiLine: true).allMatches(verify).toList();
     expect(bare, hasLength(1));

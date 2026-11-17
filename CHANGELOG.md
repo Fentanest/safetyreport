@@ -1,3 +1,9 @@
+## 2026-11-17 — verify에 community_attestation 모듈 시험 포함(D272), 미구현 golden case는 값으로(D324·D326)
+
+- D272는 "verify에 community_attestation·app_file_storage 모듈 시험 포함"을 정했지만 `:community_attestation:testDebugUnitTest`는 verify·workflow에 한 번도 들어간 적이 없다(ccd19de8가 "case 48 때문에 D221 통합 때 넣는다"며 미뤘고, D324가 D221 뒷부분을 다음 버전으로 넘겼다). verify에 `gradle-attestation` 단계를 더했다: host 빌드 뒤, 단계 장부·출력 정지 감시(Gradle plain 로그)·걸린 시간 기록. 단계 장부 표에 단계마다 걸린 시간 열을 더했고, 정지 기록에 이 checkout 안에서 도는 Gradle 시험 JVM(ps·jstack)을 더했다.
+- `CampaignNativeGoldenTest`: 첫 미구현 case에서 멈추던 것을 28개 모두 끝까지 돌려 PASS·NOT_IMPLEMENTED·FAIL로 나눈다. 59f2cb5a 실측: 25/28 통과, 48·55·57만 NOT_IMPLEMENTED(51·60은 통과). 이 셋을 `deferredByD324` 한 곳에 "D324, 다음 버전"으로 두고, 목록 밖은 모두 통과해야 하며 목록 안은 정확히 NOT_IMPLEMENTED여야 한다(통과하면 "목록에서 빼라", 다른 실패도 실패). 목록에는 native_only·`D221 draft` case만 둘 수 있다. 자동 복구 줄기(`feat/case48-recovery-cuts`, golden 28/28)를 합칠 때 이 목록은 비워야 한다.
+- 확인: 모듈 시험 526건 실패 0(생략 4는 시스템 속성 없을 때의 process fixture `Assume`, 이번 변경과 무관). 변이: 55를 목록에서 빼면 "not in deferredByD324", 통과하는 51을 넣으면 "now passes: remove it from the list", D221이 아닌 1을 넣으면 "is not a D221 case"로 실패.
+
 ## 2026-11-17 — verify 출력 정지 감시(멈춘 시험의 기록)
 
 - `tool/verify_steps.sh`에 `run_step_watched`를 더했다. flutter 시험이 도는 네 단계(flutter-test, flutter-test-perf, dart-host-integrations, int14-golden)의 JSON 결과 파일이 300초(`VERIFY_STALL_SECONDS`) 동안 자라지 않으면 `.agent-runs/verify-stalls/<단계>-<시각>-<n>`에 부하·시각·JSON 끝 40줄·시작했지만 끝나지 않은 시험(`tool/verify_open_tests.py`, 마지막 진행 줄은 믿지 않음)·verify 아래 `flutter_tester`마다 ps·열린 파일·스레드 상태·자식 JVM jstack을 남긴다. 계속 멈춰 있으면 300초마다 다시, 최대 3회.

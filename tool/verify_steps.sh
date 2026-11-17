@@ -26,6 +26,7 @@ verify_step_names=()
 declare -A verify_step_result=()
 declare -A verify_step_code=()
 declare -A verify_step_stall=()
+declare -A verify_step_secs=()
 verify_current_step=""
 verify_watch_pid=""
 verify_watch_file=""
@@ -58,6 +59,7 @@ run_step() {
   [[ -n "${verify_step_result[$name]+x}" ]] || { echo "verify: undeclared step $name" >&2; exit 2; }
   verify_current_step=$name
   verify_step_result[$name]=RUNNING
+  local started=$SECONDS
   echo "== [verify step] $name"
   if [[ -n "${verify_watch_file:-}" ]]; then
     verify_stall_marks=$(mktemp -t verify-stall-marks-XXXXXX)
@@ -72,6 +74,7 @@ run_step() {
   code=$?
   set -e
   verify_stall_stop "$name"
+  verify_step_secs[$name]=$((SECONDS - started))
   verify_step_code[$name]=$(verify_describe_exit "$code")
   if (( code != 0 )); then
     verify_step_result[$name]=FAIL
@@ -110,6 +113,12 @@ verify_stall_dump() {
     for j in $(pgrep -P "$p" java 2>/dev/null); do
       if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-$j.txt"; fi
     done
+  done
+  # Gradle test JVMs run under the Gradle daemon, not under verify: take the ones working inside this checkout.
+  for j in $(pgrep -f GradleWorkerMain 2>/dev/null); do
+    [[ "$(readlink "/proc/$j/cwd" 2>/dev/null)" == "$verify_steps_root"/* ]] || continue
+    ps -o pid,etime,time,stat,args -p "$j" > "$d/ps-gradle-$j.txt" 2>&1
+    if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-gradle-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-gradle-$j.txt"; fi
   done
   echo "$d" >> "$verify_stall_marks"
 }
@@ -185,9 +194,10 @@ verify_steps_finish() {
   fi
   echo
   echo "== verify step results (NOT_RUN is not a pass)"
-  printf '%-28s %-8s %s\n' step result exit
+  printf '%-28s %-8s %-7s %s\n' step result time exit
   for name in "${verify_step_names[@]}"; do
-    printf '%-28s %-8s %s%s\n' "$name" "${verify_step_result[$name]}" "${verify_step_code[$name]}" \
+    printf '%-28s %-8s %-7s %s%s\n' "$name" "${verify_step_result[$name]}" \
+      "${verify_step_secs[$name]:+${verify_step_secs[$name]}s}" "${verify_step_code[$name]}" \
       "${verify_step_stall[$name]:+  ${verify_step_stall[$name]}}"
     [[ "${verify_step_result[$name]}" == PASS ]] || all_pass=false
   done
