@@ -2634,10 +2634,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await prefs.setString(
           gateCacheKey,
           jsonEncode({
-            // 저장된 거절에서 온 상태면 화면 이름 대신 그 원문을 남긴다. 화면 이름(예:
-            // verification_required)은 접근 거절이 아니어서, 덮으면 다른 엔진이 읽는
-            // 거절 기록이 사라진다.
-            'state': next.accessRejectionSource ?? next.state,
+            // 저장된 거절에서 온 상태인데 그 화면 이름이 접근 거절이 아니면(예:
+            // needs_foreground → verification_required) 원문을 남긴다. 화면 이름으로 덮으면
+            // 다른 엔진이 읽는 거절 기록이 사라진다. 화면 이름이 거절이면(예: logout →
+            // kakao_required) 예전처럼 이름을 쓴다 — 캐시 상태를 이름으로 읽는 곳(D250
+            // 판독의 중립 상태 등)이 있다.
+            'state':
+                next.accessRejectionSource != null &&
+                    !explicitAccessDenial(next.state)
+                ? next.accessRejectionSource
+                : next.state,
             'owner': next.canEnter ? _lastStatus?.fingerprint : stableOwner,
             'last_success_at': next.canEnter
                 ? _verifiedAt?.millisecondsSinceEpoch

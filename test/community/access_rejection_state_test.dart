@@ -156,25 +156,43 @@ void main() {
         expect(gate.canEnter, isFalse);
         expect(server.count('/connections'), 0);
         expect(await sharingDecision(gate), SharingServerDecision.denied);
-        // 캐시를 다시 쓸 때도 출처 원문을 남긴다(변환한 이름으로 덮지 않는다).
+        // 캐시는 거절로 남는다. 화면 이름 자체가 접근 거절이면 그 이름(예전과 같음).
         await prefs.reload();
-        expect(
-          AccessEvidence.decode(
-            prefs.getString(CommunityGate.gateCacheKey),
-          )?['state'],
-          cached
-              ? 'invalidated:writer:official_account_taken'
-              : 'writer:official_account_taken',
-        );
-        expect(
-          await AccessEvidence(store, prefs).rejection(),
-          cached
-              ? 'invalidated:writer:official_account_taken'
-              : 'writer:official_account_taken',
-        );
+        final cacheState = AccessEvidence.decode(
+          prefs.getString(CommunityGate.gateCacheKey),
+        )?['state'];
+        expect(cacheState, 'official_account_taken');
+        expect(explicitAccessDenial(cacheState as String), isTrue);
+        expect(await AccessEvidence(store, prefs).rejection(), isNotNull);
+        if (!cached) {
+          // 저장 원문은 바꾸지 않는다.
+          expect(
+            await AccessEvidence(store, prefs).rejection(),
+            'writer:official_account_taken',
+          );
+        }
       },
     );
   }
+
+  test(
+    'a stored logout keeps the cache name kakao_required (read as neutral elsewhere)',
+    () async {
+      final gate = gateFor(FakeAccountServer());
+      expect((await gate.refreshNow()).canEnter, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await AccessEvidence(store, prefs).reject('logout');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(gate.state.state, 'kakao_required');
+      await prefs.reload();
+      expect(
+        AccessEvidence.decode(
+          prefs.getString(CommunityGate.gateCacheKey),
+        )?['state'],
+        'kakao_required',
+      );
+    },
+  );
 
   test(
     'a cached "could not confirm" stays a denial after the gate shows it',
