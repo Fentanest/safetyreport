@@ -1,0 +1,84 @@
+import 'package:flutter/material.dart';
+
+import '../community/sharing_restart_state.dart';
+
+/// 멈춘 공유 화면의 "공유 새로 시작" 안내 (D274-F2).
+///
+/// 판정은 하지 않는다. R2가 정한 [state]를 받아 승인된 글과 버튼만 그린다.
+/// 파일을 쓰거나 서버를 부르지 않는다. 하는 일은 그리기와 [onConfirmRestart]
+/// 부르기뿐이다. 이 위젯을 다른 화면에 끼워 넣는 일은 다른 작업자가 한다.
+class SharingRestartNotice extends StatelessWidget {
+  const SharingRestartNotice({
+    super.key,
+    required this.state,
+    required this.onConfirmRestart,
+  });
+
+  final CommunityRestartState state;
+  final Future<void> Function() onConfirmRestart;
+
+  static const _textA =
+      "이 휴대폰에서 공유를 이어갈 수 없어요. 저장된 신고는 그대로예요. '공유 새로 시작'을 누르면 공유를 처음부터 다시 준비해요.";
+  static const _textB =
+      '공유를 새로 시작할까요? 휴대폰에 저장된 신고는 지우지 않아요. 이전 공유 기록은 따로 보관만 하고 다시 쓰지 않아요. 새로 시작하면 카카오로 다시 로그인하고 공유를 다시 시작해야 해요. 같은 카카오 계정으로 연결하면 서버에 이미 올라간 신고는 다시 올라가지 않아요.';
+  static const _textC =
+      '앱을 완전히 종료한 뒤 다시 열면 새로 시작돼요. 그다음 지도 탭에서 카카오로 로그인하고 공유를 다시 시작해 주세요.';
+  static const _textD =
+      "저장된 자료를 확인하지 못해 공유를 멈췄어요. 저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.";
+
+  Future<void> _askConfirm(BuildContext context) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        content: const Text(_textB),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('취소'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              onConfirmRestart();
+            },
+            child: const Text('새로 시작'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    switch (state) {
+      case CommunityRestartOffered():
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(_textA),
+            FilledButton(
+              onPressed: () => _askConfirm(context),
+              child: const Text('공유 새로 시작'),
+            ),
+          ],
+        );
+      case CommunityRestartPendingRelaunch():
+        return const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(_textC)],
+        );
+      case CommunityRestartNotApplied():
+        return const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(_textD)],
+        );
+      case CommunityRestartRequestUnreadable():
+        return const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(_textD)],
+        );
+      case CommunityRestartDeletionFirst():
+        return const SizedBox.shrink();
+    }
+  }
+}
