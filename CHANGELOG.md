@@ -1,3 +1,10 @@
+## 2026-11-18 — 두 위젯 시험이 공용 기본 DB 폴더를 같이 쓰던 결함
+
+- 원인(시험): `test/widgets/account_recovery_route_test.dart`(29836d65)·`test/widgets/unshared_home_route_test.dart`(9ac9586d)는 `databaseFactory.setDatabasesPath`로 DB 폴더를 자기 임시 폴더로 옮기지 않아 기본 DB 경로(`LocalDbService.getDbPath`, 기본 커뮤니티 저장소 — 둘 다 `getDatabasesPath()`)가 sqflite_common_ffi의 한 폴더, 즉 이 checkout의 모든 시험 프로세스가 같이 쓰는 곳이었다. 병렬로 도는 다른 파일이 `standalone_reports.db`를 잡고 있으면 `seed()`의 `LocalDbService.db`(`account_recovery_route_test.dart:169`)가 `DatabaseStorageBusy`로 실패했고, `_cleanDefaultDbs`는 다른 파일의 DB를 지울 수 있었다. 다른 시험 164개 파일은 이미 `setDatabasesPath`로 격리한다. 48e6fd22 전체 verify에서 2건 실패.
+- 재현: 수리 전 `account_recovery_route_test` 사본 2개를 동시에 3회 — 매번 `DatabaseStorageBusy` 2건 실패.
+- 수리: 두 파일의 `setUp`에서 `databaseFactory.setDatabasesPath('<시험 임시 폴더>/databases')`. 단언은 그대로.
+- 확인: 수리 뒤 두 파일 사본 4개(각 2개) 동시 3회 모두 통과(Busy 0). 같은 기본 경로를 실제로 쓰는 다른 시험 파일은 없다(후보 10개 중 b24 계열은 자기 경로 factory, 나머지는 주석·`closeDb`만).
+
 ## 2026-11-17 — Gradle 시험 단계의 멈춤 감시가 시험 진행을 보게
 
 - 원인: `gradle-attestation` 단계의 감시 대상인 `--console=plain` Gradle 로그는 시험이 도는 동안 한 줄도 쓰지 않는다(검수 실측: 14분 12초에 255줄). 정상 실행에서도 로그가 300초 넘게 멈춰 `STALL_DUMPED`가 남고 진짜 멈춤과 구별되지 않았다 — 감시가 보는 신호가 진행을 반영하지 않았다.

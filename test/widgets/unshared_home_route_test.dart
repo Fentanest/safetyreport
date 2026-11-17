@@ -121,8 +121,11 @@ void main() {
   late Directory pathRoot;
   late PathProviderPlatform previousPaths;
 
-  setUp(() {
+  setUp(() async {
     pathRoot = Directory.systemTemp.createTempSync('unshared-route-');
+    // The default DB paths come from getDatabasesPath(): without this they are sqflite_common_ffi's
+    // one folder shared by every test process of the checkout (parallel files collided on it).
+    await databaseFactory.setDatabasesPath('${pathRoot.path}/databases');
     previousPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _PrivatePaths(pathRoot.path);
     FlutterSecureStorage.setMockInitialValues({});

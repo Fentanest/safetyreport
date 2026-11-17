@@ -129,8 +129,13 @@ void main() {
   late Directory pathRoot;
   late PathProviderPlatform previousPaths;
 
-  setUp(() {
+  setUp(() async {
     pathRoot = Directory.systemTemp.createTempSync('account-recovery-route-');
+    // The default DB paths (LocalDbService.getDbPath, the default community store) come from
+    // getDatabasesPath(). Without this they are sqflite_common_ffi's one folder for every test
+    // process of the checkout, so a parallel test file holding standalone_reports.db made seed()
+    // fail with DatabaseStorageBusy, and _cleanDefaultDbs deleted other files' databases.
+    await databaseFactory.setDatabasesPath('${pathRoot.path}/databases');
     previousPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _PrivatePaths(pathRoot.path);
     FlutterSecureStorage.setMockInitialValues({});
