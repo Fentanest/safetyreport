@@ -35,6 +35,7 @@ import 'capture/raw_ingest.dart';
 import 'capture/report_adapter.dart';
 import 'community_store.dart';
 import 'diagnostics/runtime_diagnostics.dart';
+import 'ownership/upload_gate.dart';
 import 'raw_backfill.dart';
 import 'raw_backfill_unstick.dart';
 import 'sharing/sharing_assembly.dart' show collectionCaptureJudge;
@@ -42,6 +43,11 @@ import 'sharing/sharing_status.dart';
 import 'update_requirement.dart';
 import 'upload_hooks.dart';
 import 'upload_pause.dart';
+import 'upload/share_upload_service.dart' show ShareUploadScope;
+import 'v3/normal_observation.dart';
+import 'v3/persistence.dart';
+import 'v3/source_queue.dart' show v3SourceIdentity;
+import 'v3/wire.dart' show v3SourceKey;
 
 const _answered = ['수용', '일부수용', '불수용', '답변완료', '기타'];
 const _manualLoginKey = rawLoginManualKey;
@@ -1323,8 +1329,15 @@ class RawBackfillRuntimeBackend
   @override
   Future<String> receipt(String id, String event) async {
     await check();
-    final prefetched = _receipts.remove(event);
-    if (prefetched != null) return prefetched;
+    final v2 = _receipts.remove(event) ?? await _v2Receipt(event);
+    if (v2 == 'stored') return 'stored';
+    // v3 가 켜진 설치에서는 v2 영수증이 오지 않는다(업로더가 옛 보낼 함을 보내지 않는다).
+    // 서버 저장 확인은 v3 상태에 남으므로 그 신고의 "지금 관측"을 v3 근거로 판정한다.
+    final v3 = await _v3Receipt(id, event);
+    return v3 ?? v2;
+  }
+
+  Future<String> _v2Receipt(String event) async {
     if (await store.meta('raw_receipt:$event') == 'stored') return 'stored';
     final rows = await store.db.query(
       'source_journal',
@@ -1338,20 +1351,157 @@ class RawBackfillRuntimeBackend
       where: 'event_id=?',
       whereArgs: [event],
     );
-    if (rows.isNotEmpty && rows.first['ack_status'] == 'stored') {
-      return 'stored';
+    return _judgeReceipt(
+      false,
+      rows.isNotEmpty,
+      rows.isEmpty ? null : rows.first['ack_status'] as String?,
+      box.isEmpty ? null : box.first['state'] as String?,
+    );
+  }
+
+  /// event_id -> v3 가 거절한 까닭([receiptFailure] 가 읽는다).
+  final _v3Failures = <String, BackfillFailure>{};
+
+  /// v3 판정에 쓰는 소유자·소유 규칙. 한 조각(backend 인스턴스)에 한 번 읽는다.
+  ({String owner, OwnershipLocalRules? rules})? _v3Context;
+  bool _v3ContextRead = false;
+
+  Future<({String owner, OwnershipLocalRules? rules})?> _readV3Context() async {
+    if (_v3ContextRead) return _v3Context;
+    _v3ContextRead = true;
+    // 소유자는 지금 로그인이 아니라 이 grant 의 관측 원본에서 읽는다(enqueue 의 울타리와 같다).
+    LocalCaptureOrigin origin;
+    try {
+      origin = await sharing.readLocalCaptureOrigin();
+    } catch (_) {
+      return null;
     }
-    if (box.isNotEmpty &&
-        ['blocked', 'dead_letter'].contains(box.first['state'])) {
+    final owner = origin.ownerId;
+    if (!origin.isKnownGrant || owner == null || owner.isEmpty) return null;
+    // 서버가 다시 올리기를 요구하거나 제외한 신고는 옛 영수증을 완료로 치지 않는다
+    // (v3 실행부가 같은 규칙으로 보낼 일을 정한다). 규칙을 읽다 실패하면 이번에는 판정하지 않는다.
+    OwnershipLocalRules? rules;
+    try {
+      rules = await (await OwnershipUploadGate.forStore(store))?.localRules();
+    } catch (_) {
+      return null;
+    }
+    return _v3Context = (owner: owner, rules: rules);
+  }
+
+  /// v3 상태로 본 이 신고의 영수증. 근거가 없으면 null(v2 판정을 그대로 쓴다).
+  ///
+  /// - `stored`: v3 실행부가 완료로 치는 근거([normalCompletionReference])가 신고의 최신 저장 관측에
+  ///   있고, 그 관측이 개인 DB 의 지금 원문과 같은 정체성([v3SourceIdentity])이다.
+  /// - `blocked`: 그 관측의 v3 사건을 서버가 거절했거나(rejected) 보낼 수 없게 막혔다
+  ///   (`blocked:`·격리), 또는 소유 규칙이 이 신고를 제외했다. v2 의 outbox `blocked`·`dead_letter` 와 같은 뜻.
+  Future<String?> _v3Receipt(String id, String event) async {
+    final scope = activeScope;
+    if (scope == null) return null;
+    final head = await store.db.rawQuery(
+      "SELECT 1 FROM v3_client_state WHERE key=? LIMIT 1",
+      ['head:$id'],
+    ).catchError((Object _) => <Map<String, Object?>>[]);
+    final context = await _readV3Context();
+    if (context == null) return null;
+    final excluded = context.rules?.holds(id) ?? false;
+    if (head.isEmpty && !excluded) return null;
+    final share = ShareUploadScope(
+      projectNamespace: namespace,
+      ownerId: context.owner,
+      datasetKey: scope['dataset_key'] as String,
+      localDatasetId: scope['local_dataset_id'] as String,
+      consentGrantId: scope['consent_grant_id'] as String,
+    );
+    final observation = await readNormalObservation(store.db, share, id);
+    if (observation == null) return null;
+    final loaded = await loadStoredRawSnapshot(id);
+    final snapshot = loaded.snapshot;
+    if (loaded.state != RawSnapshotState.ready || snapshot == null) return null;
+    final current = v3SourceIdentity(
+      sourceId: id,
+      state: 'ready',
+      rawSha256: (snapshot['raw'] as Map)['sha256'],
+      supplementSha256: snapshot['supplement_sha256'],
+    );
+    final observed = v3SourceIdentity(
+      sourceId: id,
+      state: 'ready',
+      rawSha256: observation.rawSha,
+      supplementSha256: observation.supplementSha,
+    );
+    // 원문이 그 뒤 바뀌었다: 바뀐 원문이 아직 서버에 없다.
+    if (current != observed) return null;
+    if (excluded) {
+      _v3Failures[event] = const BackfillFailure(
+        stage: BackfillFailureStage.upload,
+        code: 'ownership_excluded',
+        source: BackfillFailureSource.server,
+        retryable: true,
+      );
       return 'blocked';
     }
-    if (rows.isEmpty || rows.first['ack_status'] != null) return 'retry';
-    return 'pending';
+    final state = SqlV3State.readOnly(
+      store.db,
+      v3StateScope(
+        owner: context.owner,
+        dataset: share.datasetKey,
+        local: share.localDatasetId,
+      ),
+    );
+    final complete = await normalCompletionReference(
+      db: store.db,
+      state: state,
+      scope: share,
+      observation: observation,
+      reuploadRequired:
+          context.rules?.owed.containsKey(v3SourceKey(id)) ?? false,
+    );
+    if (complete != null) return 'stored';
+    // 거절: 그 관측 내용의 v3 사건(head)에 남은 서버·전송 판정.
+    final headRow = await state.read('head:$id');
+    final headEvent = headRow?['event'];
+    if (headEvent is! Map ||
+        headEvent['event_id'] is! String ||
+        (headEvent['raw'] as Map?)?['sha256'] != observation.rawSha ||
+        headEvent['supplement_sha256'] != observation.supplementSha) {
+      return null;
+    }
+    final v3Event = headEvent['event_id'] as String;
+    String? code;
+    final blocked = await state.read('blocked:$v3Event');
+    if (blocked != null) {
+      code = blocked['code'] as String? ?? 'upload_rejected';
+    } else if (await v3IsInactive(state, v3Event)) {
+      code = 'quarantined';
+    } else {
+      final ack = (await state.read('tracking:$v3Event'))?['ack'];
+      final results = ack is Map ? ack['results'] : null;
+      final row = results is List && results.length == 1 ? results.single : null;
+      if (row is Map && row['status'] == 'rejected') {
+        final error = row['error'];
+        code = error is Map && error['code'] is String
+            ? error['code'] as String
+            : 'upload_rejected';
+      }
+    }
+    if (code == null) return null;
+    _v3Failures[event] = BackfillFailure(
+      stage: BackfillFailureStage.upload,
+      code: RegExp(r'^[a-zA-Z0-9_:.-]{1,80}$').hasMatch(code)
+          ? code
+          : 'upload_rejected',
+      source: BackfillFailureSource.server,
+      retryable: true,
+    );
+    return 'blocked';
   }
 
   @override
   Future<BackfillFailure?> receiptFailure(String event) async {
     await check();
+    final v3 = _v3Failures.remove(event);
+    if (v3 != null) return v3;
     final rows = await store.db.rawQuery(
       'SELECT j.blocked_reason, j.ack_status, o.last_error_code FROM source_journal j LEFT JOIN outbox o ON o.event_id=j.event_id WHERE j.event_id=?',
       [event],
