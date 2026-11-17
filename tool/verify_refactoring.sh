@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # NOT_RUN with exit codes). verify exits 0 only when every step ran and passed (tool/verify_steps.sh says why).
 source tool/verify_steps.sh
 verify_steps_declare pub-get analyze native-hosts flutter-test flutter-test-perf prefs-inventory host-scripts \
-  dart-host-integrations int14-golden gradle-app gradle-file-storage kakao-key-gate
+  dart-host-integrations int14-golden gradle-app gradle-file-storage gradle-attestation kakao-key-gate
 pin=$(tr -d '[:space:]' < tool/flutter-version)
 flutter_cli=${FLUTTER_BIN:-"$HOME/development/flutter-$pin/bin/flutter"}
 actual=$("$flutter_cli" --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["frameworkVersion"])')
@@ -136,6 +136,15 @@ run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:
   -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
 # The file-storage plugin's own Kotlin tests (Robolectric).
 run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:testDebugUnitTest
+# The control/attestation plugin's own Kotlin tests (Robolectric, incl. the native golden runner; case 38 uses the
+# hosts built above). D272 required this module in verify. The golden runner lists the D221 cases that D324 moved to
+# the next version and requires them to be exactly NOT_IMPLEMENTED (CampaignNativeGoldenTest.deferredByD324).
+# The plain console log is the watched progress file (pipefail keeps Gradle's exit status).
+step_gradle_attestation() {
+  bash android/gradlew -p android :community_attestation:testDebugUnitTest --console=plain 2>&1 \
+    | tee "$verify_root/gradle-attestation.log"
+}
+run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation
 # The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
 # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
 run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
