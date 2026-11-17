@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../auth/fence_facts.dart';
 import 'package:crypto/crypto.dart';
 import 'dart:convert';
@@ -33,7 +34,32 @@ SqlV3State legacyAuthorizedSqlState({
 /// participation joins its original lease for SQL only; HTTP stays detached.
 /// UPLOAD supplies the SAME SharingStatusService.isSharingActive tear-off used
 /// by its entry; this deny gate does not replace native/auth/scope authority.
+/// A write that followed a `fence()` renews the upload lease in its own
+/// transaction (S2′). Open only while that write runs.
+final class _LeaseRenewal {
+  _LeaseRenewal(this.renew);
+  final Future<bool> Function(Transaction tx) renew;
+  bool closed = false;
+}
+
 class NormalProductAuthority {
+  static final Object _renewalKey = Object();
+
+  /// Runs [write] so that every [atomic] it starts first renews the upload
+  /// lease with [renew] inside the same write transaction; 0 rows refuses the
+  /// write with `context_mismatch` (what `fence()` threw before S2′).
+  static Future<T> renewingUploadLease<T>(
+    Future<bool> Function(Transaction tx) renew,
+    Future<T> Function() write,
+  ) async {
+    final mark = _LeaseRenewal(renew);
+    try {
+      return await runZoned(write, zoneValues: {_renewalKey: mark});
+    } finally {
+      mark.closed = true;
+    }
+  }
+
   NormalProductAuthority._(
     this.store,
     this.fence,
@@ -135,6 +161,7 @@ class NormalProductAuthority {
       throw const V3Failure('normal_admission_busy', retryable: true);
     }
     _atomicPending = true;
+    final renewal = Zone.current[_renewalKey] as _LeaseRenewal?;
     try {
       // Independent uploads fail busy and unwind the original native unit.
       // A valid participant already names the live collector; it acquires,
@@ -192,7 +219,14 @@ class NormalProductAuthority {
         final result = await fence.withAuthWrite<_Result<T>>(
           ticket: ticket,
           rules: AuthWriteRules(before: before, after: after),
-          action: (tx, _) async => _Result(await action(tx)),
+          action: (tx, _) async {
+            if (renewal != null &&
+                !renewal.closed &&
+                !await renewal.renew(tx)) {
+              throw const V3Failure('context_mismatch', retryable: false);
+            }
+            return _Result(await action(tx));
+          },
         );
         // Committed: this transaction's own ownership publication becomes the
         // expected value. A rolled-back write never reaches this line.
@@ -211,6 +245,73 @@ class NormalProductAuthority {
         throw const V3Failure('normal_admission_busy', retryable: true);
       }
       return result.value;
+    } finally {
+      _atomicPending = false;
+    }
+  }
+
+  /// Read-only twin of [atomic] for "is this attempt still current" (S2′):
+  /// the same memory checks, the same `:151` pre-check, the same sharing
+  /// check, and in ONE read transaction the same start/before/after/end
+  /// judgements — without a native write permit, an exclusive transaction or
+  /// a personal_sync lease. Independent attempts have no admission owner here
+  /// (its one-shot owner's baselines are read just before the write and the
+  /// original-operation checks are stricter; proven by the differential test).
+  Future<T> verifyRead<T>(Future<T> Function(Transaction tx) read) async {
+    AuthCommitFence.requireOutsideSql();
+    if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
+    if (_atomicPending ||
+        (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
+      throw const V3Failure('normal_admission_busy', retryable: true);
+    }
+    _atomicPending = true;
+    try {
+      if (_participation == null) {
+        if (SyncOperationAdmission.hasOwner) {
+          throw const V3Failure('normal_admission_busy', retryable: true);
+        }
+        final lease = await store.leaseRow('personal_sync');
+        if (lease != null &&
+            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
+          throw const V3Failure('normal_admission_busy', retryable: true);
+        }
+      }
+      await FenceFacts.window(
+        store.db,
+        () => _operation.requireCurrent(fence, ticket, store.db),
+      );
+      if (!await _isSharingActive()) {
+        throw const V3Failure('sharing_not_allowed', retryable: false);
+      }
+      Future<T> read0() {
+        final admission = _participation == null
+            ? null
+            : SyncOperationAdmission.accountFence(store, fence, ticket);
+        if (_participation != null && admission == null) {
+          throw const V3Failure(
+            'normal_admission_unavailable',
+            retryable: true,
+          );
+        }
+        return fence.withAuthRead<T>(
+          ticket: ticket,
+          before: (tx) async {
+            await _participation?.requireInTx(tx);
+            await _operation.requireCurrent(fence, ticket, tx);
+            await admission?.requireInRead(tx);
+          },
+          action: read,
+          after: (tx) async {
+            await _participation?.requireInTx(tx);
+            await _operation.requireCurrentAfterOwnWrite(fence, ticket, tx);
+            await admission?.requireInRead(tx);
+          },
+        );
+      }
+
+      return _participation == null
+          ? await read0()
+          : await _participation.runSql(read0);
     } finally {
       _atomicPending = false;
     }

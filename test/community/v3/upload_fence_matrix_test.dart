@@ -151,6 +151,11 @@ void main() {
         expectedCollector,
       );
       expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
+      expect(
+        AuthCommitFence.debugOpenReads,
+        0,
+        reason: 'I3: no fence read transaction is open during HTTP',
+      );
       final route = request.url.path.split('/functions/v1/').last;
       routes.add(route);
       events.add('request:$route');

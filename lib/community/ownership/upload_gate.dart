@@ -64,6 +64,7 @@ class OwnershipUploadGate {
     required this.sql,
     required this.current,
     this.currentInTx,
+    this.renewInTx,
     DateTime Function()? clock,
     this.snapshotRefresh = const Duration(minutes: 5),
   }) : clock = clock ?? DateTime.now;
@@ -78,6 +79,10 @@ class OwnershipUploadGate {
   final OwnershipSql sql;
   final Future<bool> Function() current;
   final Future<bool> Function(DatabaseExecutor)? currentInTx;
+
+  /// S2′: the upload lease renewal the send readiness runs inside its write
+  /// transaction. Null keeps [readiness] for sends (no separate lease).
+  final Future<bool> Function(DatabaseExecutor)? renewInTx;
   static final changed = ValueNotifier<int>(0);
   static void notifyChanged() => Zone.root.run(() => changed.value++);
   String get key => ownershipUploadKey(dbNamespace, owner);
@@ -183,12 +188,15 @@ class OwnershipUploadGate {
 
   Future<bool> _outside() async {
     if (!await current()) return false;
+    return await _identityMatches() && await current();
+  }
+
+  Future<bool> _identityMatches() async {
     final identity = await readIdentity();
     return identity != null &&
         identity.usable &&
         identity.owner == owner &&
-        identity.loginInstance == loginInstance &&
-        await current();
+        identity.loginInstance == loginInstance;
   }
 
   Future<bool> _inside(DatabaseExecutor tx) async =>
@@ -339,72 +347,90 @@ class OwnershipUploadGate {
   /// is not older than the last authenticated control, with no refresh pending.
   Future<OwnershipReadiness> readiness() async {
     if (!await _outside()) return const OwnershipUnknown('identity');
+    return sql<OwnershipReadiness>(_readinessIn);
+  }
+
+  /// The LAST check before bytes leave ([OwnershipEgress.submit], S2′): the
+  /// order of [readiness] — current, identity — and then ONE native-permitted
+  /// write that renews the upload lease and reads the readiness. 0 rows is
+  /// the same `OwnershipUnknown('identity')` the second current() gave.
+  Future<OwnershipReadiness> sendReadiness() async {
+    final renew = renewInTx;
+    if (renew == null) return readiness();
+    if (!await current() || !await _identityMatches()) {
+      return const OwnershipUnknown('identity');
+    }
     return sql<OwnershipReadiness>((tx) async {
-      if (!await _inside(tx)) return const OwnershipUnknown('scope');
-      final control = await _read(tx);
-      if (control?.blocked == true) return const OwnershipBlockedReadiness();
-      if ((await tx.query(
-        'meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: [_refreshKey],
-      )).isNotEmpty) {
-        return const OwnershipRefreshRequired('refresh_required');
-      }
-      final meta = await tx.query(
-        'meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: [_metaKey],
-      );
-      final snap = await _snapshotIn(tx);
-      if (meta.isEmpty || snap == null) {
-        return const OwnershipUnknown('no_snapshot');
-      }
-      try {
-        final m = jsonDecode(meta.single['value'] as String) as Map;
-        final seen = BigInt.parse(m['control'] as String);
-        final at = m['at_ms'] as int;
-        final deadline = DateTime.fromMillisecondsSinceEpoch(
-          at,
-          isUtc: true,
-        ).add(viewValidity);
-        if (!clock().toUtc().isBefore(deadline)) {
-          return const OwnershipRefreshRequired('expired');
-        }
-        if (await _floorIn(tx) > seen) {
-          return const OwnershipRefreshRequired('control_floor');
-        }
-        if (control != null && control.revision > seen) {
-          return const OwnershipRefreshRequired('control_moved');
-        }
-        final owed = <String, OwnershipOwedReupload>{};
-        for (final r in snap.reuploads) {
-          final v = BigInt.parse(r.contentRevision);
-          final k = r.ref.sourceReportKey;
-          if (owed[k] == null || owed[k]!.floor < v) {
-            owed[k] = OwnershipOwedReupload(v, '${r.id}:${r.revision}');
-          }
-        }
-        return OwnershipReady(
-          AppliedView.issue(
-            owner: owner,
-            dbIncarnation: dbNamespace,
-            loginInstance: loginInstance,
-            accountControlRevision: '$seen',
-            snapshotRevision: snap.revision,
-            excluded: snap.excludedKeys,
-            owed: owed,
-            validityDeadline: DateTime.fromMillisecondsSinceEpoch(
-              at,
-              isUtc: true,
-            ).add(viewValidity),
-          ),
-        );
-      } catch (_) {
-        return const OwnershipUnknown('corrupt');
-      }
+      if (!await renew(tx)) return const OwnershipUnknown('identity');
+      return _readinessIn(tx);
     });
+  }
+
+  Future<OwnershipReadiness> _readinessIn(DatabaseExecutor tx) async {
+    if (!await _inside(tx)) return const OwnershipUnknown('scope');
+    final control = await _read(tx);
+    if (control?.blocked == true) return const OwnershipBlockedReadiness();
+    if ((await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_refreshKey],
+    )).isNotEmpty) {
+      return const OwnershipRefreshRequired('refresh_required');
+    }
+    final meta = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_metaKey],
+    );
+    final snap = await _snapshotIn(tx);
+    if (meta.isEmpty || snap == null) {
+      return const OwnershipUnknown('no_snapshot');
+    }
+    try {
+      final m = jsonDecode(meta.single['value'] as String) as Map;
+      final seen = BigInt.parse(m['control'] as String);
+      final at = m['at_ms'] as int;
+      final deadline = DateTime.fromMillisecondsSinceEpoch(
+        at,
+        isUtc: true,
+      ).add(viewValidity);
+      if (!clock().toUtc().isBefore(deadline)) {
+        return const OwnershipRefreshRequired('expired');
+      }
+      if (await _floorIn(tx) > seen) {
+        return const OwnershipRefreshRequired('control_floor');
+      }
+      if (control != null && control.revision > seen) {
+        return const OwnershipRefreshRequired('control_moved');
+      }
+      final owed = <String, OwnershipOwedReupload>{};
+      for (final r in snap.reuploads) {
+        final v = BigInt.parse(r.contentRevision);
+        final k = r.ref.sourceReportKey;
+        if (owed[k] == null || owed[k]!.floor < v) {
+          owed[k] = OwnershipOwedReupload(v, '${r.id}:${r.revision}');
+        }
+      }
+      return OwnershipReady(
+        AppliedView.issue(
+          owner: owner,
+          dbIncarnation: dbNamespace,
+          loginInstance: loginInstance,
+          accountControlRevision: '$seen',
+          snapshotRevision: snap.revision,
+          excluded: snap.excludedKeys,
+          owed: owed,
+          validityDeadline: DateTime.fromMillisecondsSinceEpoch(
+            at,
+            isUtc: true,
+          ).add(viewValidity),
+        ),
+      );
+    } catch (_) {
+      return const OwnershipUnknown('corrupt');
+    }
   }
 
   /// The applied view a NEW mutation may be prepared from, or null = hold.

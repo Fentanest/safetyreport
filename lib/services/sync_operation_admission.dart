@@ -331,8 +331,7 @@ class SyncOperationAdmission {
     }
     if (owner.accessRevision != null) {
       final currentRevision =
-          await owner.store!.meta('access_denial_revision_v1', executor) ??
-          '0';
+          await owner.store!.meta('access_denial_revision_v1', executor) ?? '0';
       if (currentRevision != owner.accessRevision) {
         var endsRun = true;
         if (owner.personalOnly) {
@@ -724,5 +723,17 @@ class AccountOpFence {
     }
     await SyncOperationAdmission.checkOwnership(executor: tx);
     await auth.requireAuthInTx(tx, ticket, context);
+  }
+
+  /// [requireInTx] for a read-only fence transaction (no AuthWriteContext).
+  Future<void> requireInRead(Transaction tx) async {
+    if (!identical(Zone.current[SyncOperationAdmission._ownerKey], _owner) ||
+        !identical(SyncOperationAdmission._owner, _owner) ||
+        _owner.lost ||
+        !identical(tx.database, auth.store.db)) {
+      throw const AuthFenceWait('account_ownership_lost');
+    }
+    await SyncOperationAdmission.checkOwnership(executor: tx);
+    await auth.requireAuthInRead(tx, ticket);
   }
 }

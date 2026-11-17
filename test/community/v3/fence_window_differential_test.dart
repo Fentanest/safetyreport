@@ -133,6 +133,8 @@ void main() {
     required List<String> names,
     required bool participating,
     required bool windowsOff,
+    bool viaVerify = false,
+    bool viaOldCurrent = false,
   }) async {
     FenceFacts.debugDisabled = windowsOff;
     SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
@@ -168,6 +170,12 @@ void main() {
           .toString()
           .substring(0, 32),
     });
+    // This attempt's upload lease (what current()/verify() checks).
+    await fx.store.db.insert('leases', {
+      'name': 'upload',
+      'owner': 'upload-run',
+      'until': _far,
+    });
     AuthCommitFenceBindings.businessUnits = _Units(fx.native);
     final sharing = SharingStatusService(
       serverCheck: () async => SharingServerDecision.allowed,
@@ -187,10 +195,29 @@ void main() {
             for (final name in names) {
               await _mutations[name]!(fx, memory);
             }
-            final r = await writer.atomic((tx) async {
-              await fx.put(tx, 'written');
-              return true;
-            });
+            final Object? r;
+            if (viaVerify) {
+              // S2′ current(): read-only judgement + lease read.
+              r = await writer.verifyRead((tx) async {
+                final lease = await fx.store.leaseRow('upload', tx);
+                return lease?['owner'] == 'upload-run';
+              });
+            } else if (viaOldCurrent) {
+              // The pre-S2′ current(): a write fence around the lease renewal.
+              r = await writer.atomic(
+                (tx) => fx.store.renewLease(
+                  'upload',
+                  'upload-run',
+                  const Duration(minutes: 5),
+                  tx,
+                ),
+              );
+            } else {
+              r = await writer.atomic((tx) async {
+                await fx.put(tx, 'written');
+                return true;
+              });
+            }
             outcome = 'ok:$r';
           },
         );
@@ -271,6 +298,54 @@ void main() {
       }
       expect(windowWrites, isEmpty, reason: 'no write inside an open window');
       // The random states must reach the decisions they are meant to compare.
+      expect(outcomes.length, greaterThanOrEqualTo(8), reason: '$outcomes');
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
+
+  test(
+    'S2′ verify() judges like the old write-fenced current() (independent: no admission)',
+    () async {
+      final names = _mutations.keys.toList();
+      final outcomes = <String>{};
+      for (final participating in [false, true]) {
+        for (var seed = 0; seed < 70; seed++) {
+          final random = Random(1000 + seed * 2 + (participating ? 1 : 0));
+          final picked = <String>{
+            for (var i = random.nextInt(3); i > 0; i--)
+              names[random.nextInt(names.length)],
+          }.toList();
+          if (!participating) picked.remove('collector-stop');
+          final old = await runCase(
+            names: picked,
+            participating: participating,
+            windowsOff: true,
+            viaOldCurrent: true,
+          );
+          final verify = await runCase(
+            names: picked,
+            participating: participating,
+            windowsOff: false,
+            viaVerify: true,
+          );
+          expect(
+            {
+              'outcome': verify['outcome'],
+              'observations': verify['observations'],
+              'live': verify['live'],
+            },
+            {
+              'outcome': old['outcome'],
+              'observations': old['observations'],
+              'live': old['live'],
+            },
+            reason: 'participating=$participating mutations=$picked',
+          );
+          expect(verify['begin'], 0, reason: 'verify() takes no native permit');
+          outcomes.add(verify['outcome'] as String);
+        }
+      }
+      expect(windowWrites, isEmpty);
       expect(outcomes.length, greaterThanOrEqualTo(8), reason: '$outcomes');
     },
     timeout: const Timeout(Duration(minutes: 10)),

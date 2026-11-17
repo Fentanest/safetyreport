@@ -158,7 +158,6 @@ final class FenceFacts {
   /// SQLite `stored > text` for a column with TEXT affinity: text compares by
   /// bytes (BINARY collation), a BLOB sorts after every text, NULL and
   /// numbers are never greater than text.
-  @visibleForTesting
   static bool sqliteGreaterThanText(Object? stored, String text) {
     if (stored is String) return _compareUtf8(stored, text) > 0;
     if (stored is Uint8List) return true;

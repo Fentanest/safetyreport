@@ -7,7 +7,7 @@ import '../community_store.dart';
 import '../../services/sync_operation_admission.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart'
-    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+    show kIsWeb, defaultTargetPlatform, TargetPlatform, visibleForTesting;
 
 part 'auth_transition.dart';
 part 'auth_session_latch.dart';
@@ -593,7 +593,29 @@ class AuthCommitFence {
           ticket.execution.identity.same(ticket.execution.port.identity),
       'stale_execution',
     );
-    _require(ticket!.dbUuid == dbUuid, 'db_replaced');
+    await _requireTicketFacts(tx, ticket!);
+  }
+
+  /// [requireAuthInTx] without its write-context clauses (upload cost fix S2′):
+  /// the same execution, DB identity, authority row and scope judgement, in a
+  /// read transaction that has no native write permit and no AuthWriteContext.
+  Future<void> requireAuthInRead(Transaction tx, AuthTicket? ticket) async {
+    _require(
+      ticket != null &&
+          identical(ticket._database, store.db) &&
+          ticket.execution._active &&
+          identical(AuthExecutionContext.current, ticket.execution) &&
+          ticket.execution.identity.same(ticket.execution.port.identity),
+      'stale_execution',
+    );
+    await _requireTicketFacts(tx, ticket!);
+  }
+
+  Future<void> _requireTicketFacts(
+    DatabaseExecutor tx,
+    AuthTicket ticket,
+  ) async {
+    _require(ticket.dbUuid == dbUuid, 'db_replaced');
     await _requireDbIdentity(tx, ticket.execution);
     final row = await readAuthority(tx);
     _require(
@@ -607,6 +629,58 @@ class AuthCommitFence {
       'stale_auth',
     );
     _require(await ticket.scope.matches(tx), 'scope_changed');
+  }
+
+  /// Test only: read transactions open right now (I3 — none during HTTP).
+  @visibleForTesting
+  static int debugOpenReads = 0;
+
+  /// One read-only fence transaction (S2′): the checks [withAuthWrite] runs
+  /// around a write, with no native permit, no AuthWriteContext and no write.
+  /// It is marked as SQL like a write transaction, so external I/O inside it
+  /// is refused ([requireOutsideSql]). A DB identity mismatch is reported to
+  /// native after the transaction ended; a DB error is [AuthStorageWait].
+  Future<T> withAuthRead<T>({
+    required AuthTicket? ticket,
+    Future<void> Function(Transaction)? before,
+    Future<void> Function(Transaction)? after,
+    required Future<T> Function(Transaction) action,
+  }) async {
+    _require(AuthWriteContext.current == null, 'nested_auth_write');
+    requireOutsideSql();
+    _require(
+      ticket != null &&
+          ticket.execution._active &&
+          identical(AuthExecutionContext.current, ticket.execution) &&
+          identical(ticket._database, store.db),
+      'auth_ticket_required',
+    );
+    final port = ticket!.execution.port;
+    _require(ticket.execution.identity.same(port.identity), 'stale_execution');
+    try {
+      return await store.db.transaction(
+        (tx) => runZoned(() async {
+          debugOpenReads++;
+          try {
+            return await FenceFacts.window(tx, () async {
+              await requireAuthInRead(tx, ticket);
+              await before?.call(tx);
+              final value = await action(tx);
+              await after?.call(tx);
+              await requireAuthInRead(tx, ticket);
+              return value;
+            });
+          } finally {
+            debugOpenReads--;
+          }
+        }, zoneValues: {_sqlZone: true}),
+      );
+    } on AuthDbObservedMismatch catch (error) {
+      await _notifyDbMismatch(port, error);
+      rethrow;
+    } on DatabaseException {
+      throw const AuthStorageWait();
+    }
   }
 
   Future<T> withAuthWrite<T>({
