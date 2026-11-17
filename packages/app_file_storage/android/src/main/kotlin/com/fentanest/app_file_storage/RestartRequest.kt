@@ -1,0 +1,175 @@
+package com.fentanest.app_file_storage
+
+import android.content.Context
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+
+/**
+ * D274-O4: the read-only OWNER view of the sharing-restart confirmation record
+ * (`<noBackupFilesDir>/sharing-restart/request.json`, I0-1, nine keys) for native `get()`/`recover()`
+ * (design §2.3 "V4-3"). Native never reads the record format itself: one owner of the format.
+ *
+ * What counts as a valid record is exactly what R2 Dart reads as one (`SharingRestartRecord.fromWire` +
+ * `_validate`, `lib/services/sharing_restart_request.dart`, and Dart `jsonDecode`). The table is pinned by
+ * `packages/app_file_storage/test/fixtures/sharing_restart_request_v1.json`, which both sides read.
+ * Nothing here writes.
+ */
+internal object RestartRequest {
+    const val DIRECTORY = "sharing-restart"
+    const val FILE = "request.json"
+
+    sealed class Read {
+        object Absent : Read()
+        data class Present(val state: String) : Read()
+        object Unreadable : Read()
+    }
+
+    /** `restartRequestPending`: absent → false; `requested` → true; `applied`/`not_applied` → false; any read
+     * failure or format violation → true (control is never opened over a record nobody can read). */
+    fun pending(context: Context): Boolean = when (val r = read(context)) {
+        Read.Absent -> false
+        is Read.Present -> r.state == "requested"
+        Read.Unreadable -> true
+    }
+
+    /** Absent only when the listing proves it (as Dart `slotExists`: a missing folder or a folder without the
+     * name). A link anywhere on the path, a non-folder, an unlistable folder, a non-file, unreadable bytes,
+     * malformed UTF-8 or any format violation is Unreadable — never Absent. */
+    fun read(context: Context): Read = try {
+        val noBackup = context.applicationContext.noBackupFilesDir
+        val dir = File(noBackup, DIRECTORY)
+        when {
+            StoragePaths.isLink(dir) -> Read.Unreadable
+            !dir.exists() -> Read.Absent
+            !dir.isDirectory -> Read.Unreadable
+            else -> {
+                val names = dir.list() ?: throw java.io.IOException("restart request inventory")
+                if (FILE !in names) Read.Absent else {
+                    val file = StoragePaths.within(noBackup, File(dir, FILE))
+                    if (!file.isFile) Read.Unreadable else parse(file.readBytes())?.let { Read.Present(it) } ?: Read.Unreadable
+                }
+            }
+        }
+    } catch (_: Exception) { Read.Unreadable }
+
+    private val uuidV4 = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+    private val keys = setOf("formatVersion", "restartId", "state", "eligibility", "sourceReason", "requestedAtSec", "quarantineId", "outcome", "failedStarts")
+    private val states = setOf("requested", "applied", "not_applied")
+    private val verdicts = setOf("reset_without_workflow", "unbound_damage", "damaged_after_recovery", "control_row_unreadable", "source_mismatch_during_recovery")
+    private val sourceReasons = setOf("source_community_absent", "source_uuid_absent", "auth_scope_inconsistent", "bound_incarnation_mismatch")
+    /** R2 `SharingRestartRefusal` wires (517f9e80). */
+    private val refusals = setOf(
+        "healthy", "recovery_in_progress", "archive_or_candidate_mismatch", "quarantine_unfinished", "unsupported_schema",
+        "legacy_adoption_in_progress", "journal_unreadable", "probe_io_failed", "probe_changed_while_reading", "probe_unexpected",
+        "lineage_unclassified", "port_missing", "port_threw", "port_reply_malformed", "transfer_unresolved", "transfer_in_progress",
+        "personal_account_change", "deletion_pending", "shared_store_unreadable", "official_scope_pending", "kakao_unlinked",
+        "not_android", "source_reason_changed",
+    )
+
+    /** The record's state when R2 would read it as a valid record, else null. */
+    fun parse(bytes: ByteArray): String? {
+        val text = try {
+            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: Exception) { return null }
+        val w = try { DartJson(text).document() } catch (_: IllegalArgumentException) { return null } catch (_: StackOverflowError) { return null }
+        if (w !is Map<*, *> || w.keys != keys) return null
+        val version = w["formatVersion"]
+        if (!((version is Long && version == 1L) || (version is Double && version == 1.0))) return null // Dart `!= 1` (1.0 == 1)
+        val id = w["restartId"] as? String ?: return null
+        val at = w["requestedAtSec"] as? Long ?: return null
+        val state = (w["state"] as? String)?.takeIf { it in states } ?: return null
+        val verdict = (w["eligibility"] as? String)?.takeIf { it in verdicts } ?: return null
+        val rawReason = w["sourceReason"]
+        if (rawReason != null && !(rawReason is String && rawReason in sourceReasons)) return null
+        val q = w["quarantineId"]; val o = w["outcome"]
+        if ((q != null && q !is String) || (o != null && o !is String)) return null
+        val failed = w["failedStarts"] as? Long ?: return null
+        if (!uuidV4.matches(id) || at < 0 || failed < 0) return null
+        if ((verdict == "source_mismatch_during_recovery") != (rawReason != null)) return null
+        val ok = when (state) {
+            "requested" -> q == null && o == null
+            "applied" -> q == id && o == "applied"
+            else -> q == null && (o == "now_healthy" || (o as? String)?.let { it in refusals } == true)
+        }
+        return if (ok) state else null
+    }
+
+    /**
+     * RFC 8259 JSON with Dart `jsonDecode` value typing: an integer literal that fits in 64 bits is a Long
+     * (`-0` is 0), any other number a Double (Dart `double`); a duplicate key keeps the LAST value; only
+     * space/tab/LF/CR are whitespace (no BOM); unescaped control characters, trailing content, comments, NaN,
+     * leading zeros and trailing commas are refused. JSON null is Kotlin null.
+     */
+    private class DartJson(private val s: String) {
+        private var i = 0
+        fun document(): Any? { val v = value(); ws(); require(i == s.length); return v }
+        private fun ws() { while (i < s.length && s[i] in " \t\n\r") i++ }
+        private fun value(): Any? {
+            ws(); require(i < s.length)
+            return when (s[i]) {
+                '{' -> obj()
+                '[' -> arr()
+                '"' -> str()
+                't' -> lit("true", true)
+                'f' -> lit("false", false)
+                'n' -> lit("null", null)
+                else -> num()
+            }
+        }
+        private fun lit(word: String, v: Any?): Any? { require(s.startsWith(word, i)); i += word.length; return v }
+        private fun obj(): Map<String, Any?> {
+            i++; val m = LinkedHashMap<String, Any?>(); ws()
+            if (i < s.length && s[i] == '}') { i++; return m }
+            while (true) {
+                ws(); require(i < s.length && s[i] == '"'); val k = str()
+                ws(); require(i < s.length && s[i] == ':'); i++
+                m.remove(k); m[k] = value(); ws()
+                require(i < s.length)
+                if (s[i] == ',') { i++; continue }
+                require(s[i] == '}'); i++; return m
+            }
+        }
+        private fun arr(): List<Any?> {
+            i++; val l = mutableListOf<Any?>(); ws()
+            if (i < s.length && s[i] == ']') { i++; return l }
+            while (true) {
+                l += value(); ws(); require(i < s.length)
+                if (s[i] == ',') { i++; continue }
+                require(s[i] == ']'); i++; return l
+            }
+        }
+        private fun str(): String {
+            i++; val b = StringBuilder()
+            while (true) {
+                require(i < s.length); val c = s[i++]
+                when {
+                    c == '"' -> return b.toString()
+                    c == '\\' -> {
+                        require(i < s.length)
+                        when (val e = s[i++]) {
+                            '"', '\\', '/' -> b.append(e)
+                            'b' -> b.append('\b'); 'f' -> b.append('\u000c'); 'n' -> b.append('\n'); 'r' -> b.append('\r'); 't' -> b.append('\t')
+                            'u' -> {
+                                require(i + 4 <= s.length && s.substring(i, i + 4).all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
+                                b.append(s.substring(i, i + 4).toInt(16).toChar()); i += 4
+                            }
+                            else -> throw IllegalArgumentException("escape")
+                        }
+                    }
+                    c < ' ' -> throw IllegalArgumentException("control")
+                    else -> b.append(c)
+                }
+            }
+        }
+        private val number = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+        private fun num(): Any {
+            val start = i
+            while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++
+            val t = s.substring(start, i)
+            require(number.matches(t))
+            return if (t.none { it in ".eE" }) (t.toLongOrNull() ?: t.toDouble()) else t.toDouble()
+        }
+    }
+}
