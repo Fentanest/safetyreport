@@ -388,6 +388,11 @@ _e61 = {st['action']: st['expect'] for st in _c61['steps']}
 assert all(_e61['restart_offer_matrix_before_user_confirmation'][k] == 0 for k in ['offeredNotEligibleCount',
     'requestRecordWriteBeforeConfirmCount', 'movedBeforeConfirmCount', 'freshLedgerBeforeConfirmCount', 'automaticRestartCount'])
 assert _e61['restart_user_confirms_then_same_process']['sameProcessMovedCount'] == 0
+assert _e61['restart_relink_takeover_and_reconcile']['firstUploadAcceptedWithSameKeyFingerprint'] is True  # E9-3
+assert _e61['restart_user_confirms_then_same_process']['failedStartsAtConfirm'] == 0  # E9-3 request key 9
+_rf = _e61['restart_not_applied_and_unreadable_request']
+assert _rf['failedStartsAfterTwoFailedStarts'] == 2 and _rf['stateWhileStartsFail'] == 'requested'
+assert _rf['reopenNoticeFromSecondFailedStartCount'] == 0 and _rf['repeatedFailureNoticeShown'] is True and _rf['repeatedFailureNoticeWhenCountUnwritable'] is True
 _q = _e61['restart_next_cold_start_quarantine_matrix']
 assert _q['appliedOnFirstColdStartCount'] == _q['nativeFreshLedgerCount'] == _q['sharedGenesisCount'] == _q['testedVariantCount']
 assert _q['quarantineByteMismatchCount'] == _q['transferredInAfterRestartCount'] == _q['claimRefusedCount'] == 0
@@ -415,6 +420,14 @@ assert _s57['args']['faults'] + _r57['steps'][0]['args']['faults'] == ['control_
     'external_receipt_only_restored', 'foreign_install_receipt', 'old_prepared_backup_vs_activated']
 assert _r57['steps'][0]['expect'] == _s57['expect'] == {'freshLedgerCount': 0, 'approvalCount': 0, 'originalFamilyPreserved': True}
 assert {x['id'] for x in schema['x-stepExecutorSupplements'] if x.get('caseId') == 57} == {'case57-native-inventory', 'case57-receipt-sources', 'case57-completion'}
+# D315: the two known-defect variants stay in the supplement with unchanged expectations (counted apart, never PASS).
+assert {'external_receipt_only_restored', 'old_prepared_backup_vs_activated'} <= set(_r57['steps'][0]['args']['faults'])
+assert '(D315) 2.7.6 known defects' in (folder/'EXECUTORS.md').read_text() and '[D315:' in (folder/'RECOVERY-QA.md').read_text()
+# E9-4d: case54 measurement notes; the case name and its expected keys stay unchanged.
+_c54 = _by_id[54]
+assert _c54['name'] == 'recovery_typed_ui_and_personal_unselected_separation'
+assert {'recoveringBeforeChecks', 'recoveredAfterBothCommits', 'fakeRecoveryButtonCount'} <= set(_c54['steps'][1]['expect'])
+assert 'is a STATIC measurement' in (folder/'EXECUTORS.md').read_text() and '[E9-4d: case54' in (folder/'RECOVERY-QA.md').read_text()
 assert schema['x-barrierLifecycle']['legacyMissingOrigin'] == 'unknown'
 mutations = {m for c in vectors['scenarios'] for m in c.get('killsMutations', [])}
 assert mutations == {'remove_internal_collect', 'remove_normal_confirmed_condition',

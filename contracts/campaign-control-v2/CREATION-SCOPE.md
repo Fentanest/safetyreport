@@ -10,7 +10,9 @@ No product implementation or physical namespace completion is claimed by this as
 
 OWNER14f1ff50e4eac4b60182518d7433e685493e916d:
 - CommunityStore.open resolves original supplied path or getDatabasesPath()/community.db.
-  community_creation.dart:94–109 currently writes SQL meta.creation_receipt v1 with
+  community_creation.dart:94–109 currently writes SQL meta.creation_receipt v1 with [E9-4: true at this
+  audit commit only — an unreleased build; no release tag v2.0.0–v2.7.5 writes creation_receipt, and the
+  current genesis writes v2]
   creator/operation/created_at. operation is a descriptive label,NOT a UUID operation.
 - database_storage.dart:129–142 PublishPaths fixes journalFor(T)=T.publish-journal,
   journalTmpFor(T)=T.publish-journal.tmp,stageFor(T)=T.publish-stage,lockFor(T)=
@@ -487,15 +489,40 @@ prefs keep transferring as today (no contract change).
   ledger counts as never-bound) with no pending/in-flight operation. (E9-2, who reads; the meaning above
   is unchanged) Dart judges the C row from the transferred store's `creationReceipt` (evidence v2
   `communityRows`) with its existing receipt/record/installation-ID readers; native/OWNER sends no C-row
-  value. (E9-2, review RV-F6-CROW) The C row is `present` only on three successful strict reads: the
-  receipt is v2 with a UUID `installationId`, AND either the strictly-read current installation ID is
-  Present and differs (F1), or it is read Absent while the strictly-read OWNER creation record of the
-  same store is also Absent — a v2 receipt exists on a phone only together with the ID and the record
-  (F1: "SQL-v2 written at genesis with the ID Present at that time"; both are noBackup and never move
-  with a transfer), so such a receipt cannot come from this installation. Any of the three reads
-  unreadable/malformed → `unreadable` (never Absent). `absent`: same ID with the matching record; same
-  ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
-  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (D247, optlink-4.9.1) The DECISIVE
+  value. (E9-2, review RV-F6-CROW; branches restated by E9-4c) Dart judges in this order. (0) `communityRows.state`: `absent`
+  (no community.db) → `absent`; `unreadable` → `unreadable`. (1) Receipt:
+  no `creation_receipt` row → `absent` (pre-4.9 DB, the D244 boundary below); more than one row, an empty
+  or unparseable value, a v1 receipt (below) or a v2 receipt whose `installationId` is null or not a UUID
+  → `unreadable`. (2) Current installation ID, strictly read: unreadable, or unavailable (corrupt, lock
+  unavailable, unsupported, conflict, an empty ID, a failed channel) → `unreadable`; neither branch
+  applies. (3a) ID Present — two reads only (the receipt and the current ID); the creation record is NOT
+  read: receipt ID ≠ current ID → `present` (F1); equal → `absent` (with or without a local record — a
+  same-phone receipt-only restore is refused by the §5 table row A as Fresh0, not by T2). Requiring a
+  record read here would turn an answer proven by the two values into `unreadable`. (3b) ID read Absent —
+  three reads (the receipt, the current ID read successfully as Absent, the OWNER creation record of the
+  same store): the record family (record, `.tmp`, `.bak`) read absent → `present` — a v2 receipt exists
+  on a phone only together with the ID and the record (F1: "SQL-v2 written at genesis with the ID Present
+  at that time"; both are noBackup and never move with a transfer), so such a receipt cannot come from
+  this installation; the record or its family unreadable or malformed, or a `.tmp`/`.bak` without the
+  main record → `unreadable` (never Absent); the main record `<key>.creation-record.json` strictly
+  decoded (`CreationScopeRecord.decode`) → (E9-4, decision on review RV-CROW-CHOICE1) `present` when the
+  receipt's `creationOperationId`, `dbUuid` or `logicalStore` differs from the record's, or the record's
+  `installationId` differs from the receipt's; `absent` when all these identity values are equal (the same
+  installation whose ID file alone is gone); `unreadable` when the record is unreadable or malformed — a
+  record without an installation ID included (it is not the format-1 record, §3). Only identity is
+  compared: `phase`, `revision` and `activation` are NOT compared (record ACTIVATING with receipt
+  PREPARED is the normal interrupted window and, identity being equal, is `absent`). Genesis must secure
+  (allocate or reuse) the ID before it writes the record and must write that same ID to the record and the
+  receipt (§2 F1, §5 row B), so this branch arises only when the ID store vanished abnormally.
+  (E9-3) A v1 (legacy)
+  receipt — no `creationOperationId`, no installation ID — is `unreadable` (reason
+  `creation_receipt_legacy`): no mismatch can be proven from it; Dart's reader already refuses it
+  (`creation_identity_reader.dart:150-151`, `legacy_adoption_store.dart:430-431`); §5 row (R1) keeps a
+  v1-receipt DB off D228 (verification/recovery only, otherwise Fault); `absent` would let a transferred
+  phone use another installation's shared data. v1 receipts exist only in test builds; v2.7.5 has no
+  receipt writer (§5 row (R1)); verified: the release tags v2.0.0–v2.7.5 (29 tags) contain no code that
+  writes `creation_receipt` (grep 0 in every tag), so no released phone is held by a v1 receipt.
+  (D247, optlink-4.9.1) The DECISIVE
   set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); its shared native work
   state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
   native shared state — `community_native_work` prefs and `attestation_spike` files/prefs — belongs to the
@@ -623,17 +650,24 @@ prefs keep transferring as today (no contract change).
     table (`ControlFamilyVerdict`) serves `get()`, observe and the port.
   - **Confirmation record** (OWNER no-backup, outside `creation-scope/`):
     `<noBackupFilesDir>/sharing-restart/request.json`, written with `PrivateFiles.writeText` (atomic) right
-    after the confirmation, in the same process; nothing else is moved then. Exactly eight keys:
+    after the confirmation, in the same process; nothing else is moved then. Exactly nine keys (E9-3):
     `formatVersion`=1, `restartId` (lower-case UUID v4), `state` ∈ {`requested`,`applied`,`not_applied`},
     `eligibility` ∈ the five verdicts, `sourceReason` (string from the four facts only when
     `eligibility`=`source_mismatch_during_recovery`, otherwise null), `requestedAtSec` (UTC integer),
     `quarantineId` (`restartId` or null), `outcome` (null while `requested`; `applied`; for `not_applied`
     `now_healthy` or any closed reason wire of this section — native not-eligible/unreadable reasons, Dart
-    condition reasons, `port_reply_malformed`, `source_reason_changed`). No account, token, report content or path. A write
-    failure is a typed failure, never "confirmed". Native reads only `formatVersion` and `state`; absent =
+    condition reasons, `port_reply_malformed`, `source_reason_changed`), `failedStarts` (integer ≥ 0: 0 at
+    the confirmation, +1 each time the next-start step does not finish — claim refused or any other failure
+    — while `state` stays `requested`). No account, token, report content or path. A write
+    failure is a typed failure, never "confirmed". Native reads only `formatVersion` and `state` (never
+    `failedStarts`); absent =
     none; unreadable/invalid JSON/unknown state is handled as `requested`. The app never deletes or
     overwrites an unreadable record (it is not "absent"): sharing stays fenced, personal use continues,
-    the D273 second message and the bug report are the exit.
+    the D273 second message and the bug report are the exit. (E9-3) Screen after a failed start: the
+    first failed start keeps the D306 text 4 ("reopen"); from `failedStarts` ≥ 2, or when the count could
+    not be written, the typed state `CommunityRestartRepeatedFailure` shows the D273 second message
+    instead, so "reopen" is never repeated as a broken promise; the record stays `requested` and the next
+    start retries.
   - **Same process after confirmation: zero moves, zero fresh ledgers;** an open instance is returned as
     before (case 51). While the record is `requested` or unreadable, `get()`/status and `recover()` refuse
     with the existing non-sticky `StorageWait` (`get()`: after the instance/recovery checks and before the
@@ -644,7 +678,7 @@ prefs keep transferring as today (no contract change).
     (1) read the record; none/`applied`/`not_applied` → unchanged flow; unreadable → fence kept, typed
     `sharing_restart_request_unreadable`. (2) `requested` → claim the cold owner FIRST
     (`transferRestartClaim`; refused only when the monitor's `owner` is already set — a defect signal, the
-    record stays `requested`). (3) under that owner: an unfinished manifest of this id resumes without
+    record stays `requested` and `failedStarts` +1). (3) under that owner: an unfinished manifest of this id resumes without
     re-judging; a complete one goes to (6); with no manifest re-judge (port reusing the claimed owner +
     Dart conditions); not a target → `not_applied` with the reason (`now_healthy` shows no stop message and
     sharing runs normally), nothing moved. (4) `transferRestartBegin`. (5) move → record keys → reset
@@ -723,7 +757,11 @@ prefs keep transferring as today (no contract change).
     OWNER transfer reader supplies one value only, `creationRecordFamily` (the decisive OWNER creation
     record family: present/absent/unreadable, same names and listing rule as Dart `CreationScopeRecord`).
   - **Relink:** the quarantined connection/session keys force the first registration after a restart to
-    be a takeover (`takeover=true`, server `superseded_previous=true`); the server's uploaded list becomes
+    be a takeover (`takeover=true`, server `superseded_previous=true`). The device signing key
+    (AndroidKeyStore) is not moved, so the first upload after relink is signed with the SAME key
+    fingerprint and the server accepts it (keys are bound to user + fingerprint, connection registration
+    does not check the key, sequences are unique per session only; the `sequence-*` counters keep
+    increasing). The server's uploaded list becomes
     `server_completed`, and the same report never makes a new server row. The phone owner record is not a
     shared key and stays.
   - **Open (contract owner choice, not decided here):** the control-wire form of the `recover()` refusal

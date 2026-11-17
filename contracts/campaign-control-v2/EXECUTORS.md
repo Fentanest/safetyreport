@@ -75,7 +75,7 @@ execute their existing support. No Android PASS copied, no skip/NOT_APPLICABLE r
 | 51 | `recovery_only_initial_cold_owner_no_hot_reset` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 52 | `recovery_remote_unknown_frozen_and_sequence_preserved` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 53 | `recovery_restricted_owner_never_waits_on_normal_admission` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
-| 54 | `recovery_typed_ui_and_personal_unselected_separation` | integration / CONTROL Dart (actual host) | actual deferred surface + build |
+| 54 | `recovery_typed_ui_and_personal_unselected_separation` | integration / CONTROL Dart (actual host); "typed_ui" = the typed recovery state, not a screen (E9-4d, see matrix 54) | actual deferred surface + build |
 | 55 | `recovery_session_challenge_and_approval_reply_loss` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 56 | `recovery_source_change_and_approval_crash_revalidate` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 57 | `recovery_unknown_continuity_or_file_inventory_preserves_fault` | native / Kotlin (5 native-read faults); integration / CONTROL Dart (actual host) for the 4 receipt-sourced faults, supplement `case57-receipt-sources` (E9) | **DEFERRED_IOS — release blocker** |
@@ -128,6 +128,12 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
 52 original frozen bytes/ACK/receipt/counter, ensureKey/nextSequence/sign/POST0;
 53 original program+parent+permit kind+consumer, illegal same-consumer writes/new intent0;
 54 unselected main/runPersonal creates local provenance, later sharing; D220 personal use;
+   (E9-4d, where each value is measured; names and expected values unchanged) step 2
+   `recoveringBeforeChecks`/`recoveredAfterBothCommits` are the recovery STATE read on the actual host
+   from the control reply (`recoveryReply.state`; Dart `ControlRecoveryState`, native
+   `ControlRecoveryReply.state`), not a screen; `fakeRecoveryButtonCount` is a STATIC measurement: the
+   places in `lib/screens` and `lib/widgets` that call the recovery path directly (expected 0). No
+   contract sentence asks a screen to show recovering/recovered.
 55 issued binding and both applied source notice replies lost, same payload1 effect;
 56 A authority/F existing frozen stable while personal unsigned P append continues;
 57 established-use unknown continuity/inventory faults, not D228 eligible legacy;
@@ -141,8 +147,9 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
    start claim → re-judge → one userRestart quarantine (byte-identical, personal records
    untouched) → one native and one shared genesis, every durable cut resumes the same id,
    status/observe agree, source-mismatch target needs the same re-computed fact on both
-   starts, unreadable request record kept, takeover relink + server_completed, same report
-   new server row0. Mutations: probe I/O failure as row-unreadable, requested refusal removed,
+   starts, unreadable request record kept, repeated failed starts counted (failedStarts) and shown with
+   the D273 second message from the second one (E9-3), takeover relink + server_completed, same report
+   new server row0, first upload after relink accepted with the same device key fingerprint (E9-3). Mutations: probe I/O failure as row-unreadable, requested refusal removed,
    re-judge before claim, completeUserRestart branch removed, creation record left at root,
    lineage after shared family, restart counted as transferred-in, unreadable/malformed fact as absent.
 50 (E9) step 2: Android has no original exchange workflow (D274); measure the step-1 original's
@@ -150,6 +157,10 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
 57 (E9) the four receipt-sourced faults (SQL meta receipt, OWNER no-backup record) are not
    native inputs; dart_native supplement case57-receipt-sources runs them with the same expected
    values; case57 is COMPLETE only with both executors' evidence.
+   (D315) 2.7.6 known defects: `external_receipt_only_restored` and `old_prepared_backup_vs_activated`
+   fail on the current pair check (`control_bootstrap_inspection.dart:927-941`). Their requirement and
+   expected values are unchanged and they are never removed or skipped; the release gate counts them
+   separately as known defects, never as PASS.
 
 Corrected Kotlin f0b9048e literal catalog0 is separate from initial android_metadata-
 only business-table0. Runtime.halt is actual process exit, not a power-loss claim.

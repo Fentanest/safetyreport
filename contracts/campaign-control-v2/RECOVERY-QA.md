@@ -201,6 +201,13 @@ signature verification with no generation/signing/network side effect. Asset PAS
 NOT runtime PASS. Missing mandatory supplement => affected case/group incomplete,
 not silently full60 PASS. Android/iOS root-case counts and13 deferred IDs stay unchanged.
 [E9: full61 — case61 is the CREATION-SCOPE F7 restart, Android61 and14 iOS deferred IDs (46–53/55–59/61).]
+[D315: case57 supplement case57-receipt-sources variants `external_receipt_only_restored` and
+`old_prepared_backup_vs_activated` are 2.7.6 known defects — requirement and expected values unchanged,
+counted separately from the PASS count, never PASS; see EXECUTORS.]
+[E9-4d: case54 "typed_ui", `recoveringBeforeChecks`, `recoveredAfterBothCommits` name the typed recovery
+state measured from the control reply (`recoveryReply.state`) on the actual host, not screen output;
+`fakeRecoveryButtonCount` is a static count of direct recovery-path calls in `lib/screens`/`lib/widgets`.
+Names and expected values unchanged; see EXECUTORS matrix 54.]
 
 ## optlink-4.2 Q1 — fixed coverage and aggregation (normative)
 

@@ -4204,6 +4204,7 @@
           "args": {},
           "expect": {
             "requestState": "requested",
+            "failedStartsAtConfirm": 0,
             "sameProcessMovedCount": 0,
             "sameProcessFreshLedgerCount": 0,
             "openLedgerReplacedCount": 0,
@@ -4309,7 +4310,9 @@
           "args": {
             "variants": [
               "now_healthy",
-              "request_unreadable"
+              "request_unreadable",
+              "repeated_start_failure",
+              "failed_start_count_unwritable"
             ]
           },
           "expect": {
@@ -4318,7 +4321,12 @@
             "unreadableRequestDeletedOrOverwrittenCount": 0,
             "controlOpenedWhileRequestUnreadableCount": 0,
             "movedWhileRequestUnreadableCount": 0,
-            "personalUseBlockedCount": 0
+            "personalUseBlockedCount": 0,
+            "failedStartsAfterTwoFailedStarts": 2,
+            "stateWhileStartsFail": "requested",
+            "reopenNoticeFromSecondFailedStartCount": 0,
+            "repeatedFailureNoticeShown": true,
+            "repeatedFailureNoticeWhenCountUnwritable": true
           }
         },
         {
@@ -4328,6 +4336,7 @@
             "firstRegistrationTakeover": true,
             "supersededPrevious": true,
             "writerConflictShownCount": 0,
+            "firstUploadAcceptedWithSameKeyFingerprint": true,
             "serverCompletedFromManifest": true,
             "sameReportNewServerRowCount": 0,
             "localOwnerRecordChanged": false
