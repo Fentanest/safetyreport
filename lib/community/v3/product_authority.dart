@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'dart:async';
 import '../auth/fence_facts.dart';
 import 'package:crypto/crypto.dart';
@@ -44,6 +45,10 @@ final class _LeaseRenewal {
 
 class NormalProductAuthority {
   static final Object _renewalKey = Object();
+
+  /// Test only: how many [atomic] and [verifyRead] calls ran.
+  @visibleForTesting
+  static int debugAtomics = 0, debugVerifies = 0;
 
   /// Runs [write] so that every [atomic] it starts first renews the upload
   /// lease with [renew] inside the same write transaction; 0 rows refuses the
@@ -161,6 +166,7 @@ class NormalProductAuthority {
       throw const V3Failure('normal_admission_busy', retryable: true);
     }
     _atomicPending = true;
+    debugAtomics++;
     final renewal = Zone.current[_renewalKey] as _LeaseRenewal?;
     try {
       // Independent uploads fail busy and unwind the original native unit.
@@ -265,6 +271,7 @@ class NormalProductAuthority {
       throw const V3Failure('normal_admission_busy', retryable: true);
     }
     _atomicPending = true;
+    debugVerifies++;
     try {
       if (_participation == null) {
         if (SyncOperationAdmission.hasOwner) {

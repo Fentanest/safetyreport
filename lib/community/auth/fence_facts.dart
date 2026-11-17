@@ -41,6 +41,11 @@ final class FenceFacts {
   @visibleForTesting
   static bool debugDisabled = false;
 
+  /// Test only: cost counters (windows opened; fence reads run in a window,
+  /// answered from a window, run outside any window).
+  @visibleForTesting
+  static int debugWindows = 0, debugMisses = 0, debugHits = 0, debugDirect = 0;
+
   /// Test only: true while code runs in an open window (any executor).
   @visibleForTesting
   static bool get debugInOpenWindow {
@@ -54,6 +59,7 @@ final class FenceFacts {
     Future<T> Function() body,
   ) async {
     if (debugDisabled) return body();
+    debugWindows++;
     final facts = FenceFacts._(executor);
     try {
       return await runZoned(body, zoneValues: {_zoneKey: facts});
@@ -79,9 +85,16 @@ final class FenceFacts {
     Future<List<Map<String, Object?>>> Function() read,
   ) async {
     final facts = _open(executor);
-    if (facts == null) return read();
+    if (facts == null) {
+      debugDirect++;
+      return read();
+    }
     final remembered = facts._rows[key];
-    if (remembered != null) return remembered;
+    if (remembered != null) {
+      debugHits++;
+      return remembered;
+    }
+    debugMisses++;
     final fresh = await read(); // a failure propagates and is not remembered
     final frozen = List<Map<String, Object?>>.unmodifiable([
       for (final row in fresh) Map<String, Object?>.unmodifiable(row),

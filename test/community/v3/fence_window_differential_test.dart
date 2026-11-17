@@ -17,6 +17,8 @@ import 'package:safetyreport/community/ownership/admission.dart'
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/normal_writer.dart';
+import 'package:safetyreport/community/v3/product_authority.dart'
+    show NormalProductAuthority;
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -109,6 +111,10 @@ final _mutations = <String, _Mutation>{
     [Uint8List.fromList([0])],
   ),
   'native-identity': (fx, _) async => fx.native.process = 'process-2',
+  'sharing-off': (fx, _) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('sharing_selected_v1', false);
+  },
   'collector-stop': (fx, memory) async => memory.stop = true,
 };
 
@@ -349,6 +355,87 @@ void main() {
       expect(outcomes.length, greaterThanOrEqualTo(8), reason: '$outcomes');
     },
     timeout: const Timeout(Duration(minutes: 10)),
+  );
+
+  test(
+    'a write after fence() renews the upload lease in its own transaction (S2′)',
+    () async {
+      for (final steal in [false, true]) {
+        SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+        FlutterSecureStorage.setMockInitialValues({});
+        final fx = FenceFixture();
+        await fx.open();
+        await fx.store.setMeta('local_dataset_id', 'local');
+        await fx.store.setContext({
+          'dataset_key': 'dataset',
+          'consent_grant_id': 'grant',
+          'connection_id': 'connection',
+          'writer_epoch': 1,
+          'contributor_fingerprint': sha256
+              .convert(utf8.encode('sr-community-account|v1|A'))
+              .toString()
+              .substring(0, 32),
+        });
+        const soon = '2099-01-01T00:00:00.000Z';
+        await fx.store.db.insert('leases', {
+          'name': 'upload',
+          'owner': 'upload-run',
+          'until': soon,
+        });
+        AuthCommitFenceBindings.businessUnits = _Units(fx.native);
+        Object? error;
+        await NormalV3Writer.run(
+          store: fx.store,
+          sharing: SharingStatusService(
+            serverCheck: () async => SharingServerDecision.allowed,
+          ),
+          owner: 'A',
+          readSession: fx.readSession,
+          body: (writer) async {
+            // fence() passed; the lease is taken before the write starts.
+            if (steal) {
+              await fx.store.db.update('leases', {
+                'owner': 'another-run',
+              }, where: "name='upload'");
+            }
+            try {
+              await NormalProductAuthority.renewingUploadLease(
+                (tx) => fx.store.renewLease(
+                  'upload',
+                  'upload-run',
+                  const Duration(minutes: 5),
+                  tx,
+                ),
+                () => writer.atomic((tx) async {
+                  await fx.put(tx, 'fenced');
+                  return true;
+                }),
+              );
+            } catch (e) {
+              error = e;
+            }
+          },
+        );
+        final probe = await fx.store.db.query('probe');
+        final lease = (await fx.store.leaseRow('upload'))!;
+        if (steal) {
+          expect(error, isA<V3Failure>());
+          expect((error as V3Failure).code, 'context_mismatch');
+          expect((error as V3Failure).retryable, isFalse);
+          expect(probe, isEmpty, reason: 'the write is refused with the lease');
+        } else {
+          expect(error, isNull);
+          expect(probe, hasLength(1));
+          expect(
+            lease['until'],
+            isNot(soon),
+            reason: 'renewed in the same transaction',
+          );
+        }
+        AuthCommitFenceBindings.businessUnits = null;
+        await fx.close();
+      }
+    },
   );
 
   test('lease until keeps the SQLite comparison for non-text values', () {

@@ -17,6 +17,9 @@ import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/auth/fence_facts.dart';
+import 'package:safetyreport/community/v3/product_authority.dart'
+    show NormalProductAuthority;
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:sqflite_common/sqflite_logger.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryFfi;
@@ -332,6 +335,10 @@ void main() {
     tally.reset();
     countingSharing.checks = 0;
     auth.identityReads = 0;
+    FenceFacts.debugWindows = FenceFacts.debugMisses = 0;
+    FenceFacts.debugHits = FenceFacts.debugDirect = 0;
+    NormalProductAuthority.debugAtomics = 0;
+    NormalProductAuthority.debugVerifies = 0;
     final permitsBefore = units.port.begin;
     Future<void> loop(SyncSqlParticipation? permit) async {
       var calls = 0;
@@ -353,6 +360,8 @@ void main() {
             final permit = SyncOperationAdmission.issueSqlParticipation()!;
             // Count only the upload, not the collector's own admission.
             tally.reset();
+            FenceFacts.debugWindows = FenceFacts.debugMisses = 0;
+            FenceFacts.debugHits = FenceFacts.debugDirect = 0;
             await loop(permit);
           },
         ),
@@ -369,6 +378,12 @@ void main() {
       'permits': units.port.begin - permitsBefore,
       'sharing': countingSharing.checks,
       'identity': auth.identityReads,
+      'atomics': NormalProductAuthority.debugAtomics,
+      'verifies': NormalProductAuthority.debugVerifies,
+      'windows': FenceFacts.debugWindows,
+      'fenceReadsInWindows': FenceFacts.debugMisses,
+      'fenceReadsRemembered': FenceFacts.debugHits,
+      'fenceReadsOutside': FenceFacts.debugDirect,
     };
   }
 
