@@ -89,6 +89,13 @@ enum RecoveryGoldenGap {
   /// (`ControlRecoveryNativeHost.kt`) is not a D2+ file.
   restartHostLayout,
 
+  /// The recovery host attaches the real app_file_storage plugin but not CommunityAttestationPlugin, so the native
+  /// half of T2 (`TransferDecisiveEvidence.install()`, CommunityAttestationPlugin.kt:55) is never composed: the
+  /// actual evidence reply carries every native decisive read and the ledger as unreadable
+  /// (TransferQuarantine.kt `TransferDecisive.reader ?: NativeDecisive(UNREADABLE…)`). Host fixture
+  /// (`ControlRecoveryNativeHost.kt`) is not a D2+ file.
+  hostDecisiveReader,
+
   /// The relink step needs the local server stack (takeover registration, superseded_previous, manifest →
   /// server_completed). Without it the step is NOT_RUN by contract (case 61 evidenceBoundary).
   localServerStack,

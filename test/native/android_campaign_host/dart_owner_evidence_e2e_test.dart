@@ -158,11 +158,11 @@ void main() {
         e.ledger == TransferLedger.unreadable) {
       throw ControlV2GoldenNotImplemented(
         '$step: actual evidence v2 → Dart decision',
-        RecoveryGoldenGap.restartHostLayout,
+        RecoveryGoldenGap.hostDecisiveReader,
         evidence:
             'native decisive reads all unreadable, ledger unreadable — the host does not install '
             'TransferDecisive.reader (CommunityAttestationPlugin.kt:55 composition is not in '
-            'ControlRecoveryNativeHost.kt); decision=${outcome.decision}',
+            'ControlRecoveryNativeHost.kt); decision=${outcome.decision.runtimeType}',
       );
     }
   }
@@ -189,7 +189,9 @@ void main() {
       installId = _thisPhone;
       final outcome = await runProduct();
       // ignore: avoid_print
-      print('MEASURED ①: ${outcome.decision} failure=${outcome.failure}');
+      print(
+        'MEASURED ①: ${outcome.decision.runtimeType} failure=${outcome.failure}',
+      );
       requireNativeHalf(outcome, '①');
       final e = outcome.evidence!;
       expect(e.ledger, TransferLedger.neverBound);
@@ -216,7 +218,9 @@ void main() {
       installId = _thisPhone;
       final outcome = await runProduct();
       // ignore: avoid_print
-      print('MEASURED ②: ${outcome.decision} failure=${outcome.failure}');
+      print(
+        'MEASURED ②: ${outcome.decision.runtimeType} failure=${outcome.failure}',
+      );
       requireNativeHalf(outcome, '②');
       final e = outcome.evidence!;
       expect(e.ledger, TransferLedger.neverBound);
@@ -272,17 +276,13 @@ void main() {
         });
         final rows = (wire!['communityRows'] as Map).cast<String, Object?>();
         final want = (c['expected'] as Map).cast<String, Object?>();
-        // (a) the actual Kotlin envelope is the fixture (deletionPending order is not contract).
-        expect(
-          jsonEncode({
-            ...rows,
-            'deletionPending': byKey(rows['deletionPending'] as List),
-          }),
-          jsonEncode({
-            ...want,
-            'deletionPending': byKey(want['deletionPending'] as List),
-          }),
-        );
+        // (a) the actual Kotlin envelope is the fixture. JSON object key order and the deletionPending row order
+        // are not contract: compared as maps (order-free) with deletionPending sorted by key.
+        Map<String, Object?> canonical(Map<String, Object?> m) => {
+          ...m,
+          'deletionPending': byKey(m['deletionPending'] as List),
+        };
+        expect(canonical(rows), equals(canonical(want)));
         // (b) the product's Dart decoding of that reply = the same DB read directly by sqflite.
         final decoded = TransferEvidence.communityRowsOf(wire);
         final direct = await databaseFactoryFfi.openDatabase(
