@@ -505,6 +505,24 @@ class AuthCommitFence {
     }
   }
 
+  /// The `:151` pre-check's DB identity judgement without a read transaction
+  /// (upload cost fix S3): the same read and comparison on the connection,
+  /// native notified of a mismatch after the read settled (outside SQL).
+  Future<void> verifyExecutionDbOutsideTx(
+    AuthExecutionContext execution,
+  ) async {
+    _require(
+      execution._active && identical(AuthExecutionContext.current, execution),
+      'execution_unavailable',
+    );
+    try {
+      await _requireDbIdentity(store.db, execution);
+    } on AuthDbObservedMismatch catch (error) {
+      await _notifyDbMismatch(execution.port, error);
+      rethrow;
+    }
+  }
+
   /// Read-only preparation under the original native execution. Notify only
   /// after the actual transaction has rolled back/settled, before scope End.
   Future<void> verifyExecutionDb(AuthExecutionContext execution) async {

@@ -487,7 +487,8 @@ class _NormalOperation {
     if (executor is Transaction) {
       await fence.verifyExecutionDbInTx(executor, ticket.execution);
     } else {
-      await fence.verifyExecutionDb(ticket.execution);
+      // S3: same judgement in place, no read transaction for it.
+      await fence.verifyExecutionDbOutsideTx(ticket.execution);
     }
     if (fence.dbUuid != dbUuid ||
         (await fence.readAuthority(executor))?.stamp != authStamp ||
