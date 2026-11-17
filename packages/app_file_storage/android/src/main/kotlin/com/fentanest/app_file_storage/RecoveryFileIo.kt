@@ -152,6 +152,23 @@ class RecoveryFileIo private constructor(val root: File) {
         }
     }
 
+    /**
+     * TORN-WRITES-BOUNDARY: the owned, fixed-name staging folder directly under this root, opened (created when
+     * absent) by the storage owner, so no other module creates a directory itself. [name] is one plain segment; the
+     * folder must resolve directly under this root (no escape, no deeper path), must not be a link, and an existing
+     * non-directory at that name is refused. An existing folder is reused as it is.
+     */
+    fun ownedSubfolder(name: String): RecoveryFileIo {
+        require(name.matches(Regex("[A-Za-z0-9_.-]{1,64}")) && name != "." && name != "..") { "복구 저장 위치를 확인하지 못했어요." }
+        val requested = File(root, name)
+        require(!StoragePaths.isLink(requested)) { "복구 저장 위치를 확인하지 못했어요." }
+        val dir = StoragePaths.within(root, requested)
+        require(dir.parentFile == root) { "복구 저장 위치를 확인하지 못했어요." }
+        if (!dir.exists()) check(dir.mkdir() || dir.isDirectory) { "복구 저장 위치를 확인하지 못했어요." }
+        require(dir.isDirectory && !StoragePaths.isLink(dir) && dir.canonicalFile == dir.absoluteFile) { "복구 저장 위치를 확인하지 못했어요." }
+        return RecoveryFileIo(dir.canonicalFile)
+    }
+
     private fun requireStagingRoot(staging: RecoveryFileIo) {
         val inside = contains(root, staging.root)
         // Never this root itself nor a root around it (`contains` includes equality).

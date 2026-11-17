@@ -88,4 +88,35 @@ class RecoveryFileIoAtomicTest {
         assertTrue(keep.all { it.readText() == "keep" })
         assertEquals(listOf("other.txt"), st.root.list()!!.toList())
     }
+
+    // ---- TORN-WRITES-BOUNDARY: the owner opens the fixed-name staging folder ----
+
+    @Test fun theOwnedSubfolderIsCreatedDirectlyUnderTheRootAndReused() {
+        val st = io.ownedSubfolder("control-recovery-tmp")
+        assertEquals(File(root, "control-recovery-tmp").canonicalFile, st.root)
+        File(st.root, "atomic-left.part").writeText("left")
+        val again = io.ownedSubfolder("control-recovery-tmp") // an existing folder is reused as it is
+        assertEquals(st.root, again.root)
+        assertEquals(listOf("atomic-left.part"), again.root.list()!!.toList())
+        io.writeAtomicFrom(again, File(root, "t.json"), "ok".toByteArray(), AtomicPlace.REPLACE, seen::add, points)
+        assertEquals("ok", File(root, "t.json").readText())
+    }
+    @Test fun aNameOutsideTheRootOrNotDirectlyUnderItIsRefused() {
+        for (name in listOf("..", ".", "", "a/b", "../escape", "/abs", "a\\b")) {
+            assertThrows(name, IllegalArgumentException::class.java) { io.ownedSubfolder(name) }
+        }
+        assertFalse(File(root.parentFile, "escape").exists())
+        assertEquals(emptyList<String>(), root.list()!!.toList()) // nothing was created
+    }
+    @Test fun aLinkedOrNonDirectoryNameIsRefused() {
+        val elsewhere = Files.createTempDirectory("owned-subfolder-elsewhere").toFile()
+        try {
+            Files.createSymbolicLink(File(root, "linked").toPath(), elsewhere.toPath())
+            assertThrows(IllegalArgumentException::class.java) { io.ownedSubfolder("linked") }
+            File(root, "plain").writeText("a file, not a folder")
+            assertThrows(IllegalArgumentException::class.java) { io.ownedSubfolder("plain") }
+            assertEquals("a file, not a folder", File(root, "plain").readText())
+            assertEquals(emptyList<String>(), elsewhere.list()!!.toList())
+        } finally { elsewhere.deleteRecursively() }
+    }
 }
