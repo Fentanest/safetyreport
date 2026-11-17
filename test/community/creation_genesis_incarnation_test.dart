@@ -11,6 +11,7 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
+import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -62,33 +63,29 @@ void main() {
     expect(await AuthControlWiring.ensureDbIncarnation(store), legacyD);
   });
 
-  // D270: the attestation plugin now answers `inspectExistingInstallation` (before, no handler → always
-  // unavailable → the genesis receipt always carried null). A new install still creates its store either way;
-  // the receipt carries exactly the native Present value and nothing for Absent.
-  for (final (name, reply, expected) in [
-    ('Present', {'status': 'present', 'installId': '55555555-6666-4777-8888-999999999999'},
-        '55555555-6666-4777-8888-999999999999'),
-    ('Absent', {'status': 'absent'}, null),
-  ]) {
-    test('new install with the native install read $name: genesis runs, receipt installationId = $expected', () async {
-      const channel = MethodChannel('com.fentanest.mysafetyreport/attestation');
-      final calls = <String>[];
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
-        calls.add(call.method);
-        return call.method == 'inspectExistingInstallation' ? reply : null;
-      });
-      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null));
-      final path = '${dir.path}/community.db';
-      final scope = '${dir.path}/scope';
-      final store = await CommunityStore.open(path: path, scopeRoot: scope);
-      addTearDown(() => CommunityStore.closeForTest(path));
-      final identity = await FileCreationIdentityReader(logicalStore: path, scopeRoot: scope).readCurrent();
-      expect(identity, isA<CreationIdentityPresent>());
-      final receipt = jsonDecode((await store.meta('creation_receipt'))!) as Map;
-      expect(receipt['installationId'], expected);
-      expect(calls, contains('inspectExistingInstallation'));
-      expect(calls, isNot(contains('ensureInstallationForAdoption')), reason: 'genesis never allocates');
+  // D270 kept: the receipt carries exactly the native Present value. CREATION-SCOPE B row·F1 (2.7.6 fix): genesis
+  // allocates-or-reuses the installation ID through the same native call the D228 adoption boundary uses
+  // (`ensureInstallationForAdoption`), writes it into the creation record, and the receipt copies the record's
+  // value. It never takes the read-only inspect as the genesis source (that read could be Absent → null ID).
+  test('new install: genesis secures the ID through the native allocate-or-reuse call; record and receipt carry it', () async {
+    InstallationIdentityPort.genesisReadForTest = null;
+    const channel = MethodChannel('com.fentanest.mysafetyreport/attestation');
+    const id = '55555555-6666-4777-8888-999999999999';
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return call.method == 'ensureInstallationForAdoption' ? {'status': 'present', 'installId': id} : null;
     });
-  }
+    addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null));
+    final path = '${dir.path}/community.db';
+    final scope = '${dir.path}/scope';
+    final store = await CommunityStore.open(path: path, scopeRoot: scope);
+    addTearDown(() => CommunityStore.closeForTest(path));
+    final identity = await FileCreationIdentityReader(logicalStore: path, scopeRoot: scope).readCurrent();
+    expect(identity, isA<CreationIdentityPresent>());
+    final receipt = jsonDecode((await store.meta('creation_receipt'))!) as Map;
+    expect(receipt['installationId'], id);
+    expect(calls, ['ensureInstallationForAdoption'], reason: 'one allocate-or-reuse call; no read-only inspect');
+  });
 }

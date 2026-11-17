@@ -2,20 +2,25 @@ import 'dart:io';
 import 'dart:math';
 
 import 'creation_scope_record.dart';
+import 'installation_identity_port.dart';
 import '../services/file_storage.dart';
 
-/// 원 생성 genesis binding(op+D).
+/// 원 생성 genesis binding(op+D+설치 ID).
 ///
 /// record에서 재사용하거나(중단된 genesis·crash resume) 새로 민팅한 값이다.
 /// UUID D와 receipt는 같은 genesis 트랜잭션에서 커밋한다(계약 §3).
+/// [installationId]는 genesis가 할당·재사용해 record에 쓴 값이다(CREATION-SCOPE B행·F1). receipt는
+/// 이 값만 쓴다 — 설치 ID 포트를 다시 읽지 않는다(값의 원천은 record 하나).
 final class CreationGenesisBinding {
   const CreationGenesisBinding({
     required this.creationOperationId,
     required this.dbUuid,
+    required this.installationId,
   });
 
   final String creationOperationId;
   final String dbUuid;
+  final String installationId;
 }
 
 /// 게시 완료 판정. 열기를 막지 않는다 — 미완은 다음 open이 이어 간다.
@@ -358,18 +363,21 @@ abstract final class CreationScope {
   /// [target]은 정식 경로가 아니어도 된다 — 안에서 정규화한다(부모 부재는
   /// typed 거절, 추정 키 0). 실패는 모두 typed로 던진다(null 합침 0).
   /// 시험은 [scopeRoot]로 명시 주입한다(인자·생성자로만 주입한다).
+  ///
+  /// 설치 ID(CREATION-SCOPE B행·F1): 새 record는 [installPort](기본
+  /// [InstallationIdentityPort.ensureForGenesis] — 없으면 할당, 있으면 재사용)로 확보한 Present ID를 담는다.
+  /// Present가 아니면 record·디렉터리·DB 파일 어느 것도 만들기 전에
+  /// [CreationScopeFailure.installationUnavailable]로 던진다 — null ID로 genesis를 시작하지 않는다. 다음 open이
+  /// 다시 시도한다. 이미 있는 record(끊긴 genesis)는 그 안의 ID를 그대로 쓰고 포트를 다시 부르지 않는다.
+  /// ID가 없는 record는 출시본이 만든 적 없는 형식이므로 이어 쓰지 않고 [CreationScopeFailure.recordMalformed]로
+  /// 거절한다(대체 경로 0).
   static Future<CreationGenesisBinding> ensureForOpen(
     String target, {
     String? scopeRoot,
+    Future<InstallationIdentityRead> Function()? installPort,
   }) async {
     final canonical = await CreationScopeRecord.canonicalize(target);
     final root = Directory(scopeRoot ?? await CreationScopeRoots.resolve());
-    try {
-      // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다.
-      await PrivateFiles.ensureDirectory(root);
-    } catch (e) {
-      throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
-    }
     final file = await CreationScopeRecord.fileFor(
       canonical,
       scopeRoot: scopeRoot,
@@ -393,16 +401,26 @@ abstract final class CreationScope {
       if (decoded['logicalStore'] != canonical) {
         throw CreationScopeException(CreationScopeFailure.recordForeign);
       }
-      final op = decoded['creationOperationId'];
-      final db = decoded['dbUuid'];
-      if (op is! String || op.isEmpty || db is! String || db.isEmpty) {
-        throw CreationScopeException(CreationScopeFailure.recordMalformed);
-      }
-      return CreationGenesisBinding(creationOperationId: op, dbUuid: db);
+      return genesisBindingOf(decoded);
+    }
+    // 새 genesis: 설치 ID를 먼저 확보한다. 실패면 아무것도 쓰지 않고 typed로 던진다.
+    final install = await (installPort ?? InstallationIdentityPort.ensureForGenesis)();
+    if (install is! InstallationIdentityPresent) {
+      throw CreationScopeException(
+        CreationScopeFailure.installationUnavailable,
+        install.runtimeType.toString(),
+      );
+    }
+    try {
+      // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다.
+      await PrivateFiles.ensureDirectory(root);
+    } catch (e) {
+      throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
     }
     final binding = CreationGenesisBinding(
       creationOperationId: _newUuidV4(),
       dbUuid: _newUuidV4(),
+      installationId: install.installId,
     );
     // 파일 쓰기 경계: 원자적 쓰기는 app_file_storage가 맡는다.
     try {
@@ -415,11 +433,35 @@ abstract final class CreationScope {
           dbUuid: binding.dbUuid,
           creator: 'community-store',
           operation: 'first-open',
+          installationId: binding.installationId,
         ),
       );
     } catch (e) {
       throw CreationScopeException(CreationScopeFailure.writeFailed, e);
     }
     return binding;
+  }
+
+  /// 디코드된 record에서 genesis binding을 꺼낸다(ensureForOpen의 재사용과 genesis 트랜잭션이 같은 규칙을 쓴다).
+  /// op·D·설치 ID 가운데 하나라도 비면 [CreationScopeFailure.recordMalformed] — 설치 ID 없는 genesis record는
+  /// 출시본이 쓴 적 없는 형식이라 이어 쓰지 않는다.
+  static CreationGenesisBinding genesisBindingOf(Map<String, Object?> decoded) {
+    final op = decoded['creationOperationId'];
+    final db = decoded['dbUuid'];
+    final install = decoded['installationId'];
+    if (op is! String || op.isEmpty || db is! String || db.isEmpty) {
+      throw CreationScopeException(CreationScopeFailure.recordMalformed);
+    }
+    if (install is! String || install.isEmpty) {
+      throw const CreationScopeException(
+        CreationScopeFailure.recordMalformed,
+        'genesisRecordWithoutInstallationId',
+      );
+    }
+    return CreationGenesisBinding(
+      creationOperationId: op,
+      dbUuid: db,
+      installationId: install,
+    );
   }
 }

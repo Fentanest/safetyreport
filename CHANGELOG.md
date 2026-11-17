@@ -5,6 +5,13 @@
 - INT14 case29: 열린 트랜잭션까지 고정 2초를 기다린 뒤 완료를 봉인해, 늦은 unit이 `enterWrite`에서 `permit_not_owned`로 거절됐다(제품은 맞게 거절). 본문 안에서 완료하는 신호를 기다린다. 대기 0으로 되돌린 원본은 `admission_sealed`로 실패, 수리본 통과.
 - `dart_retained_requirements_control_wake_test` T43·`dart_retained_requirements_slice_integration_test` T33: 200×10ms 폴링 예산이 부하에서 소진돼 `Expected 1/actualRunning`이 틀렸다. bootstrap DB 단계·본문 진입 신호를 기다린다. 수리 전 4/4 실패(load 36~42) → 수리 뒤 반복 통과.
 
+## 2026-11-17 — 새로 만든 공유 저장소의 생성 기록에 설치 ID가 빠지던 문제
+
+- 원인: 공유 저장소(community.db)를 처음 만들 때 DB 밖 생성 기록(`CreationScope.ensureForOpen`)은 설치 ID를 넘기지 않아 늘 null이었고, DB 안 생성 기록(receipt, `_insertV2`)은 읽기 전용 설치 ID 판독(`inspectExisting`)을 써서 그 시점에 설치 ID가 아직 없으면 null을 썼다. 계약(CREATION-SCOPE B행·F1)은 처음 만들 때 설치 ID를 할당하거나 재사용하고 그 ID가 있는 상태로 두 기록을 쓰라고 한다. 설치 ID보다 공유 저장소가 먼저 만들어진 폰은 receipt ID가 null이 되어 이후 판정에서 "읽을 수 없음"이 된다.
+- 수리: 새로 만들 때 입양 경계와 같은 native 호출(`ensureInstallationForAdoption`, 없으면 할당·있으면 재사용)을 genesis용 이름(`InstallationIdentityPort.ensureForGenesis`)으로 불러 ID를 확보하고, 그 ID를 DB 밖 기록에 쓴다. receipt는 포트를 다시 읽지 않고 기록에서 읽은 ID를 그대로 쓴다(값의 원천 하나). ID를 확보하지 못하면 기록·폴더·DB 파일 어느 것도 만들지 않고 새 typed 실패 `installationUnavailable`(진단 `community_creation_installation_unavailable`)로 열기를 멈추며, 다음 열기에서 다시 시도한다. 끊긴 genesis는 기록의 op·D·ID로 이어 간다. ID 없는 기록(출시본은 만든 적 없고 내부 시험 빌드에만 있음)은 이어 쓰거나 새 ID를 덧붙이지 않고 `recordMalformed`로 거절한다.
+- 시험: `test/community/creation_genesis_install_id_test.dart`(12건) — ID 없는 상태에서 처음 만들면 기록·receipt에 같은 ID, 확보 실패 6가지 각각 genesis 0(남는 파일 0)·typed 실패·다음 열기 성공, 기록 뒤·DB 파일 뒤 끊김 재개가 같은 op·D·ID(포트 호출 0), ID 없는 기록 거절(DB 파일·receipt 0). 수리를 빼면 12건 모두 실패. `test/community/creation_genesis_install_pair_test.dart`(10건) — 정상 상태 9종(첫 생성 완료·끊김 2곳, 활성화 끊김 2곳·완료, 2.7.5 입양 3종)에서 ID가 든 지금 모양과 ID 없는 이전 모양의 짝 검사 판정이 같고(present), 다른 설치 ID는 그대로 거절.
+- 기존 시험 기대값 변경: `creation_genesis_incarnation_test.dart`의 D270 시험은 "genesis는 할당하지 않는다(Absent면 receipt ID null)"를 단언했다. 계약 B행과 반대라 "할당·재사용 호출 1회, 기록·receipt 모두 그 ID"로 바꿨다. 그 시험이 지키던 "receipt는 native Present 값을 그대로 담는다"는 그대로 단언한다. 호스트 시험에는 native 플러그인이 없어 `test/flutter_test_config.dart`가 시험마다 합성 설치 ID를 넣는다.
+
 ## 2026-11-17 — verify가 끊긴 flutter 시험을 통과처럼 넘기던 결함 수리
 
 - 원인: flutter 도구는 시험이 도는 중에 SIGTERM을 받으면 "Failing tests: … (did not complete)"를 찍고도 **종료 코드 0**으로 끝난다(이 PC에서 멈추는 시험 하나로 재현: 도구 프로세스에 SIGTERM → exit 0, JSON 결과에 마지막 `done` 없음, 그 시험은 `error`. 시험 프로세스에 SIGTERM이면 79). 그래서 `tool/verify_refactoring.sh`의 `set -e`가 멈추지 않고 다음 단계로 넘어가 마지막 종료 코드가 실패를 가렸다. 파이프·`tee`·`|| true`·서브셸 문제가 아니었다.
