@@ -335,6 +335,12 @@ class CommunityReset {
     CommunityAuthService? auth,
     FlutterSecureStorage? storage,
     bool keepSession = false,
+
+    /// How the session ends when it is not kept. Default: [CommunityAuthService.disconnect]
+    /// (drops whatever session is stored). A caller that may only end ONE known
+    /// session (confirmed Kakao unlink, D290) passes its own; if it throws,
+    /// everything before it is already done and safe to repeat.
+    Future<void> Function()? endSession,
   }) async {
     await stopWork(store);
     // The reset consumes the G1 evidence: re-login on the same account reaches the consent
@@ -371,7 +377,13 @@ class CommunityReset {
         'verified_at': 0,
       }),
     );
-    if (!keepSession) await service.disconnect();
+    if (!keepSession) {
+      if (endSession != null) {
+        await endSession();
+      } else {
+        await service.disconnect();
+      }
+    }
     _timer?.cancel();
     _timer = null;
     try {

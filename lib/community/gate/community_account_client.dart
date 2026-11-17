@@ -16,6 +16,7 @@ import 'package:http/http.dart' as http;
 
 import '../../services/app_version.dart';
 import 'community_client_rules.dart';
+import 'kakao_unlink_signal.dart';
 
 /// `community-account` 함수 REST 클라이언트 (`contracts/community-ingest/account-api.md`).
 ///
@@ -300,6 +301,52 @@ class CommunityAccountClient {
     return CommunityDeleteResult.parse(json);
   }
 
+  http.Client _open() => _client ?? http.Client();
+
+  /// D290 신호 함수에 묻는다(`community-account` 가 아닌 별도 함수, 계약은
+  /// [KakaoUnlinkSignal]). [accessToken] 이 있으면 토큰 증명, 없으면 [userId] 와
+  /// [connectionSecret] 의 연결 증명이다(Authorization 헤더 없음).
+  /// 네트워크·시간 초과·전송 거절은 서버의 답이 아니므로 [KakaoUnlinkAnswer.noAnswer] 다.
+  Future<KakaoUnlinkAnswer> kakaoUnlinkCheck({
+    String? accessToken,
+    String? userId,
+    String? connectionSecret,
+  }) async {
+    if ((accessToken == null) == (userId == null || connectionSecret == null)) {
+      throw ArgumentError('exactly one proof');
+    }
+    final owned = _open();
+    try {
+      final res = await sendViaEgress(
+        sink: owned,
+        origin: supabaseUrl,
+        publicKey: publishableKey,
+        accessToken: accessToken,
+        timeout: timeout,
+        packet: FrozenPacket(
+          kind: EgressKind.authPrep,
+          route: KakaoUnlinkSignal.route,
+          body: accessToken != null
+              ? KakaoUnlinkSignal.tokenBody
+              : KakaoUnlinkSignal.connectionBody(
+                  userId: userId!,
+                  connectionSecret: connectionSecret!,
+                ),
+          jsonEncoding: true,
+          anonymous: accessToken == null,
+        ),
+      );
+      return KakaoUnlinkSignal.classify(
+        res.statusCode,
+        utf8.decode(res.bodyBytes, allowMalformed: true),
+      );
+    } catch (_) {
+      return KakaoUnlinkAnswer.noAnswer;
+    } finally {
+      if (_client == null) owned.close();
+    }
+  }
+
   Future<Map<String, Object?>> _post(
     String action,
     Map<String, Object?> body,
@@ -322,7 +369,7 @@ class CommunityAccountClient {
     final changesStatus = StatusReadCache.changesStatus(route);
     if (changesStatus) statusReads?.invalidate();
     final version = await versionHeaders();
-    final owned = _client ?? http.Client();
+    final owned = _open();
     try {
       // Ownership egress is the only sink; HEAD's actual-request hook keeps
       // observing the real in-flight Future (completion tracking, D77/M6).

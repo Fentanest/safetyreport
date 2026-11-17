@@ -161,6 +161,19 @@ class RuntimeDiagnostics {
 
   static const _codes = {
     ..._nativeInstallWaits,
+    // D290 카카오 끊김 확인(게이트). 값이 아니라 닫힌 결과 이름만 남긴다.
+    'kakao_unlink_token',
+    'kakao_unlink_connection',
+    'kakao_unlink_apply',
+    'unlinked',
+    'notUnlinked',
+    'cannotAsk',
+    'badRequest',
+    'noAnswer',
+    'applied',
+    'auth_login_in_progress',
+    'auth_session_changed',
+    'AuthTransitionRequired',
     'Ready',
     'Recovering',
     'Reserved',

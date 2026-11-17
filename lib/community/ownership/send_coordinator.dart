@@ -291,6 +291,8 @@ abstract final class RoutePolicy {
     'auth/v1/logout?scope=local': EgressKind.authPrep,
     'community-ingest-v3/attestation/nonce': EgressKind.authPrep,
     'community-ingest-v3/attestation/session': EgressKind.authPrep,
+    // D290 신호 함수: 토큰(만료 무관) 또는 토큰 없이 연결 증명으로 묻는다.
+    'community-kakao-unlink-check': EgressKind.authPrep,
   };
 
   static final _challengeReceived = RegExp(

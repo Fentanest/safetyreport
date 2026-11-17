@@ -106,6 +106,13 @@ HTTP 401이면서 분류 결과가 `server_error`인 경우(본문에 오류 코
 - 만료 60초 전부터 `POST /auth/v1/token?grant_type=refresh_token {refresh_token}`. 동시 호출은 `Future` 하나를 공유(single-flight) → 갱신 한 번.
 - 성공: **회전된 access+refresh 를 한 번에** 저장. 갱신 중 저장된 refresh token 이 바뀌었으면(연결 해제·교체·다른 isolate 의 갱신) 덮어쓰지 않고 현재 값을 쓴다.
 - `refresh_token_not_found` / `refresh_token_already_used` / `session_not_found` / `session_expired`(또는 400 `invalid_grant`) → 토큰을 지우고 계정 표시 정보만 남긴 채 `reauth_required`("다시 로그인 필요").
+- **카카오 연결 끊김 확인(D290, 2026-11-17).** 위 응답만으로는 "끊어서 지워진 계정"과 "로그인 만료"를 가를 수 없어 서버 신호 함수 `community-kakao-unlink-check`에 묻는다. 요청·응답 모양(경로·본문·답 분류)은 `lib/community/gate/kakao_unlink_signal.dart` 한 파일에 있고, 전송은 `CommunityAccountClient.kakaoUnlinkCheck`가 공통 전송 경로로 한다(전송 패킷을 만드는 파일 목록을 늘리지 않는다).
+  - 칸 `community_kakao_unlink_probe_v1`(보안 저장소): `user_id`·`login_instance`·`access_token`(묻기 전)·`stage`. 단계는 `ask` → `confirmed` → `notice` 순서로만 간다. `ask`는 새로고침이 invalid grant로 끝난 자리(`_refreshLocked`)에서 토큰을 지우기 전에 쓴다(못 쓰면 토큰을 지우지 않는다). `_retireExpected`에는 두지 않는다(다른 발급처 세션 폐기도 지나간다).
+  - 묻기·적용은 게이트(`CommunityGate._kakaoUnlinkStep`)가 한다. 게이트는 앞쪽 isolate에만 있으므로 다른 isolate의 새로고침은 칸만 남긴다. 한 확인에 한 번 묻고, 철회 대기 판정보다 앞이다.
+  - 200 `unlinked:true`만 "예"다. `false`·코드 `auth_required`가 있는 401은 칸을 지운다. 그 밖(코드 없는 401·404·429·5xx·네트워크)은 칸을 남기고 다음 확인에 다시 묻는다. 400은 칸을 남기고 하루 뒤에만 다시 묻는다.
+  - 토큰이 없는 폰은 저장 세션 `user_id` + `community_connection_v1`의 `connection_secret`(같은 서버에 등록한 것만)으로 묻는다. "아니오"는 저장하지 않고 물은 때만 커뮤니티 DB meta `kakao_unlink_asked`에 적어 하루 뒤 다시 묻는다.
+  - 적용(`stopSharingAfterKakaoUnlink`)은 로컬 정리를 계정 변경 줄 **밖**에서 먼저 한다. `CommunityReset.complete`의 `stopWork`가 작업 세대를 올리고 문맥을 지우므로 줄 안에서 하면 그 줄의 `AccountChangeGuard.check()`가 늘 실패한다. 세션 끊기(`retireKakaoUnlinkedSession`)만 줄 안에서 하고, 저장 세션이 칸의 세션이 아니거나 로그인이 진행 중이면 `beforeBegin`에서 멈춘다(미완 전환이 남지 않는다). `disconnect()`는 쓰지 않는다(로그인 후보를 버리고 누구 세션이든 지운다).
+  - 로그인 확정(`confirmCandidate`)은 진행 중인 적용이 끝날 때까지 기다린다.
   단, 그 사이 다른 isolate 가 이미 회전했으면(저장값이 바뀜) 재로그인 상태로 바꾸지 않는다.
 - 네트워크·5xx·429 → 세션 유지. access 가 아직 유효하면 그대로 주고, 만료됐으면 `temporarilyUnavailable`.
 - 백그라운드 isolate(예: workmanager)에서도 보안 저장소를 읽어 쓸 수 있다. single-flight 는 isolate 안에서만 유효하므로

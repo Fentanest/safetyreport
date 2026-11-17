@@ -436,14 +436,23 @@ void main() {
     // 403 kakao_required(카카오 identity 없는 경합 세션)를 준다. 나머지는 FakeAccountServer.
     final unauthenticated = <String>{};
     final noKakao = <String>{};
+    // 신호 함수(D290) 가짜. 기본은 아직 배포되지 않은 서버(404 = 답 없음)다.
+    final unlinkAsks = <http.Request>[];
+    var unlinkAnswer = http.Response('not found', 404);
     setUp(() {
       unauthenticated.clear();
       noKakao.clear();
+      unlinkAsks.clear();
+      unlinkAnswer = http.Response('not found', 404);
     });
     CommunityAccountClient account() => CommunityAccountClient(
       supabaseUrl: 'https://proj.supabase.test',
       publishableKey: 'sb_publishable_test',
       client: MockClient((req) async {
+        if (req.url.path.endsWith('/community-kakao-unlink-check')) {
+          unlinkAsks.add(req);
+          return unlinkAnswer;
+        }
         final bearer = (req.headers['Authorization'] ?? '').replaceFirst(
           'Bearer ',
           '',
@@ -855,13 +864,15 @@ void main() {
 
     // ── 후속 3 ──
     // D290: 서버가 연결 끊기·탈퇴로 지워짐(지우는 중)을 확실히 알렸을 때만 공유를 끈다.
-    // 신호 판정은 서버 계약이 정해지면 채운다. 여기서는 그 진입점을 직접 부른다(가짜 신호).
+    // 신호 함수(가짜)가 "예"라고 답하면 게이트가 묻고 적용한다. 흐름별 시험은
+    // kakao_unlink_signal_test.dart, 여기서는 그 뒤 새 설치처럼 다시 공유되는지를 본다.
     for (final pendingWithdrawal in [false, true]) {
       test(
         'confirmed unlink turns sharing off (pending withdrawal: $pendingWithdrawal);'
         ' sharing again from the map tab starts like a new install',
         () async {
           final client = account();
+          unlinkAnswer = http.Response('{"protocol":1,"unlinked":true}', 200);
           final gate = gateWith(client);
           expect((await gate.refreshNow()).canEnter, isTrue);
           if (pendingWithdrawal) {
@@ -879,7 +890,17 @@ void main() {
           );
           unauthenticated.add('acc-deleted');
 
-          await gate.stopSharingAfterKakaoUnlink();
+          // 서버가 옛 토큰을 거절 → 갱신 invalid grant → 게이트가 묻고("예") 적용한다.
+          await auth.getAccessTokenResult(rejected: 'acc-deleted');
+          await settle(
+            gate,
+            (_) => auth.state.value.phase == CommunityAccountPhase.disconnected,
+          );
+          expect(unlinkAsks.length, 1);
+          expect(
+            unlinkAsks.single.headers['Authorization'],
+            'Bearer acc-deleted',
+          );
 
           expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
           await prefs.reload();
