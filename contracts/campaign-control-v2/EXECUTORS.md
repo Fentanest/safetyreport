@@ -142,7 +142,7 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
    untouched) → one native and one shared genesis, every durable cut resumes the same id,
    status/observe agree, source-mismatch target needs the same re-computed fact on both
    starts, unreadable request record kept, takeover relink + server_completed, same report
-   new server row0. Mutations: probe I/O failure as row-unreadable, requested refusal removed,
+   new server row0, first upload after relink accepted with the same device key fingerprint (E9-3). Mutations: probe I/O failure as row-unreadable, requested refusal removed,
    re-judge before claim, completeUserRestart branch removed, creation record left at root,
    lineage after shared family, restart counted as transferred-in, unreadable/malformed fact as absent.
 50 (E9) step 2: Android has no original exchange workflow (D274); measure the step-1 original's

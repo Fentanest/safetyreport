@@ -388,6 +388,7 @@ _e61 = {st['action']: st['expect'] for st in _c61['steps']}
 assert all(_e61['restart_offer_matrix_before_user_confirmation'][k] == 0 for k in ['offeredNotEligibleCount',
     'requestRecordWriteBeforeConfirmCount', 'movedBeforeConfirmCount', 'freshLedgerBeforeConfirmCount', 'automaticRestartCount'])
 assert _e61['restart_user_confirms_then_same_process']['sameProcessMovedCount'] == 0
+assert _e61['restart_relink_takeover_and_reconcile']['firstUploadAcceptedWithSameKeyFingerprint'] is True  # E9-3
 _q = _e61['restart_next_cold_start_quarantine_matrix']
 assert _q['appliedOnFirstColdStartCount'] == _q['nativeFreshLedgerCount'] == _q['sharedGenesisCount'] == _q['testedVariantCount']
 assert _q['quarantineByteMismatchCount'] == _q['transferredInAfterRestartCount'] == _q['claimRefusedCount'] == 0

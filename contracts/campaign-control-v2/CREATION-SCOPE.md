@@ -495,7 +495,19 @@ prefs keep transferring as today (no contract change).
   with a transfer), so such a receipt cannot come from this installation. Any of the three reads
   unreadable/malformed → `unreadable` (never Absent). `absent`: same ID with the matching record; same
   ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
-  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (D247, optlink-4.9.1) The DECISIVE
+  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (E9-3) Current ID read Absent while the
+  OWNER creation record is Present: the same rule as Dart F1 (`control_bootstrap_inspection.dart:889-935`
+  — with no current ID there is nothing to compare, and the v2 receipt is local only when it pairs with
+  the record by `creationOperationId`, `logicalStore` and `dbUuid`): paired → `absent` (the same
+  installation that lost only its ID); not paired → AWAITING the contract owner's decision, until then
+  `unreadable` (F1 only marks that pair malformed/Fresh0 and gives no C-row value). (E9-3) A v1 (legacy)
+  receipt — no `creationOperationId`, no installation ID — is `unreadable` (reason
+  `creation_receipt_legacy`): no mismatch can be proven from it; Dart's reader already refuses it
+  (`creation_identity_reader.dart:150-151`, `legacy_adoption_store.dart:430-431`); §5 row (R1) keeps a
+  v1-receipt DB off D228 (verification/recovery only, otherwise Fault); `absent` would let a transferred
+  phone use another installation's shared data. v1 receipts exist only in test builds; v2.7.5 has no
+  receipt writer (§5 row (R1)).
+  (D247, optlink-4.9.1) The DECISIVE
   set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); its shared native work
   state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
   native shared state — `community_native_work` prefs and `attestation_spike` files/prefs — belongs to the
@@ -723,7 +735,11 @@ prefs keep transferring as today (no contract change).
     OWNER transfer reader supplies one value only, `creationRecordFamily` (the decisive OWNER creation
     record family: present/absent/unreadable, same names and listing rule as Dart `CreationScopeRecord`).
   - **Relink:** the quarantined connection/session keys force the first registration after a restart to
-    be a takeover (`takeover=true`, server `superseded_previous=true`); the server's uploaded list becomes
+    be a takeover (`takeover=true`, server `superseded_previous=true`). The device signing key
+    (AndroidKeyStore) is not moved, so the first upload after relink is signed with the SAME key
+    fingerprint and the server accepts it (keys are bound to user + fingerprint, connection registration
+    does not check the key, sequences are unique per session only; the `sequence-*` counters keep
+    increasing). The server's uploaded list becomes
     `server_completed`, and the same report never makes a new server row. The phone owner record is not a
     shared key and stays.
   - **Open (contract owner choice, not decided here):** the control-wire form of the `recover()` refusal
