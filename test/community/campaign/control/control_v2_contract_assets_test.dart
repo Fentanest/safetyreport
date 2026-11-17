@@ -100,7 +100,7 @@ void main() {
       );
       expect(
         scenarios.where((c) => c['executor'] == 'dart_native'),
-        hasLength(30),
+        hasLength(31), // E9: + case61
       );
       expect(
         (schema[r'$defs']['args_finishOwnedScope']['properties'] as Map)
