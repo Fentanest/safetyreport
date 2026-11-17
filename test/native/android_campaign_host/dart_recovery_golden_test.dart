@@ -125,6 +125,10 @@ void main() {
     'external_receipt_only_restored',
     'old_prepared_backup_vs_activated',
   };
+  // 총괄 결정 (D274-D2PLUS-3): the D315 tests carry the tag `known_defect_d315` (declared in dart_test.yaml) so a
+  // release gate can run them apart (`--tags known_defect_d315`: every one must still FAIL) and keep them out of
+  // the ordinary count (`--exclude-tags known_defect_d315`). Only tests that run a D315 variant are tagged.
+  const d315Tag = 'known_defect_d315';
   String label57(String where, Iterable<String> faults) =>
       faults.any(knownDefectD315.contains)
       ? '$where KNOWN_DEFECT(D315: ${faults.where(knownDefectD315.contains).join(',')})'
@@ -143,34 +147,44 @@ void main() {
     );
   });
 
-  test('case57-receipt-sources ${step57['action']}', () async {
-    if (notRun()) return;
-    final driver = AndroidRecoveryGoldenDriver();
-    addTearDown(driver.dispose);
-    await driver.reset(const {});
-    final actual = await driver.act(
-      step57['action'] as String,
-      (step57['args'] as Map).cast<String, dynamic>(),
-    );
-    expectGolden(
-      actual,
-      step57['expect'] as Map,
-      label57('case57-receipt-sources', faults57),
-    );
-  }, timeout: const Timeout(Duration(minutes: 20)));
-
-  for (final fault in faults57) {
-    test('case57-receipt-sources variant $fault', () async {
+  test(
+    'case57-receipt-sources ${step57['action']}',
+    () async {
       if (notRun()) return;
       final driver = AndroidRecoveryGoldenDriver();
       addTearDown(driver.dispose);
-      final actual = await driver.receiptSourceVariant(fault);
+      await driver.reset(const {});
+      final actual = await driver.act(
+        step57['action'] as String,
+        (step57['args'] as Map).cast<String, dynamic>(),
+      );
       expectGolden(
         actual,
         step57['expect'] as Map,
-        label57('case57 $fault', [fault]),
+        label57('case57-receipt-sources', faults57),
       );
-    }, timeout: const Timeout(Duration(minutes: 5)));
+    },
+    timeout: const Timeout(Duration(minutes: 20)),
+    tags: faults57.any(knownDefectD315.contains) ? d315Tag : null,
+  );
+
+  for (final fault in faults57) {
+    test(
+      'case57-receipt-sources variant $fault',
+      () async {
+        if (notRun()) return;
+        final driver = AndroidRecoveryGoldenDriver();
+        addTearDown(driver.dispose);
+        final actual = await driver.receiptSourceVariant(fault);
+        expectGolden(
+          actual,
+          step57['expect'] as Map,
+          label57('case57 $fault', [fault]),
+        );
+      },
+      timeout: const Timeout(Duration(minutes: 5)),
+      tags: knownDefectD315.contains(fault) ? d315Tag : null,
+    );
   }
 
   // case 47 per variant: each actual source fault on its own scenario, against the step's golden counts.
