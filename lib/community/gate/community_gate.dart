@@ -138,35 +138,35 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       () async {
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
-        var reason = await AccessEvidence(currentStore, prefs).rejection();
+        final rejected = await AccessEvidence(currentStore, prefs).rejection();
         final proof = AccessEvidence.decode(
           prefs.getString(processingIdentityKey),
         );
-        if (reason == null &&
+        final staleProof =
+            rejected == null &&
             proof != null &&
             proof['access_revision'] !=
-                (prefs.getString(accessRevisionKey) ?? '0')) {
-          reason = 'verification_required';
-        }
+                (prefs.getString(accessRevisionKey) ?? '0');
         final pendingReset = await CommunityReset.pending(currentStore);
         if (_disposed || generation != _authGen) return;
-        if (pendingReset != null || reason != null) {
+        if (pendingReset != null || rejected != null || staleProof) {
           _localAllowed = false;
           _invalidated = true;
-          // 'logout'은 gate 계약에 없는 상태다. 세션이 끊긴 것이므로
-          // kakao_required로 알린다(기록은 _deactivate가 이미 남겼다).
-          final normalized = reason == 'logout' ? 'kakao_required' : reason!;
-          final state = pendingReset != null
-              ? 'revoke_pending'
-              : normalized.contains('consent') || normalized.contains('revoke')
-              ? 'consent_required'
-              : normalized == 'needs_foreground'
-              ? 'verification_required'
-              : normalized;
+          // 저장된 거절 원문(출처 접두사 포함)은 한 경계에서만 게이트 상태 이름으로 바꾼다
+          // (gateStateForAccessRejection). 원문을 그대로 상태로 쓰면 정확한 이름을 비교하는
+          // 계정 복구 화면·공유 판정을 놓친다.
+          final next = pendingReset != null
+              ? const GateState(state: 'revoke_pending', canEnter: false)
+              : rejected != null
+              ? gateStateForAccessRejection(rejected)
+              : const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                );
           // Preserve the actionable owner/quarantine reasons already shown by
           // this gate; the cross-isolate signal only tightens permission.
-          if (_state.state != state || _state.canEnter) {
-            _apply(GateState(state: state, canEnter: false));
+          if (_state.state != next.state || _state.canEnter) {
+            _apply(next);
           }
           _checked = true;
           _notifyIfChanged();
@@ -1847,11 +1847,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (accessAttempt != null &&
           !await evidence!.attemptCurrent(accessAttempt)) {
         _localAllowed = false;
+        final rejected = await evidence.rejection();
         _apply(
-          GateState(
-            state: await evidence.rejection() ?? 'verification_required',
-            canEnter: false,
-          ),
+          rejected != null
+              ? gateStateForAccessRejection(rejected)
+              : const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                ),
         );
         _checked = true;
         _notifyIfChanged();
@@ -2631,7 +2634,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await prefs.setString(
           gateCacheKey,
           jsonEncode({
-            'state': next.state,
+            // 저장된 거절에서 온 상태면 화면 이름 대신 그 원문을 남긴다. 화면 이름(예:
+            // verification_required)은 접근 거절이 아니어서, 덮으면 다른 엔진이 읽는
+            // 거절 기록이 사라진다.
+            'state': next.accessRejectionSource ?? next.state,
             'owner': next.canEnter ? _lastStatus?.fingerprint : stableOwner,
             'last_success_at': next.canEnter
                 ? _verifiedAt?.millisecondsSinceEpoch
