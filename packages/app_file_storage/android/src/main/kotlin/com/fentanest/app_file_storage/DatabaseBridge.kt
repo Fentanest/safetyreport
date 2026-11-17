@@ -246,6 +246,8 @@ internal object DatabaseBridge {
         return "pending:$host:"+(args["reservation"] as Number).toInt()
     }
     @Synchronized fun call(context:Context,method:String,args:Map<*,*>,owner:String=""):Any? {
+        // Dart file kernels await path validation before creating a part file.
+        StartupPartCleanup.process.ensure(context)
         fun add(path:File,value:Closeable,parent:String?=null):String=UUID.randomUUID().toString().also { held[it]=Held(path,value,owner,System.currentTimeMillis(),parent=parent) }
         fun path()=File(args["path"] as String).absoluteFile
         fun token()=held[args["token"] as String]?:error("database_lease_missing")

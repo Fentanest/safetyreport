@@ -125,7 +125,7 @@ object PrivateFiles {
     fun write(context: Context, targetPath: String, bytes: ByteArray, recoverRawTmp: Boolean) {
         mutate(context, targetPath) { target ->
             if (recoverRawTmp) recoverLegacyRaw(target)
-            atomic(target) { output -> output.write(bytes) }
+            atomic(context, target) { output -> output.write(bytes) }
         }
     }
 
@@ -133,7 +133,7 @@ object PrivateFiles {
         mutate(context, targetPath) { target ->
             val input = StoragePaths.source(context, source)
             require(input != target)
-            atomic(target) { output -> input.inputStream().use { it.copyTo(output, 64 * 1024) } }
+            atomic(context, target) { output -> input.inputStream().use { it.copyTo(output, 64 * 1024) } }
         }
     }
 
@@ -152,7 +152,7 @@ object PrivateFiles {
         }
     }
     internal fun writeGenerated(context:Context,path:String,write:(java.io.OutputStream)->Unit) {
-        mutate(context,path) { target -> atomic(target,write) }
+        mutate(context,path) { target -> atomic(context,target,write) }
     }
     private fun mutate(context: Context, targetPath: String, action: (File) -> Unit) {
         val target = path(context, targetPath)
@@ -175,7 +175,8 @@ object PrivateFiles {
         if (valid) check(old.delete()) { "남은 임시 파일을 정리하지 못했어요." }
     }
 
-    private fun atomic(target: File, write: (FileOutputStream) -> Unit) {
+    private fun atomic(context: Context, target: File, write: (FileOutputStream) -> Unit) {
+        StartupPartCleanup.process.ensure(context)
         val pending = StoragePaths.within(target.parentFile!!, File(target.path + ".file-storage-part"))
         try {
             FileOutputStream(pending).use { output -> write(output); output.fd.sync() }
