@@ -20,7 +20,6 @@ import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/auth/recovery/control_recovery_source.dart';
 import 'package:safetyreport/community/auth/recovery/recovery_source_io_scope.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
-import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
@@ -1258,6 +1257,162 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'approvalCount': approvals,
       'targetDiscardCount': discards,
       'failures': reasons,
+    };
+  }
+
+  // ---- Plan §3.3 end-to-end host checks (not golden steps; same product entry points) ----
+
+  /// §3.3-1 with one damage kind at a time: case 46's two steps on [faults].
+  Future<Map<String, Object?>> endToEndRecovery(List<String> faults) async {
+    await reset(const {});
+    final readable = await _corruptAuxiliary(faults);
+    return {...readable, ...await _verifyAndResume()};
+  }
+
+  /// §3.3-2: one independent record unreadable → no notice; repeated real restarts never approve; originals kept;
+  /// the app's stop is the typed "unverified" refusal.
+  Future<Map<String, Object?>> repeatedUnverifiable({int restarts = 3}) async {
+    await reset(const {});
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    await _injectSourceFault('local_read_failed');
+    final originals = _familyBytes();
+    var approvals = 0, notices = 0;
+    final outcomes = <String?>[];
+    for (var i = 0; i < restarts; i++) {
+      final (failure, wire) = await _startProduct();
+      approvals += wire.recoveryReplies
+          .where((r) => r['state'] == 'recovered')
+          .length;
+      notices += wire.notices
+          .where((n) => n == 'sourceVerified' || n == 'pendingResolved')
+          .length;
+      outcomes.add(
+        failure is ControlRecoveryInstallationWait &&
+                failure.outcome is ControlRecoveryRefused
+            ? (failure.outcome as ControlRecoveryRefused).reason
+            : _describe(failure),
+      );
+    }
+    for (final f in _locked) {
+      await Process.run('chmod', ['600', f.path]);
+    }
+    _locked.clear();
+    return {
+      'approvalCount': approvals,
+      'noticeCount': notices,
+      'originalBytesPreserved': _bytesPreserved(originals),
+      'outcomes': outcomes,
+    };
+  }
+
+  /// §3.3-4: after sourceVerified the app's engine is lost (the host's real channel detach) and a new engine in
+  /// the same OS process runs the app again: native rebinds the SAME recovery (new check/challenge/consumer) and
+  /// the new engine finishes it.
+  Future<Map<String, Object?>> engineLostAfterSourceVerified() async {
+    await reset(const {});
+    await _corruptAuxiliary(const ['resource_json_invalid']);
+    return _generation((host, wire) async {
+      var detached = false;
+      afterRecoveryReply = (action, reply) async {
+        if (action != 'sourceVerified' || detached) return;
+        detached = true;
+        await host.command({'op': 'detach'});
+        await host.command({'op': 'new_session', 'kind': 'engine'});
+      };
+      Object? first;
+      try {
+        await AuthCommitFenceBindings.productBootstrap!();
+      } catch (error) {
+        first = error;
+      }
+      afterRecoveryReply = null;
+      final firstReplies = List.of(wire.recoveryReplies);
+      // The new engine: fresh Dart control state, the same registration, the same native process.
+      OwnershipBroker.resetEngineForTest();
+      AuthCommitFenceBindings.sessionTransitions = null;
+      Object? second;
+      try {
+        await AuthCommitFenceBindings.productBootstrap!();
+      } catch (error) {
+        second = error;
+      }
+      final secondReplies = wire.recoveryReplies
+          .skip(firstReplies.length)
+          .toList();
+      // Evidence for the routing gap: what the new engine's own status and observe answer right now.
+      final status = await host.invoke('status', {'protocol': 2});
+      final observe = await host.invoke('recoverControl', {
+        'protocol': 2,
+        'action': 'observe',
+      });
+      String? id(List<Map<Object?, Object?>> rs, String key) =>
+          rs.isEmpty ? null : rs.first[key] as String?;
+      return {
+        'detached': detached,
+        'firstEngineStopped': first != null,
+        'approvalCount': secondReplies
+            .where((r) => r['state'] == 'recovered' && r['phase'] == 'approved')
+            .length,
+        'sameRecovery':
+            id(firstReplies, 'recoveryId') != null &&
+            id(firstReplies, 'recoveryId') == id(secondReplies, 'recoveryId') &&
+            id(firstReplies, 'candidateEpoch') ==
+                id(secondReplies, 'candidateEpoch'),
+        'newBinding':
+            id(secondReplies, 'sourceCheckId') != null &&
+            id(secondReplies, 'sourceCheckId') !=
+                id(firstReplies, 'sourceCheckId'),
+        'first': _describe(first),
+        'second': _describe(second),
+        'newEngineStatus': status?['code'],
+        'newEngineObserve':
+            '${observe?['state']}/${observe?['phase']}/${observe?['reason']}/${observe?['code']}'
+            ' same=${observe?['recoveryId'] == id(firstReplies, 'recoveryId')}'
+            ' newCheck=${observe?['sourceCheckId'] != null && observe?['sourceCheckId'] != id(firstReplies, 'sourceCheckId')}',
+        'secondWire': [
+          for (final r in secondReplies)
+            '${r['state']}/${r['phase']}/${r['reason']}',
+        ],
+      };
+    });
+  }
+
+  /// §3.3-5 never-bound: native created its ledger but never bound a D (status only), then the auxiliary rows
+  /// broke. Without a bound continuity the program's D cannot be checked: no approval, explained refusal.
+  Future<Map<String, Object?>> neverBoundControlOnly() async {
+    await reset(const {});
+    final store = await CommunityStore.open(
+      path: communityPath,
+      factory: databaseFactoryFfi,
+      scopeRoot: scopeRoot,
+    );
+    await CommunityStore.closeForTest(store.path);
+    final a = await RecoveryHostGeneration.start(directory);
+    try {
+      await a.invoke('status', {'protocol': 2});
+    } finally {
+      await a.close();
+    }
+    final row = await _readControlRow();
+    if (row == null || row['boundDbUuid'] != null) {
+      throw StateError('never_bound_ledger_not_made');
+    }
+    _originalEpoch = row['ledgerEpoch'] as String?;
+    await _withControl(
+      (db) => db.insert('barrier', {'id': 'd221-golden', 'body': '{broken'}),
+    );
+    final originals = _familyBytes();
+    final (failure, wire) = await _startProduct();
+    return {
+      'approvalCount': wire.recoveryReplies
+          .where((r) => r['state'] == 'recovered')
+          .length,
+      'originalBytesPreserved': _bytesPreserved(originals),
+      'outcome': _describe(failure),
+      'wire': [
+        for (var i = 0; i < wire.notices.length; i++)
+          '${wire.notices[i]}->${wire.recoveryReplies[i]['state']}/${wire.recoveryReplies[i]['reason']}',
+      ],
     };
   }
 

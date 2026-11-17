@@ -148,4 +148,70 @@ void main() {
       }
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
+
+  // ---- Plan §3.3 end to end (host, product entry points; requirements from the plan, not golden steps) ----
+  group('plan §3.3', () {
+    late AndroidRecoveryGoldenDriver driver;
+    setUp(() => driver = AndroidRecoveryGoldenDriver());
+    tearDown(() => driver.dispose());
+    final want46 = (scenario(46)['steps'] as List).cast<Map>();
+
+    for (final fault in [
+      'resource_json_invalid',
+      'auxiliary_sqlite_page_corrupt',
+    ]) {
+      test(
+        '1. $fault alone: recovery approved, normal after 1, originals kept',
+        () async {
+          if (notRun()) return;
+          final actual = await driver.endToEndRecovery([fault]);
+          expectGolden(actual, want46[0]['expect'] as Map, '§3.3-1 $fault');
+          expectGolden(actual, want46[1]['expect'] as Map, '§3.3-1 $fault');
+        },
+        timeout: const Timeout(Duration(minutes: 5)),
+      );
+    }
+
+    test(
+      '2. one independent record unreadable: no notice, restarts never approve, typed refusal',
+      () async {
+        if (notRun()) return;
+        final actual = await driver.repeatedUnverifiable();
+        if (trace) print('MEASURED §3.3-2: $actual'); // ignore: avoid_print
+        expect(actual['approvalCount'], 0);
+        expect(actual['noticeCount'], 0);
+        expect(actual['originalBytesPreserved'], isTrue);
+        expect(actual['outcomes'], everyElement('source_unreadable'));
+      },
+      timeout: const Timeout(Duration(minutes: 6)),
+    );
+
+    test(
+      '4. engine lost after sourceVerified: same recovery rebinds and the new engine approves',
+      () async {
+        if (notRun()) return;
+        final actual = await driver.engineLostAfterSourceVerified();
+        if (trace) print('MEASURED §3.3-4: $actual'); // ignore: avoid_print
+        expect(actual['detached'], isTrue);
+        expect(actual['firstEngineStopped'], isTrue);
+        expect(actual['sameRecovery'], isTrue);
+        expect(actual['newBinding'], isTrue);
+        expect(actual['approvalCount'], 1);
+      },
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
+
+    test(
+      '5. never-bound ledger with broken rows: no approval, originals kept, explained refusal',
+      () async {
+        if (notRun()) return;
+        final actual = await driver.neverBoundControlOnly();
+        if (trace) print('MEASURED §3.3-5: $actual'); // ignore: avoid_print
+        expect(actual['approvalCount'], 0);
+        expect(actual['originalBytesPreserved'], isTrue);
+        expect(actual['outcome'], isNotNull);
+      },
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
+  });
 }
