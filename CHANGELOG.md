@@ -1,3 +1,9 @@
+## 2026-11-17 — 부하 실패 후속: b22/b23 4번 case Null check, 복원 재시도 진단, native 호스트 진단
+
+- `b22_4032_review_test`·`b23_c781_delayed_raw_review_test` 4번 case "Null check operator": `_untilIdle`이 100ms×100회 폴링마다 `lookupHelper(owner)!`로 helper를 찾다가, worker가 끝나 helper가 정상 종료한 사이에 폴링이 오면 null이 됐다(:157/:170, 폴링 간격을 3초로 늘린 사본에서 같은 스택 재현). b22_raw_worker_test(146ad0dc)와 같은 수리: helper가 없거나 running==0이면 끝(시간 예산 없음). 제품 `orphan_db_recovery.dart:962·1338`은 null을 처리한다.
+- `settings_revert_verify_value_test` 복원 재시도: 재현되지 않아(84회) 고치지 않고, 실패할 때만 기다림 끝의 상태(refreshes·반복 수·실제 시간·보인 문구)를 보이는 진단을 더했다.
+- `ControlV2NativeProcess`: 실패한 case에서만 마지막 명령·응답(시각·code)과 호스트 stderr를 보인다(8개 JVM 동시 기동 때의 StorageWait 원인 잡기, 10회 재현 안 됨).
+
 ## 2026-11-17 — 부하에서 떨어지던 시험의 원인 수리(시험 쪽)
 
 - 실제 Android 채널 호스트(Robolectric JVM)를 쓰는 시험 4개(`legacy_adoption_vertical_host`·`recovery_observe_host`·`legacy_recovery_approval_host`·`native_opening_bootstrap_required_host`): case마다 새 호스트 JVM을 case 안에서 띄워, 기동 7~11초(load 58)가 30초 예산에 들어갔다. `PrebootedAndroidChannelHosts`(test/support)가 첫 호스트는 `setUpAll`에서, 다음 호스트는 `tearDown`에서 띄우고 `snapshot`으로 "원장 미초기화"를 확인한 뒤 case에 넘긴다. case마다 새 프로세스·새 디렉터리이고 "첫 native 호출 전 seed"도 그대로다. legacy_adoption 4개 동시: 수리 전 13/40 시간 초과(load 57~60) → 수리 뒤 5회 40/40.

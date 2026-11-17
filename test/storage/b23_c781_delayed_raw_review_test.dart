@@ -169,14 +169,19 @@ Map<String, Object?> _rowsWithoutCloseEntry(Object? a) {
 SqfliteIsolate _helper(String owner) =>
     SqfliteIsolate(sendPort: OrphanDbRecovery.lookupHelper(owner)!);
 
+/// Until the owner's raw workers are no longer running. A helper ends only after its running workers closed
+/// themselves or exited (`srRawQuiesceAll`), so a helper that is gone means the same. Not a time budget: the
+/// old 100 polls x 100 ms crashed on `lookupHelper(owner)!` when the helper ended between two polls under load
+/// (same cause and fix as b22_raw_worker_test 146ad0dc). A worker that never ends fails by the test timeout.
 Future<void> _untilIdle(String owner) async {
-  for (var i = 0; i < 100; i++) {
+  while (true) {
+    final port = OrphanDbRecovery.lookupHelper(owner);
+    if (port == null) return;
     final s =
-        await _helper(owner).handle(const FfiMethodCall('srRawStats')) as Map;
+        await SqfliteIsolate(sendPort: port).handle(const FfiMethodCall('srRawStats')) as Map;
     if (s['running'] == 0) return;
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
-  fail('worker did not finish');
 }
 
 void main() {
