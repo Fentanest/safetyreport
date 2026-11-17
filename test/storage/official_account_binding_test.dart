@@ -596,7 +596,7 @@ void main() {
       LocalDbService.currentKakaoId = realKakao;
       expect(await CommunityAuthService.instance.currentKakaoId(), isNull);
       final refused = await PendingDbImportAction.applyPending(
-        ticket: null,
+        ticketFor: (_) async => null,
         onFailure: (_, error) async {
           expect(error, isA<ForeignDatabaseException>());
           return null;
@@ -613,7 +613,7 @@ void main() {
       );
       final applied = await PendingDbImportAction.applyPending(
         onFailure: (_, e) async => fail('$e'),
-        ticket: await freshTicketForTest(
+        ticketFor: (_) => freshTicketForTest(
           file,
           purpose: ImportPurpose.backupRestore,
         ),
@@ -640,7 +640,7 @@ void main() {
       await PendingDbImportAction.save(DetectAndApplyDbFileAction(file));
       final applied = await PendingDbImportAction.applyPending(
         onFailure: (_, e) async => fail('$e'),
-        ticket: await freshTicketForTest(
+        ticketFor: (_) => freshTicketForTest(
           file,
           purpose: ImportPurpose.backupRestore,
         ),

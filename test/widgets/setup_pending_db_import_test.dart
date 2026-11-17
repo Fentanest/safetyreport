@@ -29,6 +29,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
 import '../support/selfhost_client_fixture.dart';
+import '../support/server_db_fixture.dart';
 
 late String _path;
 late Directory _fixtureDir;
@@ -394,9 +395,9 @@ void main() {
     expect(identity.importVerifies, 1);
     expect(_sawText('카카오 로그인을 취소했어요'), isTrue);
     expect(find.text('DB 가져오기 실패'), findsNothing, reason: '적용에 들어가지 않는다');
-    // 적용에 들어가지 않으므로 계정 준비도 하지 않는다(입력 검사 → 계정 준비 →
-    // 적용 순서는 티켓이 있을 때만 돈다). 모드도 켜지 않는다.
-    expect(events, ['login'], reason: '계정 준비·모드 켜기 없음');
+    // 순서: 입력 검사 → 계정 준비 → 카카오 확인. 확인을 취소하면 적용하지 않고
+    // 모드도 켜지 않는다.
+    expect(events, ['login', 'verify-account'], reason: '모드를 켜지 않는다');
     expect(await pendingRaw(), 'copy:$_path', reason: '대기는 남긴다');
     expect(await importedNames(tester), isEmpty, reason: '가져오기 0');
 
@@ -428,6 +429,44 @@ void main() {
     expect(find.text('선택한 백업을 가져오지 않고 계속해요.'), findsOneWidget);
     expect(await importedNames(tester), isEmpty);
   });
+
+  // 쓸 수 없는 대기 파일(앱 백업이 아닌 예전 PC DB)은 실제 입력 검사에서 걸려
+  // 카카오 확인·계정 준비를 하기 전에 거절된다. 입력 검사를 빼면 계정 준비와
+  // 카카오 확인이 먼저 돌아 이 시험이 실패한다.
+  testWidgets(
+    'an unusable pending file is refused by the input check before Kakao '
+    'verification and account preparation, and is kept until discarded',
+    (tester) async {
+      final pc = '${_fixtureDir.path}/old_pc.db';
+      await tester.runAsync(() async {
+        final db = await openServerSchemaDb(pc);
+        await stampOwner(db, table: 'mysafety_sync_meta');
+        await insertServerReport(db, {
+          'ID': 'pc1',
+          '신고번호': 'SPP-PC',
+          '신고명': 'PC 자료',
+          'category': 'traffic',
+        });
+        await db.close();
+      });
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.pendingDbImport: 'copy:$pc',
+      });
+      final identity = _ImportOwner();
+      await login(tester, identity);
+      expect(events, ['login'], reason: '계정 준비 전에 거절');
+      expect(identity.importVerifies, 0, reason: '쓸 수 없는 파일로 카카오 확인을 묻지 않는다');
+      expect(find.text('DB 가져오기 실패'), findsOneWidget);
+      expect(find.text('이 앱에서 만든 백업 파일만 가져올 수 있어요.'), findsOneWidget);
+      expect(await pendingRaw(), 'copy:$pc', reason: '버릴 때까지 남긴다');
+      await tester.tap(find.text('가져오지 않고 계속'));
+      await settle(tester);
+      expect(events, ['login', 'activate:user']);
+      expect(identity.importVerifies, 0);
+      expect(await pendingRaw(), isNull);
+      expect(await importedNames(tester), isEmpty);
+    },
+  );
 
   testWidgets(
     'D178 legacy convert refusal comes before Kakao import verification, '

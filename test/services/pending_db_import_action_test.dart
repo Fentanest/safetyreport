@@ -104,7 +104,7 @@ void main() {
     test('no pending action does nothing', () async {
       SharedPreferences.setMockInitialValues({});
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: null,
+        ticketFor: (_) async => null,
         onFailure: (_, _) async => fail('no failure expected'),
       );
       expect(outcome.status, PendingDbImportStatus.none);
@@ -116,7 +116,7 @@ void main() {
       // 실제 적용이든 돌지 않고 typed 거절이 onFailure로 간다.
       final errors = <Object>[];
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: null,
+        ticketFor: (_) async => null,
         onFailure: (_, e) async {
           errors.add(e);
           return null;
@@ -131,7 +131,7 @@ void main() {
 
     test('success removes the action', () async {
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: const _UnitTestTicket(),
+        ticketFor: (_) async => const _UnitTestTicket(),
         onFailure: (_, _) async => fail('no failure expected'),
       );
       expect(outcome.status, PendingDbImportStatus.applied);
@@ -143,7 +143,7 @@ void main() {
       failUntil = 1;
       final asked = <String?>[];
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: const _UnitTestTicket(),
+        ticketFor: (_) async => const _UnitTestTicket(),
         onFailure: (action, error) async {
           asked.add(await stored());
           expect(action.path, '/tmp/backup_1.db');
@@ -160,7 +160,7 @@ void main() {
     test('discard removes the action', () async {
       failUntil = 99;
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: const _UnitTestTicket(),
+        ticketFor: (_) async => const _UnitTestTicket(),
         onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
       );
       expect(outcome.status, PendingDbImportStatus.discarded);
@@ -171,7 +171,7 @@ void main() {
     test('no decision keeps the action for the next login', () async {
       failUntil = 99;
       final outcome = await PendingDbImportAction.applyPending(
-        ticket: const _UnitTestTicket(),
+        ticketFor: (_) async => const _UnitTestTicket(),
         onFailure: (_, _) async => null,
       );
       expect(outcome.status, PendingDbImportStatus.kept);
@@ -186,19 +186,53 @@ void main() {
         return null;
       };
       await PendingDbImportAction.applyPending(
-      ticket: const _UnitTestTicket(),
+      ticketFor: (_) async => const _UnitTestTicket(),
       onFailure: (_, _) async => null,
     );
       expect(await stored(), 'copy:/tmp/newer.db');
     });
   });
   test(
+    'an input that fails the check is refused before account preparation and the ticket',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.pendingDbImport: 'copy:/tmp/not-an-app-backup.db',
+      });
+      var prepared = 0, applied = 0, tickets = 0;
+      PendingDbImportAction.validateOverride = (_) async =>
+          throw const BackupInputException();
+      PendingDbImportAction.applyOverride = (_) async {
+        applied++;
+        return null;
+      };
+      addTearDown(() {
+        PendingDbImportAction.validateOverride = null;
+        PendingDbImportAction.applyOverride = null;
+      });
+      final kept = await PendingDbImportAction.applyPending(
+        ticketFor: (_) async {
+          tickets++;
+          return const _UnitTestTicket();
+        },
+        beforeApply: () async {
+          prepared++;
+        },
+        onFailure: (_, error) async {
+          expect(error, isA<BackupInputException>());
+          return null;
+        },
+      );
+      expect(kept.status, PendingDbImportStatus.kept);
+      expect([prepared, tickets, applied], [0, 0, 0]);
+    },
+  );
+  test(
     'D178 stored convert is refused before account preparation and is kept until explicit discard',
     () async {
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.pendingDbImport: 'convert:/not-opened.db',
       });
-      var prepared = 0, applied = 0;
+      var prepared = 0, applied = 0, tickets = 0;
       PendingDbImportAction.applyOverride = (_) async {
         applied++;
         return null;
@@ -206,7 +240,10 @@ void main() {
       addTearDown(() => PendingDbImportAction.applyOverride = null);
       // 유효한 티켓을 들고 와도 과거 convert는 계정 준비·적용 전에 거절된다.
       final kept = await PendingDbImportAction.applyPending(
-        ticket: const _UnitTestTicket(),
+        ticketFor: (_) async {
+          tickets++;
+          return const _UnitTestTicket();
+        },
         beforeApply: () async {
           prepared++;
         },
@@ -218,13 +255,17 @@ void main() {
       expect(kept.status, PendingDbImportStatus.kept);
       expect(prepared, 0);
       expect(applied, 0);
+      expect(tickets, 0, reason: '카카오 확인(티켓)을 묻기 전에 거절한다');
       final prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getString(AppPrefsKeys.pendingDbImport),
         'convert:/not-opened.db',
       );
       final discarded = await PendingDbImportAction.applyPending(
-        ticket: const _UnitTestTicket(),
+        ticketFor: (_) async {
+          tickets++;
+          return const _UnitTestTicket();
+        },
         beforeApply: () async {
           prepared++;
         },
@@ -234,6 +275,7 @@ void main() {
       expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
       expect(prepared, 0);
       expect(applied, 0);
+      expect(tickets, 0, reason: '카카오 확인(티켓)을 묻기 전에 거절한다');
     },
   );
 }

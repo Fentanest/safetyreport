@@ -5337,6 +5337,9 @@ class LocalDbService {
       final input = join(tmpDir.path, 'input.db');
       await DatabaseFiles.copy(File(sourceDbPath), File(input));
       await copyReadOnlyDatabaseSnapshot(input, preparedDbPath);
+      // 논리 사본이 모든 값을 읽어 대조했으니 사설 입력 사본은 더 쓰지 않는다.
+      // 지우는 것은 이 함수가 만든 임시 폴더 안의 input.db 묶음뿐이다(원본 아님).
+      await DatabaseFiles.removeFamily(input);
     } catch (_) {
       await _cleanupPreparedSnapshot(preparedDbPath);
       rethrow;
@@ -5631,19 +5634,32 @@ class LocalDbService {
     if (!File(backupDbPath).existsSync()) {
       throw Exception('백업 파일을 찾지 못했어요: $backupDbPath');
     }
-    final kind = await detectDbKind(backupDbPath);
-    if (kind != 'mobile') {
-      throw const BackupInputException();
-    }
     final preparedDbPath = await _prepareExternalDbSnapshot(backupDbPath);
-    Directory? stagingDir;
     Database? staged;
     try {
-      stagingDir = await DatabaseFiles.temporary(
-        'mysafetyreport_restore_staged_',
+      // 종류 판정은 방금 검사한 준비 사본에서 한다(같은 잠금 안·같은 바이트,
+      // 입력 사본을 다시 만들지 않는다). 무엇이든 바꾸기 전에 거절한다.
+      final kindProbe = await openAppDatabase(
+        preparedDbPath,
+        readOnly: true,
+        singleInstance: false,
       );
-      final stagedPath = join(stagingDir.path, 'standalone_reports_restore.db');
-      await DatabaseFiles.copy(File(preparedDbPath), File(stagedPath));
+      final String kind;
+      try {
+        kind = await _dbKind(kindProbe);
+      } finally {
+        await kindProbe.close();
+      }
+      if (kind != 'mobile') {
+        throw const BackupInputException();
+      }
+      // 준비 사본은 이 함수만 쓰고 버리는 새 사설 파일이다. 다시 복사하지 않고
+      // 같은 폴더 안에서 이름만 바꿔 스테이징으로 쓴다(정리는 아래 finally).
+      final stagedPath = join(
+        dirname(preparedDbPath),
+        'standalone_reports_restore.db',
+      );
+      await DatabaseFiles.rename(File(preparedDbPath), File(stagedPath));
 
       final probe = await openAppDatabase(
         stagedPath,
@@ -5744,11 +5760,6 @@ class LocalDbService {
       if (staged != null) {
         try {
           await staged.close();
-        } catch (_) {}
-      }
-      if (stagingDir != null) {
-        try {
-          await DatabaseFiles.remove(stagingDir, recursive: true);
         } catch (_) {}
       }
       await _cleanupPreparedSnapshot(preparedDbPath);

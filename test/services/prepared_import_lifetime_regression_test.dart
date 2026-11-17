@@ -64,7 +64,7 @@ void main() {
   test('applied import deletes only the app-owned preparation', () async {
     await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     final outcome = await PendingDbImportAction.applyPending(
-      ticket: const _LifetimeTestTicket(),
+      ticketFor: (_) async => const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
     );
     expect(outcome.status, PendingDbImportStatus.applied);
@@ -75,7 +75,7 @@ void main() {
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
-      ticket: const _LifetimeTestTicket(),
+      ticketFor: (_) async => const _LifetimeTestTicket(),
       onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
     );
     expect(outcome.status, PendingDbImportStatus.discarded);
@@ -99,7 +99,7 @@ void main() {
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
-      ticket: const _LifetimeTestTicket(),
+      ticketFor: (_) async => const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
     );
     expect(outcome.status, PendingDbImportStatus.kept);
@@ -115,7 +115,7 @@ void main() {
       await PendingDbImportAction.save(
         DetectAndApplyDbFileAction(original.path),
       );
-      await PendingDbImportAction.applyPending(ticket: const _LifetimeTestTicket(), onFailure: (_, _) async => null);
+      await PendingDbImportAction.applyPending(ticketFor: (_) async => const _LifetimeTestTicket(), onFailure: (_, _) async => null);
       expect(original.readAsStringSync(), 'user');
     },
   );
@@ -171,7 +171,7 @@ void main() {
       '${databases.path}/standalone_reports.db.exchange.json',
     ).writeAsStringSync('unknown');
     await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
-    await PendingDbImportAction.applyPending(ticket: const _LifetimeTestTicket(), onFailure: (_, _) async => null);
+    await PendingDbImportAction.applyPending(ticketFor: (_) async => const _LifetimeTestTicket(), onFailure: (_, _) async => null);
     expect(input.existsSync(), isTrue);
   });
 }
