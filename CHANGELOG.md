@@ -10,6 +10,12 @@
 - 수리: 이름 배열이 없고 이름 문자열 3개가 모두 비어 있으며 주소가 빈 배열일 때만 그 회차를 "첨부 없음"으로 본다. 이름 문자열이 남아 있는데 배열이 없거나, 주소가 있는데 이름이 없거나, 개수가 다르거나, 목록이 아닌 값은 그대로 거절한다. 저장 원본(raw)과 공유 관찰값은 바뀌지 않는다.
 - 시험: 실제 모양의 합성 fixture로 파싱·재파싱(`DbOptimize.parseStoredResult`)·동기화 저장 경로(`captureAndSaveDetail`, 실제 개인 DB)까지 저장되고 보완 첨부 칸이 빈 값인지, 거절이 남아야 하는 모양 각각(이름 문자열만 있음 ×3, 주소만 있음, 개수 다름, 이름·주소가 목록이 아님)을 단언한다. 수리를 빼면 받아들이는 시험 2건이 실패하고, 이름 문자열 검사를 빼면 거절 시험이 실패한다.
 
+## 2026-11-17 — 비밀번호를 바꾼 뒤 다시 로그인하면 "AuthFenceWait(auth_session_unavailable)"가 뜨던 문제(공개 이슈 31)
+
+- 원인(2.7.5, 재현으로 확정): 2.6.4 이하에서 카카오를 연결한 세션은 `login_instance` 없이 저장돼 있다(`_StoredSession.encode`). 2.7.5의 다시 로그인은 같은 계정이어도 계정 변경 단계에서 늘 `officialScope`를 거쳤고(`official_account_change.dart:239`), 그 첫 세션 검사가 `login_instance`를 요구해(`auth_session_transitions.dart:233-240`) `AuthFenceWait('auth_session_unavailable')`로 멈췄다. 앞의 주인 확인(`readAccountChangeIdentity`)은 이 세션을 통과시키고 화면도 "연결됨"이라 사용자가 알 길이 없었다. 비밀번호 변경은 다시 로그인 창을 열게 한 계기일 뿐, 같은 세션이면 어떤 다시 로그인도 같은 줄에서 막힌다. 잠시 뒤에도 풀리지 않는다(같은 시도를 되풀이해도 같은 오류).
+- 통합 코드: 9e900264(D213, 판정 기반 계정 변경)부터 `officialScope`는 공유 세션이 인증 기록과 맞을 때만 쓰고, `login_instance` 없는 옛 세션은 엄격 판독에서 `legacy`로 나와 개인 계정 변경(로컬 철회)으로 끝난다. `test/community/auth/issue31_legacy_session_relogin_test.dart`가 2.6.4 모양의 세션 JSON·실제 엄격 판독·실제 판정·실제 설치/전이로 이 보장을 지킨다(인증 기록 없음/안정 두 경우, 정상 세션 대조군). `_scopedEffect`가 늘 `officialScope`를 타게 바꾸면 두 경우 모두 `AuthFenceWait(auth_session_unavailable)`로 실패한다.
+- 화면 글: 로그인·다시 로그인 창의 `describeLoginFailure`가 예외의 `toString()`을 그대로 보여 `AuthFenceWait(...)`·`CommunityAccountError(...)` 같은 내부 이름이 나왔다. 대기 계열은 "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요."(D312 사용자 결정)에 오류 코드를 괄호로, 서버 확인 오류는 그 오류의 쉬운 글에 코드를 괄호로 붙인다. 실패는 그대로 실패로 보인다. "로그인은 됐지만"은 이 함수를 쓰는 네 곳(설정 재로그인 창, 첫 설정 화면 두 곳, 주인 확인 다시 시도)에서 모두 참이다 — 공식 로그인 함수는 정해 둔 두 예외 밖의 실패를 `AuthTemporarilyUnavailableException`으로 바꾸므로 대기 계열은 로그인 뒤 단계에서만 온다. 시험 `test/services/db_failure_test.dart` 2개(문구를 글자 그대로 단언, 수리를 빼면 실패).
+
 ## 2026-11-17 — 2.7.6 내부 시험 빌드 프로필(preview-internal, D291)과 INT14 검사 등록
 
 - `build-apk.yml`에 `preview-internal` 프로필을 더했다: 출시와 같은 코드(운영 flavor·`lib/main.dart`·같은 dart-define, 실제 안전신문고 로그인, 운영 저장소 경로)에 커뮤니티 서버 주소·공개 키만 staging 값을 넣어 Play 내부 테스트 트랙에 올린다. 허용 브랜치·versionName은 `tool/preview_internal_policy.json` 한 곳(`staging_internal_policy.py --profile preview-internal`)이 정한다. `alpha`·`staging-internal`의 동작은 바꾸지 않았다(alpha 업로드 조건은 `!= staging-internal`에서 `== alpha`로 써서 새 프로필이 alpha로 가지 않게 했다).
