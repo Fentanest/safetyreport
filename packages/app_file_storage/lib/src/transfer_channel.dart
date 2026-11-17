@@ -13,7 +13,22 @@ abstract final class TransferChannel {
   static const communityOpenAllowed = 'transferCommunityOpenAllowed';
   static const manifestIncarnations = 'transferManifestIncarnations';
 
+  /// D274 user-confirmed sharing restart (design §5.2 I0-4).
+  static const restartEligibility = 'transferRestartEligibility';
+  static const restartClaim = 'transferRestartClaim';
+  static const restartBegin = 'transferRestartBegin';
+
+  /// Removes temporary community copies a dead process left (design v4.5); the local data wipe calls it.
+  static const sweepTemporaryCopies = 'transferSweepTemporaryCopies';
+
+  /// The typed error code of a refused [restartClaim]; `details` is the reason (`control_already_open`).
+  static const restartClaimRefusedCode = 'RESTART_CLAIM_REFUSED';
+
   static const Map<String, Set<String>> argumentKeys = {
+    restartEligibility: {},
+    restartClaim: {},
+    restartBegin: {'id', 'communityKey', 'sharedFiles'},
+    sweepTemporaryCopies: {},
     evidence: {'sharedFiles'},
     quarantineBegin: {'id', 'route', 'content', 'sharedFiles'},
     quarantineMove: {'id'},
