@@ -13,6 +13,8 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/ownership/applied_view.dart'
+    show OwnershipUnknown;
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
 import 'package:safetyreport/community/ownership/admission.dart' show ownershipUploadKey;
@@ -29,13 +31,14 @@ class _Auth extends StubAuthService {
   @override
   Future<({String owner, String loginEpoch})?> workLogIdentity() async =>
       (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope');
+  static const original = ExternalAuthSession(
+    ownerId: NormalSourceFixture.owner,
+    loginInstance: 'original-login-instance',
+    usable: true,
+  );
+  ExternalAuthSession session = original;
   @override
-  Future<ExternalAuthSession?> externalAuthSession() async =>
-      const ExternalAuthSession(
-        ownerId: NormalSourceFixture.owner,
-        loginInstance: 'original-login-instance',
-        usable: true,
-      );
+  Future<ExternalAuthSession?> externalAuthSession() async => session;
 }
 
 
@@ -495,6 +498,121 @@ void main() {
       expect(ingestRequests(), 0);
       expect(f.server.sent, isEmpty);
       expect(outcome, startsWith('AuthFenceWait'));
+    });
+    // Single-layer cells (UPLOAD-COST-FIX-2, review recommendation 1). Each
+    // check of the send path must refuse ON ITS OWN: the later layers re-check
+    // the same facts (every fenced write renews the lease, the send renews it
+    // and re-verifies), so the run-level cells above stay the same when one
+    // layer is gone. Each probe changes one fact inside the first token
+    // callback of a normal upload, calls that one check of the runtime's real
+    // gate, records its value and the native write permits it took, and puts
+    // the fact back; the upload must then finish normally.
+    test('each send-path check refuses on its own ($mode)', () async {
+      await seedTwo();
+      final probes = <String, Object?>{};
+      var probed = false;
+      int grants() => events.where((e) => e == 'grant').length;
+      onToken = () async {
+        final gate = api.ownershipGate;
+        if (probed || gate == null) return;
+        probed = true;
+        final lease = (await f.store.leaseRow('upload'))!;
+        expect(lease['owner'], 'synthetic-lease');
+        // A lease far from expiry, so no probe renews it on the way.
+        Future<void> baseLease() => f.store.db.update('leases', {
+          'owner': 'synthetic-lease',
+          'until': far,
+        }, where: "name='upload'");
+        Future<void> steal() => f.store.db.update('leases', {
+          'owner': 'another-run',
+        }, where: "name='upload'");
+        Future<void> probe(
+          String name,
+          Future<void> Function() cut,
+          Future<Object?> Function() call,
+          Future<void> Function() restore,
+        ) async {
+          await baseLease();
+          await cut();
+          final before = grants();
+          final value = await call().then(
+            (v) => v is OwnershipUnknown ? 'OwnershipUnknown:${v.reason}' : v,
+            onError: (Object e) => label(e),
+          );
+          probes[name] = {'value': value, 'grants': grants() - before};
+          await restore();
+        }
+
+        // I: another run owns the upload lease (not expired).
+        await probe('lease-owner', steal, gate.current, baseLease);
+        await probe('lease-owner-send', steal, gate.currentForSend!, baseLease);
+        // L: this run's lease has expired (owner unchanged).
+        await probe(
+          'lease-expired',
+          () => f.store.db.update('leases', {
+            'until': '2000-01-01T00:00:00.000Z',
+          }, where: "name='upload'"),
+          gate.current,
+          baseLease,
+        );
+        // K: the send window's renewal finds 0 rows.
+        await probe(
+          'send-renewal-0-rows',
+          steal,
+          () => gate.sql<bool>((tx) => gate.renewInTx!(tx)),
+          baseLease,
+        );
+        // H: the session identity changed after the run captured its ticket
+        // (the auth rows and the work-log identity did not).
+        await probe(
+          'session-identity',
+          () async => auth.session = const ExternalAuthSession(
+            ownerId: NormalSourceFixture.owner,
+            loginInstance: 'another-login-instance',
+            usable: true,
+          ),
+          gate.sendReadiness,
+          () async => auth.session = _Auth.original,
+        );
+        // J (independent only): another engine's collector holds personal_sync.
+        if (mode == 'independent') {
+          final collector = await f.store.leaseRow('personal_sync');
+          expect(collector, isNull);
+          await probe(
+            'collector-running',
+            collectorStarts,
+            gate.current,
+            () => f.store.db.delete('leases', where: "name='personal_sync'"),
+          );
+        }
+        await f.store.db.update('leases', {
+          'owner': lease['owner'],
+          'until': lease['until'],
+        }, where: "name='upload'");
+      };
+      final outcome = mode == 'independent'
+          ? await independent()
+          : await participating(asParticipant);
+      expect(probed, isTrue);
+      expect(probes, {
+        'lease-owner': {'value': false, 'grants': 0},
+        'lease-owner-send': {
+          'value': 'V3Failure:context_mismatch',
+          'grants': 0,
+        },
+        'lease-expired': {'value': false, 'grants': 0},
+        'send-renewal-0-rows': {
+          'value': 'V3Failure:context_mismatch',
+          'grants': 1,
+        },
+        'session-identity': {'value': 'OwnershipUnknown:identity', 'grants': 0},
+        if (mode == 'independent')
+          'collector-running': {
+            'value': 'V3Failure:normal_admission_busy',
+            'grants': 0,
+          },
+      });
+      expect(outcome, 'ok:sent=2', reason: 'every probe put its fact back');
     });
   }
 }
