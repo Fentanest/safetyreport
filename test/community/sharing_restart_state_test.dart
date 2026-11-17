@@ -18,23 +18,31 @@ void main() {
     expect(SharingRestartVerdict.fromWire(null), isNull);
   });
 
-  test('source reasons are content facts only (no I/O-mixed reasons)', () {
-    expect(SharingRestartSourceReason.values.map((v) => v.wire).toSet(), {
-      'unsupported_source',
-      'source_community_absent',
-      'source_uuid_absent',
-      'source_malformed',
-      'auth_scope_inconsistent',
-    });
-    for (final mixed in [
-      'source_unreadable',
-      'auth_unreadable',
-      'source_changed',
-      'authority_required_but_absent',
-    ]) {
-      expect(SharingRestartSourceReason.fromWire(mixed), isNull, reason: mixed);
-    }
-  });
+  test(
+    'source reasons are recomputed facts only (no bundled or I/O-mixed reasons)',
+    () {
+      expect(SharingRestartSourceReason.values.map((v) => v.wire).toSet(), {
+        'source_community_absent',
+        'source_uuid_absent',
+        'auth_scope_inconsistent',
+        'bound_incarnation_mismatch',
+      });
+      for (final mixed in [
+        'source_unreadable',
+        'auth_unreadable',
+        'source_changed',
+        'authority_required_but_absent',
+        'source_malformed',
+        'unsupported_source',
+      ]) {
+        expect(
+          SharingRestartSourceReason.fromWire(mixed),
+          isNull,
+          reason: mixed,
+        );
+      }
+    },
+  );
 
   test('refusal wire values are the I0-3 closed list, unique', () {
     final wires = SharingRestartRefusal.values.map((v) => v.wire).toList();

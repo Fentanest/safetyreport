@@ -34,15 +34,21 @@ enum SharingRestartVerdict {
   }
 }
 
-/// [SharingRestartVerdict.sourceMismatchDuringRecovery]의 원천 내용 이유(I0-3 `sourceReason`).
-/// I/O와 형식이 섞인 이유(`source_unreadable`·`auth_unreadable`)와 진행 오류는 여기에 없다.
+/// [SharingRestartVerdict.sourceMismatchDuringRecovery]의 원천 사실(I0-3 `sourceReason`, 설계 v4.3 F-4).
+/// 모두 파일에서 **다시 계산한** 사실이다. 묶음 이유 문자열(`source_malformed`·native
+/// `unsupported_source`)과 I/O가 섞인 이유(`source_unreadable`·`auth_unreadable`)는 여기에 없다.
 enum SharingRestartSourceReason {
-  /// native: 공유 저장소의 D가 묶인 D와 다르다.
-  unsupportedSource('unsupported_source'),
+  /// community DB 파일이 없다(`control_recovery_source.dart:353-354`와 같은 사실).
   sourceCommunityAbsent('source_community_absent'),
+
+  /// community meta `db_incarnation` 행이 없다(읽기 성공·형식 정상에서).
   sourceUuidAbsent('source_uuid_absent'),
-  sourceMalformed('source_malformed'),
-  authScopeInconsistent('auth_scope_inconsistent');
+
+  /// auth authority의 `dbUuid`가 community `db_incarnation`과 다르다.
+  authScopeInconsistent('auth_scope_inconsistent'),
+
+  /// 남은 복구 계획의 `continuity.bound`(journal)가 community `db_incarnation`과 다르다.
+  boundIncarnationMismatch('bound_incarnation_mismatch');
 
   const SharingRestartSourceReason(this.wire);
   final String wire;
