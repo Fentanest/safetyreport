@@ -151,10 +151,16 @@ void main() {
       final plugin = File(
         'packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/AppFileStoragePlugin.kt',
       ).readAsStringSync();
+      // A missing call is -1, which would otherwise read as "before".
+      final attach = plugin.indexOf('override fun onAttachedToEngine');
+      final sweep = plugin.indexOf('StartupPartCleanup.process.ensure(app)');
+      expect(attach, greaterThanOrEqualTo(0));
+      expect(sweep, greaterThan(attach));
       expect(
-        plugin.indexOf('StartupPartCleanup.process.ensure(app)'),
-        lessThan(plugin.indexOf('channel.setMethodCallHandler')),
+        sweep,
+        lessThan(plugin.indexOf('MethodChannel(binding.binaryMessenger')),
       );
+      expect(sweep, lessThan(plugin.indexOf('channel.setMethodCallHandler')));
     },
   );
 
