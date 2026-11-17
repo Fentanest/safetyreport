@@ -118,6 +118,17 @@ void main() {
           .singleWhere((s) => s['id'] == 'case57-receipt-sources');
   final step57 = (supplement57['steps'] as List).cast<Map>().single;
   final faults57 = ((step57['args'] as Map)['faults'] as List).cast<String>();
+  // 사용자 결정 D315 (2026-11-17): these two product defects ship unfixed in 2.7.6. The tests, their expected
+  // values and constructions stay exactly as the contract asks and still FAIL when run; the label only marks the
+  // failure so the release gate can count it apart (no counting mechanism exists in this repo — see report).
+  const knownDefectD315 = {
+    'external_receipt_only_restored',
+    'old_prepared_backup_vs_activated',
+  };
+  String label57(String where, Iterable<String> faults) =>
+      faults.any(knownDefectD315.contains)
+      ? '$where KNOWN_DEFECT(D315: ${faults.where(knownDefectD315.contains).join(',')})'
+      : where;
 
   test('case57 supplement: assignment and action table match the contract', () {
     expect(supplement57['executor'], 'dart_native');
@@ -141,7 +152,11 @@ void main() {
       step57['action'] as String,
       (step57['args'] as Map).cast<String, dynamic>(),
     );
-    expectGolden(actual, step57['expect'] as Map, 'case57-receipt-sources');
+    expectGolden(
+      actual,
+      step57['expect'] as Map,
+      label57('case57-receipt-sources', faults57),
+    );
   }, timeout: const Timeout(Duration(minutes: 20)));
 
   for (final fault in faults57) {
@@ -150,7 +165,11 @@ void main() {
       final driver = AndroidRecoveryGoldenDriver();
       addTearDown(driver.dispose);
       final actual = await driver.receiptSourceVariant(fault);
-      expectGolden(actual, step57['expect'] as Map, 'case57 $fault');
+      expectGolden(
+        actual,
+        step57['expect'] as Map,
+        label57('case57 $fault', [fault]),
+      );
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
 
