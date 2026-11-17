@@ -100,6 +100,8 @@ internal object CampaignControl {
             val earlyQuarantine=NativeStorage.quarantineFiles(app,controlFile.path)
             if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
             if(!controlFile.exists() && listOf("-wal","-shm","-journal").any {File(controlFile.path+it).exists()})throw ControlError("Fault")
+            // TORN-WRITES: an uncommitted journal `.new` is gone before the capture below reads the journal names.
+            ControlRecoveryJournal(recoveryIo).discardUncommitted()
             // Read-only integrity verdict before any pin or open: a corrupt family is
             // refused without writing anything. A 0-byte main with empty/absent
             // sidecars is not corruption (D228 empty input); it skips the open check.
@@ -160,7 +162,13 @@ internal object CampaignControl {
                     fixed["native.control_valid_row"]=if(measuredVerdict=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT
                     NativeRecoveryAudit.fromStatuses(fixed)
                 }else preAudit
-                ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(finalAudit,measuredVerdict ?: preProbe.legacyRow))
+                try {ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(finalAudit,measuredVerdict ?: preProbe.legacyRow))}
+                catch(e:PinWriteFailed) {
+                    // TORN-WRITES: nothing reached the final name; a later call (or the next start) writes the pin
+                    // again. Never a sticky Fault, never an in-place write.
+                    try {closeForTest?.invoke(opened!!) ?: opened!!.close()}catch(_:Exception){throw ControlError("Fault")}
+                    bypassSticky=true;throw ControlError("StorageWait")
+                }
             }
             if(measuredVerdict=="v275_never_bound" && !(retained?.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained?.phase==RecoveryJournalPhase.APPROVED)) {
                 try {closeForTest?.invoke(opened!!) ?: opened!!.close()}catch(_:Exception){throw ControlError("Fault")}
@@ -171,7 +179,7 @@ internal object CampaignControl {
             com.fentanest.app_file_storage.ControlBootstrapIo.gate=ledger.bootstrapGate
             return ledger
         } catch(e:Exception) {
-            if(bypassSticky && e is ControlError && e.code=="BootstrapRequired")throw e
+            if(bypassSticky && e is ControlError && e.code in setOf("BootstrapRequired","StorageWait"))throw e
             failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)
         }
     }

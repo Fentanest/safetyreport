@@ -45,7 +45,8 @@ class ControlRecoveryJournalTest {
     }
     @Test fun partialNewOrChangedSourceOrUnauthorizedStageNeverPromotes() {
         val p=plan();val fresh=File(root,"campaign_control_recovery_v1.json.new")
-        fresh.writeText("{\"format\":1,");assertThrows(ControlError::class.java){journal.read()}
+        // TORN-WRITES: a strict prefix is an uncommitted write — never promoted (no base appears), removed.
+        fresh.writeText("{\"format\":1,");assertNull(journal.read());assertFalse(fresh.exists());assertFalse(File(root,"campaign_control_recovery_v1.json").exists())
         fresh.writeText(p.json().toString());File(root,p.stageBasename).writeText("");assertThrows(ControlError::class.java){journal.read()}
         File(root,p.stageBasename).delete();File(root,"campaign_control_v1.db").appendText("changed")
         assertThrows(ControlError::class.java){journal.read()};assertTrue(fresh.exists())
@@ -53,7 +54,8 @@ class ControlRecoveryJournalTest {
     @Test fun halfWriteAndActualOwnerLossFailWithoutTouchingOriginalFamily() {
         val p=plan();io.cutForTest={if(it=="journal_half_write")throw IOException("partial write")}
         assertThrows(IOException::class.java){journal.commit(p)};io.cutForTest=null
-        assertThrows(ControlError::class.java){journal.read()}
+        // TORN-WRITES: the half-written `.new` is an uncommitted write — no plan, removed (it used to end as a Fault).
+        assertNull(journal.read());assertFalse(File(root,"campaign_control_recovery_v1.json.new").exists())
         assertEquals("original-preserved-source",File(root,"campaign_control_v1.db").readText())
         assertTrue(File(root,"campaign_owner.lock").renameTo(File(root,"displaced-owner.lock")));File(root,"campaign_owner.lock").writeText("")
         assertThrows(IllegalStateException::class.java){journal.commit(p)}

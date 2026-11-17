@@ -75,6 +75,8 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         val pin:OriginAuditPin?
         var freshProbe:RecoveryProbeResult?=null
         try {
+            // TORN-WRITES: an uncommitted journal `.new` is gone before the capture below reads the journal names.
+            journal.discardUncommitted()
             val existing=originAudit.load()
             if(existing!=null) {pin=existing;originalAudit=existing.audit}
             else {
@@ -85,7 +87,11 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
                 else originAudit.store(OriginAuditPin(audit,probe.legacyRow))
                 originalAudit=pin?.audit ?: audit
             }
-        }catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.STORAGE_IO,mapControlError=false);return reply(session)}
+        }
+        // TORN-WRITES: a failed pin move left nothing at the final name; the next observe writes it again. Not a
+        // coordinator failure (that stays for the whole process).
+        catch(e:PinWriteFailed){throw ControlError("StorageWait")}
+        catch(e:Exception){failure=mapStorageFailure(e,RecoveryReason.STORAGE_IO,mapControlError=false);return reply(session)}
         if(published()!=null) {
             // An already published ordinary instance can only be observed, never rebuilt in this process.
             try {published()!!.recoveryLiveObservation();idle=true;blocksOrdinaryGet=false}
