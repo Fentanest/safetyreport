@@ -28,6 +28,8 @@ import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/wire.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/transfer_family.g.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:pointycastle/asn1.dart';
 import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -77,10 +79,11 @@ enum RecoveryGoldenGap {
   /// while `sharing-restart/request.json` is `requested` or unreadable. None of it is in this tree.
   restartNativePort,
 
-  /// D274 O2 (OWNER, `feat/d274-o2-owner-quarantine`): the channel methods `transferRestartEligibility`·
-  /// `transferRestartClaim`·`transferRestartBegin`·`transferSweepTemporaryCopies`, the `userRestart` manifest
-  /// route over `no_backup/`, evidence wire v2 (`userRestart`, `communityRows`) and
-  /// `completeUserRestart`/`controlOpenAllowed`. The OWNER channel of this tree has none of them.
+  /// D274 O2 (OWNER, `feat/d274-o2-owner-quarantine`). 44567e3c is merged here (restart channel methods,
+  /// `userRestart` route, `completeUserRestart`/`controlOpenAllowed`), but its `transferEvidence` reply still
+  /// carries `cRowMismatch`·`personalAccountChange` and no `communityRows.creationReceipt`, while the Dart parser
+  /// (R2 ea4edf0a, contract e30a1a52) accepts exactly the e30a1a52 key set: every evidence reply is rejected, so
+  /// the restart start's T2 is TransferUnresolved. The OWNER wire must follow e30a1a52 first.
   restartOwnerChannel,
 
   /// The recovery host maps `noBackupFilesDir` to the scenario directory but keeps Robolectric's own
@@ -2480,7 +2483,25 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
         'method': 'transferRestartEligibility',
         'args': <String, Object?>{},
       });
-      return _probe = 'transferRestartEligibility -> ${jsonEncode(reply)}';
+      // The evidence the restart start's T2 reads, parsed by the product's strict parser.
+      final evidence = await host.command({
+        'op': 'storage_call',
+        'method': 'transferEvidence',
+        'args': {'sharedFiles': transferSharedFiles},
+      });
+      final parsed = TransferEvidence.fromWire(
+        evidence,
+        expectedSharedFiles: transferSharedFiles,
+        sharedPrefsKeys: TransferRead.absent,
+        cRowMismatch: TransferRead.absent,
+        personalAccountChange: TransferRead.absent,
+      );
+      final rows = evidence?['communityRows'];
+      return _probe =
+          'transferRestartEligibility -> ${jsonEncode(reply)}; '
+          'transferEvidence keys ${(evidence?.keys.toList() ?? [])..sort((a, b) => '$a'.compareTo('$b'))}'
+          '${rows is Map ? ' communityRows keys ${rows.keys.toList()}' : ''}'
+          ' -> TransferEvidence.fromWire ${parsed == null ? 'REJECTED' : 'accepted'}';
     } finally {
       await host.close();
     }
