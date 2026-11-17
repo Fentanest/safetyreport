@@ -19,7 +19,16 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../community/auth/auth_control_adapters.dart'
+    show ControlRecoveryInstallationWait;
+import '../community/auth/recovery/control_recovery_source.dart'
+    show
+        ControlRecoveryRefused,
+        ControlRecoveryWaiting,
+        ControlRecoveryWaitKind;
 import '../community/community_store.dart';
+import '../community/sharing_recovery_texts.dart';
+import '../community/sharing_restart_service.dart';
 import 'app_prefs_keys.dart';
 import 'community_auth_config.dart';
 import 'community_auth_link.dart';
@@ -206,6 +215,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
   final Random? _random;
   final Duration _timeout;
 
+  /// D274 R2: a control-only recovery wait reached the startup (§1.2). The restart offer is judged here.
+  /// Null = the product service ([SharingRestartService.instance]). Tests inject.
+  final Future<void> Function()? _onControlRecoveryWait;
+
   final ValueNotifier<CommunityAuthState> state;
 
   CommunityAuthService({
@@ -218,7 +231,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
     Duration timeout = const Duration(seconds: 15),
     CommunityRefreshLock? refreshLock,
     AuthSessionTransitions? sessionTransitions,
+    Future<void> Function()? onControlRecoveryWait,
   }) : config = config ?? CommunityAuthConfig.fromEnvironment,
+       _onControlRecoveryWait = onControlRecoveryWait,
        _refreshLock = refreshLock ?? defaultCommunityRefreshLock,
        _sessionTransitions = sessionTransitions,
        _client = client,
@@ -733,15 +748,36 @@ class CommunityAuthService implements SharedScopeSessionReader {
         RuntimeDiagStage.observed,
         code: error.code,
       );
-      await _emitStartupWait(current, original, readIdentity);
+      await _emitStartupWait(current, original, readIdentity, wait: error);
     }
   }
+
+  /// D274 R2 (총괄 결정 Q3): the approved D273 text for a control-only recovery wait, or null for the generic
+  /// preparing notice. "앱을 완전히 종료한 뒤 다시 열어 주세요" only where a new process changes the answer:
+  /// native's plan continues in a new process (`nativePhase`, control_recovery_source.dart run()/_nativeOutcome)
+  /// or the engine's source lease is registered again (`engineLease`). A refusal is a source fact that reopening
+  /// does not change (`controlUnverifiableText`). An original obligation waiting for the user, or a native wait a
+  /// retry may already clear, keeps the generic notice (no promise about reopening).
+  @visibleForTesting
+  static String? controlRecoveryNotice(AuthFenceWait wait) => switch (wait) {
+    ControlRecoveryInstallationWait(outcome: ControlRecoveryRefused()) =>
+      controlUnverifiableText,
+    ControlRecoveryInstallationWait(
+      outcome: ControlRecoveryWaiting(
+        kind: ControlRecoveryWaitKind.nativePhase ||
+            ControlRecoveryWaitKind.engineLease,
+      ),
+    ) =>
+      controlRestartNeededText,
+    _ => null,
+  };
 
   Future<void> _emitStartupWait(
     bool Function() current,
     _StoredSession? original,
-    bool readIdentity,
-  ) async {
+    bool readIdentity, {
+    AuthFenceWait? wait,
+  }) async {
     if (!current()) return;
     _StoredSession? session;
     try {
@@ -767,9 +803,16 @@ class CommunityAuthService implements SharedScopeSessionReader {
       account: config.isConfigured ? session?.info : null,
       notice: isIosApp
           ? iosCommunityUnavailableMessage
-          : '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
+          : (wait == null ? null : controlRecoveryNotice(wait)) ??
+                '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
     );
     if (config.isConfigured) _watchInstallation();
+    // D274 §1.2: a control-only recovery that stopped may be a restart target; the service judges (read-only).
+    if (!isIosApp && wait is ControlRecoveryInstallationWait) {
+      unawaited(
+        (_onControlRecoveryWait ?? SharingRestartService.instance.evaluate)(),
+      );
+    }
   }
 
   void _emit(

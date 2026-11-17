@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../community/sharing_recovery_texts.dart';
 import '../community/sharing_restart_state.dart';
 
 /// 멈춘 공유 화면의 "공유 새로 시작" 안내 (D274-F2).
@@ -23,8 +24,7 @@ class SharingRestartNotice extends StatelessWidget {
       '공유를 새로 시작할까요? 휴대폰에 저장된 신고는 지우지 않아요. 이전 공유 기록은 따로 보관만 하고 다시 쓰지 않아요. 새로 시작하면 카카오로 다시 로그인하고 공유를 다시 시작해야 해요. 같은 카카오 계정으로 연결하면 서버에 이미 올라간 신고는 다시 올라가지 않아요.';
   static const _textC =
       '앱을 완전히 종료한 뒤 다시 열면 새로 시작돼요. 그다음 지도 탭에서 카카오로 로그인하고 공유를 다시 시작해 주세요.';
-  static const _textD =
-      "저장된 자료를 확인하지 못해 공유를 멈췄어요. 저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.";
+  static const _textD = controlUnverifiableText;
 
   Future<void> _askConfirm(BuildContext context) {
     return showDialog<void>(

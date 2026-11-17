@@ -48,8 +48,6 @@ Map<String, Object?> _evidence({
     'nativeWorkState': decisive,
   },
   'ledger': 'neverBound',
-  'cRowMismatch': 'absent',
-  'personalAccountChange': 'absent',
   'quarantine': quarantine,
   'sharedDbIncarnation': {
     'state': 'absent',
@@ -62,6 +60,7 @@ Map<String, Object?> _evidence({
     'authorityTable': null,
     'authority': null,
     'deletionPending': null,
+    'creationReceipt': null,
   },
 };
 
@@ -110,6 +109,7 @@ void main() {
     newId: () => _id,
     android: true,
     restartRequests: _noRestart(),
+    readPersonalChange: () async => TransferRead.absent,
   );
 
   test(
@@ -127,6 +127,7 @@ void main() {
         android: true,
         secure: const _MisreadingSecure(),
         restartRequests: _noRestart(),
+        readPersonalChange: () async => TransferRead.absent,
       ).run();
       expect(
         out.failure,

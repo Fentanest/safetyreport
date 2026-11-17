@@ -1,3 +1,5 @@
+import '../community/sharing_restart_service.dart';
+import '../community/sharing_restart_state.dart';
 import '../community/sharing/sharing_status.dart';
 import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -6,6 +8,7 @@ import '../community/gate/community_gate.dart';
 import '../providers/report_provider.dart';
 import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
+import 'sharing_restart_notice.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
@@ -264,7 +267,11 @@ class CommunityUploadPanelHost extends StatefulWidget {
     required this.sharing,
     this.loader = loadCommunityPanelData,
     this.recover,
+    this.restart,
   });
+
+  /// D274 공유 새로 시작. 비우면 제품 서비스([SharingRestartService.instance]). 시험이 넣는다.
+  final SharingRestartService? restart;
 
   final CommunityServerUploadClient? serverClient;
   final UploadPanelSharing sharing;
@@ -288,9 +295,13 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   String? _notice;
   Timer? _refresh;
 
+  SharingRestartService get _restart =>
+      widget.restart ?? SharingRestartService.instance;
+
   @override
   void initState() {
     super.initState();
+    _restart.loadStartup();
     RawBackfillRuntime.changed.addListener(_onBackfillChanged);
     _reload();
   }
@@ -391,20 +402,6 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
                 "문제가 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
           );
           return;
-        case CommunityRecoveryControlRestartNeeded():
-          setState(
-            () => _notice =
-                '공유를 다시 준비하지 못했어요. 앱을 완전히 종료한 뒤 다시 열어 주세요. '
-                '휴대폰에 저장된 신고는 지우지 마세요.',
-          );
-          return;
-        case CommunityRecoveryControlUnverifiable():
-          setState(
-            () => _notice =
-                '저장된 자료를 확인하지 못해 공유를 멈췄어요. 저장된 신고는 그대로예요. '
-                "앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.",
-          );
-          return;
       }
     }
     switch (_sharing) {
@@ -480,6 +477,16 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     if (data == null) return const SizedBox.shrink();
     return Column(
       children: [
+        // D274: 멈춘 공유의 "공유 새로 시작" 안내(상태가 없으면 아무것도 그리지 않는다).
+        ValueListenableBuilder<CommunityRestartState?>(
+          valueListenable: _restart.state,
+          builder: (context, restart, _) => restart == null
+              ? const SizedBox.shrink()
+              : SharingRestartNotice(
+                  state: restart,
+                  onConfirmRestart: _restart.confirm,
+                ),
+        ),
         if (!data.clientMode) const OwnershipUploadCardHost(),
         CommunityUploadPanel(
           data: data,

@@ -10,8 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/community_auth_config.dart';
 import '../services/file_storage.dart' show TransferQuarantinePending;
-import '../services/transfer_intake_runner.dart'
-    show SharingRestartStepFailure;
+import '../services/transfer_intake_runner.dart' show SharingRestartStepFailure;
 import 'backfill_progress.dart';
 import 'cloud_availability.dart';
 import 'community_store.dart';
@@ -42,16 +41,6 @@ final class CommunityStoreStillUnavailable extends CommunityRecovery {
 /// 회복이므로 이 결과가 아니라 이어서 조립한다.
 final class CommunityRecoveryGateStorePresent extends CommunityRecovery {
   const CommunityRecoveryGateStorePresent();
-}
-
-/// 공유 기록을 이번 실행에서 다시 준비하지 못했고, 앱을 완전히 종료한 뒤 다시 열어야 이어지는 상태.
-final class CommunityRecoveryControlRestartNeeded extends CommunityRecovery {
-  const CommunityRecoveryControlRestartNeeded();
-}
-
-/// 다시 열어도 저장된 자료를 확인하지 못해 공유를 멈춘 상태.
-final class CommunityRecoveryControlUnverifiable extends CommunityRecovery {
-  const CommunityRecoveryControlUnverifiable();
 }
 
 abstract final class CommunityAssembly {
