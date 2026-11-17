@@ -13,6 +13,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -412,6 +414,18 @@ void main() {
         }),
         KakaoUnlinkAnswer.badRequest,
       );
+      // 기다리라는 시간: 이 함수의 429·503 만. 앱이 서버 대기 중에 만들어 준 거절은 아니다.
+      bool wait(int status, String body) =>
+          KakaoUnlinkSignal.carriesOwnWait(status, body);
+      expect(wait(429, '{"error":{"code":"rate_limited"}}'), isTrue);
+      expect(wait(503, '{"error":{"code":"busy"}}'), isTrue);
+      expect(wait(503, 'gateway'), isTrue);
+      expect(
+        wait(503, '{"error":{"code":"cloud_cooldown","retryable":true}}'),
+        isFalse,
+      );
+      expect(wait(200, '{"protocol":1,"unlinked":false}'), isFalse);
+      expect(wait(401, '{"error":{"code":"auth_required"}}'), isFalse);
       for (final status in [403, 404, 405, 408, 429, 500, 502, 503]) {
         expect(
           c(status, {'protocol': 1, 'unlinked': true}),
@@ -420,6 +434,179 @@ void main() {
         );
       }
     });
+  });
+
+  group('errors are not turned into "no answer"', () {
+    CommunityAccountClient throwing(Object error) => CommunityAccountClient(
+      supabaseUrl: testAuthConfig().supabaseUrl,
+      publishableKey: testAuthConfig().publishableKey,
+      client: MockClient((_) async => throw error),
+    );
+
+    test('where each error goes', () async {
+      // 서버에 닿지 못함 → 답 없음.
+      for (final error in <Object>[
+        TimeoutException('slow'),
+        const SocketException('down'),
+        const HandshakeException('tls'),
+        http.ClientException('reset'),
+      ]) {
+        final reply = await throwing(error).kakaoUnlinkCheck(accessToken: 't');
+        expect(reply.answer, KakaoUnlinkAnswer.noAnswer, reason: '$error');
+      }
+      // 앱 안쪽 실패 → 종류를 가려 던진다.
+      Future<KakaoUnlinkCheckFault> fault(Future<Object?> call) async {
+        try {
+          await call;
+        } on KakaoUnlinkCheckFault catch (f) {
+          return f;
+        }
+        fail('expected a fault');
+      }
+
+      var f = await fault(
+        throwing(
+          const V3Failure('context_mismatch', retryable: false),
+        ).kakaoUnlinkCheck(accessToken: 't'),
+      );
+      expect((f.kind, f.detail), ('egressRefused', 'context_mismatch'));
+      f = await fault(
+        throwing(StateError('boom')).kakaoUnlinkCheck(accessToken: 't'),
+      );
+      expect((f.kind, f.detail), ('internalError', 'StateError'));
+      f = await fault(
+        throwing(StateError('unused')).kakaoUnlinkCheck(
+          accessToken: 't',
+          userId: _oldUser,
+          connectionSecret: _secret,
+        ),
+      );
+      expect((f.kind, f.detail), ('internalError', 'proof'));
+      f = await fault(throwing(StateError('unused')).kakaoUnlinkCheck());
+      expect((f.kind, f.detail), ('internalError', 'proof'));
+      expect(
+        f.toString(),
+        isNot(anyOf(contains(_secret), contains(_oldUser))),
+      );
+    });
+
+    test('an internal failure is recorded apart from "no answer": sharing and '
+        'slot kept, the check goes on, asked once per check', () async {
+      final gate = await sharingPhone();
+      signal.answer = (_) async => throw StateError('boom');
+      await refuseOldToken();
+      final before = signal.requests.length;
+      await gate.refreshNow(silent: true);
+      await quiesce(gate, rounds: 2);
+      expect(gate.kakaoUnlinkFault, isNotNull);
+      expect(gate.kakaoUnlinkFault!.kind, 'internalError');
+      expect(signal.requests.length, greaterThan(before));
+      expect((await probe())!['stage'], 'ask');
+      await expectSharingKept();
+      expect(
+        gate.state.state,
+        'kakao_reauth_required',
+        reason: 'the rest of the check still ran',
+      );
+      expect(gate.kakaoUnlinkNoticePending, isFalse);
+      // 서버가 답하면 그 기록은 사라지고 그 답을 따른다.
+      signal.yes();
+      await quiesce(gate);
+      expect(gate.kakaoUnlinkFault, isNull);
+      await expectSharingOff(gate);
+    });
+  });
+
+  group('waits', () {
+    late DateTime cloudNow;
+    setUp(() {
+      cloudNow = DateTime.now();
+      CloudAvailability.shared = CloudAvailability(
+        store,
+        testAuthConfig().supabaseUrl,
+        now: () => cloudNow,
+      );
+    });
+    tearDown(() => CloudAvailability.shared = null);
+
+    test('while the whole server is in a wait (maintenance), nothing is asked '
+        'and the slot stays; asked once the wait is over', () async {
+      await sharingPhone();
+      // 게이트가 없는 동안 칸이 생기고 서버 대기가 시작된 뒤에 앱이 다시 뜬다
+      // (묻기와 대기 시작이 겹치지 않게 순서를 고정한다).
+      await restart();
+      signal.yes();
+      await refuseOldToken();
+      // 다른 요청이 받은 서버 지시(503, 10분).
+      await CloudAvailability.shared!.failed(
+        statusCode: 503,
+        retryAfterSeconds: 600,
+      );
+      expect(await CloudAvailability.shared!.coolingDown(), isTrue);
+      final gate = newGate();
+      await quiesce(gate, rounds: 3);
+      expect(signal.requests, isEmpty);
+      expect(
+        gate.kakaoUnlinkHeldBy,
+        'cloudWait',
+        reason: 'the gate itself held back; it did not try and get refused',
+      );
+      expect((await probe())!['stage'], 'ask');
+      await expectSharingKept();
+
+      cloudNow = cloudNow.add(const Duration(hours: 2));
+      expect(await CloudAvailability.shared!.coolingDown(), isFalse);
+      await quiesce(gate);
+      expect(signal.requests.length, 1);
+      expect(
+        await store.meta(CommunityGate.kakaoUnlinkRetryAtKey),
+        isNull,
+        reason: 'the app-made refusal during the server wait is not this '
+            "function's own wait",
+      );
+      await expectSharingOff(gate);
+    });
+
+    for (final status in [429, 503]) {
+      test('the signal function\'s own $status + Retry-After: asking waits that '
+          'long, other community requests are not put on hold', () async {
+        final gate = await sharingPhone();
+        signal.answer = (_) async => http.Response(
+          '{"error":{"code":"rate_limited"}}',
+          status,
+          headers: {'retry-after': '600'},
+        );
+        await refuseOldToken();
+        await quiesce(gate, rounds: 3);
+        expect(signal.requests.length, 1, reason: 'Retry-After is followed');
+        expect(
+          await CloudAvailability.shared!.coolingDown(),
+          isFalse,
+          reason: 'uploads and status reads are not paused by this limit',
+        );
+        // 값으로: 그 직후의 상태 확인 요청이 실제로 서버에 닿는다(대기 거절이 아니다).
+        final statusBefore = server.statusCalls;
+        await server.accountClient().status(accessToken: 'any');
+        expect(server.statusCalls, statusBefore + 1);
+        expect(await CloudAvailability.shared!.consecutiveFailures(), 0);
+        expect((await probe())!['stage'], 'ask');
+        await expectSharingKept();
+
+        // 대기는 받은 때부터 600초다(시험이 걸린 시간만큼 여유를 둔다).
+        gate.kakaoUnlinkNow = () =>
+            DateTime.now().add(const Duration(seconds: 300));
+        await quiesce(gate, rounds: 2);
+        expect(signal.requests.length, 1);
+        expect(gate.kakaoUnlinkHeldBy, 'retryWait');
+
+        signal.yes();
+        gate.kakaoUnlinkNow = () =>
+            DateTime.now().add(const Duration(seconds: 601));
+        await quiesce(gate);
+        expect(signal.requests.length, 2);
+        await expectSharingOff(gate);
+      });
+    }
   });
 
   group('token saved at the invalid-grant spot', () {

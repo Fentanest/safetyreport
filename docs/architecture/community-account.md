@@ -113,6 +113,8 @@ HTTP 401이면서 분류 결과가 `server_error`인 경우(본문에 오류 코
   - 토큰이 없는 폰은 저장 세션 `user_id` + `community_connection_v1`의 `connection_secret`(같은 서버에 등록한 것만)으로 묻는다. "아니오"는 저장하지 않고 물은 때만 커뮤니티 DB meta `kakao_unlink_asked`에 적어 하루 뒤 다시 묻는다.
   - 적용(`stopSharingAfterKakaoUnlink`)은 로컬 정리를 계정 변경 줄 **밖**에서 먼저 한다. `CommunityReset.complete`의 `stopWork`가 작업 세대를 올리고 문맥을 지우므로 줄 안에서 하면 그 줄의 `AccountChangeGuard.check()`가 늘 실패한다. 세션 끊기(`retireKakaoUnlinkedSession`)만 줄 안에서 하고, 저장 세션이 칸의 세션이 아니거나 로그인이 진행 중이면 `beforeBegin`에서 멈춘다(미완 전환이 남지 않는다). `disconnect()`는 쓰지 않는다(로그인 후보를 버리고 누구 세션이든 지운다).
   - 로그인 확정(`confirmCandidate`)은 진행 중인 적용이 끝날 때까지 기다린다.
+  - 묻기 전에 대기를 본다: 서버 전체 대기(`CloudAvailability.coolingDown`) 중이면 묻지 않고, 신호 함수가 429·503에 준 `Retry-After`(커뮤니티 DB meta `kakao_unlink_retry_at`)가 남아 있어도 묻지 않는다. 칸은 그대로다. 신호 함수의 429·503은 공용 대기에 적지 않는다(`RoutePolicy.keepsOwnWait` — 그 함수만의 한도라 업로드·상태 확인을 멈출 이유가 아니다).
+  - 묻기의 오류: 시간 초과·네트워크만 "답 없음"이다. 공통 전송 경로의 거절과 내부 오류는 `KakaoUnlinkCheckFault`(`egressRefused`·`internalError`)로 올라가 진단에 따로 남고(`CommunityGate.kakaoUnlinkFault`), 공유·칸은 건드리지 않는다.
   단, 그 사이 다른 isolate 가 이미 회전했으면(저장값이 바뀜) 재로그인 상태로 바꾸지 않는다.
 - 네트워크·5xx·429 → 세션 유지. access 가 아직 유효하면 그대로 주고, 만료됐으면 `temporarilyUnavailable`.
 - 백그라운드 isolate(예: workmanager)에서도 보안 저장소를 읽어 쓸 수 있다. single-flight 는 isolate 안에서만 유효하므로

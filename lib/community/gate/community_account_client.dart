@@ -5,6 +5,9 @@ import '../ownership/support_summary.dart';
 import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
 import 'dart:async';
+import 'dart:io' show IOException;
+import '../cloud_availability.dart' show retryAfter;
+import '../v3/client.dart' show V3Failure;
 import '../ownership/egress_http.dart';
 import '../ownership/send_coordinator.dart';
 import 'dart:convert';
@@ -306,14 +309,20 @@ class CommunityAccountClient {
   /// D290 신호 함수에 묻는다(`community-account` 가 아닌 별도 함수, 계약은
   /// [KakaoUnlinkSignal]). [accessToken] 이 있으면 토큰 증명, 없으면 [userId] 와
   /// [connectionSecret] 의 연결 증명이다(Authorization 헤더 없음).
-  /// 네트워크·시간 초과·전송 거절은 서버의 답이 아니므로 [KakaoUnlinkAnswer.noAnswer] 다.
-  Future<KakaoUnlinkAnswer> kakaoUnlinkCheck({
+  ///
+  /// 오류가 가는 곳:
+  /// - 시간 초과, 네트워크(소켓·TLS·`http.ClientException`): 서버에 닿지 못했다 →
+  ///   [KakaoUnlinkAnswer.noAnswer].
+  /// - 공통 전송 경로의 거절([V3Failure]): [KakaoUnlinkCheckFault] `egressRefused`.
+  /// - 그 밖(인자·등록 안 된 경로·예상 못 한 예외): [KakaoUnlinkCheckFault] `internalError`.
+  /// 뒤의 둘은 "답 없음"으로 바꾸지 않고 던진다. 호출자는 기록하되 공유를 건드리지 않는다.
+  Future<KakaoUnlinkReply> kakaoUnlinkCheck({
     String? accessToken,
     String? userId,
     String? connectionSecret,
   }) async {
     if ((accessToken == null) == (userId == null || connectionSecret == null)) {
-      throw ArgumentError('exactly one proof');
+      throw const KakaoUnlinkCheckFault('internalError', detail: 'proof');
     }
     final owned = _open();
     try {
@@ -336,12 +345,26 @@ class CommunityAccountClient {
           anonymous: accessToken == null,
         ),
       );
-      return KakaoUnlinkSignal.classify(
-        res.statusCode,
-        utf8.decode(res.bodyBytes, allowMalformed: true),
+      final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+      return KakaoUnlinkReply(
+        KakaoUnlinkSignal.classify(res.statusCode, text),
+        retryAfterSeconds: KakaoUnlinkSignal.carriesOwnWait(res.statusCode, text)
+            ? retryAfter(res.headers['retry-after'], DateTime.now())
+            : null,
       );
-    } catch (_) {
-      return KakaoUnlinkAnswer.noAnswer;
+    } on TimeoutException {
+      return const KakaoUnlinkReply(KakaoUnlinkAnswer.noAnswer);
+    } on IOException {
+      return const KakaoUnlinkReply(KakaoUnlinkAnswer.noAnswer);
+    } on http.ClientException {
+      return const KakaoUnlinkReply(KakaoUnlinkAnswer.noAnswer);
+    } on V3Failure catch (refused) {
+      throw KakaoUnlinkCheckFault('egressRefused', detail: refused.code);
+    } catch (error) {
+      throw KakaoUnlinkCheckFault(
+        'internalError',
+        detail: error.runtimeType.toString(),
+      );
     } finally {
       if (_client == null) owned.close();
     }

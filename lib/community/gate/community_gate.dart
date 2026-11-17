@@ -1022,6 +1022,65 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }),
   );
 
+  /// 신호 함수가 기다리라고 한 때(429·503 의 Retry-After)까지의 시각(커뮤니티 DB meta, ms).
+  static const kakaoUnlinkRetryAtKey = 'kakao_unlink_retry_at';
+
+  KakaoUnlinkCheckFault? _kakaoUnlinkFault;
+
+  /// 마지막 묻기가 앱 안쪽 실패로 끝났으면 그 실패(서버의 답이 아니다). 다음에 답을 받으면 null.
+  KakaoUnlinkCheckFault? get kakaoUnlinkFault => _kakaoUnlinkFault;
+
+  /// 지금 물어도 되는가: 서버 전체 대기(점검·요청 과다) 중이거나 신호 함수가 기다리라고
+  /// 한 시간 안이면 묻지 않는다. 칸은 그대로다(답 없음과 같다).
+  Future<bool> _kakaoUnlinkMayAskNow(CommunityStore store, String proof) async {
+    _kakaoUnlinkHeldBy = null;
+    if (await CloudAvailability.shared?.coolingDown() ?? false) {
+      _kakaoUnlinkHeldBy = 'cloudWait';
+    } else {
+      final until = int.tryParse(await store.meta(kakaoUnlinkRetryAtKey) ?? '');
+      if (until != null && until > kakaoUnlinkNow().millisecondsSinceEpoch) {
+        _kakaoUnlinkHeldBy = 'retryWait';
+      }
+    }
+    final held = _kakaoUnlinkHeldBy;
+    if (held == null) return true;
+    _kakaoUnlinkDiag(proof, held);
+    return false;
+  }
+
+  String? _kakaoUnlinkHeldBy;
+
+  /// 마지막 확인이 대기 때문에 묻지 않았으면 그 이유: `cloudWait`(서버 전체 대기) 또는
+  /// `retryWait`(신호 함수가 기다리라고 한 시간). 물었으면 null.
+  String? get kakaoUnlinkHeldBy => _kakaoUnlinkHeldBy;
+
+  /// 한 번 묻는다. 앱 안쪽 실패([KakaoUnlinkCheckFault])는 "답 없음"으로 바꾸지 않고
+  /// 따로 기록해 드러낸다. 그래도 끊김의 근거가 아니므로 null(끄지 않음·칸 유지)이다.
+  Future<KakaoUnlinkAnswer?> _kakaoUnlinkAskOnce(
+    CommunityStore store,
+    String proof,
+    Future<KakaoUnlinkReply> Function() ask,
+  ) async {
+    final KakaoUnlinkReply reply;
+    try {
+      reply = await ask();
+    } on KakaoUnlinkCheckFault catch (fault) {
+      _kakaoUnlinkFault = fault;
+      _kakaoUnlinkDiag(proof, fault.kind);
+      return null;
+    }
+    _kakaoUnlinkFault = null;
+    final wait = reply.retryAfterSeconds;
+    if (wait != null && wait > 0) {
+      await store.setMeta(
+        kakaoUnlinkRetryAtKey,
+        '${kakaoUnlinkNow().millisecondsSinceEpoch + (wait * 1000).ceil()}',
+      );
+    }
+    _kakaoUnlinkDiag(proof, reply.answer.name);
+    return reply.answer;
+  }
+
   void _kakaoUnlinkDiag(String proof, String result) => RuntimeDiagnostics.emit(
     RuntimeDiagEvent.authRecovery,
     RuntimeDiagStage.result,
@@ -1093,11 +1152,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       )) {
         return false;
       }
+      if (!await _kakaoUnlinkMayAskNow(askStore, 'kakao_unlink_token')) {
+        return false;
+      }
       once.asked = true;
-      final answer = await _client().kakaoUnlinkCheck(
-        accessToken: probe.accessToken!,
+      final token = probe.accessToken!;
+      final answer = await _kakaoUnlinkAskOnce(
+        askStore,
+        'kakao_unlink_token',
+        () => _client().kakaoUnlinkCheck(accessToken: token),
       );
-      _kakaoUnlinkDiag('kakao_unlink_token', answer.name);
       switch (answer) {
         case KakaoUnlinkAnswer.unlinked:
           return _applyKakaoUnlink(
@@ -1121,6 +1185,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             probe.loginInstance,
           );
         case KakaoUnlinkAnswer.noAnswer:
+        case null:
           break;
       }
       return false;
@@ -1155,12 +1220,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     )) {
       return false;
     }
+    if (!await _kakaoUnlinkMayAskNow(askStore, 'kakao_unlink_connection')) {
+      return false;
+    }
     once.asked = true;
-    final answer = await _client().kakaoUnlinkCheck(
-      userId: session.userId,
-      connectionSecret: secret,
+    final answer = await _kakaoUnlinkAskOnce(
+      askStore,
+      'kakao_unlink_connection',
+      () => _client().kakaoUnlinkCheck(
+        userId: session.userId,
+        connectionSecret: secret,
+      ),
     );
-    _kakaoUnlinkDiag('kakao_unlink_connection', answer.name);
     switch (answer) {
       case KakaoUnlinkAnswer.unlinked:
         return _applyKakaoUnlink(
@@ -1176,6 +1247,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           session.loginInstance,
         );
       case KakaoUnlinkAnswer.noAnswer:
+      case null:
         break;
     }
     return false;

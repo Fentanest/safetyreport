@@ -25,6 +25,29 @@ enum KakaoUnlinkAnswer {
   noAnswer,
 }
 
+/// 신호 함수의 답과, 서버가 기다리라고 한 시간(429·503 의 `Retry-After`, 초).
+class KakaoUnlinkReply {
+  const KakaoUnlinkReply(this.answer, {this.retryAfterSeconds});
+  final KakaoUnlinkAnswer answer;
+  final double? retryAfterSeconds;
+}
+
+/// 묻지 못했다 — 서버의 답도 네트워크 장애도 아닌, 앱 안쪽의 실패다.
+/// "답 없음"으로 바꾸지 않는다(끝없는 다시 묻기로 보이면 결함이 숨는다).
+/// 그래도 끊김의 근거는 아니므로 공유를 끄거나 칸을 지우는 데 쓰지 않는다.
+class KakaoUnlinkCheckFault implements Exception {
+  const KakaoUnlinkCheckFault(this.kind, {this.detail});
+
+  /// `egressRefused`: 공통 전송 경로가 보내기 전에 거절했다.
+  /// `internalError`: 그 밖의 앱 내부 오류(인자·경로 등록·예상 못 한 예외).
+  final String kind;
+
+  /// 전송 경로의 거절 코드나 오류 종류 이름. 토큰·비밀·사용자 id 는 넣지 않는다.
+  final String? detail;
+  @override
+  String toString() => 'KakaoUnlinkCheckFault($kind, $detail)';
+}
+
 abstract final class KakaoUnlinkSignal {
   static const route = 'community-kakao-unlink-check';
 
@@ -54,6 +77,20 @@ abstract final class KakaoUnlinkSignal {
     required String userId,
     required String connectionSecret,
   }) => _uuid.hasMatch(userId) && _secret.hasMatch(connectionSecret);
+
+  /// 서버가 이 함수에 대해 기다리라고 한 시간이 있는 응답인가: 429·503 이고, 앱의 공통
+  /// 전송 경로가 서버 대기 중이라 보내지 않고 만들어 준 거절(`cloud_cooldown`)이 아니다.
+  /// (그 거절은 서버 전체 대기가 이미 맡고 있다. 이 함수의 대기로 또 적지 않는다.)
+  static bool carriesOwnWait(int status, String body) {
+    if (status != 429 && status != 503) return false;
+    try {
+      final json = jsonDecode(body);
+      final error = json is Map ? json['error'] : null;
+      return !(error is Map && error['code'] == 'cloud_cooldown');
+    } catch (_) {
+      return true;
+    }
+  }
 
   /// 응답 분류. 모양이 조금이라도 다르면 답으로 치지 않는다.
   static KakaoUnlinkAnswer classify(int status, String body) {
