@@ -56,6 +56,7 @@ final class ControlV2GoldenNotImplemented implements Exception {
   @override
   String toString() =>
       'NOT_IMPLEMENTED($action: ${[reason, ...alsoWaitsFor].map((g) => g.name).join('+')}'
+      ' — waits for: ${[reason, ...alsoWaitsFor].map((g) => recoveryGoldenGapWaitsFor[g]).join(' / ')}'
       '${evidence == null ? '' : '; measured: $evidence'})';
 }
 
@@ -64,10 +65,11 @@ enum RecoveryGoldenGap {
   /// Native still refuses sourceVerified(verified_control_only) / has no recovery gate status (K1a/K1b).
   nativeRecoveryPath,
 
-  /// Needs the plan's U2 user decision (case 50 second step: no supported original exchange workflow).
-  userDecisionU2,
-
-  /// The FLOW typed states/screens (F1, approved texts D273) are not in this tree.
+  /// The case 54 handler is not written: its steps ask for FLOW typed recovery phases (recovering before the
+  /// checks, recovered after both commits) and the unselected personal entry points (main, runPersonal,
+  /// notification, background open race). This tree maps recovery waits/refusals to approved texts (F1, R2
+  /// `903500d8`) but has no typed recovering/recovered FLOW phase to observe; whether a handler can be written
+  /// over what is here is not yet checked.
   flowTypedStates,
 
   /// No actual original-source construction for this variant yet (never imitated).
@@ -100,6 +102,26 @@ enum RecoveryGoldenGap {
   /// server_completed). Without it the step is NOT_RUN by contract (case 61 evidenceBoundary).
   localServerStack,
 }
+
+/// What each gap waits for, in the NOT_IMPLEMENTED failure message (one line each).
+const recoveryGoldenGapWaitsFor = <RecoveryGoldenGap, String>{
+  RecoveryGoldenGap.nativeRecoveryPath:
+      'native sourceVerified(verified_control_only) / recovery gate status (K1a/K1b)',
+  RecoveryGoldenGap.flowTypedStates:
+      'case 54 handler over FLOW typed recovering/recovered phases and the unselected personal entry points '
+      '(D2+ follow-up; typed phase not found in this tree)',
+  RecoveryGoldenGap.actualSourceConstruction:
+      'an actual-source construction of this variant (never imitated); reason given per variant',
+  RecoveryGoldenGap.restartNativePort:
+      'R1 native (feat/case48-recovery-cuts): RestartControlPortImpl, ControlFamilyVerdict, readFailure, '
+      'claimColdOwner, V4-3 StorageWait',
+  RecoveryGoldenGap.restartHostLayout:
+      'K1 host fixture ControlRecoveryNativeHost.kt: data root/cache at the scenario directory, restart-step cut seams',
+  RecoveryGoldenGap.hostDecisiveReader:
+      'K1 host fixture ControlRecoveryNativeHost.kt: TransferDecisiveEvidence.install() (CommunityAttestationPlugin.kt:55)',
+  RecoveryGoldenGap.localServerStack:
+      'local server stack (takeover registration, central deletion, manifest → server_completed)',
+};
 
 /// Every action of the android dart_native recovery cases 46–56 and how this driver answers it. The skeleton
 /// test checks this table against golden-transitions.json so a contract action cannot silently go missing.
@@ -2490,7 +2512,6 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
         expectedSharedFiles: transferSharedFiles,
         sharedPrefsKeys: TransferRead.absent,
         cRowMismatch: TransferRead.absent,
-        personalAccountChange: TransferRead.absent,
       );
       final rows = evidence?['communityRows'];
       return _probe =

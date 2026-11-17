@@ -1,7 +1,8 @@
 // D221 D2 (RECOVERY-PLAN v2 §3.2): the android `dart_native` golden cases 46–56 of the control-only recovery,
 // executed through product entry points on the actual recovery host (AndroidRecoveryGoldenDriver).
 // Same convention as the int14 runner (dart_optlink_control_integration.dart): one test per case named
-// `caseNN <scenario>`; a step with no actual executor is markTestSkipped('NOT_IMPLEMENTED: …') with the missing
+// `caseNN <scenario>`; a step with no actual executor FAILS as NOT_IMPLEMENTED (총괄 결정 2026-11-17: never a skip or a
+// pass, everything passes before release) with what it waits for and the missing
 // piece named, after every earlier step of that case was asserted — a skip is never a PASS. Unlike int14, every
 // expected value is read from contracts/campaign-control-v2/golden-transitions.json and compared here; the
 // driver never sees it. Without the host the cases report NOT_RUN.
@@ -83,8 +84,7 @@ void main() {
             (step['args'] as Map).cast<String, dynamic>(),
           );
         } on ControlV2GoldenNotImplemented catch (gap) {
-          markTestSkipped('NOT_IMPLEMENTED: $gap');
-          return;
+          fail('$gap');
         }
         expectGolden(actual, step['expect'] as Map, 'case$id $action');
       }
@@ -166,11 +166,10 @@ void main() {
       try {
         actual = await driver.sourceFaultVariant(fault);
       } on ControlV2GoldenNotImplemented catch (gap) {
-        markTestSkipped(
-          'NOT_IMPLEMENTED: $gap — '
+        fail(
+          '$gap — '
           '${AndroidRecoveryGoldenDriver.unsupportedSourceFaults[fault]}',
         );
-        return;
       }
       final want = Map.of(matrix['expect'] as Map)
         ..remove('testedVariantCount');
@@ -191,11 +190,10 @@ void main() {
       try {
         actual = await driver.sourceChangeVariant(fault);
       } on ControlV2GoldenNotImplemented catch (gap) {
-        markTestSkipped(
-          'NOT_IMPLEMENTED: $gap — '
+        fail(
+          '$gap — '
           '${AndroidRecoveryGoldenDriver.unsupportedSourceChanges[fault]}',
         );
-        return;
       }
       expectGolden(actual, change['expect'] as Map, 'case56 $fault');
       if (fault == 'crash_between_approval_commits') {
