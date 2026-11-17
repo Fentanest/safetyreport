@@ -38,7 +38,7 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     sink: sink,
     origin: base,
     publicKey: publicKey,
-    readiness: gate?.readiness,
+    readiness: gate?.sendReadiness,
     fenceKey: gate?.dbNamespace,
     budget: budget ?? _zoneBudget(),
     clock: clock,

@@ -1,3 +1,4 @@
+import '../community/auth/fence_facts.dart';
 import 'dart:async';
 import '../community/ownership/admission.dart';
 import '../community/auth/authorized_sql.dart' show AuthSessionReader;
@@ -105,6 +106,10 @@ final class SyncSqlParticipation {
     _SyncOwner owner,
     Future<T> Function() sqlOnly,
   ) async {
+    // Kept (S3 reverted here): this pre-check is runSql's own contract — any
+    // participant body is refused on a changed scope before it runs, even one
+    // that does not re-check inside its transaction
+    // (sync_sql_participation_test "scope change rejects participation…").
     await SyncOperationAdmission._requireParticipationScope(owner, this, null);
     // 여기부터 실행 시작까지 await이 없다 — 같은 isolate에서 원자적이다.
     // 봉쇄 뒤의 신규 참가는 막고, slot 등록을 callback 시작보다 먼저 둔다.
@@ -302,9 +307,8 @@ class SyncOperationAdmission {
     if (cancelled) throw StateError('sync_cancelled');
     if (executor == null) await owner.validateScope?.call();
     if (owner.context != null) {
-      final ctx = await (executor ?? owner.store!.db).query(
-        'context',
-        where: "id=1 AND state='active'",
+      final ctx = await FenceFacts.activeContextRows(
+        executor ?? owner.store!.db,
       );
       // 게이트의 일시 비활성화(poll 의 503·쿨다운)는 동기화를 끊지 않는다 — 그 처리는 capture 의 offline 경로에 맡긴다.
       // 식별 필드가 다를 때와 work_generation 변경만 실패로 본다.
@@ -331,8 +335,7 @@ class SyncOperationAdmission {
     }
     if (owner.accessRevision != null) {
       final currentRevision =
-          await owner.store!.meta('access_denial_revision_v1', executor) ??
-          '0';
+          await owner.store!.meta('access_denial_revision_v1', executor) ?? '0';
       if (currentRevision != owner.accessRevision) {
         var endsRun = true;
         if (owner.personalOnly) {
@@ -358,10 +361,11 @@ class SyncOperationAdmission {
       owner.lost = true;
       throw StateError('sync_generation_changed');
     }
-    final rows = await (executor ?? owner.store!.db).query(
-      'leases',
-      where: 'name=? AND owner=? AND until>?',
-      whereArgs: ['personal_sync', owner.leaseId, isoUtc(DateTime.now())],
+    final rows = await FenceFacts.leasesOwnedUntilAfter(
+      executor ?? owner.store!.db,
+      'personal_sync',
+      owner.leaseId,
+      isoUtc(DateTime.now()),
     );
     if (rows.isEmpty || cancelled) {
       owner.lost = true;
@@ -642,10 +646,11 @@ class SyncOperationAdmission {
     final store = owner.store;
     if (store == null) throw StateError('sync_participation_ended');
     final db = executor ?? store.db;
-    final leases = await db.query(
-      'leases',
-      where: 'name=? AND owner=? AND until>?',
-      whereArgs: ['personal_sync', participation._leaseId, isoUtc(DateTime.now())],
+    final leases = await FenceFacts.leasesOwnedUntilAfter(
+      db,
+      'personal_sync',
+      participation._leaseId,
+      isoUtc(DateTime.now()),
     );
     if (leases.isEmpty) throw StateError('sync_participation_scope_changed');
     if ((await store.meta('work_generation', executor) ?? '0') !=
@@ -657,10 +662,7 @@ class SyncOperationAdmission {
       throw StateError('sync_participation_scope_changed');
     }
     if (participation._context != null) {
-      final ctx = await db.query(
-        'context',
-        where: "id=1 AND state='active'",
-      );
+      final ctx = await FenceFacts.activeContextRows(db);
       if (ctx.isEmpty ||
           ![
             'contributor_fingerprint',
@@ -725,5 +727,17 @@ class AccountOpFence {
     }
     await SyncOperationAdmission.checkOwnership(executor: tx);
     await auth.requireAuthInTx(tx, ticket, context);
+  }
+
+  /// [requireInTx] for a read-only fence transaction (no AuthWriteContext).
+  Future<void> requireInRead(Transaction tx) async {
+    if (!identical(Zone.current[SyncOperationAdmission._ownerKey], _owner) ||
+        !identical(SyncOperationAdmission._owner, _owner) ||
+        _owner.lost ||
+        !identical(tx.database, auth.store.db)) {
+      throw const AuthFenceWait('account_ownership_lost');
+    }
+    await SyncOperationAdmission.checkOwnership(executor: tx);
+    await auth.requireAuthInRead(tx, ticket);
   }
 }

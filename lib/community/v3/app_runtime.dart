@@ -1,6 +1,8 @@
+import '../auth/fence_facts.dart';
 import '../cloud_availability.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
-import '../auth/auth_commit_fence.dart' show AuthExecutionContext;
+import '../auth/auth_commit_fence.dart'
+    show AuthExecutionContext, AuthWriteContext;
 import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import 'normal_writer.dart';
@@ -46,32 +48,42 @@ const v3CloudProject = int.fromEnvironment(
 /// lease heartbeat stays outside (the `ownsLease` closure in `upload()` runs
 /// with no transaction active); inside we re-check scope and lease ownership
 /// with read-only queries (P3-C).
+/// The upload lease length every renewal sets (unchanged from before S2′).
+const _uploadLeaseLength = Duration(minutes: 5);
+
+/// A read-only current() renews the lease only when less than this is left;
+/// every server send and every fenced write renews it anyway (S2′).
+const _uploadLeaseRenewBefore = Duration(minutes: 4, seconds: 45);
+
 Future<bool> Function(DatabaseExecutor) v3QueueFence({
   required CommunityStore store,
   required String local,
   required Map<String, Object?> context,
   String? leaseOwner,
-}) => (ex) async {
-  if (await store.localDatasetId(ex) != local) return false;
-  final now = await store.activeContext(ex);
-  if (now == null) return false;
-  if (![
-    'dataset_key',
-    'connection_id',
-    'consent_grant_id',
-    'writer_epoch',
-    'contributor_fingerprint',
-  ].every((k) => now[k] == context[k])) {
-    return false;
-  }
-  final lease = await store.leaseRow('upload', ex);
-  if (lease == null) return false;
-  if ((lease['until'] as String?)?.compareTo(isoUtc(DateTime.now().toUtc())) !=
-      1) {
-    return false;
-  }
-  return leaseOwner == null || lease['owner'] == leaseOwner;
-};
+}) =>
+    (ex) => FenceFacts.window(ex, () async {
+      if (await store.localDatasetId(ex) != local) return false;
+      final now = await store.activeContext(ex);
+      if (now == null) return false;
+      if (![
+        'dataset_key',
+        'connection_id',
+        'consent_grant_id',
+        'writer_epoch',
+        'contributor_fingerprint',
+      ].every((k) => now[k] == context[k])) {
+        return false;
+      }
+      final lease = await store.leaseRow('upload', ex);
+      if (lease == null) return false;
+      if ((lease['until'] as String?)?.compareTo(
+            isoUtc(DateTime.now().toUtc()),
+          ) !=
+          1) {
+        return false;
+      }
+      return leaseOwner == null || lease['owner'] == leaseOwner;
+    });
 
 /// Capture (when there is room) and drain the durable outbox: reload each
 /// ready snapshot at send time and compare the identity. A stale ready row
@@ -325,6 +337,11 @@ Future<IssuedUploadSession> issueCampaignSliceSession({
 }
 
 class V3AppRuntime {
+  /// Test only: lease renewals current() made because less than
+  /// [_uploadLeaseRenewBefore] was left (at most one per 15 s by design).
+  @visibleForTesting
+  static int debugVerifyLeaseRenewals = 0;
+
   V3AppRuntime._(
     this.auth,
     this.identity,
@@ -769,17 +786,11 @@ class V3AppRuntime {
         throw const V3Failure('context_mismatch', retryable: false);
       }
     }
-    Future<bool> current() async {
-      if (!await writer.atomic(
-        (tx) => store.renewLease(
-          'upload',
-          leaseOwner,
-          const Duration(minutes: 5),
-          tx,
-        ),
-      )) {
-        return false;
-      }
+    // Upload lease renewal inside a native-permitted write transaction.
+    Future<bool> renewInTx(DatabaseExecutor tx) =>
+        store.renewLease('upload', leaseOwner, _uploadLeaseLength, tx);
+    // The checks of "is this attempt still current" after the lease (unchanged).
+    Future<bool> stillCurrent() async {
       if (await auth.workLogIdentity() != identity) return false;
       final liveLocal = await store.localDatasetId();
       if (liveLocal != local) return false;
@@ -805,6 +816,61 @@ class V3AppRuntime {
             local: liveLocal,
           )) {
         return false;
+      }
+      return true;
+    }
+
+    // Before signing/sequence allocation (upload.dart fence before sign): the
+    // native-permitted lease renewal of the old current() (S2′).
+    Future<bool> currentWithPermit() async {
+      if (!await writer.atomic(renewInTx)) return false;
+      return stillCurrent();
+    }
+
+    // S2′: the same judgement as the old current() in a read transaction
+    // (no native permit, no exclusive write). The upload lease must be this
+    // attempt's and alive; it is renewed only when less than
+    // [_uploadLeaseRenewBefore] is left (every send renews it anyway).
+    // null: this attempt no longer owns the upload lease (another run took it
+    // or it expired) — a different fact from "not current" (false).
+    Future<bool?> currentOrLeaseLost() async {
+      final lease = await writer.verifyRead(
+        (tx) => store.leaseRow('upload', tx),
+      );
+      final now = DateTime.now().toUtc();
+      if (lease == null ||
+          lease['owner'] != leaseOwner ||
+          !FenceFacts.sqliteGreaterThanText(lease['until'], isoUtc(now))) {
+        return null;
+      }
+      final until = lease['until'];
+      final left = until is String
+          ? DateTime.tryParse(until)?.difference(now)
+          : null;
+      if (left == null || left < _uploadLeaseRenewBefore) {
+        V3AppRuntime.debugVerifyLeaseRenewals++;
+        if (!await writer.atomic(renewInTx)) return null;
+      }
+      return stillCurrent();
+    }
+
+    Future<bool> current() async => await currentOrLeaseLost() ?? false;
+
+    // The send window: a run that lost the upload lease sends NOTHING more —
+    // not even an ownership read (before, the gate folded "not the lease owner"
+    // into OwnershipUnknown and the ownership-status read still left).
+    // "Ownership not known yet" stays OwnershipUnknown (recovery reads go on).
+    Future<bool> currentForSend() async {
+      final state = await currentOrLeaseLost();
+      if (state == null) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      return state;
+    }
+
+    Future<bool> renewForSend(DatabaseExecutor tx) async {
+      if (!await renewInTx(tx)) {
+        throw const V3Failure('context_mismatch', retryable: false);
       }
       return true;
     }
@@ -911,9 +977,16 @@ class V3AppRuntime {
               );
       },
       sql: <T>(action) => writer.atomic((tx) => action(tx)),
+      // S5: reads that write nothing use the read-only judgement.
+      sqlRead: <T>(action) => writer.verifyRead((tx) => action(tx)),
       current: current,
+      currentForSend: currentForSend,
+      renewInTx: renewForSend,
       currentInTx: (tx) async =>
-          await localFence(tx) && await writer.currentInTx(tx),
+          await localFence(tx) &&
+          (AuthWriteContext.current != null
+              ? await writer.currentInTx(tx)
+              : await writer.currentInRead(tx)),
     );
     api.ownershipGate = ownershipGate;
     final rules = await ownershipGate.localRules();
@@ -977,6 +1050,8 @@ class V3AppRuntime {
               await localFence(tx) && await writer.currentInTx(tx),
           journalEvidence: bridge.journalEvidence,
           current: current,
+          currentWithPermit: currentWithPermit,
+          renewUploadLease: renewInTx,
           runId: runId,
           session:
               testUploadSession ??

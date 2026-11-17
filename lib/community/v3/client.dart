@@ -405,7 +405,7 @@ class V3Http
       sink: _client,
       origin: origin,
       publicKey: publicKey,
-      readiness: gate?.readiness,
+      readiness: gate?.sendReadiness,
       fenceKey: gate?.dbNamespace,
       budget:
           sendBudget ??

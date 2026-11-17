@@ -1,3 +1,4 @@
+import 'auth/fence_facts.dart';
 import 'backfill_store.dart' show backfillSchema;
 import 'creation_scope.dart';
 import 'diagnostics/runtime_diagnostics.dart';
@@ -542,10 +543,7 @@ class CommunityStore {
       : Future<T>.sync(() => action(executor));
 
   Future<String?> meta(String key, [DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db).rawQuery(
-      'SELECT value FROM meta WHERE key=?',
-      [key],
-    );
+    final rows = await FenceFacts.metaRows(ex ?? db, key);
     return rows.isEmpty ? null : rows.first['value'] as String;
   }
 
@@ -618,7 +616,7 @@ class CommunityStore {
   });
 
   Future<Map<String, Object?>?> context([DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db).rawQuery('SELECT * FROM context WHERE id=1');
+    final rows = await FenceFacts.contextRows(ex ?? db);
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
   }
 
@@ -729,9 +727,14 @@ class CommunityStore {
     String name, [
     DatabaseExecutor? ex,
   ]) async {
-    final rows = await (ex ?? db).rawQuery(
-      'SELECT owner, until FROM leases WHERE name=?',
-      [name],
+    final executor = ex ?? db;
+    final rows = await FenceFacts.rows(
+      executor,
+      'lease:$name',
+      () => executor.rawQuery(
+        'SELECT owner, until FROM leases WHERE name=?',
+        [name],
+      ),
     );
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
   }

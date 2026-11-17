@@ -30,6 +30,10 @@ class NormalV3Writer {
 
   Future<T> atomic<T>(Future<T> Function(Transaction) action) =>
       _authority.atomic(action);
+  Future<T> verifyRead<T>(Future<T> Function(Transaction) read) =>
+      _authority.verifyRead(read);
+  Future<bool> currentInRead(DatabaseExecutor executor) =>
+      _authority.currentInRead(executor);
   Future<bool> currentInTx(DatabaseExecutor executor) =>
       _authority.currentInTx(executor);
   SqlV3State state(String scope) => _authority.state(scope);

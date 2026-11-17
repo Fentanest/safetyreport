@@ -38,6 +38,9 @@ class NormalSourceFixture {
   int sequence = 0;
   String sessionId = newUuidV4();
   DateTime now = DateTime.now().toUtc();
+
+  /// Test hook: wrap the community store's factory (e.g. a statement counter).
+  DatabaseFactory? communityFactory;
   String id(int index) => 'synthetic-${index.toString().padLeft(5, '0')}';
   Future<void> open() async {
     sqfliteFfiInit();
@@ -49,7 +52,7 @@ class NormalSourceFixture {
     personal = await LocalDbService.db;
     store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
-      factory: databaseFactoryFfi,
+      factory: communityFactory ?? databaseFactoryFfi,
     );
     await store.setMeta('local_dataset_id', local);
     context = {

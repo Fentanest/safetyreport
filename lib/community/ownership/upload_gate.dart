@@ -1,3 +1,4 @@
+import '../auth/fence_facts.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'admission.dart';
@@ -61,11 +62,15 @@ class OwnershipUploadGate {
     required this.dbNamespace,
     required this.readIdentity,
     required this.sql,
+    OwnershipSql? sqlRead,
     required this.current,
     this.currentInTx,
+    this.renewInTx,
+    this.currentForSend,
     DateTime Function()? clock,
     this.snapshotRefresh = const Duration(minutes: 5),
-  }) : clock = clock ?? DateTime.now;
+  }) : clock = clock ?? DateTime.now,
+       sqlRead = sqlRead ?? sql;
 
   /// How long an applied snapshot is trusted while the account stays allowed
   /// and its control revision does not move (OWN-P2-A). A changed control
@@ -75,8 +80,20 @@ class OwnershipUploadGate {
   final String owner, loginInstance, dbNamespace;
   final Future<auth.AuthSessionIdentity?> Function() readIdentity;
   final OwnershipSql sql;
+
+  /// S5: SQL for reads that write nothing (a read-only fence transaction).
+  /// Defaults to [sql].
+  final OwnershipSql sqlRead;
   final Future<bool> Function() current;
   final Future<bool> Function(DatabaseExecutor)? currentInTx;
+
+  /// S2′: the upload lease renewal the send readiness runs inside its write
+  /// transaction. Null keeps [readiness] for sends (no separate lease).
+  final Future<bool> Function(DatabaseExecutor)? renewInTx;
+
+  /// The send window's [current]: it throws (stops every request) when the
+  /// attempt no longer owns the upload lease. Null keeps [current].
+  final Future<bool> Function()? currentForSend;
   static final changed = ValueNotifier<int>(0);
   static void notifyChanged() => Zone.root.run(() => changed.value++);
   String get key => ownershipUploadKey(dbNamespace, owner);
@@ -167,35 +184,36 @@ class OwnershipUploadGate {
       current: current ?? () async => true,
       clock: clock,
       sql: <T>(action) => store.transaction<T>((tx) => action(tx)),
-      currentInTx: (tx) async {
+      currentInTx: (tx) => FenceFacts.window(tx, () async {
         if ((await authority.readAuthority(tx))?.stamp != stamp.stamp ||
             await store.meta('db_incarnation', tx) != incarnation ||
             await store.meta('local_dataset_id', tx) != local ||
             await store.meta('work_generation', tx) != generation) {
           return false;
         }
-        final rows = await tx.query('context', where: 'id=1');
+        final rows = await FenceFacts.contextRows(tx);
         return mapEquals(fixed, rows.isEmpty ? null : rows.single);
-      },
+      }),
     );
   }
 
   Future<bool> _outside() async {
     if (!await current()) return false;
+    return await _identityMatches() && await current();
+  }
+
+  Future<bool> _identityMatches() async {
     final identity = await readIdentity();
     return identity != null &&
         identity.usable &&
         identity.owner == owner &&
-        identity.loginInstance == loginInstance &&
-        await current();
+        identity.loginInstance == loginInstance;
   }
 
   Future<bool> _inside(DatabaseExecutor tx) async =>
-      (await tx.query(
-        'meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: ['db_incarnation'],
+      (await FenceFacts.metaRows(
+        tx,
+        'db_incarnation',
       )).any((r) => r['value'] == dbNamespace) &&
       (currentInTx == null || await currentInTx!(tx));
   Future<AccountUploadControl?> _read(DatabaseExecutor tx) async {
@@ -212,10 +230,10 @@ class OwnershipUploadGate {
   }
 
   Future<bool> isCurrent() async =>
-      await _outside() && await sql((tx) => _inside(tx));
+      await _outside() && await sqlRead((tx) => _inside(tx));
   Future<AccountUploadControl?> read() async {
     if (!await _outside()) return null;
-    return sql((tx) async => await _inside(tx) ? await _read(tx) : null);
+    return sqlRead((tx) async => await _inside(tx) ? await _read(tx) : null);
   }
 
   /// Absence/unknown/server error is never an unlock. Only higher authenticated
@@ -340,72 +358,91 @@ class OwnershipUploadGate {
   /// is not older than the last authenticated control, with no refresh pending.
   Future<OwnershipReadiness> readiness() async {
     if (!await _outside()) return const OwnershipUnknown('identity');
+    return sqlRead<OwnershipReadiness>(_readinessIn);
+  }
+
+  /// The LAST check before bytes leave ([OwnershipEgress.submit], S2′): the
+  /// order of [readiness] — current, identity — and then ONE native-permitted
+  /// write that renews the upload lease and reads the readiness. 0 rows is
+  /// the same `OwnershipUnknown('identity')` the second current() gave.
+  Future<OwnershipReadiness> sendReadiness() async {
+    final renew = renewInTx;
+    if (renew == null) return readiness();
+    final check = currentForSend ?? current;
+    if (!await check() || !await _identityMatches()) {
+      return const OwnershipUnknown('identity');
+    }
     return sql<OwnershipReadiness>((tx) async {
-      if (!await _inside(tx)) return const OwnershipUnknown('scope');
-      final control = await _read(tx);
-      if (control?.blocked == true) return const OwnershipBlockedReadiness();
-      if ((await tx.query(
-        'meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: [_refreshKey],
-      )).isNotEmpty) {
-        return const OwnershipRefreshRequired('refresh_required');
-      }
-      final meta = await tx.query(
-        'meta',
-        columns: ['value'],
-        where: 'key=?',
-        whereArgs: [_metaKey],
-      );
-      final snap = await _snapshotIn(tx);
-      if (meta.isEmpty || snap == null) {
-        return const OwnershipUnknown('no_snapshot');
-      }
-      try {
-        final m = jsonDecode(meta.single['value'] as String) as Map;
-        final seen = BigInt.parse(m['control'] as String);
-        final at = m['at_ms'] as int;
-        final deadline = DateTime.fromMillisecondsSinceEpoch(
-          at,
-          isUtc: true,
-        ).add(viewValidity);
-        if (!clock().toUtc().isBefore(deadline)) {
-          return const OwnershipRefreshRequired('expired');
-        }
-        if (await _floorIn(tx) > seen) {
-          return const OwnershipRefreshRequired('control_floor');
-        }
-        if (control != null && control.revision > seen) {
-          return const OwnershipRefreshRequired('control_moved');
-        }
-        final owed = <String, OwnershipOwedReupload>{};
-        for (final r in snap.reuploads) {
-          final v = BigInt.parse(r.contentRevision);
-          final k = r.ref.sourceReportKey;
-          if (owed[k] == null || owed[k]!.floor < v) {
-            owed[k] = OwnershipOwedReupload(v, '${r.id}:${r.revision}');
-          }
-        }
-        return OwnershipReady(
-          AppliedView.issue(
-            owner: owner,
-            dbIncarnation: dbNamespace,
-            loginInstance: loginInstance,
-            accountControlRevision: '$seen',
-            snapshotRevision: snap.revision,
-            excluded: snap.excludedKeys,
-            owed: owed,
-            validityDeadline: DateTime.fromMillisecondsSinceEpoch(
-              at,
-              isUtc: true,
-            ).add(viewValidity),
-          ),
-        );
-      } catch (_) {
-        return const OwnershipUnknown('corrupt');
-      }
+      if (!await renew(tx)) return const OwnershipUnknown('identity');
+      return _readinessIn(tx);
     });
+  }
+
+  Future<OwnershipReadiness> _readinessIn(DatabaseExecutor tx) async {
+    if (!await _inside(tx)) return const OwnershipUnknown('scope');
+    final control = await _read(tx);
+    if (control?.blocked == true) return const OwnershipBlockedReadiness();
+    if ((await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_refreshKey],
+    )).isNotEmpty) {
+      return const OwnershipRefreshRequired('refresh_required');
+    }
+    final meta = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_metaKey],
+    );
+    final snap = await _snapshotIn(tx);
+    if (meta.isEmpty || snap == null) {
+      return const OwnershipUnknown('no_snapshot');
+    }
+    try {
+      final m = jsonDecode(meta.single['value'] as String) as Map;
+      final seen = BigInt.parse(m['control'] as String);
+      final at = m['at_ms'] as int;
+      final deadline = DateTime.fromMillisecondsSinceEpoch(
+        at,
+        isUtc: true,
+      ).add(viewValidity);
+      if (!clock().toUtc().isBefore(deadline)) {
+        return const OwnershipRefreshRequired('expired');
+      }
+      if (await _floorIn(tx) > seen) {
+        return const OwnershipRefreshRequired('control_floor');
+      }
+      if (control != null && control.revision > seen) {
+        return const OwnershipRefreshRequired('control_moved');
+      }
+      final owed = <String, OwnershipOwedReupload>{};
+      for (final r in snap.reuploads) {
+        final v = BigInt.parse(r.contentRevision);
+        final k = r.ref.sourceReportKey;
+        if (owed[k] == null || owed[k]!.floor < v) {
+          owed[k] = OwnershipOwedReupload(v, '${r.id}:${r.revision}');
+        }
+      }
+      return OwnershipReady(
+        AppliedView.issue(
+          owner: owner,
+          dbIncarnation: dbNamespace,
+          loginInstance: loginInstance,
+          accountControlRevision: '$seen',
+          snapshotRevision: snap.revision,
+          excluded: snap.excludedKeys,
+          owed: owed,
+          validityDeadline: DateTime.fromMillisecondsSinceEpoch(
+            at,
+            isUtc: true,
+          ).add(viewValidity),
+        ),
+      );
+    } catch (_) {
+      return const OwnershipUnknown('corrupt');
+    }
   }
 
   /// The applied view a NEW mutation may be prepared from, or null = hold.
@@ -441,7 +478,7 @@ class OwnershipUploadGate {
   /// [OwnershipReceivedPin.legacy] is the pre-D90 three-field shape.
   Future<OwnershipReceivedPin?> receivedPin(String requestId) async {
     if (!await _outside()) return null;
-    return sql<OwnershipReceivedPin?>((tx) async {
+    return sqlRead<OwnershipReceivedPin?>((tx) async {
       if (!await _inside(tx)) return null;
       final rows = await tx.query(
         'meta',
@@ -606,7 +643,9 @@ class OwnershipUploadGate {
   /// is still applied as data but never restores Ready.
   Future<int> refreshEpoch() async {
     if (!await _outside()) return 0;
-    return sql<int>((tx) async => await _inside(tx) ? await _epochIn(tx) : 0);
+    return sqlRead<int>(
+      (tx) async => await _inside(tx) ? await _epochIn(tx) : 0,
+    );
   }
 
   String get _metaKey => '$key:snapshot_meta';
@@ -616,7 +655,7 @@ class OwnershipUploadGate {
     bool ignoreRevision = false,
   }) async {
     if (!await _outside()) return false;
-    return sql<bool>((tx) async {
+    return sqlRead<bool>((tx) async {
       if (!await _inside(tx)) return false;
       if (await _snapshotIn(tx) == null) return true;
       if ((await tx.query(
@@ -717,7 +756,7 @@ class OwnershipUploadGate {
   /// Applied snapshot for THIS owner/DB only; null if none or corrupt.
   Future<OwnershipSnapshot?> readSnapshot() async {
     if (!await _outside()) return null;
-    return sql((tx) async {
+    return sqlRead((tx) async {
       if (!await _inside(tx)) return null;
       final rows = await tx.query(
         'meta',
