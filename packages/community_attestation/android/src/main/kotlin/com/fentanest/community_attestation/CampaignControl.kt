@@ -101,7 +101,8 @@ internal object CampaignControl {
             if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
             if(!controlFile.exists() && listOf("-wal","-shm","-journal").any {File(controlFile.path+it).exists()})throw ControlError("Fault")
             // TORN-WRITES: an uncommitted journal `.new` is gone before the capture below reads the journal names.
-            ControlRecoveryJournal(recoveryIo).discardUncommitted()
+            // Same mapping as the journal read below: a lost owner or an unreadable journal name is the preserved Fault.
+            try {ControlRecoveryJournal(recoveryIo).discardUncommitted()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
             // Read-only integrity verdict before any pin or open: a corrupt family is
             // refused without writing anything. A 0-byte main with empty/absent
             // sidecars is not corruption (D228 empty input); it skips the open check.
