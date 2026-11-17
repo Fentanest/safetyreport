@@ -487,9 +487,15 @@ prefs keep transferring as today (no contract change).
   ledger counts as never-bound) with no pending/in-flight operation. (E9-2, who reads; the meaning above
   is unchanged) Dart judges the C row from the transferred store's `creationReceipt` (evidence v2
   `communityRows`) with its existing receipt/record/installation-ID readers; native/OWNER sends no C-row
-  value. The positive-proof rule for a receipt v2 while this installation's ID is absent and no local
-  creation record exists is AWAITING the reviewer's decision; until then that shape is `unreadable` (T2
-  unresolved — never the C row and never "not the C row"). (D247, optlink-4.9.1) The DECISIVE
+  value. (E9-2, review RV-F6-CROW) The C row is `present` only on three successful strict reads: the
+  receipt is v2 with a UUID `installationId`, AND either the strictly-read current installation ID is
+  Present and differs (F1), or it is read Absent while the strictly-read OWNER creation record of the
+  same store is also Absent — a v2 receipt exists on a phone only together with the ID and the record
+  (F1: "SQL-v2 written at genesis with the ID Present at that time"; both are noBackup and never move
+  with a transfer), so such a receipt cannot come from this installation. Any of the three reads
+  unreadable/malformed → `unreadable` (never Absent). `absent`: same ID with the matching record; same
+  ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
+  not T2); no receipt (pre-4.9 DB, the D244 boundary below). (D247, optlink-4.9.1) The DECISIVE
   set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); its shared native work
   state is the noBackup part alone (androidx.work.workdb community-task registrations). Transferable
   native shared state — `community_native_work` prefs and `attestation_spike` files/prefs — belongs to the
