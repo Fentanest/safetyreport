@@ -50,7 +50,7 @@ class PluginTransferDispatchTest {
         plugin.onAttachedToEngine(binding)
     }
 
-    @After fun reset() { TransferQuarantine.processFence = false }
+    @After fun reset() { TransferQuarantine.processFence = false; RestartControl.port = null }
 
     /** Sends one call through the plugin handler; returns the success value or throws the decoded FlutterException. */
     private fun invoke(method: String, arguments: Any?): Any? {
@@ -104,6 +104,40 @@ class PluginTransferDispatchTest {
                 val details = e.details as Map<*, *>
                 assertEquals(method, details["method"])
                 assertEquals("com.fentanest.app_file_storage.ChannelArgumentsInvalid", details["error"])
+            }
+        }
+    }
+
+    /** D274 I0-4: the restart methods through the real handler and codec. */
+    @Test fun restartEligibilityAndClaimAreTypedThroughTheRealChannel() {
+        RestartControl.port = null
+        assertEquals(mapOf("verdict" to "unreadable", "reason" to "port_missing", "planPhase" to null, "planBound" to null),
+            invoke("transferRestartEligibility", null))
+        var refuse = true
+        RestartControl.port = object : RestartControlPort {
+            override fun eligibility(context: android.content.Context) =
+                RestartEligibility(RestartVerdict.NOT_ELIGIBLE, "recovery_in_progress", "awaiting_source", "8c2f1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6")
+            override fun controlLineage(context: android.content.Context) = emptyList<String>()
+            override fun claimColdOwner(context: android.content.Context) { if (refuse) throw RestartClaimRefused("control_already_open") }
+        }
+        assertEquals(mapOf("verdict" to "not_eligible", "reason" to "recovery_in_progress", "planPhase" to "awaiting_source", "planBound" to "8c2f1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6"),
+            invoke("transferRestartEligibility", emptyMap<String, Any>()))
+        try {
+            invoke("transferRestartClaim", null)
+            fail("a refused claim must fail")
+        } catch (e: FlutterException) {
+            assertEquals("RESTART_CLAIM_REFUSED", e.code)
+            assertEquals("control_already_open", e.details)
+        }
+        refuse = false
+        assertEquals(null, invoke("transferRestartClaim", null))
+        // transferRestartBegin has its own exact key set; the T2 begin keys are refused.
+        for (arguments in listOf(null, mapOf("id" to "11111111-1111-4111-8111-111111111111", "route" to "userRestart", "content" to "sharedFiles", "sharedFiles" to emptyList<String>()))) {
+            try {
+                invoke("transferRestartBegin", arguments)
+                fail("transferRestartBegin $arguments must fail")
+            } catch (e: FlutterException) {
+                assertEquals("CHANNEL_ARGUMENTS", e.code)
             }
         }
     }

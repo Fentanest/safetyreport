@@ -95,6 +95,30 @@ class RecoveryFileIo private constructor(val root: File) {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /** D274 §1.2.2: the same streamed byte-identical copy, but into ANOTHER pinned recovery root (the restart
+     * port copies the control family under `cacheDir/restart-probe/`, never next to the original). The source
+     * must sit directly in this root and the target directly in [targetIo]'s root; links and escapes are refused
+     * by both containment checks, and an existing target is never overwritten. */
+    fun copyStreamedSha256To(source: File, targetIo: RecoveryFileIo, target: File): String {
+        val input = owned(source)
+        val output = targetIo.owned(target)
+        require(input != output && input.isFile && !output.exists()) { "복구 저장 위치를 확인하지 못했어요." }
+        val digest = MessageDigest.getInstance("SHA-256")
+        input.inputStream().use { inp ->
+            FileOutputStream(output).use { out ->
+                val chunk = ByteArray(64 * 1024)
+                while (true) {
+                    val n = inp.read(chunk)
+                    if (n < 0) break
+                    out.write(chunk, 0, n)
+                    digest.update(chunk, 0, n)
+                }
+                out.fd.sync()
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /** Checked delete of an owned file. Missing files are left alone. */
     fun removeOwned(file: File) {
         val target = owned(file)
