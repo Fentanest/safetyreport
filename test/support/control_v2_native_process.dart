@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_test/flutter_test.dart' show printOnFailure;
+
 /// JSON-lines adapter to the actual Kotlin CampaignControlV2 + SQLite host.
 /// This transport contains no ledger/grant/expected-state implementation.
 ///
@@ -24,7 +26,15 @@ final class ControlV2NativeProcess {
             _control.close();
           },
         );
-    _errors = process.stderr.drain<void>();
+    // Diagnostics only: keep the host's last stderr lines and show them only if the case that disposes this
+    // host fails (printOnFailure). Passing runs print nothing; the stream is consumed exactly as before.
+    _errors = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .forEach((line) {
+          _stderrTail.add(line);
+          if (_stderrTail.length > _stderrTailLimit) _stderrTail.removeFirst();
+        });
   }
   final Process process;
   final Directory directory;
@@ -32,6 +42,32 @@ final class ControlV2NativeProcess {
   final _stdoutDone = Completer<void>();
   late final Future<void> _errors;
   final _normal = _ReplyQueue(), _control = _ReplyQueue();
+  static const _stderrTailLimit = 300, _exchangeLimit = 40;
+  final _stderrTail = Queue<String>();
+  final _exchanges = Queue<String>();
+  final _clock = Stopwatch()..start();
+
+  void _note(String line) {
+    _exchanges.add('${_clock.elapsedMilliseconds}ms $line');
+    if (_exchanges.length > _exchangeLimit) _exchanges.removeFirst();
+  }
+
+  static String _describe(Map<String, Object?>? value) {
+    if (value == null) return 'null';
+    final error = value['error'];
+    final code = value['code'] ?? (error is Map ? error['code'] : null);
+    return 'code=$code keys=${value.keys.toList()}';
+  }
+
+  /// Diagnostics only (printOnFailure): the last host exchanges with timings and the host's stderr, shown only
+  /// when the case that disposes this host fails. Nothing is printed and nothing extra is sent on passing runs.
+  void _reportOnFailure(int exit) {
+    printOnFailure(
+      'native host pid ${process.pid} exit=$exit — last ${_exchanges.length} exchanges:\n'
+      '${_exchanges.join('\n')}\n'
+      'stderr (last ${_stderrTail.length} lines):\n${_stderrTail.join('\n')}',
+    );
+  }
   bool _closed = false;
   Future<void> _tail = Future<void>.value(),
       _controlTail = Future<void>.value(),
@@ -122,10 +158,17 @@ final class ControlV2NativeProcess {
     setTail(finished.future);
     return () async {
       await before;
+      final label = input['method'] ?? input['op'];
       try {
         if (_closed) throw StateError('native_host_closed');
+        _note('-> $label');
         await _write(input);
-        return await replies.next();
+        final reply = await replies.next();
+        _note('<- $label ${_describe(reply)}');
+        return reply;
+      } catch (error) {
+        _note('<- $label threw $error');
+        rethrow;
       } finally {
         finished.complete();
       }
@@ -141,6 +184,7 @@ final class ControlV2NativeProcess {
     await _stdoutDone.future;
     await _stdout.cancel();
     await _errors;
+    _reportOnFailure(exit);
     await directory.delete(recursive: true);
     if (exit != 0) throw StateError('native_host_failed_$exit');
   }
