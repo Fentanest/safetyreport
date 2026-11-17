@@ -1,12 +1,13 @@
 {
   "formatVersion": 1,
-  "about": "D274 I0-5 v4.5 communityRows contract fixture. Each case builds a community.db with `sql` (in order). Kotlin (UserRestartQuarantineTest) asserts TransferQuarantine.communityRead produces `expected`; Dart asserts that reading the same DB directly with sqflite equals the envelopes decoded. Fake values only. Row order inside `deletionPending` is not part of the contract (compare sorted by key).",
+  "about": "D274 I0-5 v4.5 communityRows contract fixture. Each case builds a community.db with `sql` (in order). Kotlin (UserRestartQuarantineTest) asserts TransferQuarantine.communityRead produces `expected`; Dart asserts that reading the same DB directly with sqflite equals the envelopes decoded. Fake values only. Row order inside `deletionPending` is not part of the contract (compare sorted by key). D274-O3: `creationReceipt` carries every meta.creation_receipt value as an envelope (C-2: Dart judges the C row).",
   "cases": [
     {
       "name": "transitioning_official_scope_with_pending_deletes",
       "sql": [
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)",
         "INSERT INTO meta VALUES('db_incarnation','0f8fad5b-d9cb-469f-a165-70867728950e')",
+        "INSERT INTO meta VALUES('creation_receipt','{\"v\":2,\"creator\":\"fixture\",\"operation\":\"fixture_create\",\"created_at\":\"2026-11-17T00:00:00Z\",\"creationOperationId\":\"55555555-5555-4555-8555-555555555555\",\"installationId\":\"66666666-6666-4666-8666-666666666666\",\"dbUuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"logicalStore\":\"/data/user/0/fixture/databases/community.db\",\"phase\":\"activated\",\"revision\":1,\"activation\":null}')",
         "INSERT INTO meta VALUES('deletion_pending:11111111-1111-4111-8111-111111111111','2026-11-17T00:00:00Z')",
         "INSERT INTO meta VALUES('deletion_pending:22222222-2222-4222-8222-222222222222','')",
         "INSERT INTO meta VALUES('deletionXpending:not-a-match','x')",
@@ -19,25 +20,85 @@
         "authorityTable": true,
         "authority": [
           {
-            "id": {"t": "int", "v": 1},
-            "format_version": {"t": "int", "v": 1},
-            "db_incarnation": {"t": "text", "v": "0f8fad5b-d9cb-469f-a165-70867728950e"},
-            "auth_generation": {"t": "int", "v": 3},
-            "phase": {"t": "text", "v": "transitioning"},
-            "owner_id": {"t": "text", "v": "fixture-owner"},
-            "login_instance": {"t": "text", "v": "fixture-login"},
-            "pending_op_id": {"t": "text", "v": "33333333-3333-4333-8333-333333333333"},
-            "transition_kind": {"t": "text", "v": "officialScope"},
-            "target_descriptor": {"t": "text", "v": "fixture-target"},
-            "last_completed_op_id": {"t": "null", "v": null},
-            "last_completed_descriptor": {"t": "null", "v": null},
-            "last_completed_generation": {"t": "null", "v": null},
-            "last_completed_phase": {"t": "null", "v": null}
+            "id": {
+              "t": "int",
+              "v": 1
+            },
+            "format_version": {
+              "t": "int",
+              "v": 1
+            },
+            "db_incarnation": {
+              "t": "text",
+              "v": "0f8fad5b-d9cb-469f-a165-70867728950e"
+            },
+            "auth_generation": {
+              "t": "int",
+              "v": 3
+            },
+            "phase": {
+              "t": "text",
+              "v": "transitioning"
+            },
+            "owner_id": {
+              "t": "text",
+              "v": "fixture-owner"
+            },
+            "login_instance": {
+              "t": "text",
+              "v": "fixture-login"
+            },
+            "pending_op_id": {
+              "t": "text",
+              "v": "33333333-3333-4333-8333-333333333333"
+            },
+            "transition_kind": {
+              "t": "text",
+              "v": "officialScope"
+            },
+            "target_descriptor": {
+              "t": "text",
+              "v": "fixture-target"
+            },
+            "last_completed_op_id": {
+              "t": "null",
+              "v": null
+            },
+            "last_completed_descriptor": {
+              "t": "null",
+              "v": null
+            },
+            "last_completed_generation": {
+              "t": "null",
+              "v": null
+            },
+            "last_completed_phase": {
+              "t": "null",
+              "v": null
+            }
           }
         ],
         "deletionPending": [
-          {"key": "deletion_pending:11111111-1111-4111-8111-111111111111", "value": {"t": "text", "v": "2026-11-17T00:00:00Z"}},
-          {"key": "deletion_pending:22222222-2222-4222-8222-222222222222", "value": {"t": "text", "v": ""}}
+          {
+            "key": "deletion_pending:11111111-1111-4111-8111-111111111111",
+            "value": {
+              "t": "text",
+              "v": "2026-11-17T00:00:00Z"
+            }
+          },
+          {
+            "key": "deletion_pending:22222222-2222-4222-8222-222222222222",
+            "value": {
+              "t": "text",
+              "v": ""
+            }
+          }
+        ],
+        "creationReceipt": [
+          {
+            "t": "text",
+            "v": "{\"v\":2,\"creator\":\"fixture\",\"operation\":\"fixture_create\",\"created_at\":\"2026-11-17T00:00:00Z\",\"creationOperationId\":\"55555555-5555-4555-8555-555555555555\",\"installationId\":\"66666666-6666-4666-8666-666666666666\",\"dbUuid\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"logicalStore\":\"/data/user/0/fixture/databases/community.db\",\"phase\":\"activated\",\"revision\":1,\"activation\":null}"
+          }
         ]
       }
     },
@@ -56,39 +117,101 @@
         "authorityTable": true,
         "authority": [
           {
-            "id": {"t": "int", "v": 1},
-            "format_version": {"t": "int", "v": 1},
-            "db_incarnation": {"t": "text", "v": "0f8fad5b-d9cb-469f-a165-70867728950e"},
-            "auth_generation": {"t": "int", "v": 9007199254740993},
-            "phase": {"t": "text", "v": "stable"},
-            "owner_id": {"t": "blob", "v": "AP8Q"},
-            "login_instance": {"t": "text", "v": "fixture-login"},
-            "pending_op_id": {"t": "null", "v": null},
-            "transition_kind": {"t": "null", "v": null},
-            "target_descriptor": {"t": "null", "v": null},
-            "last_completed_op_id": {"t": "text", "v": "44444444-4444-4444-8444-444444444444"},
-            "last_completed_descriptor": {"t": "text", "v": "fixture-descriptor"},
-            "last_completed_generation": {"t": "real", "v": 2.5},
-            "last_completed_phase": {"t": "text", "v": "stable"}
+            "id": {
+              "t": "int",
+              "v": 1
+            },
+            "format_version": {
+              "t": "int",
+              "v": 1
+            },
+            "db_incarnation": {
+              "t": "text",
+              "v": "0f8fad5b-d9cb-469f-a165-70867728950e"
+            },
+            "auth_generation": {
+              "t": "int",
+              "v": 9007199254740993
+            },
+            "phase": {
+              "t": "text",
+              "v": "stable"
+            },
+            "owner_id": {
+              "t": "blob",
+              "v": "AP8Q"
+            },
+            "login_instance": {
+              "t": "text",
+              "v": "fixture-login"
+            },
+            "pending_op_id": {
+              "t": "null",
+              "v": null
+            },
+            "transition_kind": {
+              "t": "null",
+              "v": null
+            },
+            "target_descriptor": {
+              "t": "null",
+              "v": null
+            },
+            "last_completed_op_id": {
+              "t": "text",
+              "v": "44444444-4444-4444-8444-444444444444"
+            },
+            "last_completed_descriptor": {
+              "t": "text",
+              "v": "fixture-descriptor"
+            },
+            "last_completed_generation": {
+              "t": "real",
+              "v": 2.5
+            },
+            "last_completed_phase": {
+              "t": "text",
+              "v": "stable"
+            }
           }
         ],
         "deletionPending": [
-          {"key": "deletion_pending:b", "value": {"t": "blob", "v": "AP8Q"}},
-          {"key": "deletion_pending:n", "value": {"t": "null", "v": null}}
-        ]
+          {
+            "key": "deletion_pending:b",
+            "value": {
+              "t": "blob",
+              "v": "AP8Q"
+            }
+          },
+          {
+            "key": "deletion_pending:n",
+            "value": {
+              "t": "null",
+              "v": null
+            }
+          }
+        ],
+        "creationReceipt": []
       }
     },
     {
       "name": "no_authority_table",
       "sql": [
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)",
-        "INSERT INTO meta VALUES('db_incarnation','0f8fad5b-d9cb-469f-a165-70867728950e')"
+        "INSERT INTO meta VALUES('db_incarnation','0f8fad5b-d9cb-469f-a165-70867728950e')",
+        "INSERT INTO meta VALUES('creation_receipt','{\"v\":1,\"creator\":\"fixture\",\"operation\":\"legacy\",\"created_at\":\"2026-01-01T00:00:00Z\"}')"
       ],
       "expected": {
         "state": "present",
         "authorityTable": false,
         "authority": [],
-        "deletionPending": []
+        "deletionPending": [],
+        "creationReceipt": [
+          {
+            "t": "text",
+            "v": "{\"v\":1,\"creator\":\"fixture\",\"operation\":\"legacy\",\"created_at\":\"2026-01-01T00:00:00Z\"}"
+          }
+        ]
       }
     }
   ]

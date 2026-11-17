@@ -37,6 +37,9 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         databaseChannels.add(channel)
         // ENGINE-ORPHAN B1: the engine's own BinaryMessenger object proves which control attachment this owner is.
         DatabaseBridge.attach(databaseOwner, binding.binaryMessenger)
+        // F6 T2: the OWNER decisive reader is process lifetime and must exist before the first transferEvidence
+        // (D274-O3: it was never installed, so its values were unreadable on every phone).
+        OwnerTransferEvidence.install()
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
