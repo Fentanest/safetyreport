@@ -116,4 +116,7 @@ interface StorageSystemCalls {
     fun syncDirectory(directory:File)
     fun rename(from:File,to:File)
     fun remove(file:File)
+    /** D274-O5 [RecoveryFileIo.writeAtomicFrom] `REFUSE_EXISTING`: a hard link that fails when [to] exists. A host
+     * that does not implement it refuses loudly (never falls back to a check-then-rename). */
+    fun link(from:File,to:File): Unit = throw UnsupportedOperationException("link")
 }
