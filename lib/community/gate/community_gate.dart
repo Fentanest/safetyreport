@@ -23,7 +23,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import '../auth/auth_commit_fence.dart' show AuthFenceWait;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -38,11 +40,14 @@ import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
+import '../deletion_retry.dart'
+    show deletionCleanupNoticeText, deletionRetryNoticeText;
 import '../community_store.dart';
 import '../upload_hooks.dart';
 import '../notify/user_action_notifier.dart';
 import '../capture/reconnect_outbox.dart';
 import 'community_account_client.dart';
+import 'kakao_unlink_signal.dart';
 import 'community_client_rules.dart';
 import 'community_device_label.dart';
 import 'gate_state.dart';
@@ -50,6 +55,11 @@ import 'gate_state.dart';
 export 'gate_state.dart';
 
 /// writer 연결 충돌 (`connections` 409 `writer_conflict`).
+/// 한 번의 게이트 확인이 카카오 끊김을 이미 물었는가.
+class _KakaoUnlinkAsk {
+  bool asked = false;
+}
+
 class _GateScopeChanged implements Exception {}
 
 class _WriterConnectionFailure {
@@ -138,35 +148,35 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       () async {
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
-        var reason = await AccessEvidence(currentStore, prefs).rejection();
+        final rejected = await AccessEvidence(currentStore, prefs).rejection();
         final proof = AccessEvidence.decode(
           prefs.getString(processingIdentityKey),
         );
-        if (reason == null &&
+        final staleProof =
+            rejected == null &&
             proof != null &&
             proof['access_revision'] !=
-                (prefs.getString(accessRevisionKey) ?? '0')) {
-          reason = 'verification_required';
-        }
+                (prefs.getString(accessRevisionKey) ?? '0');
         final pendingReset = await CommunityReset.pending(currentStore);
         if (_disposed || generation != _authGen) return;
-        if (pendingReset != null || reason != null) {
+        if (pendingReset != null || rejected != null || staleProof) {
           _localAllowed = false;
           _invalidated = true;
-          // 'logout'은 gate 계약에 없는 상태다. 세션이 끊긴 것이므로
-          // kakao_required로 알린다(기록은 _deactivate가 이미 남겼다).
-          final normalized = reason == 'logout' ? 'kakao_required' : reason!;
-          final state = pendingReset != null
-              ? 'revoke_pending'
-              : normalized.contains('consent') || normalized.contains('revoke')
-              ? 'consent_required'
-              : normalized == 'needs_foreground'
-              ? 'verification_required'
-              : normalized;
+          // 저장된 거절 원문(출처 접두사 포함)은 한 경계에서만 게이트 상태 이름으로 바꾼다
+          // (gateStateForAccessRejection). 원문을 그대로 상태로 쓰면 정확한 이름을 비교하는
+          // 계정 복구 화면·공유 판정을 놓친다.
+          final next = pendingReset != null
+              ? const GateState(state: 'revoke_pending', canEnter: false)
+              : rejected != null
+              ? gateStateForAccessRejection(rejected)
+              : const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                );
           // Preserve the actionable owner/quarantine reasons already shown by
           // this gate; the cross-isolate signal only tightens permission.
-          if (_state.state != state || _state.canEnter) {
-            _apply(GateState(state: state, canEnter: false));
+          if (_state.state != next.state || _state.canEnter) {
+            _apply(next);
           }
           _checked = true;
           _notifyIfChanged();
@@ -866,10 +876,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 호출자는 refreshNow로 다시 확인한다).
   Future<void> _clearSharingSelectionMarks() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(AppPrefsKeys.sharingSelected);
-      await prefs.remove(AppPrefsKeys.sharingHadValidConsent);
+      await _clearSharingSelectionMarksStrict();
     } catch (_) {}
+  }
+
+  /// 같은 일을 하되 실패를 올린다. 지우지 못한 채 다음 단계로 가면 안 되는 호출자가 쓴다.
+  Future<void> _clearSharingSelectionMarksStrict() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.remove(AppPrefsKeys.sharingSelected) ||
+        !await prefs.remove(AppPrefsKeys.sharingHadValidConsent)) {
+      throw StateError('sharing_selection_mark_not_cleared');
+    }
   }
 
   /// D216: 서버가 "동의 없음"을 확정한 뒤, 로컬에 동의 흔적이 전혀 없는 묵은
@@ -912,10 +929,374 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// D290: 카카오 연결을 끊은 사람은 공유를 그만둔 사람으로 본다. 서버가 이 계정이
+  /// 연결 끊기·탈퇴로 지워졌다(지우는 중)고 **확실히** 알려 줬을 때만 부른다. 로그인
+  /// 만료 등 다른 이유로 세션이 끝난 사람에게는 부르지 않는다(공유 유지, 다시 로그인 안내).
+  /// 부르는 곳은 [_applyKakaoUnlink] 하나다([confirmed] 는 서버가 "예"라고 답한 그 세션).
+  ///
+  /// 순서가 뜻이 있다.
+  /// 1. 로컬 정리(계정 변경 줄 **밖**, 다시 해도 같은 결과):
+  ///    - 수집 중인 공유 기록이 옛 동의로 들어가지 않게 철회 revision 을 올린다.
+  ///    - 공유 선택 표시(선택·과거 유효 동의)를 지운다. 못 지우면 여기서 멈춘다.
+  ///    - 공유 확인 안내(상단 줄·알림)를 지운다.
+  ///    - [softReset]: 이 세션 지문에 "이 기기에서 철회" 기록, 기다리던 철회 마무리,
+  ///      문맥·쓰기 연결·원본 채우기·업로드 대기 정리, 백그라운드 공유 작업 취소.
+  ///    이 정리는 작업 세대를 올리고 문맥을 지우므로 계정 변경 줄 안에서 하면 그 줄의
+  ///    확인(`AccountChangeGuard.check`)이 늘 실패한다. 그래서 줄 밖에서 먼저 한다.
+  /// 2. 세션 끊기(줄 안): [CommunityAuthService.retireKakaoUnlinkedSession] 이 저장 세션이
+  ///    [confirmed] 의 것일 때만 지운다. 로그인이 진행 중이거나 세션이 바뀌었으면 던진다.
+  ///    그때 1은 이미 끝났고 다음 확인이 다시 온다(세션이 바뀌었으면 칸을 버린다).
+  /// 개인 신고와 그 주인 기록은 건드리지 않는다. 다시 공유하려면 지도 탭에서 처음부터 시작한다.
+  Future<void> stopSharingAfterKakaoUnlink(KakaoUnlinkProbe confirmed) async {
+    final currentStore = _storeSlot;
+    if (currentStore == null) throw StateError('kakao_unlink_requires_store');
+    await bumpSharingRevocation(store: currentStore);
+    await _clearSharingSelectionMarksStrict();
+    await UserActionNotifier.setAccessAction(null);
+    await softReset(
+      'kakao_unlinked',
+      endSession: () => _auth.retireKakaoUnlinkedSession(confirmed),
+    );
+    // 상태는 softReset 이 둔 새 설치와 같은 값(세션 없음 → kakao_required)이다.
+    _notice = null;
+    _checked = true;
+    _notifyIfChanged();
+  }
+
+  /// "아니오"·400 뒤에 "마지막으로 물은 때"를 적는 곳(커뮤니티 DB meta). 답을 저장하지 않는다.
+  static const kakaoUnlinkAskedKey = 'kakao_unlink_asked';
+
+  /// "아니오"를 받은 뒤 같은 세션으로 다시 묻기까지의 간격.
+  static const kakaoUnlinkAskAgain = Duration(hours: 24);
+
+  @visibleForTesting
+  DateTime Function() kakaoUnlinkNow = DateTime.now;
+
+  bool _kakaoUnlinkNoticePending = false;
+
+  /// 카카오 끊김으로 공유를 껐다는 안내를 아직 띄우지 않았다.
+  bool get kakaoUnlinkNoticePending => _kakaoUnlinkNoticePending;
+
+  /// 화면이 안내를 띄우기 직전에 부른다. true 는 한 번만 나온다.
+  Future<bool> takeKakaoUnlinkNotice() async {
+    final take = await _auth.takeKakaoUnlinkNotice();
+    if (_kakaoUnlinkNoticePending) {
+      _kakaoUnlinkNoticePending = false;
+      if (!_disposed) notifyListeners();
+    }
+    return take;
+  }
+
+  String _kakaoUnlinkAskScope(String userId, String? loginInstance) => sha256
+      .convert(utf8.encode('kakao-unlink-ask|v1|$userId|${loginInstance ?? ''}'))
+      .toString()
+      .substring(0, 16);
+
+  /// 이 세션으로 지금 물어도 되는가(최근에 "아니오"·400 을 받았으면 하루 뒤).
+  Future<bool> _kakaoUnlinkAskDue(
+    CommunityStore store,
+    String userId,
+    String? loginInstance,
+  ) async {
+    final raw = await store.meta(kakaoUnlinkAskedKey);
+    if (raw == null) return true;
+    try {
+      final json = jsonDecode(raw) as Map;
+      final at = (json['at'] as num).toInt();
+      final now = kakaoUnlinkNow().millisecondsSinceEpoch;
+      return json['scope'] != _kakaoUnlinkAskScope(userId, loginInstance) ||
+          at > now ||
+          now - at >= kakaoUnlinkAskAgain.inMilliseconds;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _kakaoUnlinkAsked(
+    CommunityStore store,
+    String userId,
+    String? loginInstance,
+  ) => store.setMeta(
+    kakaoUnlinkAskedKey,
+    jsonEncode({
+      'scope': _kakaoUnlinkAskScope(userId, loginInstance),
+      'at': kakaoUnlinkNow().millisecondsSinceEpoch,
+    }),
+  );
+
+  /// 신호 함수가 기다리라고 한 때(429·503 의 Retry-After)까지의 시각(커뮤니티 DB meta, ms).
+  static const kakaoUnlinkRetryAtKey = 'kakao_unlink_retry_at';
+
+  KakaoUnlinkCheckFault? _kakaoUnlinkFault;
+
+  /// 마지막 묻기가 앱 안쪽 실패로 끝났으면 그 실패(서버의 답이 아니다). 다음에 답을 받으면 null.
+  KakaoUnlinkCheckFault? get kakaoUnlinkFault => _kakaoUnlinkFault;
+
+  /// 지금 물어도 되는가: 서버 전체 대기(점검·요청 과다) 중이거나 신호 함수가 기다리라고
+  /// 한 시간 안이면 묻지 않는다. 칸은 그대로다(답 없음과 같다).
+  Future<bool> _kakaoUnlinkMayAskNow(CommunityStore store, String proof) async {
+    _kakaoUnlinkHeldBy = null;
+    if (await CloudAvailability.shared?.coolingDown() ?? false) {
+      _kakaoUnlinkHeldBy = 'cloudWait';
+    } else {
+      final until = int.tryParse(await store.meta(kakaoUnlinkRetryAtKey) ?? '');
+      if (until != null && until > kakaoUnlinkNow().millisecondsSinceEpoch) {
+        _kakaoUnlinkHeldBy = 'retryWait';
+      }
+    }
+    final held = _kakaoUnlinkHeldBy;
+    if (held == null) return true;
+    _kakaoUnlinkDiag(proof, held);
+    return false;
+  }
+
+  String? _kakaoUnlinkHeldBy;
+
+  /// 마지막 확인이 대기 때문에 묻지 않았으면 그 이유: `cloudWait`(서버 전체 대기) 또는
+  /// `retryWait`(신호 함수가 기다리라고 한 시간). 물었으면 null.
+  String? get kakaoUnlinkHeldBy => _kakaoUnlinkHeldBy;
+
+  /// 한 번 묻는다. 앱 안쪽 실패([KakaoUnlinkCheckFault])는 "답 없음"으로 바꾸지 않고
+  /// 따로 기록해 드러낸다. 그래도 끊김의 근거가 아니므로 null(끄지 않음·칸 유지)이다.
+  Future<KakaoUnlinkAnswer?> _kakaoUnlinkAskOnce(
+    CommunityStore store,
+    String proof,
+    Future<KakaoUnlinkReply> Function() ask,
+  ) async {
+    final KakaoUnlinkReply reply;
+    try {
+      reply = await ask();
+    } on KakaoUnlinkCheckFault catch (fault) {
+      _kakaoUnlinkFault = fault;
+      _kakaoUnlinkDiag(proof, fault.kind);
+      return null;
+    }
+    _kakaoUnlinkFault = null;
+    final wait = reply.retryAfterSeconds;
+    if (wait != null && wait > 0) {
+      await store.setMeta(
+        kakaoUnlinkRetryAtKey,
+        '${kakaoUnlinkNow().millisecondsSinceEpoch + (wait * 1000).ceil()}',
+      );
+    }
+    _kakaoUnlinkDiag(proof, reply.answer.name);
+    return reply.answer;
+  }
+
+  void _kakaoUnlinkDiag(String proof, String result) => RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.authRecovery,
+    RuntimeDiagStage.result,
+    target: proof,
+    code: result,
+  );
+
+  /// D290: 한 확인에서 한 번, 카카오 끊김을 묻고 "예"면 적용한다.
+  ///
+  /// 돌려주는 값이 true 면 이 확인은 여기서 끝낸다(적용했거나 적용이 멈춰 다음 확인에
+  /// 이어 간다 — 어느 쪽이든 이 확인이 읽어 둔 세션 상태는 더는 맞지 않는다).
+  /// 서버의 "예"(200 `unlinked:true`)가 아니면 공유를 건드리지 않는다.
+  Future<bool> _kakaoUnlinkStep(_KakaoUnlinkAsk once) async {
+    final KakaoUnlinkProbe? stored;
+    final ({KakaoUnlinkSession? session, bool loginBusy}) view;
+    try {
+      stored = await _auth.readKakaoUnlinkProbe();
+      view = await _auth.kakaoUnlinkSessionView();
+    } on AuthFenceWait {
+      // 저장소를 읽지 못했다. 칸이 없다고 치지 않고 이번에는 아무것도 하지 않는다.
+      return false;
+    }
+    final session = view.session;
+    var probe = stored;
+    if (probe != null) {
+      final same =
+          session != null && probe.matches(session.userId, session.loginInstance);
+      switch (probe.stage) {
+        case KakaoUnlinkStage.notice:
+          // 안내 전에 이미 다시 로그인한 사람에게는 띄우지 않는다.
+          if (session != null) {
+            await _auth.clearKakaoUnlinkProbe(probe);
+          } else if (!_kakaoUnlinkNoticePending) {
+            _kakaoUnlinkNoticePending = true;
+            if (!_disposed) notifyListeners();
+          }
+          return false;
+        case KakaoUnlinkStage.ask:
+          // 물어볼 토큰의 세션이 지금 세션이 아니다(새 로그인·연결 해제): 버린다.
+          if (!same) {
+            await _auth.clearKakaoUnlinkProbe(probe);
+            probe = null;
+          }
+        case KakaoUnlinkStage.confirmed:
+          // 세션이 없으면(끊기까지 끝난 뒤 꺼졌다) 마무리를 이어 간다.
+          if (session != null && !same) {
+            await _auth.clearKakaoUnlinkProbe(probe);
+            probe = null;
+          }
+      }
+    }
+    if (probe != null && probe.stage == KakaoUnlinkStage.confirmed) {
+      return _applyKakaoUnlink(probe);
+    }
+    // 저장소가 없으면 적용도, 물은 때 기록도 할 수 없다. 묻지 않는다.
+    final askStore = _storeSlot;
+    if (once.asked ||
+        askStore == null ||
+        appMode != 'standalone' ||
+        configStatus() != 'ok') {
+      return false;
+    }
+    if (probe != null) {
+      // (가) 토큰이 남아 있다.
+      if (!await _kakaoUnlinkAskDue(
+        askStore,
+        probe.userId,
+        probe.loginInstance,
+      )) {
+        return false;
+      }
+      if (!await _kakaoUnlinkMayAskNow(askStore, 'kakao_unlink_token')) {
+        return false;
+      }
+      once.asked = true;
+      final token = probe.accessToken!;
+      final answer = await _kakaoUnlinkAskOnce(
+        askStore,
+        'kakao_unlink_token',
+        () => _client().kakaoUnlinkCheck(accessToken: token),
+      );
+      switch (answer) {
+        case KakaoUnlinkAnswer.unlinked:
+          return _applyKakaoUnlink(
+            await _auth.confirmKakaoUnlink(probe.userId, probe.loginInstance),
+          );
+        case KakaoUnlinkAnswer.notUnlinked:
+          // "지금은 없음". 토큰 칸은 닫고, 연결 비밀이 있으면 하루 뒤 그 길로 다시 묻는다.
+          await _kakaoUnlinkAsked(
+            askStore,
+            probe.userId,
+            probe.loginInstance,
+          );
+          await _auth.clearKakaoUnlinkProbe(probe);
+        case KakaoUnlinkAnswer.cannotAsk:
+          await _auth.clearKakaoUnlinkProbe(probe);
+        case KakaoUnlinkAnswer.badRequest:
+          // 앱이 요청을 잘못 만들었다. 칸은 두고(고친 앱이 다시 묻는다) 되풀이하지 않는다.
+          await _kakaoUnlinkAsked(
+            askStore,
+            probe.userId,
+            probe.loginInstance,
+          );
+        case KakaoUnlinkAnswer.noAnswer:
+        case null:
+          break;
+      }
+      return false;
+    }
+    // (ㄷ) 토큰을 이미 지운 폰: 저장 세션의 사용자 id + 이 서버에 등록한 쓰기 연결 비밀.
+    if (session == null || !session.reauthRequired || session.userId.isEmpty) {
+      return false;
+    }
+    final connection = await _readStoredConnection();
+    final secret = connection?['connection_secret'];
+    final namespace =
+        _projectNamespaceOverride?.call() ??
+        projectNamespace(_config.supabaseUrl);
+    if (secret is! String ||
+        secret.isEmpty ||
+        connection?['project_namespace'] != namespace) {
+      return false;
+    }
+    // 저장 값이 손상돼 증명이 될 수 없는 모양이면 보내지 않는다. 닫아 두지도 않는다 —
+    // 값이 바뀌면(새 연결 등록·새 로그인) 다음 확인이 다시 본다.
+    if (!KakaoUnlinkSignal.connectionProofSendable(
+      userId: session.userId,
+      connectionSecret: secret,
+    )) {
+      _kakaoUnlinkDiag('kakao_unlink_connection', 'cannotAsk');
+      return false;
+    }
+    if (!await _kakaoUnlinkAskDue(
+      askStore,
+      session.userId,
+      session.loginInstance,
+    )) {
+      return false;
+    }
+    if (!await _kakaoUnlinkMayAskNow(askStore, 'kakao_unlink_connection')) {
+      return false;
+    }
+    once.asked = true;
+    final answer = await _kakaoUnlinkAskOnce(
+      askStore,
+      'kakao_unlink_connection',
+      () => _client().kakaoUnlinkCheck(
+        userId: session.userId,
+        connectionSecret: secret,
+      ),
+    );
+    switch (answer) {
+      case KakaoUnlinkAnswer.unlinked:
+        return _applyKakaoUnlink(
+          await _auth.confirmKakaoUnlink(session.userId, session.loginInstance),
+        );
+      case KakaoUnlinkAnswer.notUnlinked:
+      case KakaoUnlinkAnswer.cannotAsk:
+      case KakaoUnlinkAnswer.badRequest:
+        // 답을 저장하지 않는다. 물은 때만 적고 하루 뒤 다시 묻는다.
+        await _kakaoUnlinkAsked(
+          askStore,
+          session.userId,
+          session.loginInstance,
+        );
+      case KakaoUnlinkAnswer.noAnswer:
+      case null:
+        break;
+    }
+    return false;
+  }
+
+  /// 서버가 끊김을 확인한 세션([confirmed])에 그 답을 적용한다. true: 이 확인을 끝낸다.
+  ///
+  /// 적용 앞에서 다시 본다: 저장 세션이 [confirmed] 의 것이 아니면 답을 버리고(칸 삭제)
+  /// 아무것도 끄지 않는다. 로그인이 진행 중이면 칸을 둔 채 기다린다. 적용이 멈추면
+  /// (줄이 바쁨·그 사이 로그인 시작) 칸이 `confirmed` 로 남아 다음 확인이 이어 간다.
+  /// 그 밖의 실패(DB·저장소)는 삼키지 않고 올린다 — 칸은 남는다.
+  Future<bool> _applyKakaoUnlink(KakaoUnlinkProbe confirmed) async {
+    if (_storeSlot == null) return false;
+    try {
+      final ended = await _auth.runKakaoUnlinkApply(() async {
+        final view = await _auth.kakaoUnlinkSessionView();
+        final session = view.session;
+        if (session != null &&
+            !confirmed.matches(session.userId, session.loginInstance)) {
+          await _auth.clearKakaoUnlinkProbe(confirmed);
+          return false;
+        }
+        if (view.loginBusy) return false;
+        await stopSharingAfterKakaoUnlink(confirmed);
+        await _auth.markKakaoUnlinkNotice(confirmed);
+        return true;
+      });
+      if (ended) {
+        _kakaoUnlinkDiag('kakao_unlink_apply', 'applied');
+        _kakaoUnlinkNoticePending = true;
+        if (!_disposed) notifyListeners();
+      }
+      return ended;
+    } on AuthFenceWait catch (wait) {
+      _kakaoUnlinkDiag('kakao_unlink_apply', wait.code);
+      return true;
+    }
+  }
+
   /// Server-confirmed withdrawal/account removal. Personal reports and owner stay locked in place.
   /// [keepSession]: the session is a new login made after the last G1 was confirmed (the
   /// disconnect webhook already removed the old one). Keep it and go straight to the consent screen (G4).
-  Future<void> softReset(String reason, {bool keepSession = false}) async {
+  Future<void> softReset(
+    String reason, {
+    bool keepSession = false,
+    Future<void> Function()? endSession,
+  }) async {
     final currentStore = _storeSlot;
     _authGen++;
     _localAllowed = false;
@@ -935,6 +1316,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         auth: _auth,
         storage: _secureStorage,
         keepSession: keepSession,
+        endSession: endSession,
       );
     } else if (!keepSession) {
       await _auth.disconnect();
@@ -1654,6 +2036,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           ? sessionStatus(savedPhase: await _auth.savedSessionPhase())
           : sessionStatus();
       _assertCurrent(authGen, checkedMode);
+      // D290: 철회 대기보다 앞에서 묻는다(대기 중인 사람도 끊겼으면 여기서 끝난다).
+      final unlinkAsk = _KakaoUnlinkAsk();
+      if (await _kakaoUnlinkStep(unlinkAsk)) {
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
+      }
+      _assertCurrent(authGen, checkedMode);
       if (session != 'valid' && await _holdRevokePending()) return _state;
       // A withdrawal whose account was deleted on the server cannot finish
       // with that account; the same Kakao member signed in again ends it here
@@ -1706,6 +2096,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       final firstToken = await _auth.getAccessToken();
       if (firstToken == null || firstToken.isEmpty) {
+        // 이번 확인의 갱신이 방금 invalid grant 로 끝났으면 물어볼 칸이 지금 생겼다.
+        // 위에서 이미 물었으면 다시 묻지 않는다(한 확인에 한 번).
+        if (await _kakaoUnlinkStep(unlinkAsk)) {
+          _checked = true;
+          _notifyIfChanged();
+          return _state;
+        }
         // A withdrawal in progress outranks a lost session/token: the onboarding screen must keep
         // saying "철회 처리 중" (with the Kakao login that finishes it), not the generic expiry.
         if (await _holdRevokePending()) return _state;
@@ -1847,11 +2244,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (accessAttempt != null &&
           !await evidence!.attemptCurrent(accessAttempt)) {
         _localAllowed = false;
+        final rejected = await evidence.rejection();
         _apply(
-          GateState(
-            state: await evidence.rejection() ?? 'verification_required',
-            canEnter: false,
-          ),
+          rejected != null
+              ? gateStateForAccessRejection(rejected)
+              : const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                ),
         );
         _checked = true;
         _notifyIfChanged();
@@ -2209,7 +2609,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _checked = true;
       final store = currentStore;
       if (store != null && await deletionState(store: store) == 'unconfirmed') {
-        _notice = '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 설정에서 삭제 요청을 다시 눌러 주세요.';
+        _notice = deletionRetryNoticeText;
       }
       _notifyIfChanged();
       if (!_firstPassFired) {
@@ -2631,7 +3031,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await prefs.setString(
           gateCacheKey,
           jsonEncode({
-            'state': next.state,
+            // 저장된 거절에서 온 상태인데 그 화면 이름이 접근 거절이 아니면(예:
+            // needs_foreground → verification_required) 원문을 남긴다. 화면 이름으로 덮으면
+            // 다른 엔진이 읽는 거절 기록이 사라진다. 화면 이름이 거절이면(예: logout →
+            // kakao_required) 예전처럼 이름을 쓴다 — 캐시 상태를 이름으로 읽는 곳(D250
+            // 판독의 중립 상태 등)이 있다.
+            'state':
+                next.accessRejectionSource != null &&
+                    !explicitAccessDenial(next.state)
+                ? next.accessRejectionSource
+                : next.state,
             'owner': next.canEnter ? _lastStatus?.fingerprint : stableOwner,
             'last_success_at': next.canEnter
                 ? _verifiedAt?.millisecondsSinceEpoch
@@ -3216,9 +3625,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 적용은 이미 한 번 시도됐을 수 있다(requestDeletion) — 표시가 없으면 아무 일도 하지 않으므로 다시 불러도 안전하다.
     final ok = await CommunityUploadHooks.contributionsDeletedNow();
     if (!ok) {
-      _notice =
-          '서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. '
-          '설정에서 삭제 요청을 다시 눌러 주세요.';
+      // 서버에서는 지웠고 이 폰 정리만 남았다: 원래 글 + 지도 탭 버튼을 가리킨다(D309).
+      _notice = deletionCleanupNoticeText;
     }
     if (_disposed || generation != _authGen || mode != appMode) return false;
     await _clearStoredConnection(generation, mode);

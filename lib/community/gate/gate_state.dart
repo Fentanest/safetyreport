@@ -16,11 +16,17 @@ class GateState {
   final List<String> reasons;
   final double? verifiedAgeSeconds;
 
+  /// 저장된 접근 거절에서 온 상태면 그 원문(출처 접두사 포함). 게이트 캐시를 다시 쓸 때
+  /// 화면 이름 대신 이 원문을 남겨, 다른 엔진이 읽는 거절 기록이 화면 이름으로 바뀌어
+  /// 사라지지 않게 한다. 화면 길이나 접근 허용을 정하지 않는다.
+  final String? accessRejectionSource;
+
   const GateState({
     required this.state,
     required this.canEnter,
     this.reasons = const [],
     this.verifiedAgeSeconds,
+    this.accessRejectionSource,
   });
 
   @override
@@ -155,4 +161,56 @@ GateState evaluateGate({
   }
   // 7. 통과.
   return GateState(state: 'ok', canEnter: true, verifiedAgeSeconds: ageSeconds);
+}
+
+/// 저장된 접근 거절(`access_explicit_denial_v1` 또는 게이트 캐시의 거절 기록)을 게이트
+/// 상태로 바꾸는 **유일한** 경계.
+///
+/// 거절 기록은 어디서 왔는지 출처 접두사(`gate:`·`writer:`·`status:`·`invalidated:`)를 가질
+/// 수 있고, 같은 뜻의 다른 코드(예: `contributor_suspended`)일 수 있다. 저장하는 쪽과 다른
+/// 엔진은 이 원문을 그대로 쓰고(`explicitAccessDenial`이 접두사를 떼고 판정한다), 화면·공유
+/// 판정은 정확한 게이트 상태 이름을 비교한다(main.dart 계정 복구 화면, sharing_assembly.dart).
+/// 그래서 원문은 바꾸지 않고 여기서만 이름으로 바꾼다. 모르는 코드는 닫힌 채
+/// `verification_required`와 고정 사유를 단다.
+GateState gateStateForAccessRejection(String? stored) {
+  var code = stored ?? '';
+  const prefixes = ['gate:', 'writer:', 'status:', 'invalidated:'];
+  for (var depth = 0; depth < 4; depth++) {
+    final hit = prefixes.where(code.startsWith).toList();
+    if (hit.isEmpty) break;
+    code = code.substring(hit.first.length);
+  }
+  final state = switch (code) {
+    'logout' ||
+    'kakao_required' ||
+    'login_required' ||
+    'kakao_missing' => 'kakao_required',
+    'kakao_reauth_required' ||
+    'auth_required' ||
+    'reauth_required' => 'kakao_reauth_required',
+    // 고치기 전 규칙 그대로: 동의·철회 계열은 동의 화면(철회 대기 자체는 호출자가 먼저 본다).
+    'consent_required' ||
+    'consent_revoked' ||
+    'consent_outdated' ||
+    'revoke_pending' => 'consent_required',
+    'suspended' || 'contributor_suspended' => 'suspended',
+    'update_required' || 'client_upgrade_required' => 'update_required',
+    'needs_foreground' => 'verification_required',
+    'db_owner_mismatch' ||
+    'official_account_mismatch' ||
+    'official_account_taken' ||
+    'official_account_change_required' ||
+    'writer_superseded' ||
+    'connection_superseded' ||
+    'connection_suspended' ||
+    'ownership_blocked' ||
+    'ownership_excluded' => code,
+    _ => null,
+  };
+  return GateState(
+    state: state ?? 'verification_required',
+    canEnter: false,
+    accessRejectionSource: stored,
+    reasons: state == null ? const ['access_rejection_unrecognized'] : const [],
+  );
 }

@@ -239,7 +239,17 @@ void main() {
           expect(calls, ids.take(attempted).toList());
           expect(result.failed, isTrue);
           expect(result.cancelled, isFalse);
-          expect(await LocalDbService.getMeta('last_sync'), 'before-n7');
+          // D311(2026-11-17): a normal sync that received the whole list keeps the time even
+          // when some details failed (they are refetched next sync). A login stop and a rebuild
+          // run keep the old rule — the time stays as it was.
+          final keepsOldTime = rebuild || stopAt != null;
+          final syncTime = await LocalDbService.getMeta('last_sync');
+          if (keepsOldTime) {
+            expect(syncTime, 'before-n7');
+          } else {
+            expect(syncTime, isNot('before-n7'));
+            expect(DateTime.tryParse(syncTime!), isNotNull);
+          }
           final savedCount = responses
               .take(attempted)
               .where((s) => s == 0)

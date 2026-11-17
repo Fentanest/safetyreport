@@ -128,3 +128,11 @@ C3는 sequence/installation/work-log/state/probe를 checked native facade로 연
 외부 복원은 앱 형식 파일 하나만 받는다. 선택/서비스 개수 검증 뒤 본체만 새 private 경로로 복사하며 외부 WAL/SHM을 취합하지 않는다. Android picker가 원본 URI를 cache로 복사하므로 그 cache 옆 파일 부재를 원본 폴더 검사로 주장하지 않는다. 원본 옆 파일 탐색이나 새 원본 잠금 검사는 추가하지 않았다. Android의 옛 WAL 헤더 백업 허용과 iOS의 기존 거절 차이·출처 판별 한계는 [데이터 계약 D178 정정](data-contracts.md#코드-대조-정정--d178-단일-앱-백업-복원-2026-11-13)을 따른다.
 
 `PreparedDbImports`의 소유 준비 사본·완료 표식·pending/활동/미해결 복구 보호와 잔여 family 정리는 유지한다. 실제 DB의 checkpoint/snapshot, 교환·rollback 대상의 WAL/SHM/journal 정리도 유지한다. 파일 관리가 기존 DB와 딸린 파일을 묶어 삭제·공유·내보내는 동작은 복원 수용과 다르며 변경하지 않았다.
+
+## 코드 대조 정정: Android 중단 사본의 첫 진입 정리 (2026-11-13, 2.7.6 통합 2026-11-17)
+
+`StartupPartCleanup.process`는 프로세스 첫 저장 진입에서 한 번만 실행된다. native `PrivateFiles.atomic`은 사본을 열기 전에 이를 호출한다. Flutter plugin 부착은 채널을 등록하기 전에 같은 초기화를 끝내며, `DatabaseBridge.call`도 응답 전에 이를 거친다. Android의 Dart DB copy는 `DatabaseFiles._path` → `DatabaseStorage.validateFile` → native 채널 응답을 기다린 다음 part를 생성한다. 따라서 처음 발견한 part는 이전 프로세스의 미완료 사본이고, 두 번째 엔진 부착 이후에는 다시 훑지 않아 현재 복사를 보존한다. 단일 프로세스 전제는 앱과 로컬 패키지 전체의 Manifest 검사로 고정한다.
+
+정리 위치는 files의 `prepared-imports`·`prepared-imports-staging` 직접 자식(고른 파일의 `picked_db_<n>.db` 준비 사본), cache 직접 자식 및 `mysafetyreport_import_`(복원 준비 사본)·`db-snapshot-`·`sr_duplicate_stage_`(지금 코드가 만드는 폴더)와 `mysafetyreport_pick_`·`mysafetyreport_preflight_`·`mysafetyreport_restore_staged_`(이전 버전이 만들던 폴더, 지금 코드는 만들지 않음) 접두사 폴더의 직접 자식, databases의 개인 DB 파일군(main·exchange-good·exchange-recovery)이다. `.file-storage-part` regular file만 지우고 링크·하위 폴더는 따라가지 않는다. 첨부·영상 캐시 전체를 재귀로 훑지 않는다. 일반 raw 파일의 part는 기존처럼 같은 대상을 다시 쓸 때 정리한다. 기기 이전 격리(`noBackupFilesDir/transfer-quarantine`)와 그 임시 폴더(`transfer-incarnation-…`)는 정리 위치가 아니다.
+
+완성된 `.db`와 `.completed.json`, 교환 journal, undo snapshot(`…import-undo-pending-<id>.db`)은 이 정리에서 변경하지 않는다. undo snapshot은 `copyReadOnlyDatabaseSnapshot`이 대상 DB를 직접 열어 쓰므로 part가 생기지 않고, 그 이름(`…import-undo-pending-<id>.db`, `…before_import.<ts>.bak`)은 개인 DB 파일군 정규식에 들지 않는다. `PreparedDbImports.sweepCompleted`는 여전히 검증된 완료 표식이 있는 입력만 보존 기간 뒤 정리하며, 표식 없는 완성본은 남긴다. 판정 실패와 삭제 실패는 각각 `FILE_STORAGE`의 `part_cleanup_scan_failed` / `part_cleanup_delete_failed`로 경로 없이 기록한다. 잔재는 공간만 차지하므로 이 부가 정리 실패로 저장을 막지 않는다. 한번 입장을 허용한 뒤에는 새 주인이 생길 수 있어 같은 프로세스에서 재시도하지 않고 다음 프로세스에서 다시 시도한다. iOS 저장 모듈과 DB 교환·검증 절차는 변경하지 않는다.

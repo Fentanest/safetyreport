@@ -20,6 +20,11 @@ abstract interface class AuthSessionTransitions {
     AuthSessionChange change, {
     required Future<void> Function() effect,
     required Future<ExternalAuthSession?> Function() readSession,
+
+    /// Runs after the account-change admission is owned and BEFORE the
+    /// transition row is written. Returning false (or throwing) leaves no
+    /// pending transition behind; the change then ends as an [AuthFenceWait].
+    Future<bool> Function()? beforeBegin,
   });
   Future<T> officialScope<T>(
     AccountChangeGuard guard,
@@ -37,6 +42,7 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
     AuthSessionChange change, {
     required Future<void> Function() effect,
     required Future<ExternalAuthSession?> Function() readSession,
+    Future<bool> Function()? beforeBegin,
   }) async {
     AuthCommitFence.requireOutsideSql();
     final before = await controller.fence.readAuthority();
@@ -116,6 +122,7 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
         );
       },
       readSession: readSession,
+      beforeBegin: beforeBegin,
     );
     if (!result.complete) {
       throw AuthFenceWait('auth_transition_${result.status.name}');

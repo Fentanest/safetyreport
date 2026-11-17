@@ -251,6 +251,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   void initState() {
     super.initState();
     _gate.addListener(_onGate);
+    widget.auth.state.addListener(_onGate);
     _loadDeviceName();
   }
 
@@ -262,12 +263,20 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   @override
   void dispose() {
     _gate.removeListener(_onGate);
+    widget.auth.state.removeListener(_onGate);
     super.dispose();
   }
 
   void _onGate() {
     if (mounted) setState(() {});
   }
+
+  /// 기다리는 철회를 이 휴대폰의 로그인으로 마칠 수 없는 상태: 세션이 없거나
+  /// 다시 로그인해야 한다. 로그인 진행 중·준비 중은 끊긴 것으로 보지 않는다.
+  bool get _kakaoLoginLost => const {
+    CommunityAccountPhase.disconnected,
+    CommunityAccountPhase.reauthRequired,
+  }.contains(widget.auth.state.value.phase);
 
   static const deleteRequestUrl =
       'https://safeauth.worklazy.net/delete-account.html';
@@ -525,9 +534,15 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
             ],
             if (revoking) ...[
               const SizedBox(height: 8),
-              const Text(
-                '공유를 끊는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.',
-                style: TextStyle(fontSize: 12.5),
+              Text(
+                // D292-1: 카카오 로그인이 끊긴 채(세션 없음·다시 로그인 필요, 계정이
+                // 지워진 경우 포함) 기다리는 철회는 저절로 끝나지 않는다 — 다시
+                // 로그인해야 끝난다(CommunityReset.attempt·finishIfRejoined).
+                _kakaoLoginLost
+                    ? '카카오 로그인이 끊겨 공유 끊기를 마치지 못했어요. 지도 탭에서 카카오로 다시 로그인하면 끝나요.'
+                    : '공유를 끊는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.',
+                key: const Key('communityRevokePendingLine'),
+                style: const TextStyle(fontSize: 12.5),
               ),
             ],
             const SizedBox(height: 12),
