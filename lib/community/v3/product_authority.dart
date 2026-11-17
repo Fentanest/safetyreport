@@ -330,6 +330,23 @@ class NormalProductAuthority {
     return true;
   }
 
+  /// [currentInTx] for a read-only fence transaction (S5): the same checks
+  /// without the write context. Independent attempts have no admission owner
+  /// outside a write (as in [verifyRead]).
+  Future<bool> currentInRead(DatabaseExecutor executor) async {
+    if (_ended || executor is! Transaction) return false;
+    final admission = _participation == null
+        ? null
+        : SyncOperationAdmission.accountFence(store, fence, ticket);
+    if (_participation != null && admission == null) return false;
+    await FenceFacts.window(executor, () async {
+      await _participation?.requireInTx(executor);
+      await _operation.requireCurrent(fence, ticket, executor);
+      await admission?.requireInRead(executor);
+    });
+    return true;
+  }
+
   SqlV3State state(String scope) {
     if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
     return SqlV3State(

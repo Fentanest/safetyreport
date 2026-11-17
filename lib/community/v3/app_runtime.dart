@@ -1,7 +1,8 @@
 import '../auth/fence_facts.dart';
 import '../cloud_availability.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
-import '../auth/auth_commit_fence.dart' show AuthExecutionContext;
+import '../auth/auth_commit_fence.dart'
+    show AuthExecutionContext, AuthWriteContext;
 import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import 'normal_writer.dart';
@@ -970,11 +971,16 @@ class V3AppRuntime {
               );
       },
       sql: <T>(action) => writer.atomic((tx) => action(tx)),
+      // S5: reads that write nothing use the read-only judgement.
+      sqlRead: <T>(action) => writer.verifyRead((tx) => action(tx)),
       current: current,
       currentForSend: currentForSend,
       renewInTx: renewForSend,
       currentInTx: (tx) async =>
-          await localFence(tx) && await writer.currentInTx(tx),
+          await localFence(tx) &&
+          (AuthWriteContext.current != null
+              ? await writer.currentInTx(tx)
+              : await writer.currentInRead(tx)),
     );
     api.ownershipGate = ownershipGate;
     final rules = await ownershipGate.localRules();

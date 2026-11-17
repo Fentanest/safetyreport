@@ -62,13 +62,15 @@ class OwnershipUploadGate {
     required this.dbNamespace,
     required this.readIdentity,
     required this.sql,
+    OwnershipSql? sqlRead,
     required this.current,
     this.currentInTx,
     this.renewInTx,
     this.currentForSend,
     DateTime Function()? clock,
     this.snapshotRefresh = const Duration(minutes: 5),
-  }) : clock = clock ?? DateTime.now;
+  }) : clock = clock ?? DateTime.now,
+       sqlRead = sqlRead ?? sql;
 
   /// How long an applied snapshot is trusted while the account stays allowed
   /// and its control revision does not move (OWN-P2-A). A changed control
@@ -78,6 +80,10 @@ class OwnershipUploadGate {
   final String owner, loginInstance, dbNamespace;
   final Future<auth.AuthSessionIdentity?> Function() readIdentity;
   final OwnershipSql sql;
+
+  /// S5: SQL for reads that write nothing (a read-only fence transaction).
+  /// Defaults to [sql].
+  final OwnershipSql sqlRead;
   final Future<bool> Function() current;
   final Future<bool> Function(DatabaseExecutor)? currentInTx;
 
@@ -224,10 +230,10 @@ class OwnershipUploadGate {
   }
 
   Future<bool> isCurrent() async =>
-      await _outside() && await sql((tx) => _inside(tx));
+      await _outside() && await sqlRead((tx) => _inside(tx));
   Future<AccountUploadControl?> read() async {
     if (!await _outside()) return null;
-    return sql((tx) async => await _inside(tx) ? await _read(tx) : null);
+    return sqlRead((tx) async => await _inside(tx) ? await _read(tx) : null);
   }
 
   /// Absence/unknown/server error is never an unlock. Only higher authenticated
@@ -352,7 +358,7 @@ class OwnershipUploadGate {
   /// is not older than the last authenticated control, with no refresh pending.
   Future<OwnershipReadiness> readiness() async {
     if (!await _outside()) return const OwnershipUnknown('identity');
-    return sql<OwnershipReadiness>(_readinessIn);
+    return sqlRead<OwnershipReadiness>(_readinessIn);
   }
 
   /// The LAST check before bytes leave ([OwnershipEgress.submit], S2′): the
@@ -472,7 +478,7 @@ class OwnershipUploadGate {
   /// [OwnershipReceivedPin.legacy] is the pre-D90 three-field shape.
   Future<OwnershipReceivedPin?> receivedPin(String requestId) async {
     if (!await _outside()) return null;
-    return sql<OwnershipReceivedPin?>((tx) async {
+    return sqlRead<OwnershipReceivedPin?>((tx) async {
       if (!await _inside(tx)) return null;
       final rows = await tx.query(
         'meta',
@@ -637,7 +643,9 @@ class OwnershipUploadGate {
   /// is still applied as data but never restores Ready.
   Future<int> refreshEpoch() async {
     if (!await _outside()) return 0;
-    return sql<int>((tx) async => await _inside(tx) ? await _epochIn(tx) : 0);
+    return sqlRead<int>(
+      (tx) async => await _inside(tx) ? await _epochIn(tx) : 0,
+    );
   }
 
   String get _metaKey => '$key:snapshot_meta';
@@ -647,7 +655,7 @@ class OwnershipUploadGate {
     bool ignoreRevision = false,
   }) async {
     if (!await _outside()) return false;
-    return sql<bool>((tx) async {
+    return sqlRead<bool>((tx) async {
       if (!await _inside(tx)) return false;
       if (await _snapshotIn(tx) == null) return true;
       if ((await tx.query(
@@ -748,7 +756,7 @@ class OwnershipUploadGate {
   /// Applied snapshot for THIS owner/DB only; null if none or corrupt.
   Future<OwnershipSnapshot?> readSnapshot() async {
     if (!await _outside()) return null;
-    return sql((tx) async {
+    return sqlRead((tx) async {
       if (!await _inside(tx)) return null;
       final rows = await tx.query(
         'meta',
