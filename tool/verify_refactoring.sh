@@ -95,8 +95,8 @@ fi
 step_flutter_test() {
   flutter_test_checked "$verify_root/flutter-test.json" --no-pub "${test_args[@]}"
 }
-run_step flutter-test step_flutter_test
-run_step flutter-test-perf flutter_test_checked "$verify_root/flutter-test-perf.json" --no-pub --concurrency=1 --tags=perf
+run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test
+run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" flutter_test_checked "$verify_root/flutter-test-perf.json" --no-pub --concurrency=1 --tags=perf
 # Checks that used to run only by hand. Each fails the verification on its own exit status.
 # - SharedPreferences key inventory: every key the code reads/writes is classified (D248/D249 Q2 gate).
 run_step prefs-inventory python3 tool/prefs_key_inventory.py --check
@@ -117,7 +117,7 @@ ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" flutter_test_checked "$verify
   test/native/android_campaign_host/dart_retained_control_integration.dart \
   test/native/android_campaign_host/dart_worker_owned_integration.dart
 }
-run_step dart-host-integrations step_dart_host_integrations
+run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations
 # - INT14 golden contract cases over the real v2 host, reduced soak (the full 11112-cycle case12 runs ~8 h and is a
 #   separate run). flutter test exits 0 on markTestSkipped, so the JSON result is checked: skipped cases are reported
 #   as NOT_RUN and never counted as pass, and any skip outside the known list (e.g. host missing) fails verify.
@@ -130,7 +130,7 @@ int14_exit=0
 python3 tool/check_int14_golden_run.py "$verify_root/int14.json"
 return "$int14_exit"
 }
-run_step int14-golden step_int14_golden
+run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden
 # Unit and lint tasks only. This verification has no signing/packaging/release task.
 run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
   -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets

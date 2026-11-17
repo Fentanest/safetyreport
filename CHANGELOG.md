@@ -1,3 +1,9 @@
+## 2026-11-17 — verify 출력 정지 감시(멈춘 시험의 기록)
+
+- `tool/verify_steps.sh`에 `run_step_watched`를 더했다. flutter 시험이 도는 네 단계(flutter-test, flutter-test-perf, dart-host-integrations, int14-golden)의 JSON 결과 파일이 300초(`VERIFY_STALL_SECONDS`) 동안 자라지 않으면 `.agent-runs/verify-stalls/<단계>-<시각>-<n>`에 부하·시각·JSON 끝 40줄·시작했지만 끝나지 않은 시험(`tool/verify_open_tests.py`, 마지막 진행 줄은 믿지 않음)·verify 아래 `flutter_tester`마다 ps·열린 파일·스레드 상태·자식 JVM jstack을 남긴다. 계속 멈춰 있으면 300초마다 다시, 최대 3회.
+- 프로세스를 죽이지 않고(`kill -QUIT`는 증거를 잃고 시험기를 -3으로 끝낸다), 단계의 종료 코드·PASS/FAIL을 바꾸지 않는다. 단계 표에 `STALL_DUMPED(<폴더>)`만 붙는다.
+- 시험(`test/tool/verify_step_ledger_test.dart`): 멈춘 단계가 통과로 끝나면 PASS 그대로·기록에 멈춘 시험 이름·tester ps/fd/스레드, 멈춘 단계가 3으로 끝나면 FAIL 3 그대로·뒤 단계 NOT_RUN, 긴 멈춤은 3회까지, 계속 쓰는 단계는 기록 없음, 단계 뒤 감시 프로세스 없음, verify가 네 단계를 각자 JSON 파일로 감시. 실제 flutter로 일부러 멈추는 시험 사본(60초 상한)을 20초 감시로 돌려 기록 2회·멈춘 시험 이름·tester 스레드를 확인했다.
+
 ## 2026-11-17 — 부하 실패 후속: b22/b23 4번 case Null check, 복원 재시도 진단, native 호스트 진단
 
 - `b22_4032_review_test`·`b23_c781_delayed_raw_review_test` 4번 case "Null check operator": `_untilIdle`이 100ms×100회 폴링마다 `lookupHelper(owner)!`로 helper를 찾다가, worker가 끝나 helper가 정상 종료한 사이에 폴링이 오면 null이 됐다(:157/:170, 폴링 간격을 3초로 늘린 사본에서 같은 스택 재현). b22_raw_worker_test(146ad0dc)와 같은 수리: helper가 없거나 running==0이면 끝(시간 예산 없음). 제품 `orphan_db_recovery.dart:962·1338`은 null을 처리한다.

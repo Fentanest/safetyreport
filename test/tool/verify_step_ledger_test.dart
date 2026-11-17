@@ -18,6 +18,15 @@ json=""
 for a in "$@"; do case $a in json:*) json=${a#json:};; esac; done
 mode=${FAKE_FLUTTER_MODE:-pass}
 [[ -n "$json" ]] && echo '{"type":"testStart","test":{"id":1,"name":"t"}}' > "$json"
+if [[ $mode == stall-* ]]; then
+  # A suite with one started test, then a quiet tester process (a renamed sleep) for FAKE_STALL seconds.
+  echo '{"type":"suite","suite":{"id":7,"path":"test/fake/stuck_test.dart"}}' >> "$json"
+  echo '{"type":"testStart","test":{"id":2,"name":"stuck case","suiteID":7}}' >> "$json"
+  "$(dirname "$0")/flutter_tester" "${FAKE_STALL:-5}" &
+  wait $!
+  if [[ $mode == stall-then-fail ]]; then exit 3; fi
+  echo '{"type":"testDone","testID":2,"result":"success","skipped":false,"hidden":false}' >> "$json"
+fi
 if [[ $mode == sigterm-exit-0 ]]; then
   trap 'echo "Failing tests: t (did not complete)"; exit 0' TERM
   kill -TERM $$
@@ -73,6 +82,10 @@ void main() {
     _tmp = Directory.systemTemp.createTempSync('verify-ledger-');
     final flutter = File('${_tmp.path}/flutter')..writeAsStringSync(_fakeFlutter);
     Process.runSync('chmod', ['+x', flutter.path]);
+    // A quiet process named flutter_tester (a script's process name is its file name; /bin/sleep can be a
+    // coreutils multi-call binary that refuses to run under another name).
+    final tester = File('${_tmp.path}/flutter_tester')..writeAsStringSync('#!/bin/bash\nsleep "\$1"\n');
+    Process.runSync('chmod', ['+x', tester.path]);
   });
   tearDown(() => _tmp.deleteSync(recursive: true));
 
@@ -137,6 +150,64 @@ void main() {
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
   });
 
+  // Stall watcher (TEST-LOAD-5). Short limits for the test; verify uses 300 s / 5 s.
+  Map<String, String> stallEnv(String mode, {int stall = 5}) => {
+        'FAKE_FLUTTER_MODE': mode,
+        'FAKE_STALL': '$stall',
+        'VERIFY_STALL_SECONDS': '2',
+        'VERIFY_STALL_POLL': '1',
+        'VERIFY_STALL_DIR': '${_tmp.path}/stalls',
+      };
+  const watchedSteps = 'run_step first true\n'
+      'run_step_watched middle "\${_tmpPath}/r.json" flutter_test_checked "\${_tmpPath}/r.json" --no-pub\n'
+      'echo "jobs_after=\$(jobs -p | wc -l) watch_pid=[\${verify_watch_pid}]"\n'
+      'run_step last true';
+  String steps() => watchedSteps.replaceAll(r'${_tmpPath}', _tmp.path);
+  List<Directory> dumps() {
+    final root = Directory('${_tmp.path}/stalls');
+    return root.existsSync() ? root.listSync().whereType<Directory>().toList() : [];
+  }
+
+  test('a stalled flutter step is recorded (open test, tester ps/fd/threads) and its PASS stays PASS', () async {
+    final r = await _run(steps(), env: stallEnv('stall-then-pass'));
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('PASS'), contains('STALL_DUMPED(')));
+    expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
+    expect(r.stdout, contains('jobs_after=0 watch_pid=[]'), reason: 'the watcher is gone after the step');
+    final d = dumps();
+    expect(d, isNotEmpty);
+    final first = d.first.path;
+    expect(File('$first/open-tests.txt').readAsStringSync(), contains('test/fake/stuck_test.dart: stuck case'));
+    for (final f in ['load.txt', 'at.txt', 'last.txt', 'watched-file.txt']) {
+      expect(File('$first/$f').existsSync(), isTrue, reason: f);
+    }
+    final names = Directory(first).listSync().map((e) => e.uri.pathSegments.last).toList();
+    expect(names.where((n) => n.startsWith('ps-')), isNotEmpty, reason: '$names');
+    expect(names.where((n) => n.startsWith('fd-')), isNotEmpty, reason: '$names');
+    final threads = names.firstWhere((n) => n.startsWith('threads-'));
+    expect(File('$first/$threads').readAsStringSync(), contains('flutter_tester'));
+  });
+
+  test('a stalled step that fails keeps its exit code and FAIL; later steps stay NOT_RUN', () async {
+    final r = await _run(steps(), env: stallEnv('stall-then-fail'));
+    expect(r.exitCode, 3, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('3'), contains('STALL_DUMPED(')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
+  test('a long stall is recorded at most 3 times', () async {
+    final r = await _run(steps(), env: stallEnv('stall-then-pass', stall: 11));
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(dumps(), hasLength(3));
+  });
+
+  test('a step that keeps writing is not recorded', () async {
+    final r = await _run(steps(), env: {...stallEnv('pass'), 'VERIFY_STALL_SECONDS': '1'});
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(r.stdout, isNot(contains('STALL_DUMPED')));
+    expect(dumps(), isEmpty);
+  });
+
   test('without the ledger the same SIGTERM run reads as a pass (why the ledger exists)', () async {
     final script = File('${_tmp.path}/plain.sh')
       ..writeAsStringSync('set -euo pipefail\n"${_tmp.path}/flutter" test --no-pub --file-reporter json:${_tmp.path}/p.json\necho next-step-ran\n');
@@ -162,13 +233,23 @@ void main() {
         .split(RegExp(r'\s+'))
         .where((s) => s.isNotEmpty && s != r'\')
         .toList();
-    final run = RegExp(r'^run_step (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
+    final run = RegExp(r'^run_step(?:_watched)? (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
     expect(run, declared);
+    // The four flutter steps run under the stall watcher, watching their own JSON reporter file.
+    for (final w in [
+      r'run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test',
+      r'run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" flutter_test_checked "$verify_root/flutter-test-perf.json"',
+      r'run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations',
+      r'run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden',
+    ]) {
+      expect(verify, contains(w));
+    }
+    expect(verify, contains(r'flutter_test_checked "$verify_root/dart-host-integrations.json"'));
     // A bare flutter test call is allowed only where its JSON result is checked right after it (INT14).
     final bare = RegExp(r'^\s*"\$flutter_cli" test ', multiLine: true).allMatches(verify).toList();
     expect(bare, hasLength(1));
     final afterInt14 = verify.substring(bare.single.start);
-    expect(afterInt14.indexOf('python3 tool/check_int14_golden_run.py'), lessThan(afterInt14.indexOf('run_step int14-golden')));
+    expect(afterInt14.indexOf('python3 tool/check_int14_golden_run.py'), lessThan(afterInt14.indexOf('run_step_watched int14-golden')));
     expect(afterInt14, contains('|| int14_exit=\$?'));
   });
 }

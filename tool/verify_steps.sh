@@ -12,11 +12,25 @@
 #                                    the run passes only if the JSON says it finished and every test passed
 # - the EXIT trap (verify_steps_finish) prints one table: step, result (PASS / FAIL / NOT_RUN), exit code; verify
 #   exits 0 only when every declared step is PASS. SIGTERM/SIGINT to verify itself records the running step as FAIL.
+# - run_step_watched <name> <file> <command...>
+#                                    run_step plus a stall watcher (TEST-LOAD-5): if <file> (the step's JSON reporter
+#                                    file) does not grow for VERIFY_STALL_SECONDS (300), it records the started-but-
+#                                    unfinished tests, the last JSON lines, load, and for every flutter_tester under
+#                                    verify its ps, open files, thread states and child JVM jstack into a folder under
+#                                    VERIFY_STALL_DIR (.agent-runs/verify-stalls), again every VERIFY_STALL_SECONDS while
+#                                    it stays stalled, at most 3 times. It never kills anything (a SIGQUIT to the tester
+#                                    loses the evidence and ends it with -3) and never changes the step's exit code or
+#                                    PASS/FAIL; the table only adds STALL_DUMPED(<folder>) next to that step.
 
 verify_step_names=()
 declare -A verify_step_result=()
 declare -A verify_step_code=()
+declare -A verify_step_stall=()
 verify_current_step=""
+verify_watch_pid=""
+verify_watch_file=""
+verify_stall_marks=""
+verify_steps_root=${verify_steps_root:-$PWD}
 
 verify_steps_declare() {
   verify_step_names=("$@")
@@ -45,12 +59,19 @@ run_step() {
   verify_current_step=$name
   verify_step_result[$name]=RUNNING
   echo "== [verify step] $name"
+  if [[ -n "${verify_watch_file:-}" ]]; then
+    verify_stall_marks=$(mktemp -t verify-stall-marks-XXXXXX)
+    verify_stall_watch "$name" "$verify_watch_file" "$$" &
+    verify_watch_pid=$!
+    verify_watch_file=""
+  fi
   local code=0
   # Not in an `||`/`if` context: bash would switch `set -e` off inside the step. The subshell keeps it on.
   set +e
   ( set -e; "$@" )
   code=$?
   set -e
+  verify_stall_stop "$name"
   verify_step_code[$name]=$(verify_describe_exit "$code")
   if (( code != 0 )); then
     verify_step_result[$name]=FAIL
@@ -59,6 +80,78 @@ run_step() {
   fi
   verify_step_result[$name]=PASS
   verify_current_step=""
+}
+
+verify_stall_descendants() {
+  # Every process under [root] (pid list), from /proc ppid links.
+  local root=$1
+  ps -e -o pid=,ppid= | awk -v root="$root" '
+    { parent[$1] = $2 }
+    END { for (p in parent) { q = p; while (q in parent && q != root && q > 1) q = parent[q]; if (q == root && p != root) print p } }'
+}
+
+verify_stall_dump() {
+  local name=$1 file=$2 owner=$3 n=$4 d
+  d="${VERIFY_STALL_DIR:-$verify_steps_root/.agent-runs/verify-stalls}/$name-$(date +%Y%m%d-%H%M%S)-$n"
+  mkdir -p "$d" || return 0
+  cat /proc/loadavg > "$d/load.txt" 2>/dev/null
+  date > "$d/at.txt"
+  echo "$file" > "$d/watched-file.txt"
+  tail -n 40 "$file" > "$d/last.txt" 2>/dev/null
+  python3 "$verify_steps_root/tool/verify_open_tests.py" "$file" > "$d/open-tests.txt" 2>&1
+  local p j t
+  for p in $(verify_stall_descendants "$owner"); do
+    [[ "$(cat /proc/$p/comm 2>/dev/null)" == flutter_tester ]] || continue
+    ps -o pid,etime,time,stat,args -p "$p" > "$d/ps-$p.txt" 2>&1
+    ls -l "/proc/$p/fd" > "$d/fd-$p.txt" 2>&1
+    for t in /proc/$p/task/*; do
+      echo "$(basename "$t") $(cat "$t/comm" 2>/dev/null) $(awk '{print $3}' "$t/stat" 2>/dev/null) $(cat "$t/wchan" 2>/dev/null)"
+    done > "$d/threads-$p.txt"
+    for j in $(pgrep -P "$p" java 2>/dev/null); do
+      if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-$j.txt"; fi
+    done
+  done
+  echo "$d" >> "$verify_stall_marks"
+}
+
+verify_stall_watch() {
+  # Background loop; never kills, never exits verify. Ends when verify ($owner) is gone or it is killed.
+  # The forked loop still carries verify's TERM/INT/EXIT traps: drop them, or being stopped would print a verify
+  # table from this copy and exit 143.
+  trap - TERM INT EXIT
+  set +e
+  local name=$1 file=$2 owner=$3
+  local limit=${VERIFY_STALL_SECONDS:-300} poll=${VERIFY_STALL_POLL:-5} size last dumps=0 since
+  last=$(stat -c %s "$file" 2>/dev/null || echo 0)
+  since=$SECONDS
+  while kill -0 "$owner" 2>/dev/null && (( dumps < 3 )); do
+    sleep "$poll"
+    size=$(stat -c %s "$file" 2>/dev/null || echo 0)
+    if [[ "$size" != "$last" ]]; then last=$size; since=$SECONDS; continue; fi
+    if (( SECONDS - since >= limit )); then
+      dumps=$((dumps + 1))
+      verify_stall_dump "$name" "$file" "$owner" "$dumps"
+      since=$SECONDS
+    fi
+  done
+}
+
+verify_stall_stop() {
+  # Stops the watcher of the step that just ended and records STALL_DUMPED(folders) if it wrote any.
+  local name=$1
+  [[ -n "$verify_watch_pid" ]] || return 0
+  kill "$verify_watch_pid" 2>/dev/null || true
+  wait "$verify_watch_pid" 2>/dev/null || true  # its own status (143 after the kill) is not the step's
+  verify_watch_pid=""
+  if [[ -s "$verify_stall_marks" ]]; then
+    verify_step_stall[$name]="STALL_DUMPED($(paste -sd, "$verify_stall_marks"))"
+  fi
+  rm -f -- "$verify_stall_marks"
+}
+
+run_step_watched() {
+  verify_watch_file=$2
+  run_step "$1" "${@:3}"
 }
 
 flutter_test_checked() {
@@ -74,6 +167,7 @@ flutter_test_checked() {
 
 verify_steps_on_signal() {
   local signal=$1 code=$2
+  [[ -n "$verify_current_step" ]] && verify_stall_stop "$verify_current_step"
   if [[ -n "$verify_current_step" ]]; then
     verify_step_result[$verify_current_step]=FAIL
     verify_step_code[$verify_current_step]="$code (verify received $signal)"
@@ -83,6 +177,7 @@ verify_steps_on_signal() {
 
 verify_steps_finish() {
   local code=$1 name all_pass=true
+  [[ -n "$verify_current_step" ]] && verify_stall_stop "$verify_current_step"
   if [[ -n "$verify_current_step" && "${verify_step_result[$verify_current_step]}" == RUNNING ]]; then
     verify_step_result[$verify_current_step]=FAIL
     verify_step_code[$verify_current_step]=$(verify_describe_exit "$code")
@@ -91,7 +186,8 @@ verify_steps_finish() {
   echo "== verify step results (NOT_RUN is not a pass)"
   printf '%-28s %-8s %s\n' step result exit
   for name in "${verify_step_names[@]}"; do
-    printf '%-28s %-8s %s\n' "$name" "${verify_step_result[$name]}" "${verify_step_code[$name]}"
+    printf '%-28s %-8s %s%s\n' "$name" "${verify_step_result[$name]}" "${verify_step_code[$name]}" \
+      "${verify_step_stall[$name]:+  ${verify_step_stall[$name]}}"
     [[ "${verify_step_result[$name]}" == PASS ]] || all_pass=false
   done
   if [[ "$all_pass" == true && "$code" == 0 ]]; then
