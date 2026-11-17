@@ -367,6 +367,10 @@ class SyncEngine {
   static Future<bool> Function()? rebuildBlocks;
   static Future<bool> Function()? localAccessAllowed;
 
+  /// D316 승인 문구(글자 그대로). 앱이 그 신고의 응답을 읽지 못한 실패의 신고별 로그.
+  static const unreadableDetailMessage =
+      "앱이 이 신고의 내용을 읽지 못했어요. 설정의 '버그 제보하기'로 알려 주세요.";
+
   static const rebuildBlockedMessage =
       '신고 내역 다시 불러오기가 아직 끝나지 않아 동기화를 시작하지 않았어요. '
       '대시보드의 다시 불러오기 카드에서 진행 상황을 확인해 주세요.';
@@ -1194,8 +1198,14 @@ class SyncEngine {
                 ? consecutivePortalForbidden + 1
                 : 0;
             errors++;
+            // D316: 앱이 이 신고의 응답을 읽지 못한 실패(앱용 응답 계약 불일치, 응답 해석 단계의
+            // 형식·형 변환 오류)는 다시 받아도 같으므로 '잠시 뒤 다시 시도' 대신 제보를 안내한다.
+            // 예외 종류로만 가른다. 실패 처리(건수·저장 안 함·다음 선정)는 같다.
+            final unreadable =
+                e is NativeCompatibilityException ||
+                e is OfficialResponseUnreadable;
             _log(
-              '[오류] $cNo: ${userErrorMessage(e, fallback: '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
+              '[오류] $cNo: ${unreadable ? unreadableDetailMessage : userErrorMessage(e, fallback: '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
             );
             final status = errorHttpStatus(e);
             if (status != null) errorStatuses.add(status);
@@ -1270,25 +1280,30 @@ class SyncEngine {
       }
 
       // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다(M-20).
+      // 갈래는 실제 이유로 나눈다(D316): 목록 실패일 때만 목록 실패 글을 쓴다. 예전에는
+      // 목록을 다 받은 다시 불러오기(rebuild)의 상세 오류도 목록 실패 갈래로 떨어져
+      // "목록 0페이지를 불러오지 못해…"가 나왔다.
       if (_stopping) {
         _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
       } else if (listYears != null) {
         // 연도 한정 확인 — 다른 연도는 보지 않았으므로 마지막 동기화 시각으로 남기지 않는다.
-      } else if (listPageErrors == 0 &&
-          inventory.listComplete &&
-          (errors == 0 || !isRebuild)) {
+      } else if (listPageErrors > 0 || !inventory.listComplete) {
+        _log('[주의] 목록 $listPageErrors페이지를 불러오지 못해 마지막 동기화 시각은 바꾸지 않았어요.');
+      } else if (errors == 0) {
+        await _saveSyncTime();
+      } else if (isRebuild) {
+        // D316: 다시 불러오기는 시각을 남기지 않는다(규칙 그대로). 못 받은 신고는
+        // rebuild_items 에 failed_retryable 로 남고, 다시 불러오기를 이어서 진행하면
+        // (앱을 다시 열 때 자동 재개 또는 '이어서 진행') pending·failed_retryable 만 다시 받는다
+        // (filterRebuildTodo). 그동안 일반 동기화는 rebuildBlocks 로 시작하지 않는다.
+        _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다시 불러오기를 이어서 진행하면 다시 받아요.');
+      } else {
         // D311: 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
         // 다음 동기화가 다시 받는다 — 받을 대상은 이 시각이 아니라 저장된 행(previous)·
         // detail_status 와 목록을 비교해 고르고(위 상세 선택, shouldRefetchListItem), 실패는
         // 그 입력을 바꾸지 않는다. 시각은 화면 표시만 읽는다(sync_status_card·crawl_screen).
-        // 다시 불러오기(rebuild)는 실패 항목을 자기 실행(rebuild_items)이 이어 받고 다음 일반
-        // 동기화가 다시 받는다는 보장이 없어 지금 규칙 그대로 둔다.
         await _saveSyncTime();
-        if (errors > 0) {
-          _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요.');
-        }
-      } else {
-        _log('[주의] 목록 $listPageErrors페이지를 불러오지 못해 마지막 동기화 시각은 바꾸지 않았어요.');
+        _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요.');
       }
 
       if (_lastChanges.isNotEmpty && !isRebuild) {
@@ -1684,18 +1699,32 @@ class SyncEngine {
     if (localDraft.hasKnownGrant && communityStore == null) {
       throw CaptureStoreUnavailable('local_capture_store_unavailable');
     }
-    var report = parseJsonToReport(
-      item,
-      detail,
-      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
-        envelope,
-      ),
-      supplementFiles: supplementAttachmentFiles(envelope),
-    );
-    final ev = entryValueFromDetail(item, detail);
-    final cat = categoryFromDetail(report, ev);
-    // 본문 원문(서버와 같은 정규화) — 중복 해시·변경 판정이 서버와 같아진다
-    final raw = normalizeRawPayloadText(rawContentOf(detail));
+    // 응답을 해석하는 단계(응답 값만 읽는다). 여기서 나는 형식·형 변환 오류는 앱이 이 응답을
+    // 읽지 못한 것이다 — 원인 형식 이름만 담아 OfficialResponseUnreadable 로 드러낸다(D316).
+    // 앱용 응답 계약 불일치(NativeCompatibilityException)는 이미 고유 형식이라 그대로 둔다.
+    final Report parsed;
+    final String ev;
+    final String cat;
+    final String raw;
+    try {
+      parsed = parseJsonToReport(
+        item,
+        detail,
+        nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
+          envelope,
+        ),
+        supplementFiles: supplementAttachmentFiles(envelope),
+      );
+      ev = entryValueFromDetail(item, detail);
+      cat = categoryFromDetail(parsed, ev);
+      // 본문 원문(서버와 같은 정규화) — 중복 해시·변경 판정이 서버와 같아진다
+      raw = normalizeRawPayloadText(rawContentOf(detail));
+    } on FormatException {
+      throw const OfficialResponseUnreadable('FormatException');
+    } on TypeError {
+      throw const OfficialResponseUnreadable('TypeError');
+    }
+    var report = parsed;
 
     // 주정차 사진 촬영 시각(서버 상세 저장과 같은 시점·규칙) — capture 전에 준비한다
     // (PC `_prefetch_derived` 와 같은 순서, Astra fine-estimate 2026-10-12): fine_estimate 입력이

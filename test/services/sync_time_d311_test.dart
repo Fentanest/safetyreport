@@ -6,6 +6,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart'
+    show communityRebuildRequiredVersion;
+import 'package:safetyreport/services/safepeople_adapter.dart'
+    show safepeopleSourceApi;
 import 'package:safetyreport/community/sharing/sharing_assembly.dart'
     show backgroundCaptureJudge;
 import 'package:safetyreport/services/local_db_service.dart';
@@ -43,6 +47,12 @@ void main() {
   late Set<String> failing;
   late List<String> detailCalls;
   late List<String> logs;
+  late Map<
+    String,
+    Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
+        Function()
+  >
+  customDetail;
 
   setUp(() async {
     sqfliteFfiInit();
@@ -64,6 +74,7 @@ void main() {
     failing = {};
     detailCalls = [];
     logs = [];
+    customDetail = {};
     final sub = SyncEngine.events.listen((e) => logs.add(e.message));
     addTearDown(sub.cancel);
     StandaloneApiService.listForTest = (_, _) async => {
@@ -75,6 +86,8 @@ void main() {
     };
     StandaloneApiService.detailForTest = (id) async {
       detailCalls.add(id);
+      final custom = customDetail[id];
+      if (custom != null) return custom();
       if (failing.contains(id)) {
         // 일시 실패가 아닌 저장 전 실패와 같은 자리(상세 오류 1건으로 세어짐).
         throw const OfficialApiException(
@@ -99,11 +112,13 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  Future<SyncRunResult> sync() async {
+  Future<SyncRunResult> sync({String? rebuildRunId}) async {
     detailCalls.clear();
     logs.clear();
     // 공유를 고르지 않은 폰의 판정(공용 저장소 있음, 로컬만 읽음) — S20 실측과 같은 조건.
     final r = await SyncEngine.start(
+      fullSync: rebuildRunId != null,
+      rebuildRunId: rebuildRunId,
       sharing: backgroundCaptureJudge(store: store),
       backgroundWorker: true,
     );
@@ -189,5 +204,114 @@ void main() {
     final src = File('lib/services/sync_engine.dart').readAsStringSync();
     expect(src, contains("'[주의] 신고 \$errors건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요.'"));
     expect(src, contains(_listFailure.replaceFirst('1페이지', '\$listPageErrors페이지')));
+  });
+
+  // ── D316 ───────────────────────────────────────────────────────────────
+  const rebuildNotice =
+      '[주의] 신고 1건의 내용을 받지 못했어요. 다시 불러오기를 이어서 진행하면 다시 받아요.';
+  const unreadable =
+      "앱이 이 신고의 내용을 읽지 못했어요. 설정의 '버그 제보하기'로 알려 주세요.";
+  const transient = '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요. (503)';
+
+  Future<String> startRebuildJob() async {
+    const runId = 'd316-rebuild-run';
+    await store.db.insert('rebuild_jobs', {
+      'run_id': runId,
+      'required_version': communityRebuildRequiredVersion,
+      'local_dataset_id': await store.localDatasetId(),
+      'source_account_namespace': 'fixture',
+      'state': 'running',
+      'updated_at': isoUtc(DateTime.now()),
+    });
+    return runId;
+  }
+
+  test('rebuild with a detail failure: rebuild notice, no list-failure text, time unchanged', () async {
+    final runId = await startRebuildJob();
+    listed = {'A': 10, 'B': 10};
+    failing = {'B'};
+    await LocalDbService.setMeta('last_sync', 'before-rebuild');
+    final r = await sync(rebuildRunId: runId);
+    expect(r.errors, 1);
+    expect(logs, contains(rebuildNotice));
+    expect(
+      logs.where((l) => l.contains('페이지를 불러오지 못해')),
+      isEmpty,
+      reason: 'the list was received in full',
+    );
+    expect(logs, isNot(contains(contains('다음 동기화 때 다시 받아요'))));
+    expect(await LocalDbService.getMeta('last_sync'), 'before-rebuild');
+  });
+
+  test('rebuild with a list page failure: list failure output and time unchanged', () async {
+    final runId = await startRebuildJob();
+    listed = {'A': 10};
+    await LocalDbService.setMeta('last_sync', 'before-rebuild');
+    var listCalls = 0;
+    StandaloneApiService.listForTest = (_, _) async {
+      // First call is the count probe; the list page itself fails.
+      if (listCalls++ == 0) return {'totalCnt': 1, 'result': []};
+      throw const OfficialApiException(
+        operation: OfficialApiOperation.list,
+        httpStatus: 503,
+      );
+    };
+    final r = await sync(rebuildRunId: runId);
+    expect(r.failed, isTrue);
+    expect(detailCalls, isEmpty);
+    expect(
+      logs,
+      contains('[오류] 신고 목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요. (503)'),
+    );
+    expect(logs, isNot(contains(rebuildNotice)));
+    expect(await LocalDbService.getMeta('last_sync'), 'before-rebuild');
+  });
+
+  test('per-report line: unreadable responses vs temporary failures, mixed in one sync', () async {
+    listed = {'NC': 0, 'TY': 0, 'TMP': 0, 'OK': 0};
+    // App-API contract mismatch found while reading the response (supplement names do not
+    // pair with addresses) -> NativeCompatibilityException at the save step.
+    customDetail['NC'] = () async {
+      final d = _detail('NC', 0);
+      return (
+        result: d,
+        envelope: <String, dynamic>{
+          'source_api': safepeopleSourceApi,
+          'result': d,
+          'native': {
+            'detail': {
+              'singoList': {'cNo': 'NC'},
+              'splmntList': [
+                {
+                  'splmntDmndNo': 1,
+                  'splmntCFilesArr': ['a.jpg', 'b.jpg'],
+                  'splmntUrlRfilesArr': ['https://example.invalid/a.jpg'],
+                },
+              ],
+            },
+          },
+        },
+      );
+    };
+    // A response field of the wrong type -> type error while parsing.
+    customDetail['TY'] = () async {
+      final d = {..._detail('TY', 0), 'answers': 'not-a-list'};
+      return (result: d, envelope: <String, dynamic>{'result': d});
+    };
+    failing = {'TMP'};
+    final r = await sync();
+    expect(r.errors, 3);
+    expect(logs, contains('[오류] NC: $unreadable'));
+    expect(logs, contains('[오류] TY: $unreadable'));
+    expect(logs, contains('[오류] TMP: $transient'));
+    expect(await LocalDbService.getReport('OK'), isNotNull);
+    for (final id in ['NC', 'TY', 'TMP']) {
+      expect(await LocalDbService.getReport(id), isNull, reason: '$id is not saved');
+    }
+    // Failure handling is unchanged: all three are requested again next sync.
+    customDetail.clear();
+    failing = {};
+    await sync();
+    expect(detailCalls.toSet(), containsAll(['NC', 'TY', 'TMP']));
   });
 }
