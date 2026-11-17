@@ -79,12 +79,8 @@ enum RecoveryGoldenGap {
   /// while `sharing-restart/request.json` is `requested` or unreadable. None of it is in this tree.
   restartNativePort,
 
-  /// D274 O2 (OWNER, `feat/d274-o2-owner-quarantine`). 44567e3c is merged here (restart channel methods,
-  /// `userRestart` route, `completeUserRestart`/`controlOpenAllowed`), but its `transferEvidence` reply still
-  /// carries `cRowMismatch`·`personalAccountChange` and no `communityRows.creationReceipt`, while the Dart parser
-  /// (R2 ea4edf0a, contract e30a1a52) accepts exactly the e30a1a52 key set: every evidence reply is rejected, so
-  /// the restart start's T2 is TransferUnresolved. The OWNER wire must follow e30a1a52 first.
-  restartOwnerChannel,
+  // (D274 O2/O3 OWNER restart channel and evidence wire v2: in this tree since 69c29979 — the case 61 probe
+  // measures transferRestartEligibility answering and the evidence reply accepted by the strict Dart parser.)
 
   /// The recovery host maps `noBackupFilesDir` to the scenario directory but keeps Robolectric's own
   /// `applicationInfo.dataDir`/`cacheDir`, so OWNER's `databases/`·`shared_prefs/`·`no_backup/` are not the
@@ -1840,10 +1836,16 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
           ),
         );
       case 'foreign_install_receipt':
+        // The product's OWNER record is written without an installation ID (creation_scope.dart ensureForOpen
+        // encode: installationId null); the SQL receipt carries it. A record that names another install is
+        // never accepted as this one.
         if (receipt['installationId'] != _installId ||
-            record['installationId'] != _installId) {
+            (record['installationId'] != null &&
+                record['installationId'] != _installId)) {
           notBuilt(
-            'the receipt/record do not name the installation that made them',
+            'the receipt does not name the installation that made it '
+            '(receipt ${receipt['installationId'] == null ? 'null' : 'other'}, '
+            'record ${record['installationId'] == null ? 'null' : 'other'})',
           );
         }
         _currentInstallId = '88888888-8888-4888-8888-888888888857';
@@ -2240,7 +2242,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
       // deletionFirstStates: the pending deletion ends only through the central deletion request
       // (server_completed.dart beginDeletion → server → confirmDeletion), so "offered after deletion" needs it.
@@ -2260,7 +2261,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
     ],
   ),
@@ -2279,7 +2279,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
     ],
   ),
@@ -2295,7 +2294,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
     ],
   ),
@@ -2310,7 +2308,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
     ],
   ),
@@ -2327,7 +2324,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
         ],
         waitsFor: [
           RecoveryGoldenGap.restartNativePort,
-          RecoveryGoldenGap.restartOwnerChannel,
           RecoveryGoldenGap.restartHostLayout,
         ],
       ),
@@ -2345,7 +2341,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     ],
     waitsFor: [
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
     ],
   ),
@@ -2364,7 +2359,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
     waitsFor: [
       RecoveryGoldenGap.localServerStack,
       RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
       RecoveryGoldenGap.restartHostLayout,
     ],
   ),
@@ -2372,57 +2366,55 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
 
 /// The contract's case 61 mutations: what each removes and which missing piece its kill check waits for. A kill
 /// check runs the named step on the mutated product and must FAIL there.
+/// Every case 61 kill check runs a restart step on the actual host: R1's claim/port and the host data-root layout
+/// are needed by all of them (the mutated code itself is R1, O2 or R2 as [mutates] names).
+const _restartStepGaps = [
+  RecoveryGoldenGap.restartNativePort,
+  RecoveryGoldenGap.restartHostLayout,
+];
+
 const sharingRestartMutations = <String, ({String mutates, String failsAt, List<RecoveryGoldenGap> waitsFor})>{
   'probe_io_failure_as_row_unreadable': (
     mutates:
         'R1 ControlRecoveryProbe readFailure: a probe copy write failure answered as row_invalid',
     failsAt:
         'restart_offer_matrix_before_user_confirmation (probe_io_failed offered as control_row_unreadable)',
-    waitsFor: [RecoveryGoldenGap.restartNativePort],
+    waitsFor: _restartStepGaps,
   ),
   'remove_requested_open_refusal': (
     mutates:
         'R1 V4-3: get()/recover() no longer refuse while request.json is requested',
     failsAt:
         'restart_next_cold_start_quarantine_matrix background_get_first (claim refused, applied 0)',
-    waitsFor: [RecoveryGoldenGap.restartNativePort],
+    waitsFor: _restartStepGaps,
   ),
   'rejudge_before_claim': (
     mutates:
         'R2 TransferIntakeRunner restart step: re-judgment (port) before claimColdOwner',
     failsAt:
         'restart_next_cold_start_quarantine_matrix (port takes the owner first, claim refused, applied 0)',
-    waitsFor: [
-      RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
-    ],
+    waitsFor: _restartStepGaps,
   ),
   'remove_complete_user_restart_genesis_branch': (
     mutates:
         'R1 ControlFamilyVerdict freshGenesisAllowed without completeUserRestart',
     failsAt:
         'restart_entry_points_agree_after_restart (observe plans NONE, fresh ledger 0)',
-    waitsFor: [
-      RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
-    ],
+    waitsFor: _restartStepGaps,
   ),
   'creation_record_left_at_root': (
     mutates:
         'O2 transferRestartBegin list without creation-scope/<communityKey>.*',
     failsAt:
         'restart_next_cold_start_quarantine_matrix (lineageLeftAtRoot, new D = old D)',
-    waitsFor: [RecoveryGoldenGap.restartOwnerChannel],
+    waitsFor: _restartStepGaps,
   ),
   'control_lineage_after_shared_family': (
     mutates:
         'O2 userRestart manifest order: shared family before control lineage',
     failsAt:
         'restart_kill_at_each_cut_and_resume move_partial (old control meets new shared family)',
-    waitsFor: [
-      RecoveryGoldenGap.restartOwnerChannel,
-      RecoveryGoldenGap.restartHostLayout,
-    ],
+    waitsFor: _restartStepGaps,
   ),
   'user_restart_counted_as_transferred_in': (
     mutates:
@@ -2430,16 +2422,13 @@ const sharingRestartMutations = <String, ({String mutates, String failsAt, List<
     failsAt:
         'restart_next_cold_start_quarantine_matrix / cut shared_genesis_before_native_first_get '
         '(transferredInAfterRestart)',
-    waitsFor: [RecoveryGoldenGap.restartOwnerChannel],
+    waitsFor: _restartStepGaps,
   ),
   'unreadable_or_malformed_source_fact_as_absent': (
     mutates: 'R2 judge: an unreadable/malformed recomputed fact read as absent',
     failsAt:
         'restart_offer_matrix_before_user_confirmation notOffered source_fact_unreadable/malformed',
-    waitsFor: [
-      RecoveryGoldenGap.restartNativePort,
-      RecoveryGoldenGap.restartOwnerChannel,
-    ],
+    waitsFor: _restartStepGaps,
   ),
 };
 
