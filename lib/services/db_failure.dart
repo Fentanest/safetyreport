@@ -4,7 +4,11 @@ import 'dart:developer' as developer;
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../community/gate/community_account_client.dart'
+    show CommunityAccountError;
 import 'file_storage.dart' show DatabaseStorageBusy;
+import 'server_error_message.dart' show serverErrorMessage;
 
 /// 시작 판정·DB 열기 실패의 종류. 사용자 안내와 복구 방법이 다르다(2026-10-17 사용자 제보: 캐시 삭제 뒤 정상).
 enum DbFailureKind {
@@ -170,6 +174,19 @@ bool isDbFailure(Object error) =>
     error is FileSystemException ||
     classifyDbFailure(error) != DbFailureKind.other;
 
-String describeLoginFailure(Object error) => isDbFailure(error)
-    ? describeDbFailure(error, includeDetails: false)
-    : error.toString().replaceFirst('Exception: ', '');
+/// 로그인·다시 로그인 창의 실패 글. 내부 예외 이름은 화면에 그대로 내지 않는다.
+/// 공유 보호 단계의 대기([AuthFenceWait] 계열)는 다시 눌러 풀리는 경우와 계속되는
+/// 경우가 모두 있어, 둘 다 사실인 기존 안내(`verification_required`)를 쓰고
+/// 제보용 오류 코드만 괄호로 붙인다(공개 이슈 31: 2.7.5 창에
+/// "AuthFenceWait(auth_session_unavailable)"가 그대로 나왔다).
+String describeLoginFailure(Object error) {
+  if (isDbFailure(error)) {
+    return describeDbFailure(error, includeDetails: false);
+  }
+  if (error is AuthFenceWait) {
+    return '${serverErrorMessage('verification_required')} (${error.code})';
+  }
+  // 서버 확인 단계의 오류는 이미 쉬운 글(message)을 가진다. 타입 이름은 빼고 코드만 붙인다.
+  if (error is CommunityAccountError) return '${error.message} (${error.code})';
+  return error.toString().replaceFirst('Exception: ', '');
+}
