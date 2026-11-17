@@ -416,6 +416,13 @@ object TransferQuarantine {
         }
     }
 
+    /** D274-O4 (orchestrator decision): native `get()`/`recover()` refuse with the non-sticky `StorageWait` while
+     * this is true (design §2.3 "V4-3"). The confirmation record `<noBackupFilesDir>/sharing-restart/request.json`:
+     * absent → false; `requested` → true; `applied`/`not_applied` → false; a read failure or a format violation
+     * (exactly R2's reading, [RestartRequest]) → true. Read-only. Not used by the verdict port (the re-judge runs
+     * while the record is `requested`). */
+    fun restartRequestPending(context: Context): Boolean = RestartRequest.pending(context)
+
     /** I0-2 (K1 Q5): the native control may open only with no unfinished userRestart manifest on disk. An
      * unreadable inventory is not "none": it refuses. */
     fun controlOpenAllowed(context: Context): Boolean = synchronized(lock) {
