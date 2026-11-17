@@ -248,8 +248,18 @@ final class SharingRestartRequestStore {
     final File target;
     try {
       target = await file();
+      // 요청 기록은 앱이 원자 교체로 쓰는 일반 파일이다. 폴더나 파일 자리에 링크가 있으면 따라 읽지 않고 읽기
+      // 실패로 다룬다(OWNER `RestartRequest.read`와 같은 판정 — native는 그때 제어를 닫는다).
+      if (await FileSystemEntity.type(target.parent.path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        return const RestartRequestUnreadable('request_unreadable');
+      }
       if (!await CreationScopeRecord.slotExists(target)) {
         return const RestartRequestAbsent();
+      }
+      if (await FileSystemEntity.type(target.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return const RestartRequestUnreadable('request_unreadable');
       }
     } catch (_) {
       return const RestartRequestUnreadable('request_unreadable');
