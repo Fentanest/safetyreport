@@ -1,3 +1,10 @@
+## 2026-11-17 — 부하에서 떨어지던 시험의 원인 수리(시험 쪽)
+
+- 실제 Android 채널 호스트(Robolectric JVM)를 쓰는 시험 4개(`legacy_adoption_vertical_host`·`recovery_observe_host`·`legacy_recovery_approval_host`·`native_opening_bootstrap_required_host`): case마다 새 호스트 JVM을 case 안에서 띄워, 기동 7~11초(load 58)가 30초 예산에 들어갔다. `PrebootedAndroidChannelHosts`(test/support)가 첫 호스트는 `setUpAll`에서, 다음 호스트는 `tearDown`에서 띄우고 `snapshot`으로 "원장 미초기화"를 확인한 뒤 case에 넘긴다. case마다 새 프로세스·새 디렉터리이고 "첫 native 호출 전 seed"도 그대로다. legacy_adoption 4개 동시: 수리 전 13/40 시간 초과(load 57~60) → 수리 뒤 5회 40/40.
+- `sync_upload_progress_log_test`: 준비용 1,200행을 자동 커밋 1,800번(WAL·FULL fsync)으로 넣어 디스크 경합에서 30초를 넘겼다. 한 트랜잭션으로 넣는다(같은 행·같은 단언). 4개 동시: 4/4 시간 초과 → 5회 12/12.
+- INT14 case29: 열린 트랜잭션까지 고정 2초를 기다린 뒤 완료를 봉인해, 늦은 unit이 `enterWrite`에서 `permit_not_owned`로 거절됐다(제품은 맞게 거절). 본문 안에서 완료하는 신호를 기다린다. 대기 0으로 되돌린 원본은 `admission_sealed`로 실패, 수리본 통과.
+- `dart_retained_requirements_control_wake_test` T43·`dart_retained_requirements_slice_integration_test` T33: 200×10ms 폴링 예산이 부하에서 소진돼 `Expected 1/actualRunning`이 틀렸다. bootstrap DB 단계·본문 진입 신호를 기다린다. 수리 전 4/4 실패(load 36~42) → 수리 뒤 반복 통과.
+
 ## 2026-11-17 — verify가 끊긴 flutter 시험을 통과처럼 넘기던 결함 수리
 
 - 원인: flutter 도구는 시험이 도는 중에 SIGTERM을 받으면 "Failing tests: … (did not complete)"를 찍고도 **종료 코드 0**으로 끝난다(이 PC에서 멈추는 시험 하나로 재현: 도구 프로세스에 SIGTERM → exit 0, JSON 결과에 마지막 `done` 없음, 그 시험은 `error`. 시험 프로세스에 SIGTERM이면 79). 그래서 `tool/verify_refactoring.sh`의 `set -e`가 멈추지 않고 다음 단계로 넘어가 마지막 종료 코드가 실패를 가렸다. 파이프·`tee`·`|| true`·서브셸 문제가 아니었다.

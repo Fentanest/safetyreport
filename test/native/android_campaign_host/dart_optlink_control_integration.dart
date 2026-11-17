@@ -1429,6 +1429,7 @@ void main() {
         // unit whose body stays open behind a gate (reserved driver, running
         // unit, granted permit all live). Collection must wait (rootGc 0).
         final gate = Completer<void>();
+        final inOpenTransaction = Completer<void>();
         var bodyRan = false;
         final held = M1fAuthBusinessUnits(
           client: setup.client,
@@ -1448,6 +1449,8 @@ void main() {
             ticket: ticket,
             action: (tx, _) async {
               await tx.insert('probe', {'k': 'c29-held'});
+              // The unit's permit is entered and its transaction is open.
+              inOpenTransaction.complete();
               // Hold the commit (and the open unit/permit/driver) while the
               // collection attempt runs. Settle-lane closes stay admissible
               // after the attempt seals work-lane admission.
@@ -1456,8 +1459,11 @@ void main() {
           );
           bodyRan = true;
         });
-        // Let the unit reach its open transaction.
-        await Future<void>.delayed(const Duration(seconds: 2));
+        // Let the unit reach its open transaction (signal, not a fixed delay: under load a 2 s wait sealed
+        // work-lane admission before the unit entered its permit, and the product rightly refused the late
+        // enterWrite with AuthFenceWait(permit_not_owned)). If the body fails first, surface that failure.
+        await Future.any([inOpenTransaction.future, held]);
+        expect(inOpenTransaction.isCompleted, isTrue, reason: 'held unit reached its open transaction');
         final blocked = setup.broker.prepareOwnedCompletion(
           setup.broker.nativeCompletionBinding,
         );

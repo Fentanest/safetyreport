@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
@@ -64,4 +65,67 @@ final class AuthProductHostFixture {
   }
 
   Future<void> dispose() => host.close();
+}
+
+/// One fresh Android-channel host per case, booted outside the case's timed window.
+///
+/// The Robolectric host takes several seconds to boot (7–11 s at load ~58 on the shared dev PC) before it serves
+/// its first line. Booting it inside `setUp`/the body spent that on the case's 30 s budget, so under load the
+/// case timed out mid-bootstrap. Here the first host boots in `setUpAll` and every later one in `tearDown`
+/// (each its own heartbeat window); the case takes an already-serving host. Isolation is unchanged: every case
+/// still gets its own new process and directory, and readiness is a `snapshot` that must report the ledger
+/// as not initialized — no native call has opened the control family, so a case can still seed the
+/// noBackupFilesDir "before the first native call".
+final class PrebootedAndroidChannelHosts {
+  PrebootedAndroidChannelHosts._();
+  Future<AuthProductHostFixture>? _next;
+
+  /// Registers the boot hooks in the enclosing `main`/group and returns the source of hosts.
+  static PrebootedAndroidChannelHosts register() {
+    final hosts = PrebootedAndroidChannelHosts._();
+    setUpAll(hosts._prepare);
+    tearDown(hosts._prepare);
+    tearDownAll(hosts._discard);
+    return hosts;
+  }
+
+  static Future<AuthProductHostFixture> _bootReady() async {
+    final fixture = await AuthProductHostFixture.createUnboundAndroidChannel();
+    try {
+      final reply = await fixture.host.command({'op': 'snapshot'});
+      if (reply['initialized'] != false) {
+        throw StateError('prebooted_host_not_fresh');
+      }
+      return fixture;
+    } catch (_) {
+      fixture.host.process.kill();
+      await fixture.host.process.exitCode;
+      await fixture.host.directory.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  Future<void> _prepare() async {
+    if (_next != null) return; // the case did not take it (skipped/failed before take)
+    final next = _bootReady();
+    _next = next;
+    await next;
+  }
+
+  Future<void> _discard() async {
+    final next = _next;
+    _next = null;
+    if (next != null) await (await next).dispose();
+  }
+
+  /// The prepared fresh host for this case. Dispose it in the case (addTearDown) as before.
+  ///
+  /// If the previous case's own teardown did not finish (e.g. it timed out disposing its host), the boot hook
+  /// after it never ran; this case then boots its own fresh host as before. That failure is already reported
+  /// on the previous case; isolation and assertions here are unchanged.
+  Future<AuthProductHostFixture> take() {
+    final next = _next ?? _bootReady();
+    _next = null;
+    return next;
+  }
 }

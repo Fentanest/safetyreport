@@ -47,10 +47,12 @@ LegacyRecoverySource _source({String? dbUuid, String? adoptionOperationId}) =>
 
 void main() {
   setUp(OwnershipBroker.resetEngineForTest);
+  // A fresh host process per case, booted outside the case's 30 s window (see PrebootedAndroidChannelHosts).
+  final hosts = PrebootedAndroidChannelHosts.register();
 
   /// A host whose noBackupFilesDir holds a 0-byte campaign_control_v1.db before the first native call.
   Future<AuthProductHostFixture> emptyControlFileHost() async {
-    final fixture = await AuthProductHostFixture.createUnboundAndroidChannel();
+    final fixture = await hosts.take();
     addTearDown(fixture.dispose);
     File(
       '${fixture.host.directory.path}/campaign_control_v1.db',
