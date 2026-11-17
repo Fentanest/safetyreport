@@ -17,6 +17,9 @@ import java.util.UUID
  * FIRST (paths, sizes, sha256, reason, the copied DB incarnation). Nothing is deleted, nothing is read back
  * as input, and a crash resumes the same quarantine id. */
 
+/** D274 genesis record of a user restart (TransferQuarantine.restartGenesisState). */
+enum class RestartGenesis(val wire: String) { NONE("none"), STARTED("started"), CONSUMED("consumed") }
+
 enum class TransferRead(val wire: String) { ABSENT("absent"), PRESENT("present"), UNREADABLE("unreadable") }
 
 enum class TransferLedger(val wire: String) { NEVER_BOUND("neverBound"), BOUND("bound"), PENDING("pending"), UNREADABLE("unreadable") }
@@ -406,13 +409,99 @@ object TransferQuarantine {
             .put("communityRows", community.rows)
     }
 
-    /** I0-2 (design §2.5): a COMPLETE userRestart manifest whose recorded files include the native control family.
-     * Native asks this for its fresh-genesis rule; it never reads the manifest format itself. A read failure
-     * propagates (never folded to false or true). */
-    fun completeUserRestart(context: Context): Boolean = synchronized(lock) {
-        manifests(context).any { m ->
-            m.getString("route") == ROUTE_USER_RESTART && m.getString("state") == "complete" &&
-                m.getJSONArray("files").let { files -> (0 until files.length()).any { controlFamily.matches(files.getJSONObject(it).getString("path")) } }
+    /**
+     * I0-2, meaning changed by D274-R1-BLANKS-DECISION §C ("one restart, one genesis"): the GENESIS PERMISSION of
+     * a user restart — a complete userRestart manifest that moved the native control family exists AND that
+     * id's genesis record ([restartGenesisState]) is not `consumed`. More than one such manifest, or any read
+     * failure, throws (never folded to false or true). Native asks this for its fresh-genesis rule only.
+     *
+     * The FACT "this installation was restarted by the user" is a different value with a different source: the
+     * evidence `userRestart` (manifests only, [evidence]) that T2 reads so a restarted phone is never taken for a
+     * transferred-in one. It stays `complete` after the genesis is consumed.
+     */
+    fun completeUserRestart(context: Context): Boolean = restartGenesisTarget(context) != null
+
+    /** The id of the user restart whose genesis is still permitted (see [completeUserRestart]), or null. */
+    fun restartGenesisTarget(context: Context): String? = synchronized(lock) {
+        val open = manifests(context).filter(::isGenesisTarget).filter { m ->
+            val id = m.getString("quarantineId")
+            readGenesisIn(File(namespace(context), id), id) != RestartGenesis.CONSUMED
+        }
+        require(open.size <= 1) { "restart_genesis_multiple" }
+        open.singleOrNull()?.getString("quarantineId")
+    }
+
+    // ---- genesis record (D274-R1-BLANKS-DECISION §C) -------------------------------------------------------------
+    // `no_backup/transfer-quarantine/<restartId>/genesis.json` = {"formatVersion":1,"quarantineId":<id>,
+    // "state":"started"|"consumed"}, exactly these keys. Written atomically (tmp + sync + rename + dir sync) and
+    // read back; absent only when the folder listing has no such name. `started` → `consumed` only, never back.
+
+    private const val GENESIS = "genesis.json"
+
+    private fun isGenesisTarget(m: JSONObject): Boolean =
+        m.getString("route") == ROUTE_USER_RESTART && m.getString("state") == "complete" &&
+            m.getJSONArray("files").let { files -> (0 until files.length()).any { controlFamily.matches(files.getJSONObject(it).getString("path")) } }
+
+    /** The quarantine folder of a genesis target; anything else (unknown id, T2 route, unfinished, no control
+     * family moved) is refused. */
+    private fun genesisDir(context: Context, id: String): File {
+        require(uuid.matches(id)) { "restart_genesis_id" }
+        val dir = File(namespace(context), id)
+        require(!isLink(dir) && dir.isDirectory) { "restart_genesis_target" }
+        require(isGenesisTarget(parse(File(dir, "manifest.json").readText(), id))) { "restart_genesis_target" }
+        return dir
+    }
+
+    private fun readGenesisIn(dir: File, id: String): RestartGenesis {
+        val names = dir.list() ?: throw java.io.IOException("restart genesis inventory")
+        if (GENESIS !in names) return RestartGenesis.NONE
+        val file = File(dir, GENESIS)
+        require(!isLink(file) && file.isFile) { "restart_genesis_record" }
+        val bytes = file.readBytes()
+        require(JsonFiles.completeObject(bytes)) { "restart_genesis_record" }
+        val m = JSONObject(String(bytes, Charsets.UTF_8))
+        require(m.keys().asSequence().toSet() == setOf("formatVersion", "quarantineId", "state")) { "restart_genesis_record" }
+        require(m.get("formatVersion") == 1 && m.get("quarantineId") == id) { "restart_genesis_record" }
+        return when (m.get("state")) {
+            "started" -> RestartGenesis.STARTED
+            "consumed" -> RestartGenesis.CONSUMED
+            else -> throw IllegalArgumentException("restart_genesis_record")
+        }
+    }
+
+    private fun writeGenesis(dir: File, id: String, state: RestartGenesis) {
+        val tmp = File(dir, "$GENESIS.tmp")
+        val bytes = JSONObject().put("formatVersion", 1).put("quarantineId", id).put("state", state.wire).toString().toByteArray()
+        RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(bytes); raf.fd.sync() }
+        check(tmp.renameTo(File(dir, GENESIS))) { "restart_genesis_write" }
+        syncDir(dir)
+        check(readGenesisIn(dir, id) == state) { "restart_genesis_write" }
+    }
+
+    /** The genesis record of the user restart [id]: NONE (no record), STARTED or CONSUMED. Read failure throws. */
+    fun restartGenesisState(context: Context, id: String): RestartGenesis = synchronized(lock) {
+        readGenesisIn(genesisDir(context, id), id)
+    }
+
+    /** Native writes this right before the first genesis after the restart. NONE → STARTED; STARTED again is a
+     * no-op (resumed genesis); CONSUMED is refused (never back). */
+    fun markRestartGenesisStarted(context: Context, id: String) = synchronized(lock) {
+        val dir = genesisDir(context, id)
+        when (readGenesisIn(dir, id)) {
+            RestartGenesis.NONE -> writeGenesis(dir, id, RestartGenesis.STARTED)
+            RestartGenesis.STARTED -> Unit
+            RestartGenesis.CONSUMED -> throw IllegalStateException("restart_genesis_consumed")
+        }
+    }
+
+    /** Native writes this after the new family is durable and the pin stored. STARTED → CONSUMED; CONSUMED again is
+     * a no-op; NONE is refused (`started` first). */
+    fun markRestartGenesisConsumed(context: Context, id: String) = synchronized(lock) {
+        val dir = genesisDir(context, id)
+        when (readGenesisIn(dir, id)) {
+            RestartGenesis.STARTED -> writeGenesis(dir, id, RestartGenesis.CONSUMED)
+            RestartGenesis.CONSUMED -> Unit
+            RestartGenesis.NONE -> throw IllegalStateException("restart_genesis_not_started")
         }
     }
 

@@ -5,6 +5,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import android.system.Os
+import java.util.UUID
 
 /** Crash-step vocabulary for a split synced write. Point names stay with the
  * caller (recovery journal, probe); the boundary only guarantees the order:
@@ -15,6 +17,23 @@ data class SplitSyncPoints(
     val afterSync: String,
     val afterClose: String,
 )
+
+/** Crash-step vocabulary of [RecoveryFileIo.writeAtomicFrom], in order: the staged bytes are written, the staged
+ * file is synced and closed, it is moved to the final name, the final directory is synced. */
+data class AtomicMovePoints(
+    val written: String,
+    val fileSynced: String,
+    val moved: String,
+    val directorySynced: String,
+)
+
+/** What [RecoveryFileIo.writeAtomicFrom] does when the final name already exists. */
+enum class AtomicPlace {
+    /** One rename replaces the old file: a reader sees the old or the new bytes, never a mix. */
+    REPLACE,
+    /** First write wins: a hard link that fails on an existing name (no check-then-rename window). */
+    REFUSE_EXISTING,
+}
 
 /** File-rooted recovery IO without a Context on each call.
  *
@@ -27,6 +46,9 @@ data class SplitSyncPoints(
  */
 class RecoveryFileIo private constructor(val root: File) {
     companion object {
+        private const val ATOMIC_PREFIX = "atomic-"
+        private const val ATOMIC_SUFFIX = ".part"
+
         fun open(context: Context, root: File): RecoveryFileIo {
             val trusted = StoragePaths.withinAny(
                 StoragePaths.privateRoots(context.applicationContext),
@@ -118,6 +140,56 @@ class RecoveryFileIo private constructor(val root: File) {
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+
+    /**
+     * D274-O5 atomic write with NO new name in this root (the `.tmp` of an in-place write would be a new lineage
+     * name): the bytes are written and fsynced to a temporary file directly under [staging]'s root (a dedicated
+     * folder, e.g. under cacheDir), then moved to [target] directly under this root, then this root is synced.
+     * The final name only ever holds complete bytes. A failed move (EXDEV across file systems, an existing name
+     * under [AtomicPlace.REFUSE_EXISTING], any other error) THROWS — never an in-place write instead. [staging] must
+     * be a different root, neither equal to, inside nor around this root. A leftover staged file (a crash before the
+     * move) is removed by [sweepAtomicStaging] on the staging root.
+     */
+    fun writeAtomicFrom(staging: RecoveryFileIo, target: File, bytes: ByteArray, place: AtomicPlace, step: (String) -> Unit, points: AtomicMovePoints) {
+        val output = owned(target)
+        require(!contains(root, staging.root) && !contains(staging.root, root)) { "복구 저장 위치를 확인하지 못했어요." }
+        if (place == AtomicPlace.REFUSE_EXISTING) require(!output.exists() && !StoragePaths.isLink(output)) { "복구 저장 위치를 확인하지 못했어요." }
+        val temp = staging.owned(File(staging.root, ATOMIC_PREFIX + UUID.randomUUID() + ATOMIC_SUFFIX))
+        try {
+            FileOutputStream(temp).use { out ->
+                out.write(bytes)
+                step(points.written)
+                out.fd.sync()
+            }
+            step(points.fileSynced)
+            val host = NativeStorage.systemCallsForTest
+            when (place) {
+                AtomicPlace.REPLACE -> if (host != null) host.rename(temp, output) else Os.rename(temp.path, output.path)
+                AtomicPlace.REFUSE_EXISTING -> {
+                    if (host != null) host.link(temp, output) else Os.link(temp.path, output.path)
+                    if (host != null) host.remove(temp) else Os.remove(temp.path)
+                }
+            }
+            step(points.moved)
+            AndroidStateIo.syncDirectory(root)
+            step(points.directorySynced)
+        } catch (error: Throwable) {
+            // The staged copy is ours and never read: remove it now when possible; a crash leaves it to the sweep.
+            if (temp.exists()) runCatching { check(temp.delete()) }.exceptionOrNull()?.let { error.addSuppressed(it) }
+            throw error
+        }
+    }
+
+    /** Removes the staged files [writeAtomicFrom] left in THIS (staging) root after a crash. The caller holds the
+     * monitor that serializes its own writes; anything else in the folder is left alone. */
+    fun sweepAtomicStaging() {
+        for (f in root.listFiles() ?: throw java.io.IOException("복구 저장 위치를 확인하지 못했어요.")) {
+            if (f.name.startsWith(ATOMIC_PREFIX) && f.name.endsWith(ATOMIC_SUFFIX) && !StoragePaths.isLink(f) && f.isFile) removeOwned(f)
+        }
+    }
+
+    private fun contains(outer: File, inner: File): Boolean =
+        inner == outer || inner.path.startsWith(outer.path.trimEnd(File.separatorChar) + File.separator)
 
     /** Checked delete of an owned file. Missing files are left alone. */
     fun removeOwned(file: File) {

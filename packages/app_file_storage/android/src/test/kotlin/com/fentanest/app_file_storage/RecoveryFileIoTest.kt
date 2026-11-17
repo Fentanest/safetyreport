@@ -134,6 +134,117 @@ class RecoveryFileIoTest {
             } finally { outside.deleteRecursively() }
         } finally { cacheRoot.deleteRecursively() }
     }
+    // ---- D274-O5 writeAtomicFrom -------------------------------------------------------------------------------
+    private val atomicPoints = AtomicMovePoints("atomic_written", "atomic_file_synced", "atomic_moved", "atomic_directory_synced")
+    private val synced = mutableListOf<String>()
+    /** Host syscalls (Robolectric has no directory fsync): real renames/links of the JVM file system. */
+    private fun host(rename: (File, File) -> Unit = { a, b -> Files.move(a.toPath(), b.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }) =
+        object : StorageSystemCalls {
+            override fun syncDirectory(directory: File) { synced += directory.name }
+            override fun rename(from: File, to: File) = rename(from, to)
+            override fun remove(file: File) { Files.delete(file.toPath()) }
+            override fun link(from: File, to: File) { Files.createLink(to.toPath(), from.toPath()) }
+        }
+    private fun staging(): Pair<File, RecoveryFileIo> {
+        val dir = File(app.cacheDir, "atomic-staging-${java.util.UUID.randomUUID()}").also { it.mkdirs() }
+        return dir to RecoveryFileIo.open(app, dir)
+    }
+    private fun leftovers(dir: File) = dir.list()!!.filter { it.startsWith("atomic-") }
+
+    @Test fun atomicWriteLandsCompleteBytesWithNoNewNameInTheTargetRoot() {
+        val (dir, stage) = staging()
+        NativeStorage.systemCallsForTest = host()
+        try {
+            val pin = File(root, "native_origin_audit_v1.json")
+            val bytes = ByteArray(5000) { (it % 97).toByte() }
+            io.writeAtomicFrom(stage, pin, bytes, AtomicPlace.REFUSE_EXISTING, seen::add, atomicPoints)
+            assertArrayEquals(bytes, pin.readBytes())
+            assertEquals(listOf("atomic_written", "atomic_file_synced", "atomic_moved", "atomic_directory_synced"), seen)
+            assertTrue("the target directory is synced after the move", synced.contains(root.name))
+            assertEquals("no other name ever appears in the target root", listOf("native_origin_audit_v1.json"), root.list()!!.toList())
+            assertTrue("the staged file is gone", leftovers(dir).isEmpty())
+            // REFUSE_EXISTING: first write wins, nothing is replaced.
+            assertThrows(IllegalArgumentException::class.java) { io.writeAtomicFrom(stage, pin, byteArrayOf(1), AtomicPlace.REFUSE_EXISTING, {}, atomicPoints) }
+            assertArrayEquals(bytes, pin.readBytes())
+            // REPLACE: one rename swaps the whole file.
+            io.writeAtomicFrom(stage, pin, byteArrayOf(9, 9), AtomicPlace.REPLACE, {}, atomicPoints)
+            assertArrayEquals(byteArrayOf(9, 9), pin.readBytes())
+            assertTrue(leftovers(dir).isEmpty())
+        } finally { NativeStorage.systemCallsForTest = null; dir.deleteRecursively() }
+    }
+
+    /** A crash at every step leaves the final name absent (or the old file) or complete — never partial. */
+    @Test fun aCutAtEveryStepLeavesTheFinalNameAbsentOrComplete() {
+        val bytes = ByteArray(70000) { (it % 251).toByte() }
+        val old = byteArrayOf(1, 2, 3)
+        for (place in AtomicPlace.values()) for (cut in listOf("atomic_written", "atomic_file_synced", "atomic_moved", "atomic_directory_synced")) {
+            val (dir, stage) = staging()
+            val target = File(root, "cut-${place}-$cut.json").also { if (place == AtomicPlace.REPLACE) it.writeBytes(old) }
+            NativeStorage.systemCallsForTest = host()
+            try {
+                assertThrows("$place $cut", IllegalStateException::class.java) {
+                    io.writeAtomicFrom(stage, target, bytes, place, { if (it == cut) throw IllegalStateException("killed at $it") }, atomicPoints)
+                }
+                val after = if (target.exists()) target.readBytes() else null
+                val moved = cut == "atomic_moved" || cut == "atomic_directory_synced"
+                val expected = if (moved) bytes else if (place == AtomicPlace.REPLACE) old else null
+                assertTrue("$place $cut: ${after?.size} bytes", if (expected == null) after == null else after != null && after.contentEquals(expected))
+                assertEquals("$place $cut: no other name in the target root", emptySet<String>(), root.list()!!.filter { it.startsWith("atomic-") || it.endsWith(".part") }.toSet())
+            } finally { NativeStorage.systemCallsForTest = null; dir.deleteRecursively(); target.delete() }
+        }
+    }
+
+    /** A failed move (EXDEV across file systems) throws; nothing is written in place instead. */
+    @Test fun aFailedMoveThrowsAndNeverWritesInPlace() {
+        val (dir, stage) = staging()
+        val target = File(root, "exdev.json")
+        NativeStorage.systemCallsForTest = host(rename = { _, _ -> throw android.system.ErrnoException("rename", android.system.OsConstants.EXDEV) })
+        try {
+            val e = assertThrows(android.system.ErrnoException::class.java) {
+                io.writeAtomicFrom(stage, target, byteArrayOf(1, 2), AtomicPlace.REPLACE, seen::add, atomicPoints)
+            }
+            assertEquals(android.system.OsConstants.EXDEV, e.errno)
+            assertFalse("no in-place write", target.exists())
+            assertEquals(listOf("atomic_written", "atomic_file_synced"), seen)
+            assertTrue("the staged copy was removed", leftovers(dir).isEmpty())
+            // A host without a no-clobber link refuses loudly (no check-then-rename fallback).
+            NativeStorage.systemCallsForTest = object : StorageSystemCalls {
+                override fun syncDirectory(directory: File) = Unit
+                override fun rename(from: File, to: File) = Unit
+                override fun remove(file: File) = Unit
+            }
+            assertThrows(UnsupportedOperationException::class.java) { io.writeAtomicFrom(stage, target, byteArrayOf(1), AtomicPlace.REFUSE_EXISTING, {}, atomicPoints) }
+            assertFalse(target.exists())
+        } finally { NativeStorage.systemCallsForTest = null; dir.deleteRecursively() }
+    }
+
+    @Test fun aStagingRootEqualToInsideOrAroundTheTargetIsRefused() {
+        NativeStorage.systemCallsForTest = host()
+        val inside = File(root, "staging-inside").also { it.mkdirs() }
+        try {
+            for ((name, stage) in listOf("same root" to io, "inside the target root" to RecoveryFileIo.open(app, inside))) {
+                assertThrows(name, IllegalArgumentException::class.java) { io.writeAtomicFrom(stage, File(root, "x.json"), byteArrayOf(1), AtomicPlace.REPLACE, {}, atomicPoints) }
+            }
+            val outer = RecoveryFileIo.open(app, app.noBackupFilesDir)
+            assertThrows("around the target root", IllegalArgumentException::class.java) {
+                outer.writeAtomicFrom(io, File(app.noBackupFilesDir, "x.json"), byteArrayOf(1), AtomicPlace.REPLACE, {}, atomicPoints)
+            }
+            assertFalse(File(root, "x.json").exists() || File(app.noBackupFilesDir, "x.json").exists())
+            assertTrue(inside.list()!!.isEmpty())
+        } finally { NativeStorage.systemCallsForTest = null; inside.deleteRecursively() }
+    }
+
+    @Test fun theSweepRemovesOnlyStagedLeftovers() {
+        val (dir, stage) = staging()
+        try {
+            val left = File(dir, "atomic-${java.util.UUID.randomUUID()}.part").also { it.writeText("torn") }
+            val other = File(dir, "keep.json").also { it.writeText("{}") }
+            stage.sweepAtomicStaging()
+            assertFalse(left.exists())
+            assertEquals("{}", other.readText())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun nonDirectoryRootIsRefused() {
         val plain = File(root, "plain").also { it.writeText("x") }
         assertThrows(IllegalArgumentException::class.java) { RecoveryFileIo.open(app, plain) }

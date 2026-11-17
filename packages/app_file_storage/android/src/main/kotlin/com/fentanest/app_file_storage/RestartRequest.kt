@@ -58,13 +58,15 @@ internal object RestartRequest {
     private val states = setOf("requested", "applied", "not_applied")
     private val verdicts = setOf("reset_without_workflow", "unbound_damage", "damaged_after_recovery", "control_row_unreadable", "source_mismatch_during_recovery")
     private val sourceReasons = setOf("source_community_absent", "source_uuid_absent", "auth_scope_inconsistent", "bound_incarnation_mismatch")
-    /** R2 `SharingRestartRefusal` wires (517f9e80). */
+    /** R2 `SharingRestartRefusal` wires (517f9e80) + the I0-3 values of D274-R1-BLANKS-DECISION (§A·§D·§E D320):
+     * `outcome` of a `not_applied` record may be any closed reason wire. */
     private val refusals = setOf(
         "healthy", "recovery_in_progress", "archive_or_candidate_mismatch", "quarantine_unfinished", "unsupported_schema",
         "legacy_adoption_in_progress", "journal_unreadable", "probe_io_failed", "probe_changed_while_reading", "probe_unexpected",
         "lineage_unclassified", "port_missing", "port_threw", "port_reply_malformed", "transfer_unresolved", "transfer_in_progress",
         "personal_account_change", "deletion_pending", "shared_store_unreadable", "official_scope_pending", "kakao_unlinked",
         "not_android", "source_reason_changed",
+        "recovery_pending", "archive_orphan", "control_family_lost", "quarantine_manifest_invalid",
     )
 
     /** The record's state when R2 would read it as a valid record, else null. */
@@ -73,10 +75,10 @@ internal object RestartRequest {
             Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(bytes)).toString()
         } catch (_: Exception) { return null }
-        val w = try { DartJson(text).document() } catch (_: IllegalArgumentException) { return null } catch (_: StackOverflowError) { return null }
+        val w = try { DartJson(text).document() } catch (_: IllegalArgumentException) { return null }
         if (w !is Map<*, *> || w.keys != keys) return null
         val version = w["formatVersion"]
-        if (!((version is Long && version == 1L) || (version is Double && version == 1.0))) return null // Dart `!= 1` (1.0 == 1)
+        if (!(version is Long && version == 1L)) return null // R2 bbb18de6: an int 1 only (1.0 is a violation)
         val id = w["restartId"] as? String ?: return null
         val at = w["requestedAtSec"] as? Long ?: return null
         val state = (w["state"] as? String)?.takeIf { it in states } ?: return null
@@ -101,45 +103,66 @@ internal object RestartRequest {
      * (`-0` is 0), any other number a Double (Dart `double`); a duplicate key keeps the LAST value; only
      * space/tab/LF/CR are whitespace (no BOM); unescaped control characters, trailing content, comments, NaN,
      * leading zeros and trailing commas are refused. JSON null is Kotlin null.
+     *
+     * Not recursive (review RV-D274-O4 item 2): containers live on an explicit stack, so any nesting depth Dart
+     * accepts is accepted here too, and no `Error` is caught.
      */
     private class DartJson(private val s: String) {
         private var i = 0
-        fun document(): Any? { val v = value(); ws(); require(i == s.length); return v }
+        private class Obj(val map: LinkedHashMap<String, Any?> = LinkedHashMap(), var key: String = "")
+        private class Arr(val list: MutableList<Any?> = mutableListOf())
+
+        fun document(): Any? {
+            val stack = ArrayList<Any>()
+            var result: Any? = null
+            parse@ while (true) {
+                // A value is expected here.
+                ws(); require(i < s.length)
+                var value: Any?
+                when (s[i]) {
+                    '{' -> {
+                        i++; ws(); require(i < s.length)
+                        if (s[i] == '}') { i++; value = LinkedHashMap<String, Any?>() }
+                        else { val o = Obj(); o.key = key(); stack += o; continue@parse }
+                    }
+                    '[' -> {
+                        i++; ws(); require(i < s.length)
+                        if (s[i] == ']') { i++; value = mutableListOf<Any?>() }
+                        else { stack += Arr(); continue@parse }
+                    }
+                    '"' -> value = str()
+                    't' -> value = lit("true", true)
+                    'f' -> value = lit("false", false)
+                    'n' -> value = lit("null", null)
+                    else -> value = num()
+                }
+                // A complete value: attach it to its container, closing containers as they end.
+                while (true) {
+                    val top = stack.lastOrNull() ?: run { result = value; break@parse }
+                    ws(); require(i < s.length)
+                    if (top is Obj) {
+                        top.map.remove(top.key); top.map[top.key] = value
+                        if (s[i] == ',') { i++; top.key = key(); continue@parse }
+                        require(s[i] == '}'); i++
+                        stack.removeAt(stack.size - 1); value = top.map
+                    } else {
+                        (top as Arr).list += value
+                        if (s[i] == ',') { i++; continue@parse }
+                        require(s[i] == ']'); i++
+                        stack.removeAt(stack.size - 1); value = top.list
+                    }
+                }
+            }
+            ws(); require(i == s.length)
+            return result
+        }
+        private fun key(): String {
+            ws(); require(i < s.length && s[i] == '"'); val k = str()
+            ws(); require(i < s.length && s[i] == ':'); i++
+            return k
+        }
         private fun ws() { while (i < s.length && s[i] in " \t\n\r") i++ }
-        private fun value(): Any? {
-            ws(); require(i < s.length)
-            return when (s[i]) {
-                '{' -> obj()
-                '[' -> arr()
-                '"' -> str()
-                't' -> lit("true", true)
-                'f' -> lit("false", false)
-                'n' -> lit("null", null)
-                else -> num()
-            }
-        }
         private fun lit(word: String, v: Any?): Any? { require(s.startsWith(word, i)); i += word.length; return v }
-        private fun obj(): Map<String, Any?> {
-            i++; val m = LinkedHashMap<String, Any?>(); ws()
-            if (i < s.length && s[i] == '}') { i++; return m }
-            while (true) {
-                ws(); require(i < s.length && s[i] == '"'); val k = str()
-                ws(); require(i < s.length && s[i] == ':'); i++
-                m.remove(k); m[k] = value(); ws()
-                require(i < s.length)
-                if (s[i] == ',') { i++; continue }
-                require(s[i] == '}'); i++; return m
-            }
-        }
-        private fun arr(): List<Any?> {
-            i++; val l = mutableListOf<Any?>(); ws()
-            if (i < s.length && s[i] == ']') { i++; return l }
-            while (true) {
-                l += value(); ws(); require(i < s.length)
-                if (s[i] == ',') { i++; continue }
-                require(s[i] == ']'); i++; return l
-            }
-        }
         private fun str(): String {
             i++; val b = StringBuilder()
             while (true) {
@@ -166,7 +189,7 @@ internal object RestartRequest {
         private val number = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
         private fun num(): Any {
             val start = i
-            while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++
+            while (i < s.length && (s[i] in '0'..'9' || s[i] in "+-.eE")) i++
             val t = s.substring(start, i)
             require(number.matches(t))
             return if (t.none { it in ".eE" }) (t.toLongOrNull() ?: t.toDouble()) else t.toDouble()
