@@ -34,11 +34,11 @@ interface TransferDecisiveReader { fun read(context: Context): NativeDecisive }
 
 object TransferDecisive { @Volatile var reader: TransferDecisiveReader? = null }
 
-/** Implemented by OWNER (creation record family, C-row identity judgment, T4 personal account-change rows). */
+/** Implemented by OWNER ([OwnerTransferEvidence]): the creation record family of the decisive set. The C-row
+ * identity judgment and the T4 personal account-change rows are computed by Dart from their one reader each
+ * (D274-O3: C-2 with the raw `communityRows.creationReceipt`, P-2 with the inspection readers). */
 interface OwnerTransferReader {
     fun creationRecordFamily(context: Context): TransferRead
-    fun cRowMismatch(context: Context): TransferRead
-    fun personalAccountChange(context: Context): TransferRead
 }
 
 object OwnerTransfer { @Volatile var reader: OwnerTransferReader? = null }
@@ -232,7 +232,8 @@ object TransferQuarantine {
      * never absent. The original is never opened.
      *
      * `communityRows` (design v4.5 B′) carries raw rows, never judged here: `authorityTable`, every
-     * `auth_authority` row with id=1 and every `deletion_pending:*` meta row, each value as a typed envelope
+     * `auth_authority` row with id=1, every `deletion_pending:*` meta row and (D274-O3, C-2) every
+     * `meta.creation_receipt` value, each value as a typed envelope
      * ([envelope]). Its state is `absent` only when the original community.db does not exist, `unreadable` when the
      * copy, the open, the integrity check or a row query failed, else `present`. Raw rows hold account identifiers:
      * nothing here logs them.
@@ -242,6 +243,7 @@ object TransferQuarantine {
             JSONObject().put("state", state.wire).put("value", value ?: JSONObject.NULL).put("reason", reason)
         fun rows(state: TransferRead) = JSONObject().put("state", state.wire)
             .put("authorityTable", JSONObject.NULL).put("authority", JSONObject.NULL).put("deletionPending", JSONObject.NULL)
+            .put("creationReceipt", JSONObject.NULL)
         val unreadable = CommunityRead(inc(TransferRead.UNREADABLE, null, "read"), rows(TransferRead.UNREADABLE))
         val db = try { shared(context, dbRel) } catch (_: Exception) { return@synchronized unreadable }
         try { sweepIncarnationCopies(context) } catch (_: Exception) { return@synchronized unreadable }
@@ -296,7 +298,11 @@ object TransferQuarantine {
                 pending.put(JSONObject().put("key", c.getString(0)).put("value", envelope(c, 1)))
             }
         }
-        return JSONObject().put("state", TransferRead.PRESENT.wire).put("authorityTable", table).put("authority", authority).put("deletionPending", pending)
+        // D274-O3 (C-2): the raw creation receipt row(s); Dart judges the C row with its one F1 reader.
+        val receipt = JSONArray()
+        sql.rawQuery("SELECT value FROM meta WHERE key='creation_receipt'", null).use { c -> while (c.moveToNext()) receipt.put(envelope(c, 0)) }
+        return JSONObject().put("state", TransferRead.PRESENT.wire).put("authorityTable", table).put("authority", authority)
+            .put("deletionPending", pending).put("creationReceipt", receipt)
     }
 
     /** One SQLite value with its storage class (Cursor.getType), so Dart rebuilds the type sqflite would return. */
@@ -394,8 +400,6 @@ object TransferQuarantine {
                 .put("attestationSequence", native.attestationSequence.wire)
                 .put("nativeWorkState", native.nativeWorkState.wire))
             .put("ledger", native.ledger.wire)
-            .put("cRowMismatch", ownerRead { it.cRowMismatch(context) }.wire)
-            .put("personalAccountChange", ownerRead { it.personalAccountChange(context) }.wire)
             .put("quarantine", quarantine)
             .put("userRestart", userRestart)
             .put("sharedDbIncarnation", community.incarnation)

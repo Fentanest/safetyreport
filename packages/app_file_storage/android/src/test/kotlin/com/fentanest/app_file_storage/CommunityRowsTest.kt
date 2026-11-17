@@ -82,14 +82,14 @@ class CommunityRowsTest {
         // Through the channel codec: an int stays a 64-bit integer, a real a double, a blob base64 text.
         val evidence = TransferQuarantine.call(app, "transferEvidence", mapOf("sharedFiles" to listOf("databases/community.db"))) as Map<*, *>
         val rows = evidence["communityRows"] as Map<*, *>
-        assertEquals(setOf("state", "authorityTable", "authority", "deletionPending"), rows.keys)
+        assertEquals(setOf("state", "authorityTable", "authority", "deletionPending", "creationReceipt"), rows.keys)
         assertEquals(false, rows["authorityTable"])
     }
 
     @Test fun anAbsentCommunityDbIsAbsentForBothAndRowsAreReadEvenWithoutAnIncarnation() {
         val read = TransferQuarantine.communityRead(app)
         assertEquals(listOf("absent", "absent"), listOf(read.incarnation.getString("state"), read.rows.getString("state")))
-        assertTrue(read.rows.isNull("authority") && read.rows.isNull("deletionPending") && read.rows.isNull("authorityTable"))
+        assertTrue(read.rows.isNull("authority") && read.rows.isNull("deletionPending") && read.rows.isNull("authorityTable") && read.rows.isNull("creationReceipt"))
         // The DB exists but has no db_incarnation row: incarnation is absent(read) — the rows are still read, never
         // folded into "no community.db".
         build(listOf("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)", "INSERT INTO meta VALUES('deletion_pending:x','1')"))
@@ -97,6 +97,7 @@ class CommunityRowsTest {
         assertEquals(listOf("absent", "read"), listOf(noUuid.incarnation.getString("state"), noUuid.incarnation.getString("reason")))
         assertEquals("present", noUuid.rows.getString("state"))
         assertEquals(1, noUuid.rows.getJSONArray("deletionPending").length())
+        assertEquals("no receipt row is an empty list, never null", 0, noUuid.rows.getJSONArray("creationReceipt").length())
         // No meta table: both are unreadable (the deletion query cannot run).
         clean(); build(listOf("CREATE TABLE other(x)"))
         val noMeta = TransferQuarantine.communityRead(app)
@@ -189,7 +190,7 @@ class CommunityRowsTest {
             val read = TransferQuarantine.communityRead(app)
             assertEquals("same size", size, wal.length())
             assertEquals(listOf("unreadable", "unreadable"), listOf(read.incarnation.getString("state"), read.rows.getString("state")))
-            assertTrue(read.rows.isNull("authority"))
+            assertTrue(read.rows.isNull("authority") && read.rows.isNull("creationReceipt"))
             assertTrue("the copy is removed", app.cacheDir.list()!!.none { it.startsWith("transfer-incarnation-") })
         } finally {
             TransferQuarantine.afterIncarnationCopyForTest = null

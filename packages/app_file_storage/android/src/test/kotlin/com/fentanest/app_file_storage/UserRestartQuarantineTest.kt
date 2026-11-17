@@ -346,8 +346,9 @@ class UserRestartQuarantineTest {
         damagedPhone()
         val none = TransferQuarantine.evidence(app, shared)
         assertEquals(2, none.getInt("version"))
-        assertEquals("v1 keys unchanged, userRestart and communityRows (v4.5) added", setOf("version", "sharedFiles", "decisive", "ledger", "cRowMismatch",
-            "personalAccountChange", "quarantine", "sharedDbIncarnation", "userRestart", "communityRows"), none.keys().asSequence().toSet())
+        assertEquals("v2 keys: v1 without cRowMismatch/personalAccountChange (D274-O3, computed by Dart), plus userRestart and communityRows",
+            setOf("version", "sharedFiles", "decisive", "ledger", "quarantine", "sharedDbIncarnation", "userRestart", "communityRows"),
+            none.keys().asSequence().toSet())
         assertEquals("none", none.getJSONObject("userRestart").getString("state"))
         assertTrue(none.getJSONObject("userRestart").isNull("id"))
         assertEquals(setOf("state", "id"), none.getJSONObject("userRestart").keys().asSequence().toSet())

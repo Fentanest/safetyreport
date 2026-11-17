@@ -72,8 +72,6 @@ class TransferQuarantineTest {
         }
         OwnerTransfer.reader = object : OwnerTransferReader {
             override fun creationRecordFamily(context: Context) = all
-            override fun cRowMismatch(context: Context) = TransferRead.ABSENT
-            override fun personalAccountChange(context: Context) = TransferRead.PRESENT
         }
     }
 
@@ -87,7 +85,9 @@ class TransferQuarantineTest {
         assertEquals("present", files.getJSONObject("app_flutter/community_capture_retry.json.events-v1").getString("state"))
         assertEquals("absent", e.getJSONObject("decisive").getString("nativeControlFamily"))
         assertEquals("neverBound", e.getString("ledger"))
-        assertEquals("present", e.getString("personalAccountChange"))
+        // D274-O3: the C row and the T4 rows are computed by Dart (C-2/P-2); native sends neither value.
+        assertFalse(e.has("cRowMismatch") || e.has("personalAccountChange"))
+        assertEquals("absent", e.getJSONObject("decisive").getString("ownerCreationRecord"))
         assertEquals("none", e.getJSONObject("quarantine").getString("state"))
         assertEquals(incarnation, e.getJSONObject("sharedDbIncarnation").getString("value"))
     }
@@ -96,7 +96,7 @@ class TransferQuarantineTest {
         val e = TransferQuarantine.evidence(app, family)
         val d = e.getJSONObject("decisive")
         for (k in listOf("nativeControlFamily", "ownerCreationRecord", "attestationSequence", "nativeWorkState")) assertEquals(k, "unreadable", d.getString(k))
-        assertEquals("unreadable", e.getString("ledger")); assertEquals("unreadable", e.getString("cRowMismatch"))
+        assertEquals("unreadable", e.getString("ledger"))
         TransferDecisive.reader = object : TransferDecisiveReader { override fun read(context: Context): NativeDecisive = error("io") }
         assertEquals("unreadable", TransferQuarantine.evidence(app, family).getString("ledger"))
     }
