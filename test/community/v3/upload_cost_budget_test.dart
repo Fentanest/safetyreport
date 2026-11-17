@@ -401,7 +401,9 @@ void main() {
     'participating': {
       'writeTx': 9,
       'readTx': 36,
-      'sql': 1450,
+      // 1,531 measured after keeping runSql's own scope pre-check (its
+      // contract, sync_sql_participation_test); was 1,450 at S5 without it.
+      'sql': 1600,
       'permits': 12,
       'sharing': 44,
       'identity': 40,

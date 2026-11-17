@@ -106,9 +106,11 @@ final class SyncSqlParticipation {
     _SyncOwner owner,
     Future<T> Function() sqlOnly,
   ) async {
-    // S3: the participation scope is judged inside the joined transaction
-    // (requireInTx, before and after) by every caller; the pre-check here only
-    // repeated it before the transaction.
+    // Kept (S3 reverted here): this pre-check is runSql's own contract — any
+    // participant body is refused on a changed scope before it runs, even one
+    // that does not re-check inside its transaction
+    // (sync_sql_participation_test "scope change rejects participation…").
+    await SyncOperationAdmission._requireParticipationScope(owner, this, null);
     // 여기부터 실행 시작까지 await이 없다 — 같은 isolate에서 원자적이다.
     // 봉쇄 뒤의 신규 참가는 막고, slot 등록을 callback 시작보다 먼저 둔다.
     // callback이 동기적으로 throw해도 slot은 settle된다.
