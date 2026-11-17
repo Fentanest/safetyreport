@@ -13,9 +13,11 @@ import '../../../support/auth_product_host_fixture.dart';
 
 void main() {
   setUp(OwnershipBroker.resetEngineForTest);
+  // A fresh host process, booted outside the case's 30 s window (see PrebootedAndroidChannelHosts).
+  final hosts = PrebootedAndroidChannelHosts.register();
 
   test('empty control file: status BootstrapRequired → observe plan awaiting the source', () async {
-    final fixture = await AuthProductHostFixture.createUnboundAndroidChannel();
+    final fixture = await hosts.take();
     addTearDown(fixture.dispose);
     File('${fixture.host.directory.path}/campaign_control_v1.db').writeAsBytesSync(const []);
     await expectLater(

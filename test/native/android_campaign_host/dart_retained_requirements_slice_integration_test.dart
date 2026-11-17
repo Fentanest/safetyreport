@@ -133,6 +133,7 @@ void main() {
       expect((await client.execute(alloc)).code, 'Reserved');
       final handle = owner!.resourceId!;
       final gate = Completer<void>();
+      final bodyEntered = Completer<void>();
       var bodies = 0;
       final running = executor.withReservedUnit(
         handle: handle,
@@ -142,13 +143,13 @@ void main() {
         reserved: owner,
         body: (_, _) async {
           bodies++;
+          bodyEntered.complete();
           await gate.future;
         },
       );
-      for (var i = 0; i < 200; i++) {
-        if (broker.active(handle)?.phase == OpPhase.actualRunning) break;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      // Wait for the body itself (signal, not a 200 × 10 ms polling budget that ran out under load with the op
+      // still awaitEnter). If the unit ends without a body, the phase check below reports it.
+      await Future.any<void>([bodyEntered.future, running.then((_) {})]);
       expect(
         broker.active(handle)?.phase,
         OpPhase.actualRunning,

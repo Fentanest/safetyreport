@@ -114,6 +114,7 @@ void main() {
 
         // During bootstrap the native side refuses entry just as strictly.
         final gate = Completer<String>();
+        final dbStepEntered = Completer<void>();
         var opens = 0;
         var bodies = 0;
         final bootstrapping = AuthControlBootstrap(
@@ -123,6 +124,7 @@ void main() {
           newId: controlV2NewNonce,
           bootstrapDb: () async {
             opens++;
+            if (!dbStepEntered.isCompleted) dbStepEntered.complete();
             store ??= await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
               path: '${directory.path}/community.db',
               factory: databaseFactoryFfi,
@@ -130,9 +132,9 @@ void main() {
             return gate.future;
           },
         ).run(endCapabilityOnFailure: true);
-        for (var i = 0; i < 200 && opens == 0; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
+        // Wait for the bootstrap to reach its DB step (signal, not a 200 × 10 ms polling budget that ran out
+        // under load with opens still 0). If the bootstrap ends first, its outcome is what the next line sees.
+        await Future.any<void>([dbStepEntered.future, bootstrapping.then((_) {})]);
         expect(opens, 1);
         await expectLater(
           executor.withDriver(

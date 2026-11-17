@@ -66,6 +66,8 @@ void main() {
   late Directory docs, recovery;
   late AuthProductHostFixture host;
   const attestation = MethodChannel('com.fentanest.mysafetyreport/attestation');
+  // A fresh host process per case, booted outside the case's 30 s window (see PrebootedAndroidChannelHosts).
+  final hosts = PrebootedAndroidChannelHosts.register();
 
   setUpAll(() {
     sqfliteFfiInit();
@@ -107,7 +109,7 @@ void main() {
         _ => null,
       },
     );
-    host = await AuthProductHostFixture.createUnboundAndroidChannel();
+    host = await hosts.take();
   });
 
   tearDown(() async {

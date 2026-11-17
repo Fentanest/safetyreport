@@ -19,9 +19,11 @@ const _nativeKeys = {
 
 void main() {
   setUp(OwnershipBroker.resetEngineForTest);
+  // A fresh host process per case, booted outside the case's 30 s window (see PrebootedAndroidChannelHosts).
+  final hosts = PrebootedAndroidChannelHosts.register();
 
   Future<AuthProductHostFixture> host() async {
-    final fixture = await AuthProductHostFixture.createUnboundAndroidChannel();
+    final fixture = await hosts.take();
     addTearDown(fixture.dispose);
     return fixture;
   }
