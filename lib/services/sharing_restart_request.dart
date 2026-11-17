@@ -4,8 +4,10 @@
 // 쓰기는 OWNER 개인 파일 모듈(원자 교체). 키는 정확히 9개이고, 하나라도 어긋나면 형식 위반이다
 // (R2 수리 1회차: `failedStarts` 추가 — 시작 단계가 연속으로 끝나지 못한 횟수).
 // 읽지 못한 기록은 "없음"이 아니다(typed 실패) — 앱은 이 기록을 지우거나 덮어 "없음"으로 만들지 않는다
-// (총괄 결정 5). native(R1)는 같은 파일의 `formatVersion`·`state`만 읽어 `requested`·읽기 실패일 때 제어 열기를
-// 비고착으로 미룬다.
+// (총괄 결정 5). native(R1)는 이 파일을 직접 읽지 않는다 — OWNER 질의 `TransferQuarantine.restartRequestPending`
+// (`RestartRequest.kt`, 계약 E9-5·E9-6)으로만 안다: `requested`이거나 이 판독기와 같은 규칙으로 형식 위반·읽기
+// 실패면 pending이고, 그때 제어 열기를 비고착으로 미룬다. 두 판독은 공용 fixture
+// `packages/app_file_storage/test/fixtures/sharing_restart_request_v1.json`로 묶여 있다.
 import 'dart:convert';
 import 'dart:io';
 

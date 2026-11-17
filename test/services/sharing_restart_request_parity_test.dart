@@ -1,28 +1,13 @@
 // D274 O4 parity: the OWNER confirmation-record read (Kotlin RestartRequest, TransferQuarantine.restartRequestPending)
 // and the Dart read (SharingRestartRequestStore) are bound by one shared fixture. Each case's exact file content is
-// written as request.json and read by the product reader: `record` valid → present with that `state`, invalid →
-// unreadable (never absent). The fixture is OWNER's; it is not edited here.
+// written as request.json and read by the product reader (file bytes → SharingRestartRequestStore.read, the path
+// where BOM, links and non-UTF-8 show): `record` valid → present with that `state`, invalid → unreadable (never
+// absent). Every case must agree — no exception list. The fixture is OWNER's; it is not edited here.
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/sharing_restart_request.dart';
-
-/// Cases where the Dart reader today answers differently from the fixture — reported to 총괄 (`[D274-R2-O4-PARITY]`),
-/// NOT resolved here (the fixture is OWNER's and neither side is chosen). Each entry pins the Dart answer, so a
-/// change on either side makes this test fail and forces the decision to be applied on both. Remove an entry when
-/// the fixture and the Dart reader agree again.
-const _divergent = <String, ({String dart, String why})>{
-  // R2 bbb18de6 made formatVersion a strict int (1.0 was accepted by 517f9e80, the fixture's source).
-  'format_version_1_0_equals_1_in_dart': (
-    dart: 'invalid',
-    why: 'R2 bbb18de6: formatVersion must be the int 1',
-  ),
-  'format_version_1e0': (
-    dart: 'invalid',
-    why: 'R2 bbb18de6: formatVersion must be the int 1',
-  ),
-};
 
 void main() {
   final fixture =
@@ -49,16 +34,6 @@ void main() {
       final read = await SharingRestartRequestStore(
         noBackupRoot: root.path,
       ).read();
-      final divergent = _divergent[c['name']];
-      if (divergent != null) {
-        expect(divergent.dart, isNot(c['record']), reason: 'still divergent');
-        expect(
-          read is RestartRequestPresent ? 'valid' : 'invalid',
-          divergent.dart,
-          reason: divergent.why,
-        );
-        return;
-      }
       if (c['record'] == 'valid') {
         expect(read, isA<RestartRequestPresent>());
         expect((read as RestartRequestPresent).record.state.wire, c['state']);
