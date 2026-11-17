@@ -353,6 +353,95 @@ void main() {
     });
   });
 
+  group(
+    'R1 blank decision reasons (D274-R1-BLANKS-DECISION, D320): offer 0',
+    () {
+      Map<String, Object?> reply(
+        String verdict,
+        String reason, [
+        Object? phase,
+        Object? bound,
+      ]) => {
+        'verdict': verdict,
+        'reason': reason,
+        'planPhase': phase,
+        'planBound': bound,
+      };
+
+      for (final (verdict, reason, refusal) in const [
+        (
+          'not_eligible',
+          'recovery_pending',
+          SharingRestartRefusal.recoveryPending,
+        ),
+        ('not_eligible', 'archive_orphan', SharingRestartRefusal.archiveOrphan),
+        (
+          'not_eligible',
+          'control_family_lost',
+          SharingRestartRefusal.controlFamilyLost,
+        ),
+        (
+          'unreadable',
+          'quarantine_manifest_invalid',
+          SharingRestartRefusal.quarantineManifestInvalid,
+        ),
+      ]) {
+        test('$verdict:$reason → no offer, same at the next start', () {
+          final native = NativeRestartEligibility.fromWire(
+            reply(verdict, reason),
+          );
+          final offer = judgeRestartOffer(native, facts());
+          if (verdict == 'unreadable') {
+            expectUnknown(offer, refusal);
+          } else {
+            expectNot(offer, refusal);
+          }
+          final apply = judgeRestartApply(
+            requestedVerdict: SharingRestartVerdict.damagedAfterRecovery,
+            requestedSourceReason: null,
+            native: native,
+            facts: facts(),
+          );
+          expect((apply as RestartNotApplied).reason, refusal);
+        });
+
+        test(
+          '$verdict:$reason with a plan phase or bound → malformed reply',
+          () {
+            for (final bad in [
+              reply(verdict, reason, 'awaiting_source'),
+              reply(verdict, reason, null, d),
+            ]) {
+              final r = NativeRestartEligibility.fromWire(bad);
+              expect(
+                (r as NativeEligibilityUnreadable).reason,
+                SharingRestartRefusal.portReplyMalformed,
+              );
+            }
+          },
+        );
+      }
+
+      test(
+        'a reason under the wrong verdict or an unknown reason → malformed',
+        () {
+          for (final bad in [
+            reply('unreadable', 'recovery_pending'),
+            reply('not_eligible', 'quarantine_manifest_invalid'),
+            reply('not_eligible', 'control_family_gone'),
+          ]) {
+            expect(
+              (NativeRestartEligibility.fromWire(bad)
+                      as NativeEligibilityUnreadable)
+                  .reason,
+              SharingRestartRefusal.portReplyMalformed,
+            );
+          }
+        },
+      );
+    },
+  );
+
   group('native reply parsing (I0-4)', () {
     Map<String, Object?> reply(
       Object? verdict, [

@@ -98,6 +98,10 @@ sealed class NativeRestartEligibility {
     SharingRestartRefusal.quarantineUnfinished,
     SharingRestartRefusal.unsupportedSchema,
     SharingRestartRefusal.legacyAdoptionInProgress,
+    // R1 빈칸 결정(D274-R1-BLANKS-DECISION-fable.md A·D, D320): 계획이 없는 상태들 — planPhase·planBound 없음.
+    SharingRestartRefusal.recoveryPending,
+    SharingRestartRefusal.archiveOrphan,
+    SharingRestartRefusal.controlFamilyLost,
   };
   static const _nativeUnreadable = {
     SharingRestartRefusal.journalUnreadable,
@@ -107,6 +111,7 @@ sealed class NativeRestartEligibility {
     SharingRestartRefusal.lineageUnclassified,
     SharingRestartRefusal.portMissing,
     SharingRestartRefusal.portThrew,
+    SharingRestartRefusal.quarantineManifestInvalid,
   };
 }
 

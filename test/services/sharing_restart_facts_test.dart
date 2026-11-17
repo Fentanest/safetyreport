@@ -297,6 +297,16 @@ void main() {
         sourceReason: SharingRestartSourceReason.boundIncarnationMismatch,
         requestedAtSec: 100,
       );
+      // The R1 blank decision reasons are request outcomes too (I0-1 outcome = every I0-3 reason wire).
+      for (final reason in const [
+        'recovery_pending',
+        'archive_orphan',
+        'control_family_lost',
+        'quarantine_manifest_invalid',
+      ]) {
+        final w = r.notApplied(reason).toWire();
+        expect(SharingRestartRecord.fromWire(w).outcome, reason);
+      }
       for (final rec in [
         r,
         r.failedStart(),

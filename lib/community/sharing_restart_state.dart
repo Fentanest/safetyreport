@@ -71,6 +71,15 @@ enum SharingRestartRefusal {
   quarantineUnfinished('quarantine_unfinished'),
   unsupportedSchema('unsupported_schema'),
   legacyAdoptionInProgress('legacy_adoption_in_progress'),
+
+  /// 보조 손상(probe CONTROL_ONLY)·bound 있음인데 아직 계획이 없다 — 첫 observe가 계획을 세운다(R1 빈칸 결정 A①).
+  recoveryPending('recovery_pending'),
+
+  /// 주인 없는 제어 DB 보관 이동(OWNER manifest needs_recovery·needs_manifest_recovery, 결함 쪽, 결정 D).
+  archiveOrphan('archive_orphan'),
+
+  /// 제어 family·journal이 없는데 이력은 있다(결정 A③, 사용자 결정 D320: 2.7.6에서 대상 아님).
+  controlFamilyLost('control_family_lost'),
   // native `unreadable`
   journalUnreadable('journal_unreadable'),
   probeIoFailed('probe_io_failed'),
@@ -79,6 +88,9 @@ enum SharingRestartRefusal {
   lineageUnclassified('lineage_unclassified'),
   portMissing('port_missing'),
   portThrew('port_threw'),
+
+  /// OWNER 제어 DB 보관 manifest를 읽거나 해석하지 못했다(blocked_manifest, 결정 D).
+  quarantineManifestInvalid('quarantine_manifest_invalid'),
 
   /// Dart가 port 응답을 판독하지 못했다(키·값이 I0-4와 다름). native wire가 아니라 Dart 이유다.
   portReplyMalformed('port_reply_malformed'),
