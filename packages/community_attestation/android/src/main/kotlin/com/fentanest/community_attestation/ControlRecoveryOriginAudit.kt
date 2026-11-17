@@ -28,6 +28,8 @@ internal data class OriginAuditPin(val audit:NativeRecoveryAudit,val legacyRow:S
         }
     }
 }
+/** The pin's atomic move failed: nothing reached the final name, and the next call writes it again (not sticky). */
+internal class PinWriteFailed(cause:Exception):java.io.IOException(cause)
 internal class ControlRecoveryOriginAudit(private val io:ControlRecoveryIo) {
     private val file get()=io.file("native_origin_audit_v1.json")
     fun load():OriginAuditPin? {
@@ -40,10 +42,26 @@ internal class ControlRecoveryOriginAudit(private val io:ControlRecoveryIo) {
         catch(_:Exception){throw ControlError("Fault")}
     }
     /** First write wins. Returns the stored pin (possibly written by this call). */
-    fun store(pin:OriginAuditPin):OriginAuditPin {
-        load()?.let {return it}
+    /** First write wins (never overwritten). Returns the stored pin (possibly written by this call).
+     *
+     * TORN-WRITES: the complete bytes are staged in the native root's staging folder and appear at the final name in
+     * one rename, so a kill at any point leaves no pin or the complete pin — never a torn one (a torn in-place pin was
+     * a permanent Fault for get() and observe). A device refuses hard links (DEVICE-LINK-PROBE), so "never
+     * overwritten" is the absence check, and get() (CampaignControl monitor) and observe (coordinator monitor) take
+     * different locks: the whole check → sweep → write → rename runs under ONE process-wide [pinLock]. A failed move
+     * is [PinWriteFailed] (nothing at the final name; a later call writes again), never an in-place write. */
+    fun store(pin:OriginAuditPin):OriginAuditPin = synchronized(pinLock) {
+        load()?.let {return@synchronized it}
         io.check()
-        io.writeSynced(file,canonical(pin.json()).toByteArray(Charsets.UTF_8))
-        return load() ?: throw ControlError("Fault")
+        try {
+            val staging=io.atomicStaging();staging.sweepAtomicStaging()
+            io.recovery.writeAtomicFrom(staging,file,canonical(pin.json()).toByteArray(Charsets.UTF_8),com.fentanest.app_file_storage.AtomicPlace.REPLACE,
+                {io.step(it)},com.fentanest.app_file_storage.AtomicMovePoints("pin_written","pin_file_synced","pin_moved","pin_directory_synced"))
+        }catch(e:ControlError){throw e}catch(e:Exception){throw PinWriteFailed(e)}
+        load() ?: throw ControlError("Fault")
+    }
+    companion object {
+        /** One lock for every pin writer of this process (get() and observe hold different monitors). */
+        private val pinLock=Any()
     }
 }

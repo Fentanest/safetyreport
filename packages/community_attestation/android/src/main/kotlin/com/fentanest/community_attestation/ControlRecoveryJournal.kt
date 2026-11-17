@@ -10,11 +10,25 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Limited to the fixed native control namespace; no public path or file-management ABI. */
-internal class ControlRecoveryIo(app:Context,directory:File,private val proof:()->Unit) {
+internal class ControlRecoveryIo(private val app:Context,directory:File,private val proof:()->Unit) {
     val root=directory.canonicalFile
     internal val recovery=RecoveryFileIo.open(app,root)
     internal var cutForTest:((String)->Unit)?=null
     fun check(){proof();require(root.isDirectory)}
+    /** TORN-WRITES: the staging root of this root's atomic writes — ONE dedicated real sub-folder directly under this
+     * root (same file system, so the move is a plain rename; a single folder name in the flat namespace, not a
+     * `campaign_control*` name). Only [ControlRecoveryOriginAudit.store] uses it, under its process-wide lock. */
+    fun atomicStaging():RecoveryFileIo {
+        check()
+        val dir=File(root,STAGING)
+        if(java.nio.file.Files.isSymbolicLink(dir.toPath()))throw java.io.IOException("control recovery staging")
+        if(!dir.isDirectory && !dir.mkdir() && !dir.isDirectory)throw java.io.IOException("control recovery staging")
+        return RecoveryFileIo.open(app,dir)
+    }
+    companion object {
+        /** The atomic-write staging folder name under the native root (TORN-WRITES). */
+        const val STAGING="control-recovery-tmp"
+    }
     fun file(name:String):File {
         check();require(name.matches(Regex("[A-Za-z0-9_.-]{1,160}")) && name!="." && name!="..")
         return File(root,name).also {require(it.canonicalFile==it.absoluteFile && it.parentFile==root)}
@@ -58,9 +72,26 @@ internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
     private val fresh get()=io.file("campaign_control_recovery_v1.json.new")
     private fun decode(file:File):RecoveryPlan=try {RecoveryPlan.parse(ControlRecoveryJson.objectFrom(io.read(file)))}catch(_:Exception){throw ControlError("Fault")}
     private fun sameOperation(a:RecoveryPlan,b:RecoveryPlan):Boolean = a.recoveryId==b.recoveryId && a.candidateEpoch==b.candidateEpoch && a.stageBasename==b.stageBasename && a.archiveOperation==b.archiveOperation && a.inventory==b.inventory && a.continuity==b.continuity
-    fun read():RecoveryPlan? {
+    /** TORN-WRITES: a `.new` that is an uncommitted write (empty, or a strict prefix — [ControlRecoveryJson.isTruncatedPrefix])
+     * is removed here under the owner proof, then the directory is synced. A `.new` is never authoritative (a base wins;
+     * a `.new` alone exists only when the first PLANNED commit stopped before its rename, after which nothing touched
+     * the original family). Removed, not ignored: the native history capture parses every journal name and would pin
+     * a torn `.new` as malformed for good. A complete `.new` in an unknown format is left alone (read() still faults).
+     * Runs before any capture (get() and observe call it first). */
+    fun discardUncommitted()=synchronized(journalLock) {
+        io.check()
+        val f=fresh
+        if(!f.exists())return@synchronized
+        if(java.nio.file.Files.isSymbolicLink(f.toPath()) || !f.isFile)throw ControlError("Fault")
+        if(f.length()>16384)return@synchronized // longer than any plan: not a prefix of ours (read() faults)
+        if(!ControlRecoveryJson.isTruncatedPrefix(f.readBytes()))return@synchronized
+        io.recovery.removeOwned(f);io.syncDirectory()
+    }
+    fun read():RecoveryPlan? = synchronized(journalLock) {readLocked()}
+    private fun readLocked():RecoveryPlan? {
         io.check()
         if(io.file("campaign_control_recovery_v1.json.bak").exists())throw ControlError("Fault")
+        discardUncommitted()
         if(base.exists()) {
             val plan=decode(base)
             if(fresh.exists() && !sameOperation(plan,decode(fresh)))throw ControlError("Fault")
@@ -74,7 +105,10 @@ internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
         io.syncFile(fresh);io.replaceJournal(fresh,base)
         return decode(base).also {if(it!=plan)throw ControlError("Fault")}
     }
-    fun commit(plan:RecoveryPlan) {
+    /** One lock for every journal reader/writer of this process (get() and observe hold different monitors), so a
+     * read's discard of an uncommitted `.new` never meets a commit that is writing it. */
+    companion object {private val journalLock=Any()}
+    fun commit(plan:RecoveryPlan)=synchronized(journalLock) {
         io.check();val previous=read()
         if(previous!=null && (!sameOperation(previous,plan) || plan.phase.ordinal<previous.phase.ordinal || (previous.origin!=RecoveryOrigin.NONE && previous.origin!=plan.origin) || (previous.approvalNonce!=null && previous.approvalNonce!=plan.approvalNonce)))throw ControlError("Fault")
         if(previous==null && plan.phase!=RecoveryJournalPhase.PLANNED)throw ControlError("Fault")
