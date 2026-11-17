@@ -74,6 +74,10 @@ Future<ProcessResult> _run(String steps, {Map<String, String> env = const {}, bo
   return ProcessResult(process.pid, code, out.toString(), err.toString());
 }
 
+// One run prints one step table. A watcher copy that kept verify's traps printed a second, false one when it
+// was stopped (the step result was unchanged, but the log then showed a FAIL row and exit 143).
+int _tables(Object? out) => '== verify step results'.allMatches(out as String).length;
+
 String _row(String out, String step) =>
     out.split('\n').firstWhere((l) => l.startsWith('$step '), orElse: () => '');
 
@@ -171,6 +175,7 @@ void main() {
   test('a stalled flutter step is recorded (open test, tester ps/fd/threads) and its PASS stays PASS', () async {
     final r = await _run(steps(), env: stallEnv('stall-then-pass'));
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(_row(r.stdout as String, 'middle'), allOf(contains('PASS'), contains('STALL_DUMPED(')));
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
     expect(r.stdout, contains('jobs_after=0 watch_pid=[]'), reason: 'the watcher is gone after the step');
@@ -191,6 +196,7 @@ void main() {
   test('a stalled step that fails keeps its exit code and FAIL; later steps stay NOT_RUN', () async {
     final r = await _run(steps(), env: stallEnv('stall-then-fail'));
     expect(r.exitCode, 3, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('3'), contains('STALL_DUMPED(')));
     expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
   });
@@ -198,14 +204,35 @@ void main() {
   test('a long stall is recorded at most 3 times', () async {
     final r = await _run(steps(), env: stallEnv('stall-then-pass', stall: 11));
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(dumps(), hasLength(3));
   });
 
   test('a step that keeps writing is not recorded', () async {
     final r = await _run(steps(), env: {...stallEnv('pass'), 'VERIFY_STALL_SECONDS': '1'});
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(r.stdout, isNot(contains('STALL_DUMPED')));
     expect(dumps(), isEmpty);
+  });
+
+  test('open-test listing skips id-less events and says how many it skipped', () {
+    final json = File('${_tmp.path}/open.json')
+      ..writeAsStringSync([
+        '{"type":"suite","suite":{"id":1,"path":"a_test.dart"}}',
+        '{"type":"testStart","test":{}}',
+        '{"type":"testStart","test":{"id":5,"name":"open one","suiteID":1}}',
+        '{"type":"testStart","test":{"id":6,"name":"finished","suiteID":1}}',
+        '{"type":"testDone","testID":6,"result":"success"}',
+        '{"type":"testDone"}',
+        '{"type":"testSta',
+      ].join('\n'));
+    final r = Process.runSync('python3', ['tool/verify_open_tests.py', json.path]);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    final lines = (r.stdout as String).trim().split('\n');
+    expect(lines.first, 'a_test.dart: open one');
+    expect(lines, isNot(contains(contains('finished'))));
+    expect(lines.last, '(skipped 1 unreadable line(s) and 2 event(s) without the id they need)');
   });
 
   test('without the ledger the same SIGTERM run reads as a pass (why the ledger exists)', () async {

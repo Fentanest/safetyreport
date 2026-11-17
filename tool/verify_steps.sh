@@ -116,9 +116,8 @@ verify_stall_dump() {
 
 verify_stall_watch() {
   # Background loop; never kills, never exits verify. Ends when verify ($owner) is gone or it is killed.
-  # The forked loop still carries verify's TERM/INT/EXIT traps: drop them, or being stopped would print a verify
-  # table from this copy and exit 143.
-  trap - TERM INT EXIT
+  # Bash resets caught traps in an asynchronous subshell, so this copy does not run verify's TERM/EXIT traps
+  # when it is stopped (checked on bash 5.3.9); its 143 exit status is ignored by verify_stall_stop.
   set +e
   local name=$1 file=$2 owner=$3
   local limit=${VERIFY_STALL_SECONDS:-300} poll=${VERIFY_STALL_POLL:-5} size last dumps=0 since
@@ -141,7 +140,9 @@ verify_stall_stop() {
   local name=$1
   [[ -n "$verify_watch_pid" ]] || return 0
   kill "$verify_watch_pid" 2>/dev/null || true
-  wait "$verify_watch_pid" 2>/dev/null || true  # its own status (143 after the kill) is not the step's
+  # Its own status (143 after the kill) is not the step's. Without `|| true`, `set -e` ended verify here with 143
+  # and the EXIT trap printed a FAIL row for a step that had passed.
+  wait "$verify_watch_pid" 2>/dev/null || true
   verify_watch_pid=""
   if [[ -s "$verify_stall_marks" ]]; then
     verify_step_stall[$name]="STALL_DUMPED($(paste -sd, "$verify_stall_marks"))"
