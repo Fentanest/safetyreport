@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "about": "D274-O4 confirmation record (I0-1, nine keys) read table. Source of truth: R2 SharingRestartRecord.fromWire + _validate (feat/d274-r2-dart 517f9e80, lib/services/sharing_restart_request.dart) and Dart jsonDecode. Each case is the exact file content (`text`, or `bytesBase64` for bytes that are not UTF-8). `record`: valid|invalid as R2 reads it; `state` when valid; `pending`: OWNER TransferQuarantine.restartRequestPending (true for requested and for anything invalid/unreadable). Fake values only.",
+  "about": "D274-O4 confirmation record (I0-1, nine keys) read table. Source of truth: R2 SharingRestartRecord.fromWire + _validate (feat/d274-r2-dart 517f9e80; bbb18de6 makes formatVersion an int 1 only, lib/services/sharing_restart_request.dart) and Dart jsonDecode. Each case is the exact file content (`text`, or `bytesBase64` for bytes that are not UTF-8). `record`: valid|invalid as R2 reads it; `state` when valid; `pending`: OWNER TransferQuarantine.restartRequestPending (true for requested and for anything invalid/unreadable). Fake values only. D274-O5: `outcome` also takes the I0-3 reasons recovery_pending, archive_orphan, control_family_lost, quarantine_manifest_invalid (D274-R1-BLANKS-DECISION, D320); R2 517f9e80 predates them, R2 adds them ([D274-R2-REASONS]).",
   "cases": [
     {
       "name": "requested",
@@ -33,6 +33,34 @@
     {
       "name": "not_applied_healthy",
       "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":\"healthy\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "not_applied_recovery_pending",
+      "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":\"recovery_pending\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "not_applied_archive_orphan",
+      "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":\"archive_orphan\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "not_applied_control_family_lost",
+      "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":\"control_family_lost\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "not_applied_quarantine_manifest_invalid",
+      "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":\"quarantine_manifest_invalid\",\"failedStarts\":0}",
       "record": "valid",
       "state": "not_applied",
       "pending": false
@@ -248,17 +276,17 @@
       "pending": true
     },
     {
-      "name": "format_version_1_0_equals_1_in_dart",
+      "name": "format_version_1_0_is_not_an_int",
       "text": "{\"formatVersion\":1.0,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
-      "record": "valid",
-      "state": "requested",
+      "record": "invalid",
+      "state": null,
       "pending": true
     },
     {
-      "name": "format_version_1e0",
+      "name": "format_version_1e0_is_not_an_int",
       "text": "{\"formatVersion\":1e0,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"control_row_unreadable\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
-      "record": "valid",
-      "state": "requested",
+      "record": "invalid",
+      "state": null,
       "pending": true
     },
     {

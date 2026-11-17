@@ -58,13 +58,15 @@ internal object RestartRequest {
     private val states = setOf("requested", "applied", "not_applied")
     private val verdicts = setOf("reset_without_workflow", "unbound_damage", "damaged_after_recovery", "control_row_unreadable", "source_mismatch_during_recovery")
     private val sourceReasons = setOf("source_community_absent", "source_uuid_absent", "auth_scope_inconsistent", "bound_incarnation_mismatch")
-    /** R2 `SharingRestartRefusal` wires (517f9e80). */
+    /** R2 `SharingRestartRefusal` wires (517f9e80) + the I0-3 values of D274-R1-BLANKS-DECISION (§A·§D·§E D320):
+     * `outcome` of a `not_applied` record may be any closed reason wire. */
     private val refusals = setOf(
         "healthy", "recovery_in_progress", "archive_or_candidate_mismatch", "quarantine_unfinished", "unsupported_schema",
         "legacy_adoption_in_progress", "journal_unreadable", "probe_io_failed", "probe_changed_while_reading", "probe_unexpected",
         "lineage_unclassified", "port_missing", "port_threw", "port_reply_malformed", "transfer_unresolved", "transfer_in_progress",
         "personal_account_change", "deletion_pending", "shared_store_unreadable", "official_scope_pending", "kakao_unlinked",
         "not_android", "source_reason_changed",
+        "recovery_pending", "archive_orphan", "control_family_lost", "quarantine_manifest_invalid",
     )
 
     /** The record's state when R2 would read it as a valid record, else null. */
@@ -76,7 +78,7 @@ internal object RestartRequest {
         val w = try { DartJson(text).document() } catch (_: IllegalArgumentException) { return null } catch (_: StackOverflowError) { return null }
         if (w !is Map<*, *> || w.keys != keys) return null
         val version = w["formatVersion"]
-        if (!((version is Long && version == 1L) || (version is Double && version == 1.0))) return null // Dart `!= 1` (1.0 == 1)
+        if (!(version is Long && version == 1L)) return null // R2 bbb18de6: an int 1 only (1.0 is a violation)
         val id = w["restartId"] as? String ?: return null
         val at = w["requestedAtSec"] as? Long ?: return null
         val state = (w["state"] as? String)?.takeIf { it in states } ?: return null

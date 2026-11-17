@@ -52,10 +52,14 @@ data class RestartEligibility(
         val NOT_ELIGIBLE_REASONS = setOf(
             "healthy", "recovery_in_progress", "archive_or_candidate_mismatch", "quarantine_unfinished",
             "unsupported_schema", "legacy_adoption_in_progress",
+            // D274-R1-BLANKS-DECISION §A·§D, and §E (user decision D320)
+            "recovery_pending", "archive_orphan", "control_family_lost",
         )
         val UNREADABLE_REASONS = setOf(
             "journal_unreadable", "probe_io_failed", "probe_changed_while_reading", "probe_unexpected",
             "lineage_unclassified", "port_missing", "port_threw",
+            // D274-R1-BLANKS-DECISION §D
+            "quarantine_manifest_invalid",
         )
         /** The journal phases of a plan that is still in progress, as the native journal writes them
          * (community_attestation `RecoveryJournalPhase` wires PLANNED..APPROVING; APPROVED is not in progress).
