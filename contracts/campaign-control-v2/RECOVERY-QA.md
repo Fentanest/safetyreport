@@ -1,7 +1,7 @@
 # optlink-4.1 — normative QA correction
 
 This correction implements Astra RV-DESIGN-OPTLINK-CONTROL-recovery-qa-astra in full.
-D227/D228 stay selected. Business24/channel12/case60 stay; protocol2 and old core
+D227/D228 stay selected. Business24/channel12/case60 stay [E9: +case61, see CREATION-SCOPE F7]; protocol2 and old core
 wire definitions/examples/case1–45 stay unchanged. Extra execution supplements are
 mandatory evidence, not additional numbered cases or runtime PASS from assets.
 Consumers of3386e34d must update together: source notice without the new required
@@ -200,6 +200,7 @@ case29 both executors;34/60 cross-root effects;iOS nondeferred repair;and frozen
 signature verification with no generation/signing/network side effect. Asset PASS is
 NOT runtime PASS. Missing mandatory supplement => affected case/group incomplete,
 not silently full60 PASS. Android/iOS root-case counts and13 deferred IDs stay unchanged.
+[E9: full61 — case61 is the CREATION-SCOPE F7 restart, Android61 and14 iOS deferred IDs (46–53/55–59/61).]
 
 ## optlink-4.2 Q1 — fixed coverage and aggregation (normative)
 
@@ -220,7 +221,9 @@ Coverage revision1 supplements wire readSet version1: SAME14 fields, no new wire
 Native reads original native namespace facts (including all sequence-* and alias/
 issuance traces even if F0),not OWNER files; nativeIntake4 retains its namespace-only
 meaning. activationTrace is the conservative native history/attempt aggregate for
-all native control/recovery/attestation/shared-work remnants. OWNER's own readings
+all native control/recovery/attestation/shared-work remnants (E9: a complete CREATION-SCOPE F7
+restart's lineage sits under no_backup/transfer-quarantine/<id>/ and is never a root remnant of
+the new installation; the new-install rule is F7's freshGenesisAllowed). OWNER's own readings
 and native snapshot merge conservatively. Source audits persist coverage revision,
 catalog hash,actual reader IDs/statuses linked to the same immutable intake digest
 before proof. Native detailed audit stays local; no SR_U2 vector/raw secret output.
@@ -272,7 +275,7 @@ reducer tests completeness/aggregation,NOT production I/O. Runtime producers mus
 seed the actual cataloged table/meta/secure/native artifact and invoke the actual
 reader;status/expect seed injection into native is forbidden. Removing a reader or
 using a destructive/filtered loader must fail that real fixture. Missing production
-coverage tests keep the group INCOMPLETE,not full60 PASS.
+coverage tests keep the group INCOMPLETE,not full60 PASS [E9: +case61, see CREATION-SCOPE F7].
 
 ### Fixed14 aggregate → actual required locations
 
@@ -361,4 +364,4 @@ writer/version/current+legacy namespace inventory is fixed and actual reads all
 succeed;not a public oldVersion bool or assumption. A/C restored receipt cannot be
 stamped with newly minted ID;healthy ExistingVerified continues independently of
 missing receipt. D228 actual legacy + all reads + no other traces only. New CS01–13
-vertical artifact tests are separate from frozen60,not runtime PASS from fixtures.
+vertical artifact tests are separate from frozen60,not runtime PASS from fixtures. [E9: +case61, see CREATION-SCOPE F7]

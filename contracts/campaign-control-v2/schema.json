@@ -5599,7 +5599,8 @@
           56,
           57,
           58,
-          59
+          59,
+          61
         ],
         "requiredCurrentSurfaceCase": 54,
         "unaffectedNativeCase": 60,
@@ -6063,7 +6064,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8",
+  "x-reviewStatus": "FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E9",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -6468,11 +6469,7 @@
                 "unpaired_archive",
                 "family_part_missing",
                 "manifest_invalid",
-                "unsupported_format",
-                "sql_receipt_only_restored",
-                "external_receipt_only_restored",
-                "foreign_install_receipt",
-                "old_prepared_backup_vs_activated"
+                "unsupported_format"
               ]
             }
           }
@@ -6703,6 +6700,173 @@
           }
         ]
       }
+    },
+    "restart_offer_matrix_before_user_confirmation": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {
+              "offeredStates": [
+                "reset_in_progress_without_workflow",
+                "unbound_control_only_probe",
+                "unbound_retained_plan",
+                "damaged_after_recovery_control_only",
+                "damaged_after_recovery_needs_source",
+                "damaged_after_recovery_row_invalid",
+                "damaged_after_recovery_main_absent_with_sidecars",
+                "control_row_invalid",
+                "control_main_absent_with_sidecars",
+                "source_mismatch_community_absent",
+                "source_mismatch_uuid_absent",
+                "source_mismatch_auth_scope_inconsistent",
+                "source_mismatch_bound_incarnation"
+              ],
+              "notOfferedStates": [
+                "healthy",
+                "recovery_plan_not_awaiting_source",
+                "recovery_progress_error",
+                "archive_or_candidate_mismatch",
+                "quarantine_unfinished",
+                "unsupported_schema",
+                "legacy_adoption_in_progress",
+                "journal_unreadable",
+                "probe_io_failed",
+                "probe_changed_while_reading",
+                "lineage_unclassified",
+                "source_fact_unreadable",
+                "source_fact_malformed",
+                "auth_fact_unreadable",
+                "transfer_unresolved",
+                "transfer_in_progress",
+                "personal_account_change",
+                "shared_store_unreadable",
+                "official_scope_pending"
+              ],
+              "deletionFirstStates": [
+                "deletion_pending"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "restart_user_confirms_then_same_process": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {}
+          }
+        ]
+      }
+    },
+    "restart_next_cold_start_quarantine_matrix": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {
+              "states": [
+                "reset_in_progress_without_workflow",
+                "unbound_control_only_probe",
+                "unbound_retained_plan",
+                "damaged_after_recovery_control_only",
+                "damaged_after_recovery_needs_source",
+                "damaged_after_recovery_row_invalid",
+                "damaged_after_recovery_main_absent_with_sidecars",
+                "control_row_invalid",
+                "control_main_absent_with_sidecars",
+                "source_mismatch_community_absent",
+                "source_mismatch_uuid_absent",
+                "source_mismatch_auth_scope_inconsistent",
+                "source_mismatch_bound_incarnation"
+              ],
+              "orders": [
+                "ui_main_first",
+                "background_get_first"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "restart_kill_at_each_cut_and_resume": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {
+              "cuts": [
+                "requested_before_claim",
+                "claimed_before_rejudge",
+                "rejudged_before_begin",
+                "begin_hashed",
+                "begin_staged",
+                "begin_manifest_written",
+                "move_partial",
+                "keys_recorded",
+                "keys_reset_before_complete",
+                "complete_before_applied",
+                "applied_before_shared_genesis",
+                "shared_genesis_prepared",
+                "shared_genesis_before_native_first_get"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "restart_entry_points_agree_after_restart": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {}
+          }
+        ]
+      }
+    },
+    "restart_source_mismatch_requires_same_fact_on_both_starts": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {
+              "variants": [
+                "same_fact_both_starts",
+                "fact_changed_on_second_start",
+                "fact_gone_on_second_start"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "restart_not_applied_and_unreadable_request": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {
+              "variants": [
+                "now_healthy",
+                "request_unreadable"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "restart_relink_takeover_and_reconcile": {
+      "caseId": 61,
+      "args": {
+        "anyOf": [
+          {
+            "const": {}
+          }
+        ]
+      }
     }
   },
   "x-iosDeferredRecoveryCases": [
@@ -6718,7 +6882,8 @@
     56,
     57,
     58,
-    59
+    59,
+    61
   ],
   "x-recoverySourceRules": {
     "authoritySnapshot": "db/auth/config/exchange original tuple digest",
@@ -6920,7 +7085,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "3be343f9e543bd82ce57ee7ce012b9e2f8eca01bbf7f722240781474a9a29877",
+      "catalogSha256": "e6e78920a97af8ee27eb5a5ffd89ea823bef911e4105474c91f51863426be8d6",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7384,6 +7549,31 @@
       "id": "case29-completion",
       "caseId": 29,
       "rule": "COMPLETE only both executor evidence matching contract revision and fixed source fingerprints;missing side INCOMPLETE,never skip/PASS"
+    },
+    {
+      "id": "case57-native-inventory",
+      "caseId": 57,
+      "action": "recovery_unprovable_control_inventory_matrix",
+      "executor": "native_only",
+      "platforms": [
+        "android"
+      ],
+      "requires": "E9: the five faults native reads itself (control family/archive/manifest/format); actual native host status+observe; freshLedger0/approval0/original family bytes preserved"
+    },
+    {
+      "id": "case57-receipt-sources",
+      "caseId": 57,
+      "action": "qa_case57_receipt_sources_matrix",
+      "executor": "dart_native",
+      "platforms": [
+        "android"
+      ],
+      "requires": "E9: SQL creation_receipt meta and OWNER no-backup creation record are OWNER/Dart sources native never reads (ControlRecoveryInventory has no such source); actual OWNER/Dart creation-scope evaluation as CS04/CS05/CS08 and case59 step3; same three expected values"
+    },
+    {
+      "id": "case57-completion",
+      "caseId": 57,
+      "rule": "E9: COMPLETE only when both case57-native-inventory and case57-receipt-sources evidence exist for the same contract revision; either missing is INCOMPLETE, never skip/PASS; the nine faults and their expected values are unchanged, only the executor of four moved"
     }
   ],
   "x-runtimeSupplementsRequired": true,
@@ -7770,6 +7960,18 @@
             "CompletionPending"
           ],
           "noCommittedTerminalResult": true
+        }
+      }
+    },
+    "qa_case57_receipt_sources_matrix": {
+      "args": {
+        "const": {
+          "faults": [
+            "sql_receipt_only_restored",
+            "external_receipt_only_restored",
+            "foreign_install_receipt",
+            "old_prepared_backup_vs_activated"
+          ]
         }
       }
     }

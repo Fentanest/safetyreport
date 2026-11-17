@@ -55,7 +55,7 @@ def validate_decisions(s, v):
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
     assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.9'
-    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E8'
+    assert s['x-reviewStatus'] == 'FROZEN_OPTLINK_4_9_1_TRANSFER_BOUNDARY_D247_D257_E9'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -177,10 +177,10 @@ for case in vectors['scenarios']:
         else: validate_steps(case, policy.get('steps', base_steps))
 
 supplements = vectors['executionSupplements']
-assert len({s['id'] for s in supplements}) == len(supplements) == 14
+assert len({s['id'] for s in supplements}) == len(supplements) == 15  # E9: +case57-receipt-sources
 for supplement in supplements:
     assert supplement['executor'] in ['native_only','dart_native']
-    assert all(1 <= n <= 60 for n in supplement['caseIds'])
+    assert all(1 <= n <= 61 for n in supplement['caseIds'])
     assert supplement['steps']
     for step in supplement['steps']:
         if step['action'] == 'send_old_completion_from_new_session':
@@ -371,12 +371,50 @@ assert len(schema['x-businessMethods']) == 24
 assert len(schema['$defs']['rpc']['oneOf']) == 11
 assert len({c['caseId'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
 assert len({c['name'] for c in vectors['scenarios']}) == len(vectors['scenarios'])
-assert [c['caseId'] for c in vectors['scenarios']] == list(range(1, 61))
+assert [c['caseId'] for c in vectors['scenarios']] == list(range(1, 62))  # E9: case61
 assert vectors['recoveryDecision']['decision'] == 'D221'
-assert schema['x-iosDeferredRecoveryCases'] == [*range(46,54), *range(55,60)]
+assert schema['x-iosDeferredRecoveryCases'] == [*range(46,54), *range(55,60), 61]  # E9: case61 follows D227
+assert schema['x-platformPolicies']['ios']['controlRecovery']['releaseBlockerCases'] == schema['x-iosDeferredRecoveryCases']
 assert [c['caseId'] for c in vectors['scenarios'] if c['platforms']['ios'].get('mode') == 'DEFERRED_IOS'] == schema['x-iosDeferredRecoveryCases']
 assert vectors['scenarios'][53]['platforms']['ios']['mode'] == 'runtime_deferred_surface'
 assert vectors['scenarios'][59]['platforms']['ios']['mode'] == 'runtime'
+# E9 (D274/D303/D305): user-confirmed sharing restart. Existing expectations are reassigned, never changed.
+_by_id = {c['caseId']: c for c in vectors['scenarios']}
+_c61 = _by_id[61]
+assert _c61['name'] == 'sharing_restart_user_confirmed_quarantine_then_relink' and _c61['executor'] == 'dart_native'
+assert _c61['platforms']['android'] == {'mode': 'runtime'} and _c61['platforms']['ios']['mode'] == 'DEFERRED_IOS'
+assert {a for a, r in schema['x-recoveryFixtureActions'].items() if r['caseId'] == 61} == {st['action'] for st in _c61['steps']}
+_e61 = {st['action']: st['expect'] for st in _c61['steps']}
+assert all(_e61['restart_offer_matrix_before_user_confirmation'][k] == 0 for k in ['offeredNotEligibleCount',
+    'requestRecordWriteBeforeConfirmCount', 'movedBeforeConfirmCount', 'freshLedgerBeforeConfirmCount', 'automaticRestartCount'])
+assert _e61['restart_user_confirms_then_same_process']['sameProcessMovedCount'] == 0
+_q = _e61['restart_next_cold_start_quarantine_matrix']
+assert _q['appliedOnFirstColdStartCount'] == _q['nativeFreshLedgerCount'] == _q['sharedGenesisCount'] == _q['testedVariantCount']
+assert _q['quarantineByteMismatchCount'] == _q['transferredInAfterRestartCount'] == _q['claimRefusedCount'] == 0
+# The restart targets of CREATION-SCOPE F7 never include I/O, format-mixed or progress-error reasons.
+_offer = next(st for st in _c61['steps'] if st['action'] == 'restart_offer_matrix_before_user_confirmation')['args']
+assert not set(_offer['offeredStates']) & set(_offer['notOfferedStates'])
+assert {'probe_io_failed', 'probe_changed_while_reading', 'source_fact_unreadable', 'source_fact_malformed',
+        'auth_fact_unreadable', 'recovery_progress_error', 'recovery_plan_not_awaiting_source'} <= set(_offer['notOfferedStates'])
+assert {'source_mismatch_community_absent', 'source_mismatch_uuid_absent', 'source_mismatch_auth_scope_inconsistent',
+        'source_mismatch_bound_incarnation'} == {x for x in _offer['offeredStates'] if x.startswith('source_mismatch_')}
+assert 'rejudge_before_claim' in _c61['killsRecoveryMutations']
+# Cases 42/45/47/57 keep fresh 0: they measure the state without user confirmation.
+for _cid in [42, 45, 47, 57]:
+    assert not any(st['expect'].get('freshLedgerCount', 0) for st in _by_id[_cid]['steps']), _cid
+# case50 step 2: expected values unchanged; Android assignment says no original exchange workflow (D274).
+assert _by_id[50]['steps'][1]['expect'] == {'originalExchangeOperationChanged': False, 'originalExchangeTargetChanged': False}
+_note = _by_id[50]['platforms']['android']['stepAssignments']
+assert [(n['step'], n['action'], n['android']) for n in _note] == [(2, 'recovery_run_supported_original_exchange_source', 'no_original_exchange_workflow_D274')]
+# case57: nine faults and their expected values unchanged; four receipt-sourced faults run on dart_native.
+_s57 = _by_id[57]['steps'][0]
+_r57 = next(x for x in supplements if x['id'] == 'case57-receipt-sources')
+assert _r57['executor'] == 'dart_native' and _r57['caseIds'] == [57] and _by_id[57]['executor'] == 'native_only'
+assert _s57['args']['faults'] + _r57['steps'][0]['args']['faults'] == ['control_metadata_unreadable', 'unpaired_archive',
+    'family_part_missing', 'manifest_invalid', 'unsupported_format', 'sql_receipt_only_restored',
+    'external_receipt_only_restored', 'foreign_install_receipt', 'old_prepared_backup_vs_activated']
+assert _r57['steps'][0]['expect'] == _s57['expect'] == {'freshLedgerCount': 0, 'approvalCount': 0, 'originalFamilyPreserved': True}
+assert {x['id'] for x in schema['x-stepExecutorSupplements'] if x.get('caseId') == 57} == {'case57-native-inventory', 'case57-receipt-sources', 'case57-completion'}
 assert schema['x-barrierLifecycle']['legacyMissingOrigin'] == 'unknown'
 mutations = {m for c in vectors['scenarios'] for m in c.get('killsMutations', [])}
 assert mutations == {'remove_internal_collect', 'remove_normal_confirmed_condition',

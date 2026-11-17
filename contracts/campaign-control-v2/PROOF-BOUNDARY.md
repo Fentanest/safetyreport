@@ -198,7 +198,7 @@ receipt mismatch excludes it. Preserve bytes and record LegacyEmptyException pol
 lineage; never claim unknown old obligations restored or forge positive creation proof.
 Local redacted policy event only, no identifiers/206. This narrow rule takes precedence
 over earlier blanket ambiguous-legacy denial. Other unknown/corrupt states stay Fault.
-D227 defers iOS46–53/55–59 as13 iOS release blockers; actual DTO54/build and case60/core45
+D227 defers iOS46–53/55–59 as13 iOS release blockers [E9: +61 → 14]; actual DTO54/build and case60/core45
 are required now. Android PASS does not establish iOS PASS. See README/EXECUTORS.
 
 ## optlink-4.1 execution/source correction
@@ -212,7 +212,7 @@ all-root barrier repair and29 native negative are NOT deferred; only recovery13 
 case29 step5 is native_only; integration complete needs both fixed-source evidence
 sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use returned
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
-verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
+verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60 [E9: +case61, see CREATION-SCOPE F7]
 and old core definitions/examples/first45 objects remain; four actions unchanged.
 
 ## optlink-4.4 ticket cancellation boundary

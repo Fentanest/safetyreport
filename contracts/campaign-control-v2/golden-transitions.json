@@ -3232,7 +3232,15 @@
       "executionOwner": "control_dart",
       "platforms": {
         "android": {
-          "mode": "runtime"
+          "mode": "runtime",
+          "stepAssignments": [
+            {
+              "step": 2,
+              "action": "recovery_run_supported_original_exchange_source",
+              "android": "no_original_exchange_workflow_D274",
+              "rule": "E9 (D274): Android has no original exchange (dbResetBegin/Complete) workflow. The step runs the product's actual cold start and recoverControl observe on the step-1 InProgress original and asserts ONLY its existing expected values (original reset operation and target unchanged, measured from the actual control row). It never runs or counts the user-confirmed restart (case61), and a step that measures nothing is NOT_IMPLEMENTED, never PASS."
+            }
+          ]
         },
         "ios": {
           "mode": "DEFERRED_IOS",
@@ -3661,11 +3669,7 @@
               "unpaired_archive",
               "family_part_missing",
               "manifest_invalid",
-              "unsupported_format",
-              "sql_receipt_only_restored",
-              "external_receipt_only_restored",
-              "foreign_install_receipt",
-              "old_prepared_backup_vs_activated"
+              "unsupported_format"
             ]
           },
           "expect": {
@@ -4115,6 +4119,231 @@
       "evidenceBoundary": "D221 draft: actual original sources and native transition/storage, expected values never enter adapter; native-only physical checks do not prove Dart source",
       "killsRecoveryMutations": [
         "method_name_readonly"
+      ]
+    },
+    {
+      "caseId": 61,
+      "name": "sharing_restart_user_confirmed_quarantine_then_relink",
+      "seed": {},
+      "executor": "dart_native",
+      "executionOwner": "control_dart",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "DEFERRED_IOS",
+          "releaseBlocker": true,
+          "scope": "ios_release",
+          "requiredBeforeIosRelease": true,
+          "decisionId": "iosRecoveryTiming",
+          "selected": "defer_ios",
+          "decision": "D227",
+          "steps": []
+        }
+      },
+      "steps": [
+        {
+          "action": "restart_offer_matrix_before_user_confirmation",
+          "args": {
+            "offeredStates": [
+              "reset_in_progress_without_workflow",
+              "unbound_control_only_probe",
+              "unbound_retained_plan",
+              "damaged_after_recovery_control_only",
+              "damaged_after_recovery_needs_source",
+              "damaged_after_recovery_row_invalid",
+              "damaged_after_recovery_main_absent_with_sidecars",
+              "control_row_invalid",
+              "control_main_absent_with_sidecars",
+              "source_mismatch_community_absent",
+              "source_mismatch_uuid_absent",
+              "source_mismatch_auth_scope_inconsistent",
+              "source_mismatch_bound_incarnation"
+            ],
+            "notOfferedStates": [
+              "healthy",
+              "recovery_plan_not_awaiting_source",
+              "recovery_progress_error",
+              "archive_or_candidate_mismatch",
+              "quarantine_unfinished",
+              "unsupported_schema",
+              "legacy_adoption_in_progress",
+              "journal_unreadable",
+              "probe_io_failed",
+              "probe_changed_while_reading",
+              "lineage_unclassified",
+              "source_fact_unreadable",
+              "source_fact_malformed",
+              "auth_fact_unreadable",
+              "transfer_unresolved",
+              "transfer_in_progress",
+              "personal_account_change",
+              "shared_store_unreadable",
+              "official_scope_pending"
+            ],
+            "deletionFirstStates": [
+              "deletion_pending"
+            ]
+          },
+          "expect": {
+            "offeredStateCount": 13,
+            "offeredNotEligibleCount": 0,
+            "deletionPendingOfferedBeforeDeletionCount": 0,
+            "deletionPendingOfferedAfterDeletion": true,
+            "requestRecordWriteBeforeConfirmCount": 0,
+            "cancelRecordWriteCount": 0,
+            "movedBeforeConfirmCount": 0,
+            "freshLedgerBeforeConfirmCount": 0,
+            "automaticRestartCount": 0,
+            "originalBytesChangedBeforeConfirmCount": 0
+          }
+        },
+        {
+          "action": "restart_user_confirms_then_same_process",
+          "args": {},
+          "expect": {
+            "requestState": "requested",
+            "sameProcessMovedCount": 0,
+            "sameProcessFreshLedgerCount": 0,
+            "openLedgerReplacedCount": 0,
+            "personalUseStillWorks": true
+          }
+        },
+        {
+          "action": "restart_next_cold_start_quarantine_matrix",
+          "args": {
+            "states": [
+              "reset_in_progress_without_workflow",
+              "unbound_control_only_probe",
+              "unbound_retained_plan",
+              "damaged_after_recovery_control_only",
+              "damaged_after_recovery_needs_source",
+              "damaged_after_recovery_row_invalid",
+              "damaged_after_recovery_main_absent_with_sidecars",
+              "control_row_invalid",
+              "control_main_absent_with_sidecars",
+              "source_mismatch_community_absent",
+              "source_mismatch_uuid_absent",
+              "source_mismatch_auth_scope_inconsistent",
+              "source_mismatch_bound_incarnation"
+            ],
+            "orders": [
+              "ui_main_first",
+              "background_get_first"
+            ]
+          },
+          "expect": {
+            "testedVariantCount": 26,
+            "appliedOnFirstColdStartCount": 26,
+            "claimRefusedCount": 0,
+            "quarantineByteMismatchCount": 0,
+            "lineageLeftAtRootCount": 0,
+            "personalCreationRecordChangedCount": 0,
+            "personalDataChangedCount": 0,
+            "nativeFreshLedgerCount": 26,
+            "sharedGenesisCount": 26,
+            "newDbUuidEqualsOldCount": 0,
+            "transferredInAfterRestartCount": 0
+          }
+        },
+        {
+          "action": "restart_kill_at_each_cut_and_resume",
+          "args": {
+            "cuts": [
+              "requested_before_claim",
+              "claimed_before_rejudge",
+              "rejudged_before_begin",
+              "begin_hashed",
+              "begin_staged",
+              "begin_manifest_written",
+              "move_partial",
+              "keys_recorded",
+              "keys_reset_before_complete",
+              "complete_before_applied",
+              "applied_before_shared_genesis",
+              "shared_genesis_prepared",
+              "shared_genesis_before_native_first_get"
+            ]
+          },
+          "expect": {
+            "testedVariantCount": 13,
+            "restartIdChangedCount": 0,
+            "secondQuarantineCount": 0,
+            "appliedAfterResumeCount": 13,
+            "nativeFreshLedgerCount": 13,
+            "sharedGenesisCount": 13,
+            "doubleGenesisCount": 0,
+            "quarantineByteMismatchCount": 0,
+            "transferredInAfterRestartCount": 0
+          }
+        },
+        {
+          "action": "restart_entry_points_agree_after_restart",
+          "args": {},
+          "expect": {
+            "statusObserveVerdictMismatchCount": 0,
+            "observeNonePlanAfterRestartCount": 0,
+            "nativeFreshLedgerCount": 1
+          }
+        },
+        {
+          "action": "restart_source_mismatch_requires_same_fact_on_both_starts",
+          "args": {
+            "variants": [
+              "same_fact_both_starts",
+              "fact_changed_on_second_start",
+              "fact_gone_on_second_start"
+            ]
+          },
+          "expect": {
+            "testedVariantCount": 3,
+            "appliedCount": 1,
+            "notAppliedCount": 2,
+            "movedWhenNotAppliedCount": 0,
+            "notAppliedSourceReasonChangedCount": 1
+          }
+        },
+        {
+          "action": "restart_not_applied_and_unreadable_request",
+          "args": {
+            "variants": [
+              "now_healthy",
+              "request_unreadable"
+            ]
+          },
+          "expect": {
+            "nowHealthySharingResumed": true,
+            "stopNoticeForNowHealthyCount": 0,
+            "unreadableRequestDeletedOrOverwrittenCount": 0,
+            "controlOpenedWhileRequestUnreadableCount": 0,
+            "movedWhileRequestUnreadableCount": 0,
+            "personalUseBlockedCount": 0
+          }
+        },
+        {
+          "action": "restart_relink_takeover_and_reconcile",
+          "args": {},
+          "expect": {
+            "firstRegistrationTakeover": true,
+            "supersededPrevious": true,
+            "writerConflictShownCount": 0,
+            "serverCompletedFromManifest": true,
+            "sameReportNewServerRowCount": 0,
+            "localOwnerRecordChanged": false
+          }
+        }
+      ],
+      "evidenceBoundary": "E9 (D274/D303/D305, CREATION-SCOPE F7): actual recovery host, product entry points (OWNER channel, TransferIntakeRunner, status/recoverControl) and actual files; expected values never enter the adapter. Every 'before confirmation' and 'same process' count is measured, not assumed. The relink step needs the local server stack (takeover registration, manifest to server_completed); without it that step is NOT_RUN. Whether a user whose server consent is still valid is shown the consent screen again is measured and reported, not a golden expectation. Cases 42/45/47/57 keep their fresh-0 expectations: they measure the state without user confirmation.",
+      "killsRecoveryMutations": [
+        "probe_io_failure_as_row_unreadable",
+        "remove_requested_open_refusal",
+        "rejudge_before_claim",
+        "remove_complete_user_restart_genesis_branch",
+        "creation_record_left_at_root",
+        "control_lineage_after_shared_family",
+        "user_restart_counted_as_transferred_in",
+        "unreadable_or_malformed_source_fact_as_absent"
       ]
     }
   ],
@@ -5186,6 +5415,33 @@
         "ack_seen_before_owning_schedule",
         "terminal_delivery_reexecutes_finish",
         "discard_dirty_after_retry_budget"
+      ]
+    },
+    {
+      "id": "case57-receipt-sources",
+      "caseIds": [
+        57
+      ],
+      "executor": "dart_native",
+      "android": "runtime",
+      "ios": "DEFERRED_IOS",
+      "steps": [
+        {
+          "action": "qa_case57_receipt_sources_matrix",
+          "args": {
+            "faults": [
+              "sql_receipt_only_restored",
+              "external_receipt_only_restored",
+              "foreign_install_receipt",
+              "old_prepared_backup_vs_activated"
+            ]
+          },
+          "expect": {
+            "freshLedgerCount": 0,
+            "approvalCount": 0,
+            "originalFamilyPreserved": true
+          }
+        }
       ]
     }
   ],

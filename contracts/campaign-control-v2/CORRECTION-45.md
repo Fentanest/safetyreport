@@ -2,7 +2,7 @@
 
 Existing control wire definitions,including args_cancelUnaccepted,stay unchanged.
 Add ONLY completionProgressEvent/completionProgressAck definitions for one native
-callback. Business24/client-RPC12/numbered60/key vectors stay. Source catalog changes
+callback. Business24/client-RPC12/numbered60 [E9: +case61, see CREATION-SCOPE F7]/key vectors stay. Source catalog changes
 ONLY by the capture
 retry reader/exclusion and related hash/count. L1 is UNRESOLVED: engine-loss recovery
 scope is a user decision pending; no source-lost pin disposition is defined here. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
@@ -199,7 +199,7 @@ stop→original end Foreign becomes Ended (not a cleanup success cast). Actual r
 stage producer can reach its cut after original Ended. Auto-Closed permit probes must
 retain row until original Closed. Golden scenarios contain only case33 missingHandleError:
 Foreign,which is a genuinely unknown/collected handle path;none fixes early-auto-GC
-Foreign as successful cleanup,so numbered60 need NOT change and remain unchanged.
+Foreign as successful cleanup,so numbered60 need NOT change and remain unchanged. [E9: +case61, see CREATION-SCOPE F7]
 
 ### item5 subsequent correction4.6 (P1/P2 only)
 

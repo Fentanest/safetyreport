@@ -18,7 +18,7 @@ assert a['creationRecord']['storageFormatVersion']==1 and a['creationRecord']['s
 assert a['creationRecord']['phases']==['PREPARED','SQL_PREPARED','PUBLISHED','ACTIVATING','ACTIVATED']
 assert a['remainingGates']  # physical namespace/wiring not falsely claimed implemented
 assert len(c['sources'])==68 and len(s['x-sourceEvidenceRules']['readKeys'])==14
-assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==60
+assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==61  # E9: case61
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
 assert all(r['steps'] and r['expect'] and r['android']=='ACTUAL_REQUIRED_NOT_RUN' for r in v['cases'])
@@ -58,6 +58,17 @@ d=(f/a['document']).read_text()
 for anchor in ['Allocation or presence of an ID is never provenance','D228 order:','Capability, sessionId, current checkId and BootstrapIoOwner are per-attempt admission',
                'ExistingVerified only when the native ledger is ALREADY bound','Pre-4.9 DB','(R1, D244)','legacyRowFingerprint','never inferred as never-bound','(E5, D268 — replaces the earlier fingerprint-proof conditions)','No separate fingerprint proof is required','(E5, D268) The fingerprint is not an adoption precondition','(E6) While a never-bound or recovery-pending control family waits for adoption approval','(E7, D270) For the `legacy_empty_exception_D228` source evidence, `legacyIntakeId` = `adoptionOperationId` =','(E8, D271) The D228 adoption order is: OWNER\'s adoption record PUBLISHED → recoverControl','reused if present, whoever allocated it','Transferred-in shared files = new install','not "retained secure/exchange/history"','NEXT release (D245)','D244 boundary','(D2) The shape is evaluated after removing','### 5.2 D246','Residual limit','DECISIVE set','(T-b)','(T-c)','release-blocking','IS the 4.8 §3.2 bound record lease']:
     assert anchor in d, anchor
+# E9 (D274/D303/D305): user-confirmed sharing restart F7; fixed I0 names must stay written as-is.
+for anchor in ['(F7, correction E9','Automatic restart is zero','`reset_without_workflow`','`unbound_damage`','`damaged_after_recovery` (D303)',
+               '`control_row_unreadable` (D305)','`source_mismatch_during_recovery`','`bound_incarnation_mismatch`','RE-COMPUTED FROM FILES',
+               'Never derived from a refusal reason string','`main_absent_with_sidecars`','`changed_while_reading`',
+               '<noBackupFilesDir>/sharing-restart/request.json','Exactly eight keys','claim the cold owner FIRST',
+               'Re-judge before claim is a defect','route `userRestart`, reason `user_confirmed_restart`','no_backup/transfer-quarantine/<restartId>/',
+               'control\n    lineage → pin → creation records → shared family','`freshGenesisAllowed`','`completeUserRestart`',
+               '`transferRestartEligibility`','`planBound`','`transferRestartBegin`','`RESTART_CLAIM_REFUSED`','`userRestart` = {`state`',
+               'NOT the control wire','`communityRows`','substr(key,1,17)=\'deletion_pending:\'','`Cursor.getType`','size alone is not enough','packages/app_file_storage/test/fixtures/community_rows_envelope_v1.json','its OWN reading, not a copy of','exactly four new methods','`transferSweepTemporaryCopies`','were withdrawn and do not exist','(E9, D274) Exception: a completed user-confirmed sharing restart','makes (a) false','design §7 Q9']:
+    assert anchor in d, anchor
+assert 'nativeSourceRefusal' not in d  # removed in design v4.3 (F-4)
 assert any('D2D' in g for g in a['remainingGates']) and any('successor-op' in g for g in a['remainingGates'])
 # optlink-4.9.1 D247: the T2(a) DECISIVE set holds only stores a device transfer never moves.
 tb=a['transferBoundary']
