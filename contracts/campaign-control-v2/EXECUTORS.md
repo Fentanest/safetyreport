@@ -75,7 +75,7 @@ execute their existing support. No Android PASS copied, no skip/NOT_APPLICABLE r
 | 51 | `recovery_only_initial_cold_owner_no_hot_reset` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 52 | `recovery_remote_unknown_frozen_and_sequence_preserved` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 53 | `recovery_restricted_owner_never_waits_on_normal_admission` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
-| 54 | `recovery_typed_ui_and_personal_unselected_separation` | integration / CONTROL Dart (actual host) | actual deferred surface + build |
+| 54 | `recovery_typed_ui_and_personal_unselected_separation` | integration / CONTROL Dart (actual host); "typed_ui" = the typed recovery state, not a screen (E9-4d, see matrix 54) | actual deferred surface + build |
 | 55 | `recovery_session_challenge_and_approval_reply_loss` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 56 | `recovery_source_change_and_approval_crash_revalidate` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 57 | `recovery_unknown_continuity_or_file_inventory_preserves_fault` | native / Kotlin (5 native-read faults); integration / CONTROL Dart (actual host) for the 4 receipt-sourced faults, supplement `case57-receipt-sources` (E9) | **DEFERRED_IOS — release blocker** |
@@ -128,6 +128,12 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
 52 original frozen bytes/ACK/receipt/counter, ensureKey/nextSequence/sign/POST0;
 53 original program+parent+permit kind+consumer, illegal same-consumer writes/new intent0;
 54 unselected main/runPersonal creates local provenance, later sharing; D220 personal use;
+   (E9-4d, where each value is measured; names and expected values unchanged) step 2
+   `recoveringBeforeChecks`/`recoveredAfterBothCommits` are the recovery STATE read on the actual host
+   from the control reply (`recoveryReply.state`; Dart `ControlRecoveryState`, native
+   `ControlRecoveryReply.state`), not a screen; `fakeRecoveryButtonCount` is a STATIC measurement: the
+   places in `lib/screens` and `lib/widgets` that call the recovery path directly (expected 0). No
+   contract sentence asks a screen to show recovering/recovered.
 55 issued binding and both applied source notice replies lost, same payload1 effect;
 56 A authority/F existing frozen stable while personal unsigned P append continues;
 57 established-use unknown continuity/inventory faults, not D228 eligible legacy;

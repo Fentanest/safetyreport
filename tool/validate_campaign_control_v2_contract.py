@@ -423,6 +423,11 @@ assert {x['id'] for x in schema['x-stepExecutorSupplements'] if x.get('caseId') 
 # D315: the two known-defect variants stay in the supplement with unchanged expectations (counted apart, never PASS).
 assert {'external_receipt_only_restored', 'old_prepared_backup_vs_activated'} <= set(_r57['steps'][0]['args']['faults'])
 assert '(D315) 2.7.6 known defects' in (folder/'EXECUTORS.md').read_text() and '[D315:' in (folder/'RECOVERY-QA.md').read_text()
+# E9-4d: case54 measurement notes; the case name and its expected keys stay unchanged.
+_c54 = _by_id[54]
+assert _c54['name'] == 'recovery_typed_ui_and_personal_unselected_separation'
+assert {'recoveringBeforeChecks', 'recoveredAfterBothCommits', 'fakeRecoveryButtonCount'} <= set(_c54['steps'][1]['expect'])
+assert 'is a STATIC measurement' in (folder/'EXECUTORS.md').read_text() and '[E9-4d: case54' in (folder/'RECOVERY-QA.md').read_text()
 assert schema['x-barrierLifecycle']['legacyMissingOrigin'] == 'unknown'
 mutations = {m for c in vectors['scenarios'] for m in c.get('killsMutations', [])}
 assert mutations == {'remove_internal_collect', 'remove_normal_confirmed_condition',
