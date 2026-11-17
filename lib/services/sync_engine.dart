@@ -1274,8 +1274,19 @@ class SyncEngine {
         _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
       } else if (listYears != null) {
         // 연도 한정 확인 — 다른 연도는 보지 않았으므로 마지막 동기화 시각으로 남기지 않는다.
-      } else if (listPageErrors == 0 && inventory.listComplete && errors == 0) {
+      } else if (listPageErrors == 0 &&
+          inventory.listComplete &&
+          (errors == 0 || !isRebuild)) {
+        // D311: 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
+        // 다음 동기화가 다시 받는다 — 받을 대상은 이 시각이 아니라 저장된 행(previous)·
+        // detail_status 와 목록을 비교해 고르고(위 상세 선택, shouldRefetchListItem), 실패는
+        // 그 입력을 바꾸지 않는다. 시각은 화면 표시만 읽는다(sync_status_card·crawl_screen).
+        // 다시 불러오기(rebuild)는 실패 항목을 자기 실행(rebuild_items)이 이어 받고 다음 일반
+        // 동기화가 다시 받는다는 보장이 없어 지금 규칙 그대로 둔다.
         await _saveSyncTime();
+        if (errors > 0) {
+          _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요.');
+        }
       } else {
         _log('[주의] 목록 $listPageErrors페이지를 불러오지 못해 마지막 동기화 시각은 바꾸지 않았어요.');
       }
