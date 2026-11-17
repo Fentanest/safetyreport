@@ -155,12 +155,20 @@ class RuntimeDiagnostics {
     'native_Unavailable',
   };
 
+  // D221 control-only recovery (auth_control_adapters.dart ControlRecoveryInstallationWait): a recovery that is
+  // legitimately not finished yet (the original obligation or native still waits) is an expected delay. A
+  // refused/unverifiable original (`control_recovery_unverified`) stays an error: it does not resolve by itself,
+  // happens once per app start (each start re-validates), and needs a bug report or the D274 path.
+  static const _recoveryInstallWaits = {'control_recovery_waiting'};
+
   static bool isExpectedInstallWait(String code) =>
       _nativeInstallWaits.contains(code) ||
+      _recoveryInstallWaits.contains(code) ||
       (isIosApp && code == 'native_Unsupported');
 
   static const _codes = {
     ..._nativeInstallWaits,
+    ..._recoveryInstallWaits,
     'Ready',
     'Recovering',
     'Reserved',
@@ -259,6 +267,13 @@ class RuntimeDiagnostics {
     'legacy_read_malformed',
     'legacy_native_intake_unavailable',
     'legacy_recovery_out_of_phase',
+    // D221 control-only recovery routing and refusals (closed set; the detailed refusal reason stays in the
+    // typed outcome, never a free value here).
+    'legacy_recovery_control_only',
+    'recovery_origin_unsupported',
+    'control_recovery_unverified',
+    'recovery_read_only',
+    'recovery_pending_changed',
     'legacy_transfer_intake_failed',
     'legacy_transfer_intake_unavailable',
     'deferred_start_failed',

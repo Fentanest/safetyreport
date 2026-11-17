@@ -110,6 +110,7 @@ typedef RecoveryGoldenHostInvoke =
 final class RecoveryGoldenWire {
   final recoveryReplies = <Map<Object?, Object?>>[];
   final notices = <String>[];
+  final sentPrograms = <Map?>[];
   final probeRefusals = <String>[];
   var normalBeforeApproval = 0;
 
@@ -312,6 +313,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       if (method == 'recoverControl' && reply != null) {
         wire.recoveryReplies.add(reply);
         wire.notices.add(args['action'] as String);
+        wire.sentPrograms.add(args['program'] as Map?);
         await afterRecoveryReply?.call(args['action'] as String, reply);
         if (args['action'] == 'sourceVerified' &&
             reply['phase'] == 'awaiting_pending') {
@@ -1412,6 +1414,50 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'wire': [
         for (var i = 0; i < wire.notices.length; i++)
           '${wire.notices[i]}->${wire.recoveryReplies[i]['state']}/${wire.recoveryReplies[i]['reason']}',
+      ],
+    };
+  }
+
+  /// Review P2-1 / K1 reply 2 on the actual host: the original auth pending finishes inside the gate, then the app
+  /// dies right before pendingResolved (nothing sent). The next app process must continue with the program it
+  /// recorded before sourceVerified (the pending is now completed) and be approved — not refused as
+  /// pending_inconsistent on every restart.
+  Future<Map<String, Object?>> pendingFinishedThenKilled() async {
+    await reset(const {});
+    await _loadAuthPending();
+    beforePendingResolved = (host, wire, args) async {
+      throw StateError('app_killed_before_pendingResolved');
+    };
+    final (killed, first) = await _startProduct();
+    beforePendingResolved = null;
+    final afterKill = await _authorityRow();
+    final (failure, second) = await _startProduct();
+    Map? program(RecoveryGoldenWire w, String action) {
+      for (var i = 0; i < w.notices.length; i++) {
+        if (w.notices[i] == action) return w.sentPrograms[i];
+      }
+      return null;
+    }
+
+    return {
+      'pendingFinishedBeforeKill':
+          afterKill?['phase'] == 'stable' &&
+          afterKill?['last_completed_op_id'] == _pendingOp,
+      'firstSentPendingResolved': first.notices.contains('pendingResolved'),
+      'approvedAfterRestart': second.recoveryReplies.any(
+        (r) => r['state'] == 'recovered' && r['phase'] == 'approved',
+      ),
+      'restartProgramKind': program(second, 'sourceVerified')?['kind'],
+      'sameProgramAsFirst':
+          controlV2Canonical(program(second, 'sourceVerified')) ==
+          controlV2Canonical(program(first, 'sourceVerified')),
+      'recoveryChainAfter': (await _readControlRow())?['recoveryChain'],
+      'gatePhaseAfter': (await _readControlRow())?['recoveryGatePhase'],
+      'killed': _describe(killed),
+      'failure': _describe(failure),
+      'restartWire': [
+        for (var i = 0; i < second.notices.length; i++)
+          '${second.notices[i]}->${second.recoveryReplies[i]['state']}/${second.recoveryReplies[i]['reason']}',
       ],
     };
   }

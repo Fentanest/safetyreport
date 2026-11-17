@@ -214,4 +214,21 @@ void main() {
       timeout: const Timeout(Duration(minutes: 5)),
     );
   });
+
+  test(
+    'review P2-1: original pending finished, app killed before pendingResolved, next process continues',
+    () async {
+      if (notRun()) return;
+      final driver = AndroidRecoveryGoldenDriver();
+      addTearDown(driver.dispose);
+      final actual = await driver.pendingFinishedThenKilled();
+      if (trace) print('MEASURED P2-1: $actual'); // ignore: avoid_print
+      expect(actual['pendingFinishedBeforeKill'], isTrue);
+      expect(actual['firstSentPendingResolved'], isFalse);
+      expect(actual['restartProgramKind'], 'auth_pending');
+      expect(actual['sameProgramAsFirst'], isTrue);
+      expect(actual['approvedAfterRestart'], isTrue);
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 }

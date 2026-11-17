@@ -122,8 +122,15 @@ final class _SupportPaths extends PathProviderPlatform
   _SupportPaths(this.root);
   final String root;
   @override
-  Future<String?> getApplicationSupportPath() async => root;
+  Future<String?> getApplicationSupportPath() async {
+    await _duringInspection?.call();
+    return root;
+  }
 }
+
+/// Runs inside the original-source inspection after it read D: the inspection reads the community meta (D) first
+/// and lists the account-recovery artifacts under the app-support root afterwards (file.exchange).
+Future<void> Function()? _duringInspection;
 
 final class _Continuation implements ControlRecoveryContinuation {
   final resumed = <(String, String?)>[];
@@ -148,6 +155,7 @@ void main() {
   late _Native native;
   late _Continuation continuation;
   late List<String> leases;
+
   late PathProviderPlatform previousPaths;
 
   setUpAll(() async {
@@ -183,6 +191,7 @@ void main() {
     native = _Native();
     continuation = _Continuation();
     leases = [];
+    _duringInspection = null;
     RecoverySourceIoScope.debugRunner = <T>(checkId, path, body) {
       expect(path, communityPath);
       leases.add(checkId);
@@ -619,6 +628,35 @@ void main() {
       expect(native.notices, isEmpty);
     });
   });
+
+  test(
+    'D replaced after the inspection read it, before the snapshot: source_changed, no notice (review P3-1)',
+    () async {
+      var replaced = false;
+      _duringInspection = () async {
+        if (replaced) return;
+        replaced = true;
+        await withCommunity(
+          (db) => db.update(
+            'meta',
+            {'value': '14141414-1414-4141-8141-141414141414'},
+            where: 'key=?',
+            whereArgs: ['db_incarnation'],
+          ),
+        );
+      };
+      expect(
+        await run(),
+        isA<ControlRecoveryRefused>().having(
+          (r) => r.reason,
+          'reason',
+          'source_changed',
+        ),
+      );
+      expect(replaced, isTrue);
+      expect(native.notices, isEmpty);
+    },
+  );
 
   group('current source re-validated before pendingResolved', () {
     test(
