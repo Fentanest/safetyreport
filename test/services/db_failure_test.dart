@@ -188,6 +188,10 @@ void main() {
   // 공개 이슈 31: 2.7.5 다시 로그인 창에 "AuthFenceWait(auth_session_unavailable)"가
   // 그대로 보였다. 대기 계열은 쉬운 안내 + 괄호 속 오류 코드로만 보인다(실패는 실패로).
   test('auth protection waits show the plain notice with the code, never the type name', () {
+    expect(
+      loginAccountSaveWaitMessage,
+      "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+    );
     for (final (error, code) in [
       (const AuthFenceWait('auth_session_unavailable'), 'auth_session_unavailable'),
       (const AuthFenceWait('local_scope_transition_pending'), 'local_scope_transition_pending'),
@@ -197,9 +201,10 @@ void main() {
       final ui = describeLoginFailure(error);
       expect(ui, isNot(contains('AuthFenceWait')));
       expect(ui, isNot(contains('Auth')));
+      // D312(2026-11-17 사용자 결정): 이 문구를 글자 그대로 쓴다.
       expect(
         ui,
-        "공유 상태를 아직 확인하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요. ($code)",
+        "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요. ($code)",
       );
     }
   });

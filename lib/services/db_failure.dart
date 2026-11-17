@@ -8,7 +8,6 @@ import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import '../community/gate/community_account_client.dart'
     show CommunityAccountError;
 import 'file_storage.dart' show DatabaseStorageBusy;
-import 'server_error_message.dart' show serverErrorMessage;
 
 /// 시작 판정·DB 열기 실패의 종류. 사용자 안내와 복구 방법이 다르다(2026-10-17 사용자 제보: 캐시 삭제 뒤 정상).
 enum DbFailureKind {
@@ -174,17 +173,26 @@ bool isDbFailure(Object error) =>
     error is FileSystemException ||
     classifyDbFailure(error) != DbFailureKind.other;
 
-/// 로그인·다시 로그인 창의 실패 글. 내부 예외 이름은 화면에 그대로 내지 않는다.
-/// 공유 보호 단계의 대기([AuthFenceWait] 계열)는 다시 눌러 풀리는 경우와 계속되는
-/// 경우가 모두 있어, 둘 다 사실인 기존 안내(`verification_required`)를 쓰고
-/// 제보용 오류 코드만 괄호로 붙인다(공개 이슈 31: 2.7.5 창에
-/// "AuthFenceWait(auth_session_unavailable)"가 그대로 나왔다).
+/// 로그인 뒤 계정 변경 단계의 대기·거절([AuthFenceWait] 계열) 안내(D312, 2026-11-17 사용자 결정).
+/// 뒤에 ` (오류 코드)`가 붙는다.
+const loginAccountSaveWaitMessage =
+    "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.";
+
+/// 로그인·다시 로그인 창의 실패 글. 내부 예외 이름은 화면에 그대로 내지 않는다
+/// (공개 이슈 31: 2.7.5 창에 "AuthFenceWait(auth_session_unavailable)"가 그대로 나왔다).
+///
+/// [AuthFenceWait] 계열에 "로그인은 됐지만"을 쓰는 근거: 이 함수를 쓰는 네 곳
+/// (`settings_screen.dart` 재로그인 창, `setup_screen.dart` 첫 화면·설정 화면·주인 확인 다시 시도)은
+/// 모두 공식 로그인 뒤 단계에서만 이 계열을 받는다. `StandaloneAuthService.login`은 정해 둔
+/// 두 예외 밖의 모든 실패를 `AuthTemporarilyUnavailableException`으로 바꾸므로 로그인 단계에서
+/// [AuthFenceWait]가 나오지 않고, 재로그인 창의 데모 분기는 이 계열을 던지는 곳을 거치지 않는다.
+/// 새 호출 자리를 더할 때는 이 전제가 맞는지 먼저 확인한다.
 String describeLoginFailure(Object error) {
   if (isDbFailure(error)) {
     return describeDbFailure(error, includeDetails: false);
   }
   if (error is AuthFenceWait) {
-    return '${serverErrorMessage('verification_required')} (${error.code})';
+    return '$loginAccountSaveWaitMessage (${error.code})';
   }
   // 서버 확인 단계의 오류는 이미 쉬운 글(message)을 가진다. 타입 이름은 빼고 코드만 붙인다.
   if (error is CommunityAccountError) return '${error.message} (${error.code})';
