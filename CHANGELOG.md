@@ -1,3 +1,9 @@
+## 2026-11-17 — Gradle 시험 단계의 멈춤 감시가 시험 진행을 보게
+
+- 원인: `gradle-attestation` 단계의 감시 대상인 `--console=plain` Gradle 로그는 시험이 도는 동안 한 줄도 쓰지 않는다(검수 실측: 14분 12초에 255줄). 정상 실행에서도 로그가 300초 넘게 멈춰 `STALL_DUMPED`가 남고 진짜 멈춤과 구별되지 않았다 — 감시가 보는 신호가 진행을 반영하지 않았다.
+- 수리: verify가 그 단계에 `-I tool/gradle_test_progress.init.gradle`을 넘긴다. 시험마다 시작·끝 한 줄(`testLogging` STARTED/PASSED/SKIPPED/FAILED)과 native golden 실행기의 case별 줄(`native case N: …`, 한 @Test가 28 case를 몇 분 돈다)을 로그에 쓴다. 감시 문턱(300초)·감시 대상 단계는 그대로, 시험 동작·결과·종료 코드도 그대로다. `gradle-app`·`gradle-file-storage`는 감시 단계가 아니라 이 거짓 경보가 없다.
+- 확인: 일부러 90초 자는 임시 Kotlin 시험을 감시 30초로 돌리면 기록 2회, Gradle 시험 JVM jstack에 `ZzOpusStallProbeTest.sleepsLikeAHungTest`의 `Thread.sleep`, 단계 PASS 그대로(임시 시험은 지움). 정상 실행의 기록 0은 전체 verify에서 확인.
+
 ## 2026-11-17 — 동의 확인 시험의 고정 실제 시간 대기를 상태 대기로
 
 - 원인(시험): `test/widgets/community_consent_confirmation_test.dart`는 저장소를 쓰는 gate 확인을 고정 실제 시간만 기다린 뒤 단언했다(`pumpReal(tester, 20)` = 200ms×20, `save()`의 200ms×4, 인라인 200ms×4, 그 밖의 `pumpReal` 6곳, 상한 100회 반복 1곳). 전체 verify(b6b45ce5·59f2cb5a)에서 `:300` 문구가 20회 안에 안 보여 실패했다.

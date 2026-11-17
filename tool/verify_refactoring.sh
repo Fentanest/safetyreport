@@ -139,10 +139,12 @@ run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:t
 # The control/attestation plugin's own Kotlin tests (Robolectric, incl. the native golden runner; case 38 uses the
 # hosts built above). D272 required this module in verify. The golden runner lists the D221 cases that D324 moved to
 # the next version and requires them to be exactly NOT_IMPLEMENTED (CampaignNativeGoldenTest.deferredByD324).
-# The plain console log is the watched progress file (pipefail keeps Gradle's exit status).
+# The plain console log is the watched progress file (pipefail keeps Gradle's exit status). Plain Gradle is silent
+# while tests run, so tool/gradle_test_progress.init.gradle adds a line per test start/end and per golden case: the
+# log then grows with test progress and a quiet log really means no test moved.
 step_gradle_attestation() {
-  bash android/gradlew -p android :community_attestation:testDebugUnitTest --console=plain 2>&1 \
-    | tee "$verify_root/gradle-attestation.log"
+  bash android/gradlew -p android -I "$PWD/tool/gradle_test_progress.init.gradle" \
+    :community_attestation:testDebugUnitTest --console=plain 2>&1 | tee "$verify_root/gradle-attestation.log"
 }
 run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation
 # The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,

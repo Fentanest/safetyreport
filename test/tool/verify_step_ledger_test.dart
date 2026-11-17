@@ -298,8 +298,13 @@ void main() {
     expect(verify, contains(r'flutter_test_checked "$verify_root/dart-host-integrations.json"'));
     // D272: the control/attestation module's own Kotlin tests run in verify, after the hosts its golden case 38
     // needs are built, watched through their plain console log.
-    final attestation = verify.indexOf('bash android/gradlew -p android :community_attestation:testDebugUnitTest --console=plain 2>&1');
+    final attestation = verify.indexOf(r'bash android/gradlew -p android -I "$PWD/tool/gradle_test_progress.init.gradle" \'
+        '\n    :community_attestation:testDebugUnitTest --console=plain 2>&1');
     expect(attestation, isNonNegative);
+    // The watched log must follow test progress: the init script logs every test start/end and each golden case.
+    final init = File('tool/gradle_test_progress.init.gradle').readAsStringSync();
+    expect(init, contains('events TestLogEvent.STARTED, TestLogEvent.PASSED, TestLogEvent.SKIPPED, TestLogEvent.FAILED'));
+    expect(init, contains("event.message.startsWith('native case ')"));
     expect(verify.indexOf('run_step native-hosts '), lessThan(attestation));
     expect(verify.substring(attestation), contains(r'| tee "$verify_root/gradle-attestation.log"'));
     expect(verify, contains(r'run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation'));
