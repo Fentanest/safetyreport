@@ -10,7 +10,9 @@ No product implementation or physical namespace completion is claimed by this as
 
 OWNER14f1ff50e4eac4b60182518d7433e685493e916d:
 - CommunityStore.open resolves original supplied path or getDatabasesPath()/community.db.
-  community_creation.dart:94–109 currently writes SQL meta.creation_receipt v1 with
+  community_creation.dart:94–109 currently writes SQL meta.creation_receipt v1 with [E9-4: true at this
+  audit commit only — an unreleased build; no release tag v2.0.0–v2.7.5 writes creation_receipt, and the
+  current genesis writes v2]
   creator/operation/created_at. operation is a descriptive label,NOT a UUID operation.
 - database_storage.dart:129–142 PublishPaths fixes journalFor(T)=T.publish-journal,
   journalTmpFor(T)=T.publish-journal.tmp,stageFor(T)=T.publish-stage,lockFor(T)=
@@ -493,11 +495,14 @@ prefs keep transferring as today (no contract change).
   same store is also Absent — a v2 receipt exists on a phone only together with the ID and the record
   (F1: "SQL-v2 written at genesis with the ID Present at that time"; both are noBackup and never move
   with a transfer), so such a receipt cannot come from this installation. Any of the three reads
-  unreadable/malformed → `unreadable` (never Absent). `absent`: same ID with the matching record; same
+  unreadable/malformed → `unreadable` (never Absent); (E9-4) so are more than one `creation_receipt`
+  row, and a v2 receipt whose `installationId` is null or not a UUID. `absent`: same ID with the matching record; same
   ID without the record (a same-phone receipt-only restore — the §5 table row A refuses it as Fresh0,
   not T2); no receipt (pre-4.9 DB, the D244 boundary below). (E9-4, decision on review RV-CROW-CHOICE1)
   Current ID read Absent while the OWNER creation record is Present — the receipt is a strictly-read v2
-  with a UUID `installationId` and the record is strictly read and well-formed: `present` when the
+  with a UUID `installationId` and the main record `<key>.creation-record.json` is strictly decoded
+  (`CreationScopeRecord.decode`); "record Absent" above means the whole family (record, `.tmp`, `.bak`)
+  is read absent, and a `.tmp`/`.bak` without the main record is `unreadable`: `present` when the
   receipt's `creationOperationId`, `dbUuid` or `logicalStore` differs from the record's, or the record's
   `installationId` differs from the receipt's; `absent` when all these identity values are equal (the same
   installation whose ID file alone is gone); `unreadable` when the record is unreadable or malformed — a
