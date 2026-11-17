@@ -7,6 +7,20 @@
 - 캠페인·신고 재조회 검사를 없앴다. 기기 확인·전송 서명·원문 해시·1계정 1카카오·서버 형식 검사·지도 열람 조건(동의 + 공개 10건)은 그대로다.
 - 철회는 카카오 연결 끊기·계정 탈퇴로 하며, 서버 자료만 지우고 휴대폰 자료와 앱 사용은 그대로 둔다. 다시 동의하면 전체를 다시 보낸다.
 
+## 2026-11-17 — D274 O3: 기기 이전 판정의 OWNER 판독기를 실제로 설치
+
+- 기기 이전(T2) 판정에 쓰는 OWNER 판독기(`OwnerTransfer.reader`)를 설치하는 제품 코드가 없어, 모든 폰에서 공유 저장소 생성 기록이 "읽지 못함"으로 나갔다. 그래서 옮겨 온 폰과, 같은 폰이라도 제어 행이 한 번도 연결되지 않은 폰(2.7.0~2.7.5에서 가입이 막힌 폰)은 공유 DB가 있으면 매 시작 판정 불가로 공유가 닫혔다. 이제 플러그인이 엔진에 붙을 때 판독기를 설치하고, 공유 저장소 생성 기록을 폴더 목록으로 엄격하게 읽는다(읽기 실패는 "읽지 못함", 쓰기 0).
+- C 행(설치 식별 불일치) 판정과 개인 계정 변경 행은 Dart가 기존 판독기 하나로 계산한다. native는 판정을 하지 않고, 같은 사본·같은 연결에서 `meta.creation_receipt` 원시 값(`communityRows.creationReceipt`)만 보낸다. 그래서 evidence v2에서 `cRowMismatch`·`personalAccountChange` 키를 뺐다(Dart 계산은 R2와 함께 들어간다).
+- 시험: 실제 플러그인 부착 경로로 판독기 설치·있음/없음/읽기 실패 확인 5건, 판독기 없을 때의 T2 판정 사실 6건(Dart), Kotlin 전체 672건 통과.
+
+## 2026-11-17 — D274 O2: 공유 새로 시작을 위한 저장소 격리 확장 (OWNER)
+
+- 기기 이전 격리(`TransferQuarantine`)에 사용자 확인 재시작 경로(`userRestart`)를 더했다. 한 manifest·한 id로 제어 기록 묶음 → 원 설치 기록 → 공유 저장소 생성 기록(같은 폴더의 개인 DB 기록은 그대로) → 공유 파일 순서로 옮긴다. `no_backup/` 아래는 정해진 이름만 받고, 생성 기록 키는 `databases/community.db`의 키와 같아야 한다.
+- 새 채널 `transferRestartEligibility`·`transferRestartClaim`(거절은 typed `RESTART_CLAIM_REFUSED`)·`transferRestartBegin`·`transferSweepTemporaryCopies`. native 제어 담당이 설치할 `RestartControlPort`와 판정 값(닫힌 이유 목록·`planPhase`·`planBound`)을 두었다. 제어 열기 허용(`controlOpenAllowed`)·완료된 재시작(`completeUserRestart`) 판정을 OWNER가 답한다.
+- 이전 증거(evidence)를 wire v2로 올렸다(`userRestart`, `communityRows` 원시 행 봉투). 이전 공유 DB 사본을 읽을 때 원본 전후 sha256을 비교해 읽는 사이 바뀌면 "알 수 없음"으로 답한다(전에는 크기도 보지 않았다). 죽은 프로세스가 남긴 임시 사본을 다음 읽기와 정리 채널이 지운다.
+- `RecoveryFileIo.copyStreamedSha256To`(다른 고정 루트로의 바이트 동일 복사) 추가.
+- 시험: Kotlin 단위 667건 통과(새 시험: 재시작 이동·절단 재개·경로 거절·읽기 실패·D305 바이트 불변·생성 기록 분리·evidence v2·WAL/hot journal 사본·전후 변경·정리, 계약 fixture `packages/app_file_storage/test/fixtures/community_rows_envelope_v1.json`). Dart 쪽 판독(R2)·native port(R1)와 함께 출고한다 — 이 변경만 따로 출고하지 않는다(evidence v2를 Dart가 아직 v1로 읽는다).
+
 ## 2026-11-17 — D221 K1b: 공유 제어 파일 복구의 승인과 이어가기
 
 - 제어 파일만 깨진 경우의 복구에서, 휴대폰의 독립 기록 확인 결과(sourceVerified)를 받으면 원 기록과 맞는지(같은 DB, 초기화 진행 상태와 맞는 작업 종류) 확인한 뒤 문이 닫힌 후보 장부를 열고, 원래 남은 일만 할 수 있는 제한 입장을 연다. 일반 사용은 승인 전까지 막힌다.

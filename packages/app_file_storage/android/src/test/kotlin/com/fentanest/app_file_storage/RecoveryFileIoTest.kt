@@ -101,6 +101,39 @@ class RecoveryFileIoTest {
             outside.deleteRecursively()
         }
     }
+    /** D274 §1.2.2: the restart port's copy goes into ANOTHER pinned root (cacheDir/restart-probe/). */
+    @Test fun copyIntoAnotherPinnedRootKeepsBytesAndRefusesEscapesAndLinks() {
+        val cacheRoot = File(app.cacheDir, "restart-probe-${java.util.UUID.randomUUID()}").also { it.mkdirs() }
+        val other = RecoveryFileIo.open(app, cacheRoot)
+        try {
+            val source = File(root, "campaign_control_v1.db").also { it.writeBytes(ByteArray(70001) { (it % 249).toByte() }) }
+            val target = File(cacheRoot, "campaign_control_probe-x.db")
+            val expected = java.security.MessageDigest.getInstance("SHA-256").digest(source.readBytes()).joinToString("") { "%02x".format(it) }
+            assertEquals(expected, io.copyStreamedSha256To(source, other, target))
+            assertEquals(source.length(), target.length())
+            assertArrayEquals(source.readBytes(), target.readBytes())
+            // An existing target is never overwritten.
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(source, other, target) }
+            // Target not directly under the target root (nested, or in the source root), source outside this root.
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(source, other, File(File(cacheRoot, "sub").also { it.mkdirs() }, "x.db")) }
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(source, other, File(root, "x.db")) }
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(File(cacheRoot, "campaign_control_probe-x.db"), other, File(cacheRoot, "y.db")) }
+            assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(source, other, File(cacheRoot, "../escape.db")) }
+            assertFalse(File(root, "x.db").exists() || File(cacheRoot.parentFile, "escape.db").exists())
+            val outside = Files.createTempDirectory("recovery-copy-link-").toFile()
+            try {
+                val victim = File(outside, "victim.db").also { it.writeText("keep") }
+                val sourceLink = File(root, "linked.db")
+                Files.createSymbolicLink(sourceLink.toPath(), victim.toPath())
+                assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(sourceLink, other, File(cacheRoot, "z.db")) }
+                val targetLink = File(cacheRoot, "target-link.db")
+                Files.createSymbolicLink(targetLink.toPath(), victim.toPath())
+                assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(source, other, targetLink) }
+                assertEquals("keep", victim.readText())
+                assertFalse(File(cacheRoot, "z.db").exists())
+            } finally { outside.deleteRecursively() }
+        } finally { cacheRoot.deleteRecursively() }
+    }
     @Test fun nonDirectoryRootIsRefused() {
         val plain = File(root, "plain").also { it.writeText("x") }
         assertThrows(IllegalArgumentException::class.java) { RecoveryFileIo.open(app, plain) }

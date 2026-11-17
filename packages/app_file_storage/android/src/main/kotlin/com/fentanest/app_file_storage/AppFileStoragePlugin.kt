@@ -37,6 +37,9 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         databaseChannels.add(channel)
         // ENGINE-ORPHAN B1: the engine's own BinaryMessenger object proves which control attachment this owner is.
         DatabaseBridge.attach(databaseOwner, binding.binaryMessenger)
+        // F6 T2: the OWNER decisive reader is process lifetime and must exist before the first transferEvidence
+        // (D274-O3: it was never installed, so its values were unreadable on every phone).
+        OwnerTransferEvidence.install()
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
@@ -81,7 +84,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value
                     } else if (call.method.startsWith("transfer")) {
-                        // optlink-4.9.1 F6 T2/T3: transferred-in evidence and the shared family quarantine.
+                        // optlink-4.9.1 F6 T2/T3: transferred-in evidence and the shared family quarantine; D274 the
+                        // user-confirmed sharing restart (transferRestart*).
                         TransferQuarantine.call(app, call.method, call.arguments)
                     } else when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
@@ -115,6 +119,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     // report names the holder: self / other live engine / detached engine.
                     // A publication refusal is a typed value (every byte preserved), not a generic failure.
                     if (error is PublishRefused) { main.post { result.error("PUBLISH_REFUSED", "파일을 저장하지 못했어요.", error.code) }; return@execute }
+                    // D274 I0-4 (v4.2a 6e): a refused cold owner claim is a typed value; its reason is the details.
+                    if (error is RestartClaimRefused) { main.post { result.error("RESTART_CLAIM_REFUSED", null, error.reason) }; return@execute }
                     // Exclusive-hold outcomes are typed values (the guard refuses with them), not generic failures.
                     if (error is PrivateFiles.HoldBusy) { main.post { result.error("HOLD_BUSY", "파일을 사용 중이에요.", null) }; return@execute }
                     if (error is PrivateFiles.HoldChanged) { main.post { result.error("HOLD_CHANGED", "파일이 바뀌었어요.", null) }; return@execute }
