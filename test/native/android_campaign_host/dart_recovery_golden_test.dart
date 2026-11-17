@@ -91,6 +91,21 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 20)));
   }
 
+  // Case 54 step 2 on its own scenario: the case test above stops at step 1 (NOT_IMPLEMENTED, app-entry
+  // harness), so the selected-phone phases are measured here against the same golden step.
+  final step54 = (scenario(54)['steps'] as List).cast<Map>()[1];
+  test('case54 step 2 ${step54['action']}', () async {
+    if (notRun()) return;
+    final driver = AndroidRecoveryGoldenDriver();
+    addTearDown(driver.dispose);
+    await driver.reset(const {});
+    final actual = await driver.act(
+      step54['action'] as String,
+      (step54['args'] as Map).cast<String, dynamic>(),
+    );
+    expectGolden(actual, step54['expect'] as Map, 'case54 ${step54['action']}');
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
   // E9 (D274): the case 50 step-2 android marker this driver's handler implements. If the contract drops or
   // changes the marker (an actual exchange workflow exists), the handler no longer measures what the step asks.
   test(

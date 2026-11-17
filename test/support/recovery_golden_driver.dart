@@ -25,6 +25,8 @@ import 'package:safetyreport/community/campaign/control/control_v2_transport.dar
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/wire.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -65,11 +67,11 @@ enum RecoveryGoldenGap {
   /// Native still refuses sourceVerified(verified_control_only) / has no recovery gate status (K1a/K1b).
   nativeRecoveryPath,
 
-  /// The case 54 handler is not written: its steps ask for FLOW typed recovery phases (recovering before the
-  /// checks, recovered after both commits) and the unselected personal entry points (main, runPersonal,
-  /// notification, background open race). This tree maps recovery waits/refusals to approved texts (F1, R2
-  /// `903500d8`) but has no typed recovering/recovered FLOW phase to observe; whether a handler can be written
-  /// over what is here is not yet checked.
+  /// Case 54 step 1 runs the app's own personal creators before the sharing choice (main, notification,
+  /// background open race). Those call `CommunityStore.open()` with the platform creation-scope root, and
+  /// `CreationScopeRoots.resolveWith` refuses a non-Android host (`unsupportedHost`,
+  /// creation_scope_record.dart:54-59); the host harness has no app-channel entry for them either (same limit
+  /// as int14 case 15). Not imitated with an injected root.
   flowTypedStates,
 
   /// No actual original-source construction for this variant yet (never imitated).
@@ -108,8 +110,8 @@ const recoveryGoldenGapWaitsFor = <RecoveryGoldenGap, String>{
   RecoveryGoldenGap.nativeRecoveryPath:
       'native sourceVerified(verified_control_only) / recovery gate status (K1a/K1b)',
   RecoveryGoldenGap.flowTypedStates:
-      'case 54 handler over FLOW typed recovering/recovered phases and the unselected personal entry points '
-      '(D2+ follow-up; typed phase not found in this tree)',
+      'an app-entry harness for the unselected creators main/notification/background open race '
+      '(CommunityStore.open() needs the Android creation-scope root; host refuses unsupportedHost)',
   RecoveryGoldenGap.actualSourceConstruction:
       'an actual-source construction of this variant (never imitated); reason given per variant',
   RecoveryGoldenGap.restartNativePort:
@@ -142,8 +144,8 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_original_source_chain_vs_foreign_normal_work': null,
   'recovery_run_unselected_personal_entrypoints':
       RecoveryGoldenGap.flowTypedStates,
-  'recovery_run_selected_typed_phase_transitions':
-      RecoveryGoldenGap.flowTypedStates,
+  // D2+ (총괄 결정): the phases are measured on the actual host reply `ControlRecoveryReply.state`.
+  'recovery_run_selected_typed_phase_transitions': null,
   'recovery_personal_draft_append_during_snapshot_and_final_check': null,
   'recovery_change_source_or_drop_lease_before_approval': null,
   'recovery_reenter_original_source_current_validation': null,
@@ -342,6 +344,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       ),
       'recovery_run_supported_original_exchange_source' =>
         _noExchangeWorkflowOriginal(),
+      'recovery_run_selected_typed_phase_transitions' => _selectedTypedPhases(),
       'qa_case57_receipt_sources_matrix' => qaCase57ReceiptSources(
         (args['faults'] as List).cast<String>(),
       ),
@@ -1389,6 +1392,141 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'restartRecordPresent': Directory(
         '${directory.path}/sharing-restart',
       ).existsSync(),
+      'failure': _describe(failure),
+    };
+  }
+
+  /// The product's own sharing verdict on the community store as it is now, with no consent recorded: the real
+  /// SharingStatusService (installSharingScope) over the real store. A server query is never made here (counted).
+  Future<bool> _productSharingActive() async {
+    var serverQueries = 0;
+    final store = await CommunityStore.open(
+      path: communityPath,
+      factory: databaseFactoryFfi,
+      scopeRoot: scopeRoot,
+    );
+    try {
+      await installSharingScope(
+        store: store,
+        requireFreshSharing: () async {
+          serverQueries++;
+          throw StateError('no_server_in_host');
+        },
+        dbOwner: () async => null,
+        sessionFingerprint: () async => null,
+      );
+      final active = await SharingScope.isSharingActive();
+      if (serverQueries != 0) throw StateError('sharing_check_queried_server');
+      return active;
+    } finally {
+      SharingScope.resetForTest();
+      await CommunityStore.closeForTest(store.path);
+    }
+  }
+
+  /// One personal unit through the product's personal admission (no sharing involved): a personal DB write.
+  Future<bool> _personalUnit(String key) async {
+    final done = await SyncOperationAdmission.runPersonal<bool>(
+      () async {
+        final db = await LocalDbService.db;
+        await db.insert('sync_meta', {
+          'key': key,
+          'value': '1',
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return true;
+      },
+      false,
+      openStore: () => CommunityStore.open(
+        path: communityPath,
+        factory: databaseFactoryFfi,
+        scopeRoot: scopeRoot,
+      ),
+    );
+    final rows = await (await LocalDbService.db).query(
+      'sync_meta',
+      where: 'key=?',
+      whereArgs: [key],
+    );
+    return done && rows.length == 1;
+  }
+
+  /// Source files under lib/screens and lib/widgets that reach the control recovery path directly (a screen
+  /// button that runs or claims recovery). Recovery is started only by the bootstrap/source; a UI entry would be a
+  /// recovery button. Static measurement of the current code (there is no recovery screen state to pump).
+  static int _uiRecoveryEntryCount() {
+    final names = RegExp(
+      r'recoverControl|ControlRecoverySource|sourceVerified|pendingResolved|ControlRecoveryState',
+    );
+    var count = 0;
+    for (final dir in ['lib/screens', 'lib/widgets']) {
+      for (final f in Directory(dir).listSync(recursive: true)) {
+        if (f is File && f.path.endsWith('.dart')) {
+          count += names.allMatches(f.readAsStringSync()).length;
+        }
+      }
+    }
+    return count;
+  }
+
+  /// Case 54 step 2 (selected phone): a control-only original with an original login pending; the app starts the
+  /// way it does (AuthProductLifecycle.start). The two phases are the actual native replies
+  /// (`ControlRecoveryReply.state` on the wire): recovering before the source checks, recovered only after both
+  /// checks and both approval commits (control row + journal). Inside the gate a personal unit runs; the product's
+  /// sharing verdict is read before and after with no consent recorded; the original login is kept.
+  Future<Map<String, Object?>> _selectedTypedPhases() async {
+    await reset(const {});
+    await _loadAuthPending();
+    final activeBefore = await _productSharingActive();
+    bool? personalInGate;
+    afterRecoveryReply = (action, reply) async {
+      if (action != 'sourceVerified' || personalInGate != null) return;
+      personalInGate = await _personalUnit('d274-case54-in-gate');
+    };
+    final (failure, wire) = await _startProduct();
+    afterRecoveryReply = null;
+    final personalAfter = await _personalUnit('d274-case54-after');
+    final activeAfter = await _productSharingActive();
+    final control = await _readControlRow();
+    final journal = await _readJournal();
+    final row = await _authorityRow();
+    final states = [for (final r in wire.recoveryReplies) r['state']];
+    final firstRecovered = states.indexOf('recovered');
+    final checked = firstRecovered < 0
+        ? const <String>[]
+        : wire.notices.sublist(0, firstRecovered + 1);
+    final last = wire.recoveryReplies.isEmpty
+        ? null
+        : wire.recoveryReplies.last;
+    return {
+      'recoveringBeforeChecks':
+          firstRecovered > 0 &&
+          wire.notices.first == 'observe' &&
+          states.take(firstRecovered).every((s) => s == 'recovering'),
+      'recoveredAfterBothCommits':
+          firstRecovered >= 0 &&
+          checked.contains('sourceVerified') &&
+          checked.contains('pendingResolved') &&
+          last?['state'] == 'recovered' &&
+          last?['phase'] == 'approved' &&
+          control?['recoveryGatePhase'] == 'approved' &&
+          control?['recoveryApproval'] is Map &&
+          journal?['phase'] == 'approved',
+      'sharingActiveBeforeRealAuthConsent': activeBefore || activeAfter,
+      'personalUseStillWorks': personalInGate == true && personalAfter,
+      'forcedLogoutCount':
+          row != null &&
+              row['owner_id'] == _pendingOwner &&
+              row['login_instance'] == _pendingLogin
+          ? 0
+          : 1,
+      'fakeRecoveryButtonCount': _uiRecoveryEntryCount(),
+      // Diagnostics only (not golden keys).
+      'recoveryWire': [
+        for (var i = 0; i < wire.notices.length; i++)
+          '${wire.notices[i]}->${wire.recoveryReplies[i]['state']}/${wire.recoveryReplies[i]['phase']}',
+      ],
+      'authorityPhase': row?['phase'],
+      'personalInGate': personalInGate,
       'failure': _describe(failure),
     };
   }
