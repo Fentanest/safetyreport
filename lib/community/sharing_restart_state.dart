@@ -168,6 +168,11 @@ final class CommunityRestartRequestUnreadable extends CommunityRestartState {
   const CommunityRestartRequestUnreadable();
 }
 
+/// 확인 기록을 쓰지 못했다(확인되지 않음). 승인된 D273 둘째 문구로 보인다 — 실패를 삼키지 않는다.
+final class CommunityRestartConfirmFailed extends CommunityRestartState {
+  const CommunityRestartConfirmFailed();
+}
+
 /// 삭제 요청을 먼저 끝내라는 안내(총괄 결정 1). 문구는 총괄이 정한다(설계 §6.1 끝).
 final class CommunityRestartDeletionFirst extends CommunityRestartState {
   const CommunityRestartDeletionFirst();

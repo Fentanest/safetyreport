@@ -31,42 +31,46 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('offered shows text A and the restart button; nothing called yet', (
+  testWidgets(
+    'offered shows text A and the restart button; nothing called yet',
+    (tester) async {
+      var calls = 0;
+      await pumpNotice(
+        tester,
+        state: const CommunityRestartOffered(
+          SharingRestartVerdict.resetWithoutWorkflow,
+        ),
+        onConfirmRestart: () async => calls++,
+      );
+      expect(find.text(_textA), findsOneWidget);
+      expect(find.text('공유 새로 시작'), findsOneWidget);
+      expect(calls, 0);
+    },
+  );
+
+  testWidgets(
+    'the button opens a confirm dialog with text B; nothing called yet',
+    (tester) async {
+      var calls = 0;
+      await pumpNotice(
+        tester,
+        state: const CommunityRestartOffered(
+          SharingRestartVerdict.resetWithoutWorkflow,
+        ),
+        onConfirmRestart: () async => calls++,
+      );
+      await tester.tap(find.text('공유 새로 시작'));
+      await tester.pumpAndSettle();
+      expect(find.text(_textB), findsOneWidget);
+      expect(find.text('취소'), findsOneWidget);
+      expect(find.text('새로 시작'), findsOneWidget);
+      expect(calls, 0);
+    },
+  );
+
+  testWidgets('confirming calls back once and closes the dialog', (
     tester,
   ) async {
-    var calls = 0;
-    await pumpNotice(
-      tester,
-      state: const CommunityRestartOffered(
-        SharingRestartVerdict.resetWithoutWorkflow,
-      ),
-      onConfirmRestart: () async => calls++,
-    );
-    expect(find.text(_textA), findsOneWidget);
-    expect(find.text('공유 새로 시작'), findsOneWidget);
-    expect(calls, 0);
-  });
-
-  testWidgets('the button opens a confirm dialog with text B; nothing called yet', (
-    tester,
-  ) async {
-    var calls = 0;
-    await pumpNotice(
-      tester,
-      state: const CommunityRestartOffered(
-        SharingRestartVerdict.resetWithoutWorkflow,
-      ),
-      onConfirmRestart: () async => calls++,
-    );
-    await tester.tap(find.text('공유 새로 시작'));
-    await tester.pumpAndSettle();
-    expect(find.text(_textB), findsOneWidget);
-    expect(find.text('취소'), findsOneWidget);
-    expect(find.text('새로 시작'), findsOneWidget);
-    expect(calls, 0);
-  });
-
-  testWidgets('confirming calls back once and closes the dialog', (tester) async {
     var calls = 0;
     await pumpNotice(
       tester,
@@ -130,6 +134,63 @@ void main() {
     await pumpNotice(
       tester,
       state: const CommunityRestartRequestUnreadable(),
+      onConfirmRestart: () async {},
+    );
+    expect(find.text(_textD), findsOneWidget);
+    expect(find.text('공유 새로 시작'), findsNothing);
+  });
+
+  testWidgets(
+    'tapping outside the dialog closes it without calling back (R2, 검수 P3 ②)',
+    (tester) async {
+      var calls = 0;
+      await pumpNotice(
+        tester,
+        state: const CommunityRestartOffered(
+          SharingRestartVerdict.damagedAfterRecovery,
+        ),
+        onConfirmRestart: () async => calls++,
+      );
+      await tester.tap(find.text('공유 새로 시작'));
+      await tester.pumpAndSettle();
+      expect(find.text(_textB), findsOneWidget);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.text(_textB), findsNothing);
+      expect(calls, 0);
+    },
+  );
+
+  testWidgets(
+    'confirming runs the callback to completion once (R2, 검수 P3 ①)',
+    (tester) async {
+      final order = <String>[];
+      await pumpNotice(
+        tester,
+        state: const CommunityRestartOffered(
+          SharingRestartVerdict.damagedAfterRecovery,
+        ),
+        onConfirmRestart: () async {
+          order.add('start');
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          order.add('end');
+        },
+      );
+      await tester.tap(find.text('공유 새로 시작'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('새로 시작'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(order, ['start', 'end']);
+    },
+  );
+
+  testWidgets('a confirm that could not be recorded shows text D only', (
+    tester,
+  ) async {
+    await pumpNotice(
+      tester,
+      state: const CommunityRestartConfirmFailed(),
       onConfirmRestart: () async {},
     );
     expect(find.text(_textD), findsOneWidget);

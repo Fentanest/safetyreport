@@ -37,9 +37,11 @@ class SharingRestartNotice extends StatelessWidget {
             child: const Text('취소'),
           ),
           TextButton(
-            onPressed: () {
+            // R2(검수 P3 ①): 확인 기록 쓰기를 기다린다. 쓰기 실패는 [onConfirmRestart] 쪽(SharingRestartService.confirm)이
+            // 상태(CommunityRestartConfirmFailed → 승인된 D273 둘째 문구)와 error 진단으로 보이고 던지지 않는다.
+            onPressed: () async {
               Navigator.of(dialogContext).pop();
-              onConfirmRestart();
+              await onConfirmRestart();
             },
             child: const Text('새로 시작'),
           ),
@@ -68,6 +70,11 @@ class SharingRestartNotice extends StatelessWidget {
           children: [Text(_textC)],
         );
       case CommunityRestartNotApplied():
+        return const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(_textD)],
+        );
+      case CommunityRestartConfirmFailed():
         return const Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [Text(_textD)],
