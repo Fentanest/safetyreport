@@ -147,7 +147,9 @@ final class SharingRestartRecord {
     if (keys.length != _keys.length || !keys.containsAll(_keys)) {
       throw const FormatException('key set');
     }
-    if (wire['formatVersion'] != formatVersion) {
+    // 정수 1만(1.0 같은 실수는 Dart에서 == 1이라도 형식 위반 — 다른 정수 키와 같은 규칙).
+    final version = wire['formatVersion'];
+    if (version is! int || version != formatVersion) {
       throw const FormatException('formatVersion');
     }
     final id = wire['restartId'];
