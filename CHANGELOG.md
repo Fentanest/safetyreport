@@ -7,6 +7,14 @@
 - 캠페인·신고 재조회 검사를 없앴다. 기기 확인·전송 서명·원문 해시·1계정 1카카오·서버 형식 검사·지도 열람 조건(동의 + 공개 10건)은 그대로다.
 - 철회는 카카오 연결 끊기·계정 탈퇴로 하며, 서버 자료만 지우고 휴대폰 자료와 앱 사용은 그대로 둔다. 다시 동의하면 전체를 다시 보낸다.
 
+## 2026-11-17 — D274 O5: 재시작 하나에 genesis 하나, 확인 기록 판독 R2와 완전 일치, 원자 쓰기 도구
+
+- "공유 새로 시작" 뒤 첫 공유 제어 genesis를 한 번만 허가한다. 격리 폴더 안에 genesis 기록(`started`→`consumed`, 되돌아가지 않음)을 두고, `completeUserRestart`는 그 기록이 `consumed`가 아닐 때만 참이다. 재시작한 폰을 옮겨 온 설치로 오판하지 않게 하는 T2 값(evidence `userRestart`)은 그와 따로라 genesis 뒤에도 그대로다.
+- 판정 이유 닫힌 목록에 `recovery_pending`·`archive_orphan`·`control_family_lost`·`quarantine_manifest_invalid`를 더했다. 확인 기록의 `outcome`도 이 값들을 받는다.
+- 확인 기록 판독기를 재귀가 없는 파서로 바꿨다(깊은 중첩에서 스택 넘침을 잡아 형식 위반으로 바꾸던 것을 없앰). `formatVersion`은 정수 1만 받는다. 공용 판정 표를 175건(검수 종류·드문 바이트열)으로 늘리고 R2의 실제 파일 읽기 경로로 불일치 0을 확인했다.
+- `RecoveryFileIo.writeAtomicFrom`: 전용 임시 폴더에 쓰고 fsync한 뒤 최종 이름으로 옮기는 원자 쓰기(대상 루트에 새 이름 0, 이동 실패는 던짐). 원 설치 기록을 제자리로 쓰다 끊기면 영구 Fault가 되던 결함을 native가 이 도구로 고친다.
+- 시험: Kotlin 전체 688건 통과, 변이 9종 검출.
+
 ## 2026-11-17 — D274 O4: 공유 새로 시작 확인 기록을 native가 OWNER에 묻는 질의
 
 - native 제어(`get()`·`recover()`)가 "공유 새로 시작" 확인 기록(`no_backup/sharing-restart/request.json`)이 대기 중인지 OWNER에 묻는 `restartRequestPending`을 더했다. 없음 → 아니오, `requested` → 예, `applied`·`not_applied` → 아니오, 읽기 실패·형식 위반 → 예(모르는 상태에서 제어를 열지 않는다). 읽기만 한다.
