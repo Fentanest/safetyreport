@@ -253,4 +253,81 @@ void main() {
     expectSourceUntouched(trace, source, before);
     expectNoTempLeft(trace);
   });
+
+  // 게시 직전 파일(스테이징)의 무결성 검사를 값으로 지킨다. 준비 사본은 논리
+  // 사본 안의 검사를 통과한 뒤, 스테이징으로 이름을 바꾸기 직전(저장 모듈의
+  // 'rename' 주입점은 실제 이름 바꾸기보다 먼저 불린다)에 디스크에서 망가진다
+  // (검증 뒤 저장장치에서 바뀐 경우를 흉내). 표에는 행이 있는데 색인에는 없게
+  // 만들어 열기·주인 확인·티켓 확인은 지나가고 무결성 검사에만 걸리게 한다.
+  // 이 검사를 빼면 망가진 파일이 게시되어 이 시험이 실패한다.
+  test('a staged file damaged after the snapshot check is refused by the '
+      'staging integrity check before anything is published', () async {
+    final source = await userBackup('damaged_after_check');
+    final before = digest(source);
+    final live = await LocalDbService.getDbPath();
+    await LocalDbService.closeDb();
+    final liveBefore = digest(live);
+    final ticket = await freshTicketForTest(
+      source,
+      purpose: ImportPurpose.backupRestore,
+    );
+    final trace = await traced(source);
+    var damaged = false;
+    final record = DatabaseFiles.faultForTest!;
+    DatabaseFiles.faultForTest = (point, path) async {
+      record(point, path);
+      if (point != 'rename' || p.basename(path) != _stagedName) return;
+      final checked = p.join(p.dirname(path), 'backup.db');
+      final db = await openDatabase(checked, singleInstance: false);
+      final index = (await db.rawQuery(
+        "SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master "
+        "WHERE name='sr_report_answer'",
+      )).single;
+      await db.execute('PRAGMA writable_schema=ON');
+      await db.delete('sqlite_master', where: 'name=?', whereArgs: ['sr_report_answer']);
+      await db.execute('PRAGMA writable_schema=OFF');
+      await db.close();
+      final unindexed = await openDatabase(checked, singleInstance: false);
+      await unindexed.insert('reports', {
+        'ID': 'not-in-index',
+        '신고번호': 'SPP-X',
+        'category': 'traffic',
+        '답변일': '2026-11-17',
+      });
+      await unindexed.execute('PRAGMA writable_schema=ON');
+      await unindexed.insert('sqlite_master', index);
+      await unindexed.execute('PRAGMA writable_schema=OFF');
+      await unindexed.close();
+      final check = await openDatabase(checked, readOnly: true, singleInstance: false);
+      expect(
+        (await check.rawQuery('PRAGMA integrity_check')).first.values.first,
+        isNot('ok'),
+        reason: '주입한 손상이 무결성 검사에 실제로 걸린다',
+      );
+      await check.close();
+      damaged = true;
+    };
+    await expectLater(
+      LocalDbService.replaceFromBackup(
+        source,
+        ticket: ticket,
+        scopeRoot: '${dir.path}/scope',
+      ),
+      throwsA(
+        isA<Exception>().having(
+          (e) => e.toString(),
+          'message',
+          contains('백업 파일 검사에서 문제가 발견됐어요'),
+        ),
+      ),
+    );
+    DatabaseFiles.faultForTest = null;
+    expect(damaged, isTrue);
+    expect(trace.count('rename', _stagedName), 1);
+    expect(digest(live), liveBefore, reason: '지금 DB는 그대로');
+    expect(File('$live.exchange.json').existsSync(), isFalse, reason: '교환 기록 없음');
+    expect(await LocalDbService.latestImportBackup(), isNull, reason: '되돌리기 사본도 만들지 않았다');
+    expectSourceUntouched(trace, source, before);
+    expectNoTempLeft(trace);
+  });
 }
