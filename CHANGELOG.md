@@ -320,6 +320,11 @@
 - 서버 DB 받기를 없앤 뒤 남은 죽은 코드(호출처 0인 `DbDownloadProgressView`, DB 백업에서 던지는 곳이 없는 `on DownloadCancelled` 분기)를 지웠다. 동작 변화는 없다.
 - 실기기 미검증(NOT_RUN, 통합에서 지연 시험 목록 문서가 삭제돼 여기에 남김): 실제 선택기에서 앱 백업 하나 복원과 다중·딸린·PC/혼합 파일 거절, 기존 Client 첫 실행 전환, 남은 pending 거절/폐기 순서; Android v2.6.4식 닫은 WAL 본체 사본(헤더 2/2) 복원과 17/18/현재 백업·되돌리기·중단 복구. 옛 방식 Android WAL 헤더 백업은 iPhone에서 열리지 않는다(iOS native는 헤더 1/1 검사 그대로).
 
+## 2026-11-17 — 부하에서 흔들리던 시험 2종 원인 수리(시험)
+
+- `b22_raw_worker_test`: 9초 붙잡는 raw worker를 "100ms×100회(10초)" 폴링으로 기다리며 매번 `lookupHelper(owner)!`로 helper를 찾았다. helper는 worker가 끝난 뒤 정상 종료하므로, 부하로 폴링이 늦으면 null 확인에서 떨어졌다. 상한 없이 helper의 실행 수 0 또는 helper 종료(제품 규칙상 worker 끝)를 기다리게 했다. 시험용 engine은 고정 300ms 대신 worker가 파일을 실제로 연 것을 본 뒤 끝난다. 단언은 그대로다.
+- `db_optimize_astra_cross_test`: 재시도 타이머·동기화 성공 wake가 가져오고 끝나기를 "50ms×100회(5초)" 폴링으로 기다리던 것을 가져오기 신호와 진행 중 실행에 합류하는 `maybeStart`로 바꿨다. wake 시험은 합류 뒤 값으로 단언한다(wake를 막는 변이에서 값 단언으로 실패). 재시도 시각이 "지금 + 300ms"인 창은 제품이 실제 시계를 직접 써서 시험만으로 고칠 수 없어 남겼다.
+
 ## 2026-11-17 — 선택 동기화 판정 시험이 부하에서 멈추던 원인 수리(시험)
 
 - 원인: `test/widgets/selection_action_bar_judge_test.dart`가 탭을 가짜 시간 영역에서 하고, 수집이 끝나기를 "실제 10ms + 가짜 100ms"를 300번 돌며 `runAsync`로 개인 DB를 읽어 기다렸다. flutter_test의 `runAsync`는 그동안 가짜 영역 microtask를 흘리지 않는다(binding.dart 2269·2506). 수집의 중복 재구성 트랜잭션(`bounded_duplicate_rebuild.dart` `_prepare`, BEGIN IMMEDIATE 안의 `compute`)은 isolate 결과가 가짜 영역 microtask로 와야 이어진다. 부하로 isolate 결과가 늦으면 시험의 DB 읽기가 그 잠금을 기다리고 트랜잭션은 flush를 기다려 서로 멈췄다(10분 제한). 반복 횟수 상한은 사실상 실제 시간 예산이라 부하에서 수집이 덜 끝난 채 떨어지기도 했고(조용할 때 53회, 부하에서 208회까지 관측), 떨어진 뒤에는 가짜 영역이 다시 돌지 않아 tearDown의 DB 닫기가 남은 트랜잭션을 영원히 기다렸다(프로세스가 끝나지 않음).
