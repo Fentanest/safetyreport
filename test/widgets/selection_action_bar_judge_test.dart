@@ -2,6 +2,7 @@
 // 수집에 넘기는가를 값으로 본다(D235). 판정을 넘기지 않으면(null) 수집은 공유
 // 쪽을 '정해지지 않음'으로 두어 재시도 의도를 남기고, 판정 원천을 읽지 않는다.
 // 실제 화면 탭 → 실제 대기열·drain·개인 저장(공식 상세는 시험 응답).
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -196,7 +197,27 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('동기화'));
+    // 탭과 그 탭이 시작한 수집을 실제 시간 영역에서 돌리고, 제품이 알리는 끝(S1의
+    // 결과 기록 → 이 엔진의 drain 끝)을 직접 기다린다. 예전에는 탭을 가짜 시간
+    // 영역에서 하고 '10ms 실제 대기 + 100ms 가짜 시간'을 300번 돌며 DB를 읽었다.
+    // 그러면 (1) 기다릴 수 있는 실제 시간이 반복 횟수로 묶여 부하에서 수집이 덜
+    // 끝난 채 떨어졌고, (2) 수집의 트랜잭션이 가짜 영역에서만 이어지는 단계
+    // (compute 결과)에 걸린 채 시험이 runAsync로 같은 DB를 읽으면 서로 기다려
+    // 멈췄으며, (3) 떨어진 뒤에는 가짜 영역이 다시 돌지 않아 tearDown의 DB 닫기가
+    // 끝나지 않았다. 수집이 실제 영역에 있으면 셋 다 생기지 않는다.
+    await tester.runAsync(() async {
+      await tester.tap(find.text('동기화'));
+      await StandaloneAutoSyncService.waitForOutcomes([
+        'SPP-2611-S1',
+      ], Completer<void>().future);
+      await StandaloneAutoSyncService.idle;
+    });
+    await tester.pump();
+    expect(
+      StandaloneAutoSyncService.isRunning || SyncOperationAdmission.hasOwner,
+      isFalse,
+      reason: '수집이 끝나고 작업 소유권을 놓았다',
+    );
     Future<String?> result() async => (await tester.runAsync<String?>(() async {
       final rows = await (await LocalDbService.db).query(
         'reports',
@@ -208,20 +229,6 @@ void main() {
     Future<Set<String>> pending() async => (await tester.runAsync(
       () => CaptureRetryStore.captureRetryIds(retryFile),
     ))!;
-    // 실제 I/O와 가짜 시간을 함께 보내며 수집(개인 저장 → 의도 정리)이 끝나기를
-    // 기다린다. 상한이 있다: 의도가 끝내 남으면 아래 값 단언에서 떨어진다.
-    for (var i = 0; i < 300; i++) {
-      if (await result() == '수용' &&
-          !(await pending()).contains('S1') &&
-          !StandaloneAutoSyncService.isRunning &&
-          !SyncOperationAdmission.hasOwner) {
-        break;
-      }
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
     expect(await result(), '수용', reason: '개인 수집이 실제로 돌았다');
     expect(judge.originReads, greaterThan(0), reason: '수집이 이 isolate의 판정을 읽었다');
     expect(
@@ -251,13 +258,28 @@ void main() {
     addTearDown(() => StandaloneApiService.listForTest = null);
     final provider = _Provider();
     addTearDown(provider.dispose);
+    // 실제 시간 영역에서 만든다(아래 runAsync 안). 가짜 영역에서 만든 future는
+    // 완료 알림이 가짜 영역 microtask로 가서 runAsync 안에서는 오지 않는다.
+    late Completer<Future<SyncRunResult>> call;
     await tester.pumpWidget(
       MultiProvider(
         providers: [
           ChangeNotifierProvider<ReportProvider>.value(value: provider),
           ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
         ],
-        child: const MaterialApp(home: CrawlScreen()),
+        // 화면이 실제 엔진에 넘기는 인자를 그대로 넘기고, 그 실행의 끝을 잡는다.
+        child: MaterialApp(
+          home: CrawlScreen(
+            startSync: ({required fullSync, required sharing}) {
+              final run = SyncEngine.start(
+                fullSync: fullSync,
+                sharing: sharing,
+              );
+              call.complete(run);
+              return run;
+            },
+          ),
+        ),
       ),
     );
     for (var i = 0; i < 10; i++) {
@@ -266,22 +288,20 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
     }
-    await tester.tap(find.text('동기화'));
-    var started = false;
-    for (var i = 0; i < 300; i++) {
-      started = started || SyncEngine.isRunning;
-      if (started &&
-          judge.originReads > 0 &&
-          !SyncEngine.isRunning &&
-          !SyncOperationAdmission.hasOwner) {
-        break;
-      }
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(started, isTrue, reason: '동기화가 실제로 시작됐다');
+    // 첫 시험과 같은 까닭으로, 탭이 시작한 동기화를 실제 시간 영역에서 돌리고
+    // 그 실행이 돌려준 끝을 직접 기다린다(반복 횟수로 실제 시간을 묶지 않는다).
+    final run = await tester.runAsync(() async {
+      call = Completer<Future<SyncRunResult>>();
+      await tester.tap(find.text('동기화'));
+      return await (await call.future);
+    });
+    await tester.pump();
+    expect(run?.started, isTrue, reason: '동기화가 실제로 시작됐다');
+    expect(
+      SyncEngine.isRunning || SyncOperationAdmission.hasOwner,
+      isFalse,
+      reason: '동기화가 끝나고 작업 소유권을 놓았다',
+    );
     expect(
       judge.originReads,
       greaterThan(0),
