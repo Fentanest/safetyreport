@@ -33,6 +33,33 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => path;
 }
 
+class _ObservedSnackBarMessenger extends ScaffoldMessenger {
+  const _ObservedSnackBarMessenger({
+    required this.onSnackBar,
+    required super.child,
+  });
+
+  final ValueChanged<SnackBar> onSnackBar;
+
+  @override
+  ScaffoldMessengerState createState() => _ObservedSnackBarMessengerState();
+}
+
+class _ObservedSnackBarMessengerState extends ScaffoldMessengerState {
+  @override
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason> showSnackBar(
+    SnackBar snackBar, {
+    AnimationStyle? snackBarAnimationStyle,
+  }) {
+    final controller = super.showSnackBar(
+      snackBar,
+      snackBarAnimationStyle: snackBarAnimationStyle,
+    );
+    (widget as _ObservedSnackBarMessenger).onSnackBar(snackBar);
+    return controller;
+  }
+}
+
 class _Provider extends ReportProvider {
   _Provider(this.mode);
   final AppMode mode;
@@ -192,6 +219,7 @@ void main() {
     WidgetTester tester, {
     AppMode mode = AppMode.standalone,
     bool supplement = false,
+    ValueChanged<SnackBar>? onSnackBar,
   }) async {
     supplementVideos = supplement;
     SafepeopleClientIdentity.setDeviceForTest('30', 'synthetic');
@@ -209,6 +237,12 @@ void main() {
       ChangeNotifierProvider<ReportProvider>.value(
         value: provider,
         child: MaterialApp(
+          builder: onSnackBar == null
+              ? null
+              : (_, child) => _ObservedSnackBarMessenger(
+                  onSnackBar: onSnackBar,
+                  child: child!,
+                ),
           home: Scaffold(
             body: ReportDetailSheet(
               report: supplement
@@ -333,63 +367,104 @@ void main() {
   testWidgets(
     'external open downloads same token URL and keeps credentials off disk and errors',
     (tester) async {
+      const downloadedBytes = [0, 1, 2, 3];
+      const failedText = '파일을 열지 못했습니다. 다시 시도해 주세요.';
       final downloads = <Uri>[];
       final downloadHeaders = <Map<String, String>>[];
+      final opened = <String>[];
+      late Completer<bool> finished;
       var failDownload = false;
+      void completeExternalOpen() {
+        if (!finished.isCompleted) finished.complete(true);
+      }
+
       ReportDetailSheet.externalClientFactoryForTest = () => MockClient((
         request,
       ) async {
         downloads.add(request.url);
         downloadHeaders.add(request.headers);
         if (failDownload) throw http.ClientException(request.url.toString());
-        return http.Response.bytes([0, 1, 2, 3], 200);
+        return http.Response.bytes(downloadedBytes, 200);
       });
-      String? opened;
       ReportDetailSheet.externalFileOpener = (path) async {
-        opened = path;
+        opened.add(path);
+        completeExternalOpen();
         return OpenResult(type: ResultType.done, message: 'done');
       };
-      await show(tester);
-      await tester.ensureVisible(find.text('다른 앱으로 열기').first);
+      await show(
+        tester,
+        onSnackBar: (snackBar) {
+          if (snackBar.content case Text(data: failedText)) {
+            completeExternalOpen();
+          }
+        },
+      );
+      final openButton = find.text('다른 앱으로 열기').first;
+      await tester.ensureVisible(openButton);
       await tester.pumpAndSettle();
-      const failedText = '파일을 열지 못했습니다. 다시 시도해 주세요.';
-      Future<void> tapExternal(bool Function() done) async {
-        await tester.tap(find.text('다른 앱으로 열기').first);
-        // 세션 mock은 fake async, 파일 캐시는 실제 I/O: 두 실행 영역을 모두 진행한다.
-        // 고정 횟수(300ms)만 기다리면 CI 부하에서 파일 쓰기가 끝나기 전에 단언했다 — 끝날 때까지(최대 약 5초) 진행한다.
-        for (var i = 0; i < 500 && !done(); i++) {
-          await tester.pump();
-          await tester.runAsync(
-            () async => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
+      Future<void> tapExternal(String attempt) async {
+        finished = Completer<bool>();
+        await tester.tap(openButton);
+        final completed = await tester.runAsync(() async {
+          // 실제 파일 I/O를 기다리면서 위젯 영역의 세션과 UI 콜백도 진행한다.
+          var waiting = true;
+          final outcome = finished.future
+              .timeout(const Duration(seconds: 30), onTimeout: () => false)
+              .then((completed) {
+                waiting = false;
+                return completed;
+              });
+          while (waiting) {
+            await tester.pump();
+            if (waiting) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+          }
+          return outcome;
+        });
+        expect(
+          completed,
+          isTrue,
+          reason: '$attempt did not call the opener or show the error SnackBar',
+        );
+        await tester.pumpAndSettle();
+      }
+
+      void expectNoCredentials(String value) {
+        for (final credential in [_token(0, 1), _token(1, 0), _token(2, 0)]) {
+          expect(value.contains(credential), isFalse);
         }
       }
 
-      await tapExternal(() => opened != null);
-      await tester.pumpAndSettle();
-      expect(downloads, hasLength(1), reason: 'download started');
-      expect(opened, isNotNull);
+      await tapExternal('initial external open');
+      expect(downloads, hasLength(1));
+      expect(opened, hasLength(1));
+      expect(File(opened.single).readAsBytesSync(), downloadedBytes);
       expect(downloads.single, created.first);
-      expect(downloadHeaders.single['Cookie'], headers.first['Cookie']);
+      expect(downloadHeaders.single, headers.first);
       expect(details, 1);
-      for (final entity in temp.listSync(recursive: true).whereType<File>()) {
-        final bytes = entity.readAsBytesSync();
-        expect(
-          utf8.decode(bytes, allowMalformed: true).contains(_token(1, 0)),
-          isFalse,
-        );
-      }
       failDownload = true;
-      await tapExternal(() => find.text(failedText).evaluate().isNotEmpty);
-      await tester.pumpAndSettle();
+      await tapExternal('failed external download');
+      expect(downloads, hasLength(2));
+      expect(opened, hasLength(1));
       expect(find.text(failedText), findsOneWidget);
-      expect(logs.join().contains(_token(1, 0)), isFalse);
+      expectNoCredentials(tester.widget<Text>(find.text(failedText)).data!);
+      expectNoCredentials(logs.join());
+
       failDownload = false;
-      opened = null;
-      await tapExternal(() => opened != null);
-      await tester.pumpAndSettle();
+      await tapExternal('external open retry');
+      expect(downloads, hasLength(3));
+      expect(opened, hasLength(2));
+      expect(File(opened.last).readAsBytesSync(), downloadedBytes);
       expect(details, 2);
       expect(downloads.last.queryParameters['token'], _token(2, 0));
+      expect(downloadHeaders.last, headers.first);
+      for (final entity in temp.listSync(recursive: true).whereType<File>()) {
+        expectNoCredentials(entity.path);
+        expectNoCredentials(
+          utf8.decode(entity.readAsBytesSync(), allowMalformed: true),
+        );
+      }
       await close(tester);
     },
   );
