@@ -19,6 +19,20 @@ jobs:
     runs-on: [self-hosted, Linux, X64, 235]
     steps:
       - uses: actions/checkout@v6
+      # Node 24, like checkout@v6; self-hosted runner must be >= 2.327.1.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+      - name: Verify job JDK 21
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          javac -version
+          [[ "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*java.specification.version = //p')" == 21 ]]
+          [[ "$(javac -version 2>&1)" == javac\ 21* ]]
       - uses: actions/setup-node@v6
         if: inputs.staging_contracts == true
         with:
@@ -33,6 +47,8 @@ jobs:
       # D255 출고 검사(CREATION-SCOPE §4): PR·출고 verify 모두 같은 검사로 멈춘다.
       - name: Release gate - first bind through creation activation
         run: python3 tool/release_gate_first_bind.py
+      - name: Verify JDK selection regressions
+        run: python3 test/tool/test_verify_java_runtime.py -v
       - name: Verify with pinned SDK and fixtures
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}

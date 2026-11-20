@@ -6,6 +6,41 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source tool/verify_steps.sh
 verify_steps_declare pub-get analyze native-hosts flutter-test flutter-test-perf prefs-inventory host-scripts \
   dart-host-integrations int14-golden gradle-app gradle-file-storage gradle-attestation kakao-key-gate
+# SDK 36 Robolectric tests need Java 21+, independently of the JVM 17 bytecode target.
+# Respect an explicit JAVA_HOME: fail rather than silently replacing an incompatible JDK.
+if [[ -z "${JAVA_HOME:-}" ]]; then
+  if [[ -x "$HOME/development/android-studio/jbr/bin/javac" ]]; then
+    JAVA_HOME="$HOME/development/android-studio/jbr"
+  elif command -v java >/dev/null 2>&1; then
+    JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+  else
+    echo 'Verification requires JDK 21+; set JAVA_HOME.' >&2; exit 1
+  fi
+fi
+[[ -x "$JAVA_HOME/bin/java" && -x "$JAVA_HOME/bin/javac" ]] || {
+  echo 'Verification requires a complete JDK 21+ at JAVA_HOME.' >&2; exit 1;
+}
+export JAVA_HOME
+export PATH="$JAVA_HOME/bin:$PATH"
+java_settings=$("$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1)
+javac_version=$("$JAVA_HOME/bin/javac" -version 2>&1)
+python3 - "$JAVA_HOME" "$java_settings" "$javac_version" <<'PYJAVA'
+import pathlib, re, sys
+home = pathlib.Path(sys.argv[1]).resolve()
+settings, compiler = sys.argv[2:]
+version = re.search(r'^\s*java.specification.version = (\d+)\s*$', settings, re.M)
+runtime_home = re.search(r'^\s*java.home = (.+)$', settings, re.M)
+javac = re.search(r'^javac (\d+)(?:[.\s+-]|$)', compiler, re.M)
+if not version or not javac or int(version[1]) < 21 or version[1] != javac[1]:
+    raise SystemExit('Verification requires matching java/javac JDK 21+; set JAVA_HOME.')
+if not runtime_home or pathlib.Path(runtime_home[1].strip()).resolve() != home:
+    raise SystemExit('Verification java.home differs from JAVA_HOME.')
+for name in ('java', 'javac'):
+    if (home / 'bin' / name).resolve().parent.parent != home:
+        raise SystemExit('Verification java/javac must belong to the same JAVA_HOME.')
+print(f'Verification JDK: {home} (Java {version[1]})')
+PYJAVA
+printf '%s\n%s\n' "$java_settings" "$javac_version"
 pin=$(tr -d '[:space:]' < tool/flutter-version)
 flutter_cli=${FLUTTER_BIN:-"$HOME/development/flutter-$pin/bin/flutter"}
 actual=$("$flutter_cli" --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["frameworkVersion"])')
@@ -75,9 +110,6 @@ for relative in gradlew gradle/wrapper/gradle-wrapper.jar; do
     created_wrappers+=("android/$relative")
   fi
 done
-if [[ -z "${JAVA_HOME:-}" || ! -x "${JAVA_HOME:-}/bin/javac" ]] && [[ -x "$HOME/development/android-studio/jbr/bin/javac" ]]; then
-  export JAVA_HOME="$HOME/development/android-studio/jbr"
-fi
 # Native control hosts for the host-backed Dart tests (real Kotlin, built from THIS checkout; each host refuses a
 # stale source). They need the same JDK, local.properties and Gradle wrapper as the Gradle step below.
 run_step native-hosts bash tool/build_native_control_hosts.sh all

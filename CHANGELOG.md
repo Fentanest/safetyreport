@@ -1,3 +1,8 @@
+## 2026-11-20 — verify의 SDK36 시험 실행 JDK 명시
+
+- Robolectric SDK36 시험은 Java21 이상이 필요한데 verify가 유효한 JDK17을 그대로 받아 클래스 초기화에서 실패했다. CI verify job에 Temurin21을 지정하고 java/javac 버전을 확인한다. 로컬 verify도 비싼 검사 전에 JDK21 이상, java/javac 설치·버전 일치를 확인하고 명시한 JAVA_HOME이 잘못되면 대체하지 않고 거절한다.
+- 제품 빌드 경로와 JVM17 바이트코드 설정, 기존 검사·단언은 그대로다. 실제 verify 진입점을 호출하는 격리 회귀 시험 6개 통과(시작 커밋에서는 5개 실패), 실제 JDK17 입력 거절 확인.
+
 ## 2026-11-18 — Gradle 감시의 남은 거짓 경보: 488초 동안 조용한 시험
 
 - 48e6fd22 뒤 전체 verify(5e019e34)는 13단계 모두 PASS였지만 `gradle-attestation`에 `STALL_DUMPED` 1건이 남았다. 기록의 마지막 줄과 결과 XML: `P2StartupObservationTest.recordActualCreationProcessTerminationAtEveryStartupStage`가 STARTED 뒤 489초 동안 한 줄도 쓰지 않는다(시작 단계마다 실제 하위 프로세스를 띄워 끊고, 그 결과를 2개씩 비교한다). 멈춘 것이 아니라 진행이 로그에 안 나왔다.
