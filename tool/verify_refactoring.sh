@@ -44,7 +44,7 @@ trap 'verify_steps_on_signal INT 130' INT
 run_step pub-get "$flutter_cli" pub get --enforce-lockfile
 step_analyze() {
 analyze_exit=0
-"$flutter_cli" analyze > "$verify_root/analyze.log" 2>&1 || analyze_exit=$?
+"$flutter_cli" analyze --no-pub > "$verify_root/analyze.log" 2>&1 || analyze_exit=$?
 cat "$verify_root/analyze.log"
 python3 - "$verify_root/analyze.log" "$analyze_exit" <<'PY'
 import collections, pathlib, re, sys
