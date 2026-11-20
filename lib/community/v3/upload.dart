@@ -2289,25 +2289,17 @@ class V3Upload {
     bool allowInactive = false,
   }) async {
     await fence();
-    try {
-      return await _fenced(
-        () => v3Atomic(state, (tx) async {
-          if (!allowInactive && await v3IsInactive(tx, id)) return false;
-          if (jsonEncode(await tx.read('batch:$id')) != jsonEncode(body) ||
-              jsonEncode(await tx.read('ack:$id')) != jsonEncode(expectedAck)) {
-            return false;
-          }
-          await action(tx);
-          return true;
-        }),
-      );
-    } on V3Failure {
-      rethrow;
-    } on AuthFreshSharingRequired {
-      rethrow;
-    } catch (_) {
-      throw const V3StorageWait();
-    }
+    return _fenced(
+      () => v3Atomic(state, (tx) async {
+        if (!allowInactive && await v3IsInactive(tx, id)) return false;
+        if (jsonEncode(await tx.read('batch:$id')) != jsonEncode(body) ||
+            jsonEncode(await tx.read('ack:$id')) != jsonEncode(expectedAck)) {
+          return false;
+        }
+        await action(tx);
+        return true;
+      }),
+    );
   }
 
   Future<bool> _quarantine(

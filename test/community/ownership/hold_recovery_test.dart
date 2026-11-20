@@ -374,20 +374,27 @@ void main() {
       expect(await gate.acceptSnapshot(snap('0')), isTrue);
       final state = SqlV3State(store.db, 'send-record-fault');
       await state.initialize();
+      await store.db.execute('CREATE TABLE send_record_probe (value INTEGER)');
       await store.db.execute(
-        r"""CREATE TRIGGER reject_possible_write BEFORE INSERT ON v3_client_state
+        // FAIL leaves prior changes in the statement for the transaction to roll back.
+        r"""CREATE TRIGGER reject_possible_write AFTER INSERT ON v3_client_state
       WHEN new.scope='send-record-fault' AND new.key LIKE 'write_attempt:%'
         AND json_extract(new.value,'$.phase')='possible'
-      BEGIN SELECT RAISE(ABORT,'synthetic durable write fault'); END""",
+      BEGIN
+        INSERT INTO send_record_probe VALUES (1);
+        SELECT RAISE(FAIL,'synthetic durable write fault');
+      END""",
       );
       final t = transport([200], allowedRevision: '0');
       await expectLater(runOnce(t.api, state), throwsA(isA<V3StorageWait>()));
       expect(t.peer.sent, isEmpty);
-      expect(
-        (await state.entries(v3WriteAttempt)).values.single['phase'],
-        'prepared',
-      );
-      expect(await state.entries('batch:'), hasLength(1));
+      expect(await store.db.query('send_record_probe'), isEmpty);
+      final attempt = (await state.entries(v3WriteAttempt)).values.single;
+      final batch = (await state.entries('batch:')).values.single;
+      expect(attempt['phase'], 'prepared');
+      expect(attempt['attempt_id'], isNull);
+      expect(attempt['request_id'], batch['request_id']);
+      expect(attempt['request_digest'], v3HashForRequest(batch));
     },
   );
 
