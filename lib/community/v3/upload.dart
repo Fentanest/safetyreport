@@ -2129,20 +2129,41 @@ class V3Upload {
     await fence();
     return _fenced(
       () => v3Atomic(state, (tx) async {
-        final hold = await tx.read('$v3OwnershipUnconfirmed$id');
+        final holdKey = '$v3OwnershipUnconfirmed$id';
+        final renewalKey = 'renewal:$id';
+        final batchKey = 'batch:$id';
+        final Map<String, Map<String, Object?>?>? installRows;
+        final Map<String, Object?>? hold;
+        if (tx is SqlV3State && tx.executor is Transaction) {
+          if (await tx.hasBatchInstallEvidence(id)) return null;
+          installRows = await tx.readSendRows(
+            payloadKeys: [holdKey, renewalKey],
+            presenceKeys: [batchKey],
+          );
+          hold = installRows[holdKey];
+        } else {
+          installRows = null;
+          hold = await tx.read(holdKey);
+          if (await _winningSendEvidence(tx, id)) return null;
+        }
         final original = renewal?['body'];
         final renewalIdentity = original is Map<String, Object?>
             ? v3WriteIdentity(id, original)
             : null;
-        if (await _winningSendEvidence(tx, id) ||
-            hold != null &&
-                (hold['awaiting_renewal'] != true ||
-                    renewalIdentity == null ||
-                    !v3SameWrite(hold, renewalIdentity)) ||
-            v3Hash(await tx.read('renewal:$id')) != v3Hash(renewal)) {
+        if (hold != null &&
+            (hold['awaiting_renewal'] != true ||
+                renewalIdentity == null ||
+                !v3SameWrite(hold, renewalIdentity))) {
           return null;
         }
-        final accepted = await tx.read('batch:$id');
+        final liveRenewal = installRows == null
+            ? await tx.read(renewalKey)
+            : installRows[renewalKey];
+        if (v3Hash(liveRenewal) != v3Hash(renewal)) return null;
+        final accepted =
+            installRows == null || installRows.containsKey(batchKey)
+            ? await tx.read(batchKey)
+            : null;
         if (accepted != null) {
           return v3Hash(accepted['events']) == v3Hash(packet['events']) &&
                   const {
@@ -2177,20 +2198,62 @@ class V3Upload {
     if (identity == null) throw const V3StorageWait();
     var first = false;
     final token = newUuidV4();
-    final recorded = await _transition(id, body, null, (tx) async {
-      if (await tx.read('$v3OwnershipUnconfirmed$id') != null ||
-          await tx.read('tracking:$id') != null ||
-          await tx.read('receipt:$id') != null) {
-        throw const V3Failure('context_mismatch', retryable: false);
-      }
-      final old = await tx.read('$v3WriteAttempt$id');
-      first = v3SameWrite(old, identity) && old?['phase'] == 'prepared';
-      await writeV3Metadata(tx, '$v3WriteAttempt$id', {
+    final attemptKey = '$v3WriteAttempt$id';
+    final holdKey = '$v3OwnershipUnconfirmed$id';
+    final trackingKey = 'tracking:$id';
+    final receiptKey = 'receipt:$id';
+    Future<void> record(V3State tx, Map<String, Object?>? prior) async {
+      first = v3SameWrite(prior, identity) && prior?['phase'] == 'prepared';
+      await writeV3Metadata(tx, attemptKey, {
         ...identity,
         'phase': 'possible',
         'attempt_id': token,
       });
-    });
+    }
+
+    final recorded = await _transition(
+      id,
+      body,
+      null,
+      (tx) async {
+        if (await tx.read(holdKey) != null ||
+            await tx.read(trackingKey) != null ||
+            await tx.read(receiptKey) != null) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        await record(tx, await tx.read(attemptKey));
+      },
+      indexed: (tx) async {
+        final batchKey = 'batch:$id';
+        final ackKey = 'ack:$id';
+        final quarantinedKey = 'quarantined:$id';
+        final supersededKey = 'superseded:$id';
+        final rows = await tx.readSendRows(
+          payloadKeys: [batchKey, attemptKey],
+          presenceKeys: [
+            quarantinedKey,
+            supersededKey,
+            ackKey,
+            holdKey,
+            trackingKey,
+            receiptKey,
+          ],
+        );
+        if (rows.containsKey(quarantinedKey) ||
+            rows.containsKey(supersededKey) ||
+            jsonEncode(rows[batchKey]) != jsonEncode(body) ||
+            rows.containsKey(ackKey)) {
+          return false;
+        }
+        if (rows.containsKey(holdKey) ||
+            rows.containsKey(trackingKey) ||
+            rows.containsKey(receiptKey)) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        await record(tx, rows[attemptKey]);
+        return true;
+      },
+    );
     if (!recorded) throw const V3Failure('context_mismatch', retryable: false);
     return (first: first, token: token);
   }
@@ -2330,10 +2393,14 @@ class V3Upload {
     Map<String, Object?>? expectedAck,
     Future<void> Function(V3State tx) action, {
     bool allowInactive = false,
+    Future<bool> Function(SqlV3State tx)? indexed,
   }) async {
     await fence();
     return _fenced(
       () => v3Atomic(state, (tx) async {
+        if (indexed != null && tx is SqlV3State && tx.executor is Transaction) {
+          return indexed(tx);
+        }
         if (!allowInactive && await v3IsInactive(tx, id)) return false;
         if (jsonEncode(await tx.read('batch:$id')) != jsonEncode(body) ||
             jsonEncode(await tx.read('ack:$id')) != jsonEncode(expectedAck)) {

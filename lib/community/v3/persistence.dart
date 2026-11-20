@@ -295,6 +295,72 @@ class SqlV3State implements AtomicV3State, SqlBacked {
           );
   }
 
+  /// Batch installation only. Evidence is the presence of a physical row;
+  /// decoding malformed or oversized payloads cannot make it disappear.
+  Future<bool> hasBatchInstallEvidence(String eventId) async {
+    final rows = await db.rawQuery(
+      '''SELECT EXISTS(
+        SELECT 1 FROM v3_client_state WHERE scope=? AND key IN (?, ?, ?, ?, ?, ?)
+        UNION ALL
+        SELECT 1 FROM v3_client_state WHERE scope=? AND key>=? AND key<?
+        UNION ALL
+        SELECT 1 FROM v3_client_state WHERE scope=? AND key>=? AND key<?
+        UNION ALL
+        SELECT 1 FROM v3_client_state WHERE scope=? AND key>=? AND key<?
+      ) present''',
+      [
+        scope,
+        'quarantined:$eventId',
+        'superseded:$eventId',
+        'ack:$eventId',
+        'tracking:$eventId',
+        'receipt:$eventId',
+        'binding_recovery:$eventId',
+        // Binary upper bound: advancing the final ':' excludes sibling IDs.
+        for (final prefix in ['late_ack', 'late_receipt', 'handoff']) ...[
+          scope,
+          '$prefix:$eventId:',
+          '$prefix:$eventId;',
+        ],
+      ],
+    );
+    return rows.single['present'] == 1;
+  }
+
+  /// One indexed read for a small set inside the active send transaction.
+  /// A null value in the result denotes a presence-only key; absence is a
+  /// missing key. Only callers' payload keys are fetched, with read's cap.
+  Future<Map<String, Map<String, Object?>?>> readSendRows({
+    required List<String> payloadKeys,
+    required List<String> presenceKeys,
+  }) async {
+    final keys = [...payloadKeys, ...presenceKeys];
+    if (payloadKeys.isEmpty || keys.length > 8) {
+      throw ArgumentError('invalid send-state key count');
+    }
+    final payloadSlots = List.filled(payloadKeys.length, '?').join(', ');
+    final keySlots = List.filled(keys.length, '?').join(', ');
+    final rows = await db.rawQuery(
+      '''SELECT key, rowid row_id,
+        CASE WHEN key IN ($payloadSlots) THEN length(CAST(value AS BLOB)) END bytes,
+        CASE WHEN key IN ($payloadSlots) THEN
+          CASE WHEN length(CAST(value AS BLOB))<=? THEN value END
+        END value
+        FROM v3_client_state WHERE scope=? AND key IN ($keySlots)''',
+      [...payloadKeys, ...payloadKeys, 3 * 1024 * 1024, scope, ...keys],
+    );
+    return {
+      for (final row in rows)
+        row['key'] as String: row['bytes'] == null
+            ? null
+            : _decodeState(
+                row['value'],
+                row['bytes'] as int,
+                row['row_id'] as int,
+              ),
+    };
+  }
+
   @override
   Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
       _entries(prefix);
