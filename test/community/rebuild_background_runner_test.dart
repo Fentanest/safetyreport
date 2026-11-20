@@ -5,6 +5,8 @@ import 'package:safetyreport/community/manifest_result.dart';
 import 'dart:async';
 import 'dart:io';
 
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
@@ -53,6 +55,18 @@ class _Engine extends RebuildEngine {
   void cancel() {}
 }
 
+class _LeaseResumeEngine extends _Engine {
+  Map<String, Object?>? personalLease;
+  Map<String, Object?>? rebuildLease;
+
+  @override
+  Future<RebuildRunOutcome> run({required String runId}) async {
+    personalLease = await store.leaseRow('personal_sync');
+    rebuildLease = await store.leaseRow('rebuild');
+    return super.run(runId: runId);
+  }
+}
+
 class _Sink extends RebuildNotificationSink {
   final progress_ = <String>[];
   final milestones = <String>[];
@@ -75,6 +89,51 @@ Future<void> _until(bool Function() done, {int tries = 400}) async {
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
   expect(done(), isTrue, reason: 'condition not reached');
+}
+
+Future<void> _waitForRunner(
+  StandaloneRebuildRunner runner,
+  bool Function() reached, {
+  required String phase,
+}) async {
+  final done = Completer<void>();
+  void observe() {
+    if (!done.isCompleted && reached()) done.complete();
+  }
+
+  runner.addListener(observe);
+  try {
+    observe();
+    await done.future.timeout(
+      const Duration(seconds: 4),
+      onTimeout: () => fail(
+        '$phase: state=${runner.current?.state}, '
+        'executing=${runner.isExecuting}, '
+        'waitingForWorker=${runner.current?.waitingForWorker}, '
+        'nextRetryAt=${runner.nextRetryAt}, '
+        'retryStopped=${runner.retryStopped}, '
+        'notice=${runner.current?.notice}',
+      ),
+    );
+  } finally {
+    runner.removeListener(observe);
+  }
+}
+
+void _startWithVirtualRetry(StandaloneRebuildRunner runner, FakeAsync time) {
+  runZoned(
+    () => runner.runInBackground(confirmedBy: 'resume', userAction: false),
+    zoneSpecification: ZoneSpecification(
+      createTimer: (_, parent, zone, delay, callback) {
+        // The runner publishes nextRetryAt immediately before creating the
+        // retry timer. Keep SQLite work and other timers on the live event loop.
+        if (runner.nextRetryAt == null || runner.waitingToRetry) {
+          return parent.createTimer(zone, delay, callback);
+        }
+        return time.run((_) => Timer(delay, zone.bindCallback(callback)));
+      },
+    ),
+  );
 }
 
 void main() {
@@ -118,10 +177,11 @@ void main() {
     return rebuild;
   }
 
-  StandaloneRebuildRunner runner(_Sink sink) {
+  StandaloneRebuildRunner runner(_Sink sink, {DateTime Function()? now}) {
     final r = StandaloneRebuildRunner(
       sink: sink,
       retryDelay: const Duration(milliseconds: 50),
+      now: now,
     );
     addTearDown(r.dispose);
     return r;
@@ -294,32 +354,119 @@ void main() {
     },
   );
 
-  test(
-    'a lease left by a dead process is retried until it expires (resume continues)',
-    () async {
-      await interrupted();
-      await store.acquireLease(
-        'personal_sync',
-        'dead-process',
-        const Duration(milliseconds: 200),
-      );
-      final engine = _Engine();
-      final r = runner(_Sink());
-      final rebuild = make(engine);
-      r.adopt(rebuild);
-      r.runInBackground(confirmedBy: 'resume', userAction: false);
-      await _until(() => rebuild.waitingForWorker && !rebuild.isExecuting);
-      expect(engine.runs, isEmpty);
-      expect(RebuildProgress.of(rebuild).headline, contains('아직 끝나지'));
-      // 이전 프로세스의 lease 가 만료되면 자동 재시도가 같은 run 을 이어서 끝낸다.
-      await store.db.update('leases', {'until': '2026-01-01T00:00:00Z'});
-      // 실제 만료 시각 + 5초 여유 후 재개한다.
-      await Future<void>.delayed(const Duration(seconds: 6));
-      await _until(() => rebuild.state == RebuildStates.completed);
-      await _until(() => !rebuild.isExecuting);
-      expect(engine.runs, ['old-run']);
-    },
-  );
+  for (final alreadyExpired in [false, true]) {
+    test(
+      alreadyExpired
+          ? 'dead-process lease already expired: resumes on the first attempt'
+          : 'dead-process lease still valid: waits and automatically resumes',
+      () async {
+        await interrupted();
+        final time = FakeAsync();
+        final epoch = DateTime.utc(2099);
+        final expiredAt = DateTime.utc(2000);
+        final expiry = alreadyExpired
+            ? expiredAt
+            : epoch.add(const Duration(minutes: 5));
+        const deadOwner = 'dead-process';
+        await store.db.insert('leases', {
+          'name': 'personal_sync',
+          'owner': deadOwner,
+          'until': isoUtc(expiry),
+        });
+
+        final engine = _LeaseResumeEngine();
+        final r = runner(_Sink(), now: time.getClock(epoch).now);
+        final rebuild = make(engine);
+        var waitedForWorker = false;
+        r.addListener(() {
+          if (rebuild.waitingForWorker) waitedForWorker = true;
+        });
+        r.adopt(rebuild);
+        _startWithVirtualRetry(r, time);
+
+        if (!alreadyExpired) {
+          await _waitForRunner(
+            r,
+            () => r.waitingToRetry || rebuild.state == RebuildStates.completed,
+            phase: 'waiting for the worker retry to be scheduled',
+          );
+          expect(rebuild.waitingForWorker, isTrue, reason: 'worker admission');
+          expect(rebuild.isExecuting, isFalse, reason: 'worker admission');
+          expect(engine.runs, isEmpty, reason: 'worker admission');
+          expect(RebuildProgress.of(rebuild).headline, contains('아직 끝나지'));
+          final lease = await store.leaseRow('personal_sync');
+          expect(lease, {'owner': deadOwner, 'until': isoUtc(expiry)});
+          expect(await store.leaseRow('rebuild'), isNull);
+
+          // Check both the advertised deadline and when the actual Timer fires.
+          final leaseExpiry = DateTime.parse(lease!['until'] as String);
+          const retryMargin = Duration(seconds: 5);
+          final retryAt = leaseExpiry.add(retryMargin);
+          expect(r.nextRetryAt, retryAt, reason: 'worker retry deadline');
+          expect(time.nonPeriodicTimerCount, 1, reason: 'worker retry timer');
+          time.elapse(leaseExpiry.difference(epoch));
+          expect(r.waitingToRetry, isTrue, reason: 'at lease expiry');
+          expect(engine.runs, isEmpty, reason: 'through lease expiry');
+          expect(
+            await store.db.update(
+              'leases',
+              {'until': isoUtc(expiredAt)},
+              where: 'name=? AND owner=?',
+              whereArgs: ['personal_sync', deadOwner],
+            ),
+            1,
+            reason: 'expire only the dead worker lease',
+          );
+          const tick = Duration(milliseconds: 1);
+          time.elapse(retryMargin - tick);
+          expect(r.waitingToRetry, isTrue, reason: 'before the retry deadline');
+          expect(
+            rebuild.isExecuting,
+            isFalse,
+            reason: 'before the retry deadline',
+          );
+          expect(engine.runs, isEmpty, reason: 'before the retry deadline');
+          time.elapse(tick);
+          expect(r.waitingToRetry, isFalse, reason: 'at the retry deadline');
+          await _waitForRunner(
+            r,
+            () =>
+                rebuild.isExecuting || rebuild.state == RebuildStates.completed,
+            phase: 'waiting for the timer to start the automatic retry',
+          );
+        }
+
+        await _waitForRunner(
+          r,
+          () => rebuild.state == RebuildStates.completed,
+          phase: 'waiting for old-run to complete',
+        );
+        await _waitForRunner(
+          r,
+          () => !rebuild.isExecuting,
+          phase: 'waiting for old-run to stop executing',
+        );
+        expect(waitedForWorker, !alreadyExpired, reason: 'worker admission');
+        expect(engine.runs, ['old-run']);
+        expect(
+          engine.personalLease?['owner'],
+          allOf(isA<String>(), isNot(deadOwner)),
+          reason: 'personal sync lease taken for the resumed run',
+        );
+        expect(engine.rebuildLease?['owner'], isA<String>());
+        expect(await store.leaseRow('personal_sync'), isNull);
+        expect(await store.leaseRow('rebuild'), isNull);
+        expect(
+          await store.db.query('rebuild_jobs', columns: ['run_id', 'state']),
+          [
+            {'run_id': 'old-run', 'state': RebuildStates.completed},
+          ],
+        );
+        expect(r.nextRetryAt, isNull, reason: 'no retry after completion');
+        expect(time.nonPeriodicTimerCount, 0, reason: 'no pending retry timer');
+      },
+    );
+  }
 
   test(
     'worker deadline includes legacy rebuild and personal sync leases',
