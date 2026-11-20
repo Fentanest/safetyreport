@@ -1,12 +1,16 @@
 import 'frozen_read_validation.dart';
 import 'state_due_sql.dart';
+
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor, Transaction;
+
 import 'dart:convert';
 import 'dart:async' show TimeoutException;
 import 'dart:io' show SocketException;
 import 'dart:typed_data';
+
 import 'package:http/http.dart' show ClientException;
 import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
+
 import '../attestation/session_contract.dart';
 import '../attestation/upload_session_cache.dart';
 import '../community_store.dart' show newUuidV4;
@@ -837,8 +841,9 @@ class V3Upload {
       Map<String, Object?> e,
       String id,
       String kind,
-      String reference,
-    ) async {
+      String reference, {
+      Set<V3QueueObservation>? written,
+    }) async {
       for (final item in observations.where((item) => item.matches(e))) {
         final link = await tx.read(
           'intent_item:${v3Hash(item.scope)}:${item.itemId}',
@@ -865,6 +870,13 @@ class V3Upload {
             reference: reference,
           ).toJson(),
         );
+        if (written != null &&
+            link?['scope'] == item.scope &&
+            link?['item_id'] == item.itemId &&
+            link?['state'] == item.state &&
+            link?['source_revision'] == e['source_revision']) {
+          written.add(item);
+        }
       }
     }
 
@@ -1525,6 +1537,7 @@ class V3Upload {
       var ack =
           await state.read('ack:$id') ??
           trackingAtSend?['ack'] as Map<String, Object?>?;
+      var settledWithFreshAck = false;
       var renewEnvelope = renewRejectedSession;
       while (ack == null) {
         if (heldRules != null && heldRules.holds(e['source_report_id'])) {
@@ -1538,6 +1551,7 @@ class V3Upload {
           continue nextEvent;
         }
         var body = await state.read('batch:$id');
+        var freshBatchInstalled = false;
         var firstPossible = false;
         String? attemptToken;
         try {
@@ -1599,6 +1613,8 @@ class V3Upload {
             final canonical = body;
             body = await _installBatch(id, canonical, renewal);
             if (body == null) continue nextEvent;
+            freshBatchInstalled =
+                renewal == null && body['request_id'] == canonical['request_id'];
             final a0 = api as Object;
             if (a0 is OwnershipRulesV3Api &&
                 body['request_id'] == canonical['request_id']) {
@@ -1683,11 +1699,15 @@ class V3Upload {
             }
             continue nextEvent;
           }
+          final written = freshBatchInstalled && firstPossible
+              ? <V3QueueObservation>{}
+              : null;
           if (!await _finalize(
             id,
             body,
             received,
-            settleEvent,
+            (tx, event, id, kind, reference) =>
+                settleEvent(tx, event, id, kind, reference, written: written),
             freshAck: true,
           )) {
             continue nextEvent;
@@ -1696,6 +1716,28 @@ class V3Upload {
             result['superseded'] = result['superseded']! + 1;
             continue nextEvent;
           }
+          // The write set is usable only after the ACK transaction commits.
+          final signedEvent = _singleEvent(rawBody)!;
+          settledWithFreshAck =
+              written != null &&
+              written.isNotEmpty &&
+              binding != null &&
+              const {'connection_id', 'consent_grant_id', 'writer_epoch'}.every(
+                (key) => binding[key] != null && binding[key] == rawBody[key],
+              ) &&
+              signedEvent['writer_epoch'] == rawBody['writer_epoch'] &&
+              const {
+                'event_id',
+                'source_revision',
+                'source_report_id',
+                'supplement_sha256',
+                'client_observation_sha256',
+              }.every((key) => signedEvent[key] == e[key]) &&
+              (signedEvent['raw'] as Map)['sha256'] ==
+                  (e['raw'] as Map)['sha256'] &&
+              observations
+                  .where((item) => item.matches(e))
+                  .every(written.contains);
           result['sent'] = result['sent']! + 1;
         } on FormatException catch (error) {
           if (['raw_too_large', 'envelope_too_large'].contains(error.message)) {
@@ -1820,6 +1862,7 @@ class V3Upload {
         continue;
       }
       result['acked'] = result['acked']! + 1;
+      if (settledWithFreshAck) continue;
       // The same identity can enter a new queue UUID after a caller restart.
       final tracking = await state.read('tracking:$id');
       if (tracking != null) {

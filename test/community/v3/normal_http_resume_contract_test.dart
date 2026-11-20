@@ -130,6 +130,8 @@ void main() {
     int maxTotal = 4,
     List<V3QueueObservation> observations = const [],
     Map<String, Object?>? binding,
+    Future<void> Function(Map<String, Object?> body, Map<String, Object?> ack)?
+    beforeAck,
   }) async {
     budget = SliceSendBudget(
       maxRequests: maxTotal,
@@ -155,7 +157,10 @@ void main() {
         body,
         compressed: !receipts,
       );
-      if (!receipts) reviseAck?.call((result['results'] as List).single as Map);
+      if (!receipts) {
+        reviseAck?.call((result['results'] as List).single as Map);
+        if (beforeAck != null) await beforeAck(body, result);
+      }
       if (mixed && receipts) {
         for (final row in result['results'] as List) {
           final event = server.originals[(row as Map)['event_id']]!;
@@ -216,11 +221,12 @@ void main() {
   }
 
   List<V3QueueObservation> queueObservations(
-    List<Map<String, Object?>> pending,
-  ) => pending
+    List<Map<String, Object?>> pending, {
+    String? scope,
+  }) => pending
       .map(
         (row) => V3QueueObservation(
-          scope: queue.scope,
+          scope: scope ?? queue.scope,
           itemId: row['item_id'] as String,
           identity: row['identity'] as String,
           sourceId: row['source_id'] as String,
@@ -247,6 +253,224 @@ void main() {
     expect(budget.committed + budget.controlCommitted, wire.length - before);
     expect(budget.outstanding, 0);
   }
+
+  Future<void> observeSettlementWrites() async {
+    await db.execute('CREATE TABLE settlement_writes (key TEXT NOT NULL)');
+    await db.execute('''
+      CREATE TRIGGER observe_settlement_write AFTER INSERT ON v3_client_state
+      WHEN new.scope='normal' AND
+        (new.key LIKE 'handoff:%' OR new.key LIKE 'settlement:%')
+      BEGIN INSERT INTO settlement_writes VALUES (new.key); END
+    ''');
+  }
+
+  Future<int> settlementWrites(V3QueueObservation item, String kind) async =>
+      (await db.query(
+        'settlement_writes',
+        where: 'key LIKE ?',
+        whereArgs: ['$kind:%:${item.itemId}'],
+      )).length;
+
+  test('fresh ACK settlement writes once and resumes cached aliases', () async {
+    final input = f.input('fresh');
+    await seedQueue([input]);
+    await observeSettlementWrites();
+    server.receiptState = 'parse_pending';
+    final original = queueObservations(await queue.pending(limit: 20)).single;
+    final result = await run([input], observations: [original]);
+
+    expect(result['sent'], 1);
+    expect(result['acked'], 1);
+    expect(server.sent, hasLength(1));
+    final packet = server.sent.single;
+    final saved = result.settlements.single;
+    final id = saved.eventId;
+    expect(saved.itemId, original.itemId);
+    expect(saved.kind, 'delivered');
+    expect(await state.read('ack:$id'), isNotNull);
+    expect(
+      (await state.read('tracking:$id'))?['request_id'],
+      packet['request_id'],
+    );
+    expect(await state.read('receipt_due:$id'), isNotNull);
+    expect(await state.read('batch:$id'), isNull);
+    expect(await settlementWrites(original, 'handoff'), 1);
+    expect(await settlementWrites(original, 'settlement'), 1);
+
+    await reopen();
+    final resumed = await run([input], observations: [original]);
+    expect(resumed.settlements.single.toJson(), saved.toJson());
+    expect(await settlementWrites(original, 'settlement'), 1);
+    expect(
+      await queue.acknowledgeSettlements(resumed.settlements, state: state),
+      {original.itemId: 'acknowledged'},
+    );
+    final inserted = await db.transaction(
+      (tx) => queue.enqueueIn(
+        tx,
+        V3SourceItem(original.sourceId, 'ready', input),
+        retryDelivered: true,
+      ),
+    );
+    final alias = queueObservations(await queue.pending(limit: 20)).single;
+    expect(alias.itemId, inserted.itemId);
+    expect(alias.itemId, isNot(original.itemId));
+    await reopen();
+    final cached = await run([input], observations: [alias]);
+    expect(cached.settlements.single.eventId, id);
+    expect(cached.settlements.single.itemId, alias.itemId);
+    expect(await settlementWrites(alias, 'handoff'), 1);
+    expect(await settlementWrites(alias, 'settlement'), 1);
+    expect(
+      await queue.acknowledgeSettlements(cached.settlements, state: state),
+      {alias.itemId: 'acknowledged'},
+    );
+    expect(await queue.pending(limit: 20), isEmpty);
+    expect(server.sent, [packet]);
+  });
+
+  test(
+    'fresh ACK settlement retains fallback for a partial link set',
+    () async {
+      final input = f.input('partial');
+      await seedQueue([input]);
+      await observeSettlementWrites();
+      final original = queueObservations(await queue.pending(limit: 20)).single;
+      final aliasQueue = V3SourceQueue(
+        db,
+        'other-queue',
+        current: (_) async => true,
+      );
+      await db.transaction(
+        (tx) => aliasQueue.enqueueIn(
+          tx,
+          V3SourceItem(original.sourceId, 'ready', input),
+        ),
+      );
+      final alias = queueObservations(
+        await aliasQueue.pending(limit: 20),
+        scope: aliasQueue.scope,
+      ).single;
+      final key = 'intent_item:${v3Hash(alias.scope)}:${alias.itemId}';
+
+      final result = await run(
+        [input],
+        observations: [original, alias],
+        beforeAck: (_, _) async {
+          final old = (await state.read(key))!;
+          await state.write(key, {...old, 'identity': 'other-observation'});
+        },
+      );
+      expect(result.settlements.single.itemId, original.itemId);
+      expect(result.unsettled, {alias.itemId: 'waiting'});
+      expect(await settlementWrites(original, 'settlement'), 2);
+      expect(await settlementWrites(alias, 'handoff'), 0);
+      expect(await settlementWrites(alias, 'settlement'), 0);
+      expect((await state.read(key))?['identity'], 'other-observation');
+
+      await state.remove(key);
+      final cached = await run([input], observations: [alias]);
+      expect(cached.settlements.single.itemId, alias.itemId);
+      expect(
+        cached.settlements.single.eventId,
+        result.settlements.single.eventId,
+      );
+      expect(
+        await aliasQueue.acknowledgeSettlements(
+          cached.settlements,
+          state: state,
+        ),
+        {alias.itemId: 'acknowledged'},
+      );
+      expect(server.sent, hasLength(1));
+    },
+  );
+
+  test('fresh ACK settlement CAS preserves a competing ACK', () async {
+    final input = f.input('race');
+    await seedQueue([input]);
+    final observations = queueObservations(await queue.pending(limit: 20));
+    late String id;
+    late Map<String, Object?> winner;
+    final result = await run(
+      [input],
+      observations: observations,
+      beforeAck: (body, ack) async {
+        id = ((body['events'] as List).single as Map)['event_id'] as String;
+        winner = {...ack, 'fixture_winner': true};
+        await state.write('ack:$id', winner);
+      },
+    );
+    expect(server.sent, hasLength(1));
+    expect(result['acked'], 0);
+    expect(result.settlements, isEmpty);
+    expect(await state.read('ack:$id'), winner);
+    expect(await state.read('batch:$id'), server.sent.single);
+    expect(
+      (await state.entries('late_ack:$id:')).values.single['request_id'],
+      winner['request_id'],
+    );
+    expect(await state.read('tracking:$id'), isNull);
+    expect(await state.entries('handoff:'), isEmpty);
+    expect(await state.entries('settlement:'), isEmpty);
+    expect(await queue.pending(limit: 20), hasLength(1));
+  });
+
+  test('fresh ACK settlement keeps fallback for a reopened batch', () async {
+    final input = f.input('reopened-batch');
+    await seedQueue([input]);
+    await observeSettlementWrites();
+    final item = queueObservations(await queue.pending(limit: 20)).single;
+    accessToken = null;
+    await expectLater(
+      run([input], observations: [item]),
+      throwsA(isA<V3Failure>()),
+    );
+    expect(server.sent, isEmpty);
+    final packet = (await state.entries('batch:')).values.single;
+
+    await reopen();
+    accessToken = 'synthetic';
+    now = now.add(const Duration(minutes: 16));
+    final result = await run([input], observations: [item]);
+    expect(server.sent, [packet]);
+    expect(result.settlements.single.itemId, item.itemId);
+    expect(await settlementWrites(item, 'handoff'), 2);
+    expect(await settlementWrites(item, 'settlement'), 2);
+    expect(
+      await queue.acknowledgeSettlements(result.settlements, state: state),
+      {item.itemId: 'acknowledged'},
+    );
+  });
+
+  test('fresh ACK settlement rollback discards the first write set', () async {
+    final input = f.input('rollback');
+    await seedQueue([input]);
+    await observeSettlementWrites();
+    final item = queueObservations(await queue.pending(limit: 20)).single;
+    await db.execute('''
+      CREATE TRIGGER reject_ack_commit BEFORE DELETE ON v3_client_state
+      WHEN old.scope='normal' AND old.key LIKE 'batch:%'
+      BEGIN SELECT RAISE(ABORT,'synthetic ACK rollback after settlement'); END
+    ''');
+    await expectLater(
+      run([input], observations: [item]),
+      throwsA(isA<V3StorageWait>()),
+    );
+    expect(server.sent, hasLength(1));
+    final packet = server.sent.single;
+    final id = ((packet['events'] as List).single as Map)['event_id'] as String;
+    await reopen();
+    expect(await state.read('batch:$id'), packet);
+    expect(await state.read('ack:$id'), isNull);
+    expect(await state.read('tracking:$id'), isNull);
+    expect(await state.read('receipt_due:$id'), isNull);
+    expect(await state.entries('handoff:'), isEmpty);
+    expect(await state.entries('settlement:'), isEmpty);
+    expect(await settlementWrites(item, 'handoff'), 0);
+    expect(await settlementWrites(item, 'settlement'), 0);
+    expect(await queue.pending(limit: 20), hasLength(1));
+  });
 
   test(
     'server superseded closes the exact original without saving a receipt',
