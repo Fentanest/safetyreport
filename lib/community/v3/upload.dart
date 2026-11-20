@@ -270,6 +270,34 @@ class V3Upload {
         : null;
     final owedMarker = owed == null ? null : 'reupload_event:${owed.token}';
     final needsFresh = owed != null && await state.read(owedMarker!) == null;
+    if (headNamespace.isEmpty &&
+        oldId is String &&
+        h?['content'] == content &&
+        !needsFresh &&
+        !foreignOrigin &&
+        candidate?['_lineage_changed'] != true &&
+        revisionOverride == null) {
+      final tracking = await state.read('tracking:$oldId');
+      if (v3ServerSupersededTrackingCandidate(tracking)) {
+        final original = tracking?['observation'];
+        final sameObservation =
+            evidence == null ||
+            original is Map &&
+                original['journal_event_id'] == evidence['journal_event_id'] &&
+                original['journal_revision'] == evidence['journal_revision'];
+        if (sameObservation) {
+          if (await validatedV3ServerSuperseded(
+                state,
+                oldId,
+                tracking: tracking,
+              ) ==
+              null) {
+            throw StateError('unresolved');
+          }
+          return (h!['event'] as Map).cast<String, Object?>();
+        }
+      }
+    }
     if (!repaired &&
         !foreignOrigin &&
         !needsFresh &&
@@ -472,6 +500,13 @@ class V3Upload {
             rethrow;
           }
           final id = e['event_id'] as String;
+          if (v3ServerSupersededTrackingCandidate(
+            await tx.read('tracking:$id'),
+          )) {
+            // Only pre-existing links can be handed off from a closed request.
+            // A different queue UUID is not an observation or origin witness.
+            return null;
+          }
           if (tx is SqlV3State) {
             await tx.db.execute('SAVEPOINT v3_intent_links');
           }
@@ -796,8 +831,20 @@ class V3Upload {
           'intent_item:${v3Hash(item.scope)}:${item.itemId}',
         );
         if (link?['event_id'] != saved['event_id'] ||
-            link?['identity'] != item.identity) {
+            link?['identity'] != item.identity ||
+            link?['source_id'] != item.sourceId) {
           return null;
+        }
+        if (saved['kind'] == 'serverSuperseded') {
+          if (saved['event_id'] is! String ||
+              saved['reference'] is! String ||
+              saved['state'] != item.state ||
+              !await matchesV3ServerSupersededSettlement(
+                state,
+                V3Settlement.fromJson(saved),
+              )) {
+            return null;
+          }
         }
       } else if (!v3FinalSourceStates.contains(item.state) ||
           saved['kind'] != 'finalNonDelivery') {
@@ -868,6 +915,16 @@ class V3Upload {
             owed != null &&
             await state.read('reupload_event:${owed.token}') == null;
         final changedInput = changedBytes || newerHead || owedFresh;
+        if (recovered.disposition == V3BindingDisposition.serverSuperseded) {
+          final ack = await state.read('ack:$id');
+          if (ack != null &&
+              v3SupersededAckCandidate(ack) &&
+              await _finalize(id, body, ack, settleEvent)) {
+            result['superseded'] = result['superseded']! + 1;
+          }
+          if (source is String && !changedInput) waitingSources.add(source);
+          return;
+        }
         if (recovered.disposition == V3BindingDisposition.complete &&
             !changedInput &&
             originalEvent != null) {
@@ -909,6 +966,22 @@ class V3Upload {
 
     await for (final entry in v3Entries(state, 'quarantined:')) {
       final id = entry.key.substring('quarantined:'.length);
+      if (entry.value['reason'] == 'ack_batch_mismatch' && eventAllowed(id)) {
+        if (await validatedV3ServerSuperseded(state, id) != null) continue;
+        if (purpose == 'upload' &&
+            headNamespace.isEmpty &&
+            binding != null &&
+            await _reclassifyQuarantinedSuperseded(
+              id,
+              datasetKey,
+              binding,
+              accountId,
+              settleEvent,
+            )) {
+          result['superseded'] = result['superseded']! + 1;
+          continue;
+        }
+      }
       await fence();
       await _fenced(
         () => v3Atomic(state, (tx) async {
@@ -1063,6 +1136,10 @@ class V3Upload {
       }
       if (decision.kind == 'finalize') {
         if (!await _finalize(id, body, cached!, settleEvent)) continue;
+        if (v3SupersededAckCandidate(cached)) {
+          result['superseded'] = result['superseded']! + 1;
+          continue;
+        }
       }
       events[id] = ev!;
     }
@@ -1157,6 +1234,7 @@ class V3Upload {
           final tracking = await state.read('tracking:$id');
           final e = tracking?['event'];
           final ackRows = (tracking?['ack'] as Map?)?['results'];
+          final superseded = v3ServerSupersededTrackingCandidate(tracking);
           if (e is Map &&
               item.matches(e.cast<String, Object?>()) &&
               ackRows is List &&
@@ -1176,14 +1254,21 @@ class V3Upload {
               () => v3Atomic(state, (tx) async {
                 if (jsonEncode(await tx.read('tracking:$id')) !=
                         jsonEncode(tracking) ||
-                    await v3IsInactive(tx, id)) {
+                    await v3IsInactive(tx, id) ||
+                    superseded &&
+                        await validatedV3ServerSuperseded(
+                              tx,
+                              id,
+                              tracking: tracking,
+                            ) ==
+                            null) {
                   return;
                 }
                 await settleEvent(
                   tx,
                   e.cast<String, Object?>(),
                   id,
-                  'delivered',
+                  superseded ? 'serverSuperseded' : 'delivered',
                   'tracking:$id',
                 );
               }),
@@ -1296,9 +1381,21 @@ class V3Upload {
         continue;
       }
       if (await v3IsInactive(state, id)) continue;
+      final trackingAtSend = await state.read('tracking:$id');
+      if (v3ServerSupersededTrackingCandidate(trackingAtSend)) {
+        if (await validatedV3ServerSuperseded(
+              state,
+              id,
+              tracking: trackingAtSend,
+            ) ==
+            null) {
+          result['waiting'] = result['waiting']! + 1;
+        }
+        continue;
+      }
       var ack =
           await state.read('ack:$id') ??
-          (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
+          trackingAtSend?['ack'] as Map<String, Object?>?;
       var renewEnvelope = renewRejectedSession;
       while (ack == null) {
         if (heldRules != null && heldRules.holds(e['source_report_id'])) {
@@ -1424,6 +1521,10 @@ class V3Upload {
           if (!await _finalize(id, body, ack, settleEvent, freshAck: true)) {
             continue nextEvent;
           }
+          if (v3SupersededAckCandidate(ack)) {
+            result['superseded'] = result['superseded']! + 1;
+            continue nextEvent;
+          }
           result['sent'] = result['sent']! + 1;
         } on FormatException catch (error) {
           if (['raw_too_large', 'envelope_too_large'].contains(error.message)) {
@@ -1514,6 +1615,12 @@ class V3Upload {
         continue;
       }
       final row = (ack['results'] as List).single as Map;
+      if (v3SupersededWithoutReceipt(row)) {
+        if (await validatedV3ServerSuperseded(state, id) == null) {
+          result['waiting'] = result['waiting']! + 1;
+        }
+        continue;
+      }
       if (row['status'] == 'rejected') {
         if (row['error'] is Map &&
             (row['error'] as Map)['code'] == 'ownership_excluded') {
@@ -1700,67 +1807,7 @@ class V3Upload {
     final changed = await _transition(id, body, freshAck ? null : ack, (
       tx,
     ) async {
-      final observation = await tx.read('observation:$id');
-      final existing = await tx.read('tracking:$id');
-      final tracking = <String, Object?>{
-        'event_id': id,
-        'event': {
-          'event_id': id,
-          'source_report_id': e['source_report_id'],
-          'source_revision': e['source_revision'],
-          'raw': {'sha256': (e['raw'] as Map)['sha256']},
-          'supplement_sha256': e['supplement_sha256'],
-          if (e['client_observation_sha256'] != null)
-            'client_observation_sha256': e['client_observation_sha256'],
-        },
-        'request_id': body['request_id'],
-        'request_digest': v3HashForRequest(body),
-        'ack': compactV3Ack(ack),
-        'head_namespace': observation?['head_namespace'] is String
-            ? observation!['head_namespace']
-            : _batchHeadNamespace(body),
-        'purpose': body['purpose'],
-        'campaign_generation': body['campaign_generation'],
-        'manifest_version': body['manifest_version'],
-        'run_id': body['run_id'],
-        'dataset_key': body['dataset_key'],
-        'account_id': body['account_id'],
-        'binding': {
-          for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
-            k: body[k],
-        },
-        if (observation != null)
-          'observation': compactV3Observation(observation),
-        'finalized_at_ms': existing?['finalized_at_ms'] is int
-            ? existing!['finalized_at_ms']
-            : now().millisecondsSinceEpoch,
-      };
-      checkV3Metadata(tracking);
-      if (existing?['event'] is Map &&
-          (existing?['request_digest'] != tracking['request_digest'] ||
-              jsonEncode(compactV3Ack(existing!['ack'] as Map)) !=
-                  jsonEncode(compactV3Ack(ack)))) {
-        throw const V3StorageWait();
-      }
-      if (row['error'] is Map &&
-          (row['error'] as Map)['code'] == 'ownership_excluded') {
-        await tx.write('ownership_receipt_note', {
-          'code': 'ownership_excluded',
-          'source': 'ack',
-        });
-      }
-      await tx.write('ack:$id', ack);
-      await writeV3Metadata(tx, 'tracking:$id', tracking);
-      final receipt = await tx.read('receipt:$id');
-      if (row['status'] != 'rejected' && !_terminalPublished(receipt)) {
-        await tx.write('receipt_due:$id', {
-          'ms':
-              receipt?['_next_poll_ms'] as int? ?? now().millisecondsSinceEpoch,
-        });
-      } else {
-        await tx.remove('receipt_due:$id');
-      }
-      await settle(tx, e, id, 'delivered', 'tracking:$id');
+      await _writeFinalAck(tx, id, body, ack, e, settle);
       await tx.remove('batch:$id');
     });
     if (changed &&
@@ -1772,6 +1819,168 @@ class V3Upload {
       await _rememberLateAck(id, ack, body: body, verified: true);
     }
     return changed;
+  }
+
+  Future<bool> _reclassifyQuarantinedSuperseded(
+    String id,
+    String dataset,
+    Map<String, Object?> binding,
+    String? owner,
+    Future<void> Function(V3State, Map<String, Object?>, String, String, String)
+    settle,
+  ) async {
+    await fence();
+    return _fenced(
+      () => v3Atomic(state, (tx) async {
+        final marker = await tx.read('quarantined:$id');
+        final body = await tx.read('qbatch:$id');
+        final ack = await tx.read('qack:$id');
+        if (marker?['reason'] != 'ack_batch_mismatch' ||
+            body == null ||
+            ack == null ||
+            !v3SupersededAckCandidate(ack) ||
+            body['purpose'] != 'upload' ||
+            inspectV3FrozenBodyReadOnly(
+                  id: id,
+                  body: body,
+                  ack: ack,
+                  expectedDataset: dataset,
+                  binding: binding,
+                  expectedOwner: owner,
+                ).kind !=
+                'finalize') {
+          return false;
+        }
+        final e = _singleEvent(body)!;
+        final source = e['source_report_id'] as String;
+        final raw = (e['raw'] as Map)['sha256'];
+        final supplement = e['supplement_sha256'];
+        final observation = await tx.read('observation:$id');
+        if (observation == null ||
+            marker!['request_id'] != body['request_id'] ||
+            marker['ack_request_id'] != ack['request_id'] ||
+            marker['source_report_id'] != source ||
+            marker['raw_sha256'] != raw ||
+            marker['supplement_sha256'] != supplement ||
+            observation['source_report_id'] != source ||
+            observation['raw_sha256'] != raw ||
+            observation['supplement_sha256'] != supplement ||
+            observation['source_revision'] != e['source_revision'] ||
+            v3Hash(marker['observation']) !=
+                v3Hash(compactV3Observation(observation)) ||
+            ['connection_id', 'consent_grant_id', 'writer_epoch'].any(
+              (key) =>
+                  marker[key] != body[key] ||
+                  (observation['binding'] as Map?)?[key] != body[key],
+            )) {
+          return false;
+        }
+        final active = await tx.read('batch:$id');
+        final priorAck = await tx.read('ack:$id');
+        final head = await tx.read('head:$source');
+        if (active != null && v3Hash(active) != v3Hash(body) ||
+            priorAck != null && v3Hash(priorAck) != v3Hash(ack) ||
+            head != null && (head['event'] as Map?)?['event_id'] != id) {
+          return false;
+        }
+        for (final key in [
+          'superseded',
+          'repair',
+          'renewal',
+          'receipt',
+          'tracking',
+          'binding_recovery',
+        ]) {
+          if (await tx.read('$key:$id') != null) return false;
+        }
+        if (!await releaseV3ServerSupersededGuard(tx, id, marker)) return false;
+        await _writeFinalAck(tx, id, body, ack, e, settle);
+        await tx.remove('batch:$id');
+        return true;
+      }),
+    );
+  }
+
+  Future<void> _writeFinalAck(
+    V3State tx,
+    String id,
+    Map<String, Object?> body,
+    Map<String, Object?> ack,
+    Map<String, Object?> e,
+    Future<void> Function(V3State, Map<String, Object?>, String, String, String)
+    settle,
+  ) async {
+    final row = (ack['results'] as List).single as Map;
+    final superseded = v3SupersededWithoutReceipt(row);
+    final observation = await tx.read('observation:$id');
+    final existing = await tx.read('tracking:$id');
+    final receipt = await tx.read('receipt:$id');
+    if (superseded && receipt != null) throw const V3StorageWait();
+    final tracking = <String, Object?>{
+      'event_id': id,
+      'event': {
+        'event_id': id,
+        'source_report_id': e['source_report_id'],
+        'source_revision': e['source_revision'],
+        'raw': {'sha256': (e['raw'] as Map)['sha256']},
+        'supplement_sha256': e['supplement_sha256'],
+        if (e['client_observation_sha256'] != null)
+          'client_observation_sha256': e['client_observation_sha256'],
+      },
+      'request_id': body['request_id'],
+      'request_digest': v3HashForRequest(body),
+      'ack': compactV3Ack(ack),
+      'head_namespace': observation?['head_namespace'] is String
+          ? observation!['head_namespace']
+          : _batchHeadNamespace(body),
+      'purpose': body['purpose'],
+      'campaign_generation': body['campaign_generation'],
+      'manifest_version': body['manifest_version'],
+      'run_id': body['run_id'],
+      'dataset_key': body['dataset_key'],
+      'account_id': body['account_id'],
+      if (superseded) 'disposition': 'serverSuperseded',
+      'binding': {
+        for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
+          k: body[k],
+      },
+      if (observation != null) 'observation': compactV3Observation(observation),
+      'finalized_at_ms': existing?['finalized_at_ms'] is int
+          ? existing!['finalized_at_ms']
+          : now().millisecondsSinceEpoch,
+    };
+    checkV3Metadata(tracking);
+    if (existing?['event'] is Map &&
+        (existing?['request_digest'] != tracking['request_digest'] ||
+            jsonEncode(compactV3Ack(existing!['ack'] as Map)) !=
+                jsonEncode(compactV3Ack(ack)))) {
+      throw const V3StorageWait();
+    }
+    if (row['error'] is Map &&
+        (row['error'] as Map)['code'] == 'ownership_excluded') {
+      await tx.write('ownership_receipt_note', {
+        'code': 'ownership_excluded',
+        'source': 'ack',
+      });
+    }
+    await tx.write('ack:$id', ack);
+    await writeV3Metadata(tx, 'tracking:$id', tracking);
+    if (!superseded &&
+        row['status'] != 'rejected' &&
+        !_terminalPublished(receipt)) {
+      await tx.write('receipt_due:$id', {
+        'ms': receipt?['_next_poll_ms'] as int? ?? now().millisecondsSinceEpoch,
+      });
+    } else {
+      await tx.remove('receipt_due:$id');
+    }
+    await settle(
+      tx,
+      e,
+      id,
+      superseded ? 'serverSuperseded' : 'delivered',
+      'tracking:$id',
+    );
   }
 
   /// [verified] says whether [ack] passed `validateV3Ack` against [body]. Only a
@@ -1826,6 +2035,7 @@ class V3Upload {
             if (await v3IsInactive(tx, id) ||
                 _terminalPublished(receipt) ||
                 rejected ||
+                v3ServerSupersededTrackingCandidate(tracking) ||
                 retired) {
               await tx.remove('receipt_due:$id');
             } else if (await tx.read('receipt_due:$id') == null) {
@@ -1863,7 +2073,10 @@ class V3Upload {
           results.single is Map &&
           (results.single as Map)['status'] == 'rejected';
       final terminal =
-          inactive.contains(id) || rejected || _terminalPublished(receipt);
+          inactive.contains(id) ||
+          rejected ||
+          _terminalPublished(receipt) ||
+          v3ServerSupersededTrackingCandidate(record);
       if (terminal
           ? !due.containsKey('receipt_due:$id')
           : due.containsKey('receipt_due:$id')) {
@@ -1888,6 +2101,7 @@ class V3Upload {
               (rows.single as Map)['status'] == 'rejected';
           if (await v3IsInactive(tx, id) ||
               _terminalPublished(liveReceipt) ||
+              v3ServerSupersededTrackingCandidate(liveTracking) ||
               liveRejected) {
             await tx.remove('receipt_due:$id');
           } else if (await tx.read('receipt_due:$id') == null) {
@@ -2046,6 +2260,7 @@ class V3Upload {
       }
       if (!pollStoredReceipts && row != null) continue;
       final tracking = await state.read('tracking:$id');
+      if (v3ServerSupersededTrackingCandidate(tracking)) continue;
       Map<String, Object?>? event;
       String? ns;
       if (tracking?['event'] is Map) {

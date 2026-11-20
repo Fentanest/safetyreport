@@ -5,11 +5,14 @@ import 'dart:convert';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
+import 'package:safetyreport/community/v3/normal_backlog.dart';
+import 'package:safetyreport/community/v3/normal_due.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
@@ -18,6 +21,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/recovery_frozen_snapshot.dart';
 import 'package:safetyreport/community/v3/upload.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -25,6 +29,25 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import '../uploader_test.dart' as legacy;
 import 'upload_test.dart' as wire;
+
+class _SupersededApi extends wire.Api {
+  @override
+  Future<Map<String, Object?>> post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) async {
+    final result = await super.post(route, body, compressed: compressed);
+    if (!route.endsWith('/receipts')) {
+      (result['results'] as List).single
+        ..['status'] = 'superseded'
+        ..['attested'] = false
+        ..['receipt_id'] = null
+        ..['parse_status'] = 'not_applicable';
+    }
+    return result;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -47,7 +70,8 @@ void main() {
     dir = await Directory.systemTemp.createTemp('fresh-capture-');
     await databaseFactory.setDatabasesPath(dir.path);
     personal = await LocalDbService.db;
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
+    store = await CommunityStore.open(
+      scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -138,30 +162,34 @@ void main() {
 
   V3StoredSource source() =>
       V3StoredSource(db: personal, current: () async => true, now: () => clock);
-  Future<V3OutboxDrain> collect() async {
-    final bridge = NormalCaptureBridge(
-      queue: queue,
-      source: source(),
-      state: state,
-      stateIn: state.inExecutor,
-      scope: ShareUploadScope(
-        projectNamespace: legacy.kNs,
-        ownerId: owner,
-        datasetKey: ctx['dataset_key'] as String,
-        localDatasetId: local,
-        consentGrantId: ctx['consent_grant_id'] as String,
-      ),
-      context: ctx,
-      sharing: SharingStatusService(
-        serverCheck: () async => SharingServerDecision.allowed,
-      ),
-    );
-    await bridge.initialize();
-    await bridge.link(now: clock);
+  ShareUploadScope scope() => ShareUploadScope(
+    projectNamespace: legacy.kNs,
+    ownerId: owner,
+    datasetKey: ctx['dataset_key'] as String,
+    localDatasetId: local,
+    consentGrantId: ctx['consent_grant_id'] as String,
+  );
+  NormalCaptureBridge bridge() => NormalCaptureBridge(
+    queue: queue,
+    source: source(),
+    state: state,
+    stateIn: state.inExecutor,
+    scope: scope(),
+    context: ctx,
+    sharing: SharingStatusService(
+      serverCheck: () async => SharingServerDecision.allowed,
+    ),
+  );
+  Future<V3OutboxDrain> collect({bool journalOnly = false}) async {
+    final capture = bridge();
+    await capture.initialize();
+    await capture.link(now: clock);
     return collectV3OutboxInputs(
       source: source(),
       queue: queue,
       now: () => clock,
+      discoverStored: !journalOnly,
+      inputFor: journalOnly ? capture.inputFor : null,
     );
   }
 
@@ -181,8 +209,12 @@ void main() {
     await markPersonalSave(cap.eventId, true, store: store);
   }
 
-  Future<wire.Api> send(V3OutboxDrain drain) async {
-    final api = wire.Api();
+  Future<wire.Api> send(
+    V3OutboxDrain drain, {
+    wire.Api? server,
+    bool journal = false,
+  }) async {
+    final api = server ?? wire.Api();
     final result =
         await V3Upload(
           state: state,
@@ -193,6 +225,7 @@ void main() {
           sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
           current: () async => true,
           now: () => clock,
+          journalEvidence: journal ? bridge().journalEvidence : null,
         ).run(
           inputs: drain.inputs,
           observations: drain.observations,
@@ -211,6 +244,99 @@ void main() {
         );
     await queue.acknowledgeSettlements(result.settlements, state: state);
     return api;
+  }
+
+  for (final aliasQueued in [false, true]) {
+    test(
+      'superseded journal stays unconfirmed and rebind avoids duplicate queue work (aliasQueued=$aliasQueued)',
+      () async {
+        await seed(1);
+        await fresh(1);
+        final api = await send(
+          await collect(journalOnly: true),
+          server: _SupersededApi(),
+          journal: true,
+        );
+        expect(api.sent, hasLength(1));
+        expect(api.receiptCalls, 0);
+        final original =
+            ((api.sent.single['events'] as List).single as Map)['event_id'];
+        expect(await state.entries('completion_ref:'), isEmpty);
+        expect(await queue.pending(), isEmpty);
+
+        final backlog = await readNormalUploadBacklog(
+          db: store.db,
+          namespace: legacy.kNs,
+          local: local,
+          context: ctx,
+          owner: owner,
+        );
+        expect(backlog.owed, 1);
+        expect(backlog.unconfirmed, 1);
+        expect(backlog.completed, 0);
+        expect(backlog.published, 0);
+        ctx = {...ctx, 'writer_epoch': 8};
+        await store.setContext(ctx);
+        queue = V3SourceQueue(
+          store.db,
+          v3NormalQueueScope(
+            namespace: legacy.kNs,
+            owner: owner,
+            local: local,
+            context: ctx,
+          ),
+          writeExecutor: store.transaction,
+          current: v3QueueFence(store: store, local: local, context: ctx),
+        );
+        String? resolved;
+        if (aliasQueued) {
+          // Model the cut where the new binding queued a journal alias before
+          // the original ACK was available. It has not selected a new event.
+          final ack = (await state.read('ack:$original'))!;
+          final tracking = (await state.read('tracking:$original'))!;
+          await state.remove('ack:$original');
+          await state.remove('tracking:$original');
+          final pending = await collect(journalOnly: true);
+          resolved = pending.observations.single.itemId;
+          await state.write('ack:$original', ack);
+          await state.write('tracking:$original', tracking);
+        }
+        final afterRebind = await collect(journalOnly: true);
+        expect(afterRebind.inputs, isEmpty);
+        expect(await queue.pending(), isEmpty);
+        final capture = (await state.entries(
+          bridge().linkPrefix,
+        )).values.single;
+        expect(capture['server_superseded_event_id'], original);
+        expect(capture['resolved_queue_item_id'], resolved);
+        expect(
+          await normalJournalNextDue(
+            db: store.db,
+            scope: scope(),
+            context: ctx,
+            now: clock,
+          ),
+          isNull,
+        );
+        expect(await state.entries('completion_ref:'), isEmpty);
+        FlutterSecureStorage.setMockInitialValues({});
+        final before = await state.entries('');
+        final snapshot = await inspectRecoveryFrozenSnapshot(store.db);
+        expect(
+          snapshot.issues
+              .map((issue) => issue.code)
+              .where((code) => code.startsWith('server_superseded_')),
+          isEmpty,
+        );
+        expect(await state.entries(''), before);
+        await state.remove('ack:$original');
+        final damaged = await inspectRecoveryFrozenSnapshot(store.db);
+        expect(
+          damaged.issues.map((issue) => issue.code),
+          contains('server_superseded_capture_invalid'),
+        );
+      },
+    );
   }
 
   test(
@@ -304,7 +430,8 @@ void main() {
           },
         }),
       );
-      final uploader = CommunityUploader(sharing: AllowedSharing(),
+      final uploader = CommunityUploader(
+        sharing: AllowedSharing(),
         gate: legacy.FakeGate(),
         tokens: legacy.FakeTokens(),
         appMode: () async => AppMode.standalone,

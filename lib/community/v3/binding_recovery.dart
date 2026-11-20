@@ -39,7 +39,13 @@ Map<String, Object?>? validateBindingRecoveryReceipt(
   return row;
 }
 
-enum V3BindingDisposition { complete, received, notReceived, unresolved }
+enum V3BindingDisposition {
+  complete,
+  received,
+  serverSuperseded,
+  notReceived,
+  unresolved,
+}
 
 class V3BindingRecoveryResult {
   const V3BindingRecoveryResult(this.disposition, this.reason);
@@ -98,6 +104,15 @@ class V3BindingRecovery {
     }
     final event = (events.single as Map).cast<String, Object?>();
     final digest = v3HashForRequest(body);
+    const superseded = V3BindingRecoveryResult(
+      V3BindingDisposition.serverSuperseded,
+      'original_ack_superseded',
+    );
+    final originalAck = await state.read('ack:$id');
+    if (originalAck != null && v3SupersededAckCandidate(originalAck)) {
+      validateV3Ack(originalAck, body, digest);
+      return superseded;
+    }
     bool sameBody(Map<String, Object?>? other) =>
         other != null && jsonEncode(other) == jsonEncode(body);
     Future<void> publish(Map<String, Object?> value) async {
@@ -208,8 +223,16 @@ class V3BindingRecovery {
             throw const V3Failure('context_mismatch', retryable: false);
           }
           // Real ACK for the original body. No current-binding ACK is created.
+          if (v3SupersededAckCandidate(ack)) {
+            final prior = await tx.read('ack:$id');
+            if (prior != null && v3Hash(prior) != v3Hash(ack) ||
+                await tx.read('receipt:$id') != null) {
+              throw const V3StorageWait();
+            }
+          }
           await tx.write('ack:$id', ack);
         });
+        if (v3SupersededAckCandidate(ack)) return superseded;
         final receipt = await discover();
         return receipt == null
             ? const V3BindingRecoveryResult(

@@ -1,4 +1,6 @@
 import 'dart:collection';
+import 'metadata.dart';
+import 'persistence.dart';
 import 'wire.dart';
 
 /// A queue UUID is a locator, never evidence of a new observation.
@@ -51,6 +53,7 @@ class V3Settlement {
   String get identity => observation.identity;
   bool get durable =>
       kind == 'delivered' ||
+      kind == 'serverSuperseded' ||
       kind == 'quarantinedDurable' ||
       kind == 'finalNonDelivery';
   Map<String, Object?> toJson() => {
@@ -67,11 +70,43 @@ class V3Settlement {
   );
 }
 
+Future<bool> matchesV3ServerSupersededSettlement(
+  V3State state,
+  V3Settlement settlement,
+) async {
+  final id = settlement.eventId;
+  if (settlement.reference != 'tracking:$id') return false;
+  final tracking = await validatedV3ServerSuperseded(state, id);
+  if (tracking == null ||
+      !settlement.observation.matches(
+        (tracking['event'] as Map).cast<String, Object?>(),
+      )) {
+    return false;
+  }
+  final link = await state.read(
+    'intent_item:${v3Hash(settlement.scope)}:${settlement.itemId}',
+  );
+  if (link?['event_id'] != id ||
+      link?['scope'] != settlement.scope ||
+      link?['item_id'] != settlement.itemId ||
+      link?['source_id'] != settlement.observation.sourceId ||
+      link?['identity'] != settlement.identity ||
+      link?['source_revision'] !=
+          (tracking['event'] as Map)['source_revision']) {
+    return false;
+  }
+  final handoff = await state.read(
+    'handoff:$id:${v3Hash(settlement.scope)}:${settlement.itemId}',
+  );
+  return handoff != null && v3Hash(handoff) == v3Hash(settlement.toJson());
+}
+
 /// Counters remain map-compatible; callers acknowledge only durable identities.
 class V3UploadResult extends MapBase<String, int> {
   final Map<String, int> counts = {
     'sent': 0,
     'acked': 0,
+    'superseded': 0,
     'waiting': 0,
     'published': 0,
     'not_public': 0,

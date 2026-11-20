@@ -22,6 +22,7 @@ import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/v3/run_identity.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/work_log.dart';
+import 'package:safetyreport/widgets/community_upload_panel.dart';
 
 class _Gate implements CommunityGateCheck {
   _Gate({this.fresh = true});
@@ -241,6 +242,31 @@ void main() {
     expect(finishes.last['result_code'], 'deferred');
     expect((await delivery.requestCommunityUpload('recovery')).result, 'sent');
     expect(runs, 2);
+  });
+
+  test('receipt-less superseded run preserves last saved time and displays its disposition', () async {
+    final key = 'v3_status:${ctx()['contributor_fingerprint']}';
+    const previous = '2026-10-01T00:00:00.000Z';
+    await store.setMeta(key, jsonEncode({
+      'context': ctx(), 'counts': sentOutcome(), 'acked_at': previous,
+    }));
+    CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async => {
+      'sent': 0, 'acked': 0, 'blocked': 0, 'waiting': 0,
+      'published': 0, 'not_public': 0, 'superseded': 1,
+    };
+    final result = await uploader().requestCommunityUpload('manual');
+    expect(result.result, 'server_superseded');
+    expect(result.counts['sent'], 0);
+    expect(result.counts['acked'], 0);
+    expect(result.counts['published'], 0);
+    expect(result.counts['receipt_waiting'], 0);
+    expect(uploadRunMessage(result), '서버에 더 최신 자료가 있어 이 전송은 건너뛰었어요');
+    final status = jsonDecode((await store.meta(key))!) as Map;
+    expect(status['acked_at'], previous);
+    expect(status['next_retry_at'], isNull);
+    final run = (await store.db.query('upload_runs', where: 'run_id=?', whereArgs: [result.runId])).single;
+    expect(run['result'], 'no_change');
+    expect((jsonDecode(run['counts_json'] as String) as Map)['superseded'], 1);
   });
 
   test('MW2·MW3 normal v3 run: preflight→checkpoint, keyed begin before runtime',

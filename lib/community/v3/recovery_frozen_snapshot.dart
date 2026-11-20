@@ -12,7 +12,7 @@ import 'persistence.dart';
 import 'source_queue.dart';
 import 'settlement.dart';
 import 'frozen_read_validation.dart';
-import 'metadata.dart' show compactV3Binding, validatedRecoveredReceipt;
+import 'metadata.dart';
 import 'normal_observation.dart';
 import 'legacy_outbox.dart'
     show
@@ -1355,6 +1355,15 @@ class _FrozenInspector {
     );
     final receipt = await view.read('receipt:$id'),
         due = await view.read('receipt_due:$id');
+    if (v3ServerSupersededTrackingCandidate(tracking) ||
+        v3SupersededAckCandidate(ack)) {
+      if (await validatedV3ServerSuperseded(view, id, tracking: tracking) ==
+              null ||
+          due != null) {
+        issue('server_superseded_origin_invalid');
+      }
+      return;
+    }
     if (receipt != null) {
       validateV3ReceiptEvidence(
         receipt,
@@ -1735,6 +1744,76 @@ class _FrozenInspector {
         return true;
       }
       final completion = value['completion_key'], item = value['queue_item_id'];
+      final superseded = value['server_superseded_event_id'];
+      if (superseded != null) {
+        final j = journal.single;
+        final resolved = value['resolved_queue_item_id'];
+        final tracking = superseded is String
+            ? await validatedV3ServerSuperseded(view, superseded)
+            : null;
+        final owner = tracking?['account_id'];
+        if (superseded is! String ||
+            owner is! String ||
+            completion != null ||
+            item != null ||
+            (resolved != null && resolved is! String) ||
+            j['project_namespace'] is! String ||
+            j['dataset_key'] is! String ||
+            j['local_dataset_id'] is! String ||
+            j['consent_grant_id'] is! String ||
+            j['contributor_fingerprint'] != normalContributor(owner)) {
+          issue('server_superseded_capture_invalid');
+          return true;
+        }
+        final uploadScope = ShareUploadScope(
+          projectNamespace: j['project_namespace'] as String,
+          ownerId: owner,
+          datasetKey: j['dataset_key'] as String,
+          localDatasetId: j['local_dataset_id'] as String,
+          consentGrantId: j['consent_grant_id'] as String,
+        );
+        if (scope !=
+                v3StateScope(
+                  owner: owner,
+                  dataset: uploadScope.datasetKey,
+                  local: uploadScope.localDatasetId,
+                ) ||
+            value['scope'] != normalObligationScope(uploadScope) ||
+            await normalSupersededEventForObservation(
+                  view,
+                  uploadScope,
+                  observation,
+                  originalEventId: superseded,
+                ) !=
+                superseded) {
+          issue('server_superseded_capture_invalid');
+        }
+        if (resolved is String) {
+          final queueScope = key.substring(
+            'capture_link:'.length,
+            key.length - journalId.length - 1,
+          );
+          final queue = await rows(
+            'v3_source_queue',
+            'scope=? AND item_id=?',
+            [queueScope, resolved],
+            columns: ['source_id', 'identity', 'delivery'],
+          );
+          if (queue.isNotEmpty &&
+              (queue.single['source_id'] != observation.sourceId ||
+                  queue.single['delivery'] != 'superseded' ||
+                  queue.single['identity'] !=
+                      v3SourceIdentity(
+                        sourceId: observation.sourceId,
+                        state: 'ready',
+                        rawSha256: observation.rawSha,
+                        supplementSha256: observation.supplementSha,
+                      ))) {
+            issue('server_superseded_capture_invalid');
+          }
+        }
+        return true;
+      }
       if (completion is String) {
         if (!completion.startsWith('completion_ref:') ||
             await view.read(completion) == null) {
@@ -1790,6 +1869,11 @@ class _FrozenInspector {
         return true;
       }
       if (saved.observation.state == 'ready') {
+        if (saved.kind == 'serverSuperseded' &&
+            !await matchesV3ServerSupersededSettlement(view, saved)) {
+          issue('server_superseded_handoff_invalid');
+          return true;
+        }
         final original = await view.read(saved.reference);
         Map<String, Object?>? event;
         if (original?['event'] is Map) {

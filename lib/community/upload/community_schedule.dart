@@ -282,11 +282,12 @@ Future<String> catchUp(
   return state;
 }
 
-/// 자정 실행 결과 → schedule_runs 상태(PC `community_schedule.run_midnight` 와 같음). 그날 key 는 sent/no_pending 일 때만
-/// succeeded — 대기 전(not_due)·cooldown·다른 실행·인증/동의·게이트·예산 초과(more_pending)는 deferred(다음 기회에 다시).
+/// 자정 실행 결과. 보낼 자료가 없거나 해당 전송이 끝났으면 그날 실행을 마친다.
+/// 대기·cooldown·다른 실행·인증/동의·게이트·예산 초과는 다음 기회로 넘긴다.
 String midnightState(String result) {
   switch (result) {
     case 'sent':
+    case 'server_superseded':
     case 'no_pending':
       return 'succeeded';
     case 'not_due':

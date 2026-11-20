@@ -189,6 +189,10 @@ String uploadRunMessage(UploadRunResult result) {
     return deletionUploadStoppedText;
   }
   var text = runMessage(result.result);
+  final superseded = result.counts['superseded'] ?? 0;
+  if (superseded > 0 && result.result != 'server_superseded') {
+    text += ' · 더 최신 자료가 있어 $superseded건을 건너뛰었어요';
+  }
   if (result.result == 'cooldown' && result.nextAttemptAt != null) {
     text += ' (${kstLabel(result.nextAttemptAt)}까지)';
   }
@@ -500,6 +504,8 @@ String runMessage(String result) {
     case 'no_pending':
     case 'no_change':
       return '보낼 자료가 없어요';
+    case 'server_superseded':
+      return '서버에 더 최신 자료가 있어 이 전송은 건너뛰었어요';
     case 'not_due':
       return '아직 못 보낸 자료는 다음 재시도 때 보내요';
     case 'more_pending':

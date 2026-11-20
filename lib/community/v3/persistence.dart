@@ -501,7 +501,10 @@ Future<Map<String, Object?>?> v3JournalEvidence(
 String v3IntentPrefix(String guardKey) =>
     'qintent:${guardKey.substring('qguard:'.length)}:';
 
-Map<String, Object?> readV3QuarantineBarrier(String id, Map<String, Object?> marker) {
+Map<String, Object?> readV3QuarantineBarrier(
+  String id,
+  Map<String, Object?> marker,
+) {
   final known = compactV3QuarantineMarker(marker);
   return {
     'source_report_id': known['source_report_id'],
@@ -565,12 +568,59 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
         consentGrantId: marker['consent_grant_id'],
         writerEpoch: marker['writer_epoch'],
       );
-      if (key == guardKey && await state.read('repair:$id') == null) {
+      if (key == guardKey &&
+          await state.read('repair:$id') == null &&
+          !(marker['reason'] == 'ack_batch_mismatch' &&
+              await validatedV3ServerSuperseded(state, id) != null)) {
         out[id] = {...?out[id], ...readV3QuarantineBarrier(id, marker)};
       }
     }
   }
   return out;
+}
+
+/// Drop only the member corroborated by the original legacy quarantine.
+/// Called inside the same transaction that saves the full ACK and tracking.
+Future<bool> releaseV3ServerSupersededGuard(
+  V3State tx,
+  String id,
+  Map<String, Object?> marker,
+) async {
+  final key = quarantineGuardKey(
+    sourceReportId: marker['source_report_id'] as String,
+    rawSha256: marker['raw_sha256'],
+    supplementSha256: marker['supplement_sha256'],
+    connectionId: marker['connection_id'],
+    consentGrantId: marker['consent_grant_id'],
+    writerEpoch: marker['writer_epoch'],
+  );
+  final memberKey = '${v3IntentPrefix(key)}$id';
+  final guard = await tx.read(key);
+  if (guard == null) return false;
+  final member =
+      await tx.read(memberKey) ?? (guard['guard_version'] != 2 ? guard : null);
+  final expected = readV3QuarantineBarrier(id, marker);
+  if (member == null ||
+      [
+        'quarantined_event_id',
+        'quarantined_at_ms',
+        'source_report_id',
+        'raw_sha256',
+        'supplement_sha256',
+        'connection_id',
+        'consent_grant_id',
+        'writer_epoch',
+        'source_revision',
+        'journal_revision',
+        'journal_event_id',
+      ].any((field) => member[field] != expected[field])) {
+    return false;
+  }
+  final unresolved = await v3UnresolvedIntents(tx, key);
+  if (unresolved.remove(id) == null) return false;
+  await tx.remove(memberKey);
+  await _storeIntentSet(tx, key, unresolved);
+  return true;
 }
 
 Future<void> _storeIntentSet(
@@ -884,9 +934,11 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
         }
       }
       if (await state.read('blocked:$id') != null) continue;
+      final tracking = await state.read('tracking:$id');
+      if (v3ServerSupersededTrackingCandidate(tracking)) continue;
       final ack =
           await state.read('ack:$id') ??
-          (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
+          tracking?['ack'] as Map<String, Object?>?;
       if (ack == null) {
         consider(now);
         continue;
@@ -920,7 +972,12 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
   } else {
     await for (final entry in v3Entries(state, 'receipt_due:')) {
       final id = entry.key.substring('receipt_due:'.length);
-      if (await v3IsInactive(state, id)) continue;
+      if (await v3IsInactive(state, id) ||
+          v3ServerSupersededTrackingCandidate(
+            await state.read('tracking:$id'),
+          )) {
+        continue;
+      }
       final receipt = await state.read('receipt:$id');
       if (receipt?['_validated'] == true &&
           receipt?['attested'] == true &&

@@ -8,6 +8,7 @@ import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import 'client.dart';
 import 'normal_observation.dart';
+import 'metadata.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
 import 'wire.dart';
@@ -147,9 +148,8 @@ class NormalCaptureBridge {
     exactSave: exactSave,
   );
 
-  /// A C receipt can arrive AFTER this binding's alias was already queued.
-  /// Retire that exact local alias through a revalidated ORIGINAL completion
-  /// pointer, without a new ACK/head or claiming a new-binding transmission.
+  /// A result can arrive after this binding's alias was queued. Recheck the
+  /// original evidence and the exact capture link before retiring the alias.
   Future<int> recoverCompletionAliases() async {
     await _active();
     final rows = await queue.db.rawQuery(
@@ -169,7 +169,8 @@ class NormalCaptureBridge {
           ({
             Map<String, Object?> row,
             NormalObservation observation,
-            Map<String, Object?> reference,
+            Map<String, Object?>? completion,
+            String? superseded,
           })
         >[];
     for (final row in rows) {
@@ -186,12 +187,17 @@ class NormalCaptureBridge {
         scope: scope,
         observation: observation,
       );
-      if (reference == null ||
-          !(reference['receipt_key'] as String).startsWith(
-            'binding_recovery:',
-          )) {
-        continue;
-      }
+      final completion =
+          reference != null &&
+              (reference['receipt_key'] as String).startsWith(
+                'binding_recovery:',
+              )
+          ? reference
+          : null;
+      final superseded = reference == null
+          ? await normalSupersededEventForObservation(state, scope, observation)
+          : null;
+      if (completion == null && superseded == null) continue;
       final loaded = await source.load(observation.sourceId);
       if (loaded.state != RawSnapshotState.ready ||
           loaded.snapshot == null ||
@@ -199,7 +205,12 @@ class NormalCaptureBridge {
           loaded.snapshot!['supplement_sha256'] != observation.supplementSha) {
         continue;
       }
-      prepared.add((row: row, observation: observation, reference: reference));
+      prepared.add((
+        row: row,
+        observation: observation,
+        completion: completion,
+        superseded: superseded,
+      ));
     }
     if (prepared.isEmpty) return 0;
     return _write((tx) async {
@@ -219,15 +230,38 @@ class NormalCaptureBridge {
         }
         final key = '$linkPrefix${latest.eventId}',
             link = await durable.read('$linkPrefix${latest.eventId}');
-        if (link?['queue_item_id'] != p.row['item_id'] ||
-            !await validateNormalCompletionReference(
-              db: tx,
-              state: durable,
-              scope: scope,
-              observation: latest,
-              reference: p.reference,
-            )) {
-          continue;
+        if (link == null || link['queue_item_id'] != p.row['item_id']) continue;
+        final completion = p.completion, superseded = p.superseded;
+        if (completion != null) {
+          if (!await validateNormalCompletionReference(
+            db: tx,
+            state: durable,
+            scope: scope,
+            observation: latest,
+            reference: completion,
+          )) {
+            continue;
+          }
+        } else {
+          final fields = normalCaptureLinkObservationFields(latest);
+          if (superseded == null ||
+              link['scope'] != normalObligationScope(scope) ||
+              fields.entries.any(
+                (field) => v3Hash(link[field.key]) != v3Hash(field.value),
+              ) ||
+              await durable.read(
+                    'intent_item:${v3Hash(queue.scope)}:${p.row['item_id']}',
+                  ) !=
+                  null ||
+              await normalSupersededEventForObservation(
+                    durable,
+                    scope,
+                    latest,
+                  ) !=
+                  superseded ||
+              await validatedV3ServerSuperseded(durable, superseded) == null) {
+            continue;
+          }
         }
         final identity = v3SourceIdentity(
           sourceId: latest.sourceId,
@@ -241,12 +275,21 @@ class NormalCaptureBridge {
           [queue.scope, p.row['item_id'], identity],
         );
         if (changed != 1) continue;
-        await durable.write(completionKey(latest.sourceId), p.reference);
-        await durable.write(key, {
-          ...link!,
-          'completion_key': completionKey(latest.sourceId),
-          'resolved_queue_item_id': p.row['item_id'],
-        });
+        if (completion != null) {
+          await durable.write(completionKey(latest.sourceId), completion);
+          await durable.write(key, {
+            ...link,
+            'completion_key': completionKey(latest.sourceId),
+            'resolved_queue_item_id': p.row['item_id'],
+          });
+        } else {
+          await durable.write(key, {
+            ...normalCaptureLinkObservationFields(latest),
+            'scope': normalObligationScope(scope),
+            'server_superseded_event_id': superseded,
+            'resolved_queue_item_id': p.row['item_id'],
+          });
+        }
         count++;
       }
       return count;
@@ -333,14 +376,15 @@ class NormalCaptureBridge {
             );
             continue;
           }
+          final reuploadRequired = reuploadRequiredSourceKeys.contains(
+            v3SourceKey(observation.sourceId),
+          );
           final complete = await normalCompletionReference(
             db: tx,
             state: durable,
             scope: scope,
             observation: observation,
-            reuploadRequired: reuploadRequiredSourceKeys.contains(
-              v3SourceKey(observation.sourceId),
-            ),
+            reuploadRequired: reuploadRequired,
           );
           final Map<String, Object?> link = {
             ...normalCaptureLinkObservationFields(observation),
@@ -348,9 +392,31 @@ class NormalCaptureBridge {
             if (observation.clientObservationSha != null)
               'client_observation_sha256': observation.clientObservationSha,
           };
+          final superseded = complete != null || reuploadRequired
+              ? null
+              : await normalSupersededEventForObservation(
+                  durable,
+                  scope,
+                  observation,
+                );
           if (complete != null) {
             await durable.write(completionKey(observation.sourceId), complete);
             link['completion_key'] = completionKey(observation.sourceId);
+          } else if (superseded != null) {
+            if (await validatedV3ServerSuperseded(durable, superseded) ==
+                null) {
+              await durable.write('$retryPrefix${observation.eventId}', {
+                'source_id': observation.sourceId,
+                'journal_event_id': observation.eventId,
+                'retries': (row['retries'] as int) + 1,
+                'reason': 'original_ack_unconfirmed',
+                'next_retry_ms': at
+                    .add(const Duration(minutes: 1))
+                    .millisecondsSinceEpoch,
+              });
+              continue;
+            }
+            link['server_superseded_event_id'] = superseded;
           } else {
             if (observation.isCompact && row['ack_status'] == 'quarantined') {
               await _hold(

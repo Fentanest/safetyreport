@@ -701,6 +701,28 @@ void main() {
     },
   );
 
+  test('legacy receipt-less superseded ACK cannot certify stored data', () async {
+    final stored = await seed(1);
+    await target(1, 'stored', ack: true);
+    expect(await legacy.process(stored), 'closed_stored');
+    final prior = await legacy.disposition(stored);
+
+    final pending = await seed(2);
+    await target(2, 'older', ack: true);
+    final ack = (await state.read('ack:older'))!;
+    (ack['results'] as List).single
+      ..['status'] = 'superseded'
+      ..['attested'] = false
+      ..['receipt_id'] = null
+      ..['parse_status'] = 'not_applicable';
+    await state.write('ack:older', ack);
+    expect(await legacy.process(pending), isNot('closed_stored'));
+    expect(await state.entries('receipt:'), isEmpty);
+    await reopen();
+    expect(await legacy.disposition(stored), prior);
+    expect((await LegacyOutbox.summary(store.db, scope.stateScope)).closedStored, 1);
+  });
+
   test(
     'legacy_crosswalk_binds_exact_observation: reject changed journal revision',
     () async {

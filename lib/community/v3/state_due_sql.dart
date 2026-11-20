@@ -1,11 +1,19 @@
 import 'metadata.dart';
 import 'persistence.dart';
 
+// A receipt-less result has no receipt to schedule even if its local evidence
+// is damaged. Only the Dart evidence validator can authorize settlement.
+const _serverSupersededCandidate = '''COALESCE(
+  json_extract(t.value,'\$.disposition')='serverSuperseded'
+  OR (json_extract(t.value,'\$.ack.results[0].status')='superseded'
+    AND json_extract(t.value,'\$.ack.results[0].receipt_id') IS NULL),0)''';
+
 /// Aggregate compact receipt facts in SQLite. Full raw heads never enter Dart
 /// just to decide when a timer should wake. This is not upload authority.
 Future<DateTime?> sqlV3HeadDue(V3State state, DateTime now) async {
   final sql = state as SqlBacked;
-  const heads = '''WITH heads AS (
+  const heads =
+      '''WITH heads AS (
     SELECT json_extract(h.value,'\$.event.event_id') id,
       COALESCE(a.value,json_extract(t.value,'\$.ack')) ack_json,r.value receipt_json,c.key recovery_key
     FROM v3_client_state h
@@ -21,6 +29,7 @@ Future<DateTime?> sqlV3HeadDue(V3State state, DateTime now) async {
       AND COALESCE(json_extract(h.value,'\$.event.metadata.collection_purpose'),'')<>'campaign'
       AND COALESCE(json_extract(t.value,'\$.purpose'),'')<>'campaign'
       AND q.key IS NULL AND s.key IS NULL AND b.key IS NULL
+      AND NOT $_serverSupersededCandidate
       AND NOT COALESCE(json_extract(r.value,'\$._validated')=1 AND json_extract(r.value,'\$.attested')=1 AND json_extract(r.value,'\$.state')='published',0)
       AND NOT COALESCE(json_array_length(COALESCE(a.value,json_extract(t.value,'\$.ack')),'\$.results')=1 AND json_extract(COALESCE(a.value,json_extract(t.value,'\$.ack')),'\$.results[0].status')='rejected',0)
   ) ''';
@@ -70,6 +79,7 @@ Future<DateTime?> sqlV3ReceiptDue(SqlBacked state, DateTime now) async {
     LEFT JOIN v3_client_state s ON s.scope=d.scope AND s.key='superseded:'||substr(d.key,13)
     WHERE d.scope=? AND d.key>='receipt_due:' AND d.key<'receipt_due;'
       AND q.key IS NULL AND s.key IS NULL
+      AND NOT $_serverSupersededCandidate
       AND COALESCE(json_extract(t.value,'\$.purpose'),'')<>'campaign'
       AND COALESCE(json_extract(r.value,'\$._head_namespace'),'') NOT LIKE 'campaign:%'
       AND NOT COALESCE(json_extract(r.value,'\$._validated')=1 AND json_extract(r.value,'\$.attested')=1 AND json_extract(r.value,'\$.state')='published',0)''',
@@ -90,6 +100,7 @@ Future<List<String>> sqlV3ReceiptRepairs(SqlBacked state) async {
     ), evidence AS (
       SELECT i.id,d.key due_key,
         (q.key IS NOT NULL OR s.key IS NOT NULL OR c.key IS NOT NULL
+          OR $_serverSupersededCandidate
           OR COALESCE(json_extract(t.value,'\$.purpose')='campaign',0)
           OR COALESCE(json_extract(r.value,'\$._head_namespace') LIKE 'campaign:%',0)
           OR COALESCE(json_extract(r.value,'\$._validated')=1 AND json_extract(r.value,'\$.attested')=1 AND json_extract(r.value,'\$.state')='published',0)

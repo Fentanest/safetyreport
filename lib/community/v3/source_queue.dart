@@ -204,6 +204,10 @@ Future<String> inspectV3QueueSettlementReadOnly({
       return 'not_durable';
     }
   }
+  if (item.kind == 'serverSuperseded' &&
+      !await matchesV3ServerSupersededSettlement(state, item)) {
+    return 'not_durable';
+  }
   final rows = await db.query(
     'v3_source_queue',
     where: 'scope=? AND item_id=?',
@@ -214,7 +218,8 @@ Future<String> inspectV3QueueSettlementReadOnly({
   }
   final row = rows.single;
   if (row['identity'] != item.identity ||
-      row['source_id'] != item.observation.sourceId) {
+      row['source_id'] != item.observation.sourceId ||
+      (item.kind == 'serverSuperseded' && row['source_state'] != 'ready')) {
     return 'observation_changed';
   }
   if (row['delivery'] != 'pending') {

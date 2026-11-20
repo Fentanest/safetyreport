@@ -11,6 +11,7 @@ import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/upload.dart';
+import 'package:safetyreport/community/v3/wire.dart';
 import 'upload_test.dart' as f;
 import 'resume_review_regression_test.dart' as evidence;
 
@@ -52,6 +53,7 @@ void main() {
   late DateTime now;
   late List<Map<String, Object?>> wire;
   bool valid = true, cancelAfterSend = false, rejectOnce = false, mixed = false;
+  void Function(Map row)? reviseAck;
   Future<void> Function()? duringToken;
   late SliceSendBudget budget;
   int sequences = 0, forcedBearerRefreshes = 0;
@@ -60,7 +62,8 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('normal-http-resume-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/normal.db'}.scope',
+    store = await CommunityStore.open(
+      scopeRoot: '${'${dir.path}/normal.db'}.scope',
       path: '${dir.path}/normal.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -82,6 +85,7 @@ void main() {
     wire = [];
     valid = true;
     cancelAfterSend = rejectOnce = mixed = false;
+    reviseAck = null;
     duringToken = null;
     sequences = forcedBearerRefreshes = 0;
     first401Code = 'needs_auth';
@@ -93,7 +97,8 @@ void main() {
   });
   Future<void> reopen() async {
     await CommunityStore.closeForTest(store.path);
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/normal.db'}.scope',
+    store = await CommunityStore.open(
+      scopeRoot: '${'${dir.path}/normal.db'}.scope',
       path: '${dir.path}/normal.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -124,6 +129,7 @@ void main() {
     List<Map<String, Object?>> inputs, {
     int maxTotal = 4,
     List<V3QueueObservation> observations = const [],
+    Map<String, Object?>? binding,
   }) async {
     budget = SliceSendBudget(
       maxRequests: maxTotal,
@@ -149,6 +155,7 @@ void main() {
         body,
         compressed: !receipts,
       );
+      if (!receipts) reviseAck?.call((result['results'] as List).single as Map);
       if (mixed && receipts) {
         for (final row in result['results'] as List) {
           final event = server.originals[(row as Map)['event_id']]!;
@@ -194,26 +201,37 @@ void main() {
         version: '2.7.6',
         trigger: 'realtime',
         datasetKey: 'a' * 64,
-        binding: evidence.binding,
+        binding: binding ?? evidence.binding,
       );
     } finally {
       client.close();
     }
   }
 
+  void supersede(Map row) {
+    row['status'] = 'superseded';
+    row['attested'] = false;
+    row['receipt_id'] = null;
+    row['parse_status'] = 'not_applicable';
+  }
+
+  List<V3QueueObservation> queueObservations(
+    List<Map<String, Object?>> pending,
+  ) => pending
+      .map(
+        (row) => V3QueueObservation(
+          scope: queue.scope,
+          itemId: row['item_id'] as String,
+          identity: row['identity'] as String,
+          sourceId: row['source_id'] as String,
+          state: 'ready',
+        ),
+      )
+      .toList();
+
   Future<void> queued({int maxTotal = 4}) async {
     final pending = await queue.pending(limit: 20);
-    final obs = pending
-        .map(
-          (row) => V3QueueObservation(
-            scope: queue.scope,
-            itemId: row['item_id'] as String,
-            identity: row['identity'] as String,
-            sourceId: row['source_id'] as String,
-            state: 'ready',
-          ),
-        )
-        .toList();
+    final obs = queueObservations(pending);
     final before = wire.length;
     try {
       final result = await run(
@@ -228,6 +246,365 @@ void main() {
     expect(wire.length - before, lessThanOrEqualTo(maxTotal));
     expect(budget.committed + budget.controlCommitted, wire.length - before);
     expect(budget.outstanding, 0);
+  }
+
+  test(
+    'server superseded closes the exact original without saving a receipt',
+    () async {
+      final input = f.input('older');
+      await seedQueue([input]);
+      reviseAck = supersede;
+      final observations = queueObservations(await queue.pending(limit: 20));
+      final result = await run([input], observations: observations);
+      expect(result['superseded'], 1);
+      for (final key in [
+        'sent',
+        'acked',
+        'waiting',
+        'published',
+        'not_public',
+        'quarantined',
+      ]) {
+        expect(result[key], 0, reason: key);
+      }
+      final id = result.settlements.single.eventId;
+      expect(result.settlements.single.kind, 'serverSuperseded');
+      expect(
+        (await state.read('ack:$id'))!['request_id'],
+        server.sent.single['request_id'],
+      );
+      expect(await state.read('batch:$id'), isNull);
+      expect(await state.entries('receipt_due:'), isEmpty);
+      expect(server.receiptCalls, 0);
+
+      // Simulate a stop after the uploader commits and before the queue CAS.
+      await reopen();
+      now = now.add(const Duration(minutes: 16));
+      await state.write('receipt_due:$id', {'ms': now.millisecondsSinceEpoch});
+      final memory = f.Memory();
+      for (final row in (await state.entries('')).entries) {
+        await memory.write(row.key, row.value);
+      }
+      expect(await v3NextDue(state, now: now), isNull);
+      expect(await v3NextDue(memory, now: now), isNull);
+      final resumed = await run([input], observations: observations);
+      expect(resumed.settlements.single.kind, 'serverSuperseded');
+      await queue.acknowledgeSettlements(resumed.settlements, state: state);
+      expect(await queue.pending(limit: 20), isEmpty);
+      expect(server.sent, hasLength(1));
+      expect(server.receiptCalls, 0);
+      expect(await state.entries('receipt_due:'), isEmpty);
+    },
+  );
+
+  test(
+    'cached original superseded ACK finalizes across a binding change without HTTP',
+    () async {
+      final input = f.input('old-binding');
+      await seedQueue([input]);
+      final observations = queueObservations(await queue.pending(limit: 20));
+      accessToken = null;
+      await expectLater(
+        run([input], observations: observations),
+        throwsA(isA<V3Failure>()),
+      );
+      expect(wire, isEmpty);
+      final batch = (await state.entries('batch:')).values.single;
+      final event = (batch['events'] as List).single as Map;
+      final id = event['event_id'];
+      final ack = await server.post(
+        'community-ingest-v3',
+        batch,
+        compressed: true,
+      );
+      supersede((ack['results'] as List).single as Map);
+      await state.write('ack:$id', ack);
+      await state.remove('head:old-binding');
+      await reopen();
+      accessToken = 'synthetic';
+      now = now.add(const Duration(minutes: 16));
+      final result = await run(
+        [input],
+        observations: observations,
+        binding: {...evidence.binding, 'writer_epoch': 2},
+      );
+      expect(result['superseded'], 1);
+      expect(result['acked'], 0);
+      expect(wire, isEmpty);
+      expect(await state.read('ack:$id'), ack);
+      expect(await state.read('batch:$id'), isNull);
+      expect(
+        await queue.acknowledgeSettlements(result.settlements, state: state),
+        {observations.single.itemId: 'acknowledged'},
+      );
+    },
+  );
+
+  test(
+    'original body replay closes with saved ACK; bad local ACK cannot consume the queue',
+    () async {
+      final input = f.input('replay');
+      await seedQueue([input]);
+      final observations = queueObservations(await queue.pending(limit: 20));
+      accessToken = null;
+      await expectLater(
+        run([input], observations: observations),
+        throwsA(isA<V3Failure>()),
+      );
+      final batch = (await state.entries('batch:')).values.single;
+      accessToken = 'synthetic';
+      now = now.add(const Duration(minutes: 16));
+      reviseAck = supersede;
+      final result = await run([input], observations: observations);
+      expect(result['superseded'], 1);
+      expect(server.sent.single, batch);
+      final id = result.settlements.single.eventId;
+      final original = (await state.read('ack:$id'))!;
+      await state.remove('ack:$id');
+      await reopen();
+      expect(
+        await queue.acknowledgeSettlements(result.settlements, state: state),
+        {observations.single.itemId: 'not_durable'},
+      );
+      final held = await run([input], observations: observations);
+      expect(held.settlements, isEmpty);
+      expect(held['waiting'], 1);
+      expect(server.sent, hasLength(1));
+      expect(server.receiptCalls, 0);
+      await state.write('ack:$id', original);
+      expect(
+        await queue.acknowledgeSettlements(result.settlements, state: state),
+        {observations.single.itemId: 'acknowledged'},
+      );
+    },
+  );
+
+  test(
+    'mixed run counts only the real stored ACK and keeps a separate waiting request',
+    () async {
+      final old = f.input('mixed-old');
+      final saved = f.input('mixed-stored');
+      final wait = f.input('mixed-wait');
+      final inputs = [old, saved, wait];
+      reviseAck = (row) {
+        final source = server.originals[row['event_id']]!['source_report_id'];
+        if (source == 'mixed-old') supersede(row);
+        if (source == 'mixed-wait') row['status'] = 'future_status';
+      };
+      await seedQueue(inputs);
+      final result = await run(
+        inputs,
+        maxTotal: 6,
+        observations: queueObservations(await queue.pending(limit: 20)),
+      );
+      expect(result['sent'], 1);
+      expect(result['acked'], 1);
+      expect(result['published'], 1);
+      expect(result['not_public'], 0);
+      expect(result['superseded'], 1);
+      expect(result['waiting'], 1);
+      expect(server.sent, hasLength(3));
+      expect(server.receiptBatchSizes, [1]);
+      await queue.acknowledgeSettlements(result.settlements, state: state);
+      expect(
+        (await queue.pending(limit: 20)).single['source_id'],
+        'mixed-wait',
+      );
+    },
+  );
+
+  test('multi-row ACK binds every event and rejects duplicate rows', () async {
+    await run([f.input('wire-one'), f.input('wire-two')], maxTotal: 6);
+    final one = server.sent.first;
+    final two = server.sent.last;
+    final body = {
+      ...one,
+      'events': [
+        (one['events'] as List).single,
+        (two['events'] as List).single,
+      ],
+    };
+    final events = body['events'] as List;
+    final digest = v3HashForRequest(body);
+    Map<String, Object?> row(Map e) => {
+      'event_id': e['event_id'],
+      'status': 'superseded',
+      'durable': true,
+      'attested': false,
+      'receipt_id': null,
+      'parse_status': 'not_applicable',
+      'publication_status': 'pending',
+      'not_public_reason': null,
+      'content': server.content(e, false),
+    };
+    final first = row(events[0] as Map), second = row(events[1] as Map);
+    final response = <String, Object?>{
+      'protocol': 3,
+      'request_id': body['request_id'],
+      'request_digest': digest,
+      'dataset_revision': '1',
+      'eligibility_revision': '1',
+      'challenge': null,
+      'results': [first, second],
+    };
+    expect(() => validateV3Ack(response, body, digest), returnsNormally);
+    expect(
+      () => validateV3Ack(
+        {
+          ...response,
+          'results': [first, first],
+        },
+        body,
+        digest,
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => validateV3Ack({...response, 'protocol': 3.0}, body, digest),
+      throwsFormatException,
+    );
+    expect(
+      () => validateV3Ack(
+        {...response, 'request_digest': '0' * 64},
+        body,
+        digest,
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test(
+    'an unrelated UUID or mutable head does not inherit the original queue disposition',
+    () async {
+      final input = f.input('wrong-uuid');
+      await seedQueue([input]);
+      reviseAck = supersede;
+      final observations = queueObservations(await queue.pending(limit: 20));
+      final original = await run([input], observations: observations);
+      final witness = original.settlements.single;
+      final unrelated = V3QueueObservation(
+        scope: witness.scope,
+        itemId: 'unrelated-uuid',
+        identity: witness.identity,
+        sourceId: witness.observation.sourceId,
+        state: 'ready',
+      );
+      final rejected = await run([input], observations: [unrelated]);
+      expect(rejected.settlements, isEmpty);
+      expect(wire, hasLength(1));
+      final head = (await state.read('head:wrong-uuid'))!;
+      final originalEvent = head['event'] as Map;
+      await state.write('head:wrong-uuid', {
+        ...head,
+        'event': {...originalEvent, 'event_id': 'replacement'},
+      });
+      await state.remove('ack:${witness.eventId}');
+      final wrongHead = await run([input], observations: observations);
+      expect(wrongHead.settlements, isEmpty);
+      expect(wrongHead['superseded'], 0);
+      expect(await state.read('ack:replacement'), isNull);
+    },
+  );
+
+  for (final conflict in [false, true]) {
+    test(
+      'old ack_batch_mismatch quarantine reclassifies only exact evidence; conflict=$conflict',
+      () async {
+        final input = f.input('quarantine');
+        await seedQueue([input]);
+        final observations = queueObservations(await queue.pending(limit: 20));
+        accessToken = null;
+        await expectLater(
+          run([input], observations: observations),
+          throwsA(isA<V3Failure>()),
+        );
+        final body = (await state.entries('batch:')).values.single;
+        final e = (body['events'] as List).single as Map;
+        final id = e['event_id'] as String;
+        final witness = (await state.read('observation:$id'))!;
+        final ack = await server.post(
+          'community-ingest-v3',
+          body,
+          compressed: true,
+        );
+        supersede((ack['results'] as List).single as Map);
+        Future<void> quarantine(
+          String eventId,
+          String reason, {
+          bool original = false,
+        }) => quarantineEntry(
+          state,
+          keyId: eventId,
+          body: original ? body : null,
+          cachedAck: original ? ack : null,
+          reason: reason,
+          sourceReportId: e['source_report_id'] as String,
+          rawSha256: (e['raw'] as Map)['sha256'],
+          supplementSha256: e['supplement_sha256'],
+          connectionId: body['connection_id'],
+          consentGrantId: body['consent_grant_id'],
+          writerEpoch: body['writer_epoch'],
+          observation: witness,
+        );
+        await quarantine(id, 'ack_batch_mismatch', original: true);
+        await quarantine('other-member', 'other_reason');
+        final guards = (await state.entries('qguard:')).keys.single;
+        final marker = await state.read('quarantined:$id');
+        if (conflict) {
+          await state.write('receipt:$id', {'receipt_id': 'real-receipt'});
+        }
+        await reopen();
+        accessToken = 'synthetic';
+        now = now.add(const Duration(minutes: 16));
+        final result = await run([input], observations: observations);
+        expect(result['superseded'], conflict ? 0 : 1);
+        expect(result['acked'], 0);
+        expect(server.receiptCalls, 0);
+        expect(wire, isEmpty);
+        expect(await state.read('qbatch:$id'), body);
+        expect(await state.read('qack:$id'), ack);
+        expect(await state.read('quarantined:$id'), marker);
+        if (!conflict) {
+          await queue.acknowledgeSettlements(result.settlements, state: state);
+          expect(await queue.pending(limit: 20), isEmpty);
+          expect(await state.read('batch:$id'), isNull);
+        }
+        await reopen();
+        await run([], maxTotal: 1);
+        expect(
+          (await v3UnresolvedIntents(state, guards)).keys,
+          unorderedEquals([if (conflict) id, 'other-member']),
+        );
+      },
+    );
+  }
+
+  for (final invalid in <String, void Function(Map)>{
+    'missing receipt key': (row) => row.remove('receipt_id'),
+    'missing public reason': (row) => row.remove('not_public_reason'),
+    'wrong revision': (row) =>
+        (row['content'] as Map)['content_revision'] = 100,
+    'unrelated raw': (row) => (row['content'] as Map)['raw_sha256'] = 'f' * 64,
+    'mixed boolean': (row) => row['attested'] = 0,
+    'contradictory error': (row) =>
+        row['error'] = {'code': 'ownership_excluded'},
+    'stored with null receipt': (row) => row['status'] = 'stored',
+  }.entries) {
+    test(
+      'invalid superseded fixture remains quarantined: ${invalid.key}',
+      () async {
+        reviseAck = (row) {
+          supersede(row);
+          invalid.value(row);
+        };
+        final result = await run([f.input('invalid')]);
+        expect(result['quarantined'], 1);
+        expect(result['superseded'], 0);
+        expect(result['acked'], 0);
+        expect(await state.entries('tracking:'), isEmpty);
+        expect(server.receiptCalls, 0);
+      },
+    );
   }
 
   Future<void> bounded(

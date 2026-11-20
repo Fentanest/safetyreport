@@ -168,6 +168,17 @@ Future<SignedV3Batch> signV3Batch(
   return SignedV3Batch(result, sha256.convert(signed).toString(), compressed);
 }
 
+/// Receipt lookup cannot recover a receipt for this result family. This shape
+/// alone does not establish a valid ACK or authorize queue settlement.
+bool v3SupersededWithoutReceipt(Map row) =>
+    row['status'] == 'superseded' && row['receipt_id'] == null;
+
+Map? v3SingleAckRow(Map? ack) {
+  final rows = ack?['results'];
+  if (rows is! List || rows.length != 1 || rows.single is! Map) return null;
+  return rows.single as Map;
+}
+
 /// Bind every row to both event identity and exact content before durable ACK.
 void validateV3Ack(
   Map<String, Object?> response,
@@ -185,11 +196,12 @@ void validateV3Ack(
       !response.containsKey('challenge')) {
     throw const FormatException('ack_conflict');
   }
-  final events = {
-    for (final e in request['events'] as List) (e as Map)['event_id']: e,
-  };
+  final original = request['events'] as List;
+  final events = {for (final e in original) (e as Map)['event_id']: e};
   final rows = response['results'] as List;
-  if (rows.length != events.length) throw const FormatException('ack_conflict');
+  if (rows.length != events.length || events.length != original.length) {
+    throw const FormatException('ack_conflict');
+  }
   final seen = <Object?>{};
   for (final value in rows) {
     if (value is! Map ||
@@ -227,14 +239,28 @@ void validateV3Ack(
     }
     if (status != 'rejected' && (known || value['content'] != null)) {
       final e = events[value['event_id']] as Map, c = value['content'];
+      final noReceipt = v3SupersededWithoutReceipt(value);
       if (value['durable'] != true ||
-          value['receipt_id'] is! String ||
+          (!noReceipt && value['receipt_id'] is! String) ||
           c is! Map ||
           c['source_report_key'] !=
               v3SourceKey(e['source_report_id'] as String) ||
           c['raw_sha256'] != (e['raw'] as Map)['sha256'] ||
           c['supplement_sha256'] != e['supplement_sha256'] ||
           c['content_revision'] is! int) {
+        throw const FormatException('ack_conflict');
+      }
+      if (noReceipt &&
+          (response['protocol'] is! int ||
+              response.containsKey('error') ||
+              value.containsKey('error') ||
+              !value.containsKey('receipt_id') ||
+              value['attested'] != false ||
+              value['parse_status'] != 'not_applicable' ||
+              value['publication_status'] != 'pending' ||
+              value['not_public_reason'] != null ||
+              e['source_revision'] is! int ||
+              c['content_revision'] != e['source_revision'])) {
         throw const FormatException('ack_conflict');
       }
     }

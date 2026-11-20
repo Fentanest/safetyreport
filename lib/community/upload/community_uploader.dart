@@ -123,6 +123,7 @@ const Set<String> _recordedWithoutRequests = {
   'blocked_gate',
   'writer_superseded',
   'ownership_blocked',
+  'server_superseded',
   'failed',
 };
 const Set<String> _rerunTriggers = {
@@ -836,7 +837,7 @@ class CommunityUploader {
                 }),
             result: (r) => r.result == 'failed'
                 ? WorkResult.failed
-                : ['sent', 'no_pending'].contains(r.result)
+                : ['sent', 'no_pending', 'server_superseded'].contains(r.result)
                 ? WorkResult.completed
                 : WorkResult.deferred,
             counts: (r) => WorkCounts(
@@ -1508,6 +1509,8 @@ ORDER BY rl.source_report_id
         }
         counts['sent'] = outcome['sent']!;
         counts['acked'] = outcome['acked']!;
+        final superseded = outcome['superseded'] ?? 0;
+        if (superseded > 0) counts['superseded'] = superseded;
         counts['blocked'] = outcome['blocked']!;
         counts['receipt_waiting'] = outcome['waiting']!;
         counts['published'] = outcome['published']!;
@@ -1533,7 +1536,8 @@ ORDER BY rl.source_report_id
           }),
         );
         _progress(
-          '서버가 받은 ${outcome['acked']}건 · 저장 확인 중 ${outcome['waiting']}건 · 지도에 나옴 ${outcome['published']}건 · 지도에 안 나옴 ${outcome['not_public']}건',
+          '서버가 받은 ${outcome['acked']}건 · 저장 확인 중 ${outcome['waiting']}건 · 지도에 나옴 ${outcome['published']}건 · 지도에 안 나옴 ${outcome['not_public']}건'
+          '${superseded > 0 ? ' · 더 최신 자료가 있어 건너뜀 $superseded건' : ''}',
         );
         if (outcome['ownership_blocked'] == 1) {
           state.errorCode = 'ownership_blocked';
@@ -1542,6 +1546,8 @@ ORDER BY rl.source_report_id
         return await finish(
           outcome['waiting']! > 0 || outcome['blocked']! > 0
               ? 'partial'
+              : outcome['acked'] == 0 && superseded > 0
+              ? 'server_superseded'
               : 'sent',
           madeV3Progress: outcome['acked']! > 0,
         );
@@ -3003,11 +3009,13 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
         'contributor_fingerprint': fingerprint,
         'started_at': started,
         'finished_at': isoUtc(_now()),
-        // The on-disk upload_runs vocabulary already stores gate holds.
-        // Keep the specific ownership reason alongside that existing result.
-        'result': result.result == 'ownership_blocked'
-            ? 'blocked_gate'
-            : result.result,
+        // Keep the on-disk run vocabulary and preserve the disposition in
+        // error_code or counts_json.
+        'result': switch (result.result) {
+          'ownership_blocked' => 'blocked_gate',
+          'server_superseded' => 'no_change',
+          _ => result.result,
+        },
         'counts_json': jsonEncode(result.counts),
         'request_ids': jsonEncode(result.requestIds),
         'error_code': result.errorCode,

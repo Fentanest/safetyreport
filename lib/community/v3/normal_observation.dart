@@ -142,6 +142,65 @@ const _journalRawSha = "json_extract($_journalRaw,'\$.raw.sha256')";
 const _journalSupplementSha =
     "json_extract($_journalRaw,'\$.supplement_sha256')";
 
+/// Correlate an exact observation with its original receipt-less result.
+/// The current head is only an index. Callers changing a queue or capture
+/// link still need validatedV3ServerSuperseded and the original full ACK.
+Future<String?> normalSupersededEventForObservation(
+  V3State state,
+  ShareUploadScope scope,
+  NormalObservation observation, {
+  String? originalEventId,
+}) async {
+  final head = originalEventId == null
+      ? await state.read('head:${observation.sourceId}')
+      : null;
+  final headEvent = head?['event'];
+  final id =
+      originalEventId ?? (headEvent is Map ? headEvent['event_id'] : null);
+  if (id is! String) return null;
+  if (originalEventId == null &&
+      (headEvent is! Map ||
+          headEvent['source_report_id'] != observation.sourceId ||
+          (headEvent['raw'] as Map?)?['sha256'] != observation.rawSha ||
+          headEvent['supplement_sha256'] != observation.supplementSha ||
+          headEvent['source_revision'] != head?['revision'] ||
+          (await state.read('rev:${observation.sourceId}'))?['max'] !=
+              head?['revision'])) {
+    return null;
+  }
+  final tracking = await state.read('tracking:$id');
+  final binding = tracking?['binding'];
+  if (!v3ServerSupersededTrackingCandidate(tracking) ||
+      tracking?['event_id'] != id ||
+      tracking?['account_id'] != scope.ownerId ||
+      tracking?['dataset_key'] != scope.datasetKey ||
+      tracking?['purpose'] != 'upload' ||
+      tracking?['head_namespace'] != '' ||
+      binding is! Map ||
+      binding['consent_grant_id'] != scope.consentGrantId) {
+    return null;
+  }
+  final witness = await state.read('observation:$id');
+  final original = tracking?['event'];
+  if (witness == null ||
+      original is! Map ||
+      original['event_id'] != id ||
+      original['source_report_id'] != observation.sourceId ||
+      original['source_revision'] != witness['source_revision'] ||
+      originalEventId == null &&
+          original['source_revision'] != head?['revision'] ||
+      (original['raw'] as Map?)?['sha256'] != observation.rawSha ||
+      original['supplement_sha256'] != observation.supplementSha ||
+      !_matchesClientObservation(observation, original) ||
+      witness['journal_event_id'] != observation.eventId ||
+      witness['journal_revision'] != observation.revision ||
+      witness['raw_sha256'] != observation.rawSha ||
+      witness['supplement_sha256'] != observation.supplementSha) {
+    return null;
+  }
+  return id;
+}
+
 const normalObservationColumns =
     '''j.event_id,j.source_report_id,j.source_revision,
   j.captured_at,j.capture_trigger,j.payload_sha256,j.connection_id,j.consent_grant_id,j.writer_epoch,

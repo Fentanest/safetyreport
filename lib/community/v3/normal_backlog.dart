@@ -128,11 +128,21 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         final pointer = await state.read(
           'completion_ref:${normalObligationScope(scope)}:${v3SourceKey(row['source_report_id'] as String)}',
         );
-        if (pointer != null &&
-            pointer['journal_event_id'] == row['event_id'] &&
-            pointer['journal_revision'] == row['source_revision'] &&
-            pointer['raw_sha256'] == row['raw_sha256'] &&
-            pointer['supplement_sha256'] == row['supplement_sha256']) {
+        if ((pointer != null &&
+                pointer['journal_event_id'] == row['event_id'] &&
+                pointer['journal_revision'] == row['source_revision'] &&
+                pointer['raw_sha256'] == row['raw_sha256'] &&
+                pointer['supplement_sha256'] == row['supplement_sha256']) ||
+            (row['raw_sha256'] is String &&
+                row['supplement_sha256'] is String &&
+                row['raw_fetched_at'] is String &&
+                row['raw_source'] is String &&
+                await normalSupersededEventForObservation(
+                      state,
+                      scope,
+                      NormalObservation.fromRow(row),
+                    ) !=
+                    null)) {
           // The exact current observation once referenced evidence which can
           // no longer be validated. Keep K and expose confirmation required;
           // an obsolete pointer for a newer observation is just ordinary K.

@@ -82,6 +82,87 @@ Map<String, Object?> compactV3Ack(Map source) => {
   ],
 };
 
+bool v3SupersededAckCandidate(Map? ack) {
+  final row = v3SingleAckRow(ack);
+  return row != null && v3SupersededWithoutReceipt(row);
+}
+
+bool v3ServerSupersededTrackingCandidate(Map? tracking) {
+  final ack = tracking?['ack'];
+  return tracking?['disposition'] == 'serverSuperseded' ||
+      ack is Map && v3SupersededAckCandidate(ack);
+}
+
+/// Revalidate the original response against its immutable tracking projection.
+/// A compact ACK, mutable head or settlement alone cannot prove termination.
+Future<Map<String, Object?>?> validatedV3ServerSuperseded(
+  V3State state,
+  String id, {
+  Map<String, Object?>? tracking,
+}) async {
+  tracking ??= await state.read('tracking:$id');
+  final compact = tracking?['ack'], event = tracking?['event'];
+  final requestId = tracking?['request_id'],
+      digest = tracking?['request_digest'];
+  final binding = tracking?['binding'];
+  if (tracking?['event_id'] != id ||
+      tracking?['purpose'] != 'upload' ||
+      tracking?['head_namespace'] != '' ||
+      tracking?['account_id'] is! String ||
+      tracking?['dataset_key'] is! String ||
+      binding is! Map ||
+      binding['connection_id'] is! String ||
+      binding['consent_grant_id'] is! String ||
+      binding['writer_epoch'] is! int ||
+      requestId is! String ||
+      digest is! String ||
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest) ||
+      event is! Map ||
+      event['event_id'] != id ||
+      event['source_report_id'] is! String ||
+      event['raw'] is! Map ||
+      compact is! Map ||
+      !v3SupersededAckCandidate(compact)) {
+    return null;
+  }
+  final ack = await state.read('ack:$id');
+  if (ack == null ||
+      !v3SupersededAckCandidate(ack) ||
+      await state.read('batch:$id') != null ||
+      await state.read('receipt:$id') != null ||
+      await state.read('superseded:$id') != null ||
+      await state.read('repair:$id') != null) {
+    return null;
+  }
+  try {
+    validateV3Ack(ack, {
+      'request_id': requestId,
+      'events': [event],
+    }, digest);
+    if (v3Hash(compactV3Ack(ack)) != v3Hash(compact)) return null;
+    final quarantine = await state.read('quarantined:$id');
+    if (quarantine != null) {
+      final original = await state.read('qbatch:$id');
+      final originalAck = await state.read('qack:$id');
+      if (quarantine['reason'] != 'ack_batch_mismatch' ||
+          quarantine['request_id'] != requestId ||
+          quarantine['ack_request_id'] != requestId ||
+          v3Hash(quarantine['observation']) !=
+              v3Hash(tracking?['observation']) ||
+          original == null ||
+          original['request_id'] != requestId ||
+          v3HashForRequest(original) != digest ||
+          originalAck == null ||
+          v3Hash(originalAck) != v3Hash(ack)) {
+        return null;
+      }
+    }
+    return tracking;
+  } on FormatException {
+    return null;
+  }
+}
+
 /// Report receipts disclose only the ordinary policy/quality reason. The
 /// account-wide ownership control is the separate, authenticated hold signal.
 /// Compatibility sanitisation does not rewrite immutable ACK evidence.
