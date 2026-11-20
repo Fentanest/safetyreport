@@ -1,0 +1,1 @@
+{"error":{"code":"ownership_blocked","message":"공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.","request_id":"4f503c82-fd41-413a-b7b3-c04892e0d7af","retryable":false},"account_upload":{"state":"blocked","reason":"ownership_conflict","revision":"1","blocked_at":"2026-11-20T17:07:07.819000Z","inquiry_id":"OB1-6D2J6HSUHCR2ZL4CTX4NXHUULA"}}

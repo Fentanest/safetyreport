@@ -5,6 +5,7 @@ import '../community_store.dart' show newUuidV4;
 import 'wire.dart';
 import 'persistence.dart';
 import 'settlement.dart';
+import 'ownership_pending.dart';
 
 /// Queue observation namespace, separate from the stable grant job identity.
 /// Authentication session refresh changes neither; connection/epoch changes
@@ -241,7 +242,15 @@ class V3SourceQueue {
     this.scope, {
     required this.current,
     this.writeExecutor,
+    this.ownershipStateScope,
   });
+  final String? ownershipStateScope;
+  String get _actionableOwnership => ownershipStateScope == null
+      ? ''
+      : v3OwnershipQueueFilter('v3_source_queue');
+  List<String> get _ownershipArgs => ownershipStateScope == null
+      ? const []
+      : v3OwnershipQueueArgs(ownershipStateScope!, scope);
   final V3WriteExecutor? writeExecutor;
   Future<T> _atomic<T>(Future<T> Function(Transaction) action) {
     Future<T> apply(Transaction tx) async {
@@ -396,8 +405,8 @@ class V3SourceQueue {
     ) => db.query(
       'v3_source_queue',
       where:
-          "scope=? AND delivery='pending' AND $kind AND (next_retry_ms IS NULL OR next_retry_ms<=?)",
-      whereArgs: [scope, nowMs],
+          "scope=? AND delivery='pending' AND $kind AND (next_retry_ms IS NULL OR next_retry_ms<=?)$_actionableOwnership",
+      whereArgs: [scope, nowMs, ..._ownershipArgs],
       orderBy: order,
       limit: 100,
     );
@@ -423,8 +432,8 @@ class V3SourceQueue {
 
   Future<int> historicalActionableCount(int nowMs) async =>
       (await db.rawQuery(
-            "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND priority=0 AND delivery='pending' AND (next_retry_ms IS NULL OR next_retry_ms<=?)",
-            [scope, nowMs],
+            "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND priority=0 AND delivery='pending' AND (next_retry_ms IS NULL OR next_retry_ms<=?)$_actionableOwnership",
+            [scope, nowMs, ..._ownershipArgs],
           )).single['n']
           as int;
 
@@ -439,11 +448,14 @@ class V3SourceQueue {
     // 지나야 다시 보인다(1일 간격 재시도).
     final extra = actionableNowMs == null
         ? ''
-        : ' AND (next_retry_ms IS NULL OR next_retry_ms<=$actionableNowMs)';
+        : ' AND (next_retry_ms IS NULL OR next_retry_ms<=?)$_actionableOwnership';
     return db.query(
       'v3_source_queue',
       where: "scope=? AND delivery='pending'$extra",
-      whereArgs: [scope],
+      whereArgs: [
+        scope,
+        if (actionableNowMs != null) ...[actionableNowMs, ..._ownershipArgs],
+      ],
       orderBy: 'priority DESC,position',
       limit: limit,
       offset: offset,
@@ -464,8 +476,8 @@ class V3SourceQueue {
   Future<int> pendingActionableCount(int nowMs) async {
     final rows = await db.rawQuery(
       "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND delivery='pending'"
-      ' AND (next_retry_ms IS NULL OR next_retry_ms<=?)',
-      [scope, nowMs],
+      ' AND (next_retry_ms IS NULL OR next_retry_ms<=?)$_actionableOwnership',
+      [scope, nowMs, ..._ownershipArgs],
     );
     return (rows.single['n'] as int?) ?? 0;
   }

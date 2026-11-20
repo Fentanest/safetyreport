@@ -137,12 +137,18 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
                 row['supplement_sha256'] is String &&
                 row['raw_fetched_at'] is String &&
                 row['raw_source'] is String &&
-                await normalSupersededEventForObservation(
-                      state,
-                      scope,
-                      NormalObservation.fromRow(row),
-                    ) !=
-                    null)) {
+                (await normalSupersededEventForObservation(
+                          state,
+                          scope,
+                          NormalObservation.fromRow(row),
+                        ) !=
+                        null ||
+                    await normalOwnershipHoldForObservation(
+                          state,
+                          scope,
+                          NormalObservation.fromRow(row),
+                        ) !=
+                        null))) {
           // The exact current observation once referenced evidence which can
           // no longer be validated. Keep K and expose confirmation required;
           // an obsolete pointer for a newer observation is just ordinary K.

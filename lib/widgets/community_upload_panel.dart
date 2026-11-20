@@ -51,6 +51,7 @@ class CommunityPanelData {
     this.pending = 0,
     this.countsAreReports = true,
     this.blocked = 0,
+    this.storageUnconfirmed = 0,
     this.blockedReasons = const {},
     this.deadLetter = 0,
     this.lastResult,
@@ -80,6 +81,7 @@ class CommunityPanelData {
   final int pending;
   final bool countsAreReports;
   final int blocked;
+  final int storageUnconfirmed;
   final Map<String, int> blockedReasons;
   final int deadLetter;
   final String? lastResult;
@@ -139,6 +141,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       pending: status.pending,
       countsAreReports: status.countsAreReports,
       blocked: status.blocked,
+      storageUnconfirmed: status.storageUnconfirmed,
       blockedReasons: status.blockedReasons,
       deadLetter: status.deadLetter,
       lastResult: status.lastResult,
@@ -192,6 +195,10 @@ String uploadRunMessage(UploadRunResult result) {
   final superseded = result.counts['superseded'] ?? 0;
   if (superseded > 0 && result.result != 'server_superseded') {
     text += ' · 더 최신 자료가 있어 $superseded건을 건너뛰었어요';
+  }
+  final unconfirmed = result.counts['ownership_unconfirmed'] ?? 0;
+  if (unconfirmed > 0 && !const {'ownership_unconfirmed', 'ownership_blocked'}.contains(result.result)) {
+    text += ' · 저장 여부 확인 필요 $unconfirmed건';
   }
   if (result.result == 'cooldown' && result.nextAttemptAt != null) {
     text += ' (${kstLabel(result.nextAttemptAt)}까지)';
@@ -520,6 +527,8 @@ String runMessage(String result) {
       return '다른 공유가 진행 중이에요';
     case 'ownership_blocked':
       return '공유가 보류됐어요. 운영자에게 문의해 주세요.';
+    case 'ownership_unconfirmed':
+      return '저장 여부 확인 필요';
     case 'writer_superseded':
       return '다른 휴대폰에서 공유 중이라 멈췄어요';
     case 'blocked_gate':
@@ -707,7 +716,9 @@ class CommunityUploadPanel extends StatelessWidget {
     return [
       '보내기 대기 ${data.pending}건',
       if (progress.isNotEmpty) progress,
-      if (_needsCheck > 0) '확인이 필요한 신고 $_needsCheck건',
+      if (data.storageUnconfirmed > 0) '저장 여부 확인 필요 ${data.storageUnconfirmed}건',
+      if (_needsCheck > data.storageUnconfirmed)
+        '확인이 필요한 신고 ${_needsCheck - data.storageUnconfirmed}건',
       if (_needsCheck > 0) '신고는 휴대폰에 그대로 있어요. 문제가 계속되면 설정에서 문의해 주세요.',
       if (data.unreadSources > 0) '휴대폰에서 내용을 읽지 못한 신고가 있어요',
       if (data.authRequired > 0) '로그인이 필요한 신고 ${data.authRequired}건',

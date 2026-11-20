@@ -14,6 +14,7 @@ import 'settlement.dart';
 import 'frozen_read_validation.dart';
 import 'metadata.dart';
 import 'normal_observation.dart';
+import 'ownership_pending.dart';
 import 'legacy_outbox.dart'
     show
         readLegacyOwnedMetadata,
@@ -1172,7 +1173,10 @@ class _FrozenInspector {
     if (!roots.add(rootId)) return;
     final view = _FrozenReadState(db, scope, this),
         record = await view.read(key);
-    final id = key.substring(key.indexOf(':') + 1);
+    final history = key.startsWith('renewal_history:');
+    final id = history
+        ? key.split(':').elementAtOrNull(1) ?? ''
+        : key.substring(key.indexOf(':') + 1);
     final q = await view.read('quarantined:$id'),
         s = await view.read('superseded:$id');
     if (q != null || s != null) {
@@ -1217,7 +1221,19 @@ class _FrozenInspector {
       issue('frozen_scope_shape', rootId);
       return;
     }
-    final ack = await view.read('ack:$id') ?? await view.read('qack:$id');
+    if (history && key != 'renewal_history:$id:${body['request_id']}') {
+      issue('ownership_renewal_history_mismatch', rootId);
+      return;
+    }
+    final obsolete =
+        nested &&
+        record != null &&
+        v3IsOwnershipRenewal(record) &&
+        v3OwnershipRenewalMinimum(id, body, record) != null;
+    final loadedAck = await view.read('ack:$id') ?? await view.read('qack:$id');
+    final ack = obsolete && loadedAck?['request_id'] != body['request_id']
+        ? null
+        : loadedAck;
     final decision = inspectV3FrozenBodyReadOnly(
       id: id,
       body: body,
@@ -1245,8 +1261,14 @@ class _FrozenInspector {
           ? event['head_namespace'] as String
           : '',
     );
-    final receipt = await view.read('receipt:$id'),
-        recovery = await view.read('binding_recovery:$id');
+    final receipt = obsolete && ack == null
+        ? null
+        : await view.read('receipt:$id');
+    final loadedRecovery = await view.read('binding_recovery:$id');
+    final recovery =
+        obsolete && loadedRecovery?['request_id'] != body['request_id']
+        ? null
+        : loadedRecovery;
     if (receipt != null) {
       final ackRows = ack?['results'];
       if (ackRows is! List || ackRows.length != 1 || ackRows.single is! Map) {
@@ -1298,7 +1320,8 @@ class _FrozenInspector {
       }
     }
     requests++;
-    if (ack == null && recovered is! Map) unknown++;
+    if (ack == null && recovered is! Map && !obsolete) unknown++;
+    if (obsolete) inactive++;
     final session = body['session_id'] as String,
         keyId = body['key_id'] as String,
         sequence = body['sequence'] as int,
@@ -1586,9 +1609,30 @@ class _FrozenInspector {
       final original =
           await view.read('batch:$id') ??
           await view.read('superseded:$id') ??
-          await view.read('qbatch:$id');
+          await view.read('qbatch:$id') ??
+          await v3HeldOriginal(view, id);
       if (original == null) issue('unsupported_binding_origin_missing');
       return true; // original body root performs the shared receipt checks
+    }
+    if (key.startsWith(v3WriteAttempt) ||
+        key.startsWith(v3OwnershipUnconfirmed) ||
+        key.startsWith('ownership_conflict:')) {
+      final id = key.substring(key.indexOf(':') + 1);
+      final renewal = await view.read('renewal:$id');
+      final original =
+          await view.read('batch:$id') ??
+          await view.read('qbatch:$id') ??
+          (renewal?['body'] as Map?)?.cast<String, Object?>();
+      final identity = original == null ? null : v3WriteIdentity(id, original);
+      if (identity == null ||
+          !v3SameWrite(value, identity) ||
+          (key.startsWith(v3WriteAttempt) &&
+              !const {'prepared', 'possible'}.contains(value['phase'])) ||
+          (key.startsWith('ownership_conflict:') &&
+              v3RefusalRevision(value['write_refusal'], original!) == null)) {
+        issue('ownership_original_evidence_invalid');
+      }
+      return true;
     }
     if (key == 'receipt_due_backfilled') {
       if (value.length != 1 || value['v'] != 1) {
@@ -1744,6 +1788,30 @@ class _FrozenInspector {
         return true;
       }
       final completion = value['completion_key'], item = value['queue_item_id'];
+      final ownershipHold = value['ownership_unconfirmed_event_id'];
+      if (ownershipHold != null) {
+        final hold = ownershipHold is String
+            ? await view.read('$v3OwnershipUnconfirmed$ownershipHold')
+            : null;
+        final tracking = ownershipHold is String
+            ? await view.read('tracking:$ownershipHold')
+            : null;
+        final original = ownershipHold is String
+            ? await v3HeldOriginal(view, ownershipHold, includeAwaiting: true)
+            : null;
+        final witness = hold ?? (tracking?['observation'] as Map?);
+        if (ownershipHold is! String ||
+            completion != null ||
+            item != null ||
+            (original == null && tracking == null) ||
+            witness?['journal_event_id'] != observation.eventId ||
+            witness?['journal_revision'] != observation.revision ||
+            witness?['raw_sha256'] != observation.rawSha ||
+            witness?['supplement_sha256'] != observation.supplementSha) {
+          issue('ownership_capture_original_invalid');
+        }
+        return true;
+      }
       final superseded = value['server_superseded_event_id'];
       if (superseded != null) {
         final j = journal.single;
@@ -1979,8 +2047,9 @@ class _FrozenInspector {
                 if (key.startsWith('batch:') ||
                     key.startsWith('qbatch:') ||
                     key.startsWith('superseded:') ||
-                    key.startsWith('renewal:')) {
-                  await bodyRoot(scope, key, key.startsWith('renewal:'));
+                    key.startsWith('renewal:') ||
+                    key.startsWith('renewal_history:')) {
+                  await bodyRoot(scope, key, key.startsWith('renewal'));
                 } else if (key.startsWith('receipt_due:') ||
                     key.startsWith('tracking:') ||
                     key.startsWith('ack:') ||

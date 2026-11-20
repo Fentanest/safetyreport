@@ -28,6 +28,8 @@ import '../capture/raw_capture_source.dart';
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import 'client.dart';
+import 'ownership_pending.dart';
+import 'product_authority.dart';
 import 'persistence.dart';
 import 'run_identity.dart';
 import 'source_queue.dart';
@@ -980,6 +982,7 @@ class V3AppRuntime {
         context: context,
       ),
       writeExecutor: writer.atomic,
+      ownershipStateScope: scope,
       current: v3QueueFence(
         store: store,
         local: local,
@@ -1070,6 +1073,18 @@ class V3AppRuntime {
               : await writer.currentInRead(tx)),
     );
     api.ownershipGate = ownershipGate;
+    final control = await ownershipGate.read();
+    await NormalProductAuthority.renewingUploadLease(
+      renewInTx,
+      () => reconcileV3OwnershipPending(
+        state,
+        dataset: context['dataset_key'] as String,
+        owner: identity.owner,
+        grant: context['consent_grant_id'],
+        controlRevision: control?.revision,
+        blocked: control?.blocked == true,
+      ),
+    );
     final rules = await ownershipGate.localRules();
     if (rules != null) {
       // reports live in the personal DB that V3StoredSource reads, not in

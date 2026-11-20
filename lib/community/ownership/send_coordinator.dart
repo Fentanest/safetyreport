@@ -35,7 +35,8 @@ import '../community_store.dart' show newUuidV4;
 import 'package:http/http.dart' as http;
 
 import '../v3/canonical.dart';
-import '../v3/client.dart' show V3Failure;
+import '../v3/client.dart'
+    show V3Failure, V3PreSubmitFailure, V3PreSubmitRebuild;
 import 'applied_view.dart';
 
 /// Process-wide backend of the publication fence (D100-1): the native
@@ -510,12 +511,7 @@ class CommitPermit {
 }
 
 class PreparedAttempt {
-  PreparedAttempt._(
-    this.access,
-    this.reservation,
-    this.attempt,
-    this.current,
-  );
+  PreparedAttempt._(this.access, this.reservation, this.attempt, this.current);
   final String? access;
   final BudgetReservation reservation;
   final int attempt;
@@ -529,9 +525,11 @@ class PreparedAttempt {
 /// The raw submission: the original response Future lives OUTSIDE the fence.
 class Submission {
   Submission._(this.actualResponse, this.permit);
+
   /// Unwrapped header Future. A caller tracking a full HTTP lifetime must also
   /// include consumption/cancellation of the returned response body stream.
   final Future<http.StreamedResponse> actualResponse;
+
   /// Legacy caller view. Do not create an unused timed Future when a consumer
   /// needs actualResponse: its timeout would otherwise be an unhandled error.
   Future<http.StreamedResponse> get response =>
@@ -628,6 +626,7 @@ class OwnershipEgress {
     FrozenPacket packet,
     PreparedAttempt prepared,
   ) async {
+    var enteredCommit = false;
     try {
       final fence = _fence;
       Future<Submission> body() async {
@@ -639,12 +638,24 @@ class OwnershipEgress {
         if (!await prepared.current()) {
           throw const V3Failure('context_mismatch', retryable: false);
         }
+        enteredCommit = true;
         return commitNow(r, packet, prepared); // synchronous from here on
       }
 
       return await (fence == null ? body() : fence.exclusive(body));
-    } catch (_) {
+    } catch (error) {
       prepared.reservation.cancel();
+      if (!enteredCommit &&
+          error is V3Failure &&
+          error.code == 'ownership_fence_unavailable') {
+        throw V3PreSubmitFailure(
+          error.code,
+          retryable: error.retryable,
+          reason: error.reason,
+          queueHold: error.queueHold,
+          retryAfter: error.retryAfter,
+        );
+      }
       rethrow;
     }
   }
@@ -662,7 +673,7 @@ class OwnershipEgress {
     final verdict = evaluateRoute(r, packet, now: at);
     switch (verdict) {
       case HoldSend(:final code):
-        throw V3Failure(
+        throw V3PreSubmitFailure(
           'ownership_blocked',
           retryable: false,
           queueHold: true,
@@ -670,11 +681,7 @@ class OwnershipEgress {
           retryAfter: const Duration(seconds: 60),
         );
       case NeedsRebuild(:final code):
-        throw V3Failure(
-          'ownership_rebuild_required',
-          retryable: true,
-          reason: code,
-        );
+        throw V3PreSubmitRebuild(code);
       case MaySend():
         break;
     }

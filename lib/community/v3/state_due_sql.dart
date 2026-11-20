@@ -1,5 +1,6 @@
 import 'metadata.dart';
 import 'persistence.dart';
+import 'ownership_pending.dart';
 
 // A receipt-less result has no receipt to schedule even if its local evidence
 // is damaged. Only the Dart evidence validator can authorize settlement.
@@ -24,11 +25,14 @@ Future<DateTime?> sqlV3HeadDue(V3State state, DateTime now) async {
     LEFT JOIN v3_client_state q ON q.scope=h.scope AND q.key='quarantined:'||json_extract(h.value,'\$.event.event_id')
     LEFT JOIN v3_client_state s ON s.scope=h.scope AND s.key='superseded:'||json_extract(h.value,'\$.event.event_id')
     LEFT JOIN v3_client_state b ON b.scope=h.scope AND b.key='blocked:'||json_extract(h.value,'\$.event.event_id')
+    LEFT JOIN v3_client_state u ON u.scope=h.scope AND u.key='$v3OwnershipUnconfirmed'||json_extract(h.value,'\$.event.event_id')
+    LEFT JOIN v3_client_state n ON n.scope=h.scope AND n.key='renewal:'||json_extract(h.value,'\$.event.event_id')
     WHERE h.scope=? AND h.key>='head:' AND h.key<'head;' AND h.key NOT GLOB 'head:campaign:*'
       AND length(CAST(h.value AS BLOB))<=3145728 AND json_type(h.value,'\$.event')='object'
       AND COALESCE(json_extract(h.value,'\$.event.metadata.collection_purpose'),'')<>'campaign'
       AND COALESCE(json_extract(t.value,'\$.purpose'),'')<>'campaign'
-      AND q.key IS NULL AND s.key IS NULL AND b.key IS NULL
+      AND q.key IS NULL AND s.key IS NULL AND b.key IS NULL AND u.key IS NULL
+      AND NOT COALESCE(json_extract(n.value,'\$.code') IN ('ownership_blocked','ownership_rebuild_required','ownership_refresh_required'),0)
       AND NOT $_serverSupersededCandidate
       AND NOT COALESCE(json_extract(r.value,'\$._validated')=1 AND json_extract(r.value,'\$.attested')=1 AND json_extract(r.value,'\$.state')='published',0)
       AND NOT COALESCE(json_array_length(COALESCE(a.value,json_extract(t.value,'\$.ack')),'\$.results')=1 AND json_extract(COALESCE(a.value,json_extract(t.value,'\$.ack')),'\$.results[0].status')='rejected',0)

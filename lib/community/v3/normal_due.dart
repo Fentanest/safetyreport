@@ -3,6 +3,7 @@ import '../upload/share_upload_service.dart';
 import 'normal_observation.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
+import 'ownership_pending.dart';
 
 /// Local durable wake, including a crash before queue/head publication. Reads
 /// only compact SQL aggregates; it neither loads raw bodies nor creates work.
@@ -49,8 +50,12 @@ Future<DateTime?> normalJournalNextDue({
   int? ms = journal.single['due'] as int?;
   if (tables.contains('v3_source_queue')) {
     final queued = await db.rawQuery(
-      "SELECT MIN(COALESCE(next_retry_ms,0)) due FROM v3_source_queue WHERE scope=? AND delivery='pending'",
-      [queueScope],
+      "SELECT MIN(COALESCE(q.next_retry_ms,0)) due FROM v3_source_queue q WHERE q.scope=? AND q.delivery='pending'"
+      "${hasState ? v3OwnershipQueueFilter('q') : ''}",
+      [
+        queueScope,
+        if (hasState) ...v3OwnershipQueueArgs(stateScope, queueScope),
+      ],
     );
     final candidate = queued.single['due'] as int?;
     if (candidate != null && (ms == null || candidate < ms)) ms = candidate;

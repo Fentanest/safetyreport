@@ -1,4 +1,5 @@
 import 'state_due_sql.dart';
+import 'ownership_pending.dart';
 import 'dart:convert';
 import '../auth/auth_commit_fence.dart';
 import '../auth/authorized_sql.dart' as auth;
@@ -871,7 +872,12 @@ Future<void> quarantineEntry(
 }
 
 /// Durable work, including a failure before the first successful run summary.
-Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
+Future<DateTime?> v3NextDue(
+  V3State state, {
+  required DateTime now,
+  String? ownershipRevision,
+  Map<String, Object?>? ownershipScope,
+}) async {
   DateTime? due;
   void consider(DateTime value) {
     if (due == null || value.isBefore(due!)) due = value;
@@ -886,6 +892,7 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
       final kid = key.substring('batch:'.length);
       if (await state.read('quarantined:$kid') != null) continue;
       if (await state.read('superseded:$kid') != null) continue;
+      if (await state.read('$v3OwnershipUnconfirmed$kid') != null) continue;
     }
     if (entry.value['purpose'] == 'campaign') continue;
     if (validatedRecoveredReceipt(
@@ -900,7 +907,29 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
   }
   await for (final entry in v3Entries(state, 'renewal:')) {
     final id = entry.key.substring('renewal:'.length);
-    if ((entry.value['body'] as Map?)?['purpose'] == 'campaign') continue;
+    final body = entry.value['body'];
+    if (body is Map && body['purpose'] == 'campaign') continue;
+    final hold = await state.read('$v3OwnershipUnconfirmed$id');
+    if (v3IsOwnershipRenewal(entry.value)) {
+      final revision = BigInt.tryParse(ownershipRevision ?? '');
+      final minimum = body is Map<String, Object?>
+          ? v3OwnershipRenewalMinimum(id, body, entry.value)
+          : null;
+      if (revision == null ||
+          minimum == null ||
+          revision < minimum ||
+          ownershipScope == null ||
+          v3Hash(ownershipScope) != v3Hash(entry.value['scope']) ||
+          (hold != null && hold['awaiting_renewal'] != true)) {
+        continue;
+      }
+      if (await state.read('batch:$id') != null ||
+          await state.read('ownership_conflict:$id') != null) {
+        continue;
+      }
+    } else if (hold != null) {
+      continue;
+    }
     if (!await v3IsInactive(state, id) && await state.read('ack:$id') == null) {
       consider(now);
     }
@@ -922,6 +951,11 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
       if (id is String) {
         if (await state.read('quarantined:$id') != null) continue;
         if (await state.read('superseded:$id') != null) continue;
+        if (await state.read('$v3OwnershipUnconfirmed$id') != null) continue;
+        if (v3IsOwnershipRenewal(await state.read('renewal:$id')) &&
+            await state.read('batch:$id') == null) {
+          continue;
+        }
         final original = await state.read('batch:$id');
         if (original != null &&
             validatedRecoveredReceipt(

@@ -39,6 +39,65 @@ Map<String, Object?>? validateBindingRecoveryReceipt(
   return row;
 }
 
+/// Only a read of the original receipt; this helper has no upload route.
+Future<Map<String, Object?>?> discoverV3OriginalReceipt(
+  V3Api api,
+  String id,
+  String dataset,
+  Map<String, Object?> event,
+  Future<void> Function() fence,
+) async {
+  await fence();
+  final response = await api.post('community-ingest-v3/receipts', {
+    'protocol': 3,
+    'request_id': newUuidV4(),
+    'dataset_key': dataset,
+    'event_ids': [id],
+  });
+  await fence();
+  final rows = response['results'];
+  if (response['protocol'] is! int ||
+      response['protocol'] != 3 ||
+      rows is! List ||
+      rows.length != 1 ||
+      rows.single is! Map) {
+    throw const FormatException('receipt_invalid');
+  }
+  return validateBindingRecoveryReceipt(
+    (rows.single as Map).cast<String, Object?>(),
+    id: id,
+    event: event,
+  );
+}
+
+Map<String, Object?> v3OriginalReceiptEvidence(
+  String id,
+  Map<String, Object?> body,
+  Map<String, Object?> event,
+  Map receipt,
+  DateTime nextPoll,
+) => {
+  'event_id': id,
+  'request_id': body['request_id'],
+  'request_digest': v3HashForRequest(body),
+  'dataset_key': body['dataset_key'],
+  'account_id': body['account_id'],
+  'binding': compactV3Binding(body),
+  'event': {
+    'event_id': id,
+    'source_report_id': event['source_report_id'],
+    'source_revision': event['source_revision'],
+    'raw_sha256': (event['raw'] as Map)['sha256'],
+    'supplement_sha256': event['supplement_sha256'],
+  },
+  'receipt': {
+    ...compactV3Receipt(receipt),
+    '_validated': true,
+    '_ack_bound': false,
+  },
+  'next_poll_ms': nextPoll.millisecondsSinceEpoch,
+};
+
 enum V3BindingDisposition {
   complete,
   received,
@@ -126,53 +185,29 @@ class V3BindingRecovery {
       });
     }
 
-    Map<String, Object?> metadata(Map receipt) => {
-      'event_id': id,
-      'request_id': body['request_id'],
-      'request_digest': digest,
-      'dataset_key': dataset,
-      'account_id': body['account_id'],
-      'binding': compactV3Binding(body),
-      'event': {
-        'event_id': id,
-        'source_report_id': event['source_report_id'],
-        'source_revision': event['source_revision'],
-        'raw_sha256': (event['raw'] as Map)['sha256'],
-        'supplement_sha256': event['supplement_sha256'],
-      },
-      'receipt': {
-        ...compactV3Receipt(receipt),
-        '_validated': true,
-        '_ack_bound': false,
-      },
-      'next_poll_ms': now()
-          .add(const Duration(minutes: 15))
-          .millisecondsSinceEpoch,
-    };
     Map<String, Object?>? checkedReceipt(Map<String, Object?> row) =>
         validateBindingRecoveryReceipt(row, id: id, event: event);
 
     Future<Map<String, Object?>?> discover() async {
-      await _fence();
-      final response = await api.post('community-ingest-v3/receipts', {
-        'protocol': 3,
-        'request_id': newUuidV4(),
-        'dataset_key': dataset,
-        'event_ids': [id],
-      });
-      await _fence();
-      final rows = response['results'];
-      if (response['protocol'] != 3 ||
-          rows is! List ||
-          rows.length != 1 ||
-          rows.single is! Map) {
-        throw const FormatException('receipt_invalid');
-      }
-      final row = checkedReceipt((rows.single as Map).cast<String, Object?>());
+      final row = await discoverV3OriginalReceipt(
+        api,
+        id,
+        dataset,
+        event,
+        _fence,
+      );
       if (row == null) {
         return null;
       }
-      await publish(metadata(row));
+      await publish(
+        v3OriginalReceiptEvidence(
+          id,
+          body,
+          event,
+          row,
+          now().add(const Duration(minutes: 15)),
+        ),
+      );
       return row;
     }
 

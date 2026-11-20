@@ -8,6 +8,7 @@ import '../attestation/handshake.dart';
 import '../attestation/upload_session_cache.dart';
 import 'persistence.dart' show SecureAttestationPending;
 import 'wire.dart' show v3HashForRequest;
+import 'ownership_pending.dart' show v3RefusalRevision;
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import '../ownership/upload_gate.dart';
@@ -38,6 +39,23 @@ class V3Failure extends AttestationExchangeFailure {
   final bool definitiveOwnershipRejection;
 }
 
+/// This refusal is produced synchronously before the egress sink. The caller
+/// must still prove that the immutable request had no earlier attempt.
+final class V3PreSubmitFailure extends V3Failure {
+  const V3PreSubmitFailure(
+    super.code, {
+    required super.retryable,
+    super.reason,
+    super.queueHold,
+    super.retryAfter,
+  });
+}
+
+final class V3PreSubmitRebuild extends V3PreSubmitFailure {
+  const V3PreSubmitRebuild(String reason)
+    : super('ownership_rebuild_required', retryable: true, reason: reason);
+}
+
 /// Created only after this transport received an HTTP response. A local gate
 /// throwing the same public error code is not a server disposition.
 final class V3ServerFailure extends V3Failure {
@@ -54,9 +72,15 @@ final class V3ServerFailure extends V3Failure {
     required this.requestId,
     required this.requestDigest,
     required this.serverTrace,
+    this.writeRefusal,
+    this.firstSubmission = false,
+    this.refreshRevision,
   });
   final String route;
   final String? requestId, requestDigest, serverTrace;
+  final Map<String, Object?>? writeRefusal;
+  final bool firstSubmission;
+  final BigInt? refreshRevision;
 }
 
 abstract class V3Api {
@@ -100,6 +124,24 @@ class V3Http
         OwnershipAwareV3Api,
         OwnershipRulesV3Api {
   static final _normalCloudRole = Object();
+  static final _ingestAttempt = Object();
+
+  /// Carry the journal writer through the existing post entry point. Nested
+  /// status/receipt calls and other envelopes never use this callback.
+  Future<T> withIngestAttempt<T>(
+    Map<String, Object?> body,
+    Future<void> Function() before,
+    Future<T> Function() send,
+  ) => runZoned(
+    send,
+    zoneValues: {
+      _ingestAttempt: (
+        client: this,
+        digest: v3HashForRequest(body),
+        before: before,
+      ),
+    },
+  );
 
   /// Transport role of an already admitted normal operation, including its
   /// ownership/status preparation. This is not a writer or an auth permit.
@@ -475,6 +517,23 @@ class V3Http
             );
           }
         }
+        final journal = Zone.current[_ingestAttempt];
+        if (route == 'community-ingest-v3' &&
+            journal
+                is ({
+                  V3Http client,
+                  String digest,
+                  Future<void> Function() before,
+                }) &&
+            identical(journal.client, this) &&
+            journal.digest == v3HashForRequest(body)) {
+          try {
+            await journal.before();
+          } catch (_) {
+            prepared.reservation.cancel();
+            rethrow;
+          }
+        }
         final headersReady = Completer<void>();
         void abortRequest() {
           if (!abort.isCompleted) abort.complete();
@@ -550,9 +609,18 @@ class V3Http
               throw TimeoutException('response_body_timeout', responseTimeout);
             },
           );
-        } catch (_) {
+        } catch (error) {
           abortRequest();
           prepared.reservation.cancel();
+          if (attempt != 0 && error is V3PreSubmitFailure) {
+            throw V3Failure(
+              error.code,
+              retryable: error.retryable,
+              reason: error.reason,
+              queueHold: error.queueHold,
+              retryAfter: error.retryAfter,
+            );
+          }
           rethrow;
         }
         final response = completed.response;
@@ -663,17 +731,42 @@ class V3Http
               code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
               ? code
               : 'request_failed';
-          var definitiveOwnership = false;
-          if (response.statusCode == 403 &&
-              publicCode == 'ownership_blocked' &&
-              (!value.containsKey('ownership_block_version') ||
-                  value['ownership_block_version'] == 1) &&
-              e['request_id'] == body['request_id'] &&
-              body['request_id'] is String) {
+          Map<String, Object?>? writeRefusal;
+          BigInt? refreshRevision;
+          if (route == 'community-ingest-v3' &&
+              body['purpose'] == 'upload' &&
+              response.statusCode == 403 &&
+              e['retry_mode'] == null) {
             try {
-              definitiveOwnership =
-                  AccountUploadControl.parse(value['account_upload']).blocked &&
-                  await _ownership()?.isCurrent() == true;
+              final control = AccountUploadControl.parse(
+                value['account_upload'],
+              );
+              final refusal = value['write_refusal'];
+              if (publicCode == 'ownership_blocked' &&
+                  e['retryable'] == false &&
+                  control.blocked &&
+                  v3RefusalRevision(refusal, body) == control.revision &&
+                  (!value.containsKey('ownership_block_version') ||
+                      value['ownership_block_version'] is int &&
+                          value['ownership_block_version'] == 1) &&
+                  gate?.owner == body['account_id'] &&
+                  await gate?.isCurrent() == true) {
+                final applied = await gate!.read();
+                if (applied?.blocked == true &&
+                    applied!.revision >= control.revision) {
+                  writeRefusal = (refusal as Map).cast<String, Object?>();
+                }
+              }
+              final original = BigInt.tryParse(
+                '${body['account_control_revision']}',
+              );
+              if (publicCode == 'ownership_refresh_required' &&
+                  e['request_id'] == body['request_id'] &&
+                  !control.blocked &&
+                  original != null &&
+                  original < control.revision) {
+                refreshRevision = control.revision;
+              }
             } on FormatException {
               /* malformed/unknown denial never proves no storage */
             }
@@ -704,7 +797,10 @@ class V3Http
             serverTrace: e['request_id'] is String
                 ? e['request_id'] as String
                 : null,
-            definitiveOwnershipRejection: definitiveOwnership,
+            definitiveOwnershipRejection: writeRefusal != null,
+            writeRefusal: writeRefusal,
+            firstSubmission: attempt == 0,
+            refreshRevision: refreshRevision,
             httpStatus: response.statusCode,
             queueHold:
                 response.statusCode == 403 &&

@@ -244,6 +244,28 @@ void main() {
     expect(runs, 2);
   });
 
+  test('ownership uncertainty is displayed separately from storage and retry', () async {
+    final key = 'v3_status:${ctx()['contributor_fingerprint']}';
+    const previous = '2026-10-01T00:00:00.000Z';
+    await store.setMeta(key, jsonEncode({
+      'context': ctx(), 'counts': sentOutcome(), 'acked_at': previous,
+    }));
+    CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async => {
+      'sent': 0, 'acked': 0, 'blocked': 0, 'waiting': 0,
+      'published': 0, 'not_public': 0, 'ownership_unconfirmed': 1,
+    };
+    final result = await uploader().requestCommunityUpload('manual');
+    expect(result.result, 'ownership_unconfirmed');
+    expect(result.counts['ownership_unconfirmed'], 1);
+    expect(result.counts['sent'], 0);
+    expect(result.counts['acked'], 0);
+    expect(result.counts['receipt_waiting'], 0);
+    expect(uploadRunMessage(result), '저장 여부 확인 필요');
+    final status = jsonDecode((await store.meta(key))!) as Map;
+    expect(status['acked_at'], previous);
+    expect(status['next_retry_at'], isNull);
+  });
+
   test('receipt-less superseded run preserves last saved time and displays its disposition', () async {
     final key = 'v3_status:${ctx()['contributor_fingerprint']}';
     const previous = '2026-10-01T00:00:00.000Z';

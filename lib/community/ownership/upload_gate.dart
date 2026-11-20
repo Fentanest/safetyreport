@@ -709,7 +709,13 @@ class OwnershipUploadGate {
     final applied = await sql<bool>((tx) async {
       if (!await _inside(tx)) return false;
       final before = await _read(tx);
-      if (before != null && control.revision < before.revision) return false;
+      if (before != null &&
+          (control.revision < before.revision ||
+              (before.blocked &&
+                  !control.blocked &&
+                  control.revision == before.revision))) {
+        return false;
+      }
       final old = await tx.query(
         'meta',
         columns: ['value'],

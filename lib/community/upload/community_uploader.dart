@@ -124,6 +124,7 @@ const Set<String> _recordedWithoutRequests = {
   'writer_superseded',
   'ownership_blocked',
   'server_superseded',
+  'ownership_unconfirmed',
   'failed',
 };
 const Set<String> _rerunTriggers = {
@@ -190,6 +191,7 @@ class UploadStatus {
     required this.pending,
     this.countsAreReports = true,
     required this.blocked,
+    this.storageUnconfirmed = 0,
     required this.deadLetter,
     required this.lastResult,
     required this.lastFinishedAt,
@@ -219,6 +221,7 @@ class UploadStatus {
   /// 대기+재시도 대기+전송 중.
   final int pending;
   final int blocked;
+  final int storageUnconfirmed;
   final int deadLetter;
   final String? lastResult;
   final String? lastFinishedAt;
@@ -841,7 +844,8 @@ class CommunityUploader {
                 ? WorkResult.completed
                 : WorkResult.deferred,
             counts: (r) => WorkCounts(
-              attempted: r.counts.values.fold(0, (a, b) => a + b),
+              attempted: r.counts.entries.where((entry) => entry.key != 'ownership_unconfirmed')
+                  .fold(0, (a, entry) => a + entry.value),
               succeeded:
                   (r.counts['accepted'] ?? 0) +
                   (r.counts['stored'] ?? 0) +
@@ -912,7 +916,14 @@ class CommunityUploader {
       );
       final now=DateTime.now().toUtc();
       final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
-      final requestDue=await v3NextDue(state,now:now);
+      final ownership = await OwnershipUploadGate.forStore(store);
+      final applied = await ownership?.appliedView();
+      final requestDue = await v3NextDue(state, now: now,
+        ownershipRevision: applied?.accountControlRevision,
+        ownershipScope: ownership == null ? null : {
+          'origin': supabaseUrl, 'owner': ownership.owner,
+          'login': ownership.loginInstance, 'db': ownership.dbNamespace,
+        });
       return journalDue==null ? requestDue : requestDue==null || journalDue.isBefore(requestDue) ? journalDue : requestDue;
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
@@ -959,6 +970,7 @@ class CommunityUploader {
     String? oldest, nextRetry, lastAck, lastProjection;
     var quarantined = 0, stored = 0, published = 0;
     var lastAckUnknown = false;
+    var storageUnconfirmed = 0;
     var unreadSources = 0;
     if (!v3Active && ctx != null && fingerprint != null) {
       // One latest saved, eligible report in the active account/consent/dataset
@@ -1055,6 +1067,7 @@ class CommunityUploader {
       );
       states['pending'] = backlog.pending;
       states['blocked'] = backlog.blocked + backlog.unconfirmed;
+      storageUnconfirmed = backlog.unconfirmed;
       stored = backlog.completed;
       published = backlog.published;
       lastAck = await readV3LastStorageConfirmation(
@@ -1102,6 +1115,7 @@ class CommunityUploader {
       pending:
           states['pending']! + states['retry_wait']! + states['in_flight']!,
       blocked: states['blocked']!,
+      storageUnconfirmed: storageUnconfirmed,
       deadLetter: states['dead_letter']!,
       lastResult: last.isEmpty ? null : last.first['result'] as String?,
       lastFinishedAt: last.isEmpty
@@ -1510,6 +1524,8 @@ ORDER BY rl.source_report_id
         counts['sent'] = outcome['sent']!;
         counts['acked'] = outcome['acked']!;
         final superseded = outcome['superseded'] ?? 0;
+        final unconfirmed = outcome['ownership_unconfirmed'] ?? 0;
+        if (unconfirmed > 0) counts['ownership_unconfirmed'] = unconfirmed;
         if (superseded > 0) counts['superseded'] = superseded;
         counts['blocked'] = outcome['blocked']!;
         counts['receipt_waiting'] = outcome['waiting']!;
@@ -1537,7 +1553,8 @@ ORDER BY rl.source_report_id
         );
         _progress(
           '서버가 받은 ${outcome['acked']}건 · 저장 확인 중 ${outcome['waiting']}건 · 지도에 나옴 ${outcome['published']}건 · 지도에 안 나옴 ${outcome['not_public']}건'
-          '${superseded > 0 ? ' · 더 최신 자료가 있어 건너뜀 $superseded건' : ''}',
+          '${superseded > 0 ? ' · 더 최신 자료가 있어 건너뜀 $superseded건' : ''}'
+          '${unconfirmed > 0 ? ' · 저장 여부 확인 필요 $unconfirmed건' : ''}',
         );
         if (outcome['ownership_blocked'] == 1) {
           state.errorCode = 'ownership_blocked';
@@ -1548,6 +1565,8 @@ ORDER BY rl.source_report_id
               ? 'partial'
               : outcome['acked'] == 0 && superseded > 0
               ? 'server_superseded'
+              : outcome['acked'] == 0 && unconfirmed > 0
+              ? 'ownership_unconfirmed'
               : 'sent',
           madeV3Progress: outcome['acked']! > 0,
         );
@@ -3013,7 +3032,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
         // error_code or counts_json.
         'result': switch (result.result) {
           'ownership_blocked' => 'blocked_gate',
-          'server_superseded' => 'no_change',
+          'server_superseded' || 'ownership_unconfirmed' => 'no_change',
           _ => result.result,
         },
         'counts_json': jsonEncode(result.counts),

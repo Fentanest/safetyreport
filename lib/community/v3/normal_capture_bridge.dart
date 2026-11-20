@@ -399,6 +399,14 @@ class NormalCaptureBridge {
                   scope,
                   observation,
                 );
+          final held =
+              complete != null || reuploadRequired || superseded != null
+              ? null
+              : await normalOwnershipHoldForObservation(
+                  durable,
+                  scope,
+                  observation,
+                );
           if (complete != null) {
             await durable.write(completionKey(observation.sourceId), complete);
             link['completion_key'] = completionKey(observation.sourceId);
@@ -417,6 +425,8 @@ class NormalCaptureBridge {
               continue;
             }
             link['server_superseded_event_id'] = superseded;
+          } else if (held != null) {
+            link['ownership_unconfirmed_event_id'] = held;
           } else {
             if (observation.isCompact && row['ack_status'] == 'quarantined') {
               await _hold(

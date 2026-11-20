@@ -54,7 +54,8 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('ownership-gate-test-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+    store = await CommunityStore.open(
+      scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -269,7 +270,8 @@ void main() {
       }, OwnershipControlSource.status);
       final path = store.path;
       await CommunityStore.closeForTest(path);
-      store = await CommunityStore.open(scopeRoot: '$path.scope', 
+      store = await CommunityStore.open(
+        scopeRoot: '$path.scope',
         path: path,
         factory: databaseFactoryFfi,
       );
@@ -361,7 +363,7 @@ void main() {
   }
   for (final mode in ['bound', 'wrong_request', 'unknown_version']) {
     test(
-      'ownership no-storage proof requires a bound recognised rejection $mode',
+      'legacy ownership rejection does not prove no storage even with matching trace $mode',
       () async {
         await applied('6');
         final api = V3Http(
@@ -395,6 +397,7 @@ void main() {
         );
         await expectLater(
           api.post('community-ingest-v3', {
+            'purpose': 'upload',
             'request_id': '11111111-1111-4111-8111-111111111111',
             'account_control_revision': '6',
           }),
@@ -404,7 +407,7 @@ void main() {
                 .having(
                   (e) => e.definitiveOwnershipRejection,
                   'definitive',
-                  mode == 'bound',
+                  false,
                 ),
           ),
         );
@@ -441,9 +444,9 @@ void main() {
       final active = api
           .post('community-ingest-v3', {'account_control_revision': '6'})
           .then((v) {
-        settled = true;
-        return v;
-      });
+            settled = true;
+            return v;
+          });
       await entered.future;
       await gate.accept({
         'account_upload': blocked(),

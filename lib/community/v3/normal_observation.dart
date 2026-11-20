@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 import '../upload/share_upload_service.dart';
 import 'metadata.dart';
+import 'ownership_pending.dart';
 import 'persistence.dart';
 import 'wire.dart';
 
@@ -141,6 +142,34 @@ const _journalRaw =
 const _journalRawSha = "json_extract($_journalRaw,'\$.raw.sha256')";
 const _journalSupplementSha =
     "json_extract($_journalRaw,'\$.supplement_sha256')";
+
+Future<String?> normalOwnershipHoldForObservation(
+  V3State state,
+  ShareUploadScope scope,
+  NormalObservation observation,
+) async {
+  final head = await state.read('head:${observation.sourceId}');
+  final event = head?['event'];
+  final id = event is Map ? event['event_id'] : null;
+  if (event is! Map || id is! String ||
+      !_matchesClientObservation(observation, event)) {
+    return null;
+  }
+  final marker = await state.read('$v3OwnershipUnconfirmed$id');
+  if (marker?['account_id'] != scope.ownerId ||
+      marker?['dataset_key'] != scope.datasetKey ||
+      marker?['consent_grant_id'] != scope.consentGrantId ||
+      marker?['source_id'] != observation.sourceId ||
+      marker?['journal_event_id'] != observation.eventId ||
+      marker?['journal_revision'] != observation.revision ||
+      marker?['raw_sha256'] != observation.rawSha ||
+      marker?['supplement_sha256'] != observation.supplementSha) {
+    return null;
+  }
+  return await v3HeldOriginal(state, id, includeAwaiting: true) == null
+      ? null
+      : id;
+}
 
 /// Correlate an exact observation with its original receipt-less result.
 /// The current head is only an index. Callers changing a queue or capture
@@ -449,7 +478,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
     // C may have no ACK/tracking. The actual discovered receipt and immutable
     // original batch together are its origin evidence, never a synthetic ACK.
     final recovered = await state.read('binding_recovery:$id');
-    final batch = await state.read('batch:$id');
+    final batch =
+        await state.read('batch:$id') ?? await v3HeldOriginal(state, id);
     if (recovered == null ||
         batch == null ||
         recovered['receipt'] is! Map ||

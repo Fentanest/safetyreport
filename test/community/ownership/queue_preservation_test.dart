@@ -91,10 +91,16 @@ void main() {
           trigger: 'manual',
           datasetKey: 'a' * 64,
         );
-        await expectLater(
-          run(),
-          throwsA(isA<V3Failure>().having((e) => e.queueHold, 'hold', true)),
-        );
+        if (code == 'ownership_blocked') {
+          final stopped = await run();
+          expect(stopped['ownership_blocked'], 1);
+          expect(stopped['ownership_unconfirmed'], 1);
+        } else {
+          await expectLater(
+            run(),
+            throwsA(isA<V3Failure>().having((e) => e.queueHold, 'hold', true)),
+          );
+        }
         final body = (await state.entries('batch:')).values.single;
         final canonical = jsonEncode(body),
             event = ((body['events'] as List).single as Map)['event_id'];
@@ -107,6 +113,12 @@ void main() {
         );
         api.fail = false;
         now = now.add(const Duration(minutes: 2));
+        if (code == 'ownership_blocked') {
+          expect((await run())['ownership_unconfirmed'], 1);
+          expect(api.sent, isEmpty);
+          expect((await state.entries('batch:')).values.single, body);
+          return;
+        }
         expect((await run())['acked'], 1);
         expect(jsonEncode(api.sent.single), canonical);
         expect(
@@ -117,7 +129,7 @@ void main() {
     );
   }
   test(
-    'confirmed no-storage block renews only transport, keeping event/content and canonical evidence',
+    'a caller flag cannot authorize a new request without actual write_refusal',
     () async {
       final state = fixture.Memory(),
           api = OwnershipApi()
@@ -140,20 +152,15 @@ void main() {
         trigger: 'manual',
         datasetKey: 'a' * 64,
       );
-      await expectLater(run(), throwsA(isA<V3Failure>()));
-      final original =
-          (await state.entries('renewal:')).values.single['body'] as Map;
-      expect(await state.entries('batch:'), isEmpty);
+      expect((await run())['ownership_unconfirmed'], 1);
+      final original = (await state.entries('batch:')).values.single;
+      expect(await state.entries('renewal:'), isEmpty);
       expect(await state.entries('ack:'), isEmpty);
       api.fail = false;
       now = now.add(const Duration(minutes: 2));
-      expect((await run())['acked'], 1);
-      expect(api.sent.single['request_id'], isNot(original['request_id']));
-      expect(
-        (api.sent.single['events'] as List).single,
-        (original['events'] as List).single,
-      );
-      expect((await state.entries('renewal:')).values.single['body'], original);
+      expect((await run())['acked'], 0);
+      expect(api.sent, isEmpty);
+      expect((await state.entries('batch:')).values.single, original);
     },
   );
   for (final pending in [false, true]) {

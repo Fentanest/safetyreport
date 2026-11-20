@@ -4,10 +4,12 @@
 // 실제 제품 객체·실제 SQLite, 옛 가짜 금지.
 // 같은 값 1:1: hold 중 송신 0, 해제·복구 뒤 같은 event 1건 송신.
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -21,6 +23,14 @@ import 'package:safetyreport/community/ownership/upload_gate.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/upload.dart';
+import 'package:safetyreport/community/v3/wire.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
+import 'package:safetyreport/community/v3/ownership_pending.dart';
+import 'package:safetyreport/community/v3/frozen_read_validation.dart';
+import 'package:safetyreport/community/v3/metadata.dart';
+import 'package:safetyreport/community/v3/normal_due.dart';
+import 'package:safetyreport/community/v3/recovery_frozen_snapshot.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -30,13 +40,15 @@ import './support_summary_test.dart' show blocked;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  const fixtureOwner = '33333333-3333-4333-8333-333333333333';
   late Directory dir;
   late CommunityStore store;
   late OwnershipUploadGate gate;
   setUp(() async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('own-holdrec-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
+    store = await CommunityStore.open(
+      scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -48,17 +60,16 @@ void main() {
       'db_incarnation': 'db-fixture',
       'auth_generation': 1,
       'phase': 'stable',
-      'owner_id': '33333333-3333-3333-333333333333',
+      'owner_id': fixtureOwner,
       'login_instance': 'login-b',
     });
-    gate =
-        (await OwnershipUploadGate.forStore(
-          store,
-          readIdentity: () async => const auth.AuthSessionIdentity(
-            owner: '33333333-3333-3333-333333333333',
-            loginInstance: 'login-b',
-          ),
-        ))!;
+    gate = (await OwnershipUploadGate.forStore(
+      store,
+      readIdentity: () async => const auth.AuthSessionIdentity(
+        owner: fixtureOwner,
+        loginInstance: 'login-b',
+      ),
+    ))!;
   });
   tearDown(() async {
     await CommunityStore.closeForTest(store.path);
@@ -74,6 +85,10 @@ void main() {
     List<int> statusScript, {
     bool blockedAccount = false,
     OwnershipUploadGate? bound,
+    http.Response? Function(Map<String, Object?>)? rawResponse,
+    http.Response? Function(List<String>)? receiptResponse,
+    String allowedRevision = '9',
+    String snapshotControlRevision = '12',
   }) {
     final statusCalls = <int>[];
     var n = 0;
@@ -88,7 +103,7 @@ void main() {
             jsonEncode({
               'account_upload': blockedAccount
                   ? blocked()
-                  : c.allowedCtl('9'),
+                  : c.allowedCtl(allowedRevision),
             }),
             200,
           );
@@ -96,24 +111,48 @@ void main() {
         if (route == 'community-ingest-v3/receipts') {
           final rbody =
               (jsonDecode(
-                    utf8.decode(
-                      req.headers['content-encoding'] == 'gzip'
-                          ? gzip.decode(req.bodyBytes)
-                          : req.bodyBytes,
-                    ),
-                  )
-                  as Map).cast<String, Object?>();
+                        utf8.decode(
+                          req.headers['content-encoding'] == 'gzip'
+                              ? gzip.decode(req.bodyBytes)
+                              : req.bodyBytes,
+                        ),
+                      )
+                      as Map)
+                  .cast<String, Object?>();
           if (rbody['event_ids'] is! List) {
             return http.Response(
               jsonEncode({'protocol': 3, 'results': []}),
               200,
             );
           }
+          final receipt = receiptResponse?.call(
+            (rbody['event_ids'] as List).cast<String>(),
+          );
+          if (receipt != null) return receipt;
+          final ids = (rbody['event_ids'] as List).cast<String>();
+          if (ids.every((id) => !peer.originals.containsKey(id))) {
+            return http.Response(
+              jsonEncode({
+                'protocol': 3,
+                'results': [
+                  for (final id in ids)
+                    {
+                      'event_id': id,
+                      'state': 'unknown',
+                      'attested': false,
+                      'receipt_id': null,
+                    },
+                ],
+              }),
+              200,
+            );
+          }
         }
         if (route == 'community-ingest-v3/ownership-status') {
-          final code = statusScript[n < statusScript.length
-              ? n++
-              : statusScript.length - 1];
+          final code =
+              statusScript[n < statusScript.length
+                  ? n++
+                  : statusScript.length - 1];
           statusCalls.add(code);
           if (code != 200) {
             return http.Response(
@@ -127,24 +166,30 @@ void main() {
             jsonEncode(
               blockedAccount
                   ? c.page(rev: '10', account: blocked())
-                  : c.page(rev: '10', account: c.allowedCtl('12')),
+                  : c.page(
+                      rev: '10',
+                      account: c.allowedCtl(snapshotControlRevision),
+                    ),
             ),
             200,
           );
         }
         final body =
             (jsonDecode(
-                  utf8.decode(
-                    req.headers['content-encoding'] == 'gzip'
-                        ? gzip.decode(req.bodyBytes)
-                        : req.bodyBytes,
-                  ),
-                )
-                as Map).cast<String, Object?>();
+                      utf8.decode(
+                        req.headers['content-encoding'] == 'gzip'
+                            ? gzip.decode(req.bodyBytes)
+                            : req.bodyBytes,
+                      ),
+                    )
+                    as Map)
+                .cast<String, Object?>();
+        if (route == 'community-ingest-v3') {
+          final response = rawResponse?.call(body);
+          if (response != null) return response;
+        }
         return http.Response(
-          jsonEncode(
-            await peer.post(route, body, compressed: true),
-          ),
+          jsonEncode(await peer.post(route, body, compressed: true)),
           200,
         );
       }),
@@ -156,22 +201,566 @@ void main() {
 
   Future<Map<String, int>> runOnce(V3Http api, SqlV3State state) async {
     var seq = 0;
-    final r = await V3Upload(
-      runId: () async => '11111111-1111-4111-8111-111111111111',
-      state: state,
-      api: api,
-      session: () async => f.issued(),
-      sequence: (_) async => ++seq,
-      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-      current: () async => true,
-      now: () => DateTime.utc(2026, 11, 4, 12),
-    ).run(
-      inputs: [f.input('r')],
-      version: '2.7.0',
-      trigger: 'manual',
-      datasetKey: 'a' * 64,
-    );
+    final r =
+        await V3Upload(
+          runId: () async => '11111111-1111-4111-8111-111111111111',
+          state: state,
+          api: api,
+          session: () async => f.issued(),
+          sequence: (_) async => ++seq,
+          sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          current: () async => true,
+          now: () => DateTime.utc(2026, 11, 4, 12),
+        ).run(
+          inputs: [f.input('r')],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
     return {'sent': r['sent'] as int, 'acked': r['acked'] as int};
+  }
+
+  test(
+    'real handler legacy 403 isolates one original after complete release',
+    () async {
+      final denial = await File(
+        'test/fixtures/v3/ownership-refusal-legacy-403.json',
+      ).readAsBytes();
+      expect(await gate.acceptSnapshot(snap('0')), isTrue);
+      var refuse = true,
+          originalAppears = false,
+          signs = 0,
+          sessions = 0,
+          seq = 0;
+      final raw = <Map<String, Object?>>[];
+      final receiptReads = <List<String>>[];
+      final t = transport(
+        [200],
+        allowedRevision: '0',
+        receiptResponse: (ids) {
+          if (ids.any(
+            (id) =>
+                id == ((raw.first['events'] as List).single as Map)['event_id'],
+          )) {
+            receiptReads.add(ids);
+            final event = (raw.first['events'] as List).single as Map;
+            return http.Response(
+              jsonEncode({
+                'protocol': 3,
+                'results': [
+                  for (final id in ids)
+                    {
+                      'event_id': id,
+                      'state': originalAppears ? 'published' : 'unknown',
+                      'receipt_id': originalAppears
+                          ? '44444444-4444-4444-8444-444444444444'
+                          : null,
+                      'attested': originalAppears,
+                      if (originalAppears)
+                        'content': f.Api().content(event, false),
+                    },
+                ],
+              }),
+              200,
+            );
+          }
+          return null;
+        },
+        rawResponse: (body) {
+          raw.add(body);
+          return refuse ? http.Response.bytes(denial, 403) : null;
+        },
+      );
+      final state = SqlV3State(store.db, 'legacy-handler');
+      await state.initialize();
+      t.peer.receiptState = 'published';
+      var now = DateTime.utc(2026, 11, 4, 12);
+      Future<V3UploadResult> upload(List<String> ids) =>
+          V3Upload(
+            state: state,
+            api: t.api,
+            current: () async => true,
+            runId: () async => '11111111-1111-4111-8111-111111111111',
+            session: () async {
+              sessions++;
+              return f.issued();
+            },
+            sequence: (_) async => ++seq,
+            sign: (_) async {
+              signs++;
+              return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+            },
+            now: () => now,
+          ).run(
+            inputs: ids.map(f.input).toList(),
+            version: '2.7.6',
+            trigger: 'manual',
+            datasetKey: 'a' * 64,
+          );
+
+      try {
+        await upload(['old']);
+      } on V3Failure catch (error) {
+        expect(error.code, 'ownership_blocked');
+      }
+      final original = (await state.entries('batch:')).values.single;
+      expect(raw, [original]);
+      expect((await gate.read())?.blocked, isTrue);
+      expect(await gate.acceptSnapshot(snap('2')), isTrue);
+      now = now.add(const Duration(minutes: 3));
+      refuse = false;
+      final report = await upload(['old', 'fresh']);
+      expect(report['ownership_unconfirmed'], 1);
+      expect(report['acked'], 1);
+      expect(
+        t.peer.sent.map(
+          (b) => ((b['events'] as List).single as Map)['source_report_id'],
+        ),
+        ['fresh'],
+      );
+      expect((await state.entries('batch:')).values.single, original);
+      expect(await state.entries('renewal:'), isEmpty);
+      expect(signs, 2);
+      expect(sessions, 2);
+      final originalId =
+          ((original['events'] as List).single as Map)['event_id'] as String;
+      expect(await v3HeldOriginal(state, originalId), original);
+      final shape = inspectV3FrozenBodyReadOnly(
+        id: originalId,
+        body: original,
+        ack: null,
+        expectedDataset: 'a' * 64,
+        binding: compactV3Binding(original),
+        expectedOwner: gate.owner,
+      );
+      expect(shape.kind, 'resend', reason: shape.reason);
+      expect(
+        receiptReads,
+        hasLength(1),
+        reason:
+            'probe marked=${(await state.entries(v3OwnershipUnconfirmed)).values.single.containsKey('next_probe_ms')}',
+      );
+      expect(await v3NextDue(state, now: now), isNull);
+      now = now.add(const Duration(minutes: 16));
+      originalAppears = true;
+      final recovered = await upload(['old']);
+      expect(recovered['ownership_unconfirmed'], 0);
+      expect(recovered['sent'], 0);
+      expect(
+        (await state.read('binding_recovery:$originalId'))?['request_id'],
+        original['request_id'],
+      );
+      expect(raw, hasLength(2));
+      expect(receiptReads, hasLength(2));
+      expect(await v3NextDue(state, now: now), isNull);
+      FlutterSecureStorage.setMockInitialValues({});
+      final before = await state.entries('');
+      final snapshot = await inspectRecoveryFrozenSnapshot(store.db);
+      expect(
+        snapshot.issues.map((issue) => issue.code),
+        isNot(contains('ownership_original_evidence_invalid')),
+      );
+      expect(
+        snapshot.issues.map((issue) => issue.code),
+        isNot(contains('unsupported_remaining_state')),
+      );
+      expect(await state.entries(''), before);
+    },
+  );
+
+  test(
+    'a failed durable possible-send write leaves the prepared packet and never reaches raw HTTP',
+    () async {
+      expect(await gate.acceptSnapshot(snap('0')), isTrue);
+      final state = SqlV3State(store.db, 'send-record-fault');
+      await state.initialize();
+      await store.db.execute(
+        r"""CREATE TRIGGER reject_possible_write BEFORE INSERT ON v3_client_state
+      WHEN new.scope='send-record-fault' AND new.key LIKE 'write_attempt:%'
+        AND json_extract(new.value,'$.phase')='possible'
+      BEGIN SELECT RAISE(ABORT,'synthetic durable write fault'); END""",
+      );
+      final t = transport([200], allowedRevision: '0');
+      await expectLater(runOnce(t.api, state), throwsA(isA<V3StorageWait>()));
+      expect(t.peer.sent, isEmpty);
+      expect(
+        (await state.entries(v3WriteAttempt)).values.single['phase'],
+        'prepared',
+      );
+      expect(await state.entries('batch:'), hasLength(1));
+    },
+  );
+
+  for (final (bad, concurrent) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    test(
+      'synthetic write refusal requires exact evidence and higher complete release (badDigest=$bad, concurrent=$concurrent)',
+      () async {
+        expect(await gate.acceptSnapshot(snap('0')), isTrue);
+        var deny = true, signs = 0, sessions = 0, seq = 0;
+        final bothSigned = Completer<void>();
+        final raw = <Map<String, Object?>>[];
+        final t = transport(
+          [200],
+          allowedRevision: '0',
+          snapshotControlRevision: '0',
+          rawResponse: (body) {
+            raw.add(body);
+            if (!deny) return null;
+            return http.Response(
+              jsonEncode({
+                'error': {
+                  'code': 'ownership_blocked',
+                  'request_id': 'diagnostic-trace',
+                  'retryable': false,
+                },
+                'account_upload': {...blocked(), 'revision': '1'},
+                'write_refusal': {
+                  'version': 1,
+                  'outcome': 'not_stored',
+                  'route': '/community-ingest-v3',
+                  'request_id': body['request_id'],
+                  'request_digest': bad ? 'f' * 64 : v3HashForRequest(body),
+                  'blocked_revision': '1',
+                },
+              }),
+              403,
+            );
+          },
+        );
+        t.peer.receiptState = 'published';
+        final state = SqlV3State(store.db, 'synthetic-positive');
+        await state.initialize();
+        var now = DateTime.utc(2026, 11, 4, 12);
+        Future<V3UploadResult> upload() =>
+            V3Upload(
+              state: state,
+              api: t.api,
+              current: () async => true,
+              runId: () async => '11111111-1111-4111-8111-111111111111',
+              session: () async {
+                sessions++;
+                return f.issued();
+              },
+              sequence: (_) async => ++seq,
+              sign: (_) async {
+                signs++;
+                if (concurrent && !deny) {
+                  if (signs == 3) bothSigned.complete();
+                  await bothSigned.future.timeout(const Duration(seconds: 8));
+                }
+                return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+              },
+              now: () => now,
+            ).run(
+              inputs: [f.input('original')],
+              version: '2.7.6',
+              trigger: 'manual',
+              datasetKey: 'a' * 64,
+            );
+        final first = await upload();
+        expect(first['ownership_blocked'], 1);
+        final original = raw.single;
+        final id = ((original['events'] as List).single as Map)['event_id'];
+        expect(await state.read('renewal:$id'), bad ? isNull : isNotNull);
+        expect(await state.read('batch:$id'), bad ? original : isNull);
+        expect(await gate.acceptSnapshot(snap('1')), isFalse);
+        await upload();
+        expect(signs, 1);
+        expect(sessions, 1);
+        expect(raw, [original]);
+        expect(await gate.acceptSnapshot(snap('2')), isTrue);
+        now = now.add(const Duration(minutes: 3));
+        deny = false;
+        Future<V3UploadResult?> contender() async {
+          try {
+            return await upload();
+          } on V3Failure catch (error) {
+            if (!concurrent || error.code != 'context_mismatch') rethrow;
+            return null;
+          }
+        }
+
+        final attempts = concurrent
+            ? await Future.wait([contender(), contender()])
+            : [await contender()];
+        expect(
+          attempts
+              .whereType<V3UploadResult>()
+              .map((result) => result['acked'])
+              .toSet(),
+          contains(bad ? 0 : 1),
+        );
+        expect(
+          signs,
+          bad
+              ? 1
+              : concurrent
+              ? 3
+              : 2,
+        );
+        expect(
+          sessions,
+          bad
+              ? 1
+              : concurrent
+              ? 3
+              : 2,
+        );
+        expect(
+          t.peer.sent.map((body) => body['request_id']).toSet(),
+          hasLength(bad ? 0 : 1),
+        );
+        expect(t.peer.originals, hasLength(bad ? 0 : 1));
+        if (bad) {
+          expect(await state.read('batch:$id'), original);
+          expect(attempts.single?['ownership_unconfirmed'], 1);
+        } else {
+          final replacement = raw.last;
+          expect(replacement['request_id'], isNot(original['request_id']));
+          expect(replacement['sequence'], isNot(original['sequence']));
+          expect(replacement['account_control_revision'], '2');
+          expect(replacement['events'], original['events']);
+          expect((await state.read('renewal:$id'))?['body'], original);
+        }
+        expect(await v3NextDue(state, now: now), isNull);
+      },
+    );
+  }
+
+  test(
+    '100 held original queue intents cannot occupy the actionable window or wake after storage',
+    () async {
+      expect(await gate.acceptSnapshot(snap('2')), isTrue);
+      const local = 'bounded-ownership';
+      final context = f.issued().scope.fields;
+      final scope = ShareUploadScope(
+        projectNamespace: 'bounded',
+        ownerId: fixtureOwner,
+        datasetKey: 'a' * 64,
+        localDatasetId: local,
+        consentGrantId: context['consent_grant_id'] as String,
+      );
+      final state = SqlV3State(
+        store.db,
+        v3StateScope(owner: fixtureOwner, dataset: 'a' * 64, local: local),
+      );
+      final queue = V3SourceQueue(
+        store.db,
+        v3NormalQueueScope(
+          namespace: 'bounded',
+          owner: fixtureOwner,
+          local: local,
+          context: context,
+        ),
+        current: (_) async => true,
+        ownershipStateScope: state.scope,
+      );
+      await state.initialize();
+      await queue.initialize();
+      final now = DateTime.utc(2026, 11, 4, 12);
+      final sources = <String, Map<String, Object?>>{};
+      await store.db.transaction((tx) async {
+        final writer = state.inExecutor(tx);
+        for (var i = 0; i < 100; i++) {
+          final source = 'held-$i';
+          final input = f.input(source);
+          final id = '00000000-0000-4000-8000-${i.toString().padLeft(12, '0')}';
+          final event = {...input, 'event_id': id, 'source_revision': 1};
+          final signed = await signV3Batch(
+            v3Envelope(
+              session: f.issued(),
+              events: [event],
+              sequence: i + 1,
+              runId: '11111111-1111-4111-8111-111111111111',
+              version: '2.7.6',
+              trigger: 'manual',
+              accountControlRevision: '0',
+            ),
+            (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          );
+          await writer.write('batch:$id', signed.body);
+          await writer.write('head:$source', {'event': event, 'revision': 1});
+          final observation = V3SourceItem(source, 'ready', input);
+          final queued = await queue.enqueueIn(tx, observation, priority: 100);
+          final witness = V3QueueObservation(
+            scope: queue.scope,
+            itemId: queued.itemId,
+            identity: observation.identity,
+            sourceId: source,
+            state: 'ready',
+          );
+          await writer.write(
+            'intent_item:${v3Hash(queue.scope)}:${queued.itemId}',
+            {...witness.toJson(), 'event_id': id, 'source_revision': 1},
+          );
+        }
+        final input = f.input('fresh');
+        sources['fresh'] = input;
+        await queue.enqueueIn(
+          tx,
+          V3SourceItem('fresh', 'ready', input),
+          priority: 1,
+        );
+      });
+      await reconcileV3OwnershipPending(
+        state,
+        dataset: 'a' * 64,
+        controlRevision: BigInt.two,
+        blocked: false,
+      );
+      expect(await state.entries(v3OwnershipUnconfirmed), hasLength(100));
+      final selectable = await queue.selectionWindow(
+        now.millisecondsSinceEpoch,
+      );
+      expect(selectable.map((row) => row['source_id']), ['fresh']);
+      expect(await queue.pendingActionableCount(now.millisecondsSinceEpoch), 1);
+      final t = transport([200], allowedRevision: '2');
+      t.peer.receiptState = 'published';
+      final result =
+          await V3Upload(
+            state: state,
+            api: t.api,
+            session: () async => f.issued(),
+            sequence: (_) async => 200,
+            sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+            current: () async => true,
+            runId: () async => '11111111-1111-4111-8111-111111111111',
+            now: () => now,
+          ).run(
+            inputs: [for (final row in selectable) sources[row['source_id']]!],
+            observations: [
+              for (final row in selectable)
+                V3QueueObservation(
+                  scope: queue.scope,
+                  itemId: row['item_id'] as String,
+                  identity: row['identity'] as String,
+                  sourceId: row['source_id'] as String,
+                  state: 'ready',
+                ),
+            ],
+            version: '2.7.6',
+            trigger: 'manual',
+            datasetKey: 'a' * 64,
+          );
+      expect(result['ownership_unconfirmed'], 100);
+      expect(result['acked'], 1);
+      expect(t.peer.sent, hasLength(1));
+      expect(
+        (await queue.acknowledgeSettlements(
+          result.settlements,
+          state: state,
+        )).values.single,
+        'acknowledged',
+      );
+      expect(await queue.pendingActionableCount(now.millisecondsSinceEpoch), 0);
+      expect(await queue.pendingCount(), 100);
+      expect(await state.entries('batch:'), hasLength(100));
+      expect(await v3NextDue(state, now: now), isNull);
+      final memory = f.Memory();
+      for (final row in (await state.entries('')).entries) {
+        await memory.write(row.key, row.value);
+      }
+      expect(await v3NextDue(memory, now: now), isNull);
+      expect(
+        await normalJournalNextDue(
+          db: store.db,
+          scope: scope,
+          context: context,
+          now: now,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  for (final owed in [false, true]) {
+    test(
+      'proofless old renewal preserves original while a later observation progresses (owed=$owed)',
+      () async {
+        final originalInput = f.input('same-source');
+        final nextInput = owed ? originalInput : f.input('same-source', 25);
+        const eventId = '44444444-4444-4444-8444-444444444444';
+        final oldEvent = {
+          ...originalInput,
+          'event_id': eventId,
+          'source_revision': 1,
+        };
+        final original = (await signV3Batch(
+          v3Envelope(
+            session: f.issued(),
+            events: [oldEvent],
+            sequence: 1,
+            runId: '11111111-1111-4111-8111-111111111111',
+            version: '2.7.6',
+            trigger: 'manual',
+            accountControlRevision: '0',
+          ),
+          (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+        )).body;
+        final state = SqlV3State(store.db, 'unproved-renewal');
+        await state.initialize();
+        final renewal = {
+          'body': original,
+          'code': 'ownership_rebuild_required',
+        };
+        await state.write('renewal:$eventId', renewal);
+        await state.write('head:same-source', {
+          'event': oldEvent,
+          'revision': 1,
+          'content': v3Hash({
+            'source_report_id': 'same-source',
+            'raw_sha256': (originalInput['raw'] as Map)['sha256'],
+            'supplement_sha256': originalInput['supplement_sha256'],
+          }),
+          'binding': null,
+        });
+        final snapshot = OwnershipSnapshot('2', c.allowedCtl('2'), const [], [
+          if (owed)
+            OwnershipReupload.parse({
+              ...c.reJson(c.r1),
+              'report_ref': c.refJson(v3SourceKey('same-source')),
+              'content_revision': '5',
+            }),
+        ]);
+        expect(await gate.acceptSnapshot(snapshot), isTrue);
+        final t = transport([200], allowedRevision: '2');
+        t.peer.receiptState = 'published';
+        final now = DateTime.utc(2026, 11, 4, 12);
+        expect(await v3NextDue(state, now: now), isNull);
+        final result =
+            await V3Upload(
+              state: state,
+              api: t.api,
+              session: () async => f.issued(),
+              sequence: (_) async => 2,
+              sign: (_) async =>
+                  Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+              current: () async => true,
+              runId: () async => '11111111-1111-4111-8111-111111111111',
+              now: () => now,
+            ).run(
+              inputs: [nextInput],
+              version: '2.7.6',
+              trigger: 'manual',
+              datasetKey: 'a' * 64,
+            );
+        expect(result['ownership_unconfirmed'], 1);
+        expect(result['acked'], 1);
+        final sent = (t.peer.sent.single['events'] as List).single as Map;
+        expect(sent['event_id'], isNot(eventId));
+        expect(sent['source_revision'], owed ? 5 : 2);
+        expect(
+          (sent['raw'] as Map)['sha256'],
+          (nextInput['raw'] as Map)['sha256'],
+        );
+        expect(await state.read('renewal:$eventId'), renewal);
+        expect(await v3NextDue(state, now: now), isNull);
+      },
+    );
   }
 
   /// 보류 중에 durable해진 요청의 event_id(`head:r` — upload.dart headKey).
@@ -183,10 +772,9 @@ void main() {
     'floor hold: observed higher control refreshes on the fresh run and sends once',
     () async {
       await gate.acceptSnapshot(snap('9'));
-      await gate.accept(
-        {'account_upload': c.allowedCtl('12')},
-        OwnershipControlSource.receipts,
-      );
+      await gate.accept({
+        'account_upload': c.allowedCtl('12'),
+      }, OwnershipControlSource.receipts);
       expect(
         await gate.signingRevision(),
         isNull,
@@ -317,12 +905,9 @@ void main() {
       // 오래된 허용은 새 차단을 풀지 않는다(upload_gate _acceptSnapshot의
       // older-ignore + acceptStatus의 해제 조건).
       expect(
-        await gate.accept(
-          {
-            'account_upload': {...blocked(), 'revision': '13'},
-          },
-          OwnershipControlSource.status,
-        ),
+        await gate.accept({
+          'account_upload': {...blocked(), 'revision': '13'},
+        }, OwnershipControlSource.status),
         isTrue,
       );
       expect(await gate.signingRevision(), isNull);
@@ -336,11 +921,11 @@ void main() {
         reason: 'newer local block holds despite allowed server',
       );
       expect(t.peer.sent, isEmpty);
-      expect(await gate.acceptSnapshot(snap('13')), isTrue);
+      expect(await gate.acceptSnapshot(snap('14')), isTrue);
       final r = await runOnce(t.api, state);
       expect(r['sent'], 1);
       expect(t.peer.sent, hasLength(1));
-      expect(t.peer.sent.single['account_control_revision'], '13');
+      expect(t.peer.sent.single['account_control_revision'], '14');
       expect(
         (t.peer.sent.single['events'] as List).single['source_report_id'],
         'r',
@@ -356,7 +941,7 @@ void main() {
       // throw하지 않는다(upload.dart D90 signing-pin 대기).
       var identityOk = false;
       const identity = auth.AuthSessionIdentity(
-        owner: '33333333-3333-333333333333',
+        owner: fixtureOwner,
         loginInstance: 'login-b',
       );
       final idGate = OwnershipUploadGate(
@@ -403,32 +988,31 @@ void main() {
       var fnow = DateTime.utc(2026, 11, 4, 12);
       var seq = 0;
       Future<Map<String, int>> run() async {
-        final r = await V3Upload(
-          runId: () async => '11111111-1111-8111-811111111111',
-          state: state,
-          api: t.api,
-          session: () async => f.issued(),
-          sequence: (_) async => ++seq,
-          sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-          current: () async => true,
-          now: () => fnow,
-        ).run(
-          inputs: [f.input('r')],
-          version: '2.7.0',
-          trigger: 'manual',
-          datasetKey: 'a' * 64,
-        );
-        return {'sent': r['sent'] as int, 'acked': r['acked'] as int};
+        final r =
+            await V3Upload(
+              runId: () async => '11111111-1111-8111-811111111111',
+              state: state,
+              api: t.api,
+              session: () async => f.issued(),
+              sequence: (_) async => ++seq,
+              sign: (_) async =>
+                  Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+              current: () async => true,
+              now: () => fnow,
+            ).run(
+              inputs: [f.input('r')],
+              version: '2.7.0',
+              trigger: 'manual',
+              datasetKey: 'a' * 64,
+            );
+        return r;
       }
 
       PublicationFence.backend = const NativePublicationBackend();
       addTearDown(() {
         PublicationFence.backend = null;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              NativePublicationBackend.channel,
-              null,
-            );
+            .setMockMethodCallHandler(NativePublicationBackend.channel, null);
       });
       // 1막: fence down — 송신 0, throw.
       await expectLater(
@@ -469,9 +1053,25 @@ void main() {
       );
       expect(t.peer.sent, isEmpty);
       // 3막: 같은 요청이 새 view(ACR 12)로 1건 나간다.
+      final renewal = await state.read('renewal:$held');
+      expect(renewal?.containsKey('proven_unsent'), isTrue);
+      expect(
+        v3OwnershipRenewalMinimum(
+          held!,
+          (renewal!['body'] as Map).cast<String, Object?>(),
+          renewal,
+        ),
+        BigInt.zero,
+      );
+      expect(await gate.signingRevision(), '12');
       fnow = fnow.add(const Duration(seconds: 31));
       final r = await run();
-      expect(r['sent'], 1);
+      expect(
+        r['sent'],
+        1,
+        reason:
+            'result=$r; active=${(await state.entries('batch:')).length}; holds=${(await state.entries(v3OwnershipUnconfirmed)).length}',
+      );
       expect(t.peer.sent, hasLength(1));
       expect(t.peer.sent.single['account_control_revision'], '12');
       final sentEvent = (t.peer.sent.single['events'] as List).single;
@@ -489,7 +1089,11 @@ void main() {
     () async {
       await gate.acceptSnapshot(snap('12'));
       var now = DateTime.utc(2026, 11, 4, 12);
-      final cloud = CloudAvailability(store, 'https://d.invalid', now: () => now);
+      final cloud = CloudAvailability(
+        store,
+        'https://d.invalid',
+        now: () => now,
+      );
       CloudAvailability.shared = cloud;
       addTearDown(() {
         CloudAvailability.shared = null;
