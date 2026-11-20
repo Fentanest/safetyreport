@@ -17,30 +17,9 @@ if [[ -z "${JAVA_HOME:-}" ]]; then
     echo 'Verification requires JDK 21+; set JAVA_HOME.' >&2; exit 1
   fi
 fi
-[[ -x "$JAVA_HOME/bin/java" && -x "$JAVA_HOME/bin/javac" ]] || {
-  echo 'Verification requires a complete JDK 21+ at JAVA_HOME.' >&2; exit 1;
-}
 export JAVA_HOME
 export PATH="$JAVA_HOME/bin:$PATH"
-java_settings=$("$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1)
-javac_version=$("$JAVA_HOME/bin/javac" -version 2>&1)
-python3 - "$JAVA_HOME" "$java_settings" "$javac_version" <<'PYJAVA'
-import pathlib, re, sys
-home = pathlib.Path(sys.argv[1]).resolve()
-settings, compiler = sys.argv[2:]
-version = re.search(r'^\s*java.specification.version = (\d+)\s*$', settings, re.M)
-runtime_home = re.search(r'^\s*java.home = (.+)$', settings, re.M)
-javac = re.search(r'^javac (\d+)(?:[.\s+-]|$)', compiler, re.M)
-if not version or not javac or int(version[1]) < 21 or version[1] != javac[1]:
-    raise SystemExit('Verification requires matching java/javac JDK 21+; set JAVA_HOME.')
-if not runtime_home or pathlib.Path(runtime_home[1].strip()).resolve() != home:
-    raise SystemExit('Verification java.home differs from JAVA_HOME.')
-for name in ('java', 'javac'):
-    if (home / 'bin' / name).resolve().parent.parent != home:
-        raise SystemExit('Verification java/javac must belong to the same JAVA_HOME.')
-print(f'Verification JDK: {home} (Java {version[1]})')
-PYJAVA
-printf '%s\n%s\n' "$java_settings" "$javac_version"
+python3 tool/verify_java_runtime.py
 pin=$(tr -d '[:space:]' < tool/flutter-version)
 flutter_cli=${FLUTTER_BIN:-"$HOME/development/flutter-$pin/bin/flutter"}
 actual=$("$flutter_cli" --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["frameworkVersion"])')

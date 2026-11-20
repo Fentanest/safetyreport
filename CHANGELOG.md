@@ -1,3 +1,9 @@
+## 2026-11-20 — verify의 JDK 시작 배너 처리
+
+- JVM 옵션의 시작 배너가 `javac -version` 앞에 붙으면 CI가 정상 JDK 21을 거절했고, 로컬 verify는 JVM 속성과 배너를 로그 및 Python 명령행 인자에 넘겼다.
+- CI와 로컬 verify에서 같은 검사기가 버전 줄과 설치 위치를 확인한다. CI는 JDK 21과 job PATH의 설치 일치를, 로컬은 JDK 21 이상과 명시한 `JAVA_HOME`을 검사한다. JDK 검사에는 기존 JVM 옵션이 적용되며, 검사기 출력에는 확인한 주 버전 또는 실패 사유만 남긴다.
+- 실제 OpenJDK 21·17에서 합성 옵션으로 배너를 확인했다. CI 블록과 로컬 진입점에서 21은 다음 단계로 넘어갔고, 17·혼합 설치·잘못된 `JAVA_HOME`은 거절됐다. 검사기 출력과 Python 명령행 인자에서 합성 표식이 사라졌다.
+
 ## 2026-11-20 — verify의 SDK36 시험 실행 JDK 명시
 
 - Robolectric SDK36 시험은 Java21 이상이 필요한데 verify가 유효한 JDK17을 그대로 받아 클래스 초기화에서 실패했다. CI verify job에 Temurin21을 지정하고 java/javac 버전을 확인한다. 로컬 verify도 비싼 검사 전에 JDK21 이상, java/javac 설치·버전 일치를 확인하고 명시한 JAVA_HOME이 잘못되면 대체하지 않고 거절한다.
