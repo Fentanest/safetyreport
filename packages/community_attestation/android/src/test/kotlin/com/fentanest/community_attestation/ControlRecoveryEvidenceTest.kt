@@ -10,10 +10,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28],manifest=Config.NONE)
 class ControlRecoveryEvidenceTest {
-    private fun evidence(recovery:String,epoch:String):JSONObject {
+    private fun evidence(recovery:String,epoch:String,version:Int=1,presentKey:String?=null):JSONObject {
         val schema=controlV2Schemas.getJSONObject("intakeReadSet")
         val reads=obj();schema.getJSONObject("properties").getJSONObject("reads").getJSONArray("required").let {keys ->for(i in 0 until keys.length())reads.put(keys.getString(i),"absent")}
-        val set=obj("version" to schema.getJSONObject("properties").getJSONObject("version").get("const"),"reads" to reads)
+        if(presentKey!=null)reads.put(presentKey,"present")
+        val set=obj("version" to version,"reads" to reads)
         val value=obj("kind" to "legacy_empty_exception_D228","legacyIntakeId" to uuid(),"adoptionOperationId" to uuid(),"creationScopeId" to uuid(),"dbUuid" to uuid(),"phase" to "eligible_input","intakeReadSet" to set)
         val record=obj("formatVersion" to 1,"recoveryId" to recovery,"candidateEpoch" to epoch,"intakeReadSet" to set)
         for(key in listOf("legacyIntakeId","adoptionOperationId","creationScopeId","dbUuid"))record.put(key,value.get(key))
@@ -38,6 +39,25 @@ class ControlRecoveryEvidenceTest {
         val version=JSONObject(valid.toString());version.getJSONObject("intakeReadSet").put("version",999)
         assertThrows(ControlError::class.java){ControlRecoveryEvidence.parse(version)}
     }
+    @Test fun matchingPresentNativeReadRequiresD370Evidence() {
+        val recovery = uuid()
+        val epoch = uuid()
+        val key = "activationTrace"
+        val native = nativeAbsent().apply { getJSONObject("reads").put(key, "present") }
+        val d370 = ControlRecoveryEvidence.parse(evidence(recovery, epoch, version = 2, presentKey = key))
+        d370.checkIntakeRecord(recovery, epoch)
+        d370.checkOriginalNativeIntake(native)
+
+        val v1 = evidence(recovery, epoch, presentKey = key)
+        assertThrows(ControlError::class.java) { ControlRecoveryEvidence.parse(v1) }
+        // Exercise the independent native check even if a v1 declaration escaped schema validation.
+        val unchecked = d370.copy(encoded = canonical(v1))
+        val error = assertThrows(ControlError::class.java) {
+            unchecked.checkOriginalNativeIntake(native)
+        }
+        assertEquals("CompletionMismatch", error.code)
+    }
+
     @Test fun immutableInitialRecordIsNotReplacedByAdoptionPhaseAndNativeFactsAreIndependent() {
         val r=uuid();val c=uuid();val raw=evidence(r,c);val parsed=ControlRecoveryEvidence.parse(raw)
         parsed.checkIntakeRecord(r,c);assertThrows(ControlError::class.java){parsed.checkIntakeRecord(uuid(),c)}
