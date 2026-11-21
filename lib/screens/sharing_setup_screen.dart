@@ -20,7 +20,6 @@ import '../community/sharing/sharing_assembly.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
 import '../community/v3/client.dart' show V3Failure;
 import '../providers/report_provider.dart';
-import '../services/community_auth_config.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
 import '../services/support_links.dart';
@@ -122,6 +121,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   /// 이미 공유 중이라 진행 화면으로 들어왔다(진행값을 아직 못 읽었어도 동의 화면으로 돌아가지 않는다).
   bool _alreadySharing = false;
   CommunityPolicy? _policy;
+  CommunityAccountStatus? _existingConsent;
   String? _policyError;
   bool _policyLoading = false;
   ShareUploadScope? _scope;
@@ -202,6 +202,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _candidateOfficial = official;
       _candidateDbPath = path;
       _policy = null;
+      _existingConsent = null;
       _consentChecked = false;
     });
     await _loadPolicy();
@@ -299,6 +300,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _busy = true;
       _error = null;
       _policy = null;
+      _existingConsent = null;
       _consentChecked = false;
     });
     try {
@@ -352,6 +354,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           message: '먼저 카카오 인증을 완료해 주세요.',
         );
       }
+      if (candidate != null) {
+        final status = await client.status(accessToken: token);
+        if (!await _candidateCurrent(candidate)) return;
+        if (_hasVerifiedConsent(status)) {
+          setState(() => _existingConsent = status);
+          return;
+        }
+        setState(() => _existingConsent = null);
+      }
       final policy = await client.policy(accessToken: token);
       if (mounted && (candidate == null || await _candidateCurrent(candidate))) {
         setState(() => _policy = policy);
@@ -373,11 +384,32 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
+  bool _hasVerifiedConsent(CommunityAccountStatus status) =>
+      status.kakao &&
+      (status.consentGrantId?.isNotEmpty ?? false) &&
+      hasCurrentConsent(status.toGateInput());
+
+  Widget _buildExistingConsent() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Text(
+        '이제 앱을 계속 사용할 수 있어요. 전에 동의한 자료 공유를 시작하려고 신고를 전체 확인해요. 확인된 신고부터 차례로 전송해요.',
+      ),
+      const SizedBox(height: 12),
+      FilledButton(
+        key: const Key('sharingRecoveryConfirm'),
+        onPressed: _starting ? null : _saveConsentAndStart,
+        child: Text(_starting ? '시작하는 중...' : '확인'),
+      ),
+    ],
+  );
+
   /// 최종 동의: 기기 확인 → consent 저장 → 서버 재확인 → 공유 시작.
   Future<void> _saveConsentAndStart() async {
     final gate = _gate;
     final client = widget.accountClient ?? gate.accountClient;
-    if (_busy || _starting || !_consentChecked) return;
+    final existing = _existingConsent;
+    if (_busy || _starting || (existing == null && !_consentChecked)) return;
     final flow = ++_flowId;
     setState(() {
       _starting = true;
@@ -396,60 +428,66 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           message: '먼저 카카오 인증을 완료해 주세요.',
         );
       }
-      final policy = _policy;
-      if (policy == null) {
-        throw const CommunityAccountError(
-          code: 'policy_missing',
-          message: '동의 문서를 먼저 불러와 주세요.',
+      CommunityConsentResult? consent;
+      if (existing == null) {
+        final policy = _policy;
+        if (policy == null) {
+          throw const CommunityAccountError(
+            code: 'policy_missing',
+            message: '동의 문서를 먼저 불러와 주세요.',
+          );
+        }
+        // 기기 확인(Play Integrity). 시험에서는 주입된 증명을 쓴다.
+        final proofPolicyVersion = policy.version;
+        final proofHash = policy.consentTextSha256;
+        final proofEpoch = candidate == null
+            ? (await _auth.workLogIdentity())?.loginEpoch
+            : _auth.sharingCandidateIdentity(candidate)?.loginEpoch;
+        final proof = await (widget.proofBuilder?.call(policy) ??
+            V3AppRuntime.consentProof(
+              policy,
+              auth: _auth,
+              candidate: candidate,
+              candidateScope: candidate == null
+                  ? null
+                  : () => _candidateCurrent(candidate),
+            ));
+        if (!mounted || flow != _flowId) return;
+        final currentEpoch = candidate == null
+            ? (await _auth.workLogIdentity())?.loginEpoch
+            : await _candidateCurrent(candidate)
+                ? _auth.sharingCandidateIdentity(candidate)?.loginEpoch
+                : null;
+        // 생성 중 정책·로그인 epoch이 바뀌면 버린다(서버 policy_mismatch와 같은 처리).
+        // community_onboarding_screen.dart isConsentProofStale과 같은 규칙.
+        if (proofPolicyVersion != (_policy ?? policy).version ||
+            proofHash != (_policy ?? policy).consentTextSha256 ||
+            proofEpoch != currentEpoch) {
+          throw const CommunityAccountError(
+            code: 'policy_mismatch',
+            message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
+          );
+        }
+        consent = await client.consent(
+          proofId: proof,
+          accessToken: token,
+          policyVersion: policy.version,
+          consentTextSha256: policy.consentTextSha256,
+          via: 'mobile_standalone',
         );
       }
-      // 기기 확인(Play Integrity). 시험에서는 주입된 증명을 쓴다.
-      final proofPolicyVersion = policy.version;
-      final proofHash = policy.consentTextSha256;
-      final proofEpoch = candidate == null
-          ? (await _auth.workLogIdentity())?.loginEpoch
-          : _auth.sharingCandidateIdentity(candidate)?.loginEpoch;
-      final proof = await (widget.proofBuilder?.call(policy) ??
-          V3AppRuntime.consentProof(
-            policy,
-            auth: _auth,
-            candidate: candidate,
-            candidateScope: candidate == null
-                ? null
-                : () => _candidateCurrent(candidate),
-          ));
-      if (!mounted || flow != _flowId) return;
-      final currentEpoch = candidate == null
-          ? (await _auth.workLogIdentity())?.loginEpoch
-          : await _candidateCurrent(candidate)
-              ? _auth.sharingCandidateIdentity(candidate)?.loginEpoch
-              : null;
-      // 생성 중 정책·로그인 epoch이 바뀌면 버린다(서버 policy_mismatch와 같은 처리).
-      // community_onboarding_screen.dart isConsentProofStale과 같은 규칙.
-      if (proofPolicyVersion != (_policy ?? policy).version ||
-          proofHash != (_policy ?? policy).consentTextSha256 ||
-          proofEpoch != currentEpoch) {
-        throw const CommunityAccountError(
-          code: 'policy_mismatch',
-          message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
-        );
-      }
-      final consent = await client.consent(
-        proofId: proof,
-        accessToken: token,
-        policyVersion: policy.version,
-        consentTextSha256: policy.consentTextSha256,
-        via: 'mobile_standalone',
-      );
       if (!mounted || flow != _flowId) return;
       if (candidate != null) {
         final verified = await client.status(accessToken: token);
+        final expectedGrant = existing?.consentGrantId ?? consent?.grantId;
+        final expectedVersion = existing?.requiredPolicyVersion ?? consent?.policyVersion;
+        final expectedHash = existing?.consentTextSha256 ?? _policy?.consentTextSha256;
         if (!await _candidateCurrent(candidate) ||
-            !hasCurrentConsent(verified.toGateInput()) ||
-            verified.consentGrantId != consent.grantId ||
-            consent.policyVersion != policy.version ||
-            verified.requiredPolicyVersion != policy.version ||
-            verified.consentTextSha256 != policy.consentTextSha256) {
+            !_hasVerifiedConsent(verified) ||
+            verified.consentGrantId != expectedGrant ||
+            verified.requiredPolicyVersion != expectedVersion ||
+            verified.consentTextSha256 != expectedHash) {
+          if (mounted && existing != null) await _loadPolicy();
           throw const CommunityAccountError(
             code: 'policy_mismatch',
             message: '서버에서 동의가 확인되지 않았어요. 다시 확인해 주세요.',
@@ -475,10 +513,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       // 이 휴대폰의 동의 기록을 남긴다. 실패해도 삼키지 않고 표시한다(P3-1).
       // 다음 확인 때 게이트가 다시 남긴다.
       var recordOk = true;
-      try {
-        await gate.recordConsentAccepted();
-      } catch (_) {
-        recordOk = false;
+      if (existing == null) {
+        try {
+          await gate.recordConsentAccepted();
+        } catch (_) {
+          recordOk = false;
+        }
       }
       if (mounted && flow == _flowId) {
         setState(() => _localRecordFailed = !recordOk);
@@ -536,7 +576,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (candidate == null) await SharingScope.service?.markSharingSelected();
       final started = await starter(
         scope,
-        reason: ShareUploadStartReason.consentGranted,
+        reason: existing == null
+            ? ShareUploadStartReason.consentGranted
+            : ShareUploadStartReason.existingConsentRecoveryConfirmed,
       );
       if (!mounted || flow != _flowId) return;
       if (started == null) {
@@ -599,7 +641,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     return buildShareUploadScope(
       store: store,
       projectNamespace: projectNamespace(
-        CommunityAuthConfig.fromEnvironment.supabaseUrl,
+        _auth.config.supabaseUrl,
       ),
       sessionOwnerId: () async => ownerId,
       datasetKey: datasetKeyForOfficialId(official),
@@ -691,6 +733,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                 _buildOwnerCheck()
               else if (!_kakaoOk)
                 _buildIntro()
+              else if (_existingConsent != null)
+                _buildExistingConsent()
               else
                 _buildConsent(),
               if (_localRecordFailed) ...[
