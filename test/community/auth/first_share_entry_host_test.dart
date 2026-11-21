@@ -51,7 +51,7 @@ void main() {
   late List<ShareUploadScope> sent;
   PersistentShareUploadService? jobService;
   late int channelCalls;
-  late int candidateLogouts;
+  late int candidateLogouts, proofCalls;
   late bool connectedBeforeConfirmation;
   late bool hasPriorConsent, confirmedInUi;
   Object? starterError;
@@ -67,6 +67,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     OwnershipBroker.resetEngineForTest();
     candidateLogouts = 0;
+    proofCalls = 0;
     channelCalls = 0;
     connectedBeforeConfirmation = false;
     hasPriorConsent = false;
@@ -222,7 +223,10 @@ void main() {
               store: store,
               dbOwner: () async => _member,
               officialUsername: 'official',
-              proofBuilder: (_) async => 'synthetic-proof',
+              proofBuilder: (_) async {
+                proofCalls++;
+                return 'synthetic-proof';
+              },
               starter: (scope, {required reason}) async {
                 final jobs = ShareFullSyncJobs(
                   db: store.db,
@@ -403,6 +407,7 @@ void main() {
               find.text('공유 시작을 마치지 못했어요. 다시 시도해 주세요.').evaluate().isNotEmpty,
         );
         expect(server.count('/consent'), hasPriorConsent ? 0 : 1);
+        expect(proofCalls, hasPriorConsent ? 0 : 1);
         expect(connectedBeforeConfirmation, false);
         expect(auth.state.value.phase, CommunityAccountPhase.connected);
         expect(await sharing.isSharingSelected(), true);
