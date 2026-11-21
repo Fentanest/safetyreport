@@ -9,8 +9,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_NAME = 'IOS_S6_OUT'
-assert OUT_NAME in os.environ, f'{OUT_NAME} is not set'
+assert os.environ.get(OUT_NAME), f'{OUT_NAME} is not set'
 OUT = Path(os.environ[OUT_NAME])
+assert OUT.is_absolute(), f'{OUT_NAME} must be an absolute path, got {OUT}'
 LOCK = Path('/tmp/ios-heavy.lock')
 REQUESTED = sys.argv[1]
 EXTRA = REQUESTED.startswith('extra-')
@@ -25,6 +26,7 @@ RUNTIMES = json.loads(subprocess.check_output(
     ['xcrun', 'simctl', 'list', 'runtimes', '--json'], text=True, env=ENV))['runtimes']
 assert any(r['identifier'] == RUNTIME and r.get('isAvailable') for r in RUNTIMES), \
     f'{RUNTIME} is not an available simulator runtime'
+RUNTIME_VERSION = next(r['version'] for r in RUNTIMES if r['identifier'] == RUNTIME)
 
 
 def canary():
@@ -73,14 +75,21 @@ def host():
 def simulator():
     ruby = gem_home = None
     if STAGE == 'ipad':
-        assert 'IOS_S6_RUBY' in os.environ, 'IOS_S6_RUBY is not set'
-        assert 'IOS_S6_GEM_HOME' in os.environ, 'IOS_S6_GEM_HOME is not set'
+        assert os.environ.get('IOS_S6_RUBY'), 'IOS_S6_RUBY is not set'
+        assert os.environ.get('IOS_S6_GEM_HOME'), 'IOS_S6_GEM_HOME is not set'
         ruby = Path(os.environ['IOS_S6_RUBY'])
         gem_home = Path(os.environ['IOS_S6_GEM_HOME'])
+        assert ruby.is_absolute(), f'IOS_S6_RUBY must be an absolute path, got {ruby}'
+        assert gem_home.is_absolute(), f'IOS_S6_GEM_HOME must be an absolute path, got {gem_home}'
         assert ruby.is_file(), f'{ruby} does not exist'
         assert gem_home.is_dir(), f'{gem_home} does not exist'
     devices = json.loads(read('xcrun', 'simctl', 'list', 'devices', '--json'))['devices']
-    owned = [d for group in devices.values() for d in group if d['name'] == 'IOS-S6-' + STAGE]
+    device_name = 'IOS-S6-' + STAGE
+    clashes = [(runtime_id, d['udid']) for runtime_id, group in devices.items()
+               if runtime_id != RUNTIME for d in group if d['name'] == device_name]
+    assert not clashes, f'{device_name} already exists under another runtime: ' + \
+        ', '.join(f'{udid} ({runtime_id})' for runtime_id, udid in clashes)
+    owned = [d for d in devices.get(RUNTIME, []) if d['name'] == device_name]
     if owned:
         sim = owned[0]['udid']
     else:
@@ -178,7 +187,7 @@ def simulator():
         assert len(captured) == (3 if EXTRA else 6), captured
         assert proof['platform'] == 'iOS', proof
         assert proof['model'] == read('xcrun', 'simctl', 'getenv', sim, 'SIMULATOR_MODEL_IDENTIFIER'), proof
-        assert proof['os'].startswith('iOS '), proof
+        assert proof['os'] == f'iOS {RUNTIME_VERSION}', proof
         (OUT / f'{REQUESTED}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
         command(['xcrun', 'simctl', 'terminate', sim, 'com.fentanest.mysafetyreport'], STAGE + '-terminate.log')
         command([*args, 'test-without-building'], STAGE + '-xctest.log')
