@@ -1,6 +1,7 @@
 """S6 bounded stages. Evidence lives outside /tmp; one shared lock per stage."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -18,7 +19,9 @@ ENV = dict(os.environ, PATH=str(Path.home() / '.local/bin') + ':' + os.environ['
 
 
 def canary():
-    subprocess.run(['/usr/local/bin/gh', '--version'], check=True, timeout=5,
+    gh = shutil.which('gh')
+    assert gh is not None, 'gh not found on PATH'
+    subprocess.run([gh, '--version'], check=True, timeout=5,
                    stdout=subprocess.DEVNULL)
     with (OUT / 'canary.log').open('a') as log:
         log.write(f'{time.ctime()} {STAGE} PASS\n')
