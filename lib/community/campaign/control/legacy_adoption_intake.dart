@@ -45,7 +45,6 @@ import '../../../services/control_bootstrap_inspection.dart'
 import '../../../services/file_storage.dart';
 import '../../../services/local_db_service.dart';
 import '../../../services/sqlite_connection.dart';
-import '../../capture/capture_retry_store.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
@@ -1277,10 +1276,39 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       final docs = documentsDir ??
           (await getApplicationDocumentsDirectory()).path;
       final legacy = File(p.join(docs, 'community_capture_retry.json'));
-      await CaptureRetryStore.inspectForAdoption(legacy);
-      captureRetry = RecoveryIntakeReadStatus.absent;
-    } on FormatException {
-      captureRetry = RecoveryIntakeReadStatus.malformed;
+      var count = 0;
+      var bad = false;
+      try {
+        if (await legacy.exists()) {
+          try {
+            final decoded = jsonDecode(await legacy.readAsString());
+            if (decoded is! List) {
+              bad = true;
+            } else if (decoded.isNotEmpty) {
+              count++;
+            }
+          } catch (_) {
+            bad = true;
+          }
+        }
+      } catch (_) {
+        throw const FileSystemException('재시도 의도를 읽지 못했어요.');
+      }
+      try {
+        final events = Directory('${legacy.path}.events-v1');
+        if (await events.exists()) {
+          await for (final e in events.list(followLinks: false)) {
+            if (e is File && e.path.endsWith('.json')) count++;
+          }
+        }
+      } catch (_) {
+        throw const FileSystemException('재시도 의도를 읽지 못했어요.');
+      }
+      captureRetry = bad
+          ? RecoveryIntakeReadStatus.malformed
+          : count > 0
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.absent;
     } catch (_) {
       captureRetry = RecoveryIntakeReadStatus.unreadable;
     }
