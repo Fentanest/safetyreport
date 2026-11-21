@@ -46,7 +46,6 @@ import '../../../services/file_storage.dart';
 import '../../../services/local_db_service.dart';
 import '../../../services/sqlite_connection.dart';
 import '../../capture/capture_retry_store.dart';
-import '../../community_store.dart' show isoUtc;
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
@@ -61,17 +60,12 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     this.personalDbPath,
     this.documentsDir,
     this.accountRecoveryRoot,
-    this.androidDetailStatusForTest,
   });
 
   /// 시험용 명시 경로(인자 주입). 없으면 제품 경로를 쓴다.
   final String? personalDbPath;
   final String? documentsDir;
   final Directory? accountRecoveryRoot;
-
-  @visibleForTesting
-  final bool? androidDetailStatusForTest;
-  bool get _androidDetailStatus => androidDetailStatusForTest ?? Platform.isAndroid;
 
   /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
   @override
@@ -145,18 +139,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     };
     return OwnerLegacyIntake(
       reads: reads,
-      ownerPolicy: _androidDetailStatus
-          ? _detailStatusOwnerPolicy
-          : null,
       incarnation: community.uuid == RecoveryIntakeReadStatus.present
           ? community.incarnation
           : null,
     );
-  }
-
-  static String get _detailStatusOwnerPolicy {
-    final rules = ControlV2Contract.instance.schema['x-sourceEvidenceRules'] as Map;
-    return (rules['coverage'] as Map)['catalogSha256'] as String;
   }
 
   // -- community.db ---------------------------------------------------------
@@ -266,17 +252,14 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       'outbox',
       'report_latest',
       'report_latest_staging',
+      'detail_status',
       'upload_runs',
       'schedule_runs',
       'rebuild_jobs',
       'rebuild_items',
       'upload_control',
     ];
-    final journalTables = <RecoveryIntakeReadStatus>[
-      _androidDetailStatus
-          ? await _readDetailStatus(db)
-          : await rows('detail_status', base: true),
-    ];
+    final journalTables = <RecoveryIntakeReadStatus>[];
     for (final t in baseJournal) {
       journalTables.add(await rows(t, base: true));
     }
@@ -1244,58 +1227,6 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       revision: revision,
       revisionBad: revisionBad,
     );
-  }
-
-  // D365: only this Android first-adoption reader neutralizes a supported
-  // status observation. Independent shared sources still carry their verdicts.
-  Future<RecoveryIntakeReadStatus> _readDetailStatus(Database db) async {
-    const columns = {
-      'local_dataset_id': 1,
-      'source_report_id': 2,
-      'c_now_label': 0,
-      'observed_at': 0,
-    };
-    try {
-      // table_xinfo includes generated/hidden columns, which the source never wrote.
-      final schema = await db.rawQuery('PRAGMA table_xinfo(detail_status)');
-      final table = await db.rawQuery(
-        "SELECT type FROM sqlite_master WHERE name = 'detail_status'",
-      );
-      if (table.length != 1 ||
-          table.single['type'] != 'table' ||
-          schema.length != columns.length ||
-          schema.any((column) =>
-              !columns.containsKey(column['name']) ||
-              column['type'] != 'TEXT' ||
-              column['notnull'] != 1 ||
-              column['pk'] != columns[column['name']] ||
-              column['hidden'] != 0 ||
-              column['dflt_value'] != null)) {
-        return RecoveryIntakeReadStatus.malformed;
-      }
-      final rows = await db.rawQuery(
-        'SELECT local_dataset_id, source_report_id, c_now_label, observed_at '
-        'FROM detail_status',
-      );
-      for (final row in rows) {
-        final dataset = row['local_dataset_id'];
-        final source = row['source_report_id'];
-        final observed = row['observed_at'];
-        final timestamp = observed is String ? DateTime.tryParse(observed) : null;
-        if (dataset is! String ||
-            dataset.isEmpty ||
-            source is! String ||
-            source.isEmpty ||
-            row['c_now_label'] is! String ||
-            timestamp == null ||
-            isoUtc(timestamp) != observed) {
-          return RecoveryIntakeReadStatus.malformed;
-        }
-      }
-      return RecoveryIntakeReadStatus.absent;
-    } catch (error) {
-      return classifyIntakeTableReadError(error, base: true);
-    }
   }
 
   // -- files ----------------------------------------------------------------

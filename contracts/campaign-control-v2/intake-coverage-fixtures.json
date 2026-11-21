@@ -180,13 +180,7 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "runtimeSeedAction": "seed_only_sql_detail_status",
-      "androidD365": {
-        "originalStatusSingleton": "absent",
-        "unsupportedSchemaOrValue": "malformed",
-        "independentTrace": "present",
-        "outsideAndroidD268": "present"
-      }
+      "runtimeSeedAction": "seed_only_sql_detail_status"
     },
     {
       "sourceId": "sql.upload_runs",

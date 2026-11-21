@@ -37,7 +37,6 @@ final class OwnerLegacyIntake {
   OwnerLegacyIntake({
     required Map<String, RecoveryIntakeReadStatus> reads,
     required this.incarnation,
-    this.ownerPolicy,
   }) : reads = Map.unmodifiable(reads) {
     if (reads.keys.toSet().difference(_ownerKeys).isNotEmpty ||
         _ownerKeys.difference(reads.keys.toSet()).isNotEmpty) {
@@ -53,7 +52,6 @@ final class OwnerLegacyIntake {
   }
   final Map<String, RecoveryIntakeReadStatus> reads;
   final String? incarnation;
-  final String? ownerPolicy;
 }
 
 /// F6 (CREATION-SCOPE §6, D245/D247) result as the transfer intake judged it

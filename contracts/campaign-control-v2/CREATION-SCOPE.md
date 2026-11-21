@@ -234,16 +234,6 @@ own server query, Kakao login, consent and gate writes. Those later own writes (
 processing identity, setup_progress, sharing_had_valid_consent_v1) are the SAME adoption's expected
 transitions, never re-read as traces against the immutable initial vector.
 
-(D365, Android only) In the original no-creation-record D268 adoption reader,
-a supported `detail_status` table and valid observations in every dataset contribute
-absent to sharedJournal. This status-only row does not distinguish a private
-save from a capture attempt. Inspect the original required schema and all values.
-Malformed/missing-required and unreadable are rejecting; all other positive
-sources, native never-bound, F6 and D246 original-D/manifest checks still apply.
-Outside this Android adoption scope the prior source rule applies. New OWNER
-intake digests bind their catalog hash. A validated prior native audit retains
-its original native-only meaning and cannot serve as a new OWNER reading.
-
 (D251) The same value rule applies to native shared work state (`native.shared_work`, read by the Kotlin
 native inventory). v2.7.5 app start, with no login, registers exactly three CommunityBackgroundWorker tasks
 (status check `main.dart:137`; diagnostics periodic and one-off `work_log.dart:173·184` via `main.dart:262`).

@@ -215,13 +215,7 @@ internal data class NativeRecoveryAudit(val encoded:String) {
     fun json()=JSONObject(encoded)
     fun intake():JSONObject {
         val audit=json();val coverage=controlV2SourceEvidenceRules.getJSONObject("coverage")
-        require(audit.keys().asSequence().toSet()==setOf("coverageRevision","catalogSha256","sources"))
-        require(audit.number("coverageRevision")==coverage.number("coverageRevision"))
-        val hash=audit.text("catalogSha256")
-        // D365 changes OWNER evidence only. Both catalogs have exactly the
-        // same native sources, statuses and projection. Do not re-pin bytes
-        // or reinterpret this native-only pin as an OWNER adoption decision.
-        require(hash==coverage.text("catalogSha256") || hash==previousOwnerCatalogHash)
+        require(audit.number("coverageRevision")==coverage.number("coverageRevision") && audit.text("catalogSha256")==coverage.text("catalogSha256"))
         val rules=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation")
         val groups=rules.getJSONObject("byReadKey");val reads=obj()
         val expected=groups.keys().asSequence().flatMap {key ->groups.getJSONArray(key).let {a ->(0 until a.length()).map {a.getString(it)}}.asSequence()}.toSet()
@@ -230,7 +224,6 @@ internal data class NativeRecoveryAudit(val encoded:String) {
         return obj("version" to controlV2Schemas.getJSONObject("nativeIntakeReadSet").getJSONObject("properties").getJSONObject("version").get("const"),"reads" to reads)
     }
     companion object {
-        private const val previousOwnerCatalogHash = "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03"
         fun fromStatuses(values:Map<String,NativeHistoryRead>):NativeRecoveryAudit {
             val coverage=controlV2SourceEvidenceRules.getJSONObject("coverage")
             return NativeRecoveryAudit(canonical(obj("coverageRevision" to coverage.number("coverageRevision"),"catalogSha256" to coverage.text("catalogSha256"),"sources" to JSONObject().apply {values.forEach {(k,v)->put(k,v.wire)}})))

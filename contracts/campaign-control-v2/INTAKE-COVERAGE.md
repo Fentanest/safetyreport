@@ -200,14 +200,3 @@ succeed;not a public oldVersion bool or assumption. A/C restored receipt cannot 
 stamped with newly minted ID;healthy ExistingVerified continues independently of
 missing receipt. D228 actual legacy + all reads + no other traces only. New CS01–13
 vertical artifact tests are separate from frozen60,not runtime PASS from fixtures.
-
-
-## D365 — Android D268 first adoption only
-
-`sql.detail_status` remains mandatory. The Android original legacy-adoption
-reader validates the full supported schema and all observed state rows, including
-other datasets and empty labels. A valid status alone contributes neutral.
-Malformed/missing and unreadable retain their rejecting semantics. Each other
-source is evaluated independently. The broader source rule and F6 are unchanged.
-The known previous native pin hash is read with its original native-only
-projection; it does not authorize a fresh OWNER decision.

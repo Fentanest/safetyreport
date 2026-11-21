@@ -1381,7 +1381,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "3c2b962c98dfba87b2de79476bc2c91a039c5e2b79c9df53b5f4db81cffe9c5c",
+    "documentSha256": "0808188f18fabe2c70829874653d3783dd437ffcdc5371a5fc89e9881b232fa7",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1682,13 +1682,6 @@
       }
     },
     "intakeValueRules": {
-      "androidD365DetailStatus": {
-        "source": "sql.detail_status",
-        "scope": "only Android original no-creation-record D268 adoption; all datasets and rows",
-        "neutral": "supported original TEXT NOT NULL columns local_dataset_id, source_report_id, c_now_label, observed_at and composite primary key (local_dataset_id,source_report_id); nonempty IDs, string label (including empty) and writer UTC observed_at; the state observation alone cannot distinguish private save and shared capture",
-        "retainedGuards": "all OWNER and native sources must be read successfully; any other positive trace rejects; current native never-bound, F6 not transferred/unresolved/quarantining, and D246 original D and manifest checks still apply",
-        "invalid": "malformed for missing required table or unsupported schema/value; unreadable on failed read; original rules elsewhere"
-      },
       "decision": "D250+D251+D252",
       "document": "CREATION-SCOPE.md §5.0",
       "appliesTo": [
