@@ -78,7 +78,10 @@ String legacyAdoptionIntakeCanonical({
       },
   };
   return controlV2Canonical({
-    'format': 'legacy-adoption-intake-v1',
+    'format': owner.ownerPolicy == null
+        ? 'legacy-adoption-intake-v1'
+        : 'legacy-adoption-intake-v2',
+    if (owner.ownerPolicy != null) 'ownerCatalogSha256': owner.ownerPolicy,
     'legacyRow': switch (legacyRow) {
       NativeLegacyRow.none => null,
       NativeLegacyRow.v275NeverBound => 'v275_never_bound',
