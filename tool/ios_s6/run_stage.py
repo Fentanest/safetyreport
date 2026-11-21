@@ -18,6 +18,13 @@ STAGE = REQUESTED.removeprefix('extra-')
 assert STAGE in ['host', 'iphone', 'ipad', 'analyze']
 OUT.mkdir(parents=True, exist_ok=True)
 ENV = dict(os.environ, PATH=str(Path.home() / '.local/bin') + ':' + os.environ['PATH'])
+RUNTIME_NAME = 'IOS_S6_RUNTIME'
+assert RUNTIME_NAME in os.environ, f'{RUNTIME_NAME} is not set'
+RUNTIME = os.environ[RUNTIME_NAME]
+RUNTIMES = json.loads(subprocess.check_output(
+    ['xcrun', 'simctl', 'list', 'runtimes', '--json'], text=True, env=ENV))['runtimes']
+assert any(r['identifier'] == RUNTIME and r.get('isAvailable') for r in RUNTIMES), \
+    f'{RUNTIME} is not an available simulator runtime'
 
 
 def canary():
@@ -72,8 +79,7 @@ def simulator():
         types = json.loads(read('xcrun', 'simctl', 'list', 'devicetypes', '--json'))['devicetypes']
         model = 'iPhone 17' if STAGE == 'iphone' else 'iPad Pro 11-inch (M5)'
         kind = next(d for d in types if d['name'] == model)['identifier']
-        sim = read('xcrun', 'simctl', 'create', 'IOS-S6-' + STAGE, kind,
-                   'com.apple.CoreSimulator.SimRuntime.iOS-26-5')
+        sim = read('xcrun', 'simctl', 'create', 'IOS-S6-' + STAGE, kind, RUNTIME)
     (OUT / (STAGE + '-udid.txt')).write_text(sim + '\n')
     process = None
     try:
