@@ -1,3 +1,4 @@
+import '../../services/community_auth_config.dart';
 import '../auth/fence_facts.dart';
 import '../cloud_availability.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
@@ -18,7 +19,6 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
-import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/work_log.dart';
@@ -351,7 +351,8 @@ class V3AppRuntime {
     this.sharing,
     this.testUploadSession,
     this.participation,
-  });
+    Future<bool> Function()? consentCandidateCurrent,
+  }) : _consentCandidateCurrent = consentCandidateCurrent;
 
   /// Slice already owns the opened bound store and tracked unit lifetime.
   /// This factory performs no I/O and never re-enters bootstrap/another driver.
@@ -399,6 +400,7 @@ class V3AppRuntime {
   final CommunityStore store;
   final SharingStatusService? sharing;
   final SyncSqlParticipation? participation;
+  final Future<bool> Function()? _consentCandidateCurrent;
   @visibleForTesting
   final Future<IssuedUploadSession> Function()? testUploadSession;
   static const provider = AndroidAttestationProvider();
@@ -406,26 +408,52 @@ class V3AppRuntime {
   static Future<V3AppRuntime> open({
     SharingStatusService? sharing,
     SyncSqlParticipation? participation,
+  }) => _open(
+    auth: CommunityAuthService.instance,
+    sharing: sharing,
+    participation: participation,
+  );
+
+  static Future<V3AppRuntime> _open({
+    required CommunityAuthService auth,
+    SharingStatusService? sharing,
+    SyncSqlParticipation? participation,
+    CommunityCandidate? candidate,
+    Future<bool> Function()? candidateScope,
   }) async {
     if (v3CloudProject <= 0) {
       throw const V3Failure('attestation_configuration_error', retryable: true);
     }
-    final auth = CommunityAuthService.instance,
-        identity = await CommunityAuthService.instance.workLogIdentity();
+    final identity = candidate == null
+        ? await auth.workLogIdentity()
+        : auth.sharingCandidateIdentity(candidate);
     if (identity == null) throw const V3Failure('needs_auth', retryable: false);
-    final client = http.Client();
-    final config = CommunityAuthConfig.fromEnvironment;
+    Future<bool> current() async => candidate == null
+        ? await auth.workLogIdentity() == identity
+        : await candidateScope!() &&
+              auth.sharingCandidateIdentity(candidate) == identity;
+    if (candidate != null && !await current()) {
+      throw const V3Failure('context_mismatch', retryable: false);
+    }
+    final config = candidate == null ? CommunityAuthConfig.fromEnvironment : auth.config;
     final store = await CommunityStore.open();
     final ownership = await OwnershipUploadGate.forStore(store);
+    final client = http.Client();
     final api = V3Http(
       statusReads: StatusReadCache.shared,
       ownershipGate: ownership,
       origin: config.supabaseUrl,
       publicKey: config.publishableKey,
       client: client,
-      current: () async => await auth.workLogIdentity() == identity,
-      token: ({String? rejected}) async =>
-          (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
+      current: current,
+      token: ({String? rejected}) async {
+        if (candidate == null) {
+          return (await auth.getAccessTokenResult(rejected: rejected)).accessToken;
+        }
+        if (!await current()) return null;
+        final token = auth.sharingCandidateToken(candidate);
+        return token == rejected ? null : token;
+      },
     );
     return V3AppRuntime._(
       auth,
@@ -435,7 +463,16 @@ class V3AppRuntime {
       store,
       sharing: sharing,
       participation: participation,
+      consentCandidateCurrent: candidate == null ? null : current,
     );
+  }
+
+  Future<bool> _proofIdentityCurrent(String purpose) async {
+    final candidateCurrent = _consentCandidateCurrent;
+    if (candidateCurrent != null) {
+      return purpose == 'consent' && await candidateCurrent();
+    }
+    return await auth.workLogIdentity() == identity;
   }
 
   Future<Map<String, Object?>> prove(
@@ -467,6 +504,9 @@ class V3AppRuntime {
       }
     }
 
+    if (_consentCandidateCurrent != null && !await _proofIdentityCurrent(purpose)) {
+      throw const V3Failure('context_mismatch', retryable: false);
+    }
     final lease = newUuidV4();
     final waitUntil = DateTime.now().add(const Duration(minutes: 5));
     while (!await sql(
@@ -477,7 +517,7 @@ class V3AppRuntime {
         executor: tx,
       ),
     )) {
-      if (!await scopeCurrent() || await auth.workLogIdentity() != identity) {
+      if (!await scopeCurrent() || !await _proofIdentityCurrent(purpose)) {
         throw const V3Failure('context_mismatch', retryable: false);
       }
       if (!DateTime.now().isBefore(waitUntil)) {
@@ -488,7 +528,7 @@ class V3AppRuntime {
     try {
       final info = await provider.deviceInfo();
       Future<bool> current() async =>
-          await auth.workLogIdentity() == identity &&
+          await _proofIdentityCurrent(purpose) &&
           await scopeCurrent() &&
           await sql(
             (tx) => store.renewLease(
@@ -678,8 +718,17 @@ class V3AppRuntime {
     }
   }
 
-  static Future<String> consentProof(CommunityPolicy policy) async {
-    final runtime = await open();
+  static Future<String> consentProof(
+    CommunityPolicy policy, {
+    CommunityAuthService? auth,
+    CommunityCandidate? candidate,
+    Future<bool> Function()? candidateScope,
+  }) async {
+    final runtime = await _open(
+      auth: auth ?? CommunityAuthService.instance,
+      candidate: candidate,
+      candidateScope: candidateScope,
+    );
     try {
       return (await runtime.prove('consent', policy: policy))['proof_id']
           as String;

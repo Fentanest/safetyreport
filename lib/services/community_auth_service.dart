@@ -858,7 +858,18 @@ class CommunityAuthService implements SharedScopeSessionReader {
   ///
   /// [switchAccount] 가 true 면 카카오에 `prompt=login` 을 보내 브라우저에 남은 카카오 세션을 무시하고
   /// 계정 입력부터 다시 받는다(안전신문고 계정과 연결된 카카오 계정이 아닐 때 다른 계정으로 바꾸는 경로).
-  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) async {
+  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) =>
+      _startLogin(switchAccount: switchAccount);
+
+  Future<CommunityStartOutcome> startSharingSetupLogin({
+    required bool Function() current,
+    bool switchAccount = false,
+  }) => _startLogin(switchAccount: switchAccount, current: current);
+
+  Future<CommunityStartOutcome> _startLogin({
+    required bool switchAccount,
+    bool Function()? current,
+  }) async {
     if (!config.isConfigured) {
       await _emitBase();
       return CommunityStartOutcome.unconfigured;
@@ -869,6 +880,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _emitBase(notice: '서버 연결이 늦어지고 있어요. 위쪽 안내에 나온 재확인 시간까지 기다려 주세요.');
       return CommunityStartOutcome.coolingDown;
     }
+    if (current?.call() == false) return CommunityStartOutcome.launchFailed;
     final verifier = CommunityPkce.generateVerifier(_random);
     final pending = _PendingLogin(
       attemptId: CommunityPkce.randomToken(16, _random),
@@ -876,11 +888,18 @@ class CommunityAuthService implements SharedScopeSessionReader {
       startedAt: _now(),
     );
     await _storage.write(key: pendingLoginKey, value: pending.encode());
+    if (current?.call() == false) {
+      if ((await _readPending())?.attemptId == pending.attemptId) {
+        await _storage.delete(key: pendingLoginKey);
+      }
+      return CommunityStartOutcome.launchFailed;
+    }
     final url = buildAuthorizeUri(
       CommunityPkce.challengeFor(verifier),
       switchAccount: switchAccount,
     );
     final session = await _readSession();
+    if (current?.call() == false) return CommunityStartOutcome.launchFailed;
     _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
     var launched = false;
     try {
@@ -907,6 +926,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
   /// 브라우저에서 돌아오지 않은 로그인을 버린다.
   Future<void> cancelPendingLogin() async {
+    ++_accountIdentityRevision;
     await _storage.delete(key: pendingLoginKey);
     await _emitBase();
   }
@@ -928,6 +948,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }
 
   Future<CommunityLinkOutcome> _handleCallback(CommunityCallback cb) async {
+    final revision = _accountIdentityRevision;
     final fingerprint = sha256
         .convert(utf8.encode('${cb.kind.name}|${cb.code ?? cb.errorCode}'))
         .toString();
@@ -936,6 +957,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
       return CommunityLinkOutcome.ignoredDuplicate;
     }
     final pending = await _readPending();
+    if (revision != _accountIdentityRevision) {
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
     if (pending == null) {
       await _emitBase(notice: '진행 중인 로그인이 없어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredNoPending;
@@ -990,7 +1014,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
       return CommunityLinkOutcome.failed;
     }
 
-    return _offerVerifiedTokens(tokens, existing);
+    if (revision != _accountIdentityRevision) {
+      await _logoutLocal(tokens.access);
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
+    return _offerVerifiedTokens(tokens, existing, revision: revision);
   }
 
   /// Provider-neutral completion of a token exchange. Always verifies /user and
@@ -1014,8 +1042,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
   Future<CommunityLinkOutcome> _offerVerifiedTokens(
     _Tokens tokens,
-    _StoredSession? existing,
-  ) async {
+    _StoredSession? existing, {
+    int? revision,
+  }) async {
     if (_hasForeignAccessIssuer(tokens.access)) {
       await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
       return CommunityLinkOutcome.failed;
@@ -1031,6 +1060,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
       return CommunityLinkOutcome.failed;
     }
 
+    if (revision != null && revision != _accountIdentityRevision) {
+      await _logoutLocal(tokens.access);
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
     _candidate = _CandidateSession(tokens, user);
     // A deleted server account (Kakao unlink, D282-1) comes back with a new
     // user id for the SAME Kakao member: that is not an account change. Only
@@ -1059,6 +1092,58 @@ class CommunityAuthService implements SharedScopeSessionReader {
     return CommunityLinkOutcome.confirmRequired;
   }
 
+  _CandidateSession? _currentCandidate(CommunityCandidate candidate) =>
+      identical(state.value.candidate, candidate) ? _candidate : null;
+
+  /// A verified login awaiting consent supplies only the sharing setup calls.
+  /// It is not returned by any of the stored-session readers.
+  String? sharingCandidateToken(CommunityCandidate candidate) {
+    final pending = _currentCandidate(candidate);
+    if (pending == null || !pending.tokens.expiresAt.isAfter(_now())) {
+      return null;
+    }
+    return pending.tokens.access;
+  }
+
+  ({String owner, String loginEpoch})? sharingCandidateIdentity(
+    CommunityCandidate candidate,
+  ) {
+    final pending = _currentCandidate(candidate);
+    if (pending == null || !pending.tokens.expiresAt.isAfter(_now())) {
+      return null;
+    }
+    return (owner: pending.user.id, loginEpoch: pending.loginInstance);
+  }
+
+  Future<void> discardSharingCandidate(CommunityCandidate visible) async {
+    final candidate = _currentCandidate(visible);
+    if (candidate == null || _confirming != null) return;
+    _candidate = null;
+    final revision = ++_accountIdentityRevision;
+    final session = await _readSession();
+    if (revision == _accountIdentityRevision &&
+        identical(state.value.candidate, visible)) {
+      _emitBaseSession(session);
+    }
+    await _logoutLocal(candidate.tokens.access);
+  }
+
+  /// Shares the original protected session-commit path with other login flows.
+  Future<bool> confirmSharingCandidate(
+    CommunityCandidate candidate, {
+    required bool Function() current,
+  }) {
+    if (_confirming != null) return Future.value(false);
+    final attempt = _confirmCandidateOnce(
+      expected: candidate,
+      current: current,
+    );
+    _confirming = attempt;
+    return attempt.whenComplete(() {
+      if (identical(_confirming, attempt)) _confirming = null;
+    });
+  }
+
   Future<bool>? _confirming;
 
   /// "이 계정으로 연결" — 이때만 세션을 저장한다(한 키에 한 번 쓰기). 한 번에 하나만 실행한다.
@@ -1074,20 +1159,37 @@ class CommunityAuthService implements SharedScopeSessionReader {
     });
   }
 
-  Future<bool> _confirmCandidateOnce() async {
+  Future<bool> _confirmCandidateOnce({
+    CommunityCandidate? expected,
+    bool Function()? current,
+  }) async {
     // 확인된 카카오 끊김의 로컬 정리가 도는 동안에는 새 세션을 저장하지 않는다.
     // 정리가 끝난 뒤(그 정리는 이 후보를 보고 세션 끊기를 멈춘다) 저장한다.
     final applying = _kakaoUnlinkApply;
     if (applying != null) await applying;
     _accountIdentityRevision++;
     final c = _candidate;
-    if (c == null) return false;
+    if (c == null ||
+        (expected != null &&
+            (!identical(_currentCandidate(expected), c) || current!() == false))) {
+      return false;
+    }
     final _StoredSession? old;
     try {
       old = await _readSession();
-      await _changeSession(c.change, () async {
-        await _storage.write(key: sessionKey, value: _sessionFor(c).encode());
-      });
+      final check = current;
+      await _changeSession(
+        c.change,
+        () async {
+          if (check != null && (!check() || !identical(_candidate, c))) {
+            throw const AuthFenceWait('auth_transition_cancelled');
+          }
+          await _storage.write(key: sessionKey, value: _sessionFor(c).encode());
+        },
+        beforeBegin: check == null
+            ? null
+            : () async => check() && identical(_candidate, c),
+      );
     } on AuthFenceWait {
       rethrow;
     } catch (_) {

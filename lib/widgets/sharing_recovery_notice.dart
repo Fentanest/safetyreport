@@ -200,11 +200,7 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
                 FilledButton(
                   key: const Key('sharingRecoveryOpenSetup'),
                   onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const SharingSetupScreen(),
-                      ),
-                    );
+                    unawaited(SharingSetupScreen.open(context));
                   },
                   child: const Text('공유 설정으로 이동'),
                 )

@@ -1318,9 +1318,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   }
 
   Future<void> _openSharingSetup() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const SharingSetupScreen()),
-    );
+    await SharingSetupScreen.open(context);
   }
 
   /// 커뮤니티 지도는 폰의 기본 브라우저 앱으로 연다(앱 안 웹뷰·Custom Tab 금지). 커뮤니티 지도의

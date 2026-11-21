@@ -75,11 +75,7 @@ class _KakaoUnlinkNoticeState extends State<KakaoUnlinkNotice> {
       ),
     );
     if (openSetup != true || !mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: widget.setupBuilder ?? (_) => const SharingSetupScreen(),
-      ),
-    );
+    await SharingSetupScreen.open(context, builder: widget.setupBuilder);
   }
 
   @override
