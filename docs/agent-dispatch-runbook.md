@@ -13,9 +13,9 @@
 | 에이전트 | `provider`(provider/model) | `modeId` | `thinkingOptionId` | 이 프로젝트의 역할 |
 |---|---|---|---|---|
 | Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
-| Sol | `codex/gpt-6.1-sol` | `full-access` | `high` | 구현 병렬(계약·데이터·보안·CI·통합), 정식 검수 기본(Muse·Sonnet·그 밖 구현분) |
+| Sol | `codex/gpt-6.2-sol` | `full-access` | `high` | 구현 병렬(계약·데이터·보안·CI·통합), 정식 검수 기본(Muse·Sonnet·그 밖 구현분) |
 | Sonnet | `claude/claude-sonnet-5-5` | `bypassPermissions` | (기본) | Sol 구현분 정식 검수, Claude 작업자 |
-| Astra | `codex/gpt-6-astra` | `full-access` | `high` | 계획 검토, 같은 오류 3회 수정 실패 시 해결, Claude 사용량이 다했을 때 대리 총괄 |
+| Astra | `codex/gpt-6.2-astra` | `full-access` | `high` | 계획 검토, 같은 오류 3회 수정 실패 시 해결, Claude 사용량이 다했을 때 대리 총괄 |
 | Gemini | `antigravity/gemini-4-argon-high` | `full-access` | (없음) | 웹 검색·조사. 한도 초과가 확인되면 `antigravity/gemini-3.8-flash-high`로 다시 부른다 |
 | Terra | `codex/gpt-6.1-terra` | `full-access` | `high` | Gemini 두 모델이 모두 한도 초과일 때만 조사 대체 |
 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 총괄이 따로 맡길 때만: Claude 작업자 구현·기기 시험·디자인 |
