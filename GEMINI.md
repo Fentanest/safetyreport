@@ -5,7 +5,7 @@
 ## 역할
 - 공식 Flutter/Android 문서 조사, 코드와 시안의 기능 대조, 독립적인 시각·접근성 검수, 테스트/fixture 작성.
 - 제품 구현은 Muse·Sol 몫이다(2026-10-31 사용자 지시). Gemini는 작업서가 명시적으로 맡긴 시험·fixture 작성까지만 한다.
-- 최종 판정과 통합은 총괄(Hermes — `~/projects/safetyreport/HERMES.md`)이 한다. 정식 검수는 구현자와 대척점 모델이 한다(기본 Sol, Sol 구현분은 Sonnet).
+- 최종 판정과 통합은 총괄 Claude가 한다. 정식 검수는 구현자와 대척점 모델이 한다(기본 Sol, Sol 구현분은 Sonnet).
 
 ## 작업 방식
 - 총괄이 발행한 작업서(base SHA, 허용/금지 경로, 입력 경로, 반환 형식, 증거 요구)를 벗어나지 않는다.
