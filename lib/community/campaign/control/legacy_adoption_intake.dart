@@ -44,7 +44,9 @@ import '../../../services/control_bootstrap_inspection.dart'
         knownSecurePrefixesForIntake;
 import '../../../services/file_storage.dart';
 import '../../../services/local_db_service.dart';
+import '../../../services/local_owner/direct_kakao_owner.dart';
 import '../../../services/sqlite_connection.dart';
+import '../../capture/capture_retry_store.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
@@ -59,12 +61,15 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     this.personalDbPath,
     this.documentsDir,
     this.accountRecoveryRoot,
+    this.androidOwnerForTest,
   });
 
   /// 시험용 명시 경로(인자 주입). 없으면 제품 경로를 쓴다.
   final String? personalDbPath;
   final String? documentsDir;
   final Directory? accountRecoveryRoot;
+  @visibleForTesting
+  final Future<bool> Function()? androidOwnerForTest;
 
   /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
   @override
@@ -136,12 +141,27 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         secure.unknownSecure,
       ]),
     };
+    bool? sameAndroidOwner;
+    if (androidOwnerForTest != null || Platform.isAndroid) {
+      try {
+        sameAndroidOwner = await (androidOwnerForTest ?? _checkAndroidOwner)();
+      } catch (_) {
+        reads['personalAccountChangePending'] = RecoveryIntakeReadStatus.unreadable;
+      }
+    }
     return OwnerLegacyIntake(
       reads: reads,
+      sameAndroidOwner: sameAndroidOwner,
       incarnation: community.uuid == RecoveryIntakeReadStatus.present
           ? community.incarnation
           : null,
     );
+  }
+
+  static Future<bool> _checkAndroidOwner() async {
+    await LocalDbService.requireAccountChangeComplete();
+    final member = await DirectKakaoOwner.instance.currentKakaoId();
+    return await LocalDbService.checkOwner(member) == 'ok';
   }
 
   // -- community.db ---------------------------------------------------------
@@ -1304,11 +1324,18 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       } catch (_) {
         throw const FileSystemException('재시도 의도를 읽지 못했어요.');
       }
+      if (!bad && count > 0) {
+        // Preserve the presence of the original files even if an ACK has
+        // retired every pending ID. The existing reader validates their bytes.
+        await CaptureRetryStore.captureRetryIds(legacy);
+      }
       captureRetry = bad
           ? RecoveryIntakeReadStatus.malformed
           : count > 0
               ? RecoveryIntakeReadStatus.present
               : RecoveryIntakeReadStatus.absent;
+    } on FormatException {
+      captureRetry = RecoveryIntakeReadStatus.malformed;
     } catch (_) {
       captureRetry = RecoveryIntakeReadStatus.unreadable;
     }

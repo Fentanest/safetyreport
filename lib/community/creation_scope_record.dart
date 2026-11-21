@@ -184,7 +184,7 @@ abstract final class CreationScopeRecord {
     }
   }
 
-  /// format1 인코딩. 정확히 고정된 키만, 순서 고정. 검증은 [decode]가 한다.
+  /// Exact keys in format 1 and in the D370 format 2 adoption record.
   /// 키 집합(13): format, creationOperationId, logicalStore, stage, dbUuid,
   /// creator, operation, installationId, origin, revision, phase, activation,
   /// intakeDigest.
@@ -221,8 +221,9 @@ abstract final class CreationScopeRecord {
     String phase = 'PREPARED',
     String? activation,
     String? intakeDigest,
+    String? intakeEvidence,
   }) =>
-      '{"format":1,'
+      '{"format":${intakeEvidence == null ? 1 : 2},'
       '"creationOperationId":${_q(creationOperationId)},'
       '"logicalStore":${_q(logicalStore)},'
       '"stage":${_q(stage)},'
@@ -234,7 +235,8 @@ abstract final class CreationScopeRecord {
       '"revision":$revision,'
       '"phase":${_q(phase)},'
       '"activation":${activation == null ? 'null' : _q(activation)},'
-      '"intakeDigest":${intakeDigest == null ? 'null' : _q(intakeDigest)}}';
+      '"intakeDigest":${intakeDigest == null ? 'null' : _q(intakeDigest)}'
+      '${intakeEvidence == null ? '' : ',"intakeEvidence":${_q(intakeEvidence)}'}}';
 
   static String _q(String s) => jsonEncode(s);
 
@@ -247,9 +249,11 @@ abstract final class CreationScopeRecord {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
-      if (decoded['format'] != 1) return null;
-      if (decoded.keys.length != fixedKeys.length ||
-          !decoded.keys.every((k) => fixedKeys.contains('$k'))) {
+      final format = decoded['format'];
+      if (format != 1 && format != 2) return null;
+      final keys = format == 2 ? {...fixedKeys, 'intakeEvidence'} : fixedKeys;
+      if (decoded.keys.length != keys.length ||
+          !decoded.keys.every((k) => keys.contains('$k'))) {
         return null;
       }
       final op = decoded['creationOperationId'];
@@ -292,6 +296,17 @@ abstract final class CreationScopeRecord {
       if (digest != null && (digest is! String || digest.isEmpty)) {
         return null;
       }
+      final evidence = decoded['intakeEvidence'];
+      if (format == 2 &&
+          (!const {
+            'legacy_empty_exception',
+            'legacy_never_bound_row_D244',
+            'legacy_never_bound_incarnation_D246',
+          }.contains(origin) ||
+              evidence is! String ||
+              sha256.convert(utf8.encode(evidence)).toString() != digest)) {
+        return null;
+      }
       return {
         'creationOperationId': op,
         'logicalStore': store,
@@ -305,6 +320,7 @@ abstract final class CreationScopeRecord {
         'phase': phase,
         'activation': activation,
         'intakeDigest': digest,
+        if (format == 2) 'intakeEvidence': evidence,
       };
     } catch (_) {
       return null;

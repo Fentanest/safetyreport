@@ -149,8 +149,9 @@ final _adoptionOrigins = {
 /// here): legacyIntakeId = adoptionOperationId = the record's creationOperationId (the record slot is its
 /// durable store, so a resumed adoption sends the same value) and creationScopeId = the record's
 /// installationId from the F2 adoption boundary. E8 (D271): the record must be PUBLISHED — that is the phase
-/// pendingResolved reports. The read set is the approval notice's all-absent intakeReadSet (the only one native
-/// accepts, and the one every accepted judgment reports). [sourceRevision] is one UUID per approval attempt.
+/// pendingResolved reports. D370 uses the actual recorded read set; format 1
+/// records use the original all-absent approval. [sourceRevision] identifies one
+/// attempt to deliver the same approval.
 Future<LegacyRecoverySource> readLegacyRecoverySource({
   required String logicalStore,
   required String? scopeRoot,
@@ -184,23 +185,36 @@ Future<LegacyRecoverySource> readLegacyRecoverySource({
     // A record without the boundary installation ID cannot name creationScopeId (D270: never null).
     throw const CreationActivationRefused('creation_unreadable');
   }
-  final reads =
-      ((((ControlV2Contract.instance.schema[r'$defs'] as Map)['intakeReadSet']
-                      as Map)['properties']
-                  as Map)['reads']
-              as Map)['required']
-          as List;
+  final evidence = record['intakeEvidence'];
+  final Map<String, Object?> readSet;
+  if (evidence is String) {
+    final parsed = jsonDecode(evidence);
+    if (parsed is! Map ||
+        parsed['format'] != 'legacy-adoption-intake-v2' ||
+        parsed['readSet'] is! Map ||
+        (parsed['readSet'] as Map)['version'] != 2) {
+      throw const CreationActivationRefused('creation_malformed');
+    }
+    readSet = Map<String, Object?>.from(parsed['readSet'] as Map);
+  } else {
+    final reads =
+        ((((ControlV2Contract.instance.schema[r'$defs'] as Map)['intakeReadSet']
+                        as Map)['properties']
+                    as Map)['reads']
+                as Map)['required']
+            as List;
+    // Format 1 could only be published after the all-absent approval.
+    readSet = {
+      'version': 1,
+      'reads': {for (final key in reads.cast<String>()) key: 'absent'},
+    };
+  }
   return LegacyRecoverySource(
     legacyIntakeId: op,
     adoptionOperationId: op,
     creationScopeId: install,
     dbUuid: d,
-    intakeReadSet: {
-      'version': 1,
-      'reads': {
-        for (final key in reads.cast<String>()) key: 'absent',
-      },
-    },
+    intakeReadSet: readSet,
     sourceRevision: sourceRevision,
   );
 }

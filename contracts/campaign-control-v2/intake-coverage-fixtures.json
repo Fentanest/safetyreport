@@ -180,7 +180,13 @@
         "mutation": "remove actual raw reader for this mandatory source; never default absent",
         "expectedLegacyApproval": false
       },
-      "runtimeSeedAction": "seed_only_sql_detail_status"
+      "runtimeSeedAction": "seed_only_sql_detail_status",
+      "androidD370SameSource": {
+        "proofVersion": 2,
+        "sourceStatus": "present",
+        "expectedLegacyApproval": true,
+        "requiredOriginalScope": "verified same owner, original same-phone DB, native never-bound, resolved F6"
+      }
     },
     {
       "sourceId": "sql.upload_runs",

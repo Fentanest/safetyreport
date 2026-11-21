@@ -37,6 +37,7 @@ final class OwnerLegacyIntake {
   OwnerLegacyIntake({
     required Map<String, RecoveryIntakeReadStatus> reads,
     required this.incarnation,
+    this.sameAndroidOwner,
   }) : reads = Map.unmodifiable(reads) {
     if (reads.keys.toSet().difference(_ownerKeys).isNotEmpty ||
         _ownerKeys.difference(reads.keys.toSet()).isNotEmpty) {
@@ -52,6 +53,9 @@ final class OwnerLegacyIntake {
   }
   final Map<String, RecoveryIntakeReadStatus> reads;
   final String? incarnation;
+
+  /// Null retains the original contract outside the Android migration.
+  final bool? sameAndroidOwner;
 }
 
 /// F6 (CREATION-SCOPE §6, D245/D247) result as the transfer intake judged it
@@ -202,8 +206,21 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
       }
     }
   }
+  final sameAndroidOwner = owner.sameAndroidOwner;
+  if (sameAndroidOwner == false) {
+    return const LegacyAdoptionRejected._(
+      'personalOwner', RecoveryIntakeReadStatus.present,
+    );
+  }
   for (final entry in reads.entries) {
     if (entry.key == 'canonicalUuid') continue;
+    // A current account transition cannot establish the original DB owner.
+    // Other readable history is retained in the D370 proof.
+    if (sameAndroidOwner == true &&
+        entry.key != 'personalAccountChangePhase' &&
+        entry.key != 'personalAccountChangePending') {
+      continue;
+    }
     if (entry.value == RecoveryIntakeReadStatus.present) {
       return LegacyAdoptionRejected._(entry.key, entry.value);
     }
@@ -238,9 +255,12 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
     }
   }
   final readSet = {
-    'version': 1,
+    'version': sameAndroidOwner == true ? 2 : 1,
     'reads': {
-      for (final key in reads.keys) key: RecoveryIntakeReadStatus.absent.name,
+      for (final entry in reads.entries)
+        entry.key: sameAndroidOwner == true
+            ? entry.value.name
+            : RecoveryIntakeReadStatus.absent.name,
     },
   };
   ControlV2Contract.instance.validate('intakeReadSet', readSet);

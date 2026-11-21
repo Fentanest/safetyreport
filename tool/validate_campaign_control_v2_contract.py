@@ -245,7 +245,7 @@ for f in fixtures:
         assert not legacy_eligible(aggregate(coverage,reads,read_keys)),v['name']
 for state in ['unsupported','invalid','unknown',None]:
     assert not legacy_eligible(aggregate(coverage,{**baseline_reads,source_ids[0]:state},read_keys))
-assert schema['$defs']['intakeReadSet']['properties']['version']['const']==1
+assert schema['$defs']['intakeReadSet']['properties']['version']['enum']==[1,2]
 assert len(read_keys)==14  # mapping correction, no required-wire/version2 change
 new_cancel = vectors['ticketCancellationWireExamples'][0]
 assert validator.is_valid(new_cancel)
@@ -293,8 +293,18 @@ for name in read_keys:
 for fault in ['extra','version']:
     invalid=copy.deepcopy(legacy);r=invalid['args']['sourceEvidence']['intakeReadSet']
     if fault=='extra':r['reads']['unexpected']='absent'
-    else:r['version']=2
+    else:r['version']=3
     assert not validator.is_valid(invalid)
+d370=copy.deepcopy(legacy)
+d370_reads=d370['args']['sourceEvidence']['intakeReadSet']
+d370_reads['version']=2
+for key in ('sharedJournal','sharedReceipt','sharedAccessEvidence','activationTrace'):
+    d370_reads['reads'][key]='present'
+assert validator.is_valid(d370)
+for key,value in [('sharedJournal','unreadable'),('canonicalUuid','malformed'),('personalAccountChangePending','present')]:
+    invalid=copy.deepcopy(d370)
+    invalid['args']['sourceEvidence']['intakeReadSet']['reads'][key]=value
+    assert not validator.is_valid(invalid),(key,value)
 e=legacy['args']['sourceEvidence']
 record={'formatVersion':1,'recoveryId':legacy['args']['recoveryId'],
     'candidateEpoch':legacy['args']['candidateEpoch'],

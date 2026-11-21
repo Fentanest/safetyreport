@@ -4576,7 +4576,10 @@
       "type": "object",
       "properties": {
         "version": {
-          "const": 1
+          "enum": [
+            1,
+            2
+          ]
         },
         "reads": {
           "type": "object",
@@ -4809,52 +4812,168 @@
           "additionalProperties": false,
           "allOf": [
             {
-              "properties": {
-                "intakeReadSet": {
-                  "properties": {
-                    "reads": {
-                      "properties": {
-                        "canonicalUuid": {
-                          "const": "absent"
-                        },
-                        "personalAccountChangePhase": {
-                          "const": "absent"
-                        },
-                        "personalAccountChangePending": {
-                          "const": "absent"
-                        },
-                        "sharedJournal": {
-                          "const": "absent"
-                        },
-                        "sharedReceipt": {
-                          "const": "absent"
-                        },
-                        "sharedContext": {
-                          "const": "absent"
-                        },
-                        "sharedAuthAuthority": {
-                          "const": "absent"
-                        },
-                        "sharedAccessEvidence": {
-                          "const": "absent"
-                        },
-                        "exchangeHistory": {
-                          "const": "absent"
-                        },
-                        "recoveryHistory": {
-                          "const": "absent"
-                        },
-                        "creatorReceipt": {
-                          "const": "absent"
-                        },
-                        "activationTrace": {
-                          "const": "absent"
-                        },
-                        "currentGenerationTrace": {
-                          "const": "absent"
-                        },
-                        "nativeValidControlRow": {
-                          "const": "absent"
+              "if": {
+                "properties": {
+                  "intakeReadSet": {
+                    "properties": {
+                      "version": {
+                        "const": 1
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "intakeReadSet": {
+                    "properties": {
+                      "reads": {
+                        "properties": {
+                          "canonicalUuid": {
+                            "const": "absent"
+                          },
+                          "personalAccountChangePhase": {
+                            "const": "absent"
+                          },
+                          "personalAccountChangePending": {
+                            "const": "absent"
+                          },
+                          "sharedJournal": {
+                            "const": "absent"
+                          },
+                          "sharedReceipt": {
+                            "const": "absent"
+                          },
+                          "sharedContext": {
+                            "const": "absent"
+                          },
+                          "sharedAuthAuthority": {
+                            "const": "absent"
+                          },
+                          "sharedAccessEvidence": {
+                            "const": "absent"
+                          },
+                          "exchangeHistory": {
+                            "const": "absent"
+                          },
+                          "recoveryHistory": {
+                            "const": "absent"
+                          },
+                          "creatorReceipt": {
+                            "const": "absent"
+                          },
+                          "activationTrace": {
+                            "const": "absent"
+                          },
+                          "currentGenerationTrace": {
+                            "const": "absent"
+                          },
+                          "nativeValidControlRow": {
+                            "const": "absent"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "intakeReadSet": {
+                    "properties": {
+                      "version": {
+                        "const": 2
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "intakeReadSet": {
+                    "properties": {
+                      "reads": {
+                        "properties": {
+                          "canonicalUuid": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "personalAccountChangePhase": {
+                            "const": "absent"
+                          },
+                          "personalAccountChangePending": {
+                            "const": "absent"
+                          },
+                          "sharedJournal": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "sharedReceipt": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "sharedContext": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "sharedAuthAuthority": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "sharedAccessEvidence": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "exchangeHistory": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "recoveryHistory": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "creatorReceipt": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "activationTrace": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "currentGenerationTrace": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          },
+                          "nativeValidControlRow": {
+                            "enum": [
+                              "absent",
+                              "present"
+                            ]
+                          }
                         }
                       }
                     }
@@ -6920,7 +7039,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
+      "catalogSha256": "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
       "byReadKey": {
         "canonicalUuid": [
           {

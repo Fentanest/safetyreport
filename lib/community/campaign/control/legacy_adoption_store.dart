@@ -78,7 +78,14 @@ String legacyAdoptionIntakeCanonical({
       },
   };
   return controlV2Canonical({
-    'format': 'legacy-adoption-intake-v1',
+    'format': readSet['version'] == 2
+        ? 'legacy-adoption-intake-v2'
+        : 'legacy-adoption-intake-v1',
+    if (readSet['version'] == 2)
+      'ownerCatalogSha256':
+          ((ControlV2Contract.instance.schema['x-sourceEvidenceRules'] as Map)
+              ['coverage'] as Map)['catalogSha256'],
+
     'legacyRow': switch (legacyRow) {
       NativeLegacyRow.none => null,
       NativeLegacyRow.v275NeverBound => 'v275_never_bound',
@@ -180,13 +187,15 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
             controlV2Canonical(accepted.readSet)) {
       throw const CreationActivationRefused('creation_binding_mismatch');
     }
-    final intakeDigest = legacyAdoptionIntakeDigest(
+    final intake = legacyAdoptionIntakeCanonical(
       legacyRow: legacyRow,
       native: native,
       owner: owner,
       transfer: transfer,
       readSet: accepted.readSet,
     );
+    final intakeDigest = sha256.convert(utf8.encode(intake)).toString();
+    final intakeEvidence = accepted.readSet['version'] == 2 ? intake : null;
     final String canonical;
     try {
       canonical = await CreationScopeRecord.canonicalize(logicalStore);
@@ -230,6 +239,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
         canonical: canonical,
         accepted: accepted,
         intakeDigest: intakeDigest,
+        intakeEvidence: intakeEvidence,
       );
     } finally {
       await hold.release();
@@ -306,6 +316,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required String canonical,
     required LegacyAdoptionAccepted accepted,
     required String intakeDigest,
+    required String? intakeEvidence,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
@@ -321,6 +332,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       origin: routeOrigin,
       installationId: install,
       intakeDigest: intakeDigest,
+      intakeEvidence: intakeEvidence,
     );
     await _writeAdoptionReceiptTx(
       canonical: canonical,
@@ -499,6 +511,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required String origin,
     required String? installationId,
     required String intakeDigest,
+    required String? intakeEvidence,
   }) async {
     final recordFile = await CreationScopeRecord.fileFor(
       canonical,
@@ -519,6 +532,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
           revision: 1,
           phase: 'PREPARED',
           intakeDigest: intakeDigest,
+          intakeEvidence: intakeEvidence,
         ),
       );
     } catch (_) {

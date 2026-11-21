@@ -24,7 +24,11 @@ internal data class ControlRecoveryEvidence private constructor(val encoded:Stri
         if(!controlV2Matches(controlV2Schemas.getJSONObject("nativeIntakeReadSet"),snapshot))throw ControlError("Fault")
         val source=json().getJSONObject("intakeReadSet").getJSONObject("reads");val actual=snapshot.getJSONObject("reads")
         // The lists/version come from frozen generated assets, not a guessed absent/default key list.
-        actual.keys().forEach {key ->if(actual.text(key)!="absent" || !source.has(key) || source.text(key)!=actual.text(key))throw ControlError("CompletionMismatch")}
+        actual.keys().forEach { key ->
+            val status = actual.text(key)
+            if (status !in setOf("absent","present") || !source.has(key) || source.text(key) != status)
+                throw ControlError("CompletionMismatch")
+        }
     }
     fun checkIntakeRecord(recoveryId:String,candidateEpoch:String) {
         if(origin!=RecoveryOrigin.LEGACY_EXCEPTION)return

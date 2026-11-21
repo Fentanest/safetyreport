@@ -209,6 +209,22 @@ valid control/UUID/source continuation (ExistingVerified).
 | (D246) Same as the D244 row, but v2.7.5's bootstrap already wrote `meta.db_incarnation` before failing | ACCEPTED under §5.2 only (E5, D268: the four D244-row conditions above; no fingerprint proof required); the incarnation is then reported `canonicalUuid=absent` (catalog `sql.uuid` D246 neutral rule) and is never taken as an existing binding; adoption keeps that incarnation as D (no new UUID). Same wire kind; OWNER record origin `legacy_never_bound_incarnation_D246`. Any other trace or origin doubt rejects. |
 | (R1) DB with a v1 receipt (test builds only; v2.7.5 has no receipt writer) | Not D228. Existing verification/recovery only; otherwise Fault. |
 
+### Android D370 — readable sharing history on the original DB
+
+When the current, verified Kakao member is the existing personal DB owner,
+a supported original never-bound Android source may contain sharing history.
+The current native binding/phase, creation identity, original-D comparison, F6,
+pending account-change checks and mandatory read failures remain decisive. R1
+same-D binding stays on its original path. Neither a stored grant nor a server
+connection is minted by adoption; the sharing flow uses the server's current
+consent.
+
+The Android D370 source uses intakeReadSet version 2 with the actual successful
+OWNER/native statuses, not an all-absent substitution. Both personal transition
+keys must be absent. The immutable OWNER record format 2 carries the hashed raw
+intake used for that decision. Replays use that record with its original op/D.
+Version 1 continues to accept only its historical all-absent approval.
+
 ### 5.0 D250 — gate markers are judged by VALUE (applies to D228, D244 and D246 trace reads)
 
 A v2.7.5 user who only reached the required-setup screen (no Kakao login, no consent, no link) gets

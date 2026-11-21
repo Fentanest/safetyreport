@@ -200,3 +200,11 @@ succeed;not a public oldVersion bool or assumption. A/C restored receipt cannot 
 stamped with newly minted ID;healthy ExistingVerified continues independently of
 missing receipt. D228 actual legacy + all reads + no other traces only. New CS01–13
 vertical artifact tests are separate from frozen60,not runtime PASS from fixtures.
+
+## Android D370 original-source adoption
+
+For a verified same-owner Android original DB, readable present history is
+reported as present and does not by itself block never-bound adoption. Mandatory
+read failures, current account transitions, mismatched binding/identity and F6
+remain rejecting. This exception applies only to intakeReadSet version 2.
+Legacy retry readers / writers retain their existing storage meaning.
