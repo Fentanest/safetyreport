@@ -64,6 +64,7 @@ void main() {
   late Directory dir;
   late String path, scope, personalPath;
   late Directory docs, recovery;
+  bool? androidOwner;
   late AuthProductHostFixture host;
   const attestation = MethodChannel('com.fentanest.mysafetyreport/attestation');
   // A fresh host process per case, booted outside the case's 30 s window (see PrebootedAndroidChannelHosts).
@@ -75,6 +76,7 @@ void main() {
   });
 
   setUp(() async {
+    androidOwner = null;
     OwnershipBroker.resetEngineForTest();
     MainProcessTransferEvidence.resetForTest();
     dir = await Directory.systemTemp.createTemp('legacy-vertical-');
@@ -191,6 +193,7 @@ void main() {
     personalDbPath: personalPath,
     documentsDir: docs.path,
     accountRecoveryRoot: recovery,
+    androidOwnerForTest: androidOwner == null ? null : () async => androidOwner!,
   );
 
   /// The product bootstrap's order (auth_control_adapters productBootstrap): the first status; on
@@ -294,6 +297,61 @@ void main() {
     });
   });
 
+  test('D370 same original Android DB retains preexisting history in native approval',
+      () async {
+    androidOwner = true;
+    await seedNative(_Native.v275Row);
+    final store = await legacyStore(incarnation: _v275D);
+    final dataset = await store.localDatasetId();
+    await store.db.insert('source_journal', {
+      'event_id': 'old-event', 'project_namespace': 'old-project',
+      'local_dataset_id': dataset, 'source_report_id': 'old-report',
+      'source_revision': 1, 'event_type': 'completed_observation',
+      'captured_at': '2026-11-01T00:00:00.000Z', 'capture_trigger': 'realtime',
+      'schema_version': 1, 'parser_version': 'old-parser',
+      'payload_json': '{}', 'payload_sha256': 'fixture', 'eligible': 1,
+      'personal_save_state': 'saved', 'receipt_id': 'old-receipt',
+    });
+    await store.db.insert('detail_status', {
+      'local_dataset_id': dataset, 'source_report_id': 'old-report',
+      'c_now_label': '답변완료', 'observed_at': '2026-11-01T00:00:00.000Z',
+    });
+    await store.setMeta('next_revision', '2');
+    await store.setMeta('raw_receipt:old-event', '{"receipt_id":"old-receipt"}');
+    await File('${docs.path}/community_capture_retry.json')
+        .writeAsString('[{"source_report_id":"old-report","reason":"capture_pending","failed_at":"2026-11-01T00:00:00.000Z","attempts":1}]');
+    f6(const NotTransferred('same original store'));
+    final approvals = <Map>[];
+    var interruptApproval = true;
+    host.beforeCall = (method, args) {
+      if (method != 'recoverControl' || args['sourceEvidence'] is! Map) return;
+      if (interruptApproval) {
+        interruptApproval = false;
+        throw StateError('fixture interrupted before delivering original approval');
+      }
+      approvals.add((args['sourceEvidence'] as Map)['intakeReadSet'] as Map);
+    };
+    await expectLater(productRun(store), throwsA(anything));
+    final unapproved = await record(store);
+    expect(unapproved?['phase'], 'PUBLISHED', reason: 'the original approval was recorded before delivery');
+    expect(unapproved?['dbUuid'], _v275D);
+    final original = jsonDecode(unapproved!['intakeEvidence'] as String)['readSet'];
+    await expectBoundToRecord(store, 'legacy_never_bound_incarnation_D246');
+    final reads = approvals.first['reads'] as Map;
+    expect(approvals, hasLength(2));
+    expect(approvals.first, approvals.last);
+    expect(approvals.first, original);
+    expect(approvals.first['version'], 2);
+    expect(reads['canonicalUuid'], 'present');
+    expect(reads['sharedJournal'], 'present');
+    expect(reads['sharedReceipt'], 'present');
+    expect(reads['exchangeHistory'], 'present');
+    final saved = (await record(store))!;
+    expect(jsonDecode(saved['intakeEvidence'] as String)['readSet'], approvals.first);
+    expect((await store.db.query('source_journal')).single['event_id'], 'old-event');
+    expect(await store.meta('raw_receipt:old-event'), '{"receipt_id":"old-receipt"}');
+  });
+
   group('refused: nothing recorded, native not approved', () {
     Future<void> refused(Future<void> Function() run, String reason, CommunityStore store) async {
       await expectLater(
@@ -321,7 +379,25 @@ void main() {
       await refused(() => productRun(store), 'legacy_trace_present', store);
     });
 
+    test('D370 refuses a different personal owner', () async {
+      androidOwner = false;
+      await seedNative(_Native.v275Row);
+      final store = await legacyStore();
+      f6(const NotTransferred('same original store'));
+      await refused(() => productRun(store), 'legacy_trace_present', store);
+    });
+
+    test('D370 rejects a malformed original DB even when the owner matches', () async {
+      androidOwner = true;
+      await seedNative(_Native.v275Row);
+      final store = await legacyStore();
+      await store.setMeta('dataset_history', '{');
+      f6(const NotTransferred('same original store'));
+      await refused(() => productRun(store), 'legacy_read_malformed', store);
+    });
+
     test('an unresolved F6 intake', () async {
+      androidOwner = true;
       await seedNative(_Native.emptyFile);
       final store = await legacyStore();
       f6(const TransferUnresolved('shared file read failed'));
@@ -329,6 +405,7 @@ void main() {
     });
 
     test('transferred-in shared files', () async {
+      androidOwner = true;
       await seedNative(_Native.emptyFile);
       final store = await legacyStore();
       f6(const TransferredIn(TransferRoute.decisiveAbsent, TransferContent.sharedFiles, TransferRead.absent));

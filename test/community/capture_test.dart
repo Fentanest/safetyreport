@@ -305,6 +305,37 @@ void main() {
       expect(await store.meta('next_revision'), equals('2'));
     });
 
+    for (final state in ['confirmed', 'prepared']) {
+      test('D370 finishes old $state deletion without blocking a new observation', () async {
+        Future<String> observe(String id) async => (await capture(
+          adapter(),
+          scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
+          sourceReportId: id,
+          trigger: 'realtime',
+          store: store,
+        )).eventId!;
+        final old = await observe('old-report');
+        await store.setMeta(
+          '${deletionKeyPrefix}old',
+          '{"state":"$state","at":"2026-11-21T01:00:00.000Z"}',
+        );
+        final fresh = await observe('new-report');
+        if (state == 'prepared') {
+          expect(await applyPendingDeletion(store: store), false);
+          await confirmDeletion(store: store);
+        }
+        expect(await applyPendingDeletion(store: store), true);
+        final rows = await store.db.query('source_journal');
+        final reasons = {for (final row in rows) row['event_id']: row['blocked_reason']};
+        expect(reasons[old], 'deleted_by_user');
+        expect(reasons[fresh], isNull);
+        final outbox = await store.db.query(
+          'outbox', where: 'event_id = ?', whereArgs: [fresh],
+        );
+        expect(outbox.single['state'], 'pending');
+      });
+    }
+
     test('이중 capture 없음: 같은 내용 두 번째는 이벤트 없음', () async {
       final r1 = await capture(
         adapter(),

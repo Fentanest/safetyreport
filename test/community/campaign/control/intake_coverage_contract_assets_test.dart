@@ -48,8 +48,8 @@ void main() {
       expect(schema['contractRevision'], 'optlink-4.9');
       expect(keys, hasLength(14));
       expect(
-        schema[r'$defs']['intakeReadSet']['properties']['version']['const'],
-        1,
+        schema[r'$defs']['intakeReadSet']['properties']['version']['enum'],
+        [1, 2],
       );
       expect(baseline, hasLength(68));
       expect(sources.map((s) => s['readKey']).toSet(), keys.toSet());
