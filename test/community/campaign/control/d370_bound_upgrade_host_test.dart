@@ -83,7 +83,7 @@ void main() {
         '44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03',
       );
 
-      final newer = await ControlV2NativeProcess.start(newExecutable!);
+      final newer = await ControlV2NativeProcess.start(newExecutable);
       addTearDown(newer.close);
       await for (final entry in old.directory.list()) {
         if (entry is File) {
