@@ -16,6 +16,180 @@ class CaptureRetryStore {
   static Directory _events(File legacy) =>
       Directory('${legacy.path}.events-v1');
 
+  static Future<T> _withMutationLock<T>(
+    File legacy,
+    Future<T> Function() body, {
+    bool waitForWriter = false,
+  }) async {
+    final lock = File('${legacy.path}.lock');
+    while (true) {
+      final PrivateFileHold hold;
+      try {
+        hold = await PrivateFiles.holdExclusiveLock(lock);
+      } on PrivateFileHoldBusy {
+        if (!waitForWriter) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        continue;
+      }
+      try {
+        await hold.verify();
+        final result = await body();
+        await hold.verify();
+        return result;
+      } finally {
+        await hold.release();
+      }
+    }
+  }
+
+  /// Inspects the unmodified personal retry family for legacy adoption.
+  /// A successful read is neutral. A broken frame or failed read must reject.
+  static Future<void> inspectForAdoption(File legacy) =>
+      _withMutationLock(legacy, () => _inspectOriginalRecords(legacy));
+
+  static final _retryReasons = {
+    'capture_pending',
+    'photo_backfill_capture_failed',
+    'rating_confirmed_refetch',
+  };
+  static final _eventId = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
+  static final _legacyId = RegExp(r'^legacy:[0-9a-f]{64}$');
+
+  static bool _producerTime(Object? value) {
+    if (value is! String) return false;
+    final time = DateTime.tryParse(value);
+    return time != null && isoUtc(time) == value;
+  }
+
+  static bool _exactKeys(Map row, Set<String> keys) =>
+      row.length == keys.length && keys.every(row.containsKey);
+
+  static bool _sourceId(Object? value) => value is String && value.isNotEmpty;
+
+  static Never _badRawRecord() =>
+      throw const FormatException('unsupported capture retry record');
+
+  static List<Map<String, Object?>> _strictLegacy(String encoded) {
+    final rows = jsonDecode(encoded);
+    if (rows is! List) _badRawRecord();
+    final seen = <Object?>{};
+    return [
+      for (final row in rows)
+        if (row is Map &&
+            _exactKeys(row, {
+              'source_report_id',
+              'reason',
+              'failed_at',
+              'attempts',
+            }) &&
+            _sourceId(row['source_report_id']) &&
+            seen.add(row['source_report_id']) &&
+            _retryReasons.contains(row['reason']) &&
+            _producerTime(row['failed_at']) &&
+            row['attempts'] is int &&
+            (row['attempts'] as int) > 0)
+          Map<String, Object?>.from(row)
+        else
+          _badRawRecord(),
+    ];
+  }
+
+  static Map<String, Object?> _strictEvent(String encoded, String id) {
+    final row = jsonDecode(encoded);
+    if (row is! Map ||
+        row['format_version'] is! int ||
+        row['format_version'] != 1 ||
+        row['event_id'] != id ||
+        !_sourceId(row['source_report_id'])) {
+      _badRawRecord();
+    }
+    const common = {'format_version', 'event_id', 'kind', 'source_report_id'};
+    switch (row['kind']) {
+      case 'add':
+        if (!_exactKeys(row, {...common, 'reason', 'failed_at'}) ||
+            !_retryReasons.contains(row['reason']) ||
+            !_producerTime(row['failed_at'])) {
+          _badRawRecord();
+        }
+      case 'ack':
+        if (!_exactKeys(row, {...common, 'observed'})) _badRawRecord();
+        final observed = row['observed'];
+        if (observed is! List ||
+            observed.isEmpty ||
+            observed.toSet().length != observed.length ||
+            observed.any(
+              (target) =>
+                  target is! String ||
+                  target == id ||
+                  !(_eventId.hasMatch(target) || _legacyId.hasMatch(target)),
+            )) {
+          _badRawRecord();
+        }
+      default:
+        _badRawRecord();
+    }
+    return Map<String, Object?>.from(row);
+  }
+
+  static Future<void> _inspectOriginalRecords(File legacy) async {
+    final name = legacy.uri.pathSegments.last;
+    final eventDir = _events(legacy);
+    final legacyTemp = RegExp('^${RegExp.escape(name)}[.]tmp[.][0-9]+\$');
+    final legacyRows = <Map<String, Object?>>[];
+    var hasEvents = false;
+    await for (final entry in legacy.parent.list(followLinks: false)) {
+      final entryName = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (entryName == '$name.events-v1') {
+        if (entry is! Directory) _badRawRecord();
+        hasEvents = true;
+      } else if (entryName == name || entryName.startsWith('$name.tmp')) {
+        if (entry is! File ||
+            (entryName != name && !legacyTemp.hasMatch(entryName))) {
+          _badRawRecord();
+        }
+        final rows = _strictLegacy(await entry.readAsString());
+        if (entryName == name) legacyRows.addAll(rows);
+      }
+    }
+    if (!hasEvents) return;
+    final events = <String, Map<String, Object?>>{};
+    final encodedById = <String, String>{};
+    await for (final entry in eventDir.list(followLinks: false)) {
+      if (entry is! File) _badRawRecord();
+      final entryName = entry.uri.pathSegments.last;
+      final match = RegExp(
+        r'^([0-9a-f-]+)[.]json([.]file-storage-part)?$',
+      ).firstMatch(entryName);
+      final id = match?.group(1);
+      if (id == null || !_eventId.hasMatch(id)) _badRawRecord();
+      final encoded = await entry.readAsString();
+      final row = _strictEvent(encoded, id);
+      final other = encodedById[id];
+      if (other != null && other != encoded) _badRawRecord();
+      events[id] = row;
+      encodedById[id] = encoded;
+    }
+    final legacyOwners = {
+      for (final row in legacyRows) _legacyKey(row): row['source_report_id'],
+    };
+    for (final row in events.values.where((row) => row['kind'] == 'ack')) {
+      for (final id in (row['observed'] as List).cast<String>()) {
+        if (_legacyId.hasMatch(id)) {
+          if (legacyOwners[id] != row['source_report_id']) _badRawRecord();
+        } else {
+          final add = events[id];
+          if (add != null &&
+              (add['kind'] != 'add' ||
+                  add['source_report_id'] != row['source_report_id'])) {
+            _badRawRecord();
+          }
+        }
+      }
+    }
+  }
+
   static Future<List<Map<String, Object?>>> _legacy(File file) async {
     if (!await file.exists()) return [];
     final value = jsonDecode(await file.readAsString());
@@ -108,7 +282,7 @@ class CaptureRetryStore {
     String sourceReportId,
     String reason, {
     DateTime? now,
-  }) async {
+  }) => _withMutationLock(file, () async {
     if (sourceReportId.isEmpty) {
       throw const FormatException('empty capture source ID');
     }
@@ -123,28 +297,30 @@ class CaptureRetryStore {
       'reason': reason,
       'failed_at': isoUtc(now ?? DateTime.now()),
     });
-  }
+  }, waitForWriter: true);
 
   /// A newer intent published after this snapshot cannot be acknowledged.
-  static Future<void> removeIntent(File file, String sourceReportId) async {
-    final legacy = await _legacy(file);
-    final records = await _records(file);
-    final observed = [
-      for (final row in legacy)
-        if (row['source_report_id'] == sourceReportId) _legacyKey(row),
-      for (final row in records)
-        if (row['kind'] == 'add' && row['source_report_id'] == sourceReportId)
-          row['event_id'] as String,
-    ];
-    if (observed.isNotEmpty) {
-      final ack = await _append(file, {
-        'kind': 'ack',
-        'source_report_id': sourceReportId,
-        'observed': observed,
-      });
-      await _retireAcknowledged(file, [ack]);
-    }
-  }
+  static Future<void> removeIntent(File file, String sourceReportId) =>
+      _withMutationLock(file, () async {
+        final legacy = await _legacy(file);
+        final records = await _records(file);
+        final observed = [
+          for (final row in legacy)
+            if (row['source_report_id'] == sourceReportId) _legacyKey(row),
+          for (final row in records)
+            if (row['kind'] == 'add' &&
+                row['source_report_id'] == sourceReportId)
+              row['event_id'] as String,
+        ];
+        if (observed.isNotEmpty) {
+          final ack = await _append(file, {
+            'kind': 'ack',
+            'source_report_id': sourceReportId,
+            'observed': observed,
+          });
+          await _retireAcknowledged(file, [ack]);
+        }
+      }, waitForWriter: true);
 
   static Future<void> _retireAcknowledged(
     File file,
