@@ -6,6 +6,8 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_activation_port.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
@@ -31,6 +33,27 @@ void main() {
         await CommunityStore.closeForTest(store.path);
         await dir.delete(recursive: true);
       });
+      final fresh = await ControlV2NativeProcess.start(newExecutable!);
+      try {
+        final probe = CampaignControlClient(
+          fresh.invoke,
+          newRequestId: controlV2NewNonce,
+        );
+        await probe.status();
+        final newPin = await File(
+          '${fresh.directory.path}/native_origin_audit_v1.json',
+        ).readAsString();
+        final rules =
+            ControlV2Contract.instance.schema['x-sourceEvidenceRules'] as Map;
+        expect(
+          jsonDecode(newPin)['audit']['catalogSha256'],
+          (rules['coverage'] as Map)['catalogSha256'],
+          reason: 'the new executable must actually produce a new-catalog pin',
+        );
+      } finally {
+        await fresh.close();
+      }
+      OwnershipBroker.resetEngineForTest();
       final old = await ControlV2NativeProcess.start(oldExecutable!);
       addTearDown(old.close);
       final oldClient = CampaignControlClient(
@@ -51,7 +74,8 @@ void main() {
         bootstrapDb: () async => uuid,
       ).run(endCapabilityOnFailure: true);
       expect(result.status, ControlBootstrapStatus.ran);
-      expect((await oldClient.status()).data['boundDbUuid'], uuid);
+      final oldStatus = await oldClient.status();
+      expect(oldStatus.data['boundDbUuid'], uuid);
       final oldPin = File('${old.directory.path}/native_origin_audit_v1.json');
       final bytes = await oldPin.readAsBytes();
       expect(
@@ -68,11 +92,18 @@ void main() {
           );
         }
       }
+      OwnershipBroker.resetEngineForTest();
       final client = CampaignControlClient(
         newer.invoke,
         newRequestId: controlV2NewNonce,
       );
-      expect((await client.status()).data['boundDbUuid'], uuid);
+      final newStatus = await client.status();
+      expect(newStatus.data['boundDbUuid'], uuid);
+      expect(
+        newStatus.data['processEpoch'],
+        isNot(oldStatus.data['processEpoch']),
+      );
+      expect((await newer.command({'op': 'snapshot'}))['initialized'], true);
       final observed = await client.transport.observeRecovery();
       expect(observed.state.name, isNot('fault'));
       expect(
