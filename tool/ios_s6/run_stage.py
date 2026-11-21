@@ -8,7 +8,9 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = Path.home() / 'projects/safetyreport/.team/status/sol-ios-s6'
+OUT_NAME = 'IOS_S6_OUT'
+assert OUT_NAME in os.environ, f'{OUT_NAME} is not set'
+OUT = Path(os.environ[OUT_NAME])
 LOCK = Path('/tmp/ios-heavy.lock')
 REQUESTED = sys.argv[1]
 EXTRA = REQUESTED.startswith('extra-')
