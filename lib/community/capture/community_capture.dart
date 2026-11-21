@@ -225,7 +225,7 @@ Future<CaptureResult> capture(
   return s.transaction((tx) async {
     await beforeWrite?.call(tx);
     await scope.validate(s, tx);
-    await applyPendingDeletionIn(tx, beforeCapture: true);
+    await applyPendingDeletionIn(tx);
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
     if (guardDeleted || resend) {
       final original = await tx.rawQuery(

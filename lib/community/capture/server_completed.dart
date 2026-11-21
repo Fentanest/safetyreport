@@ -144,6 +144,13 @@ Future<bool> refreshServerCompleted({
 /// 삭제 대기 표시: journal 과 같은 community.db 의 meta 행(삭제별). 값 {"state":"prepared"|"confirmed"} — PC 와 같은 규칙.
 const String deletionKeyPrefix = 'deletion_pending:';
 
+const _deletionScopeColumns = [
+  'contributor_fingerprint',
+  'dataset_key',
+  'consent_grant_id',
+  'connection_id',
+];
+
 String? _stateOf(Object? raw) {
   try {
     final v = jsonDecode('$raw');
@@ -170,12 +177,28 @@ Future<String> beginDeletion({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
   final id = newUuidV4();
   await _deletionWrite(s, (tx) async {
+    final context = await tx.query(
+      'context',
+      columns: _deletionScopeColumns,
+      where: 'id=1',
+    );
+    final current = context.isEmpty
+        ? const <String, Object?>{}
+        : context.single;
+    final scope = {
+      for (final column in _deletionScopeColumns)
+        if (current[column] case final String value when value.isNotEmpty)
+          column: value,
+    };
     await s.setMeta(
       '$deletionKeyPrefix$id',
       jsonEncode({
         'state': 'prepared',
         'at': isoUtc(DateTime.now()),
-        'through_rowid': await _journalBoundary(tx),
+        if (scope.isNotEmpty) ...{
+          'scope': scope,
+          'request_rowid': await _journalBoundary(tx),
+        },
       }),
       tx,
     );
@@ -211,12 +234,14 @@ Future<void> confirmDeletion({CommunityStore? store}) async {
     for (final row in rows) {
       // A repeated confirmation must not extend a previous deletion.
       if (_stateOf(row['value']) == 'confirmed') continue;
+      final marker = jsonDecode(row['value'] as String) as Map;
       await s.setMeta(
         row['key'] as String,
         jsonEncode({
+          ...marker,
           'state': 'confirmed',
           'at': isoUtc(DateTime.now()),
-          'through_rowid': _storedDeletionBoundary(row['value']) ?? boundary,
+          'through_rowid': boundary,
         }),
         tx,
       );
@@ -230,66 +255,73 @@ Future<int> _journalBoundary(Transaction tx) async {
   return (rows.single['m'] as int?) ?? 0;
 }
 
-int? _storedDeletionBoundary(Object? raw) {
-  final marker = jsonDecode(raw as String) as Map;
-  if (!marker.containsKey('through_rowid')) return null;
-  final value = marker['through_rowid'];
+int? _storedRowid(Map marker, String key) {
+  if (!marker.containsKey(key)) return null;
+  final value = marker[key];
   if (value is! int || value < 0) {
     throw const FormatException('invalid deletion boundary');
   }
   return value;
 }
 
-/// Completes confirmed work in the caller's transaction. A fresh capture uses
-/// the same transaction for cleanup and its insert, so an old record without
-/// a stored boundary can never include that new capture.
-Future<bool> applyPendingDeletionIn(
-  Transaction tx, {
-  bool beforeCapture = false,
-}) async {
+/// Apply confirmed deletion before any new capture in the same transaction.
+/// The confirmation fences the last affected row even if applying it fails.
+Future<bool> applyPendingDeletionIn(Transaction tx) async {
   final rows = await tx.rawQuery(
     'SELECT key, value FROM meta WHERE key LIKE ?',
     ['$deletionKeyPrefix%'],
   );
-  final confirmed = rows.where(
-    (row) => _stateOf(row['value']) == 'confirmed',
-  ).toList();
-  if (beforeCapture) {
-    // An unconfirmed old request must still block sending. Give its eventual
-    // confirmation a boundary before creating any observation in this build.
-    for (final row in rows) {
-      if (_stateOf(row['value']) != 'prepared' ||
-          _storedDeletionBoundary(row['value']) != null) {
-        continue;
+  final confirmed = rows
+      .where((row) => _stateOf(row['value']) == 'confirmed')
+      .toList();
+  if (confirmed.isEmpty) return rows.isEmpty;
+  for (final row in confirmed) {
+    final marker = jsonDecode(row['value'] as String) as Map;
+    final through =
+        _storedRowid(marker, 'through_rowid') ?? await _journalBoundary(tx);
+    var where = 'rowid <= ?';
+    final args = <Object?>[through];
+    if (marker.containsKey('scope')) {
+      final scope = marker['scope'];
+      final request = _storedRowid(marker, 'request_rowid');
+      if (scope is! Map ||
+          scope.isEmpty ||
+          request == null ||
+          request > through ||
+          scope.entries.any(
+            (entry) =>
+                !_deletionScopeColumns.contains(entry.key) ||
+                entry.value is! String ||
+                (entry.value as String).isEmpty,
+          )) {
+        throw const FormatException('invalid deletion scope');
       }
-      final marker = jsonDecode(row['value'] as String) as Map;
-      marker['through_rowid'] = await _journalBoundary(tx);
-      await tx.rawUpdate('UPDATE meta SET value=? WHERE key=?', [
-        jsonEncode(marker), row['key'],
+      // Existing observations were already eligible for deletion. During the
+      // request, only a known change of binding starts a different scope.
+      final sameScope = [
+        for (final column in _deletionScopeColumns)
+          if (scope.containsKey(column)) '($column IS NULL OR $column = ?)',
+      ];
+      where += ' AND (rowid <= ? OR (${sameScope.join(' AND ')}))';
+      args.add(request);
+      args.addAll([
+        for (final column in _deletionScopeColumns)
+          if (scope.containsKey(column)) scope[column],
       ]);
     }
-  }
-  if (confirmed.isEmpty) return rows.isEmpty;
-  var through = 0;
-  for (final row in confirmed) {
-    final boundary =
-        _storedDeletionBoundary(row['value']) ?? await _journalBoundary(tx);
-    if (boundary > through) through = boundary;
-  }
-  await tx.rawUpdate(
-    "UPDATE source_journal SET blocked_reason='deleted_by_user' "
-    "WHERE rowid <= ? AND (blocked_reason IS NULL OR blocked_reason != 'deleted_by_user')",
-    [through],
-  );
-  await tx.rawUpdate(
-    "UPDATE outbox SET state='blocked', last_error_code='deleted_by_user' "
-    "WHERE state != 'dead_letter' AND event_id IN (SELECT event_id FROM source_journal WHERE rowid <= ?)",
-    [through],
-  );
-  await tx.rawDelete('DELETE FROM server_completed');
-  for (final row in confirmed) {
+    await tx.rawUpdate(
+      "UPDATE source_journal SET blocked_reason='deleted_by_user' WHERE $where "
+      "AND (blocked_reason IS NULL OR blocked_reason != 'deleted_by_user')",
+      args,
+    );
+    await tx.rawUpdate(
+      "UPDATE outbox SET state='blocked', last_error_code='deleted_by_user' "
+      "WHERE state != 'dead_letter' AND event_id IN (SELECT event_id FROM source_journal WHERE $where)",
+      args,
+    );
     await tx.rawDelete('DELETE FROM meta WHERE key=?', [row['key']]);
   }
+  await tx.rawDelete('DELETE FROM server_completed');
   return rows.length == confirmed.length;
 }
 

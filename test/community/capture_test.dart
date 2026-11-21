@@ -305,36 +305,76 @@ void main() {
       expect(await store.meta('next_revision'), equals('2'));
     });
 
-    for (final state in ['confirmed', 'prepared']) {
-      test('D370 finishes old $state deletion without blocking a new observation', () async {
-        Future<String> observe(String id) async => (await capture(
-          adapter(),
-          scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
-          sourceReportId: id,
-          trigger: 'realtime',
-          store: store,
-        )).eventId!;
-        final old = await observe('old-report');
-        await store.setMeta(
-          '${deletionKeyPrefix}old',
-          '{"state":"$state","at":"2026-11-21T01:00:00.000Z"}',
-        );
-        final fresh = await observe('new-report');
-        if (state == 'prepared') {
-          expect(await applyPendingDeletion(store: store), false);
-          await confirmDeletion(store: store);
-        }
+    Future<String> observeForDeletion(String id) async => (await capture(
+      adapter(),
+      scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
+      sourceReportId: id,
+      trigger: 'realtime',
+      store: store,
+    )).eventId!;
+
+    Future<Map<Object?, Object?>> deletionReasons() async => {
+      for (final row in await store.db.query('source_journal'))
+        row['event_id']: row['blocked_reason'],
+    };
+
+    test('D370 finishes old confirmed deletion before a new observation', () async {
+      final old = await observeForDeletion('old-report');
+      await store.setMeta(
+        '${deletionKeyPrefix}old',
+        '{"state":"confirmed","at":"2026-11-21T01:00:00.000Z"}',
+      );
+      final fresh = await observeForDeletion('new-report');
+      expect(await applyPendingDeletion(store: store), true);
+      expect(await deletionReasons(), {old: 'deleted_by_user', fresh: null});
+      final outbox = await store.db.query(
+        'outbox', where: 'event_id = ?', whereArgs: [fresh],
+      );
+      expect(outbox.single['state'], 'pending');
+    });
+
+    for (final field in ['consent_grant_id', 'connection_id']) {
+      test('D370 preserves a new $field while finishing a pending deletion', () async {
+        final old = await observeForDeletion('old-report');
+        await beginDeletion(store: store);
+        final during = await observeForDeletion('old-report-before-response');
+        final priorContext = (await store.context())!;
+        await store.setContext({
+          for (final column in contextFields) column: priorContext[column],
+          field: '33333333-3333-4333-8333-333333333333',
+        });
+        final fresh = await observeForDeletion('new-report');
+        expect(await applyPendingDeletion(store: store), false);
+        expect(await deletionReasons(), {old: null, during: null, fresh: null});
+        await confirmDeletion(store: store);
         expect(await applyPendingDeletion(store: store), true);
-        final rows = await store.db.query('source_journal');
-        final reasons = {for (final row in rows) row['event_id']: row['blocked_reason']};
-        expect(reasons[old], 'deleted_by_user');
-        expect(reasons[fresh], isNull);
+        expect(await deletionReasons(), {
+          old: 'deleted_by_user',
+          during: 'deleted_by_user',
+          fresh: null,
+        });
         final outbox = await store.db.query(
           'outbox', where: 'event_id = ?', whereArgs: [fresh],
         );
         expect(outbox.single['state'], 'pending');
       });
     }
+
+    test('confirmation of an older prepared marker includes captures before the reply', () async {
+      final old = await observeForDeletion('old-report');
+      final start = (await store.db.rawQuery(
+        'SELECT max(rowid) AS boundary FROM source_journal',
+      )).single['boundary'];
+      await store.setMeta(
+        '${deletionKeyPrefix}legacy',
+        '{"state":"prepared","through_rowid":$start}',
+      );
+      final during = await observeForDeletion('old-report-before-response');
+      await confirmDeletion(store: store);
+      expect(await deletionReasons(), {
+        old: 'deleted_by_user', during: 'deleted_by_user',
+      });
+    });
 
     test('이중 capture 없음: 같은 내용 두 번째는 이벤트 없음', () async {
       final r1 = await capture(
