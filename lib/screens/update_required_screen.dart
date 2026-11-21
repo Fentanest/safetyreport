@@ -176,6 +176,9 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final req = widget.requirement;
+    // D361: 이 기기에서 열 업데이트 주소가 없으면(App Store 발급 전 iOS)
+    // 버튼을 그리지 않고 출시 준비 안내를 보인다. 주소가 있으면 기존과 같다.
+    final updateUri = AppStoreLinks.updateTarget(req.url);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -230,17 +233,25 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
                     ),
                   ],
                   const SizedBox(height: 24),
-                  FilledButton(
-                    key: const Key('updateRequiredButton'),
-                    onPressed: _busy ? null : _update,
-                    child: _busy
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Text('업데이트'),
-                  ),
+                  if (updateUri == null)
+                    const Text(
+                      'App Store 출시를 준비하고 있어요. 출시되면 이 화면에서 바로 업데이트할 수 있어요.',
+                      key: Key('updateRequiredNoStoreNotice'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(height: 1.5),
+                    )
+                  else
+                    FilledButton(
+                      key: const Key('updateRequiredButton'),
+                      onPressed: _busy ? null : _update,
+                      child: _busy
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('업데이트'),
+                    ),
                   _loginSection(context),
                   if (_error != null) ...[
                     const SizedBox(height: 8),
