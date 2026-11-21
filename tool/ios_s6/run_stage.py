@@ -71,6 +71,14 @@ def host():
 
 
 def simulator():
+    ruby = gem_home = None
+    if STAGE == 'ipad':
+        assert 'IOS_S6_RUBY' in os.environ, 'IOS_S6_RUBY is not set'
+        assert 'IOS_S6_GEM_HOME' in os.environ, 'IOS_S6_GEM_HOME is not set'
+        ruby = Path(os.environ['IOS_S6_RUBY'])
+        gem_home = Path(os.environ['IOS_S6_GEM_HOME'])
+        assert ruby.is_file(), f'{ruby} does not exist'
+        assert gem_home.is_dir(), f'{gem_home} does not exist'
     devices = json.loads(read('xcrun', 'simctl', 'list', 'devices', '--json'))['devices']
     owned = [d for group in devices.values() for d in group if d['name'] == 'IOS-S6-' + STAGE]
     if owned:
@@ -109,9 +117,8 @@ def simulator():
         app = str(Path(runner['TARGET_BUILD_DIR']) / runner['FULL_PRODUCT_NAME'])
         rotation_args = None
         if STAGE == 'ipad':
-            ruby_env = dict(ENV, GEM_HOME=str(Path.home() / '.local/share/cocoapods-gems'),
-                            GEM_PATH=str(Path.home() / '.local/share/cocoapods-gems'))
-            command([str(Path.home() / '.local/share/portable-ruby-4.0.9/bin/ruby'),
+            ruby_env = dict(ENV, GEM_HOME=str(gem_home))
+            command([str(ruby),
                      str(ROOT / 'tool/ios_s6/prepare_rotation.rb'), str(OUT / 'rotation')],
                     'rotation-prepare.log', ruby_env)
             rotation_args = ['xcodebuild', '-project', str(OUT / 'rotation/Rotation.xcodeproj'),
