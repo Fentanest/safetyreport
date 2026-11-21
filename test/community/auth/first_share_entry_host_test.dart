@@ -51,9 +51,9 @@ void main() {
   late List<ShareUploadScope> sent;
   PersistentShareUploadService? jobService;
   late int channelCalls;
-  late int candidateLogouts, proofCalls;
+  late int candidateLogouts, proofCalls, candidateStatusCalls;
   late bool connectedBeforeConfirmation;
-  late bool hasPriorConsent, confirmedInUi;
+  late bool hasPriorConsent, confirmedInUi, revokedOnConfirmation;
   Object? starterError;
   const storage = FlutterSecureStorage();
 
@@ -68,10 +68,12 @@ void main() {
     OwnershipBroker.resetEngineForTest();
     candidateLogouts = 0;
     proofCalls = 0;
+    candidateStatusCalls = 0;
     channelCalls = 0;
     connectedBeforeConfirmation = false;
     hasPriorConsent = false;
     confirmedInUi = false;
+    revokedOnConfirmation = false;
     starterError = null;
     started = [];
     sent = [];
@@ -126,7 +128,12 @@ void main() {
     // to start a connection before this screen finishes the explicit consent.
     server = FakeAccountServer(
       status: () {
-        final active = hasPriorConsent || server.count('/consent') > 0;
+        if (auth.state.value.phase == CommunityAccountPhase.confirmRequired) {
+          candidateStatusCalls++;
+        }
+        final revoked = revokedOnConfirmation && confirmedInUi;
+        final active =
+            !revoked && (hasPriorConsent || server.count('/consent') > 0);
         final fingerprint = sha256
             .convert(utf8.encode('sr-community-account|v1|$_user'))
             .toString()
@@ -134,7 +141,7 @@ void main() {
         final status = active
             ? statusJson(fingerprint: fingerprint)
             : statusJson(
-                consentState: 'none',
+                consentState: revoked ? 'revoked' : 'none',
                 consentPolicy: null,
                 fingerprint: fingerprint,
               );
@@ -149,6 +156,11 @@ void main() {
         return status;
       },
     );
+    server.onConsent = () {
+      expect(auth.state.value.phase, CommunityAccountPhase.confirmRequired);
+      expect(server.count('/connections'), 0);
+      expect(sent, isEmpty);
+    };
     auth.state.addListener(() {
       if (auth.state.value.phase == CommunityAccountPhase.connected &&
           !confirmedInUi) {
@@ -385,6 +397,7 @@ void main() {
         );
         expect(await sharing.isSharingSelected(), false);
         expect(connectedBeforeConfirmation, false);
+        expect(candidateStatusCalls, 1);
         expect(server.count('/policy'), hasPriorConsent ? 0 : 1);
         expect(server.count('/consent'), 0);
         expect(server.count('/connections'), 0);
@@ -405,6 +418,11 @@ void main() {
           () =>
               sent.isNotEmpty ||
               find.text('공유 시작을 마치지 못했어요. 다시 시도해 주세요.').evaluate().isNotEmpty,
+        );
+        expect(
+          candidateStatusCalls,
+          1,
+          reason: 'only the initial candidate status',
         );
         expect(server.count('/consent'), hasPriorConsent ? 0 : 1);
         expect(proofCalls, hasPriorConsent ? 0 : 1);
@@ -428,6 +446,50 @@ void main() {
       timeout: const Timeout(Duration(seconds: 80)),
     );
   }
+
+  testWidgets(
+    'the connection gate blocks sharing when the existing grant was revoked',
+    (tester) async {
+      hasPriorConsent = true;
+      revokedOnConfirmation = true;
+      await tester.pumpWidget(app());
+      await login(tester);
+      expect(find.byKey(_existingKey), findsOneWidget);
+      expect(auth.state.value.phase, CommunityAccountPhase.confirmRequired);
+      expect(server.count('/connections'), 0);
+      expect(sent, isEmpty);
+
+      confirmedInUi = true;
+      final confirm = tester.widget<FilledButton>(find.byKey(_existingKey));
+      await tester.runAsync(() async {
+        confirm.onPressed!();
+      });
+      await until(
+        tester,
+        () =>
+            gate.state.state == 'consent_required' &&
+            tester
+                .widgetList<FilledButton>(find.byKey(_existingKey))
+                .any((button) => button.onPressed != null),
+      );
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect(gate.state.state, 'consent_required');
+      expect(gate.canEnter, isFalse);
+      expect(
+        tester.widget<FilledButton>(find.byKey(_existingKey)).onPressed,
+        isNotNull,
+      );
+      expect(candidateStatusCalls, 1);
+      expect(server.count('/consent'), 0);
+      expect(proofCalls, 0);
+      expect(server.count('/connections'), 0);
+      expect(started, isEmpty);
+      expect(sent, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+    timeout: const Timeout(Duration(seconds: 80)),
+  );
 
   test(
     'disposing setup discards the candidate and a fresh login can start',

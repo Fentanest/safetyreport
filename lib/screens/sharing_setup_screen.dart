@@ -428,7 +428,6 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           message: '먼저 카카오 인증을 완료해 주세요.',
         );
       }
-      CommunityConsentResult? consent;
       if (existing == null) {
         final policy = _policy;
         if (policy == null) {
@@ -468,7 +467,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
           );
         }
-        consent = await client.consent(
+        await client.consent(
           proofId: proof,
           accessToken: token,
           policyVersion: policy.version,
@@ -478,25 +477,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
       if (!mounted || flow != _flowId) return;
       if (candidate != null) {
-        final verified = await client.status(accessToken: token);
-        final expectedGrant = existing?.consentGrantId ?? consent?.grantId;
-        final expectedVersion = existing?.requiredPolicyVersion ?? consent?.policyVersion;
-        final expectedHash = existing?.consentTextSha256 ?? _policy?.consentTextSha256;
-        if (!await _candidateCurrent(candidate) ||
-            !_hasVerifiedConsent(verified) ||
-            verified.consentGrantId != expectedGrant ||
-            verified.requiredPolicyVersion != expectedVersion ||
-            verified.consentTextSha256 != expectedHash) {
-          if (mounted && existing != null) await _loadPolicy();
-          throw const CommunityAccountError(
-            code: 'policy_mismatch',
-            message: '서버에서 동의가 확인되지 않았어요. 다시 확인해 주세요.',
-          );
+        if (!await _candidateCurrent(candidate)) {
+          throw StateError('sharing_scope_changed');
         }
         final sharing = SharingScope.service;
         if (sharing == null) throw StateError('sharing_status_unavailable');
         // Preparation reads this existing selection during protected confirmation.
-        // The candidate remains unpublished through the consent and status calls.
         await sharing.markSharingSelected();
         if (!await _candidateCurrent(candidate) ||
             !await _auth.confirmSharingCandidate(
