@@ -444,6 +444,11 @@ class _MapCellAccumulator {
       'lng': multipleAddresses ? lngSum / total : minLng,
       'total': total,
       'cluster': multipleAddresses,
+      // 칸에 묶인 신고들의 원좌표 범위. 지도 첫 화면을 평균 위치가 아니라 이 범위에 맞춘다.
+      'min_lat': minLat,
+      'max_lat': maxLat,
+      'min_lng': minLng,
+      'max_lng': maxLng,
       'address': label.address,
       'address_count': label.addressCount,
       'region': label.region,

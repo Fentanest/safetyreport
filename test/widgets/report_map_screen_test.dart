@@ -186,6 +186,20 @@ ReportMapPayload _payload({String pinBasis = 'coords'}) => ReportMapPayload(
   ),
 );
 
+/// 좌표 있는 신고가 하나도 없는 자료의 meta(빈 안내가 나와야 하는 경우).
+ReportMapMeta _noCoordinateMeta(ReportMapMeta meta) => ReportMapMeta(
+  availableYears: meta.availableYears,
+  currentYear: meta.currentYear,
+  selectedCategory: meta.selectedCategory,
+  dedupeMode: meta.dedupeMode,
+  pinBasis: meta.pinBasis,
+  totalReports: meta.totalReports,
+  geocodedReports: 0,
+  missingReports: meta.totalReports,
+  addressGroups: 0,
+  agencyCount: meta.agencyCount,
+);
+
 class _FakeMapGate extends CommunityGate {
   _FakeMapGate({required this.enter}) : super(configStatus: () => 'ok');
 
@@ -326,7 +340,10 @@ class _Harness {
                           pinBasis: serverKnowsPinBasis ? pinBasis : 'coords',
                         );
                     return empty
-                        ? ReportMapPayload(points: const [], meta: payload.meta)
+                        ? ReportMapPayload(
+                            points: const [],
+                            meta: _noCoordinateMeta(payload.meta),
+                          )
                         : payload;
                   },
             ),
@@ -1295,6 +1312,40 @@ void main() {
       });
     }
   }
+
+  // S20-MAP-ENTRY: 공유 시작 버튼이 지도 겹침에만 있어, 지도가 빈 안내로 바뀌면 사라졌다.
+  testWidgets('no coordinates: the empty notice still shows the share button', (
+    tester,
+  ) async {
+    final h = _Harness(sharingActive: false, mode: AppMode.standalone);
+    await h.pump(tester, empty: true);
+    expect(
+      find.text('표시할 공식 좌표가 없습니다.\n신고를 동기화한 뒤 다시 확인해 주세요.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(find.text('지도에 자료 공유하기'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  // S20-MAP-ENTRY: 좌표 있는 신고가 있는데 이번 화면 범위에 점이 없으면 빈 안내로 지도를 없애지 않는다.
+  // 지도를 없애면 다시 읽을 범위를 바꿀 방법이 없어 좁은 범위에 갇혔다.
+  testWidgets('reports with coordinates but none in this view keep the map', (
+    tester,
+  ) async {
+    final h = _Harness(
+      sharingActive: false,
+      mode: AppMode.standalone,
+      payloadLoader:
+          ({bounds, required zoom, year, required category, required pinBasis}) async =>
+              ReportMapPayload(points: const [], meta: _payload().meta),
+    );
+    await h.pump(tester);
+    expect(find.textContaining('표시할 공식 좌표가 없습니다'), findsNothing);
+    expect(find.byType(FlutterMap), findsOneWidget);
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('unselected phone shows the share button and opens setup', (
     tester,

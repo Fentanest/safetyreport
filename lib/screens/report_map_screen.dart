@@ -528,6 +528,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                     (constraints.maxWidth - 32) * 4 / 3,
                     math.max(240.0, constraints.maxHeight - 32),
                   );
+                  final compactCommunity =
+                      constraints.maxWidth - 32 <
+                      360 * MediaQuery.textScalerOf(context).scale(13) / 13;
                   return Scrollbar(
                     controller: _pageScrollController,
                     child: SingleChildScrollView(
@@ -560,19 +563,19 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                             padding: const EdgeInsets.all(16),
                             child: SizedBox(
                               height: mapHeight,
+                              // 빈 안내는 좌표 있는 신고가 하나도 없을 때만 보인다. 이번 화면 범위에
+                              // 점이 없을 뿐이면 지도를 남겨 사용자가 옮겨 볼 수 있게 한다
+                              // (S20-MAP-ENTRY: 빈 안내가 지도를 없애면 좁은 범위에 갇혔다).
                               child:
                                   markerCache.validPoints.isEmpty &&
-                                      _currentLocation == null
-                                  ? _buildEmptyState()
+                                      _currentLocation == null &&
+                                      (payload?.meta.geocodedReports ?? 0) == 0
+                                  ? _buildEmptyState(
+                                      compactCommunityButton: compactCommunity,
+                                    )
                                   : _buildMap(
                                       markerCache,
-                                      compactCommunityButton:
-                                          constraints.maxWidth - 32 <
-                                          360 *
-                                              MediaQuery.textScalerOf(
-                                                context,
-                                              ).scale(13) /
-                                              13,
+                                      compactCommunityButton: compactCommunity,
                                     ),
                             ),
                           ),
@@ -1009,11 +1012,14 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     );
   }
 
-  Widget _buildEmptyState() {
+  Widget _buildEmptyState({required bool compactCommunityButton}) {
     const message = '표시할 공식 좌표가 없습니다.\n신고를 동기화한 뒤 다시 확인해 주세요.';
+    // 공유 시작 버튼은 지도가 없을 때도 보여야 한다(S20-MAP-ENTRY). 좌표가 아직 없는 사용자
+    // (새 설치 직후 동기화 전 등)도 지도 탭에서 공유를 시작할 수 있다. 큰 글꼴에서 넘치지 않게 스크롤한다.
     return Card(
       child: Center(
-        child: Padding(
+        child: SingleChildScrollView(
+          primary: false,
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1029,6 +1035,8 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 14, height: 1.45),
               ),
+              const SizedBox(height: 16),
+              _buildCommunityEntry(compactCommunityButton),
             ],
           ),
         ),
@@ -1081,6 +1089,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         lookup: lookup,
         center: _computeCenter(visiblePoints),
         zoom: _suggestZoom(visiblePoints),
+        fitBounds: _dataBounds(visiblePoints),
       );
     });
     _markerCache = next;
@@ -1115,6 +1124,22 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                 // 위치·제스처와 관계없이, 지도가 붙어 크기가 정해진 첫 프레임 뒤
                 // 현재 영역을 한 번 읽어 구 단위 묶음으로 나눈다. 위치가 먼저
                 // 도착했던 경우의 이동도 이 조회가 함께 반영한다.
+                // 이 화면의 첫 지도(아직 읽은 화면 범위가 없음)이고 현재 위치가 없으면, 읽기 전에
+                // 먼저 자료 범위에 맞춘다. 묶음 점의 평균 위치를 크게 확대한 채 읽으면 그 근처에
+                // 신고가 없어 점이 0이 되었다(S20-MAP-ENTRY). 이미 범위를 읽은 뒤 다시 만든
+                // 지도(가렸다 다시 보임·필터 전환)는 예전처럼 그 범위를 이어 쓴다(SQ-P02).
+                final fit = cache.fitBounds;
+                if (fit != null &&
+                    _viewport == null &&
+                    _currentLocation == null) {
+                  _mapController.fitCamera(
+                    CameraFit.bounds(
+                      bounds: fit,
+                      padding: const EdgeInsets.all(32),
+                      maxZoom: 15,
+                    ),
+                  );
+                }
                 _scheduleViewportLoad(_mapController.camera);
               },
               onPositionChanged: (camera, hasGesture) {
@@ -1343,7 +1368,26 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     return LatLng(latSum / points.length, lngSum / points.length);
   }
 
+  /// 점들의 원좌표 범위. 묶음 점은 평균 위치가 아니라 묶인 신고들의 범위를 쓴다
+  /// (평균 위치를 크게 확대하면 그 근처에 신고가 없어 다시 읽은 화면이 비었다, S20-MAP-ENTRY).
+  LatLngBounds? _dataBounds(List<ReportMapPoint> points) {
+    if (points.isEmpty) return null;
+    var south = double.infinity, west = double.infinity;
+    var north = double.negativeInfinity, east = double.negativeInfinity;
+    for (final point in points) {
+      final e = point.extent;
+      south = math.min(south, e.south);
+      west = math.min(west, e.west);
+      north = math.max(north, e.north);
+      east = math.max(east, e.east);
+    }
+    if (south == north && west == east) return null;
+    return LatLngBounds(LatLng(south, west), LatLng(north, east));
+  }
+
   double _suggestZoom(List<ReportMapPoint> points) {
+    // 점이 없으면 전국이 보이는 배율로 둔다(사용자가 옮겨 다시 읽을 수 있게).
+    if (points.isEmpty) return 7;
     if (points.length <= 1) return 14;
     final lats = points.map((point) => point.lat).toList()..sort();
     final lngs = points.map((point) => point.lng).toList()..sort();
@@ -1905,6 +1949,7 @@ class _MapMarkerCache {
     required this.lookup,
     required this.center,
     required this.zoom,
+    required this.fitBounds,
   });
 
   final ReportMapPayload? payload;
@@ -1914,4 +1959,7 @@ class _MapMarkerCache {
   final Map<Marker, ReportMapPoint> lookup;
   final LatLng center;
   final double zoom;
+
+  /// 점들이 덮는 원좌표 범위(묶음 점의 범위 포함). 한 지점뿐이면 null.
+  final LatLngBounds? fitBounds;
 }
