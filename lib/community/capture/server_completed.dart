@@ -172,7 +172,11 @@ Future<String> beginDeletion({CommunityStore? store}) async {
   await _deletionWrite(s, (tx) async {
     await s.setMeta(
       '$deletionKeyPrefix$id',
-      jsonEncode({'state': 'prepared', 'at': isoUtc(DateTime.now())}),
+      jsonEncode({
+        'state': 'prepared',
+        'at': isoUtc(DateTime.now()),
+        'through_rowid': await _journalBoundary(tx),
+      }),
       tx,
     );
   });
@@ -199,13 +203,21 @@ Future<void> cancelDeletion(String id, {CommunityStore? store}) async {
 Future<void> confirmDeletion({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
   await _deletionWrite(s, (tx) async {
-    final rows = await tx.rawQuery('SELECT key FROM meta WHERE key LIKE ?', [
-      '$deletionKeyPrefix%',
-    ]);
-    for (final r in rows) {
+    final rows = await tx.rawQuery(
+      'SELECT key, value FROM meta WHERE key LIKE ?',
+      ['$deletionKeyPrefix%'],
+    );
+    final boundary = await _journalBoundary(tx);
+    for (final row in rows) {
+      // A repeated confirmation must not extend a previous deletion.
+      if (_stateOf(row['value']) == 'confirmed') continue;
       await s.setMeta(
-        r['key'] as String,
-        jsonEncode({'state': 'confirmed', 'at': isoUtc(DateTime.now())}),
+        row['key'] as String,
+        jsonEncode({
+          'state': 'confirmed',
+          'at': isoUtc(DateTime.now()),
+          'through_rowid': _storedDeletionBoundary(row['value']) ?? boundary,
+        }),
         tx,
       );
     }
@@ -213,40 +225,78 @@ Future<void> confirmDeletion({CommunityStore? store}) async {
   await applyPendingDeletion(store: s);
 }
 
-/// confirmed 표시를 한 트랜잭션에서 적용하고 지운다: 그 시점까지의 journal 전부(행 순번 — 시계 무관) deleted_by_user,
-/// 그 outbox blocked, server_completed 비움. prepared 는 건드리지 않는다(중앙 결과 전 — Sol 3차 H-03c).
-/// 남은 표시가 없으면 true, prepared 가 남으면 false. 실패는 예외.
+Future<int> _journalBoundary(Transaction tx) async {
+  final rows = await tx.rawQuery('SELECT max(rowid) AS m FROM source_journal');
+  return (rows.single['m'] as int?) ?? 0;
+}
+
+int? _storedDeletionBoundary(Object? raw) {
+  final marker = jsonDecode(raw as String) as Map;
+  if (!marker.containsKey('through_rowid')) return null;
+  final value = marker['through_rowid'];
+  if (value is! int || value < 0) {
+    throw const FormatException('invalid deletion boundary');
+  }
+  return value;
+}
+
+/// Completes confirmed work in the caller's transaction. A fresh capture uses
+/// the same transaction for cleanup and its insert, so an old record without
+/// a stored boundary can never include that new capture.
+Future<bool> applyPendingDeletionIn(
+  Transaction tx, {
+  bool beforeCapture = false,
+}) async {
+  final rows = await tx.rawQuery(
+    'SELECT key, value FROM meta WHERE key LIKE ?',
+    ['$deletionKeyPrefix%'],
+  );
+  final confirmed = rows.where(
+    (row) => _stateOf(row['value']) == 'confirmed',
+  ).toList();
+  if (beforeCapture) {
+    // An unconfirmed old request must still block sending. Give its eventual
+    // confirmation a boundary before creating any observation in this build.
+    for (final row in rows) {
+      if (_stateOf(row['value']) != 'prepared' ||
+          _storedDeletionBoundary(row['value']) != null) {
+        continue;
+      }
+      final marker = jsonDecode(row['value'] as String) as Map;
+      marker['through_rowid'] = await _journalBoundary(tx);
+      await tx.rawUpdate('UPDATE meta SET value=? WHERE key=?', [
+        jsonEncode(marker), row['key'],
+      ]);
+    }
+  }
+  if (confirmed.isEmpty) return rows.isEmpty;
+  var through = 0;
+  for (final row in confirmed) {
+    final boundary =
+        _storedDeletionBoundary(row['value']) ?? await _journalBoundary(tx);
+    if (boundary > through) through = boundary;
+  }
+  await tx.rawUpdate(
+    "UPDATE source_journal SET blocked_reason='deleted_by_user' "
+    "WHERE rowid <= ? AND (blocked_reason IS NULL OR blocked_reason != 'deleted_by_user')",
+    [through],
+  );
+  await tx.rawUpdate(
+    "UPDATE outbox SET state='blocked', last_error_code='deleted_by_user' "
+    "WHERE state != 'dead_letter' AND event_id IN (SELECT event_id FROM source_journal WHERE rowid <= ?)",
+    [through],
+  );
+  await tx.rawDelete('DELETE FROM server_completed');
+  for (final row in confirmed) {
+    await tx.rawDelete('DELETE FROM meta WHERE key=?', [row['key']]);
+  }
+  return rows.length == confirmed.length;
+}
+
+/// Confirmed work is applied; prepared work stays pending.
 Future<bool> applyPendingDeletion({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
-  return _deletionWrite(s, (tx) async {
-    final rows = await tx.rawQuery(
-      'SELECT key, value FROM meta WHERE key LIKE ?',
-      ['$deletionKeyPrefix%'],
-    );
-    final confirmed = [
-      for (final r in rows)
-        if (_stateOf(r['value']) == 'confirmed') r['key'] as String,
-    ];
-    if (confirmed.isNotEmpty) {
-      final m = await tx.rawQuery('SELECT max(rowid) AS m FROM source_journal');
-      final boundary = (m.first['m'] as int?) ?? 0;
-      await tx.rawUpdate(
-        "UPDATE source_journal SET blocked_reason='deleted_by_user' "
-        "WHERE rowid <= ? AND (blocked_reason IS NULL OR blocked_reason != 'deleted_by_user')",
-        [boundary],
-      );
-      await tx.rawUpdate(
-        "UPDATE outbox SET state='blocked', last_error_code='deleted_by_user' "
-        "WHERE state != 'dead_letter' AND event_id IN (SELECT event_id FROM source_journal WHERE rowid <= ?)",
-        [boundary],
-      );
-      await tx.rawDelete('DELETE FROM server_completed');
-      for (final k in confirmed) {
-        await tx.rawDelete('DELETE FROM meta WHERE key=?', [k]);
-      }
-    }
-    return rows.length == confirmed.length;
-  });
+  return _deletionWrite(s, applyPendingDeletionIn);
 }
 
 /// 화면용: null / 'unconfirmed'(중앙 결과 불명 — 다시 요청 필요) / 'cleanup_pending'.

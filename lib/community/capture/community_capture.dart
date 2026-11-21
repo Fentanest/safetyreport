@@ -1,3 +1,4 @@
+import 'server_completed.dart' show applyPendingDeletionIn;
 import 'original_observation_scope.dart';
 // 커뮤니티 capture (contracts/community-ingest/observation.md 4절, local-store.md).
 //
@@ -224,6 +225,7 @@ Future<CaptureResult> capture(
   return s.transaction((tx) async {
     await beforeWrite?.call(tx);
     await scope.validate(s, tx);
+    await applyPendingDeletionIn(tx, beforeCapture: true);
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
     if (guardDeleted || resend) {
       final original = await tx.rawQuery(
