@@ -87,7 +87,7 @@ kakao-key-gate\tPASS\t0
         validate(self.repo, self.sha, "123", reuse, profile, fetch=self.fetch)
 
     def test_accepts_all_profiles_and_reads_only_the_proof_artifact(self):
-        for profile in ("alpha", "preview-internal", "staging-internal"):
+        for profile in ("alpha", "preview-internal", "production", "staging-internal"):
             with self.subTest(profile=profile):
                 if profile == "staging-internal":
                     self.proof = self.proof.replace("\tfalse\n", "\ttrue\n")
@@ -190,8 +190,11 @@ kakao-key-gate\tPASS\t0
         with self.assertRaisesRegex(VerificationError, "staging_contracts"):
             self.validate("staging-internal")
         self.proof = self.proof.replace("\tfalse\n", "\ttrue\n")
-        with self.assertRaisesRegex(VerificationError, "staging_contracts"):
-            self.validate("preview-internal")
+        for profile in ("preview-internal", "production"):
+            with self.subTest(profile=profile), self.assertRaisesRegex(
+                VerificationError, "staging_contracts"
+            ):
+                self.validate(profile)
 
     def test_api_errors_report_stage_http_and_class_without_secrets(self):
         marker = "private-response-data"

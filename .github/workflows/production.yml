@@ -7,9 +7,9 @@ name: Production Release (build + Play production + release notes)
 # 순서(앞 단계가 실패하면 뒤 단계는 건너뛴다):
 #   prepare            버전 입력 형식 검사, 태그 중복 검사, docs/releases/unreleased.md 비어있는지 검사,
 #                      직전 릴리스 태그(Full Changelog 비교용) 계산.
+#   verify             같은 SHA의 verified_run_id를 검증하거나 기존 verify.yml 검사를 실행한다.
 #   next-version-code  Play 에 이미 올라간 최대 versionCode + 1(build-apk.yml 의 같은 job 과 동일한 방식 — 의도적 중복,
 #                      재사용 워크플로로 묶지 않았다. 두 파일이 완전히 독립적으로 검증 가능하게 둔다).
-#   verify             ./.github/workflows/verify.yml 재사용(고정 Flutter·analyze·fixture 테스트·lint).
 #   build-aab          self-hosted 러너에서 AAB 만 빌드(SKIP_APK_BUILD=1). versionName=입력 version,
 #                      versionCode=next-version-code 값을 ANDROID_VERSION_NAME/ANDROID_VERSION_CODE 로 전달한다.
 #                      VERSION 파일은 아직 건드리지 않는다(finalize 가 마지막에 갱신한다).
@@ -32,6 +32,10 @@ on:
         description: '정식 릴리즈 버전(SemVer, 예: 2.3.0). 태그는 v<version> 으로 만든다.'
         type: string
         required: true
+      verified_run_id:
+        description: '같은 커밋에서 성공한 verify.yml 수동 실행 ID (선택)'
+        type: string
+        default: ''
 
 # build-apk.yml(alpha) 과 같은 group — 두 워크플로가 동시에 같은 '최대 versionCode' 를 읽고 같은 번호로
 # 올리지 않도록 직렬화한다(취소 없이 대기). group 은 브랜치와 무관한 고정값이다(2026-10-16): 예전
@@ -112,13 +116,47 @@ jobs:
         print("✅ docs/releases/unreleased.md 본문 확인")
         PY
 
+  verify:
+    needs: prepare
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          needs.prepare.result == 'success' && inputs.verified_run_id == '' }}
+    uses: ./.github/workflows/verify.yml
+    with:
+      staging_contracts: false
+    permissions:
+      contents: read
+
+  validate-verify-reuse:
+    needs: prepare
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          needs.prepare.result == 'success' && inputs.verified_run_id != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate the completed verify run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+          BUILD_PROFILE: production
+        run: python3 tool/verify_run_reuse.py
+
   # ────────────────────────────────────────────────────────────────
   # build-apk.yml 의 next-version-code job 과 동일한 로직(의도적 중복 — 재사용 워크플로로 묶지 않음).
   # Play 에 이미 있는 최대 versionCode(번들·APK 전부)를 읽어 +1 한다.
   # ────────────────────────────────────────────────────────────────
   next-version-code:
-    if: github.ref == 'refs/heads/main'
-    needs: prepare
+    needs: [verify, validate-verify-reuse]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success') }}
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -162,20 +200,16 @@ jobs:
             f.write(f"version_code={nxt}\n")
         PY
 
-  verify:
-    if: github.ref == 'refs/heads/main'
-    needs: prepare
-    uses: ./.github/workflows/verify.yml
-    permissions:
-      contents: read
-
   # ────────────────────────────────────────────────────────────────
   # AAB 만 빌드한다(APK 없음, build-apk.yml 의 build-aab 와 같은 방식). versionName 은 VERSION 파일이 아니라
   # 입력 version 을 쓴다(ANDROID_VERSION_NAME) — VERSION 파일은 finalize 가 마지막에 갱신한다.
   # ────────────────────────────────────────────────────────────────
   build-aab:
-    if: github.ref == 'refs/heads/main'
-    needs: [verify, next-version-code]
+    needs: [verify, validate-verify-reuse, next-version-code]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          needs.next-version-code.result == 'success' &&
+          (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success') }}
     runs-on: [self-hosted, Linux, X64, 235]
     permissions:
       contents: read
@@ -189,6 +223,7 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v6
       with:
+        ref: ${{ github.sha }}
         fetch-depth: 0
 
     - name: Resolve version (name = input version, code = Play max + 1)
@@ -251,8 +286,8 @@ jobs:
   # generate_whatsnew.mjs 로 변환한다 — 스토어 안내 줄·Full Changelog 는 unreleased.md 에 없으므로 섞이지 않는다.
   # ────────────────────────────────────────────────────────────────
   play-production:
-    if: github.ref == 'refs/heads/main'
     needs: build-aab
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build-aab.result == 'success' }}
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -325,8 +360,11 @@ jobs:
   # main(+가능하면 dev)에 커밋을 push 한 뒤, 빌드한 커밋(github.sha)에 태그를 만들고 GitHub Release 를 만든다.
   # ────────────────────────────────────────────────────────────────
   finalize:
-    if: github.ref == 'refs/heads/main'
     needs: [prepare, build-aab, play-production]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          needs.prepare.result == 'success' && needs.build-aab.result == 'success' &&
+          needs.play-production.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -420,7 +458,7 @@ jobs:
   # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
   cleanup-artifacts:
     needs: play-production
-    if: github.ref == 'refs/heads/main' && needs.play-production.result == 'success'
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.play-production.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

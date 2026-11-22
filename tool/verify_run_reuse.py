@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a manual verify run before reusing it for a Play test build."""
+"""Validate a manual verify run before reusing it for a Play build."""
 
 import http.client
 import io
@@ -112,7 +112,7 @@ def check_proof(fetch, endpoint, repo, sha, run_id, attempt, staging_contracts):
 def validate(repo, sha, run_id, reuse_run_id, profile, fetch=api_get):
     require(not reuse_run_id, "inputs", "verified_run_id and reuse_run_id cannot be used together.")
     require(re.fullmatch(r"[1-9][0-9]*", run_id), "inputs", "verified_run_id must be a numeric run ID.")
-    require(profile in ("alpha", "preview-internal", "staging-internal"), "inputs", "Unknown build profile.")
+    require(profile in ("alpha", "preview-internal", "staging-internal", "production"), "inputs", "Unknown build profile.")
 
     run_path = f"repos/{repo}/actions/runs/{run_id}"
     run = read_json(fetch, "run", run_path)

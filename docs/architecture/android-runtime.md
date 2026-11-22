@@ -509,11 +509,12 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
    `docs/releases/unreleased.md` 가 HTML 주석을 빼고 비어 있으면 실패("미출시 노트가 비어 있습니다"), 직전
    릴리스 태그(가장 큰 semver `v*`, `sort -V`)를 구해 Full Changelog 비교 링크에 쓴다. unreleased.md 본문은
    base64 로 job output 에 실어 `finalize` 로 넘긴다.
-2. **next-version-code**(environment: play): `build-apk.yml` 과 같은 로직(Play 최대 versionCode+1) — 의도적
-   중복이며 재사용 워크플로로 묶지 않았다(두 파일을 독립적으로 검증할 수 있게).
-3. **verify**: `./.github/workflows/verify.yml` 재사용.
+2. **검증**. `verified_run_id`를 비워 두면 `verify.yml`을 실행한다. 실행 번호를 지정하면 수동 `verify.yml`이
+   main에서 빌드할 SHA와 같은지, 검사 13단계가 모두 성공했는지, `staging_contracts=false`로 실행했는지 확인한다.
+   Preview 빌드에 사용한 검증도 SHA가 같고 결과 파일이 유효하면 정식 출시에서 재사용할 수 있다.
+3. **next-version-code**(environment: play). 검증 성공 뒤 Play 최대 versionCode에 1을 더한다.
 4. **build-aab**(self-hosted): AAB만 빌드(`SKIP_APK_BUILD=1`). versionName 은 VERSION 파일이 아니라 입력
-   `version`을 `ANDROID_VERSION_NAME` 으로, versionCode 는 2단계 값을 `ANDROID_VERSION_CODE` 로 전달한다 —
+   `version`을 `ANDROID_VERSION_NAME` 으로, versionCode 는 3단계 값을 `ANDROID_VERSION_CODE` 로 전달한다 —
    VERSION 파일은 아직 건드리지 않는다(6단계가 마지막에 갱신). artifact(AAB·mapping) 보관 1일.
 5. **play-production**(environment: play): Google Play **production** 트랙에 업로드(alpha 가 아니다).
    "새로운 기능"은 `docs/releases/unreleased.md` 본문을 `scripts/generate_whatsnew.mjs`(`WHATSNEW_UNRELEASED=1`,

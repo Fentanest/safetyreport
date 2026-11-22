@@ -22,6 +22,22 @@ List<String> _jobLines(String workflow, String job) {
   return lines.sublist(start + 1, end);
 }
 
+String? _jobCondition(List<String> body) {
+  final index = body.indexWhere((line) => line.startsWith('    if:'));
+  if (index < 0) return null;
+  final value = body[index].substring('    if:'.length).trim();
+  final expression = value == '>-'
+      ? body.skip(index + 1)
+            .takeWhile((line) => line.startsWith('      '))
+            .map((line) => line.trim())
+            .join(' ')
+      : value;
+  return expression
+      .replaceFirst(r'${{', '')
+      .replaceFirst('}}', '')
+      .trim();
+}
+
 /// The step blocks of [job] in [workflow], in order: each block is the text from one `- ` step line to the next.
 List<String> _steps(String workflow, String job) {
   final body = _jobLines(workflow, job);
@@ -235,57 +251,97 @@ void main() {
     },
   );
 
-  // Root rule behind the 2.7.6 skipped uploads: a job `if:` without a status function gets an implicit
-  // success(), which is false when ANY transitive ancestor was skipped. build-apk.yml runs exactly one of
-  // verify / validate-verify-reuse, so every job below a conditional job must check results explicitly.
-  test('every job below a conditionally skipped job checks its needs with an explicit status function', () {
-    final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
-    final lines = workflow.split('\n');
-    final jobsStart = lines.indexOf('jobs:');
-    expect(jobsStart, isNonNegative);
-    final names = <String>[
-      for (final l in lines.skip(jobsStart + 1))
-        if (RegExp(r'^  ([A-Za-z0-9_-]+):\s*$').firstMatch(l) case final m?) m.group(1)!,
-    ];
-    final needs = <String, List<String>>{};
-    final conditions = <String, String>{};
-    for (final name in names) {
-      final body = _jobLines(workflow, name);
-      final needLine = body.firstWhere((l) => l.startsWith('    needs:'), orElse: () => '');
-      needs[name] = RegExp(r'[A-Za-z0-9_-]+')
-          .allMatches(needLine.replaceFirst('    needs:', ''))
-          .map((m) => m.group(0)!)
-          .toList();
-      final ifIndex = body.indexWhere((l) => l.startsWith('    if:'));
-      if (ifIndex >= 0) {
-        final buffer = StringBuffer(body[ifIndex]);
-        for (var i = ifIndex + 1; i < body.length && body[i].startsWith('      '); i++) {
-          buffer.write(' ${body[i].trim()}');
-        }
-        conditions[name] = buffer.toString();
-      }
-    }
-    Set<String> ancestors(String name) {
-      final seen = <String>{};
-      void walk(String n) {
-        for (final parent in needs[n] ?? const <String>[]) {
-          if (seen.add(parent)) walk(parent);
-        }
-      }
-      walk(name);
-      return seen;
-    }
+  test('production only starts Play jobs after the selected verification succeeds', () {
+    final workflow = File('.github/workflows/production.yml').readAsStringSync();
+    List<String> job(String name) => _jobLines(workflow, name);
+    const main = "github.ref == 'refs/heads/main'";
+    const ready = "needs.prepare.result == 'success'";
+    const approved =
+        "(needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success')";
+    const build = "needs.build-aab.result == 'success'";
+    const uploaded = "needs.play-production.result == 'success'";
 
-    final explicit = RegExp(r'always\(\)|cancelled\(\)|success\(\)|failure\(\)');
-    for (final name in names) {
-      final skippable = ancestors(name).where(conditions.containsKey).toList();
-      if (skippable.isEmpty) continue;
-      expect(
-        explicit.hasMatch(conditions[name] ?? ''),
-        isTrue,
-        reason: '$name depends on conditional $skippable but its if: has no status function',
-      );
-    }
+    expect(workflow, contains("      verified_run_id:"));
+    expect(job('verify'), contains('    needs: prepare'));
+    expect(job('verify'), contains('    uses: ./.github/workflows/verify.yml'));
+    expect(job('verify'), contains('      staging_contracts: false'));
+    expect(
+      _jobCondition(job('verify')),
+      "!cancelled() && $main && $ready && inputs.verified_run_id == ''",
+    );
+    final validator = job('validate-verify-reuse');
+    expect(validator, contains('    needs: prepare'));
+    expect(validator, contains('      actions: read'));
+    expect(validator, contains('          BUILD_PROFILE: production'));
+    expect(validator, contains(r'          ref: ${{ github.sha }}'));
+    expect(validator, contains(r'          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}'));
+    expect(validator.join('\n'), contains('run: python3 tool/verify_run_reuse.py'));
+    expect(validator.join('\n'), isNot(contains('continue-on-error')));
+    expect(
+      _jobCondition(validator),
+      "!cancelled() && $main && $ready && inputs.verified_run_id != ''",
+    );
+
+    expect(job('next-version-code'), contains('    needs: [verify, validate-verify-reuse]'));
+    expect(_jobCondition(job('next-version-code')), '!cancelled() && $main && $approved');
+    expect(job('build-aab'), contains('    needs: [verify, validate-verify-reuse, next-version-code]'));
+    expect(
+      _jobCondition(job('build-aab')),
+      "!cancelled() && $main && needs.next-version-code.result == 'success' && $approved",
+    );
+    expect(job('play-production'), contains('    needs: build-aab'));
+    expect(_jobCondition(job('play-production')), '!cancelled() && $main && $build');
+    expect(job('finalize'), contains('    needs: [prepare, build-aab, play-production]'));
+    expect(_jobCondition(job('finalize')), '!cancelled() && $main && $ready && $build && $uploaded');
+    expect(job('cleanup-artifacts'), contains('    needs: play-production'));
+    expect(_jobCondition(job('cleanup-artifacts')), '!cancelled() && $main && $uploaded');
   });
-}
 
+  // Root rule behind the 2.7.6 skipped uploads: a job `if:` without a status function gets an implicit
+  // success(), which is false when a transitive ancestor was skipped. Both release workflows can skip verify.
+  for (final file in ['build-apk.yml', 'production.yml']) {
+    test('$file uses an explicit status function below conditionally skipped jobs', () {
+      final workflow = File('.github/workflows/$file').readAsStringSync();
+      final lines = workflow.split('\n');
+      final jobsStart = lines.indexOf('jobs:');
+      expect(jobsStart, isNonNegative);
+      final names = <String>[
+        for (final l in lines.skip(jobsStart + 1))
+          if (RegExp(r'^  ([A-Za-z0-9_-]+):\s*$').firstMatch(l) case final m?) m.group(1)!,
+      ];
+      final needs = <String, List<String>>{};
+      final conditions = <String, String>{};
+      for (final name in names) {
+        final body = _jobLines(workflow, name);
+        final needLine = body.firstWhere((l) => l.startsWith('    needs:'), orElse: () => '');
+        needs[name] = RegExp(r'[A-Za-z0-9_-]+')
+            .allMatches(needLine.replaceFirst('    needs:', ''))
+            .map((m) => m.group(0)!)
+            .toList();
+        final condition = _jobCondition(body);
+        if (condition != null) conditions[name] = condition;
+      }
+      Set<String> ancestors(String name) {
+        final seen = <String>{};
+        void walk(String n) {
+          for (final parent in needs[n] ?? const <String>[]) {
+            if (seen.add(parent)) walk(parent);
+          }
+        }
+        walk(name);
+        return seen;
+      }
+
+      final explicit = RegExp(r'always\(\)|cancelled\(\)|success\(\)|failure\(\)');
+      for (final name in names) {
+        final skippable = ancestors(name).where(conditions.containsKey).toList();
+        if (skippable.isEmpty) continue;
+        expect(
+          explicit.hasMatch(conditions[name] ?? ''),
+          isTrue,
+          reason: '$name depends on conditional $skippable but its if: has no status function',
+        );
+      }
+    });
+  }
+}
