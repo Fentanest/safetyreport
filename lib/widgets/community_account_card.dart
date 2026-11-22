@@ -156,6 +156,7 @@ class _CommunityAuthPromptState extends State<CommunityAuthPrompt> {
   }
 
   void _onState() {
+    if (!mounted) return;
     final st = _svc.state.value;
     if (st.noticeSerial != _seenNotice) {
       _seenNotice = st.noticeSerial;
@@ -167,43 +168,44 @@ class _CommunityAuthPromptState extends State<CommunityAuthPrompt> {
         }
       }
     }
-    if (st.phase == CommunityAccountPhase.confirmRequired &&
-        st.candidate != null &&
-        !_dialogOpen) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _showConfirm());
+    if (st.generalCandidate case final candidate? when !_dialogOpen) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _showConfirm(candidate),
+      );
     }
   }
 
-  Future<void> _showConfirm() async {
-    if (_dialogOpen) return;
+  Future<void> _showConfirm(CommunityCandidate candidate) async {
+    if (!mounted || _dialogOpen) return;
     final st = _svc.state.value;
-    final c = st.candidate;
     final ctx = communityAuthNavigatorKey.currentContext;
-    if (c == null ||
-        ctx == null ||
-        st.phase != CommunityAccountPhase.confirmRequired) {
-      return;
-    }
+    if (ctx == null || !identical(st.generalCandidate, candidate)) return;
     _dialogOpen = true;
     try {
       final ok = await showDialog<bool>(
         context: ctx,
         barrierDismissible: false,
         builder: (dctx) => CommunityConfirmDialog(
-          displayName: c.displayName,
-          replacingName: c.isDifferentAccount
+          displayName: candidate.displayName,
+          replacingName: candidate.isDifferentAccount
               ? (st.account?.displayName ?? '다른')
               : null,
         ),
       );
-      // 창이 떠 있는 동안 카드에서 먼저 처리했으면 아무것도 안 한다(서비스가 무시).
+      if (!mounted ||
+          !identical(_svc.state.value.generalCandidate, candidate)) {
+        return;
+      }
       if (ok == true) {
-        await _svc.confirmCandidate();
+        await _svc.confirmCandidate(expected: candidate);
       } else if (ok == false) {
-        await _svc.cancelCandidate();
+        await _svc.cancelCandidate(expected: candidate);
       }
     } finally {
       _dialogOpen = false;
+      if (mounted && !identical(_svc.state.value.generalCandidate, candidate)) {
+        _onState();
+      }
     }
   }
 

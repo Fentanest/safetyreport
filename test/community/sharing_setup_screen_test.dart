@@ -222,25 +222,26 @@ void main() {
     expect(server.requests, isEmpty);
   });
 
-  testWidgets('owner mismatch closes the candidate and guides correctly', (
-    tester,
-  ) async {
-    auth.state.value = CommunityAuthState(
-      CommunityAccountPhase.confirmRequired,
-      candidate: const CommunityCandidate(
-        displayName: '다른 계정',
-        hasEmail: false,
-        isDifferentAccount: false,
-        kakaoId: '99999',
-      ),
-    );
-    await tester.pumpWidget(app());
-    await _settle(tester);
-    expect(find.textContaining('주인과 달라요'), findsOneWidget);
-    // 후보 세션만 닫힌다: 저장된 연결이 없고 주인 기록 요청도 없다.
-    expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
-    expect(server.requests, isEmpty);
-  });
+  testWidgets(
+    'sharing setup leaves an ordinary account candidate to its confirmation flow',
+    (tester) async {
+      auth.state.value = CommunityAuthState(
+        CommunityAccountPhase.confirmRequired,
+        candidate: const CommunityCandidate(
+          displayName: '다른 계정',
+          hasEmail: false,
+          isDifferentAccount: false,
+          kakaoId: '99999',
+        ),
+      );
+      await tester.pumpWidget(app());
+      await _settle(tester);
+      expect(find.text('카카오로 로그인하고 계속하기'), findsOneWidget);
+      expect(auth.state.value.phase, CommunityAccountPhase.confirmRequired);
+      expect(auth.state.value.candidate, isNotNull);
+      expect(server.requests, isEmpty);
+    },
+  );
 
   testWidgets('match confirms and consent starts sharing with scope', (
     tester,

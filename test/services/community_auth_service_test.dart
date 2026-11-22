@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _supabase = 'https://proj.supabase.test';
 const _link = 'com.fentanest.mysafetyreport://auth/callback';
+const _retryCode = '1176db42-6070-43cf-b520-90dd8545441f';
 const _code = '0b6b2b1e-6f1c-4b8e-9d56-1d5e2f3a4b5c';
 
 /// 가짜 Supabase Auth(GoTrue v2.197.0 모양). 실제 Supabase·카카오에는 닿지 않는다.
@@ -32,6 +33,8 @@ class _FakeAuth {
   http.Response Function(http.Request req)? pkceOverride;
   http.Response Function(http.Request req)? refreshOverride;
   Completer<void>? refreshGate;
+  Completer<void>? userEntered;
+  Completer<void>? userRelease;
   bool throwOnRefresh = false;
 
   _FakeAuth(this.now);
@@ -79,6 +82,8 @@ class _FakeAuth {
         }
         return http.Response('{}', 400);
       case '/auth/v1/user':
+        userEntered?.complete();
+        await userRelease?.future;
         // 헤더에 charset 이 없어도 UTF-8 로 읽어야 한다(한글 닉네임).
         return http.Response.bytes(
           utf8.encode(
@@ -202,6 +207,151 @@ void main() {
     fake = _FakeAuth(() => now);
     launched = [];
     svc = build();
+  });
+
+  group('sharing setup OAuth ownership', () {
+    test(
+      'only the originating screen can use or cancel the sharing candidate',
+      () async {
+        bool origin() => true;
+        bool otherScreen() => true;
+        await svc.startSharingSetupLogin(current: origin);
+        expect(
+          await svc.handleCallbackLink('$_link?code=$_code'),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        final candidate = svc.sharingSetupCandidate(origin)!;
+        expect(svc.sharingSetupCandidate(otherScreen), isNull);
+        expect(svc.state.value.generalCandidate, isNull);
+        expect(await svc.confirmCandidate(expected: candidate), isFalse);
+        await svc.cancelCandidate(expected: candidate);
+        await svc.cancelSharingSetupLogin(otherScreen);
+        expect(svc.sharingSetupCandidate(origin), same(candidate));
+        expect(
+          await svc.confirmSharingCandidate(
+            candidate,
+            owner: otherScreen,
+            current: () => true,
+          ),
+          isFalse,
+        );
+        expect(stored(), isNull);
+        expect(fake.count('/auth/v1/logout'), 0);
+
+        await svc.cancelSharingSetupLogin(origin);
+        expect(fake.count('/auth/v1/logout'), 1);
+        expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
+      },
+    );
+
+    test(
+      'a recreated service removes a pending attempt with no sharing screen',
+      () async {
+        await svc.startSharingSetupLogin(current: () => true);
+        expect(
+          secure.containsKey(CommunityAuthService.pendingLoginKey),
+          isTrue,
+        );
+        final restarted = build();
+        await restarted.load();
+        expect(
+          secure.containsKey(CommunityAuthService.pendingLoginKey),
+          isFalse,
+        );
+        expect(
+          await restarted.handleCallbackLink('$_link?code=$_code'),
+          CommunityLinkOutcome.ignoredNoPending,
+        );
+        expect(fake.count('/auth/v1/token'), 0);
+        expect(restarted.state.value.candidate, isNull);
+        expect(stored(), isNull);
+
+        bool nextScreen() => true;
+        await restarted.startSharingSetupLogin(current: nextScreen);
+        expect(
+          await restarted.handleCallbackLink('$_link?code=$_retryCode'),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        expect(restarted.sharingSetupCandidate(nextScreen), isNotNull);
+        await restarted.cancelSharingSetupLogin(nextScreen);
+      },
+    );
+
+    test(
+      'a cold callback before loading also discards the ownerless request',
+      () async {
+        await svc.startSharingSetupLogin(current: () => true);
+        final restarted = build();
+        expect(
+          await restarted.handleCallbackLink('$_link?code=$_code'),
+          CommunityLinkOutcome.ignoredNoPending,
+        );
+        expect(
+          secure.containsKey(CommunityAuthService.pendingLoginKey),
+          isFalse,
+        );
+        expect(fake.count('/auth/v1/token'), 0);
+        expect(restarted.state.value.candidate, isNull);
+      },
+    );
+
+    test(
+      'browser cancellation clears the sharing request and allows retry',
+      () async {
+        bool screen() => true;
+        await svc.startSharingSetupLogin(current: screen);
+        expect(
+          await svc.handleCallbackLink('$_link?error=access_denied'),
+          CommunityLinkOutcome.cancelled,
+        );
+        expect(secure.containsKey(CommunityAuthService.pendingLoginKey), isFalse);
+        expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
+        expect(fake.count('/auth/v1/token'), 0);
+
+        await svc.startSharingSetupLogin(current: screen);
+        expect(
+          await svc.handleCallbackLink('$_link?code=$_retryCode'),
+          CommunityLinkOutcome.confirmRequired,
+        );
+        expect(svc.sharingSetupCandidate(screen), isNotNull);
+        await svc.cancelSharingSetupLogin(screen);
+      },
+    );
+
+    test(
+      'closing after exchange starts retires its token and leaves the next request',
+      () async {
+        bool firstScreen() => true;
+        bool nextScreen() => true;
+        await svc.startSharingSetupLogin(current: firstScreen);
+        final entered = fake.userEntered = Completer<void>();
+        final release = fake.userRelease = Completer<void>();
+        final callback = svc.handleCallbackLink('$_link?code=$_code');
+        await entered.future;
+        await svc.cancelSharingSetupLogin(firstScreen);
+        expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
+        await svc.startSharingSetupLogin(current: nextScreen);
+        await svc.cancelSharingSetupLogin(firstScreen);
+        expect(svc.state.value.phase, CommunityAccountPhase.awaitingBrowser);
+        expect(secure.containsKey(CommunityAuthService.pendingLoginKey), isTrue);
+
+        fake.userEntered = null;
+        fake.userRelease = null;
+        try {
+          expect(
+            await svc.handleCallbackLink('$_link?code=$_retryCode'),
+            CommunityLinkOutcome.confirmRequired,
+          );
+        } finally {
+          release.complete();
+        }
+        expect(await callback, CommunityLinkOutcome.ignoredNoPending);
+        expect(fake.count('/auth/v1/logout'), 1);
+        expect(stored(), isNull);
+        expect(svc.sharingSetupCandidate(nextScreen), isNotNull);
+        await svc.cancelSharingSetupLogin(nextScreen);
+      },
+    );
   });
 
   group('로그인 시작', () {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,6 +25,7 @@ import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:safetyreport/widgets/report_map_overlays.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -34,6 +36,7 @@ import '../fake_account.dart';
 const _user = '88777777-7777-4777-8777-777777777777';
 const _member = '12345';
 const _callbackCode = '0b6b2b1e-6f1c-4b8e-9d56-1d5e2f3a4b5c';
+const _retryCode = '1176db42-6070-43cf-b520-90dd8545441f';
 const _consentKey = Key('sharingSetupConsent');
 const _existingKey = Key('sharingRecoveryConfirm');
 
@@ -54,6 +57,7 @@ void main() {
   late int candidateLogouts, proofCalls, candidateStatusCalls;
   late bool connectedBeforeConfirmation;
   late bool hasPriorConsent, confirmedInUi, revokedOnConfirmation;
+  late String dbOwner;
   Object? starterError;
   const storage = FlutterSecureStorage();
 
@@ -72,6 +76,7 @@ void main() {
     channelCalls = 0;
     connectedBeforeConfirmation = false;
     hasPriorConsent = false;
+    dbOwner = _member;
     confirmedInUi = false;
     revokedOnConfirmation = false;
     starterError = null;
@@ -221,9 +226,10 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  final key = GlobalKey<NavigatorState>();
   Widget app() => MaterialApp(
-    navigatorKey: key,
+    navigatorKey: communityAuthNavigatorKey,
+    scaffoldMessengerKey: communityAuthMessengerKey,
+    builder: (_, child) => CommunityAuthPrompt(service: auth, child: child!),
     home: Scaffold(
       body: Builder(
         builder: (context) => MapShareSetupButton(
@@ -233,7 +239,7 @@ void main() {
               gate: gate,
               auth: auth,
               store: store,
-              dbOwner: () async => _member,
+              dbOwner: () async => dbOwner,
               officialUsername: 'official',
               proofBuilder: (_) async {
                 proofCalls++;
@@ -315,32 +321,33 @@ void main() {
     }
   }
 
-  Future<void> login(WidgetTester tester) async {
+  Future<void> returnFromBrowser(
+    WidgetTester tester, {
+    String code = _callbackCode,
+  }) async {
     await tester.tap(find.byKey(const Key('map-share-setup-button')));
     await tester.pumpAndSettle();
-    final login = tester.widget<FilledButton>(
-      find.byKey(const Key('sharingSetupLogin')),
+    await tester.tap(find.byKey(const Key('sharingSetupLogin')));
+    await until(
+      tester,
+      () => auth.state.value.phase == CommunityAccountPhase.awaitingBrowser,
     );
-    await tester.runAsync(() async {
-      login.onPressed!();
-      for (
-        var i = 0;
-        i < 100 &&
-            auth.state.value.phase != CommunityAccountPhase.awaitingBrowser;
-        i++
-      ) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-      expect(auth.state.value.phase, CommunityAccountPhase.awaitingBrowser);
-      expect(
-        await auth.handleCallbackLink(
-          '${CommunityAuthConfig.redirectUri}?code=$_callbackCode',
-        ),
-        CommunityLinkOutcome.confirmRequired,
-      );
-    });
+    expect(auth.state.value.phase, CommunityAccountPhase.awaitingBrowser);
+    final outcome = await tester.runAsync(
+      () => auth.handleCallbackLink(
+        '${CommunityAuthConfig.redirectUri}?code=$code',
+      ),
+    );
+    expect(outcome, CommunityLinkOutcome.confirmRequired);
+  }
+
+  Future<void> login(WidgetTester tester, {String code = _callbackCode}) async {
+    await returnFromBrowser(tester, code: code);
     final key = hasPriorConsent ? _existingKey : _consentKey;
     await until(tester, () => find.byKey(key).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byType(CommunityConfirmDialog), findsNothing);
+    expect(tester.takeException(), isNull);
   }
 
   for (final count in [0, 1, 2]) {
@@ -440,6 +447,8 @@ void main() {
           reason: "starter error: $starterError, gate: ${gate.state.state}",
         );
         expect(sent, started);
+        expect(find.byType(CommunityConfirmDialog), findsNothing);
+        expect(tester.takeException(), isNull);
         await tester.runAsync(() async {
           await jobService!.idle();
         });
@@ -494,34 +503,65 @@ void main() {
     timeout: const Timeout(Duration(seconds: 80)),
   );
 
-  test(
-    'disposing setup discards the candidate and a fresh login can start',
-    () async {
-      expect(
-        await auth.startSharingSetupLogin(current: () => true),
-        CommunityStartOutcome.launched,
-      );
-      expect(
-        await auth.handleCallbackLink(
-          '${CommunityAuthConfig.redirectUri}?code=$_callbackCode',
-        ),
-        CommunityLinkOutcome.confirmRequired,
-      );
-      await auth.discardSharingCandidate(auth.state.value.candidate!);
-      expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
-      expect(await sharing.isSharingSelected(), false);
+  Future<void> waitUntilSignedOut(WidgetTester tester, int logouts) async {
+    await until(
+      tester,
+      () =>
+          candidateLogouts == logouts &&
+          auth.state.value.phase == CommunityAccountPhase.disconnected,
+    );
+    expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
+    expect(auth.state.value.candidate, isNull);
+    expect(candidateLogouts, logouts);
+    var idle = false;
+    unawaited(gate.idleForTest().then((_) => idle = true));
+    await until(tester, () => idle);
+    expect(idle, isTrue);
+  }
+
+  testWidgets(
+    'Back discards the owned candidate and the next map entry logs in',
+    (tester) async {
+      await tester.pumpWidget(app());
+      await login(tester);
+      final first = auth.state.value.candidate;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await waitUntilSignedOut(tester, 1);
+
+      await login(tester, code: _retryCode);
+      expect(auth.state.value.candidate, isNot(same(first)));
+      expect(await sharing.isSharingSelected(), isFalse);
+      expect(await storage.read(key: CommunityAuthService.sessionKey), isNull);
       expect(server.count('/consent'), 0);
       expect(server.count('/connections'), 0);
       expect(channelCalls, 0);
       expect(started, isEmpty);
       expect(sent, isEmpty);
-      expect(candidateLogouts, 1);
-      expect(
-        await auth.startSharingSetupLogin(current: () => true),
-        CommunityStartOutcome.launched,
-      );
-      expect(auth.state.value.phase, CommunityAccountPhase.awaitingBrowser);
-      await auth.cancelPendingLogin();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await waitUntilSignedOut(tester, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
+    timeout: const Timeout(Duration(seconds: 80)),
+  );
+
+  testWidgets(
+    'owner mismatch closes the owned candidate without a global prompt',
+    (tester) async {
+      dbOwner = 'different-member';
+      await tester.pumpWidget(app());
+      await returnFromBrowser(tester);
+      final warning = find.textContaining('주인과 달라요');
+      await until(tester, () => warning.evaluate().isNotEmpty);
+      await waitUntilSignedOut(tester, 1);
+      expect(warning, findsOneWidget);
+      expect(find.byType(CommunityConfirmDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+      expect(server.count('/status'), 0);
+      expect(await storage.read(key: CommunityAuthService.sessionKey), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    timeout: const Timeout(Duration(seconds: 80)),
   );
 }
