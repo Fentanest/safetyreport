@@ -151,13 +151,11 @@ Future<void> _mainWithoutWorkLog() async {
   await BundledSqlite.initialize();
   // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가
-  // DbOptimizeState 변경마다 다시 그려진다. 아래 준비(게이트·알림 초기화·백그라운드 작업
-  // 등록 — onGatePassed 에서 1회)의 순서·의존은 그대로 두고, 첫 화면 지연은 늘지 않는다.
+  // DbOptimizeState 변경마다 다시 그려진다. 백그라운드 등록은 onGatePassed 에서 1회 한다.
   runApp(const StartupLoadingApp());
   // 앱 캐시에 남은 스테이징 사본·오래된 첨부를 정리한다(2026-10-17 제보 — 캐시 삭제 뒤 정상). 시작을 기다리게 하지 않는다.
   unawaited(CacheHygiene.runAtStartup());
-  // 아래 네 준비는 서로 기다릴 필요가 없어 함께 기다린다(SQ-P12). 순서가 필요한 보안 저장소 확인과 DB 엔진 초기화는 위에서 먼저 끝냈다.
-  // 각 단계의 실패 처리는 예전과 같다(카카오 세션 복원 실패만 시작을 멈춘다).
+  // 서로 독립인 준비를 함께 기다린다(SQ-P12). 카카오 세션은 공유 배선 뒤에 읽는다.
   final communityAuth = CommunityAuthService.instance;
   // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함). F6 전송 격리가
   // 끝나지 않은 세션은 그 실패를 그대로 넘겨 열지 않는다(저장소 계층 fence도 같은 이유로 막는다).
@@ -178,9 +176,6 @@ Future<void> _mainWithoutWorkLog() async {
         await Workmanager().initialize(backgroundTaskDispatcher);
       } catch (_) {}
     }(),
-    // 보안 저장소의 기존 카카오 세션을 게이트 생성·첫 검사 전에 복원한다.
-    // 그렇지 않으면 재실행 때 기본 disconnected 상태를 보고 연결 화면을 다시 연다.
-    communityAuth.load(),
     // 기관·지역 registry 스냅샷(통계·표시용 현행명). 실패해도 앱은 기존 normalize 로 동작한다.
     () async {
       try {
@@ -189,8 +184,6 @@ Future<void> _mainWithoutWorkLog() async {
     }(),
     communityStoreFuture,
   ]);
-  // 커뮤니티 계정(Standalone) 로그인 복귀 링크 — SetupScreen·설정 등 어느 화면에서든 받도록 앱 시작 때 등록.
-  // 게이트 중에도 수신한다(게이트가 끝나면 상태가 반영된다). 세션 복원(load)이 끝난 뒤에 받는다.
   final reportProvider = ReportProvider();
   // 저장된 데모 모드를 첫 게이트 검사·인증 링크 처리 전에 확정한다.
   await reportProvider.init();
@@ -198,11 +191,6 @@ Future<void> _mainWithoutWorkLog() async {
   if (preparedStore != null) {
     await CommunityAssembly.prepareStoreServices(preparedStore);
   }
-  CommunityAuthLinkChannel.start((link) async {
-    if (!reportProvider.isStandaloneDemo) {
-      await communityAuth.handleCallbackLink(link);
-    }
-  });
   final CommunityStore? communityStore = await communityStoreFuture;
   final gate = CommunityGate(
     auth: communityAuth,
@@ -256,7 +244,16 @@ Future<void> _mainWithoutWorkLog() async {
   if (communityStore != null) {
     // 공유 조립(시작). 시작 때 열지 못했으면 공유 카드가 같은 함수로 앱 안에서 회복한다.
     await CommunityAssembly.assembleSharing(store: communityStore, gate: gate);
+  } else {
+    // 저장소를 기다리는 화면에도 저장된 세션의 상태를 표시한다.
+    await communityAuth.load();
   }
+  // 저장된 세션을 복원한 뒤 로그인 복귀 링크 수신을 시작한다.
+  CommunityAuthLinkChannel.start((link) async {
+    if (!reportProvider.isStandaloneDemo) {
+      await communityAuth.handleCallbackLink(link);
+    }
+  });
   unawaited(WorkLog.initialize());
   runApp(
     MultiProvider(

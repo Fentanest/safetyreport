@@ -484,6 +484,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   CommunityAuthService get _auth =>
       _authOverride ?? CommunityAuthService.instance;
 
+  /// FLOW calls this after it binds the sharing scope used by auth bootstrap.
+  Future<void> restoreStartupAuthentication() => _auth.load();
+
   GateState _state = const GateState(
     state: 'verification_required',
     canEnter: false,

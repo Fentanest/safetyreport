@@ -249,8 +249,12 @@ final class AuthProductRestartFixture {
     _host = await RestartHostProcess.attach(_executable, directory);
   }
 
-  static Future<AuthProductRestartFixture> create() async {
-    final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+  static Future<AuthProductRestartFixture> create({
+    bool androidChannel = false,
+  }) async {
+    final executable = Platform.environment[
+      androidChannel ? 'SR_CONTROL_RECOVERY_HOST' : 'SR_CONTROL_V2_HOST'
+    ];
     if (executable == null || !File(executable).existsSync()) {
       throw StateError('actual_native_host_required');
     }

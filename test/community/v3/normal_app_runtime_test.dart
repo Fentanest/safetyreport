@@ -28,7 +28,11 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/backfill_store.dart';
-import 'package:safetyreport/community/community_store.dart' show isoUtc;
+import 'package:safetyreport/community/community_store.dart'
+    show CommunityStore, isoUtc;
+import 'package:safetyreport/community/community_assembly.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import '../../support/auth_product_restart_fixture.dart';
 import 'package:safetyreport/community/raw_backfill.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
@@ -974,4 +978,140 @@ void main() {
       },
     );
   }
+
+  test(
+    'Android restart installs auth after sharing assembly and sends the saved queue',
+    () async {
+      const officialAccount = 'synthetic-official';
+      const login = 'original-login-instance';
+      const dbUuid = AuthProductRestartFixture.dbUuid;
+      final native = await AuthProductRestartFixture.create(androidChannel: true);
+      addTearDown(native.dispose);
+      await f.store.setMeta('db_incarnation', dbUuid);
+      await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+      f.context['dataset_key'] = datasetKeyForOfficialId(officialAccount);
+      f.context['policy_version'] = '2026-09-28.1';
+      await f.bind();
+      await f.seed(1);
+      await f.observe(1, 'saved while the previous app process was alive');
+
+      final path = f.store.path;
+      final scopeRoot = f.store.creationScopeRoot;
+      await CommunityStore.closeForTest(path);
+      await native.restartHostProcess();
+      f.store = await CommunityStore.open(path: path, scopeRoot: scopeRoot);
+      expect(await f.store.db.query('source_journal'), hasLength(1));
+      expect(f.server.sent, isEmpty);
+
+      OwnershipBroker.resetEngineForTest();
+      AuthControlSharing.unbind();
+      SharingScope.resetForTest();
+      CommunityAssembly.resetForTest();
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthControlWiring.invoker = native.invoke;
+      registerM1fAuthProduct(openStore: () async => f.store);
+      final oldManifest = CommunityUploadHooks.refreshServerCompleted;
+      addTearDown(() {
+        AuthCommitFenceBindings.businessUnits = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthControlWiring.invoker = null;
+        AuthControlSharing.unbind();
+        SharingScope.resetForTest();
+        CommunityAssembly.resetForTest();
+        CommunityUploadHooks.refreshServerCompleted = oldManifest;
+        CommunityUploadController.instance.stop();
+      });
+
+      const storage = FlutterSecureStorage();
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: jsonEncode({
+          'user_id': NormalSourceFixture.owner,
+          'login_instance': login,
+          'state': 'active',
+          'access_token': 'synthetic-access',
+          'refresh_token': 'synthetic-refresh',
+          'expires_at': 4102444800,
+          'kakao_id': '901234',
+          'connected_at': DateTime.now().toUtc()
+              .subtract(const Duration(hours: 1)).toIso8601String(),
+        }),
+        CommunityGate.connectionStorageKey: jsonEncode(f.context),
+      });
+      final restored = CommunityAuthService(
+        config: testAuthConfig(),
+        storage: storage,
+        client: MockClient((_) async => throw StateError('unexpected OAuth request')),
+      );
+      final status = statusJson(
+        fingerprint: f.context['contributor_fingerprint'] as String,
+      );
+      status['consent'] = {
+        ...(status['consent'] as Map),
+        'grant_id': f.context['consent_grant_id'],
+      };
+      status['ingest'] = {
+        'contracts': [2, 3],
+        'raw_policy_version': '2026-09-28.1',
+      };
+      status['connection'] = {
+        'status': 'active',
+        'bound_to_current_session': true,
+        'connection_id': f.context['connection_id'],
+        'writer_epoch': f.context['writer_epoch'],
+      };
+      final account = FakeAccountServer(status: () => status);
+      final gate = CommunityGate(
+        auth: restored,
+        store: f.store,
+        config: testAuthConfig(),
+        accountClient: account.accountClient(),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => officialAccount,
+        checkDataOwner: ownerOk,
+      );
+      addTearDown(gate.dispose);
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+
+      final assembling = CommunityAssembly.assembleSharing(store: f.store, gate: gate);
+      CommunityUploadHooks.refreshServerCompleted = () async => true;
+      await assembling;
+
+      expect(AuthCommitFenceBindings.businessUnits, isA<M1fAuthBusinessUnits>());
+      expect(restored.state.value.phase, CommunityAccountPhase.connected);
+      expect(
+        lines.where((line) =>
+          line.contains('"event":"authInstall"') && line.contains('"code":"installed"')),
+        hasLength(1),
+      );
+      expect(lines.any((line) => line.contains('"code":"sharing_status_unavailable"')), isFalse);
+      expect((await gate.requireFresh()).canEnter, isTrue);
+      f.sharing = SharingScope.service!;
+
+      final identity = (await restored.workLogIdentity())!;
+      final result = await upload(V3AppRuntime.forTesting(
+        auth: restored,
+        identity: identity,
+        client: client,
+        api: api,
+        store: f.store,
+        sharing: f.sharing,
+        testUploadSession: () async => wire.issued(
+          overrides: {'dataset_key': f.context['dataset_key']},
+        ),
+      ));
+      expect(result['acked'], 1, reason: 'counts=$result routes=$routes');
+      expect(f.server.sent, hasLength(1));
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+    },
+    skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+        ? 'requires actual Android channel host'
+        : false,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
 }

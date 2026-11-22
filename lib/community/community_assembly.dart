@@ -109,7 +109,7 @@ abstract final class CommunityAssembly {
     CloudAvailability.shared = cloud;
   }
 
-  /// 공유 조립(FLOW 단일 입구): 판정 설치 → 작업 배선 → 진행 보고 시작.
+  /// 공유 조립(FLOW 단일 입구): 판정 설치 → 작업 배선 → 인증 복원 → 진행 보고 시작.
   /// 게이트의 새 판정을 서버 확인으로 잇는다. 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
   static Future<void> assembleSharing({
     required CommunityStore store,
@@ -136,6 +136,7 @@ abstract final class CommunityAssembly {
     // wire가 돌아온 같은 동기 구간에서 완료를 표시한다 — wire 뒤에 던질 단계가 끼어 다음 회복이
     // wire를 다시 도는 길이 없다.
     _sharingAssembled = true;
+    await gate.restoreStartupAuthentication();
     // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(store, start: true));
   }
@@ -192,7 +193,11 @@ abstract final class CommunityAssembly {
         return _gateStorePresent();
     }
     await UploadPause.read(store);
-    if (!_sharingAssembled) await assembleSharing(store: store, gate: gate);
+    if (!_sharingAssembled) {
+      await assembleSharing(store: store, gate: gate);
+    } else {
+      await gate.restoreStartupAuthentication();
+    }
     await startSharingWork();
     _recoveryUnfinished = false;
     return const CommunityRecovered();
