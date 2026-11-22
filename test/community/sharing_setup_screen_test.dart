@@ -17,6 +17,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/server_error_message.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -328,9 +329,9 @@ void main() {
     expect(find.textContaining('신고 확인'), findsNothing);
   });
 
-  void expectStartFailure(String code) {
-    expect(find.textContaining('마치지 못했어요'), findsOneWidget);
-    expect(find.textContaining('($code)'), findsOneWidget);
+  void expectStartFailure(String code, {String? message}) {
+    final expected = message ?? '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
+    expect(find.text('$expected ($code)'), findsOneWidget);
     expect(find.textContaining('신고 확인'), findsNothing);
     expect(starts, isEmpty);
     expect(diagnostics, hasLength(1));
@@ -339,18 +340,22 @@ void main() {
     expect(diagnostics.single['code'], code);
   }
 
-  for (final (error, decision, code) in <(Object, GateState?, String)>[
-    (
-      const AuthFenceWait('sharing_not_allowed'),
-      const GateState(state: 'official_account_mismatch', canEnter: false),
-      'official_account_mismatch',
-    ),
+  for (final (error, decision, code, gateMessage)
+      in <(Object, GateState?, String, String?)>[
+    for (final code in ['official_account_mismatch', 'official_account_taken'])
+      (
+        const AuthFenceWait('sharing_not_allowed'),
+        GateState(state: code, canEnter: false),
+        code,
+        serverErrorMessage(code),
+      ),
     (
       const AuthFenceWait('sharing_job_admission_busy'),
       const GateState(state: 'ok', canEnter: true),
       'sharing_job_admission_busy',
+      null,
     ),
-    (StateError('sensitive-fixture-value'), null, 'share_start_unexpected'),
+    (StateError('sensitive-fixture-value'), null, 'share_start_unexpected', null),
   ]) {
     testWidgets('starter failure exposes only the safe code $code', (
       tester,
@@ -363,7 +368,7 @@ void main() {
       await _settle(tester);
       await tester.tap(find.text('최종 동의하고 공유 시작'));
       await _settle(tester);
-      expectStartFailure(code);
+      expectStartFailure(code, message: gateMessage);
       expect(find.textContaining('sensitive-fixture-value'), findsNothing);
       expect(
         jsonEncode(diagnostics),

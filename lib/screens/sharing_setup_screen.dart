@@ -24,6 +24,7 @@ import '../community/v3/client.dart' show V3Failure;
 import '../providers/report_provider.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
+import '../services/server_error_message.dart' show serverErrorMessage;
 import '../services/support_links.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
@@ -645,7 +646,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           : null;
       final message = error is V3Failure && stage == 'share_start_proof'
           ? '기기 확인을 마치지 못했어요. ${error.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 스토어에서 설치한 앱인지 확인해 주세요.'}'
-          : _startFailed;
+          : serverErrorMessage(gateCode, fallback: _startFailed);
       _showStartFailure(
         flow,
         stage,
