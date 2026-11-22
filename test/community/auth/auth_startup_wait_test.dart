@@ -499,12 +499,32 @@ void main() {
     'main production startup still joins the actual load future before continuing',
     () {
       final main = File('lib/main.dart').readAsStringSync();
-      final start = main.indexOf('await Future.wait<void>([');
-      final end = main.indexOf(']);', start);
-      expect(start, greaterThanOrEqualTo(0));
-      expect(end, greaterThan(start));
-      expect(main.substring(start, end), contains('communityAuth.load()'));
-      expect(main.indexOf('registerM1fAuthProduct('), lessThan(start));
+      final registration = main.indexOf('registerM1fAuthProduct(');
+      final startup = RegExp(
+        r'if \(communityStore != null\) \{'
+        r'(?:\s*//[^\n]*\n)*\s*'
+        r'await CommunityAssembly\.assembleSharing\('
+        r'\s*store: communityStore,\s*gate: gate,?\s*\);\s*'
+        r'\} else \{(?:\s*//[^\n]*\n)*\s*'
+        r'await communityAuth\.load\(\);\s*\}',
+      ).firstMatch(main);
+      expect(registration, isNonNegative);
+      expect(startup, isNotNull, reason: 'both startup branches await auth');
+      expect(registration, lessThan(startup!.start));
+      final root = main.indexOf('child: const SafetyReportApp()', startup.end);
+      expect(root, greaterThan(startup.end));
+      final runApp = main.lastIndexOf('runApp(', root);
+      expect(runApp, greaterThan(startup.end));
+
+      final assembly = File('lib/community/community_assembly.dart').readAsStringSync();
+      final wiring = assembly.indexOf('CommunityWiring.wire(');
+      final restore = assembly.indexOf('await gate.restoreStartupAuthentication();');
+      final background = assembly.indexOf('unawaited(BackfillProgress.report(', wiring);
+      expect(wiring, isNonNegative);
+      expect(restore, greaterThan(wiring));
+      expect(background, greaterThan(restore));
+      final gate = File('lib/community/gate/community_gate.dart').readAsStringSync();
+      expect(gate, contains('Future<void> restoreStartupAuthentication() => _auth.load();'));
     },
   );
 }

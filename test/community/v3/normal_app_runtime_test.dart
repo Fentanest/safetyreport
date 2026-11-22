@@ -985,6 +985,10 @@ void main() {
       const officialAccount = 'synthetic-official';
       const login = 'original-login-instance';
       const dbUuid = AuthProductRestartFixture.dbUuid;
+      // The fixture's first native bind also uses the engine broker. Give it
+      // a fresh transport before starting either of its two host processes.
+      OwnershipBroker.resetEngineForTest();
+      addTearDown(OwnershipBroker.resetEngineForTest);
       final native = await AuthProductRestartFixture.create(androidChannel: true);
       addTearDown(native.dispose);
       await f.store.setMeta('db_incarnation', dbUuid);
