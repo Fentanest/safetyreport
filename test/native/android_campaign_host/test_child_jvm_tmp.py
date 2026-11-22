@@ -46,7 +46,19 @@ with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-') as raw:
         raise AssertionError('failure swallowed')
     assert not folder.exists() and entries(owner) == others, entries(owner)
 
-    # 3. The parent itself is killed while its child's folder is in use: the folder stays in the owner folder only,
+    # 3. Symbolic links inside the folder are removed as links: what they point to, outside, is untouched.
+    outside = Path(raw) / 'outside'
+    (outside / 'dir').mkdir(parents=True)
+    (outside / 'dir/marker').write_text('keep')
+    (outside / 'file-marker').write_text('keep')
+    with child_jvm_tmp(owner) as folder:
+        (folder / 'nested').mkdir()
+        (folder / 'nested/link-to-dir').symlink_to(outside / 'dir', target_is_directory=True)
+        (folder / 'link-to-file').symlink_to(outside / 'file-marker')
+    assert not folder.exists() and entries(owner) == others, entries(owner)
+    assert (outside / 'dir/marker').read_text() == 'keep' and (outside / 'file-marker').read_text() == 'keep'
+
+    # 4. The parent itself is killed while its child's folder is in use: the folder stays in the owner folder only,
     #    and a later use neither removes it nor anything else that it did not create.
     holder_code = (
         'import sys,time;sys.path.insert(0,sys.argv[1]);from child_jvm_tmp import child_jvm_tmp\n'
@@ -61,4 +73,4 @@ with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-') as raw:
         assert folder != held
     assert held.is_dir() and entries(owner) == sorted(others + [held.name, held.name + '/robolectric-nativeruntime2'])
 
-print('child_jvm_tmp: killed child, failed block, killed parent, others untouched, owner git-ignored: PASS')
+print('child_jvm_tmp: killed child, failed block, links not followed, killed parent, others untouched, owner git-ignored: PASS')

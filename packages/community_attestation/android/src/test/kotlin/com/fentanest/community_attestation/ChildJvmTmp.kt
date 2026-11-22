@@ -1,7 +1,12 @@
 package com.fentanest.community_attestation
 
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * A child JVM's own java.io.tmpdir, inside a folder of this checkout, removed by the parent after the child ends.
@@ -24,10 +29,22 @@ internal object ChildJvmTmp {
         Files.createDirectories(owner.toPath())
         val folder=Files.createTempDirectory(owner.toPath(),"jvm-tmp-").toFile()
         val result=try {block(folder)}catch(failure:Throwable) {
-            if(!folder.deleteRecursively())failure.addSuppressed(IllegalStateException("could not remove child java.io.tmpdir $folder"))
+            try {removeTree(folder.toPath())}catch(removal:Throwable) {failure.addSuppressed(removal)}
             throw failure
         }
-        check(folder.deleteRecursively()) {"could not remove child java.io.tmpdir $folder"}
+        removeTree(folder.toPath())
         return result
+    }
+
+    /** Removes [folder] and what is in it without following symbolic links: a link is removed as a link, so nothing
+     *  outside the folder is touched (File.deleteRecursively follows links into other folders). */
+    fun removeTree(folder:Path) {
+        Files.walkFileTree(folder,object:SimpleFileVisitor<Path>() {
+            override fun visitFile(file:Path,attrs:BasicFileAttributes):FileVisitResult {Files.delete(file);return FileVisitResult.CONTINUE}
+            override fun postVisitDirectory(dir:Path,exc:IOException?):FileVisitResult {
+                if(exc!=null)throw exc
+                Files.delete(dir);return FileVisitResult.CONTINUE
+            }
+        })
     }
 }

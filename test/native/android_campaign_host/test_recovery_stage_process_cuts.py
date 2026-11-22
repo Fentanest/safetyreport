@@ -13,14 +13,19 @@ from child_jvm_tmp import child_jvm_tmp, java_tmpdir_arg
 
 ROOT=Path(__file__).resolve().parents[3]
 ARTIFACT=ROOT/'.agent-runs/control-recovery-host'
-cp=str(ARTIFACT/'control-v2-host.jar')+os.pathsep+(ARTIFACT/'runtime-classpath.txt').read_text()
-java=str(Path(os.environ['JAVA_HOME'])/'bin/java')
-logdir=Path(os.environ.get('STAGE_PROCESS_LOG',str(ROOT/'.agent-runs/recovery-stage-process-cuts')))
-logdir.mkdir(parents=True,exist_ok=True)
+LOG_BASE=Path(os.environ.get('STAGE_PROCESS_LOG',str(ROOT/'.agent-runs/recovery-stage-process-cuts')))
+def new_run_dir(base):
+    # This run's own folder for results, first errors and the summary: two runs on the same checkout or the same
+    # STAGE_PROCESS_LOG never share (or remove) each other's files.
+    base.mkdir(parents=True,exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix='run-',dir=base))
+def child_paths(rundir,label):
+    return rundir/(label+'.json'),rundir/(label+'.error.json')
+def summary_path(rundir):
+    return rundir/'summary.json'
 tables=['request_stream','request_producer','request_head','pending_outcome','control','barrier','participant','permit','intent','delivery','operation_receipt','unit_retry','evaluation_event']
 cuts=['candidate_opened','synchronous',*('table_'+t for t in tables),'control_before_write','control_after_write','creation_committed','candidate_after_close','candidate_stage_durable']
 assert len(cuts)==20
-records=[]
 def system_native_runtimes():
     return {p.name for p in Path(tempfile.gettempdir()).glob('robolectric-nativeruntime*')}
 def pump(process,label):
@@ -38,8 +43,8 @@ def diagnostics(label,code,directory,jtmp):
     memory={line.split(':')[0]:line.split(':')[1].strip() for line in Path('/proc/meminfo').read_text().splitlines() if line.split(':')[0] in ('MemTotal','MemAvailable','SwapTotal','SwapFree')}
     print(f'--- memory: {memory}',flush=True)
 def invoke(directory,cut,label):
-    output=logdir/(label+'.json');error=logdir/(label+'.error.json')
-    output.unlink(missing_ok=True);error.unlink(missing_ok=True)
+    output,error=child_paths(logdir,label)
+    assert not output.exists() and not error.exists(),(label,'result file already exists in this run\'s own folder')
     # Robolectric unpacks its native runtime (about 200 MB) under java.io.tmpdir and removes it only from a shutdown
     # hook, which the cut's Runtime.halt skips. The child gets a folder of its own, removed once the child has ended.
     with child_jvm_tmp() as jtmp:
@@ -62,21 +67,27 @@ def invoke(directory,cut,label):
         assert any(name.startswith('robolectric-nativeruntime') for name in left),(label,'halted child left no native runtime',left)
     result['leftInChildTmpdir']=left
     return result
-system_before=system_native_runtimes()
-for index,cut in enumerate(cuts):
-    with tempfile.TemporaryDirectory(prefix='native-stage-kill-') as raw:
-        directory=Path(raw);prefix=f'{index:02}-{cut}'
-        killed=invoke(directory,cut,prefix+'-killed');assert killed['cutReached']==cut and killed['phase']=='archived'
-        plan=json.loads((directory/'campaign_control_recovery_v1.json').read_text())
-        saved={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir() if '.corrupt.' in p.name or '.manifest.json.complete' in p.name}
-        assert saved and not (directory/'campaign_control_v1.db').exists()
-        resumed=invoke(directory,'',prefix+'-resumed')
-        assert killed['pid']!=resumed['pid']
-        for field in ['recoveryId','candidateEpoch','archiveOperation']:assert killed[field]==resumed[field]==plan[field]
-        assert resumed['normalGatePhase']=='awaiting_source' and resumed['stageLedgerEpoch']==plan['candidateEpoch'] and resumed['rootCount']==0
-        assert saved=={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir() if '.corrupt.' in p.name or '.manifest.json.complete' in p.name}
-        item=dict(cut=cut,result='PASS',killedPid=killed['pid'],resumedPid=resumed['pid'],sameOperation=True,originalArchiveBytesUnchanged=True,normalGatePhase=resumed['normalGatePhase'],childTmpdirsRemoved=True,killedLeftInOwnTmpdir=[n.rstrip('0123456789') for n in killed['leftInChildTmpdir']])
-        records.append(item);print(json.dumps(item),flush=True)
-(logdir/'summary.json').write_text(json.dumps(records,indent=2)+'\n')
-# Information only: anything new here came from another process, since every child above used its own folder.
-print(json.dumps(dict(systemTmpNativeRuntimeBefore=len(system_before),systemTmpNativeRuntimeAfter=len(system_native_runtimes()),newInSystemTmp=len(system_native_runtimes()-system_before))),flush=True)
+def main():
+    for index,cut in enumerate(cuts):
+        with tempfile.TemporaryDirectory(prefix='native-stage-kill-') as raw:
+            directory=Path(raw);prefix=f'{index:02}-{cut}'
+            killed=invoke(directory,cut,prefix+'-killed');assert killed['cutReached']==cut and killed['phase']=='archived'
+            plan=json.loads((directory/'campaign_control_recovery_v1.json').read_text())
+            saved={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir() if '.corrupt.' in p.name or '.manifest.json.complete' in p.name}
+            assert saved and not (directory/'campaign_control_v1.db').exists()
+            resumed=invoke(directory,'',prefix+'-resumed')
+            assert killed['pid']!=resumed['pid']
+            for field in ['recoveryId','candidateEpoch','archiveOperation']:assert killed[field]==resumed[field]==plan[field]
+            assert resumed['normalGatePhase']=='awaiting_source' and resumed['stageLedgerEpoch']==plan['candidateEpoch'] and resumed['rootCount']==0
+            assert saved=={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir() if '.corrupt.' in p.name or '.manifest.json.complete' in p.name}
+            item=dict(cut=cut,result='PASS',killedPid=killed['pid'],resumedPid=resumed['pid'],sameOperation=True,originalArchiveBytesUnchanged=True,normalGatePhase=resumed['normalGatePhase'],childTmpdirsRemoved=True,killedLeftInOwnTmpdir=[n.rstrip('0123456789') for n in killed['leftInChildTmpdir']])
+            records.append(item);print(json.dumps(item),flush=True)
+    summary_path(logdir).write_text(json.dumps(records,indent=2)+'\n')
+    # Information only: anything new here came from another process, since every child above used its own folder.
+    print(json.dumps(dict(systemTmpNativeRuntimeBefore=len(system_before),systemTmpNativeRuntimeAfter=len(system_native_runtimes()),newInSystemTmp=len(system_native_runtimes()-system_before))),flush=True)
+if __name__=='__main__':
+    cp=str(ARTIFACT/'control-v2-host.jar')+os.pathsep+(ARTIFACT/'runtime-classpath.txt').read_text()
+    java=str(Path(os.environ['JAVA_HOME'])/'bin/java')
+    logdir=new_run_dir(LOG_BASE);print(f'results of this run: {logdir}',flush=True)
+    records=[];system_before=system_native_runtimes()
+    main()
