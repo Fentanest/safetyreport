@@ -26,14 +26,15 @@ class ControlRecoveryStageProcessFixture {
         try {
             stageOrResume(directory,output,cut)
         }catch(error:Throwable) {
-            // The parent prints this file: the child's console can end before the failure is written (CI once cut it mid-line).
-            try {writeFirstError(File(output.path.removeSuffix(".json")+".error.json"),error)}catch(writeError:Throwable) {error.addSuppressed(writeError)}
+            // First on stderr, which the parent reads through a pipe into its own output: that still works when the
+            // disk is full (CI once cut the child's log file at 4096 bytes). Then a copy next to the result file.
+            val body=obj("class" to error.javaClass.name,"message" to error.message,"stack" to error.stackTraceToString()).toString()
+            System.err.println("FIRST_ERROR $body");System.err.flush()
+            try {
+                java.io.FileOutputStream(File(output.path.removeSuffix(".json")+".error.json")).use {it.write(body.toByteArray());it.fd.sync()}
+            }catch(writeError:Throwable) {error.addSuppressed(writeError)}
             throw error
         }
-    }
-    private fun writeFirstError(file:File,error:Throwable) {
-        val body=obj("class" to error.javaClass.name,"message" to error.message,"stack" to error.stackTraceToString()).toString()
-        java.io.FileOutputStream(file).use {it.write(body.toByteArray());it.fd.sync()}
     }
     private fun stageOrResume(directory:File,output:File,cut:String) {
         val repo=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"test/native/android_campaign_host/host-inputs.json").isFile}

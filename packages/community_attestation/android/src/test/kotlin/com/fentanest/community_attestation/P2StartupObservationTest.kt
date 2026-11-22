@@ -58,13 +58,15 @@ class P2StartupObservationTest {
         val cp=(if(version=="v275")listOf(legacy.path)+paths() else paths()).joinToString(File.pathSeparator)
         // The child halts at its cut, so Robolectric's native runtime (about 200 MB) is never removed by the child
         // itself. It goes into a folder of the child's own that is removed once the child has ended.
-        return ChildJvmTmp.use {childTmp ->
+        return ChildJvmTmp.use(ChildJvmTmp.owner(root)) {childTmp ->
             val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m",ChildJvmTmp.javaTmpdirArg(childTmp),"-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
             val child=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
             try {
                 check(child.waitFor(60,TimeUnit.SECONDS) && child.exitValue()==0 && facts.isFile){"startup observation child failed $label/$version: ${log.readText().take(6000)}"}
-                JSONObject(facts.readText())
             }finally {child.destroyForcibly().waitFor()}
+            // A halted child cannot remove its Robolectric folders; finding them here shows they went to its own folder.
+            if(cut.isNotEmpty())check(childTmp.list().orEmpty().any {it.startsWith("robolectric-")}) {"halted child $label/$version left nothing in its own java.io.tmpdir"}
+            JSONObject(facts.readText())
         }
     }
     private fun compare(seed:File,name:String,legacy:File):JSONObject {

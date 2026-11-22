@@ -1,87 +1,64 @@
-"""child_jvm_tmp: a child's own java.io.tmpdir is gone after the child is killed, and after its parent is killed too."""
-import os
+"""child_jvm_tmp: a child's own java.io.tmpdir is removed after the child is killed, and nothing else is touched."""
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
-import time
 
-from child_jvm_tmp import PREFIX, child_jvm_tmp, sweep_abandoned
+from child_jvm_tmp import OWNER, ROOT, child_jvm_tmp
 
 HERE = Path(__file__).resolve().parent
-java = str(Path(os.environ['JAVA_HOME']) / 'bin/java')
 
 
-def entries(base):
-    return sorted(p.name for p in Path(base).iterdir())
+def entries(folder):
+    return sorted(str(p.relative_to(folder)) for p in Path(folder).rglob('*'))
 
 
-def wait_line(process):
-    line = process.stdout.readline().strip()
-    assert line, process.wait()
-    return line
-
+# The default owner folder is inside this checkout and git-ignored, so the CI checkout (git clean -ffdx) removes
+# whatever a killed parent left there.
+assert OWNER == ROOT / '.agent-runs/child-jvm-tmp'
+subprocess.run(['git', 'check-ignore', '-q', str(OWNER / 'jvm-tmp-x')], cwd=ROOT, check=True)
 
 with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-') as raw:
-    base = Path(raw)
+    owner = Path(raw) / 'owner'
+    # Someone else's entries in the owner folder, including one with the same prefix: never touched.
+    (owner / 'jvm-tmp-not-mine').mkdir(parents=True)
+    (owner / 'jvm-tmp-not-mine/marker').write_text('keep')
+    (owner / 'other-file').write_text('keep')
+    others = entries(owner)
 
     # 1. A child killed with SIGKILL (like Runtime.halt, it runs no cleanup of its own): its folder is still removed.
-    with child_jvm_tmp(base) as folder:
+    with child_jvm_tmp(owner) as folder:
+        assert folder.parent == owner and folder.name.startswith('jvm-tmp-')
         child = subprocess.Popen(['sh', '-c', 'mkdir "$0/robolectric-nativeruntime1" && head -c 1048576 /dev/zero > "$0/robolectric-nativeruntime1/lib.so" && kill -9 $$', str(folder)])
         assert child.wait() == -signal.SIGKILL
         assert (folder / 'robolectric-nativeruntime1/lib.so').stat().st_size == 1048576
-    assert entries(base) == [], entries(base)
+    assert not folder.exists() and entries(owner) == others, entries(owner)
 
     # 2. The block fails: the folder is still removed and the failure is not hidden.
     try:
-        with child_jvm_tmp(base) as folder:
+        with child_jvm_tmp(owner) as folder:
             (folder / 'robolectric-no-test-yet1').mkdir()
             raise RuntimeError('child failed')
     except RuntimeError as error:
         assert str(error) == 'child failed'
     else:
         raise AssertionError('failure swallowed')
-    assert entries(base) == [], entries(base)
+    assert not folder.exists() and entries(owner) == others, entries(owner)
 
-    # 3. The parent itself is killed while its child's folder is in use. Its folder stays only until the next user.
+    # 3. The parent itself is killed while its child's folder is in use: the folder stays in the owner folder only,
+    #    and a later use neither removes it nor anything else that it did not create.
     holder_code = (
         'import sys,time;sys.path.insert(0,sys.argv[1]);from child_jvm_tmp import child_jvm_tmp\n'
         'with child_jvm_tmp(sys.argv[2]) as f:\n'
         ' (f/"robolectric-nativeruntime2").mkdir();print(f,flush=True);time.sleep(600)\n'
     )
-    holder = subprocess.Popen([sys.executable, '-c', holder_code, str(HERE), str(base)], stdout=subprocess.PIPE, text=True)
-    held = Path(wait_line(holder))
-    assert sweep_abandoned(base) == [] and held.is_dir(), 'a live owner\'s folder was removed'
+    holder = subprocess.Popen([sys.executable, '-c', holder_code, str(HERE), str(owner)], stdout=subprocess.PIPE, text=True)
+    held = Path(holder.stdout.readline().strip())
     holder.kill(); holder.wait()
-    assert held.is_dir() and held.with_suffix('.lock').is_file()
-    assert sweep_abandoned(base) == [held.name]
-    assert entries(base) == [], entries(base)
+    assert held.parent == owner and (held / 'robolectric-nativeruntime2').is_dir()
+    with child_jvm_tmp(owner) as folder:
+        assert folder != held
+    assert held.is_dir() and entries(owner) == sorted(others + [held.name, held.name + '/robolectric-nativeruntime2'])
 
-    # 4. Same lock protocol as the Kotlin twin (ChildJvmTmp.kt uses FileChannel.lock): a Java holder's folder is kept
-    #    while it lives and removed after it is killed.
-    java_src = base.parent / (base.name + '-Hold.java')
-    java_src.write_text(
-        'import java.nio.channels.FileChannel;import java.nio.file.*;import static java.nio.file.StandardOpenOption.*;\n'
-        'public class Hold{public static void main(String[] a)throws Exception{Path d=Paths.get(a[0]);'
-        'Path l=d.resolve("' + PREFIX + 'java1.lock");FileChannel c=FileChannel.open(l,CREATE_NEW,READ,WRITE);c.lock();'
-        'Files.createDirectories(d.resolve("' + PREFIX + 'java1/robolectric-nativeruntime3"));'
-        'System.out.println("locked");System.out.flush();Thread.sleep(600000);}}\n')
-    try:
-        jholder = subprocess.Popen([java, str(java_src), str(base)], stdout=subprocess.PIPE, text=True)
-        assert wait_line(jholder) == 'locked'
-        assert sweep_abandoned(base) == [] and (base / (PREFIX + 'java1')).is_dir(), 'a live Java owner\'s folder was removed'
-        jholder.kill(); jholder.wait()
-        assert sweep_abandoned(base) == [PREFIX + 'java1']
-        assert entries(base) == [], entries(base)
-    finally:
-        java_src.unlink()
-
-    # 5. A new folder sweeps abandoned ones first.
-    stale = subprocess.Popen([sys.executable, '-c', holder_code, str(HERE), str(base)], stdout=subprocess.PIPE, text=True)
-    stale_folder = Path(wait_line(stale)); stale.kill(); stale.wait()
-    with child_jvm_tmp(base) as folder:
-        assert not stale_folder.exists() and entries(base) == sorted([folder.name, folder.name + '.lock'])
-    assert entries(base) == [], entries(base)
-
-print('child_jvm_tmp: killed child, failed block, killed parent (Python and Java owners), sweep on next use: PASS')
+print('child_jvm_tmp: killed child, failed block, killed parent, others untouched, owner git-ignored: PASS')

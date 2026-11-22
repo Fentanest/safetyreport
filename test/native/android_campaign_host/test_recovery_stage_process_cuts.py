@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 
 from child_jvm_tmp import child_jvm_tmp, java_tmpdir_arg
 
@@ -21,13 +23,16 @@ assert len(cuts)==20
 records=[]
 def system_native_runtimes():
     return {p.name for p in Path(tempfile.gettempdir()).glob('robolectric-nativeruntime*')}
+def pump(process,label):
+    # The child's output goes through a pipe into this script's own output (the CI log), line by line as it comes.
+    # A file would be cut short when the disk is full (CI once cut it at 4096 bytes); the pipe does not need disk space.
+    for line in iter(process.stdout.readline,b''):
+        # A halted child can end mid-line; end it here so the next child's first line starts on its own.
+        sys.stdout.buffer.write(f'[{label}] '.encode()+line+(b'' if line.endswith(b'\n') else b'\n'));sys.stdout.buffer.flush()
 def diagnostics(label,code,directory,jtmp):
-    # The child's own error goes into the CI output (the workspace and its log files do not outlive the job).
-    log=(logdir/(label+'.log')).read_text(errors='replace')
-    print(f'--- child log {label} (exit {code}), whole log, {len(log.encode())} bytes ---',flush=True)
-    print(log,flush=True)
+    print(f'--- child {label} failed (exit {code}); its whole output is above, each line prefixed [{label}], including any FIRST_ERROR line ---',flush=True)
     error=logdir/(label+'.error.json')
-    print(f'--- child first error {label}: '+(error.read_text(errors='replace') if error.is_file() else 'none written'),flush=True)
+    print(f'--- child first error file {label}: '+(f'{error.stat().st_size} bytes: '+error.read_text(errors='replace') if error.is_file() else 'none written'),flush=True)
     for name,path in (('child java.io.tmpdir',jtmp),('stage folder',directory),('log folder',logdir)):
         usage=shutil.disk_usage(path);print(f'--- disk ({name}) {path}: free {usage.free} of {usage.total} bytes',flush=True)
     memory={line.split(':')[0]:line.split(':')[1].strip() for line in Path('/proc/meminfo').read_text().splitlines() if line.split(':')[0] in ('MemTotal','MemAvailable','SwapTotal','SwapFree')}
@@ -39,16 +44,17 @@ def invoke(directory,cut,label):
     # hook, which the cut's Runtime.halt skips. The child gets a folder of its own, removed once the child has ended.
     with child_jvm_tmp() as jtmp:
         cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m',java_tmpdir_arg(jtmp),f'-Drecovery.stage.dir={directory}',f'-Drecovery.stage.output={output}',f'-Drecovery.stage.cut={cut}',f'-Drecovery.stage.artifact={ARTIFACT}','-cp',cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryStageProcessFixture']
-        with (logdir/(label+'.log')).open('w') as log:
-            process=subprocess.Popen(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
-            try:code=process.wait(timeout=55)
-            except subprocess.TimeoutExpired:
-                process.kill();process.wait();diagnostics(label,'killed after 55 s',directory,jtmp);raise
+        process=subprocess.Popen(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        reader=threading.Thread(target=pump,args=(process,label));reader.start()
+        try:code=process.wait(timeout=55)
+        except subprocess.TimeoutExpired:
+            process.kill();process.wait();reader.join();diagnostics(label,'killed after 55 s',directory,jtmp);raise
+        reader.join()
         if code!=0 or not output.is_file():
             diagnostics(label,code,directory,jtmp)
-            raise AssertionError((label,code,'child failed; its log, first error, disk and memory are printed above'))
+            raise AssertionError((label,code,'child failed; its output, first error, disk and memory are printed above'))
         left=sorted(p.name for p in jtmp.iterdir())
-    assert not jtmp.exists() and not jtmp.with_suffix('.lock').exists(),(label,'child java.io.tmpdir not removed',jtmp)
+    assert not jtmp.exists(),(label,'child java.io.tmpdir not removed',jtmp)
     result=json.loads(output.read_text());assert result['pid']==process.pid
     assert result['javaTmpdir']==str(jtmp),(label,'child did not use its own java.io.tmpdir',result['javaTmpdir'])
     if cut:

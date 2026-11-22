@@ -89,14 +89,22 @@ internal object ControlFaultProcessRunner {
             "build/app_file_storage/intermediates/javac/debug/compileDebugJavaWithJavac/classes","build/app_file_storage/tmp/kotlin-classes/debug").forEach {paths.add(File(root,it).path)}
         val facts=File.createTempFile("control-fault-facts-",".json");facts.delete()
         val log=File.createTempFile("control-fault-child-",".log")
-        val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m","-Dcontrol.fault.dir=${directory.path}","-Dcontrol.fault.output=${facts.path}","-Dcontrol.fault.cut=$cut","-Dcontrol.fault.mode=$mode",
-            "-cp",paths.joinToString(File.pathSeparator),"org.junit.runner.JUnitCore",ControlFaultProcessFixture::class.java.name)
-        val process=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
+        // seed_wal and seed_manifest halt the child, so Robolectric's native runtime (about 200 MB) is never removed by
+        // the child itself. It goes into a folder of the child's own that is removed once the child has ended.
         try {
-            check(process.waitFor(60,java.util.concurrent.TimeUnit.SECONDS)) {"cold fault child timed out; log ${log.path}"}
-            check(process.exitValue()==0 && facts.isFile) {"cold fault child failed: ${log.readText().take(5000)}"}
-            return JSONObject(facts.readText())
-        }finally {process.destroyForcibly();facts.delete();log.delete()}
+            return ChildJvmTmp.use(ChildJvmTmp.owner(root)) {childTmp ->
+                val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m",ChildJvmTmp.javaTmpdirArg(childTmp),"-Dcontrol.fault.dir=${directory.path}","-Dcontrol.fault.output=${facts.path}","-Dcontrol.fault.cut=$cut","-Dcontrol.fault.mode=$mode",
+                    "-cp",paths.joinToString(File.pathSeparator),"org.junit.runner.JUnitCore",ControlFaultProcessFixture::class.java.name)
+                val process=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
+                try {
+                    check(process.waitFor(60,java.util.concurrent.TimeUnit.SECONDS)) {"cold fault child timed out; log ${log.path}"}
+                    check(process.exitValue()==0 && facts.isFile) {"cold fault child failed: ${log.readText().take(5000)}"}
+                }finally {process.destroyForcibly().waitFor()}
+                // A halted child cannot remove its Robolectric folders; finding them here shows they went to its own folder.
+                if(mode!="inspect")check(childTmp.list().orEmpty().any {it.startsWith("robolectric-")}) {"halted $mode child left nothing in its own java.io.tmpdir"}
+                JSONObject(facts.readText())
+            }
+        }finally {facts.delete();log.delete()}
     }
 }
 
