@@ -32,6 +32,10 @@ on:
         description: '승인된 staging AAB 재사용: 원본 CI run ID (일반 빌드는 비움)'
         type: string
         default: ''
+      verified_run_id:
+        description: '같은 커밋에서 성공한 verify.yml 수동 실행 ID (선택)'
+        type: string
+        default: ''
       reuse_version_code:
         description: '원본 CI metadata의 versionCode (재사용 때만, 새 번호 지정 아님)'
         type: string
@@ -58,19 +62,40 @@ concurrency:
 
 jobs:
   verify:
-    if: inputs.reuse_run_id == ''
+    if: inputs.reuse_run_id == '' && inputs.verified_run_id == ''
     uses: ./.github/workflows/verify.yml
     with:
       staging_contracts: ${{ inputs.profile == 'staging-internal' }}
     permissions:
       contents: read
 
+  validate-verify-reuse:
+    if: inputs.verified_run_id != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate the completed verify run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+          BUILD_PROFILE: ${{ inputs.profile }}
+        run: python3 tool/verify_run_reuse.py
+
   # ────────────────────────────────────────────────────────────────
   # AAB 만 빌드한다(APK 없음). play-upload 가 alpha 트랙에 올린다. 태그·Release 없음.
   # ────────────────────────────────────────────────────────────────
   # Play 에 이미 있는 최대 versionCode(번들·APK 전부)를 읽어 +1 한다. 비밀값은 environment: play 의 이 job 에만 간다.
   next-version-code:
-    if: inputs.reuse_run_id == ''
+    needs: [verify, validate-verify-reuse]
+    if: >-
+      ${{ !cancelled() && inputs.reuse_run_id == '' &&
+          (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success') }}
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -125,7 +150,10 @@ jobs:
         PY
 
   build-aab:
-    needs: [verify, next-version-code]
+    needs: [verify, validate-verify-reuse, next-version-code]
+    if: >-
+      ${{ !cancelled() && needs.next-version-code.result == 'success' &&
+          (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success') }}
     runs-on: [self-hosted, Linux, X64, 235]
     permissions:
       contents: read
@@ -425,7 +453,7 @@ jobs:
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
 
   recover-internal:
-    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != ''
+    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && inputs.verified_run_id == ''
     runs-on: ubuntu-latest
     environment: play
     permissions:

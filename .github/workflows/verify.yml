@@ -4,6 +4,11 @@ on:
   pull_request:
     branches: [dev, main]
   workflow_dispatch:
+    inputs:
+      staging_contracts:
+        description: 'Run staging contracts for a staging-internal build'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       staging_contracts:
@@ -48,5 +53,7 @@ jobs:
       - name: Verify with pinned SDK and fixtures
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}
-          VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts }}
-        run: bash tool/verify_refactoring.sh
+          VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts && 'true' || 'false' }}
+        run: |
+          printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"
+          bash tool/verify_refactoring.sh

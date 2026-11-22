@@ -8,8 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 const _gate = 'python3 tool/release_gate_first_bind.py';
 
-/// The step blocks of [job] in [workflow], in order: each block is the text from one `- ` step line to the next.
-List<String> _steps(String workflow, String job) {
+List<String> _jobLines(String workflow, String job) {
   final lines = workflow.split('\n');
   final start = lines.indexWhere((l) => l == '  $job:');
   expect(start, isNonNegative, reason: 'job $job not found');
@@ -20,7 +19,12 @@ List<String> _steps(String workflow, String job) {
       break;
     }
   }
-  final body = lines.sublist(start + 1, end);
+  return lines.sublist(start + 1, end);
+}
+
+/// The step blocks of [job] in [workflow], in order: each block is the text from one `- ` step line to the next.
+List<String> _steps(String workflow, String job) {
+  final body = _jobLines(workflow, job);
   final stepsAt = body.indexWhere((l) => l.trimLeft() == 'steps:');
   expect(stepsAt, isNonNegative, reason: 'job $job has no steps');
   final stepIndent = RegExp(r'^(\s*)- ').firstMatch(body[stepsAt + 1])!.group(1)!;
@@ -76,4 +80,93 @@ void main() {
     final result = await Process.run('python3', ['tool/release_gate_first_bind.py']);
     expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
   });
+
+  test(
+    'verify dispatch records the staging mode used by the SDK verification',
+    () {
+      final workflow = File('.github/workflows/verify.yml').readAsStringSync();
+      final dispatch = workflow
+          .split('  workflow_dispatch:')
+          .last
+          .split('  workflow_call:')
+          .first;
+      expect(dispatch, contains('staging_contracts:'));
+      expect(dispatch, contains('type: boolean'));
+      expect(dispatch, contains('default: false'));
+      final step = _steps(
+        workflow,
+        'verify',
+      ).singleWhere((step) => step.contains('bash tool/verify_refactoring.sh'));
+      expect(step, contains("inputs.staging_contracts && 'true' || 'false'"));
+      expect(
+        step,
+        contains(
+          r'''printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"''',
+        ),
+      );
+    },
+  );
+
+  test(
+    'build-apk gates version allocation and the AAB on verify or validated reuse',
+    () {
+      final workflow = File(
+        '.github/workflows/build-apk.yml',
+      ).readAsStringSync();
+      String job(String name) => _jobLines(workflow, name).join('\n');
+      expect(workflow, contains('      verified_run_id:'));
+      expect(
+        job('verify'),
+        contains(
+          "if: inputs.reuse_run_id == '' && inputs.verified_run_id == ''",
+        ),
+      );
+      expect(job('verify'), contains("inputs.profile == 'staging-internal'"));
+      final validation = job('validate-verify-reuse');
+      expect(validation, contains("if: inputs.verified_run_id != ''"));
+      expect(validation, contains('actions: read'));
+      expect(
+        validation,
+        contains(r'VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}'),
+      );
+      expect(validation, contains(r'REUSE_RUN_ID: ${{ inputs.reuse_run_id }}'));
+      expect(validation, contains('python3 tool/verify_run_reuse.py'));
+      expect(validation, isNot(contains('continue-on-error')));
+      const approved =
+          "needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success'";
+      final version = job('next-version-code');
+      expect(version, contains('needs: [verify, validate-verify-reuse]'));
+      expect(version, contains("!cancelled() && inputs.reuse_run_id == ''"));
+      expect(version, contains(approved));
+      final build = job('build-aab');
+      expect(
+        build,
+        contains('needs: [verify, validate-verify-reuse, next-version-code]'),
+      );
+      expect(
+        build,
+        contains("!cancelled() && needs.next-version-code.result == 'success'"),
+      );
+      expect(build, contains(approved));
+      expect(job('play-upload'), contains('needs: build-aab'));
+      expect(
+        job('recover-internal'),
+        contains(
+          "inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && inputs.verified_run_id == ''",
+        ),
+      );
+    },
+  );
+
+  test(
+    'verify run reuse checks the GitHub response and all 13 results offline',
+    () async {
+      final result = await Process.run('python3', [
+        '-B',
+        'test/tool/test_verify_run_reuse.py',
+        '-v',
+      ]);
+      expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+    },
+  );
 }
