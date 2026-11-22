@@ -278,7 +278,8 @@ jobs:
   # 새로(Play 최대+1) 만들어지므로, 같은 태그가 있어 건너뛰는 조건은 없다 — 매 실행이 올린다.
   play-upload:
     needs: build-aab
-    if: ${{ !inputs.verify_reuse_only }}
+    # The direct and reuse paths each skip one upstream verification job.
+    if: ${{ !cancelled() && !inputs.verify_reuse_only && needs.build-aab.result == 'success' }}
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -437,7 +438,7 @@ jobs:
   # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
   cleanup-artifacts:
     needs: play-upload
-    if: needs.play-upload.result == 'success'
+    if: ${{ !cancelled() && needs.play-upload.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

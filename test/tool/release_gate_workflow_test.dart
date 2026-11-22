@@ -157,9 +157,13 @@ void main() {
         build,
         contains('needs: [verify, validate-verify-reuse, next-version-code]'),
       );
-      expect(build, contains("needs.next-version-code.result == 'success'"));
+      expect(
+        build,
+        contains(
+          "!cancelled() && !inputs.verify_reuse_only && needs.next-version-code.result == 'success'",
+        ),
+      );
       expect(build, contains(approved));
-      expect(job('play-upload'), contains('needs: build-aab'));
       expect(
         job('recover-internal'),
         contains(
@@ -193,11 +197,31 @@ void main() {
     ]) {
       expect(job(name), contains('!inputs.verify_reuse_only'), reason: name);
     }
-    expect(
-      job('cleanup-artifacts'),
-      contains("needs.play-upload.result == 'success'"),
-    );
   });
+
+  for (final (job, dependency, condition) in [
+    (
+      'play-upload',
+      'build-aab',
+      r"${{ !cancelled() && !inputs.verify_reuse_only && needs.build-aab.result == 'success' }}",
+    ),
+    (
+      'cleanup-artifacts',
+      'play-upload',
+      r"${{ !cancelled() && needs.play-upload.result == 'success' }}",
+    ),
+  ]) {
+    test('$job requires a successful direct dependency and no cancellation', () {
+      final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
+      final lines = _jobLines(workflow, job);
+
+      expect(lines, contains('    needs: $dependency'));
+      expect(
+        lines.where((line) => line.startsWith('    if: ')),
+        ['    if: $condition'],
+      );
+    });
+  }
 
   test(
     'verify run reuse checks the GitHub response and all 13 results offline',
