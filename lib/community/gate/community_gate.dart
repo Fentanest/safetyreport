@@ -25,7 +25,8 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import '../auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../auth/auth_commit_fence.dart'
+    show AuthExecutionContext, AuthFenceWait;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -1949,9 +1950,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<GateState> refreshNow({bool silent = false}) {
-    return _inFlight ??= _refresh(
-      silent: silent,
-    ).whenComplete(() => _inFlight = null);
+    final pending = _inFlight;
+    if (pending != null) return pending;
+
+    Future<GateState> refresh() => _refresh(silent: silent);
+    // A normal V3 write checks the gate before opening SQL. A fresh account
+    // check owns its status/probe work independently of that upload's unit.
+    final started = CloudAvailability.operationWriteExecutor == null
+        ? refresh()
+        : AuthExecutionContext.runOutsideUnit(
+            () => CloudAvailability.withoutWriteExecutor(refresh),
+          );
+    return _inFlight = started.whenComplete(() => _inFlight = null);
   }
 
   /// 서버 상태를 바꾸는 요청(동의 저장 등)이 성공한 **뒤** 상태를 읽는다. 진행 중이던 확인은 저장 전에

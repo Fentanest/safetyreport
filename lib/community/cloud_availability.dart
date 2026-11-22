@@ -67,6 +67,10 @@ class CloudAvailability extends ChangeNotifier {
     Future<T> Function() body,
   ) => runZoned(body, zoneValues: {_writeZone: writer});
 
+  /// Independent account refresh uses its own status/probe path.
+  static Future<T> withoutWriteExecutor<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_writeZone: null});
+
   /// Check before cached status/deadline reads too: those can repair Cloud SQL.
   static void requireWriteScope(CloudWriteRequirement requirement) {
     if (requirement == CloudWriteRequirement.normalV3 &&

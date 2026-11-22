@@ -198,6 +198,12 @@ class AuthExecutionContext {
   static AuthExecutionContext? get current =>
       Zone.current[_zone] as AuthExecutionContext?;
 
+  /// Starts independent application work without inheriting a native unit.
+  static Future<T> runOutsideUnit<T>(Future<T> Function() body) {
+    AuthCommitFence.requireOutsideSql();
+    return runZoned(body, zoneValues: {_zone: null});
+  }
+
   /// The actual I/O owner calls this BEFORE invoking raw HTTP/stream/cancel.
   /// A timeout on the returned Future cannot settle the enrolled completion.
   /// This tracks only this original unit's work; it mints no SQL authority.

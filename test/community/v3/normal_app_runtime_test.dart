@@ -8,6 +8,17 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/services/db_optimize.dart';
+import '../../support/auth_product_host_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -47,6 +58,13 @@ class _Auth extends StubAuthService {
         loginInstance: 'original-login-instance',
         usable: true,
       );
+}
+
+class _GateAuth extends _Auth {
+  _GateAuth(this.fingerprint);
+  final String fingerprint;
+  @override
+  Future<String?> sessionFingerprint() async => fingerprint;
 }
 
 class _BackfillReceiptBackend extends RawBackfillRuntimeBackend {
@@ -245,6 +263,7 @@ void main() {
   V3AppRuntime runtime({
     bool inject = true,
     SyncSqlParticipation? participation,
+    Map<String, Object?> sessionScope = const {},
   }) => V3AppRuntime.forTesting(
     auth: auth,
     identity: (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope'),
@@ -255,7 +274,7 @@ void main() {
     participation: participation,
     testUploadSession: () async {
       expect(AuthExecutionContext.current, isNotNull);
-      return wire.issued();
+      return wire.issued(overrides: sessionScope);
     },
   );
   Future<Map<String, int>> upload(V3AppRuntime value) => value.upload(
@@ -300,6 +319,161 @@ void main() {
       hasLength(1),
     );
   }
+
+  test(
+    'Android upload resumes after collection when the status cache expires',
+    () async {
+      const officialAccount = 'synthetic-official';
+      const dbUuid = AuthProductHostFixture.dbUuid;
+      final host = await AuthProductHostFixture.createUnboundAndroidChannel();
+      addTearDown(host.dispose);
+      final boot = await AuthControlBootstrap(
+        client: host.client,
+        firstBind: FixtureFirstBind(),
+        bootstrapDb: () async => dbUuid,
+        newId: controlV2NewNonce,
+      ).run(endCapabilityOnFailure: true);
+      expect(boot.status, ControlBootstrapStatus.ran);
+      await f.store.setMeta('db_incarnation', dbUuid);
+      await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+      f.context['dataset_key'] = datasetKeyForOfficialId(officialAccount);
+      f.context['policy_version'] = '2026-09-28.1';
+      f.state = SqlV3State(
+        f.store.db,
+        v3StateScope(
+          owner: NormalSourceFixture.owner,
+          local: NormalSourceFixture.local,
+          dataset: f.context['dataset_key'],
+        ),
+      );
+      await f.state.initialize();
+      await f.bind();
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityGate.connectionStorageKey: jsonEncode(f.context),
+      });
+      final gateAuth = _GateAuth(f.context['contributor_fingerprint'] as String)
+        ..setPhase(CommunityAccountPhase.connected);
+      final status = statusJson(fingerprint: gateAuth.fingerprint);
+      status['consent'] = {
+        ...(status['consent'] as Map),
+        'grant_id': f.context['consent_grant_id'],
+      };
+      status['ingest'] = {
+        'contracts': [2, 3],
+        'raw_policy_version': '2026-09-28.1',
+      };
+      status['connection'] = {
+        'status': 'active',
+        'bound_to_current_session': true,
+        'connection_id': f.context['connection_id'],
+        'writer_epoch': f.context['writer_epoch'],
+      };
+      final account = FakeAccountServer(status: () => status);
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: testAuthConfig(),
+        auth: gateAuth,
+        store: f.store,
+        accountClient: account.accountClient(),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => officialAccount,
+      );
+      addTearDown(gate.dispose);
+      CloudAvailability.shared = CloudAvailability(f.store, testAuthConfig().supabaseUrl);
+      var expireDuringUpload = false;
+      f.sharing = assembleSharingStatus(
+        store: f.store,
+        requireFreshSharing: () async {
+          if (expireDuringUpload &&
+              CloudAvailability.operationWriteExecutor != null) {
+            expireDuringUpload = false;
+            gate.invalidate('fixture_status_expired');
+            final refreshed = await Future.wait([
+              gate.requireFresh(),
+              gate.requireFresh(),
+            ]);
+            return refreshed.first;
+          }
+          return gate.requireFresh();
+        },
+      );
+      AuthControlSharing.bind(
+        service: f.sharing,
+        mayQueryServer: f.sharing.mayQueryServer,
+        isSharingActive: f.sharing.isSharingActive,
+      );
+      addTearDown(AuthControlSharing.unbind);
+      AuthCommitFenceBindings.businessUnits = M1fAuthBusinessUnits(
+        client: host.client,
+        newId: controlV2NewNonce,
+      );
+      final firstStatus = await gate.refreshNow();
+      expect(firstStatus.canEnter, isTrue, reason: firstStatus.state);
+      final sessionScope = {'dataset_key': f.context['dataset_key']};
+      await f.seed(3);
+      final first = await SyncOperationAdmission.runPersonal(
+        () async {
+          expectedCollector =
+              (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+          await f.observe(1, 'collector observation');
+          final result = await upload(runtime(
+            participation: SyncOperationAdmission.issueSqlParticipation(),
+            sessionScope: sessionScope,
+          ));
+          await f.observe(2, 'remaining observation');
+          return result;
+        },
+        null,
+        openStore: () async => f.store,
+      );
+      expect(first?['acked'], 1, reason: 'counts=$first routes=$routes');
+      expectedCollector = null;
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+
+      expect(await DbOptimize.needsRun(), isTrue);
+      await f.store.setMeta(
+        'raw_backfill',
+        '{"state":"paused","reason":"sync_busy"}',
+      );
+
+      final failures = <Object>[];
+      final acknowledgements = <int>[];
+      final controller = CommunityUploadController(
+        onFailure: (error, _) => failures.add(error),
+      );
+      addTearDown(controller.stop);
+      final before = account.statusCalls;
+      expireDuringUpload = true;
+      controller.start(
+        () async => _RuntimeUploader(() async {
+          final result = await upload(runtime(sessionScope: sessionScope));
+          acknowledgements.add(result['acked']!);
+          return result;
+        }),
+        sharing: f.sharing,
+      );
+      await controller.idle();
+      expect(failures, isEmpty);
+      expect(acknowledgements, [1]);
+      expect(expireDuringUpload, isFalse);
+      expect(account.statusCalls, before + 1);
+      expect(f.server.sent, hasLength(2));
+
+      await f.observe(3, 'remaining observation with optimization marker');
+      await f.store.setMeta('raw_backfill', '{"state":"waiting_optimize"}');
+      controller.wake('recovery');
+      await controller.idle();
+      expect(failures, isEmpty);
+      expect(acknowledgements, [1, 1]);
+      expect(f.server.sent, hasLength(3));
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+    },
+    skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+        ? 'requires actual Android channel host'
+        : false,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 
   test('an independent attempt reports V3 admission busy before HTTP', () async {
     final lines = captureStalls();
