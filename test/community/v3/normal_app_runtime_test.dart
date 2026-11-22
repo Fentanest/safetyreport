@@ -141,6 +141,8 @@ void main() {
   late http.Client client;
   int actual = 0, sequence = 0, budgetCalls = 0;
   final routes = <String>[];
+  final uploadBearers = <String?>[];
+  var bearer = 'synthetic';
   String? lock;
   String? expectedCollector;
   Completer<void>? holdRaw;
@@ -152,6 +154,8 @@ void main() {
     units = _Units(WritePort());
     actual = sequence = budgetCalls = 0;
     routes.clear();
+    uploadBearers.clear();
+    bearer = 'synthetic';
     lock = null;
     expectedCollector = null;
     holdRaw = null;
@@ -210,6 +214,9 @@ void main() {
       expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
       final route = request.url.path.split('/functions/v1/').last;
       routes.add(route);
+      if (route == 'community-ingest-v3') {
+        uploadBearers.add(request.headers['Authorization']);
+      }
       final body =
           (jsonDecode(
                     utf8.decode(
@@ -242,7 +249,7 @@ void main() {
       origin: 'https://example.supabase.co',
       publicKey: 'synthetic',
       client: client,
-      token: ({rejected}) async => 'synthetic',
+      token: ({rejected}) async => bearer,
       current: () async => true,
       sendGate: () async {
         budgetCalls++;
@@ -397,6 +404,7 @@ void main() {
               gate.requireFresh(),
               gate.requireFresh(),
             ]);
+            bearer = 'synthetic-refreshed';
             return refreshed.first;
           }
           return gate.requireFresh();
@@ -471,6 +479,11 @@ void main() {
       expect(failures, isEmpty);
       expect(acknowledgements, [1, 1]);
       expect(f.server.sent, hasLength(3));
+      expect(uploadBearers, [
+        'Bearer synthetic',
+        'Bearer synthetic-refreshed',
+        'Bearer synthetic-refreshed',
+      ]);
       expect(await f.store.leaseRow('personal_sync'), isNull);
     },
     skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null

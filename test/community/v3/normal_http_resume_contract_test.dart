@@ -54,7 +54,8 @@ void main() {
   bool valid = true, cancelAfterSend = false, rejectOnce = false, mixed = false;
   Future<void> Function()? duringToken;
   late SliceSendBudget budget;
-  int sequences = 0;
+  int sequences = 0, forcedBearerRefreshes = 0;
+  String first401Code = 'needs_auth';
   String? accessToken = 'synthetic';
 
   setUp(() async {
@@ -82,7 +83,8 @@ void main() {
     valid = true;
     cancelAfterSend = rejectOnce = mixed = false;
     duringToken = null;
-    sequences = 0;
+    sequences = forcedBearerRefreshes = 0;
+    first401Code = 'needs_auth';
     accessToken = 'synthetic';
   });
   tearDown(() async {
@@ -139,7 +141,7 @@ void main() {
       wire.add(body);
       if (rejectOnce) {
         rejectOnce = false;
-        return http.Response('{"error":{"code":"needs_auth"}}', 401);
+        return http.Response(jsonEncode({'error': {'code': first401Code}}), 401);
       }
       final receipts = request.url.path.endsWith('/receipts');
       final result = await server.post(
@@ -171,6 +173,7 @@ void main() {
       current: current,
       sendBudget: budget,
       token: ({rejected}) async {
+        if (rejected != null) forcedBearerRefreshes++;
         await duringToken?.call();
         return accessToken;
       },
@@ -294,6 +297,7 @@ void main() {
       await bounded([f.input('auth')], maxTotal: 2);
       expect(wire, hasLength(2));
       expect(wire[1], wire[0]);
+      expect(forcedBearerRefreshes, 1);
       expect(server.sent, hasLength(1));
       expect(budget.committed, 2);
       await reopen();
@@ -303,6 +307,21 @@ void main() {
       expect(server.receiptCalls, 1);
     },
   );
+  test('upload session 401 preserves the rejected envelope without refreshing bearer', () async {
+    rejectOnce = true;
+    first401Code = 'upload_session_expired';
+    await expectLater(
+      run([f.input('expired-session')], maxTotal: 2),
+      throwsA(isA<V3Failure>().having((e) => e.code, 'code', first401Code)),
+    );
+    expect(wire, hasLength(1));
+    expect(budget.committed, 1);
+    expect(forcedBearerRefreshes, 0);
+    final event = (wire.single['events'] as List).single as Map;
+    expect((await state.read('renewal:${event['event_id']}'))?['body'], wire.single);
+    expect(server.sent, isEmpty);
+  });
+
   test(
     'caller cancellation after actual raw sends no following envelope and preserves original batch',
     () async {

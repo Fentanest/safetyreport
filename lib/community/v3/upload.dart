@@ -571,6 +571,7 @@ class V3Upload {
     }
     try {
       for (var renewal = 0; ; renewal++) {
+        var envelopeRenewalExhausted = false;
         try {
           return await _run(
             inputs: inputs,
@@ -585,9 +586,11 @@ class V3Upload {
             pollStoredReceipts: pollStoredReceipts,
             observations: observations,
             accountId: accountId,
+            onEnvelopeRenewalExhausted: () => envelopeRenewalExhausted = true,
           );
         } on V3Failure catch (error) {
-          if (!renewRejectedSession ||
+          if (envelopeRenewalExhausted ||
+              !renewRejectedSession ||
               renewal != 0 ||
               !uploadSessionRejected(
                 error.code,
@@ -596,8 +599,8 @@ class V3Upload {
               )) {
             rethrow;
           }
-          // The rejected batch was moved to renewal by _run. Rebuild from that
-          // preserved origin once; never patch an already signed request.
+          // Session preparation can fail before an envelope is signed.
+          // Retry preparation once; signed envelopes renew inside _run.
         }
       }
     } on V3Failure catch (error) {
@@ -645,6 +648,7 @@ class V3Upload {
     bool pollStoredReceipts = true,
     List<V3QueueObservation> observations = const [],
     String? accountId,
+    required void Function() onEnvelopeRenewalExhausted,
   }) async {
     await fence();
     V3Failure? ownershipHold;
@@ -1257,6 +1261,7 @@ class V3Upload {
     for (final event in events.values) {
       if (used.add(event['event_id'] as String)) ordered.add(event);
     }
+    nextEvent:
     for (final e in ordered) {
       await _fenceWithPermit();
       final id = e['event_id'] as String;
@@ -1270,16 +1275,17 @@ class V3Upload {
       var ack =
           await state.read('ack:$id') ??
           (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
-      if (ack == null) {
+      var renewEnvelope = renewRejectedSession;
+      while (ack == null) {
         if (heldRules != null && heldRules.holds(e['source_report_id'])) {
           // Held, never sent: the stored batch/renewal and any ACK stay as is.
           result['ownership_excluded_local'] =
               (result['ownership_excluded_local'] ?? 0) + 1;
-          continue;
+          continue nextEvent;
         }
         if (!await networkAllowed()) {
           result['waiting'] = result['waiting']! + 1;
-          continue;
+          continue nextEvent;
         }
         var body = await state.read('batch:$id');
         try {
@@ -1292,7 +1298,7 @@ class V3Upload {
               result['waiting'] = result['waiting']! + 1;
               result['ownership_snapshot_pending'] =
                   (result['ownership_snapshot_pending'] ?? 0) + 1;
-              continue;
+              continue nextEvent;
             }
             issued ??= await session();
             if (binding != null &&
@@ -1343,13 +1349,13 @@ class V3Upload {
             binding,
             accountId,
           );
-          if (decision.kind != 'resend') continue;
+          if (decision.kind != 'resend') continue nextEvent;
           await fence();
           if (body['purpose'] == 'campaign' ||
               body['campaign_generation'] != null ||
               body['manifest_version'] != null) {
             result['waiting'] = result['waiting']! + 1;
-            continue;
+            continue nextEvent;
           }
           ack = await api.post('community-ingest-v3', body, compressed: true);
           try {
@@ -1388,10 +1394,10 @@ class V3Upload {
                 await _rememberLateAck(id, ack, body: body, verified: false);
               }
             }
-            continue;
+            continue nextEvent;
           }
           if (!await _finalize(id, body, ack, settleEvent, freshAck: true)) {
-            continue;
+            continue nextEvent;
           }
           result['sent'] = result['sent']! + 1;
         } on FormatException catch (error) {
@@ -1401,7 +1407,7 @@ class V3Upload {
               () => state.write('blocked:$id', {'code': error.message}),
             );
             result['blocked'] = result['blocked']! + 1;
-            continue;
+            continue nextEvent;
           }
           if ([
             'response_invalid',
@@ -1415,7 +1421,7 @@ class V3Upload {
               }),
             );
             result['waiting'] = result['waiting']! + 1;
-            continue;
+            continue nextEvent;
           }
           rethrow;
         } on V3Failure catch (error) {
@@ -1441,10 +1447,25 @@ class V3Upload {
           if (transition == 'renew' && body != null) {
             // Preserve event/origin and exact rejected request for audit. Only
             // definitive session errors permit a new envelope next time.
-            await _transition(id, body, null, (tx) async {
+            final moved = await _transition(id, body, null, (tx) async {
               await tx.write('renewal:$id', {'body': body, 'code': error.code});
               await tx.remove('batch:$id');
             });
+            if (uploadSessionRejected(
+              error.code,
+              status: error.httpStatus,
+              mode: error.mode,
+            )) {
+              if (moved && renewEnvelope) {
+                renewEnvelope = false;
+                renewalOrigins[id] = body;
+                if (issued?.sessionId == body['session_id']) issued = null;
+                ack = null;
+                await _fenceWithPermit();
+                continue;
+              }
+              onEnvelopeRenewalExhausted();
+            }
           } else if (transition == 'quarantine' && body != null) {
             final moved = await _quarantine(
               id,
@@ -1458,7 +1479,7 @@ class V3Upload {
             } else {
               result['waiting'] = result['waiting']! + 1;
             }
-            continue;
+            continue nextEvent;
           }
           rethrow;
         }

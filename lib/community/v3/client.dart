@@ -550,11 +550,7 @@ class V3Http
         }
         final response = completed.response;
         final responseBytes = completed.bytes;
-        if (response.statusCode == 401 && attempt == 0) {
-          statusReads?.invalidate();
-          rejected = access;
-          continue;
-        }
+        final canRefreshBearer = response.statusCode == 401 && attempt == 0;
         if (response.statusCode == 401 || response.statusCode == 403) {
           statusReads?.invalidate();
         }
@@ -562,6 +558,10 @@ class V3Http
         try {
           value = jsonDecode(utf8.decode(responseBytes));
         } on FormatException {
+          if (canRefreshBearer) {
+            rejected = access;
+            continue;
+          }
           if (response.statusCode == 403) {
             throw const V3Failure(
               'http_403',
@@ -572,6 +572,25 @@ class V3Http
             );
           }
           throw const FormatException('response_invalid');
+        }
+        if (canRefreshBearer) {
+          final error = value is Map && value['error'] is Map
+              ? value['error'] as Map
+              : const {};
+          final code = error['code'];
+          final rejectedUploadSession =
+              route == 'community-ingest-v3' &&
+              body['session_id'] is String &&
+              code is String &&
+              uploadSessionRejected(
+                code,
+                status: response.statusCode,
+                mode: attestationRetryMode(error['retry_mode']),
+              );
+          if (!rejectedUploadSession) {
+            rejected = access;
+            continue;
+          }
         }
         if (value is! Map) {
           if (response.statusCode == 403) {
