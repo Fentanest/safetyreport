@@ -1,4 +1,5 @@
 import '../v3/normal_due.dart';
+import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
 import '../sharing/sharing_status.dart';
@@ -1501,6 +1502,12 @@ ORDER BY rl.source_report_id
               ? 'blocked_gate'
               : 'sent',
         );
+      } on AuthFreshSharingRequired catch (error) {
+        // The upload's real native unit has settled. Wake the normal lane,
+        // whose next run checks the gate before entering another unit.
+        state.errorCode = error.code;
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+        return await finish('more_pending');
       } on V3Failure catch (e) {
         state.errorCode = e.reason ?? e.code;
         if (e.code == 'writer_superseded') {

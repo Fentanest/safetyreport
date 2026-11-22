@@ -23,6 +23,11 @@ class AuthFenceWait implements Exception {
   String toString() => 'AuthFenceWait($code)';
 }
 
+/// Retire the current upload unit before the next fresh sharing check.
+final class AuthFreshSharingRequired extends AuthFenceWait {
+  const AuthFreshSharingRequired() : super('fresh_status_required');
+}
+
 /// Actual canonical UUID observation issued only by this SQL/storage reader.
 /// Caller DTOs/booleans cannot manufacture a mismatch notification authority.
 final class AuthDbObservation {

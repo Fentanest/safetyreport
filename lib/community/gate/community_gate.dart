@@ -26,7 +26,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import '../auth/auth_commit_fence.dart'
-    show AuthExecutionContext, AuthFenceWait;
+    show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -1611,6 +1611,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         age != null &&
         age <= maxAge.inSeconds) {
       return _state;
+    }
+    // A normal upload can be loading the shared status or holding the
+    // ownership publication lock. A refresh may need that very read/lock.
+    // Leave the current unit before starting or joining any gate refresh.
+    if (CloudAvailability.operationWriteExecutor != null) {
+      throw const AuthFreshSharingRequired();
     }
     final result = await refreshNow();
     // 네트워크 실패는 _refresh에서 즉시 차단한다. 성공 결과도 새 작업의 maxAge를 넘으면 사용하지 않는다.

@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'dart:convert';
 
 import '../../services/app_prefs_keys.dart';
+import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../community_store.dart';
 
 /// 서버(206)가 공유를 허용한 상태인가. 실제 판정은 UPLOAD·CONTROL 갈래가 넣는다.
@@ -382,6 +383,8 @@ class SharingStatusService implements LocalCaptureJudge {
     try {
       final decision = await serverCheck();
       return SharingStatus(mayQueryServer: true, server: decision);
+    } on AuthFreshSharingRequired {
+      rethrow;
     } catch (_) {
       return const SharingStatus(
         mayQueryServer: true,

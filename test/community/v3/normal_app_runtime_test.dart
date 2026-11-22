@@ -14,8 +14,12 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/community/ownership/send_coordinator.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/normal_writer.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import '../../support/auth_product_host_fixture.dart';
 import '../../support/fixture_first_bind.dart';
@@ -332,10 +336,183 @@ void main() {
   }
 
   test(
+    'Android V3 releases the sharing unit before refreshing an expired gate',
+    () async {
+      const official = 'synthetic-official';
+      const dbUuid = AuthProductHostFixture.dbUuid;
+      OwnershipBroker.resetEngineForTest();
+      addTearDown(OwnershipBroker.resetEngineForTest);
+      final host = await AuthProductHostFixture.createUnboundAndroidChannel();
+      addTearDown(host.dispose);
+      final boot = await AuthControlBootstrap(
+        client: host.client,
+        firstBind: FixtureFirstBind(),
+        bootstrapDb: () async => dbUuid,
+        newId: controlV2NewNonce,
+      ).run(endCapabilityOnFailure: true);
+      expect(boot.status, ControlBootstrapStatus.ran);
+      await f.store.setMeta('db_incarnation', dbUuid);
+      await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+      f.context['dataset_key'] = datasetKeyForOfficialId(official);
+      f.context['policy_version'] = '2026-09-28.1';
+      f.state = SqlV3State(
+        f.store.db,
+        v3StateScope(
+          owner: NormalSourceFixture.owner,
+          local: NormalSourceFixture.local,
+          dataset: f.context['dataset_key'],
+        ),
+      );
+      await f.state.initialize();
+      await f.bind();
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityGate.connectionStorageKey: jsonEncode(f.context),
+      });
+      final gateAuth = _GateAuth(f.context['contributor_fingerprint'] as String)
+        ..setPhase(CommunityAccountPhase.connected);
+      final status = statusJson(fingerprint: gateAuth.fingerprint);
+      status['consent'] = {
+        ...(status['consent'] as Map),
+        'grant_id': f.context['consent_grant_id'],
+      };
+      status['ingest'] = {
+        'contracts': [2, 3],
+        'raw_policy_version': '2026-09-28.1',
+      };
+      status['connection'] = {
+        'status': 'active',
+        'bound_to_current_session': true,
+        'connection_id': f.context['connection_id'],
+        'writer_epoch': f.context['writer_epoch'],
+      };
+      status['account_upload'] = ownership.allowedCtl('8');
+      final account = FakeAccountServer(status: () => status);
+      final config = testAuthConfig();
+      var cacheNow = DateTime.utc(2026, 11, 22);
+      final cache = StatusReadCache(now: () => cacheNow);
+      CloudAvailability.shared = CloudAvailability(f.store, config.supabaseUrl);
+      final probe = V3Http(
+        origin: config.supabaseUrl,
+        publicKey: config.publishableKey,
+        statusReads: cache,
+        client: client,
+        token: ({rejected}) async => gateAuth.tokenResult,
+        current: () async => true,
+      );
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: config,
+        auth: gateAuth,
+        store: f.store,
+        accountClient: CommunityAccountClient(
+          supabaseUrl: config.supabaseUrl,
+          publishableKey: config.publishableKey,
+          client: account.client,
+          statusReads: cache,
+        ),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => official,
+      );
+      addTearDown(gate.dispose);
+      var expired = false;
+      f.sharing = assembleSharingStatus(
+        store: f.store,
+        requireFreshSharing: () => expired
+            ? gate.requireFresh(maxAge: Duration.zero)
+            : gate.requireFresh(),
+      );
+      AuthControlSharing.bind(
+        service: f.sharing,
+        mayQueryServer: f.sharing.mayQueryServer,
+        isSharingActive: f.sharing.isSharingActive,
+      );
+      addTearDown(AuthControlSharing.unbind);
+      AuthCommitFenceBindings.businessUnits = M1fAuthBusinessUnits(
+        client: host.client,
+        newId: controlV2NewNonce,
+      );
+      expect((await gate.refreshNow()).canEnter, true);
+      final initialStatus = account.statusCalls;
+
+      for (final duringStatusLoad in [true, false]) {
+        cacheNow = cacheNow.add(const Duration(seconds: 31));
+        final logs = captureStalls();
+        final before = account.statusCalls;
+        final rawBefore = actual;
+        Future<void> check({SyncSqlParticipation? participation}) => NormalV3Writer.run<void>(
+          store: f.store,
+          sharing: f.sharing,
+          owner: NormalSourceFixture.owner,
+          readSession: auth.externalAuthSession,
+          participation: participation,
+          body: (writer) => CloudAvailability.withWriteExecutor(
+            writer.atomic,
+            () async {
+              await writer.atomic((tx) async {
+                await f.store.setMeta('resume_probe', 'written', tx);
+              });
+              expired = true;
+              if (duringStatusLoad) {
+                await probe.post(
+                  'community-account/status',
+                  {'connection_id': f.context['connection_id']},
+                  cloudWriteRequirement: CloudWriteRequirement.normalV3,
+                );
+              } else {
+                await PublicationFence.forDb(dbUuid).exclusive(
+                  () => writer.verifyRead((_) async {}),
+                );
+              }
+            },
+          ),
+        );
+        Future<void> expectYield(Future<void> run) => expectLater(
+          run.timeout(const Duration(seconds: 15)),
+          throwsA(isA<AuthFreshSharingRequired>()),
+        );
+        if (duringStatusLoad) {
+          await SyncOperationAdmission.runPersonal(
+            () async {
+              final participation = SyncOperationAdmission.issueSqlParticipation()!;
+              await expectYield(check(participation: participation));
+              expect(participation.isLive, true);
+            },
+            null,
+            openStore: () async => f.store,
+          );
+        } else {
+          await expectYield(check());
+        }
+        expect(account.statusCalls, before);
+        expect(actual, rawBefore);
+        expect(logs.any((line) =>
+            line.contains('"event":"unit"') && line.contains('"stage":"ended"')), true);
+        expired = false;
+        expect((await gate.refreshNow()).canEnter, true);
+      }
+      expect(account.statusCalls, initialStatus + 2);
+      await f.seed(1);
+      await f.observe(1, 'saved across the fresh gate boundary');
+      final result = await upload(runtime(sessionScope: {
+        'dataset_key': f.context['dataset_key'],
+      }));
+      expect(result['acked'], 1);
+      expect(f.server.sent, hasLength(1));
+    },
+    skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+        ? 'requires actual Android channel host'
+        : false,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
     'Android upload resumes after collection when the status cache expires',
     () async {
       const officialAccount = 'synthetic-official';
       const dbUuid = AuthProductHostFixture.dbUuid;
+      OwnershipBroker.resetEngineForTest();
+      addTearDown(OwnershipBroker.resetEngineForTest);
       final host = await AuthProductHostFixture.createUnboundAndroidChannel();
       addTearDown(host.dispose);
       final boot = await AuthControlBootstrap(
@@ -400,12 +577,6 @@ void main() {
               CloudAvailability.operationWriteExecutor != null) {
             expireDuringUpload = false;
             gate.invalidate('fixture_status_expired');
-            final refreshed = await Future.wait([
-              gate.requireFresh(),
-              gate.requireFresh(),
-            ]);
-            bearer = 'synthetic-refreshed';
-            return refreshed.first;
           }
           return gate.requireFresh();
         },
@@ -457,6 +628,19 @@ void main() {
       addTearDown(controller.stop);
       final before = account.statusCalls;
       expireDuringUpload = true;
+      await expectLater(
+        upload(runtime(sessionScope: sessionScope)),
+        throwsA(isA<AuthFreshSharingRequired>()),
+      );
+      expect(expireDuringUpload, isFalse);
+      expect(account.statusCalls, before);
+      expect(f.server.sent, hasLength(1));
+      final refreshed = await Future.wait([
+        gate.requireFresh(),
+        gate.requireFresh(),
+      ]);
+      expect(refreshed.every((status) => status.canEnter), true);
+      bearer = 'synthetic-refreshed';
       controller.start(
         () async => _RuntimeUploader(() async {
           final result = await upload(runtime(sessionScope: sessionScope));
@@ -468,7 +652,6 @@ void main() {
       await controller.idle();
       expect(failures, isEmpty);
       expect(acknowledgements, [1]);
-      expect(expireDuringUpload, isFalse);
       expect(account.statusCalls, before + 1);
       expect(f.server.sent, hasLength(2));
 

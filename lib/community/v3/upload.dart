@@ -3,6 +3,7 @@ import 'state_due_sql.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor, Transaction;
 import 'dart:convert';
 import 'dart:typed_data';
+import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../attestation/session_contract.dart';
 import '../attestation/upload_session_cache.dart';
 import '../community_store.dart' show newUuidV4;
@@ -609,6 +610,8 @@ class V3Upload {
           await state.write('retry', {
             'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
           });
+        } on AuthFreshSharingRequired {
+          rethrow;
         } catch (_) {
           throw const V3StorageWait();
         }
@@ -1593,6 +1596,8 @@ class V3Upload {
         }),
       );
     } on V3Failure {
+      rethrow;
+    } on AuthFreshSharingRequired {
       rethrow;
     } catch (_) {
       throw const V3StorageWait();
