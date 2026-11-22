@@ -40,7 +40,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('일부 신고 내용을 보내지 못했어요'), findsOneWidget);
+    expect(find.text('신고 내용 1건을 보내지 못했어요'), findsOneWidget);
     expect(find.textContaining('다시 받아 채운'), findsNothing);
     expect(find.textContaining('채우지 못한'), findsNothing);
     await tester.tap(find.byType(ExpansionTile));

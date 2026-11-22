@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
 import '../models/app_mode.dart';
 import '../models/report.dart';
+import '../services/community_auth_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_config.dart';
 import '../services/attachment_policy.dart';
@@ -42,6 +43,9 @@ import 'sharing/sharing_status.dart';
 import 'update_requirement.dart';
 import 'upload_hooks.dart';
 import 'upload_pause.dart';
+import 'upload/share_upload_service.dart';
+import 'v3/normal_observation.dart';
+import 'v3/persistence.dart';
 
 const _answered = ['수용', '일부수용', '불수용', '답변완료', '기타'];
 const _manualLoginKey = rawLoginManualKey;
@@ -1265,6 +1269,34 @@ class RawBackfillRuntimeBackend
   Future<void> prefetchReceipts(Iterable<String> events) async {
     _receipts.clear();
     final ids = events.toSet().toList();
+    if (ids.isEmpty) return;
+    await check();
+    final scope = activeScope!;
+    final owner = await CommunityAuthService.instance.sessionUserId();
+    final normalScope =
+        owner != null &&
+            normalContributor(owner) == scope['contributor_fingerprint'] &&
+            (await store.db.rawQuery(
+              "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
+            )).isNotEmpty
+        ? ShareUploadScope(
+            projectNamespace: namespace,
+            ownerId: owner,
+            datasetKey: scope['dataset_key'] as String,
+            localDatasetId: scope['local_dataset_id'] as String,
+            consentGrantId: scope['consent_grant_id'] as String,
+          )
+        : null;
+    final normalState = normalScope == null
+        ? null
+        : SqlV3State.readOnly(
+            store.db,
+            v3StateScope(
+              owner: normalScope.ownerId,
+              dataset: normalScope.datasetKey,
+              local: normalScope.localDatasetId,
+            ),
+          );
     for (var i = 0; i < ids.length; i += 400) {
       await check();
       final part = ids.sublist(i, math.min(ids.length, i + 400));
@@ -1282,11 +1314,11 @@ class RawBackfillRuntimeBackend
       final journal = {
         for (final r in await store.db.query(
           'source_journal',
-          columns: ['event_id', 'ack_status'],
+          columns: ['event_id', 'ack_status', 'source_report_id'],
           where: 'event_id IN ($marks)',
           whereArgs: part,
         ))
-          r['event_id'] as String: r['ack_status'] as String?,
+          r['event_id'] as String: r,
       };
       final box = {
         for (final r in await store.db.query(
@@ -1298,10 +1330,35 @@ class RawBackfillRuntimeBackend
           r['event_id'] as String: r['state'] as String?,
       };
       for (final e in part) {
+        final row = journal[e];
+        if (normalScope != null &&
+            normalState != null &&
+            row != null &&
+            !stored.contains(e)) {
+          // Ordinary sharing uses its own event ID. Only the verified, current
+          // observation for this exact journal event can settle the backfill.
+          final observation = await readNormalObservation(
+            store.db,
+            normalScope,
+            row['source_report_id'] as String,
+          );
+          if (observation != null &&
+              observation.eventId == e &&
+              await normalCompletionReference(
+                    db: store.db,
+                    state: normalState,
+                    scope: normalScope,
+                    observation: observation,
+                  ) !=
+                  null) {
+            _receipts[e] = 'stored';
+            continue;
+          }
+        }
         _receipts[e] = _judgeReceipt(
           stored.contains(e),
-          journal.containsKey(e),
-          journal[e],
+          row != null,
+          row?['ack_status'] as String?,
           box[e],
         );
       }
@@ -1323,30 +1380,8 @@ class RawBackfillRuntimeBackend
   @override
   Future<String> receipt(String id, String event) async {
     await check();
-    final prefetched = _receipts.remove(event);
-    if (prefetched != null) return prefetched;
-    if (await store.meta('raw_receipt:$event') == 'stored') return 'stored';
-    final rows = await store.db.query(
-      'source_journal',
-      columns: ['ack_status'],
-      where: 'event_id=?',
-      whereArgs: [event],
-    );
-    final box = await store.db.query(
-      'outbox',
-      columns: ['state'],
-      where: 'event_id=?',
-      whereArgs: [event],
-    );
-    if (rows.isNotEmpty && rows.first['ack_status'] == 'stored') {
-      return 'stored';
-    }
-    if (box.isNotEmpty &&
-        ['blocked', 'dead_letter'].contains(box.first['state'])) {
-      return 'blocked';
-    }
-    if (rows.isEmpty || rows.first['ack_status'] != null) return 'retry';
-    return 'pending';
+    if (!_receipts.containsKey(event)) await prefetchReceipts([event]);
+    return _receipts.remove(event)!;
   }
 
   @override

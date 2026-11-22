@@ -886,6 +886,7 @@ class CommunityUploader {
     final store = await _openStore();
     final ctx = await store.activeContext();
     final fingerprint = ctx?['contributor_fingerprint'];
+    final v3Active = ctx != null && await _isV3ActiveLocal(ctx);
     final last = await store.db.rawQuery(
       'SELECT * FROM upload_runs ORDER BY started_at DESC LIMIT 1',
     );
@@ -905,8 +906,7 @@ class CommunityUploader {
     var quarantined = 0, stored = 0, published = 0;
     var lastAckUnknown = false;
     var unreadSources = 0;
-    var countsAreReports = true;
-    if (ctx != null && fingerprint != null) {
+    if (!v3Active && ctx != null && fingerprint != null) {
       // One latest saved, eligible report in the active account/consent/dataset
       // scope. Historical outbox rows remain evidence, never current failures.
       const panelFrom = latestUploadFrom;
@@ -983,42 +983,35 @@ class CommunityUploader {
         }
       } catch (_) {}
     }
-    // v3 활성 문맥의 표시는 저장된 v3 outcome 유무로 판단한다(서버 조회 없음).
-    // legacy outbox 경로와 v3 lane을 flavor가 아니라 데이터로 구분한다.
-    if (ctx != null) {
-      // 194 화면 결함 수정: v3 활성 문맥의 상태는 v3 저장소 한 곳에서 계산하고
-      // legacy와 더하지 않는다. flavor 분기와 떨어진 순수 함수로만 옮긴다.
+    final owner = await CommunityAuthService.instance.sessionUserId();
+    // Use the same local lane decision as the upload scheduler. The first run
+    // may already have committed ACKs before it publishes an outcome.
+    if (v3Active) {
       final v3 = parseV3ActiveNumbers(
         savedJson: await store.meta('v3_status:$fingerprint'),
         activeCtx: ctx,
       );
-      if (v3 != null) {
-        final backlog = await readNormalUploadBacklog(
-          db: store.db, namespace: projectNamespace(supabaseUrl),
-          local: await store.localDatasetId(), context: ctx,
-          owner: await CommunityAuthService.instance.sessionUserId(),
-        );
-        countsAreReports = true;
-        states['pending'] = backlog.pending;
-        states['in_flight'] = 0;
-        states['retry_wait'] = 0;
-        states['blocked'] = backlog.blocked + backlog.unconfirmed;
-        stored = backlog.completed;
-        published = backlog.published;
-        lastAck = v3.ackedAt;
-        lastAckUnknown = v3.timeUnknown;
-        // 대기 관련 시각도 v3 한 곳에서 온다. legacy outbox 행은 v3 runtime이
-        // 다시 보내지 않는 유령이므로 MIN(captured_at)·MIN(next_retry_at)을
-        // 쓰지 않는다. v3 queue에는 확인 시각 열이 없어 oldest는 비운다.
-        oldest = backlog.oldest;
-        nextRetry = v3.nextRetryAt;
-        // legacy 전용 필드는 v3 활성 문맥에서 0·빈 값으로 둔다.
-        states['auth_required'] = 0;
-        states['dead_letter'] = 0;
-        reasons.clear();
-        quarantined = 0;
-        lastProjection = null;
-      }
+      final local = await store.localDatasetId();
+      final backlog = await readNormalUploadBacklog(
+        db: store.db,
+        namespace: projectNamespace(supabaseUrl),
+        local: local,
+        context: ctx,
+        owner: owner,
+      );
+      states['pending'] = backlog.pending;
+      states['blocked'] = backlog.blocked + backlog.unconfirmed;
+      stored = backlog.completed;
+      published = backlog.published;
+      lastAck = await readV3LastStorageConfirmation(
+        store.db,
+        owner: owner,
+        local: local,
+        context: ctx,
+      );
+      lastAckUnknown = lastAck == null && stored > 0;
+      oldest = backlog.oldest;
+      nextRetry = v3?.nextRetryAt;
     }
     if (ctx != null) {
       // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
@@ -1040,7 +1033,6 @@ class CommunityUploader {
         unreadSources = 0;
       }
     }
-    final owner = await CommunityAuthService.instance.sessionUserId();
     final legacy = owner != null && ctx != null
         ? await LegacyOutbox.summary(
             store.db,
@@ -1052,7 +1044,6 @@ class CommunityUploader {
           )
         : const LegacySummary();
     return UploadStatus(
-      countsAreReports: countsAreReports,
       legacy: legacy,
       pending:
           states['pending']! + states['retry_wait']! + states['in_flight']!,

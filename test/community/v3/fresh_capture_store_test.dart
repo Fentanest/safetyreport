@@ -285,6 +285,8 @@ void main() {
   test(
     'T10: an empty last run cannot erase four durable saved obligations',
     () async {
+      CommunityUploader.stagingBranchForTest = true;
+      addTearDown(() => CommunityUploader.stagingBranchForTest = null);
       await seed(4);
       for (var n = 1; n <= 4; n++) {
         await fresh(n);

@@ -320,7 +320,8 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   bool _inProgress(CommunityPanelData data) {
     if (data.clientMode || data.error != null) return false;
     const active = {'listing', 'filling', 'uploading', 'waiting_optimize'};
-    return _running || active.contains(data.rawBackfill?['state']);
+    return _running || data.pending > 0 ||
+        active.contains(data.rawBackfill?['state']);
   }
 
   /// 지금 판정. 처음엔 위젯 값, 앱 안 회복 뒤에는 설치된 값을 다시 읽는다.
@@ -699,6 +700,7 @@ class CommunityUploadPanel extends StatelessWidget {
 /// or all shared reports. Completed runs and receipt-time map status stay hidden.
 String rawBackfillProgress(Map<String, dynamic> marker) {
   final stats = marker['stats'] as Map? ?? {};
+  final holds = stats['holds'] as int? ?? 0;
   switch (marker['state']) {
     case 'listing':
       return '공유할 신고를 확인하고 있어요';
@@ -707,6 +709,14 @@ String rawBackfillProgress(Map<String, dynamic> marker) {
       return '신고 내용 보내는 중 ${stats['sent'] ?? 0}/${stats['available'] ?? 0}건';
     case 'waiting_optimize':
       return '휴대폰의 자료 정리가 끝나면 이어서 보내요';
+    case 'holds' || 'paused' || 'failed' when holds > 0:
+      return '신고 내용 $holds건을 보내지 못했어요';
+    case 'paused' when marker['reason'] == 'sync_busy':
+      return '동기화 중이라 잠시 기다려요';
+    case 'paused' when marker['reason'] == 'maintenance':
+      return '서버를 점검 중이에요';
+    case 'paused' when marker['reason'] == 'official_login_required':
+      return '안전신문고에 다시 로그인해 주세요';
     case 'holds':
     case 'paused':
     case 'failed':

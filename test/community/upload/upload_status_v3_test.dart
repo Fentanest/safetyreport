@@ -12,6 +12,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/staging_status_view.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/models/app_mode.dart';
 
 class _Gate implements CommunityGateCheck {
@@ -182,7 +185,7 @@ void main() {
     expect(s.countsAreReports, isTrue);
     expect(s.stored, 0);
     expect(s.published, 0);
-    expect(s.lastCentralAckAt, '2026-10-22T00:00:00Z');
+    expect(s.lastCentralAckAt, isNull);
     expect(s.lastCentralAckUnknown, isFalse);
     // 대기 시각·인증·보류 사유·전송 불가는 legacy에서 오지 않는다.
     expect(s.oldestUnsentAt, '2026-10-20T00:00:00Z');
@@ -195,17 +198,17 @@ void main() {
     expect(s.states['blocked'], 1);
   });
 
-  test('old last-run format preserves unknown ACK time but cannot fabricate 10 completed reports', () async {
+  test('old last-run format cannot establish storage or a confirmation time', () async {
     await seedLegacy();
     await seedV3(ackedAt: null);
-    // acked_at 키가 없으면 null로 저장된다.
     final s = await uploader().uploadStatus();
     expect(s.stored, 0);
     expect(s.lastCentralAckAt, isNull);
-    expect(s.lastCentralAckUnknown, isTrue);
+    expect(s.lastCentralAckUnknown, isFalse);
   });
 
-  test('context mismatch keeps the legacy display', () async {
+  test('legacy lane uses its own records even with an old v3 outcome', () async {
+    CommunityUploader.stagingBranchForTest = false;
     await seedLegacy();
     await store.setMeta(
       'v3_status:$_fp',
@@ -253,5 +256,47 @@ void main() {
     final s = await uploader().uploadStatus();
     expect(s.unreadSources, 2);
     // This is a source diagnostic, not a report total for the user panel.
+  });
+
+  test('storage confirmation ignores newer ACKs with the wrong binding or result',
+      () async {
+    const owner = 'synthetic-owner';
+    const local = 'local-1';
+    final ctx = _ctx()..['contributor_fingerprint'] = normalContributor(owner);
+    final state = SqlV3State(
+      store.db,
+      v3StateScope(owner: owner, dataset: ctx['dataset_key'], local: local),
+    );
+    await state.initialize();
+    final confirmedAt = DateTime.utc(2026, 11, 22);
+    for (final (id, binding, status, seconds) in [
+      ('current', 'c1', 'stored', 0),
+      ('old-connection', 'c0', 'stored', 1),
+      ('rejected', 'c1', 'rejected', 2),
+    ]) {
+      await state.write('tracking:$id', {
+        'purpose': 'upload',
+        'account_id': owner,
+        'dataset_key': ctx['dataset_key'],
+        'binding': {
+          'connection_id': binding,
+          'consent_grant_id': 'g1',
+          'writer_epoch': 7,
+        },
+        'finalized_at_ms':
+            confirmedAt.add(Duration(seconds: seconds)).millisecondsSinceEpoch,
+        'ack': {
+          'results': [
+            {'status': status, 'durable': true},
+          ],
+        },
+      });
+    }
+    expect(
+      await readV3LastStorageConfirmation(
+        store.db, owner: owner, local: local, context: ctx,
+      ),
+      isoUtc(confirmedAt),
+    );
   });
 }

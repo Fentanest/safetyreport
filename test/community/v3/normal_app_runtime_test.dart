@@ -7,6 +7,7 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -14,15 +15,27 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/backfill_store.dart';
+import 'package:safetyreport/community/community_store.dart' show isoUtc;
+import 'package:safetyreport/community/raw_backfill.dart';
+import 'package:safetyreport/community/raw_backfill_runtime.dart';
+import 'package:safetyreport/community/upload/community_ingest_client.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
 import 'upload_test.dart' as wire;
 import '../auth/auth_fence_fixture.dart';
 import '../fake_account.dart';
+import '../uploader_test.dart' as legacy;
+import '../upload_panel_test.dart' show pumpPanel;
 import '../ownership/common_status_test.dart' as ownership;
 import '../../support/capture_judge.dart';
 
 class _Auth extends StubAuthService {
+  @override
+  Future<String?> sessionUserId() async => NormalSourceFixture.owner;
   @override
   Future<({String owner, String loginEpoch})?> workLogIdentity() async =>
       (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope');
@@ -33,6 +46,20 @@ class _Auth extends StubAuthService {
         loginInstance: 'original-login-instance',
         usable: true,
       );
+}
+
+class _BackfillReceiptBackend extends RawBackfillRuntimeBackend {
+  _BackfillReceiptBackend(NormalSourceFixture f)
+    : super(
+        f.store,
+        () => true,
+        slice: const Duration(minutes: 1),
+        sharing: f.sharing,
+        projectNamespaceOverride: f.scope.projectNamespace,
+      );
+
+  @override
+  Future<bool> optimizationReady() async => true;
 }
 
 class _CloudAdmissions extends CloudAvailability {
@@ -375,6 +402,149 @@ void main() {
       );
     },
   );
+  testWidgets('map share panel follows storage after manifest recovery', (
+    tester,
+  ) async {
+    final previous = CommunityAuthService.instance;
+    CommunityAuthService.instance = auth;
+    CommunityUploader.stagingBranchForTest = true;
+    addTearDown(() {
+      CommunityAuthService.instance = previous;
+      CommunityUploader.stagingBranchForTest = null;
+    });
+    final reader = CommunityUploader(
+      sharing: f.sharing,
+      gate: legacy.FakeGate(),
+      tokens: legacy.FakeTokens(),
+      appMode: () async => AppMode.standalone,
+      supabaseUrl: api.origin,
+      publishableKey: 'synthetic',
+      clientVersion: '2.7.6',
+      openStore: () async => f.store,
+    );
+    final controller = CommunityUploadController(onFailure: (e, _) => throw e);
+    addTearDown(controller.stop);
+    var reachable = false;
+    final manifestClient = CommunityIngestClient(
+      supabaseUrl: api.origin,
+      publishableKey: 'synthetic',
+      httpClient: MockClient((request) async {
+        expect(request.url.path, '/functions/v1/community-ingest/manifest');
+        if (!reachable) return http.Response('', 404);
+        return http.Response(
+          jsonEncode({
+            'protocol': 1,
+            'total': 0,
+            'manifest_token': '1',
+            'key_prefixes': [],
+            'dataset_key': f.context['dataset_key'],
+            'writer_epoch': f.context['writer_epoch'],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(manifestClient.close);
+    const run = 'synthetic-backfill';
+    final backend = _BackfillReceiptBackend(f);
+    final items = SqliteBackfillItems(f.store, backend.check);
+    Future<CommunityPanelData> panel() async {
+      final status = await reader.uploadStatus();
+      return CommunityPanelData(
+        clientMode: false,
+        rawBackfill: await RawBackfillRuntime.status(f.store),
+        pending: status.pending,
+        blocked: status.blocked,
+        lastCentralAckAt: status.lastCentralAckAt,
+      );
+    }
+
+    final before = await tester.runAsync(() async {
+      await f.seed(1);
+      final observation = await f.observe(1, 'current-json');
+      await backend.scope();
+      await items.reset(run, {
+        f.id(1): {
+          'state': 'queued',
+          'eligible': true,
+          'event_id': observation.eventId!,
+        },
+      });
+      // An independent backfill pause can coexist with manifest preparation
+      // failure. The manifest request itself does not write the backfill marker.
+      await f.store.setMeta(
+        'raw_backfill',
+        jsonEncode({
+          ...backend.activeScope!,
+          'run_id': run,
+          'phase': 'uploading',
+          'state': 'paused',
+          'reason': 'sync_busy',
+          'next_attempt_at': 0,
+          'listing_complete': true,
+        }),
+      );
+      controller.start(
+        () async => _RuntimeUploader(() => upload(runtime())),
+        sharing: f.sharing,
+        prepareSharing: () async {
+          final result = await manifestClient.fetchManifestPage(
+            'synthetic',
+            f.context['connection_id'] as String,
+          );
+          expect(result.httpStatus, reachable ? 200 : 404);
+          return result;
+        },
+      );
+      await controller.idle();
+      expect(f.server.sent, isEmpty);
+      return panel();
+    });
+    if (before == null) return; // runAsync already reported the exception.
+    await pumpPanel(tester, before);
+    expect(find.text('보내기 대기 1건'), findsOneWidget);
+    expect(find.text('동기화 중이라 잠시 기다려요'), findsWidgets);
+    expect(find.textContaining('마지막 저장 확인'), findsNothing);
+
+    final after = await tester.runAsync(() async {
+      reachable = true;
+      controller.wake('recovery');
+      await controller.idle();
+      expect(f.server.sent, hasLength(1));
+      expect(
+        await f.store.meta('v3_status:${f.context['contributor_fingerprint']}'),
+        isNull,
+      );
+      final during = await reader.uploadStatus();
+      expect(during.stored, 1);
+      final event = (f.server.sent.single['events'] as List).single as Map;
+      final tracking = (await f.state.read('tracking:${event['event_id']}'))!;
+      final confirmedAt = DateTime.fromMillisecondsSinceEpoch(
+        tracking['finalized_at_ms'] as int,
+        isUtc: true,
+      );
+      expect(during.lastCentralAckAt, isoUtc(confirmedAt));
+      final marker = await RawBackfill(
+        load: () => RawBackfillRuntime.status(f.store),
+        save: (marker, _) =>
+            f.store.setMeta('raw_backfill', jsonEncode(marker)),
+        backend: backend,
+        items: items,
+      ).run();
+      expect(marker?['state'], 'done');
+      expect(marker?['stats']['sent'], 1);
+      return panel();
+    });
+    if (after == null) return;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpPanel(tester, after);
+    expect(find.text('보내기 대기 없음'), findsOneWidget);
+    expect(find.text('보내기 대기 0건'), findsOneWidget);
+    expect(find.textContaining('마지막 저장 확인'), findsOneWidget);
+    expect(find.textContaining('보내지 못했어요'), findsNothing);
+    expect(find.text('신고 내용 다시 보내기'), findsNothing);
+    expect(find.text('동기화 중이라 잠시 기다려요'), findsNothing);
+  });
   test(
     'next government response is held while prior saved JSON obtains actual ACK and receipt',
     () async {
