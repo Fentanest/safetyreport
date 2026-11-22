@@ -24,6 +24,7 @@ enum RuntimeDiagEvent {
   owner,
   channel,
   backgroundCheck,
+  shareStart,
 }
 
 enum RuntimeDiagStage {
@@ -289,6 +290,51 @@ class RuntimeDiagnostics {
     'community_recovery_failed',
     'sharing_recovery_blocked',
     'sharing_status_unknown',
+    'share_start_session',
+    'share_start_proof',
+    'share_start_consent',
+    'share_start_gate',
+    'share_start_scope',
+    'share_start_job',
+    'share_start_unexpected',
+    'share_job_not_started',
+    'sharing_not_allowed',
+    'sharing_status_unavailable',
+    'sharing_scope_changed',
+    'sharing_job_admission_busy',
+    'sharing_job_admission_unavailable',
+    'sharing_job_lock_order',
+    'config_invalid',
+    'kakao_required',
+    'kakao_reauth_required',
+    'session_unreadable',
+    'verification_required',
+    'status_stale',
+    'local_check_failed',
+    'local_db_unavailable',
+    'consent_record_pending',
+    'sharing_unselected',
+    'consent_required',
+    'server_consent_required',
+    'revoke_pending',
+    'suspended',
+    'official_account_mismatch',
+    'official_account_taken',
+    'official_account_required',
+    'official_account_change_required',
+    'db_owner_mismatch',
+    'client_account_mismatch',
+    'writer_conflict',
+    'connection_superseded',
+    'connection_suspended',
+    'reconnect_preparation_failed',
+    'update_required',
+    'needs_foreground',
+    'policy_missing',
+    'policy_mismatch',
+    'auth_transition_cancelled',
+    'control_cleanup_pending',
+    'bootstrap_cleanup_pending',
     'db_replaced',
     'db_unverified',
     'auth_session_mismatch',
@@ -356,6 +402,10 @@ class RuntimeDiagnostics {
     'unused_end_unconfirmed',
     'unused_close_unconfirmed',
   };
+
+  /// Codes shared by the setup notice and its sanitized diagnostic.
+  static String? knownShareStartCode(String? code) =>
+      _codes.contains(code) ? code : null;
 
   static String _ref(String value) =>
       'h:${sha256.convert(utf8.encode(value)).toString().substring(0, 16)}';

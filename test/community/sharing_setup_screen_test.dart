@@ -1,12 +1,15 @@
 // 지도 공유 설정 화면: 206 로그인 → 주인 대조 → 동의문 → 최종 동의 → 공유 시작.
 // 206·카카오 SDK 없이 가짜로 돈다. 각 단계의 실패는 이 화면에만 보인다.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
@@ -34,6 +37,10 @@ class _FakeGate extends CommunityGate {
   int refreshCalls = 0;
   bool failRecord = false;
   bool outstanding = false;
+  GateState? decision;
+
+  @override
+  GateState get state => decision ?? super.state;
 
   @override
   bool get canEnter => enter;
@@ -106,6 +113,7 @@ void main() {
   late _FakeProvider provider;
   late List<(ShareUploadScope, ShareUploadStartReason)> starts;
   late int progressReads;
+  late List<Map<String, dynamic>> diagnostics;
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -126,6 +134,15 @@ void main() {
     addTearDown(provider.dispose);
     starts = [];
     progressReads = 0;
+    final previousSink = RuntimeDiagnostics.sink;
+    diagnostics = [];
+    RuntimeDiagnostics.sink = (line) {
+      final entry =
+          jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+              as Map<String, dynamic>;
+      if (entry['event'] == 'shareStart') diagnostics.add(entry);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
   });
 
   tearDown(() async {
@@ -141,6 +158,7 @@ void main() {
     bool useStarter = true,
     bool useProgressReader = true,
     bool nullStarter = false,
+    Object? starterError,
     ShareUploadProgress Function(ShareUploadScope)? progressFor,
     Future<String?> Function()? dbOwner,
     String? officialUsername,
@@ -163,6 +181,7 @@ void main() {
               ? (scope, {required reason}) async => null
               : useStarter
               ? (scope, {required reason}) async {
+                  if (starterError != null) throw starterError;
                   starts.add((scope, reason));
                   return _progress(scope);
                 }
@@ -308,6 +327,50 @@ void main() {
     expect(find.textContaining('신고 확인'), findsNothing);
   });
 
+  void expectStartFailure(String code) {
+    expect(find.textContaining('마치지 못했어요'), findsOneWidget);
+    expect(find.textContaining('($code)'), findsOneWidget);
+    expect(find.textContaining('신고 확인'), findsNothing);
+    expect(starts, isEmpty);
+    expect(diagnostics, hasLength(1));
+    expect(diagnostics.single['stage'], 'error');
+    expect(diagnostics.single['phase'], 'share_start_job');
+    expect(diagnostics.single['code'], code);
+  }
+
+  for (final (error, decision, code) in <(Object, GateState?, String)>[
+    (
+      const AuthFenceWait('sharing_not_allowed'),
+      const GateState(state: 'official_account_mismatch', canEnter: false),
+      'official_account_mismatch',
+    ),
+    (
+      const AuthFenceWait('sharing_job_admission_busy'),
+      const GateState(state: 'ok', canEnter: true),
+      'sharing_job_admission_busy',
+    ),
+    (StateError('sensitive-fixture-value'), null, 'share_start_unexpected'),
+  ]) {
+    testWidgets('starter failure exposes only the safe code $code', (
+      tester,
+    ) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.decision = decision;
+      await tester.pumpWidget(app(starterError: error));
+      await _settle(tester);
+      await tester.tap(find.byType(CheckboxListTile));
+      await _settle(tester);
+      await tester.tap(find.text('최종 동의하고 공유 시작'));
+      await _settle(tester);
+      expectStartFailure(code);
+      expect(find.textContaining('sensitive-fixture-value'), findsNothing);
+      expect(
+        jsonEncode(diagnostics),
+        isNot(contains('sensitive-fixture-value')),
+      );
+    });
+  }
+
   testWidgets('starter returning null shows an error, not fake progress', (
     tester,
   ) async {
@@ -319,8 +382,7 @@ void main() {
     await tester.tap(find.text('최종 동의하고 공유 시작'));
     await _settle(tester);
     expect(find.text('공유하고 있어요.'), findsNothing);
-    expect(find.textContaining('신고 확인'), findsNothing);
-    expect(find.textContaining('마치지 못했어요'), findsOneWidget);
+    expectStartFailure('share_job_not_started');
   });
 
   testWidgets('record failure is shown, not swallowed', (tester) async {

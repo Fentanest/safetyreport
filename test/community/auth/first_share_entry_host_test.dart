@@ -417,7 +417,10 @@ void main() {
           tester,
           () =>
               sent.isNotEmpty ||
-              find.text('공유 시작을 마치지 못했어요. 다시 시도해 주세요.').evaluate().isNotEmpty,
+              find
+                  .textContaining('공유 시작을 마치지 못했어요. 다시 시도해 주세요.')
+                  .evaluate()
+                  .isNotEmpty,
         );
         expect(
           candidateStatusCalls,

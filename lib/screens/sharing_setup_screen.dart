@@ -13,7 +13,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import '../community/community_store.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
 import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
@@ -404,7 +406,45 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     ],
   );
 
-  /// 최종 동의: 기기 확인 → consent 저장 → 서버 재확인 → 공유 시작.
+  static const _startFailed = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
+
+  String? _shareGateFailureCode(CommunityGate gate) {
+    final state = gate.state;
+    if (!state.canEnter) {
+      for (final reason in state.reasons) {
+        final code = RuntimeDiagnostics.knownShareStartCode(reason);
+        if (code != null) return code;
+      }
+      return RuntimeDiagnostics.knownShareStartCode(state.state);
+    }
+    return RuntimeDiagnostics.knownShareStartCode(
+      gate.writerConnectionBlockCode,
+    );
+  }
+
+  void _showStartFailure(
+    int flow,
+    String stage,
+    String? code, {
+    String message = _startFailed,
+    Object? error,
+  }) {
+    final safeCode =
+        RuntimeDiagnostics.knownShareStartCode(code) ??
+        'share_start_unexpected';
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.shareStart,
+      RuntimeDiagStage.error,
+      phase: stage,
+      code: safeCode,
+      error: error,
+    );
+    if (mounted && flow == _flowId) {
+      setState(() => _error = '$message ($safeCode)');
+    }
+  }
+
+  /// 최종 동의: 기기 확인 → 동의 저장 → 서버 확인 → 공유 시작.
   Future<void> _saveConsentAndStart() async {
     final gate = _gate;
     final client = widget.accountClient ?? gate.accountClient;
@@ -416,6 +456,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _error = null;
     });
     final candidate = _checkedCandidate;
+    var stage = 'share_start_session';
     try {
       final token = candidate == null
           ? await _auth.getAccessToken()
@@ -442,6 +483,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         final proofEpoch = candidate == null
             ? (await _auth.workLogIdentity())?.loginEpoch
             : _auth.sharingCandidateIdentity(candidate)?.loginEpoch;
+        stage = 'share_start_proof';
         final proof = await (widget.proofBuilder?.call(policy) ??
             V3AppRuntime.consentProof(
               policy,
@@ -467,6 +509,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
           );
         }
+        stage = 'share_start_consent';
         await client.consent(
           proofId: proof,
           accessToken: token,
@@ -476,12 +519,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         );
       }
       if (!mounted || flow != _flowId) return;
+      stage = 'share_start_session';
       if (candidate != null) {
         if (!await _candidateCurrent(candidate)) {
-          throw StateError('sharing_scope_changed');
+          throw const AuthFenceWait('sharing_scope_changed');
         }
         final sharing = SharingScope.service;
-        if (sharing == null) throw StateError('sharing_status_unavailable');
+        if (sharing == null) {
+          throw const AuthFenceWait('sharing_status_unavailable');
+        }
         // Preparation reads this existing selection during protected confirmation.
         await sharing.markSharingSelected();
         if (!await _candidateCurrent(candidate) ||
@@ -491,7 +537,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                   _checkedCandidate == candidate &&
                   _candidateOfficial == _official,
             )) {
-          throw StateError('sharing_scope_changed');
+          throw const AuthFenceWait('sharing_scope_changed');
         }
         if (!mounted || flow != _flowId) return;
         _checkedCandidate = null;
@@ -509,6 +555,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (mounted && flow == _flowId) {
         setState(() => _localRecordFailed = !recordOk);
       }
+      stage = 'share_start_gate';
       gate.claimForThisDevice();
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
       await gate.refreshAfterChange();
@@ -521,6 +568,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _error = '서버에서 동의가 확인되지 않았어요. 다시 확인해 주세요.');
         return;
       }
+      stage = 'share_start_scope';
       final scope = await _buildScope(grantId);
       if (scope == null) {
         // _buildScope가 이미 구분된 이유(예: 공유 계정 읽기 실패)를 남겼으면
@@ -548,6 +596,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         }
         return;
       }
+      stage = 'share_start_job';
       final starter = widget.starter ?? SharingStarter.starter;
       if (starter == null) {
         // 전송 작업이 아직 붙지 않았다. 진행 화면을 보이지 않고 오류로 둔다.
@@ -570,9 +619,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (started == null) {
         // 전송이 시작되지 않았는데 진행 화면을 보이지 않는다(가짜 성공 금지).
         // recovery의 failed와 같은 판정이다.
-        setState(() {
-          _error = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
-        });
+        _showStartFailure(flow, stage, 'share_job_not_started');
         return;
       }
       setState(() {
@@ -580,25 +627,35 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _progress = started;
       });
       _startProgressPoll();
-    } on V3Failure catch (e) {
-      if (mounted && flow == _flowId) {
-        setState(
-          () => _error =
-              '기기 확인을 마치지 못했어요. ${e.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 스토어에서 설치한 앱인지 확인해 주세요.'}',
-        );
-      }
-    } on CommunityAccountError catch (e) {
-      if (e.isAuth && candidate == null) await _recheckRejectedLogin();
-      if (mounted && flow == _flowId) {
-        setState(() {
-          _error = e.message;
-          _loginRefused = _refusesLogin(e);
-        });
-      }
-    } catch (_) {
-      if (mounted && flow == _flowId) {
-        setState(() => _error = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.');
-      }
+    } on CommunityAccountError catch (error) {
+      if (error.isAuth && candidate == null) await _recheckRejectedLogin();
+      if (mounted && flow == _flowId) _loginRefused = _refusesLogin(error);
+      _showStartFailure(
+        flow,
+        stage,
+        error.code,
+        message: error.message,
+        error: error,
+      );
+    } catch (error) {
+      final code = switch (error) {
+        AuthFenceWait(:final code) || V3Failure(:final code) => code,
+        _ => null,
+      };
+      final gateCode =
+          stage == 'share_start_job' && code == 'sharing_not_allowed'
+          ? _shareGateFailureCode(gate)
+          : null;
+      final message = error is V3Failure && stage == 'share_start_proof'
+          ? '기기 확인을 마치지 못했어요. ${error.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 스토어에서 설치한 앱인지 확인해 주세요.'}'
+          : _startFailed;
+      _showStartFailure(
+        flow,
+        stage,
+        gateCode ?? code,
+        message: message,
+        error: error,
+      );
     } finally {
       if (mounted && flow == _flowId) setState(() => _starting = false);
     }
