@@ -81,31 +81,44 @@ void main() {
     expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
   });
 
-  test(
-    'verify dispatch records the staging mode used by the SDK verification',
-    () {
-      final workflow = File('.github/workflows/verify.yml').readAsStringSync();
-      final dispatch = workflow
-          .split('  workflow_dispatch:')
-          .last
-          .split('  workflow_call:')
-          .first;
-      expect(dispatch, contains('staging_contracts:'));
-      expect(dispatch, contains('type: boolean'));
-      expect(dispatch, contains('default: false'));
-      final step = _steps(
-        workflow,
-        'verify',
-      ).singleWhere((step) => step.contains('bash tool/verify_refactoring.sh'));
-      expect(step, contains("inputs.staging_contracts && 'true' || 'false'"));
-      expect(
-        step,
-        contains(
-          r'''printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"''',
-        ),
-      );
-    },
-  );
+  test('verify dispatch records the staging mode used by the SDK verification', () {
+    final workflow = File('.github/workflows/verify.yml').readAsStringSync();
+    final dispatch = workflow
+        .split('  workflow_dispatch:')
+        .last
+        .split('  workflow_call:')
+        .first;
+    expect(dispatch, contains('staging_contracts:'));
+    expect(dispatch, contains('type: boolean'));
+    expect(dispatch, contains('default: false'));
+    final step = _steps(
+      workflow,
+      'verify',
+    ).singleWhere((step) => step.contains('bash tool/verify_refactoring.sh'));
+    expect(step, contains("inputs.staging_contracts && 'true' || 'false'"));
+    expect(
+      step,
+      contains(
+        r'''printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"''',
+      ),
+    );
+    expect(step, contains('VERIFY_REUSE_PROOF='));
+    expect(workflow, contains("github.event_name == 'workflow_dispatch'"));
+    expect(workflow, contains('.github/workflows/verify.yml@'));
+    final publish = _steps(
+      workflow,
+      'verify',
+    ).singleWhere((step) => step.contains('Publish verify reuse proof'));
+    expect(publish, contains('actions/upload-artifact@v7'));
+    expect(
+      publish,
+      contains(
+        r'verify-reuse-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}',
+      ),
+    );
+    expect(publish, contains('retention-days: 1'));
+    expect(publish, contains('if-no-files-found: error'));
+  });
 
   test(
     'build-apk gates version allocation and the AAB on verify or validated reuse',
@@ -136,17 +149,15 @@ void main() {
           "needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success'";
       final version = job('next-version-code');
       expect(version, contains('needs: [verify, validate-verify-reuse]'));
-      expect(version, contains("!cancelled() && inputs.reuse_run_id == ''"));
+      expect(version, contains("!cancelled() && !inputs.verify_reuse_only"));
+      expect(version, contains("inputs.reuse_run_id == ''"));
       expect(version, contains(approved));
       final build = job('build-aab');
       expect(
         build,
         contains('needs: [verify, validate-verify-reuse, next-version-code]'),
       );
-      expect(
-        build,
-        contains("!cancelled() && needs.next-version-code.result == 'success'"),
-      );
+      expect(build, contains("needs.next-version-code.result == 'success'"));
       expect(build, contains(approved));
       expect(job('play-upload'), contains('needs: build-aab'));
       expect(
@@ -157,6 +168,36 @@ void main() {
       );
     },
   );
+
+  test('validation-only dispatch leaves all Play jobs skipped', () {
+    final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
+    String job(String name) => _jobLines(workflow, name).join('\n');
+
+    expect(workflow, contains('      verify_reuse_only:'));
+    expect(
+      workflow,
+      contains(
+        "inputs.verify_reuse_only && format('verify-reuse-check-{0}', github.run_id) || 'mobile-play-version-code'",
+      ),
+    );
+    expect(
+      job('validate-verify-reuse'),
+      contains("if: inputs.verified_run_id != '' || inputs.verify_reuse_only"),
+    );
+    for (final name in [
+      'verify',
+      'next-version-code',
+      'build-aab',
+      'play-upload',
+      'recover-internal',
+    ]) {
+      expect(job(name), contains('!inputs.verify_reuse_only'), reason: name);
+    }
+    expect(
+      job('cleanup-artifacts'),
+      contains("needs.play-upload.result == 'success'"),
+    );
+  });
 
   test(
     'verify run reuse checks the GitHub response and all 13 results offline',

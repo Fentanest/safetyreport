@@ -202,6 +202,17 @@ verify_steps_finish() {
     [[ "${verify_step_result[$name]}" == PASS ]] || all_pass=false
   done
   if [[ "$all_pass" == true && "$code" == 0 ]]; then
+    if [[ -n "${VERIFY_REUSE_PROOF:-}" ]]; then
+      {
+        printf 'verify-reuse-v1\t%s\t%s\t%s\t%s\t%s\n' \
+          "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" \
+          "$VERIFY_STAGING_CONTRACTS" || return 1
+        for name in "${verify_step_names[@]}"; do
+          printf '%s\t%s\t%s\n' "$name" "${verify_step_result[$name]}" \
+            "${verify_step_code[$name]}" || return 1
+        done
+      } > "$VERIFY_REUSE_PROOF" || return 1
+    fi
     echo "== verify: PASS (all ${#verify_step_names[@]} steps ran and passed)"
     return 0
   fi

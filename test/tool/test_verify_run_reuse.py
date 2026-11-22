@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Offline checks for the Play build's verify run validation."""
 
+import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+import urllib.error
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tool"))
-from verify_run_reuse import VerificationError, validate
+from verify_run_reuse import VerificationError, api_get, validate
 
 
 class VerifyRunReuseTest(unittest.TestCase):
@@ -17,7 +23,9 @@ class VerifyRunReuseTest(unittest.TestCase):
     sha = "a" * 40
     run_path = "repos/example/mobile/actions/runs/123"
     jobs_path = run_path + "/attempts/2/jobs?per_page=100"
-    log_path = "repos/example/mobile/actions/jobs/456/logs"
+    artifact_name = f"verify-reuse-123-2-{sha}"
+    artifacts_path = run_path + f"/artifacts?name={artifact_name}"
+    zip_path = "repos/example/mobile/actions/artifacts/789/zip"
 
     def setUp(self):
         self.run = {
@@ -35,69 +43,85 @@ class VerifyRunReuseTest(unittest.TestCase):
         self.job = {
             "name": "verify", "id": 456, "run_id": 123, "head_sha": self.sha,
             "status": "completed", "conclusion": "success",
-            "steps": [{
-                "name": "Verify with pinned SDK and fixtures",
-                "status": "completed", "conclusion": "success",
-            }],
+            "steps": [
+                {"name": name, "status": "completed", "conclusion": "success"}
+                for name in ("Verify with pinned SDK and fixtures", "Publish verify reuse proof")
+            ],
         }
-        self.log = """== verify staging_contracts: false
-== verify step results (NOT_RUN is not a pass)
-step                         result   time    exit
-pub-get                      PASS     2s      0
-analyze                      PASS     3s      0
-native-hosts                 PASS     20s     0
-flutter-test                 PASS     44s     0
-flutter-test-perf            PASS     2s      0
-prefs-inventory              PASS     3s      0
-host-scripts                 PASS     42s     0
-dart-host-integrations       PASS     32s     0
-int14-golden                 PASS     59s     0
-gradle-app                   PASS     21s     0
-gradle-file-storage          PASS     3s      0
-gradle-attestation           PASS     74s     0  STALL_DUMPED(paths)
-kakao-key-gate               PASS     2s      0
-== verify: PASS (all 13 steps ran and passed)
+        self.artifact = {
+            "id": 789, "name": self.artifact_name, "expired": False,
+            "size_in_bytes": 600, "workflow_run": {"id": 123, "head_sha": self.sha},
+        }
+        self.proof = f"""verify-reuse-v1\t{self.repo}\t123\t2\t{self.sha}\tfalse
+pub-get\tPASS\t0
+analyze\tPASS\t0
+native-hosts\tPASS\t0
+flutter-test\tPASS\t0
+flutter-test-perf\tPASS\t0
+prefs-inventory\tPASS\t0
+host-scripts\tPASS\t0
+dart-host-integrations\tPASS\t0
+int14-golden\tPASS\t0
+gradle-app\tPASS\t0
+gradle-file-storage\tPASS\t0
+gradle-attestation\tPASS\t0
+kakao-key-gate\tPASS\t0
 """
         self.requests = []
 
-    def fetch(self, path):
-        self.requests.append(path)
-        return {
-            self.run_path: json.dumps(self.run),
-            self.jobs_path: json.dumps({"total_count": 1, "jobs": [self.job]}),
-            self.log_path: self.log,
+    def fetch(self, stage, path, limit):
+        self.requests.append((stage, path))
+        if path == self.zip_path:
+            body = io.BytesIO()
+            with zipfile.ZipFile(body, "w") as archive:
+                archive.writestr("verify-proof.tsv", self.proof)
+            return body.getvalue(), 200
+        payload = {
+            self.run_path: self.run,
+            self.jobs_path: {"total_count": 1, "jobs": [self.job]},
+            self.artifacts_path: {"total_count": 1, "artifacts": [self.artifact]},
         }[path]
+        return json.dumps(payload).encode(), 200
 
     def validate(self, profile="alpha", reuse=""):
         validate(self.repo, self.sha, "123", reuse, profile, fetch=self.fetch)
 
-    def test_accepts_all_profiles_with_the_matching_mode(self):
+    def test_accepts_all_profiles_and_reads_only_the_proof_artifact(self):
         for profile in ("alpha", "preview-internal", "staging-internal"):
             with self.subTest(profile=profile):
                 if profile == "staging-internal":
-                    self.log = self.log.replace("staging_contracts: false", "staging_contracts: true")
+                    self.proof = self.proof.replace("\tfalse\n", "\ttrue\n")
                 self.requests.clear()
                 self.validate(profile)
-                self.assertEqual(self.requests, [self.run_path, self.jobs_path, self.log_path])
+                self.assertEqual(self.requests, [
+                    ("run", self.run_path), ("jobs", self.jobs_path),
+                    ("artifacts", self.artifacts_path), ("artifact-download", self.zip_path),
+                ])
 
-    def test_accepts_github_timestamp_prefixes(self):
-        self.log = "\n".join("2026-11-22T12:01:10.1234567Z " + line for line in self.log.splitlines())
-        self.validate()
-
-    def test_accepts_the_verify_scripts_ledger_format(self):
+    def test_accepts_the_verify_scripts_proof_only_when_all_steps_pass(self):
         script = Path("tool/verify_refactoring.sh").read_text().replace("\\\n", "")
         names = re.search(r"^verify_steps_declare (.+)$", script, re.M).group(1).split()
-        result = subprocess.run(
-            ["bash", "-c", """
-                set -e
-                source tool/verify_steps.sh
-                verify_steps_declare "$@"
-                for name in "$@"; do run_step "$name" true; done
-                verify_steps_finish 0
-            """, "verify-ledger", *names],
-            capture_output=True, check=True, text=True,
-        )
-        self.log = "== verify staging_contracts: false\n" + result.stdout
+        with tempfile.TemporaryDirectory() as directory:
+            proof_path = Path(directory) / "verify-proof.tsv"
+            env = {**os.environ, "VERIFY_REUSE_PROOF": str(proof_path), "GITHUB_REPOSITORY": self.repo,
+                   "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": self.sha,
+                   "VERIFY_STAGING_CONTRACTS": "false"}
+            incomplete = subprocess.run(
+                ["bash", "-c", 'source tool/verify_steps.sh; verify_steps_declare "$@"; verify_steps_finish 0',
+                 "verify-ledger", *names], env=env, capture_output=True, check=False,
+            )
+            self.assertNotEqual(incomplete.returncode, 0)
+            self.assertFalse(proof_path.exists())
+            subprocess.run(
+                ["bash", "-c", """
+                    set -e
+                    source tool/verify_steps.sh
+                    verify_steps_declare "$@"
+                    for name in "$@"; do run_step "$name" true; done
+                    verify_steps_finish 0
+                """, "verify-ledger", *names], env=env, capture_output=True, check=True,
+            )
+            self.proof = proof_path.read_text()
         self.validate()
 
     def test_rejects_both_reuse_inputs_without_calling_github(self):
@@ -114,54 +138,79 @@ kakao-key-gate               PASS     2s      0
             ("name", "A different check", "manual verify.yml"),
             ("event", "pull_request", "manual verify.yml"),
         ]:
-            with self.subTest(field=field):
-                original = self.run[field]
-                self.run[field] = value
+            with self.subTest(field=field), patch.dict(self.run, {field: value}):
                 with self.assertRaisesRegex(VerificationError, message):
                     self.validate()
-                self.run[field] = original
 
     def test_rejects_a_failed_or_unfinished_run(self):
         self.run["conclusion"] = "failure"
-        with self.assertRaisesRegex(VerificationError, "not completed successfully"):
+        with self.assertRaisesRegex(VerificationError, "stage=run.*not completed successfully"):
             self.validate()
         self.run.update(status="in_progress", conclusion=None)
-        with self.assertRaisesRegex(VerificationError, "not completed successfully"):
+        with self.assertRaisesRegex(VerificationError, "stage=run.*not completed successfully"):
             self.validate()
 
-    def test_rejects_a_failed_job_or_skipped_sdk_step(self):
-        self.job["conclusion"] = "failure"
-        with self.assertRaisesRegex(VerificationError, "job .* did not complete"):
-            self.validate()
-        self.job["conclusion"] = "success"
-        self.job["steps"][0]["conclusion"] = "skipped"
-        with self.assertRaisesRegex(VerificationError, "pinned-SDK .* did not complete"):
-            self.validate()
+    def test_rejects_a_failed_job_and_skipped_verification_or_publication_step(self):
+        with patch.dict(self.job, {"conclusion": "failure"}):
+            with self.assertRaisesRegex(VerificationError, "stage=jobs.*job .* did not complete"):
+                self.validate()
+        for step in self.job["steps"]:
+            with self.subTest(step=step["name"]), patch.dict(step, {"conclusion": "skipped"}):
+                with self.assertRaisesRegex(VerificationError, f"stage=jobs.*{step['name']}"):
+                    self.validate()
 
-    def test_rejects_incomplete_ledger_even_with_the_pass_footer(self):
-        self.log = self.log.replace("flutter-test                 PASS     44s     0",
-                                    "flutter-test                 NOT_RUN          -")
+    def test_rejects_expired_artifact_and_wrong_artifact_origin_or_attempt(self):
+        for fields in ({"expired": True}, {"workflow_run": {"id": 456, "head_sha": self.sha}},
+                       {"workflow_run": {"id": 123, "head_sha": "b" * 40}},
+                       {"name": f"verify-reuse-123-1-{self.sha}"}):
+            with self.subTest(fields=fields), patch.dict(self.artifact, fields):
+                with self.assertRaisesRegex(VerificationError, "stage=artifacts.*expired or belongs"):
+                    self.validate()
+        self.assertNotIn(("artifact-download", self.zip_path), self.requests)
+
+    def test_rejects_a_proof_from_another_attempt_or_sha(self):
+        original = self.proof
+        for proof in (original.replace("\t123\t2\t", "\t123\t1\t"),
+                      original.replace(self.sha, "b" * 40)):
+            with self.subTest(proof_header=proof.splitlines()[0]):
+                self.proof = proof
+                with self.assertRaisesRegex(VerificationError, "stage=proof.*does not match"):
+                    self.validate()
+
+    def test_rejects_incomplete_ledger(self):
+        original = self.proof
+        self.proof = original.replace("flutter-test\tPASS\t0", "flutter-test\tNOT_RUN\t-")
         with self.assertRaisesRegex(VerificationError, "flutter-test did not pass"):
             self.validate()
-
-    def test_rejects_missing_ledger_or_footer(self):
-        original = self.log
-        self.log = original.replace("gradle-file-storage          PASS     3s      0\n", "")
+        self.proof = original.replace("gradle-file-storage\tPASS\t0\n", "")
         with self.assertRaisesRegex(VerificationError, "result table is incomplete"):
             self.validate()
-        self.log = original.replace("== verify: PASS (all 13 steps ran and passed)", "")
-        with self.assertRaisesRegex(VerificationError, "final PASS for all 13"):
-            self.validate()
 
-    def test_rejects_missing_or_wrong_staging_mode(self):
+    def test_rejects_wrong_staging_mode(self):
         with self.assertRaisesRegex(VerificationError, "staging_contracts"):
             self.validate("staging-internal")
-        self.log = self.log.replace("staging_contracts: false", "staging_contracts: true")
+        self.proof = self.proof.replace("\tfalse\n", "\ttrue\n")
         with self.assertRaisesRegex(VerificationError, "staging_contracts"):
             self.validate("preview-internal")
-        self.log = self.log.removeprefix("== verify staging_contracts: true\n")
-        with self.assertRaisesRegex(VerificationError, "staging_contracts"):
-            self.validate("alpha")
+
+    def test_api_errors_report_stage_http_and_class_without_secrets(self):
+        marker = "private-response-data"
+        for stage, error, expected in (
+            ("run", urllib.error.HTTPError(marker, 403, marker, {}, None), "http=403 exception=HTTPError"),
+            ("jobs", urllib.error.URLError(TimeoutError(marker)), "exception=TimeoutError"),
+            ("artifact-download", urllib.error.HTTPError(marker, 404, marker, {}, None),
+             "http=404 exception=HTTPError"),
+        ):
+            with self.subTest(stage=stage), patch.dict(os.environ, {"GH_TOKEN": marker}), patch(
+                "urllib.request.urlopen", side_effect=error,
+            ) as urlopen:
+                with self.assertRaises(VerificationError) as raised:
+                    api_get(stage, "safe", 1024)
+                self.assertIn(f"stage={stage} {expected}", str(raised.exception))
+                self.assertNotIn(marker, str(raised.exception))
+                request = urlopen.call_args.args[0]
+                self.assertEqual(request.get_header("Authorization"), f"Bearer {marker}")
+                self.assertNotIn("Authorization", request.headers)
 
 
 if __name__ == "__main__":

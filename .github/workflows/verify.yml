@@ -22,6 +22,8 @@ jobs:
   verify:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, 235]
+    env:
+      PUBLISH_REUSE_PROOF: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/verify.yml@', github.repository)) }}
     steps:
       - uses: actions/checkout@v6
       # Node 24, like checkout@v6; self-hosted runner must be >= 2.327.1.
@@ -56,4 +58,15 @@ jobs:
           VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts && 'true' || 'false' }}
         run: |
           printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"
+          if [[ "$PUBLISH_REUSE_PROOF" == true ]]; then
+            export VERIFY_REUSE_PROOF="$RUNNER_TEMP/verify-proof.tsv"
+          fi
           bash tool/verify_refactoring.sh
+      - name: Publish verify reuse proof
+        if: env.PUBLISH_REUSE_PROOF == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: verify-reuse-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/verify-proof.tsv
+          if-no-files-found: error
+          retention-days: 1
