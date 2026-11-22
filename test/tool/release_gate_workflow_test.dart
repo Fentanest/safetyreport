@@ -167,7 +167,7 @@ void main() {
       expect(
         job('recover-internal'),
         contains(
-          "inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && inputs.verified_run_id == ''",
+          "(inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && inputs.reuse_run_id != '' && inputs.verified_run_id == ''",
         ),
       );
     },
@@ -234,4 +234,58 @@ void main() {
       expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
     },
   );
+
+  // Root rule behind the 2.7.6 skipped uploads: a job `if:` without a status function gets an implicit
+  // success(), which is false when ANY transitive ancestor was skipped. build-apk.yml runs exactly one of
+  // verify / validate-verify-reuse, so every job below a conditional job must check results explicitly.
+  test('every job below a conditionally skipped job checks its needs with an explicit status function', () {
+    final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
+    final lines = workflow.split('\n');
+    final jobsStart = lines.indexOf('jobs:');
+    expect(jobsStart, isNonNegative);
+    final names = <String>[
+      for (final l in lines.skip(jobsStart + 1))
+        if (RegExp(r'^  ([A-Za-z0-9_-]+):\s*$').firstMatch(l) case final m?) m.group(1)!,
+    ];
+    final needs = <String, List<String>>{};
+    final conditions = <String, String>{};
+    for (final name in names) {
+      final body = _jobLines(workflow, name);
+      final needLine = body.firstWhere((l) => l.startsWith('    needs:'), orElse: () => '');
+      needs[name] = RegExp(r'[A-Za-z0-9_-]+')
+          .allMatches(needLine.replaceFirst('    needs:', ''))
+          .map((m) => m.group(0)!)
+          .toList();
+      final ifIndex = body.indexWhere((l) => l.startsWith('    if:'));
+      if (ifIndex >= 0) {
+        final buffer = StringBuffer(body[ifIndex]);
+        for (var i = ifIndex + 1; i < body.length && body[i].startsWith('      '); i++) {
+          buffer.write(' ${body[i].trim()}');
+        }
+        conditions[name] = buffer.toString();
+      }
+    }
+    Set<String> ancestors(String name) {
+      final seen = <String>{};
+      void walk(String n) {
+        for (final parent in needs[n] ?? const <String>[]) {
+          if (seen.add(parent)) walk(parent);
+        }
+      }
+      walk(name);
+      return seen;
+    }
+
+    final explicit = RegExp(r'always\(\)|cancelled\(\)|success\(\)|failure\(\)');
+    for (final name in names) {
+      final skippable = ancestors(name).where(conditions.containsKey).toList();
+      if (skippable.isEmpty) continue;
+      expect(
+        explicit.hasMatch(conditions[name] ?? ''),
+        isTrue,
+        reason: '$name depends on conditional $skippable but its if: has no status function',
+      );
+    }
+  });
 }
+

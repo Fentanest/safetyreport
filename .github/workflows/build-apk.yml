@@ -459,7 +459,7 @@ jobs:
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
 
   recover-internal:
-    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only
+    if: (inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && inputs.reuse_run_id != '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -471,8 +471,8 @@ jobs:
       - name: Check staging internal upload branch
         id: staging_policy
         run: |
-          python3 tool/staging_internal_policy.py --check-ref "$GITHUB_REF"
-          echo "version_name=$(python3 tool/staging_internal_policy.py --version-name)" >> "$GITHUB_OUTPUT"
+          python3 tool/staging_internal_policy.py --profile "${{ inputs.profile }}" --check-ref "$GITHUB_REF"
+          echo "version_name=$(python3 tool/staging_internal_policy.py --profile "${{ inputs.profile }}" --version-name)" >> "$GITHUB_OUTPUT"
       - name: Validate artifact selectors
         env:
           SOURCE_RUN: ${{ inputs.reuse_run_id }}
@@ -504,7 +504,9 @@ jobs:
           if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
           AAB_PATH=$(find reuse-aab -type f -name '*.aab' | head -n1)
           test -n "$AAB_PATH"
-          python3 tool/recover_staging_internal.py --directory reuse-artifact --aab "$AAB_PATH" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
+          PROFILE_ARGS=()
+          if [[ "${{ inputs.profile }}" == preview-internal ]]; then PROFILE_ARGS+=(--profile preview-internal --upload-mapping); fi
+          python3 tool/recover_staging_internal.py "${PROFILE_ARGS[@]}" --directory reuse-artifact --aab "$AAB_PATH" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
       - name: Preserve read-only API result
         if: always()
         uses: actions/upload-artifact@v7

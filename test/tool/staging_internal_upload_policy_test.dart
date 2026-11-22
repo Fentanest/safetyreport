@@ -154,10 +154,17 @@ void main() {
 
   test('recover-internal: the same branch check before any artifact download or commit', () {
     final steps = _jobSteps(workflow, 'recover-internal');
-    final check = _index(steps, policyCheck);
+    // The recovery job serves staging-internal and preview-internal, so it checks the branch for the dispatched profile.
+    final check = _index(
+      steps,
+      r'python3 tool/staging_internal_policy.py --profile "${{ inputs.profile }}" --check-ref "$GITHUB_REF"',
+    );
     expect(check, lessThan(_index(steps, 'actions/download-artifact@')));
     expect(check, lessThan(_index(steps, 'name: Commit original signed AAB to internal')));
     expect(steps.where((s) => s.contains('steps.staging_policy.outputs.version_name')).length, 2);
+    final commit = steps.firstWhere((s) => s.contains('name: Commit original signed AAB to internal'));
+    expect(commit, contains('PROFILE_ARGS+=(--profile preview-internal --upload-mapping)'));
+    expect(commit, contains(r'python3 tool/recover_staging_internal.py "${PROFILE_ARGS[@]}"'));
   });
 
   test('outside the listed branches the check fails with the plain sentence (exit 1)', () async {
