@@ -8,10 +8,44 @@ import 'package:safetyreport/widgets/community_account_card.dart'
     show communityAuthNavigatorKey;
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/services/sync_engine.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('stored sync_busy only says syncing while the engine is active', (
+    tester,
+  ) async {
+    SyncEngine.setRunningForTest(false);
+    addTearDown(() => SyncEngine.setRunningForTest(false));
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: CommunityUploadPanel(
+            data: CommunityPanelData(
+              clientMode: false,
+              rawBackfill: {'state': 'paused', 'reason': 'sync_busy'},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(ExpansionTile));
+    await tester.pumpAndSettle();
+
+    const live = '동기화 중이라 잠시 기다려요';
+    const paused = '신고 내용 확인을 잠시 멈췄어요';
+    expect(find.text(live), findsNothing);
+    expect(find.text(paused), findsNWidgets(2));
+    SyncEngine.setRunningForTest(true);
+    await tester.pump();
+    expect(find.text(live), findsNWidgets(2));
+    SyncEngine.setRunningForTest(false);
+    await tester.pump();
+    expect(find.text(live), findsNothing);
+    expect(find.text(paused), findsNWidgets(2));
+  });
+
   testWidgets('raw hold offers retry without enrichment task totals', (
     tester,
   ) async {

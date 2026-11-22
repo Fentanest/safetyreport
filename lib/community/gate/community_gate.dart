@@ -2012,6 +2012,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _checking = true;
       _notifyIfChanged();
     }
+    var lastCompleted = GateRefreshCheckpoint.personal;
     try {
       await _loadWriterSuperseded();
       _assertCurrent(authGen, checkedMode);
@@ -2065,6 +2066,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // 206 요청·공유 worker 예약·native 제어 시작 금지. 여기까지는 HTTP 0이다.
       // 판정을 읽지 못하면(unknown) 묻지 않고 다음 확인에 맡긴다.
       // 연동 안 함으로 바꾸지 않는다(P2-5).
+      lastCompleted = GateRefreshCheckpoint.session;
       final mayQuery = await mayQuerySharingResult();
       if (mayQuery == MayQueryResult.unknown) {
         await _cloudUnavailable(authGen, checkedMode);
@@ -2094,6 +2096,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.sharingSelection;
       final firstToken = await _auth.getAccessToken();
       if (firstToken == null || firstToken.isEmpty) {
         // 이번 확인의 갱신이 방금 invalid grant 로 끝났으면 물어볼 칸이 지금 생겼다.
@@ -2122,6 +2125,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.token;
       var token = firstToken;
       final storedConnection = await _readStoredConnection();
       final ownership = currentStore == null
@@ -2136,6 +2140,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           ? null
           : AccessEvidence(currentStore, await SharedPreferences.getInstance());
       final accessAttempt = await evidence?.begin();
+      lastCompleted = GateRefreshCheckpoint.localEvidence;
       late final CommunityAccountStatus status;
       Future<CommunityAccountStatus> readStatus(String accessToken) =>
           _client().status(
@@ -2209,6 +2214,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.status;
       if (!isCurrentResponse(
         {'generation': authGen, 'mode': checkedMode, 'user_id': null},
         {
@@ -2296,6 +2302,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.policy;
       _verifiedAt = DateTime.now();
       _invalidated = false;
       _notice = null;
@@ -2427,6 +2434,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // Client에는 공식 로그인 설정이 없다. 연결된 PC가 자기 설정과 대조한다.
       var recoveredOutbox = 0;
       if (isWriter) {
+        lastCompleted = GateRefreshCheckpoint.consent;
         final officialId = await _officialAccountId?.call();
         _assertCurrent(authGen, checkedMode);
         if (officialId != null &&
@@ -2468,6 +2476,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           _notifyIfChanged();
           return _state;
         }
+        lastCompleted = GateRefreshCheckpoint.owner;
         // 연결만 일시 실패하면 자료는 계속 쓴다. 빈 주인의 기록은 연결 성공까지 기다린다.
         final blocked = await _ensureWriterConnection(
           status,
@@ -2476,6 +2485,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           checkedMode,
         );
         _writerConnectionFailure = blocked;
+        lastCompleted = GateRefreshCheckpoint.writer;
         if (blocked == null) {
           _assertCurrent(authGen, checkedMode);
           if (owner == 'empty') {
@@ -2539,6 +2549,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.context;
       _localAllowed = false;
       if (accessAttempt != null &&
           !await evidence!.attemptCurrent(accessAttempt)) {
@@ -2598,9 +2609,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
       }
+      lastCompleted = GateRefreshCheckpoint.accessEvidence;
       if (currentStore != null) await ConsentHistory(currentStore).clearCapture();
       _apply(next);
       _passedMode = checkedMode;
+      lastCompleted = GateRefreshCheckpoint.state;
       if (_writerSuperseded) {
         await persistForBackground();
         await UserActionNotifier.setWriterSuperseded(true);
@@ -2634,7 +2647,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // An unexpected failure used to escape refreshNow and leave the previous (often initial) state on
       // screen: the retry button looked dead and the generic "server" text stayed although the server
       // answered (2026-11-08 fold). A passed gate is not closed by this; a blocked one says what failed.
-      RuntimeDiagnostics.localDb('gate_refresh', e);
+      RuntimeDiagnostics.localDb('gate_refresh', e, lastCompleted: lastCompleted);
       if (!_state.canEnter) {
         _apply(
           GateState(

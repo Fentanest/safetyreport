@@ -1,4 +1,5 @@
 import '../v3/normal_due.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
 import '../sharing/sharing_status.dart';
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
@@ -690,7 +691,18 @@ class CommunityUploader {
   /// 업로드 1회 실행. 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다. 합류한 호출이 manual/midnight/recovery/reshare 면
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
-    if (!await sharing.isSharingActive()) {
+    final bool active;
+    try {
+      active = await sharing.isSharingActive();
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
+      rethrow;
+    }
+    if (!active) {
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.sharingActive,
+        code: 'sharing_not_allowed',
+      );
       return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
     }
     final arrived = _runSeq; // 내가 도착하기 전까지 시작된 실행 수
@@ -768,6 +780,10 @@ class CommunityUploader {
         isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
       );
       if (!acquired) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: 'busy_other_run',
+        );
         result = UploadRunResult(
           runId: runId,
           result: 'busy_other_run',
@@ -815,7 +831,8 @@ class CommunityUploader {
           } catch (_) {}
         }
       }
-    } catch (_) {
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.preflight, error: error);
       result = UploadRunResult(
         runId: runId,
         result: 'failed',
@@ -1161,8 +1178,15 @@ ORDER BY rl.source_report_id
     // P2-B: gate·context 확정 뒤 resolve를 시도하기 전까지는 null이다.
     // resolve를 시도했는데 keyed가 아니면 결과 코드에 표시한다.
     bool? resolvedKeyed;
+    var preflight = true;
 
     Future<UploadRunResult> finish(String result) async {
+      if (preflight) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: state.errorCode ?? result,
+        );
+      }
       final out = UploadRunResult(
         runId: runId,
         result: result,
@@ -1182,6 +1206,7 @@ ORDER BY rl.source_report_id
 
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       state.errorCode = 'client_mode'; // 폰이 writer 가 아니다(Client·데모) — 기록하지 않는다
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.preflight, code: 'client_mode');
       return UploadRunResult(
         runId: runId,
         result: 'blocked_gate',
@@ -1300,10 +1325,12 @@ ORDER BY rl.source_report_id
     )) {
       return finish('busy_other_run');
     }
+    preflight = false;
     V3Activation activation;
     try {
       activation = await _resolveV3Activation(ctx);
     } on V3Failure catch (e) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: e);
       // Sticky-active but unusable advertisement (D23): retry, never legacy.
       state.errorCode = e.code;
       if (e.code == 'writer_superseded') {
@@ -1318,6 +1345,10 @@ ORDER BY rl.source_report_id
         gate is BackgroundUploadGateCheck &&
         !await (gate as BackgroundUploadGateCheck).permitsV3()) {
       state.errorCode = 'fresh_status_required';
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.v3Admission,
+        code: 'fresh_status_required',
+      );
       return finish('cooldown');
     }
     if (activation == V3Activation.v3) {
@@ -1335,6 +1366,10 @@ ORDER BY rl.source_report_id
           if (!snapshot.matches(
               owner: liveOwner, context: liveCtx, local: liveLocal)) {
             state.errorCode = 'context_mismatch';
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.v3Admission,
+              code: 'context_mismatch',
+            );
             return await finish('blocked_gate');
           }
         } catch (_) {}
@@ -1377,6 +1412,10 @@ ORDER BY rl.source_report_id
         );
         if (!entered) {
           state.errorCode = 'context_mismatch';
+          RuntimeDiagnostics.uploadStall(
+            UploadStallPhase.v3Admission,
+            code: 'context_mismatch',
+          );
           return await finish('blocked_gate');
         }
       }
@@ -1388,12 +1427,27 @@ ORDER BY rl.source_report_id
           outcome = await runtimeHook(
               ctx, trigger, owner, runId, runSnapshot);
         } else {
-          runtime = await V3AppRuntime.open(sharing:sharing,participation:participation);
+          try {
+            runtime = await V3AppRuntime.open(
+              sharing: sharing,
+              participation: participation,
+            );
+          } catch (error) {
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.v3Admission,
+              error: error,
+            );
+            rethrow;
+          }
           // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
           // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
           if (pinned != null &&
               (runtime.identity.owner != pinned.owner ||
                   runtime.identity.loginEpoch != pinned.loginEpoch)) {
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.v3Admission,
+              code: 'context_mismatch',
+            );
             throw const V3Failure('context_mismatch', retryable: false);
           }
           outcome = await runtime.upload(

@@ -12,6 +12,8 @@ import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
 import '../community/raw_backfill_runtime.dart';
+import '../services/standalone_auto_sync_service.dart';
+import '../services/sync_engine.dart';
 // 지도 탭 공유 업로드 패널 (plan-final §8.4).
 //
 // PC 와 같은 문구·상태. 필터 바 아래 접이식 카드로 두고 지도 컨트롤·FAB 과
@@ -534,6 +536,11 @@ String runMessage(String result) {
 
 /// 접이식 카드 본체. 라이트·다크 대응, 스크린리더 라벨·live region.
 class CommunityUploadPanel extends StatelessWidget {
+  static final _syncActivity = Listenable.merge([
+    SyncEngine.runStateChanges,
+    StandaloneAutoSyncService.runningListenable,
+  ]);
+
   const CommunityUploadPanel({
     super.key,
     required this.data,
@@ -558,12 +565,23 @@ class CommunityUploadPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!data.clientMode) const WriterReconnectNotice(),
-        _panel(context, cs),
+        ListenableBuilder(
+          listenable: _syncActivity,
+          builder: (context, _) => _panel(
+            context,
+            cs,
+            syncing: SyncEngine.isRunning || StandaloneAutoSyncService.isRunning,
+          ),
+        ),
       ],
     );
   }
 
-  Widget _panel(BuildContext context, ColorScheme cs) {
+  Widget _panel(
+    BuildContext context,
+    ColorScheme cs, {
+    required bool syncing,
+  }) {
     return Semantics(
       label: '공유 상태',
       child: Card(
@@ -575,7 +593,7 @@ class CommunityUploadPanel extends StatelessWidget {
             _summaryTitle(),
             semanticsLabel: '공유, ${_summaryTitle()}',
           ),
-          subtitle: data.clientMode ? null : Text(_summarySubtitle()),
+          subtitle: data.clientMode ? null : Text(_summarySubtitle(syncing: syncing)),
           children: [
             Semantics(
               liveRegion: true,
@@ -585,7 +603,7 @@ class CommunityUploadPanel extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    ..._detailLines().map(
+                    ..._detailLines(syncing: syncing).map(
                       (line) => Padding(
                         padding: const EdgeInsets.only(bottom: 4),
                         child: Text(
@@ -646,7 +664,7 @@ class CommunityUploadPanel extends StatelessWidget {
 
   String _summaryTitle() => data.clientMode ? '공유(서버)' : '공유 상태';
 
-  String _summarySubtitle() {
+  String _summarySubtitle({required bool syncing}) {
     if (data.error != null) return '공유 상태를 불러오지 못했어요';
     if (!data.countsAreReports) {
       return running ? '신고를 보내고 있어요' : '공유할 신고는 보낼 때 확인해요';
@@ -655,13 +673,13 @@ class CommunityUploadPanel extends StatelessWidget {
     if (_needsCheck > 0 || data.unreadSources > 0) return '확인이 필요한 신고가 있어요';
     if (data.controlState == 'cooling_down') return '서버가 잠시 요청을 받지 못해 기다려요';
     if (running) return '신고를 보내고 있어요';
-    final progress = rawBackfillProgress(data.rawBackfill ?? const {});
+    final progress = rawBackfillProgress(data.rawBackfill ?? const {}, syncing: syncing);
     if (progress.isNotEmpty) return progress;
     if (data.pending > 0) return '보내기 대기 ${data.pending}건';
     return '보내기 대기 없음';
   }
 
-  List<String> _detailLines() {
+  List<String> _detailLines({required bool syncing}) {
     if (data.error != null) return ['공유 상태를 불러오지 못했어요. 잠시 뒤 다시 확인해 주세요.'];
     if (data.clientMode) {
       return [
@@ -678,7 +696,7 @@ class CommunityUploadPanel extends StatelessWidget {
           '마지막 저장 확인: ${kstLabel(data.lastCentralAckAt)} (한국 시간)',
       ];
     }
-    final progress = rawBackfillProgress(data.rawBackfill ?? const {});
+    final progress = rawBackfillProgress(data.rawBackfill ?? const {}, syncing: syncing);
     return [
       '보내기 대기 ${data.pending}건',
       if (progress.isNotEmpty) progress,
@@ -698,7 +716,10 @@ class CommunityUploadPanel extends StatelessWidget {
 
 /// These numbers describe reports within one active run, never enrichment tasks
 /// or all shared reports. Completed runs and receipt-time map status stay hidden.
-String rawBackfillProgress(Map<String, dynamic> marker) {
+String rawBackfillProgress(
+  Map<String, dynamic> marker, {
+  bool syncing = false,
+}) {
   final stats = marker['stats'] as Map? ?? {};
   final holds = stats['holds'] as int? ?? 0;
   switch (marker['state']) {
@@ -712,7 +733,7 @@ String rawBackfillProgress(Map<String, dynamic> marker) {
     case 'holds' || 'paused' || 'failed' when holds > 0:
       return '신고 내용 $holds건을 보내지 못했어요';
     case 'paused' when marker['reason'] == 'sync_busy':
-      return '동기화 중이라 잠시 기다려요';
+      return syncing ? '동기화 중이라 잠시 기다려요' : '신고 내용 확인을 잠시 멈췄어요';
     case 'paused' when marker['reason'] == 'maintenance':
       return '서버를 점검 중이에요';
     case 'paused' when marker['reason'] == 'official_login_required':

@@ -82,6 +82,24 @@ class NormalProductAuthority {
   bool _ended = false;
   bool _atomicPending = false;
 
+  static V3Failure _admissionBusy() {
+    const error = V3Failure('normal_admission_busy', retryable: true);
+    RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+    return error;
+  }
+
+  static Future<T> _participatingSql<T>(
+    SyncSqlParticipation participation,
+    Future<T> Function() sql,
+  ) async {
+    try {
+      return await participation.runSql(sql);
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sqlParticipation, error: error);
+      rethrow;
+    }
+  }
+
   static Future<T> run<T>({
     required CommunityStore store,
     required String owner,
@@ -94,10 +112,19 @@ class NormalProductAuthority {
     // A caller cannot inherit an ambient collector zone as authority. Only the
     // original opaque SQL participant can join it, without retaining HTTP.
     if (participation == null && SyncOperationAdmission.ownsCurrentSync) {
-      throw const V3Failure('normal_admission_busy', retryable: true);
+      throw _admissionBusy();
     }
-    if (!await isSharingActive()) {
-      throw const V3Failure('sharing_not_allowed', retryable: false);
+    final bool active;
+    try {
+      active = await isSharingActive();
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
+      rethrow;
+    }
+    if (!active) {
+      const error = V3Failure('sharing_not_allowed', retryable: false);
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
+      throw error;
     }
     Future<_NormalOperation> capture() => store.db.transaction((tx) async {
       await participation?.requireInTx(tx);
@@ -106,29 +133,46 @@ class NormalProductAuthority {
       return original;
     });
     // Stale participant errors propagate. Never fall back to a new admission.
-    final operation = participation == null
-        ? await SyncOperationAdmission.run<_NormalOperation?>(
-            capture,
-            null,
-            openStore: () async => store,
-          )
-        : await participation.runSql(capture);
+    final _NormalOperation? acquiredOperation;
+    if (participation == null) {
+      try {
+        acquiredOperation = await SyncOperationAdmission.run<_NormalOperation?>(
+          capture,
+          null,
+          openStore: () async => store,
+        );
+      } catch (error) {
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+        rethrow;
+      }
+    } else {
+      acquiredOperation = await _participatingSql(participation, capture);
+    }
+    final operation = acquiredOperation;
     if (operation == null) {
-      throw const V3Failure('normal_admission_busy', retryable: true);
+      throw _admissionBusy();
     }
     void requireParticipant() {
       if (participation != null && !participation.isLive) {
-        throw StateError('sync_participation_ended');
+        final error = StateError('sync_participation_ended');
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.sqlParticipation, error: error);
+        throw error;
       }
     }
 
     Future<T> entered(AuthExecutionContext execution) async {
       final fence = AuthCommitFence(store: store, dbUuid: operation.dbUuid);
-      final ticket = await fence.captureTicket(
-        readSession: readSession,
-        execution: execution,
-      );
-      await operation.requireCurrent(fence, ticket, store.db);
+      final AuthTicket ticket;
+      try {
+        ticket = await fence.captureTicket(
+          readSession: readSession,
+          execution: execution,
+        );
+        await operation.requireCurrent(fence, ticket, store.db);
+      } catch (error) {
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+        rethrow;
+      }
       requireParticipant();
       final authority = NormalProductAuthority._(
         store,
@@ -145,16 +189,27 @@ class NormalProductAuthority {
       }
     }
 
-    return SyncOperationAdmission.runDetached(() {
+    return SyncOperationAdmission.runDetached(() async {
       requireParticipant();
       // Detach only the sync-owner key. Keep the uploader's actual unit zone.
       final existing = AuthExecutionContext.current;
       if (existing != null) return entered(existing);
-      final provider = AuthCommitFenceBindings.businessUnits;
-      if (provider == null) {
-        throw const V3Failure('native_execution_unavailable', retryable: true);
+      var enteredUnit = false;
+      try {
+        final provider = AuthCommitFenceBindings.businessUnits;
+        if (provider == null) {
+          throw const V3Failure('native_execution_unavailable', retryable: true);
+        }
+        return await provider.withUnit(operation.dbUuid, (execution) {
+          enteredUnit = true;
+          return entered(execution);
+        });
+      } catch (error) {
+        if (!enteredUnit) {
+          RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+        }
+        rethrow;
       }
-      return provider.withUnit(operation.dbUuid, entered);
     });
   }
 
@@ -163,7 +218,7 @@ class NormalProductAuthority {
     if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
     if (_atomicPending ||
         (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
-      throw const V3Failure('normal_admission_busy', retryable: true);
+      throw _admissionBusy();
     }
     _atomicPending = true;
     debugAtomics++;
@@ -174,12 +229,12 @@ class NormalProductAuthority {
       // renews and releases no lease of its own.
       if (_participation == null) {
         if (SyncOperationAdmission.hasOwner) {
-          throw const V3Failure('normal_admission_busy', retryable: true);
+          throw _admissionBusy();
         }
         final lease = await store.leaseRow('personal_sync');
         if (lease != null &&
             (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
-          throw const V3Failure('normal_admission_busy', retryable: true);
+          throw _admissionBusy();
         }
       }
       await FenceFacts.window(
@@ -246,9 +301,9 @@ class NormalProductAuthority {
               null,
               openStore: () async => store,
             )
-          : await _participation.runSql(write);
+          : await _participatingSql(_participation, write);
       if (result == null) {
-        throw const V3Failure('normal_admission_busy', retryable: true);
+        throw _admissionBusy();
       }
       return result.value;
     } finally {
@@ -268,19 +323,19 @@ class NormalProductAuthority {
     if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
     if (_atomicPending ||
         (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
-      throw const V3Failure('normal_admission_busy', retryable: true);
+      throw _admissionBusy();
     }
     _atomicPending = true;
     debugVerifies++;
     try {
       if (_participation == null) {
         if (SyncOperationAdmission.hasOwner) {
-          throw const V3Failure('normal_admission_busy', retryable: true);
+          throw _admissionBusy();
         }
         final lease = await store.leaseRow('personal_sync');
         if (lease != null &&
             (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
-          throw const V3Failure('normal_admission_busy', retryable: true);
+          throw _admissionBusy();
         }
       }
       await FenceFacts.window(
@@ -318,7 +373,7 @@ class NormalProductAuthority {
 
       return _participation == null
           ? await read0()
-          : await _participation.runSql(read0);
+          : await _participatingSql(_participation, read0);
     } finally {
       _atomicPending = false;
     }

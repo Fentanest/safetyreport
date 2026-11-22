@@ -186,6 +186,26 @@ void main() {
     expect((await gate.refreshNow()).canEnter, isTrue);
   });
 
+  test('refresh keeps a passed gate and logs a non-DB failure by checkpoint', () async {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    var fail = false;
+    final gate = makeGate(
+      officialAccountId: () async {
+        if (fail) throw const FormatException('private-account-canary@example.invalid');
+        return 'User@Example.com';
+      },
+    );
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    fail = true;
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    final diag = lines.singleWhere((line) => line.contains('"step":"gate_refresh"'));
+    expect(diag, contains('"last_completed":"consent"'));
+    expect(diag, contains('"error_type":"FormatException"'));
+    expect(diag, isNot(contains('private-account-canary')));
+  });
+
   test('a busy personal DB says so (not a server problem), logs who holds it, and one retry recovers', () async {
     final lines = <String>[];
     RuntimeDiagnostics.sink = lines.add;

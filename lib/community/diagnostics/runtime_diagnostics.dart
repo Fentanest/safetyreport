@@ -12,6 +12,11 @@ import 'package:flutter/services.dart'
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
 import '../creation_scope_record.dart' show CreationScopeException;
+import '../attestation/handshake.dart' show AttestationExchangeFailure;
+import '../auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../campaign/control/control_channel.dart' show ControlError;
+import '../campaign/control/control_v2_transport.dart'
+    show ControlV2NativeError, ControlV2Wait;
 
 enum RuntimeDiagEvent {
   authTransition,
@@ -25,6 +30,7 @@ enum RuntimeDiagEvent {
   channel,
   backgroundCheck,
   shareStart,
+  uploadStall,
 }
 
 enum RuntimeDiagStage {
@@ -46,6 +52,32 @@ enum RuntimeDiagStage {
   call,
   reply,
   error,
+}
+
+enum GateRefreshCheckpoint {
+  personal,
+  session,
+  sharingSelection,
+  token,
+  localEvidence,
+  status,
+  policy,
+  consent,
+  owner,
+  writer,
+  context,
+  accessEvidence,
+  state,
+}
+
+enum UploadStallPhase {
+  sharingActive,
+  jobRecovery,
+  manifest,
+  preflight,
+  v3Admission,
+  sqlParticipation,
+  nativeEntry,
 }
 
 enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
@@ -407,6 +439,90 @@ class RuntimeDiagnostics {
   static String? knownShareStartCode(String? code) =>
       _codes.contains(code) ? code : null;
 
+  static const _stallCodes = {
+    ..._codes,
+    'unexpected',
+    'internal',
+    'client_mode',
+    'needs_auth',
+    'needs_consent',
+    'busy_other_run',
+    'deletion_cleanup_pending',
+    'gate_not_fresh',
+    'writer_epoch_missing',
+    'fresh_status_required',
+    'context_mismatch',
+    'capability_unavailable',
+    'normal_admission_busy',
+    'normal_admission_unavailable',
+    'native_execution_unavailable',
+    'driver_StorageWait',
+    'driver_Busy',
+    'driver_Stopped',
+    'unit_StorageWait',
+    'unit_Busy',
+    'unit_Stopped',
+    'root_broker_unavailable',
+    'sync_participation_ended',
+    'sync_participation_scope_changed',
+    'manifest_busy_upload_lease',
+    'manifest_no_context',
+    'manifest_no_token',
+    'manifest_paused',
+    'manifest_auth',
+    'manifest_consent_required',
+    'manifest_writer_required',
+    'manifest_rate_limited',
+    'manifest_server_error',
+    'manifest_network',
+    'manifest_invalid_response',
+  };
+  static final _stallPhases = UploadStallPhase.values.map((p) => p.name).toSet();
+  static final _stallClock = Stopwatch()..start();
+  static final _lastStall = <(UploadStallPhase, String), int>{};
+
+  static String? _closedErrorCode(Object? error) {
+    final code = switch (error) {
+      AuthFenceWait(:final code) => code,
+      ControlError(:final code) => code,
+      ControlV2NativeError(:final code) => code,
+      ControlV2Wait(:final reason) => reason,
+      AttestationExchangeFailure(:final code) => code,
+      StateError(message: final String message)
+          when message == 'sync_participation_ended' ||
+              message == 'sync_participation_scope_changed' => message,
+      _ => null,
+    };
+    return _stallCodes.contains(code) ? code : null;
+  }
+
+  /// Observe one reason per phase at the upload controller's 30s back-off floor.
+  /// Repeated wake requests must not turn a stalled upload into a logcat loop.
+  static void uploadStall(
+    UploadStallPhase phase, {
+    String? code,
+    Object? error,
+  }) {
+    if (!enabled) return;
+    final reason = _stallCodes.contains(code)
+        ? code!
+        : _closedErrorCode(error) ?? (error == null ? 'blocked' : 'unexpected');
+    final key = (phase, reason);
+    final now = _stallClock.elapsedMilliseconds;
+    final last = _lastStall[key];
+    if (last != null && now - last < 30000) return;
+    _lastStall[key] = now;
+    emit(
+      RuntimeDiagEvent.uploadStall,
+      RuntimeDiagStage.error,
+      phase: phase.name,
+      code: reason,
+      error: error,
+    );
+  }
+
+  static final _typeName = RegExp(r'^[A-Za-z_][A-Za-z_0-9]{0,95}$');
+
   static String _ref(String value) =>
       'h:${sha256.convert(utf8.encode(value)).toString().substring(0, 16)}';
 
@@ -485,10 +601,18 @@ class RuntimeDiagnostics {
       value(
         'code',
         code,
-        isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
+        event == RuntimeDiagEvent.uploadStall
+            ? _stallCodes
+            : isIosApp
+            ? {..._codes, 'native_Unsupported'}
+            : _codes,
       );
       value('target', target, _codes);
-      value('phase', phase, _codes);
+      value(
+        'phase',
+        phase,
+        event == RuntimeDiagEvent.uploadStall ? _stallPhases : _codes,
+      );
       value('unit', unit, _units);
       value('method', method, _methods);
       ref('op', operation);
@@ -557,7 +681,11 @@ class RuntimeDiagnostics {
   /// Names the step, the refused native lease call/range and who holds leases
   /// (kind x this engine / another live engine / destroyed engine, counts and
   /// max age in seconds). No path, id, SQL or message text is logged.
-  static void localDb(String step, Object error) {
+  static void localDb(
+    String step,
+    Object error, {
+    GateRefreshCheckpoint? lastCompleted,
+  }) {
     if (!enabled) return;
     try {
       final record = <String, Object>{
@@ -570,6 +698,13 @@ class RuntimeDiagnostics {
         'step': _localDbSteps.contains(step) ? step : 'other',
         'error': error is DatabaseStorageBusy ? 'busy' : _error(error),
       };
+      if (lastCompleted != null) {
+        record['last_completed'] = lastCompleted.name;
+        final type = error.runtimeType.toString();
+        record['error_type'] = _typeName.hasMatch(type) ? type : 'other';
+        final code = _closedErrorCode(error);
+        if (code != null) record['code'] = code;
+      }
       final detail = error is DatabaseStorageBusy ? error.detail : null;
       if (detail != null) {
         final method = detail['method'];

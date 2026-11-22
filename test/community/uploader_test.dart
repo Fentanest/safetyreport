@@ -12,6 +12,7 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/capture/reshare.dart';
 import 'package:safetyreport/community/capture/server_completed.dart';
@@ -683,6 +684,9 @@ void main() {
     });
 
     test('Client 모드에서는 어떤 업로드도 하지 않는다', () async {
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
       await capture(
         adapter('수용'),
         scope: await UploadScope.read(projectNamespace: kNs, store: store),
@@ -704,6 +708,9 @@ void main() {
       );
       final result = await u.requestCommunityUpload('manual');
       expect(calls, equals(0));
+      final stall = lines.singleWhere((line) => line.contains('"event":"uploadStall"'));
+      expect(stall, contains('"phase":"preflight"'));
+      expect(stall, contains('"code":"client_mode"'));
       expect(
         (result.result, result.errorCode),
         ('blocked_gate', 'client_mode'),

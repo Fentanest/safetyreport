@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
@@ -283,7 +284,49 @@ void main() {
       expect(sequence, 0);
     },
   );
+  List<String> captureStalls() {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    return lines;
+  }
+
+  void expectStall(List<String> lines, String phase, String code) {
+    expect(
+      lines.where(
+        (line) => line.contains('"event":"uploadStall"') &&
+            line.contains('"phase":"$phase"') && line.contains('"code":"$code"'),
+      ),
+      hasLength(1),
+    );
+  }
+
+  test('an independent attempt reports V3 admission busy before HTTP', () async {
+    final lines = captureStalls();
+    await f.store.acquireLease('personal_sync', 'active-owner', const Duration(minutes: 5));
+    await expectLater(
+      upload(runtime()),
+      throwsA(isA<V3Failure>().having((e) => e.code, 'code', 'normal_admission_busy')),
+    );
+    expectStall(lines, 'v3Admission', 'normal_admission_busy');
+    expect(actual, 0);
+  });
+
+  test('a stale collector permit reports SQL participation before HTTP', () async {
+    final lines = captureStalls();
+    final permit = await SyncOperationAdmission.runPersonal(
+      () async => SyncOperationAdmission.issueSqlParticipation(),
+      null,
+      openStore: () async => f.store,
+    );
+    expect(permit, isNotNull);
+    await expectLater(upload(runtime(participation: permit!)), throwsStateError);
+    expectStall(lines, 'sqlParticipation', 'sync_participation_ended');
+    expect(actual, 0);
+  });
+
   test('missing native provider fails closed before session or HTTP', () async {
+    final lines = captureStalls();
     AuthCommitFenceBindings.businessUnits = null;
     await expectLater(
       upload(runtime()),
@@ -295,6 +338,7 @@ void main() {
         ),
       ),
     );
+    expectStall(lines, 'nativeEntry', 'native_execution_unavailable');
     expect(actual, 0);
     expect(sequence, 0);
   });
@@ -503,7 +547,8 @@ void main() {
     if (before == null) return; // runAsync already reported the exception.
     await pumpPanel(tester, before);
     expect(find.text('보내기 대기 1건'), findsOneWidget);
-    expect(find.text('동기화 중이라 잠시 기다려요'), findsWidgets);
+    expect(find.text('동기화 중이라 잠시 기다려요'), findsNothing);
+    expect(find.text('신고 내용 확인을 잠시 멈췄어요'), findsWidgets);
     expect(find.textContaining('마지막 저장 확인'), findsNothing);
 
     final after = await tester.runAsync(() async {

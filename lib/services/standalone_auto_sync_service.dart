@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/sharing/sharing_status.dart';
 import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
@@ -207,8 +208,9 @@ class SingleSyncSummary {
 class StandaloneAutoSyncService {
   // 한두 건의 항목 오류는 넘기되, 전체 장애 때 큐 전체에 요청을 보내지 않는다.
   static const _maxConsecutiveItemFailures = 3;
-  static bool _running = false;
-  static bool get isRunning => _running;
+  static final _running = ValueNotifier(false);
+  static bool get isRunning => _running.value;
+  static ValueListenable<bool> get runningListenable => _running;
 
   /// Pending 큐 read — `StandalonePendingQueueStore.read` 의 호환 alias.
   /// 외부 호출자가 줄어들면 제거 예정.
@@ -472,7 +474,7 @@ class StandaloneAutoSyncService {
     required LocalCaptureJudge sharing,
   }) async {
     final deadline = DateTime.now().add(const Duration(minutes: 6));
-    if (_running || SyncEngine.isRunning) return false;
+    if (isRunning || SyncEngine.isRunning) return false;
     // DB 최적화가 실제로 신고를 처리하는 동안만 뒤로 미룬다(명세 7-3).
     // (소유권을 잡기 전 drainIfPending() 에서 이미 판단했다. 여기서 한 번 더 막아 경합에 대비한다.)
     // 별도 엔진에서는 메모리 상태가 보이지 않으므로 영속 표시도 본다(명세 7-4).
@@ -488,7 +490,7 @@ class StandaloneAutoSyncService {
       return false;
     }
     SyncEngine.beginOperation();
-    _running = true;
+    _running.value = true;
     _singleFetchChanges = [];
     bool didAnyWork = false;
     bool completedAll = false;
@@ -713,7 +715,7 @@ class StandaloneAutoSyncService {
       _lastRunStopped =
           SyncEngine.stopRequested ||
           (backgroundWorker && DateTime.now().isAfter(deadline));
-      _running = false;
+      _running.value = false;
       // CrawlScreen 의 'sync 진행 중' 인디케이터 해제 신호.
       // (개별 fetch 는 SyncEngine.start() 를 거치지 않으므로 done 이벤트가 자동 emit 안 됨.)
       if (didAnyWork) {

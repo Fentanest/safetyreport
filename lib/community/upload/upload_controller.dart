@@ -1,4 +1,5 @@
 import '../manifest_result.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 // 앱 isolate 의 업로드 제어기(UC-1 §2 모바일). PC `community_uploader.start_background` 의 대응.
 //
 // - wake(trigger): 수집 완료·앱 복귀가 부른다. 실행 중이면 "다시 실행" 표시만 남기고(가장 넓은 트리거 하나), 끝난 뒤 한 번 더 돈다
@@ -127,9 +128,16 @@ class CommunityUploadController {
       while (_pending != null && _build != null) {
         final trigger = _pending!;
         _pending = null; // 실행 시작 때 지운다 — 실행 중 새 wake 는 다음 반복이 처리
+        UploadStallPhase? phase = UploadStallPhase.sharingActive;
         try {
           final sharing = _sharing;
           if (sharing == null || !await sharing.isSharingActive()) {
+            RuntimeDiagnostics.uploadStall(
+              phase,
+              code: sharing == null
+                  ? 'sharing_status_unavailable'
+                  : 'sharing_not_allowed',
+            );
             _pending = null;
             _pendingParticipation = null;
             return;
@@ -137,6 +145,7 @@ class CommunityUploadController {
           if (_build == null) {
             return; // stop/rewire may have happened during permission wait
           }
+          phase = UploadStallPhase.preflight;
           final participation = _pendingParticipation;
           _pendingParticipation = null;
           // Explicitly bound attempts do not silently adopt another owner.
@@ -148,12 +157,15 @@ class CommunityUploadController {
           uploader = buildParticipating == null
               ? await _build!()
               : await buildParticipating(participation);
+          phase = UploadStallPhase.jobRecovery;
           await _recoverSharingJobs
               ?.call(); // must return without awaiting Government collection
+          phase = UploadStallPhase.manifest;
           final prepare = _prepareSharing;
           if (prepare != null) {
             final prepared = await prepare();
             if (!prepared.isOk) {
+              RuntimeDiagnostics.uploadStall(phase, code: prepared.jobError);
               result = UploadRunResult(
                 runId: '',
                 result: prepared.retryable ? 'cooldown' : 'blocked_gate',
@@ -168,8 +180,10 @@ class CommunityUploadController {
             }
           }
           if (_build == null) return;
+          phase = null; // CommunityUploader records its own admission failures.
           result = await uploader.requestCommunityUpload(trigger);
         } catch (error, stack) {
+          if (phase != null) RuntimeDiagnostics.uploadStall(phase, error: error);
           final report = onFailure;
           if (report != null) {
             report(error, stack);
