@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 import staging_internal_policy as policy
-from recover_staging_internal import artifact, mapping_path
+from recover_staging_internal import artifact, mapping_path, source_verified
 
 
 class ArtifactGuards(unittest.TestCase):
@@ -126,6 +126,27 @@ class UploadPolicy(unittest.TestCase):
         self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref', 'refs/heads/main']), 1)
         self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref',
                                       'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
+
+class SourceRunVerification(unittest.TestCase):
+    def test_own_verify_or_validated_reuse_only(self):
+        ok = 'success'
+        self.assertTrue(source_verified({'build-aab': ok, 'verify / verify': ok, 'validate-verify-reuse': 'skipped'}))
+        self.assertTrue(source_verified({'build-aab': ok, 'verify / verify': ok}))
+        self.assertTrue(source_verified({'build-aab': ok, 'verify': 'skipped', 'verify / verify': 'skipped',
+                                         'validate-verify-reuse': ok}))
+        self.assertTrue(source_verified({'build-aab': ok, 'verify': 'skipped', 'validate-verify-reuse': ok}))
+        for jobs in [
+            {'build-aab': ok, 'verify / verify': 'skipped', 'validate-verify-reuse': 'skipped'},
+            {'build-aab': ok},
+            {'build-aab': ok, 'verify / verify': 'failure', 'validate-verify-reuse': ok},
+            {'build-aab': ok, 'verify / verify': ok, 'validate-verify-reuse': 'failure'},
+            {'build-aab': ok, 'verify / verify': 'cancelled', 'validate-verify-reuse': 'skipped'},
+            {'build-aab': ok, 'verify / verify': 'skipped', 'validate-verify-reuse': 'failure'},
+            {'build-aab': 'failure', 'verify / verify': ok},
+            {'build-aab': 'skipped', 'validate-verify-reuse': ok},
+        ]:
+            self.assertFalse(source_verified(jobs), jobs)
+
 
 if __name__ == '__main__':
     unittest.main()

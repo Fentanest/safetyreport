@@ -58,6 +58,21 @@ def artifact(root, code, aab_path=None, profile='staging-internal'):
     return meta, aab, actual
 
 
+def source_verified(jobs):
+    """True only when the source run built the AAB after a passed verification.
+
+    A run verifies in exactly one of two ways: its own verify job, or validate-verify-reuse
+    accepting a completed verify.yml run of the same commit (then its own verify job is skipped).
+    Anything else, including both skipped or either failed, is not verified.
+    """
+    if jobs.get('build-aab') != 'success':
+        return False
+    own, reused = jobs.get('verify / verify'), jobs.get('validate-verify-reuse')
+    if own == 'success':
+        return reused in (None, 'skipped')
+    return own in (None, 'skipped') and reused == 'success'
+
+
 def mapping_path(root):
     files = list(root.rglob('aab/mapping.txt'))
     if len(files) != 1:
@@ -94,7 +109,7 @@ def main():
     r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}/jobs?per_page=100', headers=github, timeout=60)
     r.raise_for_status()
     jobs = {j['name']: j['conclusion'] for j in r.json()['jobs']}
-    if jobs.get('build-aab') != 'success' or jobs.get('verify / verify') != 'success':
+    if not source_verified(jobs):
         raise ValueError('source build and verification must have succeeded')
     creds = service_account.Credentials.from_service_account_info(
         json.loads(os.environ['SA_JSON']), scopes=['https://www.googleapis.com/auth/androidpublisher'])
