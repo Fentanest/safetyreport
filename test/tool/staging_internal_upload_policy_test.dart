@@ -81,8 +81,7 @@ void main() {
     // The alpha path runs for the alpha profile only (staging-internal and preview-internal never reach alpha).
     final alpha = steps[_index(steps, 'name: Upload to selected test track')];
     expect(alpha, contains("if: inputs.profile == 'alpha'"));
-    expect(alpha, contains('track: alpha'));
-    expect(steps.where((s) => s.contains('track: alpha')).length, 1);
+    expect(steps.where((s) => s.contains('uses: r0adkll/upload-google-play@')), [alpha]);
     expect(steps.where((s) => s.contains('track: production')), isEmpty);
   });
 
@@ -101,7 +100,7 @@ void main() {
     final commit = _index(steps, 'name: Commit verified preview AAB to internal');
     expect(check, lessThan(commit));
     expect(steps[commit], contains('--profile preview-internal'));
-    expect(steps[commit], isNot(contains('track: alpha')));
+    expect(steps[commit], isNot(contains('uses: r0adkll/upload-google-play@')));
     for (final name in [
       'name: Commit verified preview AAB to internal',
       'name: Preserve preview internal track and lifecycle comparison',

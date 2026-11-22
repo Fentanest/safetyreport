@@ -152,7 +152,7 @@ void main() {
       );
       expect(job('verify'), contains("inputs.profile == 'staging-internal'"));
       final validation = job('validate-verify-reuse');
-      expect(validation, contains("if: inputs.verified_run_id != ''"));
+      expect(validation, contains("inputs.verified_run_id != ''"));
       expect(validation, contains('actions: read'));
       expect(
         validation,
@@ -202,7 +202,7 @@ void main() {
     );
     expect(
       job('validate-verify-reuse'),
-      contains("if: inputs.verified_run_id != '' || inputs.verify_reuse_only"),
+      contains("(inputs.verified_run_id != '' || inputs.verify_reuse_only)"),
     );
     for (final name in [
       'verify',
@@ -213,6 +213,53 @@ void main() {
     ]) {
       expect(job(name), contains('!inputs.verify_reuse_only'), reason: name);
     }
+  });
+
+  test('alpha keeps its default track and opts into a named internal release', () {
+    final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
+    final optIn = RegExp(
+      r'^      alpha_to_internal:\n        description: .*\n        type: boolean\n        default: false$',
+      multiLine: true,
+    );
+    expect(optIn.hasMatch(workflow), isTrue, reason: 'internal upload requires explicit opt-in');
+    final upload = _steps(workflow, 'play-upload').singleWhere(
+      (step) => step.contains('Upload to selected test track'),
+    );
+    expect(upload, contains("if: inputs.profile == 'alpha'"));
+    expect(
+      upload,
+      contains(r"track: ${{ inputs.alpha_to_internal && 'internal' || 'alpha' }}"),
+    );
+    expect(
+      upload,
+      contains(r"releaseName: ${{ inputs.alpha_to_internal && format('{0} ({1}) prod-server', needs.build-aab.outputs.build_name, needs.build-aab.outputs.version_code) || '' }}"),
+    );
+    expect(upload, contains('whatsNewDirectory: whatsnew'));
+    expect(_jobLines(workflow, 'build-aab').join('\n'), isNot(contains('alpha_to_internal')));
+  });
+
+  test('alpha-to-internal rejects preview and staging before build or artifact recovery', () {
+    final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
+    String? condition(String job) => _jobCondition(_jobLines(workflow, job));
+    const invalid = "inputs.alpha_to_internal && inputs.profile != 'alpha'";
+
+    expect(condition('reject-invalid-profile'), invalid);
+    final reject = _steps(workflow, 'reject-invalid-profile').single;
+    expect(reject, contains('exit 1'));
+    expect(reject, isNot(contains('continue-on-error')));
+    expect(reject, isNot(contains('if:')));
+    expect(
+      condition('verify'),
+      "inputs.reuse_run_id == '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !($invalid)",
+    );
+    expect(
+      condition('validate-verify-reuse'),
+      "(inputs.verified_run_id != '' || inputs.verify_reuse_only) && !($invalid)",
+    );
+    expect(
+      condition('recover-internal'),
+      "(inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && inputs.reuse_run_id != '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !inputs.alpha_to_internal",
+    );
   });
 
   for (final (job, dependency, condition) in [
