@@ -56,12 +56,16 @@ class P2StartupObservationTest {
         println("progress: P2 startup child $label ($version)")
         dir.mkdirs();val facts=File(evidence,"$label-$version-facts.json");facts.delete();val log=File(evidence,"$label-$version-child.log")
         val cp=(if(version=="v275")listOf(legacy.path)+paths() else paths()).joinToString(File.pathSeparator)
-        val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m","-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
-        val child=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
-        try {
-            check(child.waitFor(60,TimeUnit.SECONDS) && child.exitValue()==0 && facts.isFile){"startup observation child failed $label/$version: ${log.readText().take(6000)}"}
-            return JSONObject(facts.readText())
-        }finally {child.destroyForcibly()}
+        // The child halts at its cut, so Robolectric's native runtime (about 200 MB) is never removed by the child
+        // itself. It goes into a folder of the child's own that is removed once the child has ended.
+        return ChildJvmTmp.use {childTmp ->
+            val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m",ChildJvmTmp.javaTmpdirArg(childTmp),"-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
+            val child=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
+            try {
+                check(child.waitFor(60,TimeUnit.SECONDS) && child.exitValue()==0 && facts.isFile){"startup observation child failed $label/$version: ${log.readText().take(6000)}"}
+                JSONObject(facts.readText())
+            }finally {child.destroyForcibly().waitFor()}
+        }
     }
     private fun compare(seed:File,name:String,legacy:File):JSONObject {
         val result=obj("case" to name,"desiredBehavior" to "NOT_SPECIFIED_CONTRACT_PENDING","initialFamily" to JSONObject().apply {seed.listFiles()?.filter {it.isFile}?.forEach {put(it.name,obj("bytes" to it.length(),"sha256" to sha(it)))}})

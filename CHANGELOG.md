@@ -1,3 +1,11 @@
+## 2026-11-22 — 끊는 시험의 자식 JVM이 /tmp에 Robolectric 폴더를 남겨 CI 디스크를 채우던 결함
+
+- 증상: CI runner 235의 `/`가 가득 찼다. `/tmp`에 `robolectric-nativeruntime*`(개당 202M)가 202개 쌓였고, `test_recovery_stage_process_cuts.py` cut 13의 자식 로그는 4096바이트에서 끊겼으며 SQLite 열기가 실패해 종료값 1이었다(ENOSPC).
+- 원인: Robolectric 4.16.1 `org.robolectric.util.TempDirectory`는 `java.io.tmpdir` 아래에 폴더를 만들고, JVM 종료 hook에서만 지운다. NATIVE SQLite의 `DefaultNativeRuntimeLoader`는 여기에 `nativeruntime`을 푼다. 시험이 cut에서 `Runtime.halt`로 끊거나 SIGKILL로 죽인 자식은 hook이 돌지 않아 `nativeruntime`·`no-test-yet`·`<시험이름>` 세 폴더를 남긴다. 실측(이 PC, 수리 전): cut 스크립트 1회에 새 폴더 60개(그중 nativeruntime 20개, 모두 끊긴 자식), `P2StartupObservationTest` 1회에 65개(nativeruntime 21개). 나머지 host 시험 15개는 0개였다.
+- 수리: 부모가 자식 JVM마다 전용 `-Djava.io.tmpdir` 폴더를 만들어 주고, 자식이 끝나면(정상·실패·시간 초과로 죽인 경우 모두) 지운다. 공용 함수는 Python `test/native/android_campaign_host/child_jvm_tmp.py`, Kotlin 시험 `ChildJvmTmp.kt`이고 같은 이름·잠금 규약을 쓴다. 부모까지 강제로 죽으면 폴더 옆의 잠금 파일이 풀린 채 남고, 다음 사용 때 그 폴더를 지운다. 적용: `test_recovery_stage_process_cuts.py`, `P2StartupObservationTest`.
+- 실패 기록(D372): 자식이 실패하면 부모가 자식 로그 전체와 fixture가 fsync로 남긴 첫 예외(`<label>.error.json`: 클래스·메시지·스택), 임시 폴더·작업 폴더의 남은 디스크, 메모리를 찍는다.
+- 시험: cut 스크립트가 자식의 `java.io.tmpdir`가 전용 폴더인지, 끊긴 자식의 nativeruntime이 그 폴더에 있었는지, 끝난 뒤 폴더와 잠금 파일이 없는지 확인한다. 전용 폴더를 빼면 첫 cut에서 실패한다. `test_child_jvm_tmp.py`는 SIGKILL 자식, 실패한 블록, 강제로 죽인 Python·Java 부모의 폴더 정리를 확인한다. 수리 뒤 cut 스크립트 20/20 PASS, 시스템 `/tmp`에 새로 남은 폴더 0개, 전용 폴더 0개.
+
 ## 2026-11-22 — 첫 지도 공유의 인증 순서
 
 - 지도와 카카오 연결 해제 안내에서 공유 설정을 열 때, 카카오 계정 후보를 유지한 채 동의문과 기기 증명을 처리한다. 서버의 동의와 정책을 대조한 뒤 공유 선택을 기록하고 기존 보호된 세션 확정을 호출한다. 후보만 있는 동안 연결 등록과 전송을 시작하지 않는다.

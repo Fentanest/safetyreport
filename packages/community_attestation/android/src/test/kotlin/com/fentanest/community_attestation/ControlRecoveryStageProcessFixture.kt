@@ -23,6 +23,19 @@ class ControlRecoveryStageProcessFixture {
         val directory=File(requireNotNull(System.getProperty("recovery.stage.dir"))).also {it.mkdirs()}
         val output=File(requireNotNull(System.getProperty("recovery.stage.output")))
         val cut=System.getProperty("recovery.stage.cut","")
+        try {
+            stageOrResume(directory,output,cut)
+        }catch(error:Throwable) {
+            // The parent prints this file: the child's console can end before the failure is written (CI once cut it mid-line).
+            try {writeFirstError(File(output.path.removeSuffix(".json")+".error.json"),error)}catch(writeError:Throwable) {error.addSuppressed(writeError)}
+            throw error
+        }
+    }
+    private fun writeFirstError(file:File,error:Throwable) {
+        val body=obj("class" to error.javaClass.name,"message" to error.message,"stack" to error.stackTraceToString()).toString()
+        java.io.FileOutputStream(file).use {it.write(body.toByteArray());it.fd.sync()}
+    }
+    private fun stageOrResume(directory:File,output:File,cut:String) {
         val repo=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"test/native/android_campaign_host/host-inputs.json").isFile}
         CampaignHostArtifact.requireCurrent(repo,File(requireNotNull(System.getProperty("recovery.stage.artifact"))))
         installStorageHostIo()
@@ -49,7 +62,7 @@ class ControlRecoveryStageProcessFixture {
         }
         val original=plan;check(original.phase==RecoveryJournalPhase.ARCHIVED)
         fun record(result:JSONObject) {
-            result.put("pid",File("/proc/self/stat").readText().substringBefore(' ').toLong()).put("recoveryId",original.recoveryId).put("candidateEpoch",original.candidateEpoch).put("archiveOperation",original.archiveOperation)
+            result.put("pid",File("/proc/self/stat").readText().substringBefore(' ').toLong()).put("javaTmpdir",System.getProperty("java.io.tmpdir")).put("recoveryId",original.recoveryId).put("candidateEpoch",original.candidateEpoch).put("archiveOperation",original.archiveOperation)
             java.io.FileOutputStream(output).use {it.write(result.toString().toByteArray());it.fd.sync()}
         }
         fun reached(point:String) {
