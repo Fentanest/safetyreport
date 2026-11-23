@@ -7,6 +7,7 @@ import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/reconnect_outbox.dart';
 import 'package:safetyreport/community/community_store.dart';
 
+import 'temp_store_cleanup.dart';
 import 'uploader_test.dart' as u;
 import 'package:safetyreport/community/capture/server_completed.dart'
     show beginDeletion;
@@ -173,10 +174,7 @@ void main() {
       final path = store.path;
       await activate();
       await CommunityStore.closeForTest(path);
-      store = await CommunityStore.open(scopeRoot: '$path.scope', 
-        path: path,
-        factory: databaseFactoryFfi,
-      );
+      store = await TempStoreDirectory.reopen(store, databaseFactoryFfi);
       await recover();
       await recover();
       final after = await store.db.query(

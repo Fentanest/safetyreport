@@ -7,7 +7,6 @@ import 'dart:async';
 // 무효화, 429 Retry-After, 5xx 백오프, 같은 신고 한 요청 하나, context 불일치
 // 차단(C04), Client 모드 전송 금지, projection_status 저장.
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -70,7 +69,7 @@ Future<CommunityStore> openStore({DatabaseFactory? factory}) =>
 
 /// DB를 닫고 캐시에서 뺀 뒤 폴더를 지운다. 닫지 못하면 폴더를 남기고 오류를 낸다.
 Future<void> closeStore(CommunityStore store) =>
-    closeAndDeleteTempStore(store, Directory(File(store.path).parent.path));
+    TempStoreDirectory.closeStore(store);
 
 Map<String, Object?> adapter(String progress) => {
   'processing_status': '수용',

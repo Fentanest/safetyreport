@@ -6,6 +6,7 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../support/fixture_teardown.dart';
 import '../temp_store_cleanup.dart';
 
 class WritePort implements AuthNativeWritePort {
@@ -129,7 +130,8 @@ class ProtectionPort implements AuthTransitionProtectionPort {
 }
 
 class FenceFixture {
-  late Directory dir;
+  late TempStoreDirectory _temp;
+  Directory get dir => _temp.dir;
   late CommunityStore store;
   late AuthCommitFence fence;
   final native = WritePort();
@@ -144,39 +146,33 @@ class FenceFixture {
   int latchAcquire = 0, latchRelease = 0, effects = 0;
   bool _closed = false;
   bool _dirCreated = false;
-  bool _storeOpened = false;
 
   /// Test hook: wrap the store's factory (e.g. a statement observer).
   DatabaseFactory? factory;
 
-  /// 정리는 시험 파일의 tearDown이 [close]로 한다. 원래 순서(호스트 종료 등 파일
-  /// 정리 → fixture 검증·DB 닫기 → 폴더 삭제)를 지키려고 여기서 `addTearDown`으로
-  /// 등록하지 않는다(나중에 등록한 정리가 먼저 돌아 순서가 뒤집힌다). 파일 정리가
-  /// 던져도 닫기·삭제까지 가게 하려면 [closeFenceAfter]를 쓴다. 이 함수가 중간에
-  /// 실패하면 그 자리에서 닫고 지운 뒤 원래 오류를 다시 던진다.
   Future<void> open({bool seed = true}) async {
     sqfliteFfiInit();
-    dir = await Directory.systemTemp.createTemp('auth-fence-');
+    _temp = TempStoreDirectory(
+      await Directory.systemTemp.createTemp('auth-fence-'),
+    );
     _dirCreated = true;
+    registerFixtureClose(close);
     try {
       await _open(seed: seed);
     } catch (e, s) {
+      unregisterFixtureClose(close);
       _closed = true;
-      await closeAndDeleteTempStore(
-        _storeOpened ? store : null,
-        dir,
-        cause: CleanupFailure(e, s),
-      );
+      await _temp.close(cause: CleanupFailure(e, s));
       rethrow;
     }
   }
 
+  Future<void> reopenStore(DatabaseFactory backend) async {
+    store = await _temp.open(backend);
+  }
+
   Future<void> _open({required bool seed}) async {
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
-      path: '${dir.path}/community.db',
-      factory: factory ?? databaseFactoryFfi,
-    );
-    _storeOpened = true;
+    store = await _temp.open(factory ?? databaseFactoryFfi);
     fence = AuthCommitFence(store: store, dbUuid: 'db-1');
     await store.setMeta('db_incarnation', 'db-1');
     await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY,v TEXT)');
@@ -260,6 +256,7 @@ class FenceFixture {
   /// 닫지 못한 DB가 남으면 폴더를 지우지 않고 그 사실을 오류에 담는다.
   Future<void> close() async {
     if (_closed) return;
+    unregisterFixtureClose(close);
     _closed = true;
     final failures = <CleanupFailure>[];
     try {
@@ -277,7 +274,7 @@ class FenceFixture {
     }
     if (_dirCreated) {
       try {
-        await closeAndDeleteTempStore(_storeOpened ? store : null, dir);
+        await _temp.close();
       } catch (e, s) {
         failures.add(CleanupFailure(e, s));
       }

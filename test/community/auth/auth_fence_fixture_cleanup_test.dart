@@ -13,6 +13,28 @@ import 'auth_fence_fixture.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  group('test-owned fixture', () {
+    late FenceFixture fixture;
+    tearDown(() {
+      expect(fixture.store.db.isOpen, isTrue);
+    });
+    tearDownAll(() async {
+      try {
+        expect(fixture.store.db.isOpen, isFalse);
+        expect(fixture.dir.existsSync(), isFalse);
+      } finally {
+        await _forceRemove(fixture);
+      }
+    });
+    test(
+      'the outer teardown closes a body-local fixture after file teardown',
+      () async {
+        fixture = FenceFixture();
+        await fixture.open();
+      },
+    );
+  });
+
   group('파일 tearDown 순서', () {
     late FenceFixture f;
     setUp(() async {

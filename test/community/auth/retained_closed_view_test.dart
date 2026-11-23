@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 
-import '../temp_store_cleanup.dart';
 import 'auth_fence_fixture.dart';
 
 void main() {
@@ -17,7 +16,7 @@ void main() {
     await f.open();
   });
   // DB를 닫고 캐시에서 뺀 뒤 폴더를 지운다. 닫지 못하면 폴더를 남기고 오류를 낸다.
-  tearDown(() => closeAndDeleteTempStore(f.store, f.dir));
+  tearDown(() => f.close());
 
   test(
     'retained in-write view refuses after the writer terminated; action 0',

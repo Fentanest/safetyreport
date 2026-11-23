@@ -266,8 +266,9 @@ void main() {
     fx.native.open = 0; // a refused permit is not left open by the port
     try {
       await fx.close();
-    } catch (_) {}
-    FenceFacts.debugDisabled = false;
+    } finally {
+      FenceFacts.debugDisabled = false;
+    }
     return result;
   }
 

@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/fixture_teardown.dart';
+
 /// 정리 중 난 오류 하나. 원래 오류 객체와 스택을 그대로 담는다.
 class CleanupFailure {
   const CleanupFailure(this.error, this.stack);
@@ -39,7 +41,7 @@ class TempCleanupError extends Error {
   @override
   String toString() {
     final b = StringBuffer('임시 폴더 정리 실패: $target');
-    if (kept) b.write('\n닫지 못한 DB가 열려 있어 폴더를 지우지 않았다.');
+    if (kept) b.write('\nDB 닫힘을 확인할 수 없어 폴더를 보존했다.');
     if (cause != null) b.write('\n[초기화 오류] $cause');
     for (var i = 0; i < failures.length; i++) {
       b.write('\n[정리 오류 ${i + 1}] ${failures[i]}');
@@ -73,119 +75,116 @@ void throwCleanupFailures(
   );
 }
 
-/// [store]를 닫고 `CommunityStore` 캐시에서 뺀 뒤 [dir]를 지운다.
-///
-/// 캐시 제거는 닫기보다 먼저 일어나므로 닫기가 실패해도 캐시에 남지 않는다.
-/// 닫기가 실패해 DB가 열린 채 남으면 폴더를 지우지 않고 [TempCleanupError]를
-/// 던진다. [cause]는 이 정리를 부른 초기화 오류다. 정리가 성공하면 이 함수는
-/// 돌아오고, [cause]를 다시 던지는 것은 부른 쪽이 한다.
-Future<void> closeAndDeleteTempStore(
-  CommunityStore? store,
-  Directory dir, {
-  CleanupFailure? cause,
-}) async {
-  final failures = <CleanupFailure>[];
-  if (store != null) {
+/// Owns the directory from creation until a single cleanup attempt completes.
+/// A factory can return a handle before CommunityStore.open finishes migrating.
+class TempStoreDirectory {
+  TempStoreDirectory(this.dir) {
+    _owners[path] = this;
+  }
+  final Directory dir;
+  String get path => '${dir.path}/community.db';
+  // False until migration returns the handle. Product rollback owns close
+  // during migration. Retain every acquisition across same-path reopens.
+  final _handles = Map<Database, bool>.identity();
+  bool _finished = false;
+  static final _owners = <String, TempStoreDirectory>{};
+
+  Future<CommunityStore> open(DatabaseFactory backend) async {
+    final store = await CommunityStore.open(
+      path: path,
+      scopeRoot: '$path.scope',
+      factory: _TempDatabaseFactory(backend, (db) {
+        _handles[db] = false;
+      }),
+    );
+    _handles[store.db] = true;
+    return store;
+  }
+
+  static Future<CommunityStore> reopen(
+    CommunityStore previous,
+    DatabaseFactory factory,
+  ) => _owners[previous.path]!.open(factory);
+
+  static Future<void> closeStore(CommunityStore store) async {
+    final owner = _owners[store.path];
+    if (owner != null) {
+      await owner.close();
+    } else if (store.db.isOpen) {
+      throw StateError(
+        'No temporary directory owns the open DB at ${store.path}',
+      );
+    }
+  }
+
+  Future<void>? _closing;
+  Future<void> close({CleanupFailure? cause}) async {
+    if (_finished) return;
     try {
-      // 캐시에서 먼저 빼고 닫는다(closeForTest).
-      await CommunityStore.closeForTest(store.path);
+      await (_closing ??= _release(cause));
+    } finally {
+      _finished = true;
+      unregisterFixtureClose(close);
+      _owners.remove(path);
+    }
+  }
+
+  Future<void> _release(CleanupFailure? cause) async {
+    final failures = <CleanupFailure>[];
+    try {
+      // Removes the current cache entry, including a replacement at this path.
+      await CommunityStore.closeForTest(path);
     } catch (e, s) {
       failures.add(CleanupFailure(e, s));
     }
-    // 시험이 캐시를 먼저 비웠거나 같은 경로를 다시 열었으면 이 store의 핸들은
-    // 위에서 닫히지 않았다. 그때만 직접 닫는다(실패한 닫기를 다시 하지 않는다).
-    if (failures.isEmpty && store.db.isOpen) {
+    // If cache close threw, its handle is unknown. Do not retry that close
+    // or infer that its directory is safe from the state of an older handle.
+    final cacheCloseFailed = failures.isNotEmpty;
+    if (!cacheCloseFailed) {
+      for (final handle in _handles.entries) {
+        if (!handle.value || !handle.key.isOpen) continue;
+        try {
+          await handle.key.close();
+        } catch (e, s) {
+          failures.add(CleanupFailure(e, s));
+        }
+      }
+    }
+    final kept = cacheCloseFailed || _handles.keys.any((db) => db.isOpen);
+    if (!kept) {
       try {
-        await store.db.close();
+        if (await dir.exists()) await dir.delete(recursive: true);
       } catch (e, s) {
         failures.add(CleanupFailure(e, s));
       }
     }
+    throwCleanupFailures(dir.path, failures, cause: cause, kept: kept);
   }
-  final kept = store != null && store.db.isOpen;
-  if (!kept) {
-    try {
-      if (await dir.exists()) await dir.delete(recursive: true);
-    } catch (e, s) {
-      failures.add(CleanupFailure(e, s));
-    }
-  }
-  throwCleanupFailures(dir.path, failures, cause: cause, kept: kept);
 }
 
-/// [prefix]로 시스템 임시 폴더 아래에 새 폴더를 만들고 그 안에 CommunityStore를
-/// 연다. 폴더를 만든 바로 다음에 정리를 등록하고, 열기·맥락 저장이 실패하면 그
-/// 자리에서 정리한 뒤 원래 오류를 다시 던진다(정리도 실패하면 둘 다 담은
-/// [TempCleanupError]).
 Future<CommunityStore> openTempCommunityStore({
   required String prefix,
   DatabaseFactory? factory,
   Map<String, Object?>? context,
 }) async {
   sqfliteFfiInit();
-  final dir = await Directory.systemTemp.createTemp(prefix);
-  CommunityStore? store;
-  var done = false;
-  Future<void> cleanup({CleanupFailure? cause}) async {
-    if (done) return;
-    done = true;
-    await closeAndDeleteTempStore(store, dir, cause: cause);
-  }
-
-  addTearDown(cleanup);
+  final owner = TempStoreDirectory(
+    await Directory.systemTemp.createTemp(prefix),
+  );
+  registerFixtureClose(owner.close);
   try {
-    final opened = await CommunityStore.open(
-      scopeRoot: '${dir.path}/community.db.scope',
-      path: '${dir.path}/community.db',
-      factory: factory ?? databaseFactoryFfi,
-    );
-    store = opened;
-    if (context != null) await opened.setContext(context);
-    return opened;
+    final store = await owner.open(factory ?? databaseFactoryFfi);
+    if (context != null) await store.setContext(context);
+    return store;
   } catch (e, s) {
-    await cleanup(cause: CleanupFailure(e, s));
+    await owner.close(cause: CleanupFailure(e, s));
     rethrow;
   }
 }
 
-/// 실패를 넣는 시험용 factory. 실제 SQLite(ffi)에 맡기고, 지정한 곳에서만
-/// 지정한 오류 객체를 그대로 던진다.
-class FaultyFactory implements DatabaseFactory {
-  FaultyFactory({
-    this.openError,
-    this.insertError,
-    this.insertTable,
-    this.firstCloseError,
-  });
-
-  /// 열기 전에 던진다(DB를 열지 않는다).
-  final Object? openError;
-
-  /// [insertTable]에 넣을 때 던진다.
-  final Object? insertError;
-  final String? insertTable;
-
-  /// 첫 `close()`에서 닫지 않고 던진다. 두 번째부터는 실제로 닫는다.
-  final Object? firstCloseError;
-
-  /// 이 factory가 연 DB들.
-  final List<FaultyDatabase> opened = [];
-
-  DatabaseFactory get _real => databaseFactoryFfi;
-
-  @override
-  Future<Database> openDatabase(
-    String path, {
-    OpenDatabaseOptions? options,
-  }) async {
-    if (openError != null) throw openError!;
-    final db = FaultyDatabase(
-      await _real.openDatabase(path, options: options),
-      this,
-    );
-    opened.add(db);
-    return db;
-  }
+abstract class _DelegatingFactory implements DatabaseFactory {
+  _DelegatingFactory(this._real);
+  final DatabaseFactory _real;
 
   @override
   Future<String> getDatabasesPath() => _real.getDatabasesPath();
@@ -201,6 +200,62 @@ class FaultyFactory implements DatabaseFactory {
   @override
   Future<Uint8List> readDatabaseBytes(String path) =>
       _real.readDatabaseBytes(path);
+}
+
+/// Observe acquisition without replacing the Database or its transaction hooks.
+class _TempDatabaseFactory extends _DelegatingFactory {
+  _TempDatabaseFactory(super._real, this.acquired);
+  final void Function(Database) acquired;
+
+  @override
+  Future<Database> openDatabase(
+    String path, {
+    OpenDatabaseOptions? options,
+  }) async {
+    final db = await _real.openDatabase(path, options: options);
+    acquired(db);
+    return db;
+  }
+}
+
+/// 실패를 넣는 시험용 factory. 실제 SQLite(ffi)에 맡기고, 지정한 곳에서만
+/// 지정한 오류 객체를 그대로 던진다.
+class FaultyFactory extends _DelegatingFactory {
+  FaultyFactory({
+    this.openError,
+    this.migrationError,
+    this.insertError,
+    this.insertTable,
+    this.firstCloseError,
+  }) : super(databaseFactoryFfi);
+
+  /// 열기 전에 던진다(DB를 열지 않는다).
+  final Object? openError;
+  final Object? migrationError;
+
+  /// [insertTable]에 넣을 때 던진다.
+  final Object? insertError;
+  final String? insertTable;
+
+  /// 첫 `close()`에서 닫지 않고 던진다. 두 번째부터는 실제로 닫는다.
+  final Object? firstCloseError;
+
+  /// 이 factory가 연 DB들.
+  final List<FaultyDatabase> opened = [];
+
+  @override
+  Future<Database> openDatabase(
+    String path, {
+    OpenDatabaseOptions? options,
+  }) async {
+    if (openError != null) throw openError!;
+    final db = FaultyDatabase(
+      await _real.openDatabase(path, options: options),
+      this,
+    );
+    opened.add(db);
+    return db;
+  }
 }
 
 /// [FaultyFactory]가 돌려주는 DB. 실제 DB에 맡긴다.
@@ -237,7 +292,9 @@ class FaultyDatabase extends Fake implements Database {
       real.readTransaction(action);
   @override
   Future<void> execute(String sql, [List<Object?>? arguments]) =>
-      real.execute(sql, arguments);
+      _faults.migrationError != null
+      ? throw _faults.migrationError!
+      : real.execute(sql, arguments);
   @override
   Future<int> rawInsert(String sql, [List<Object?>? arguments]) =>
       real.rawInsert(sql, arguments);
@@ -360,6 +417,75 @@ void cleanupFailureTests({
   required Future<CommunityStore> Function(DatabaseFactory factory) open,
 }) {
   group('임시 폴더 정리 실패 경로', () {
+    test(
+      'migration failure with a successful rollback removes its directory',
+      () async {
+        final migrationError = const FormatException(
+          'injected migration failure',
+        );
+        final factory = FaultyFactory(migrationError: migrationError);
+        await expectLater(open(factory), throwsA(same(migrationError)));
+        final db = factory.opened.single;
+        final dir = File(db.path).parent;
+        addTearDown(() => _closeRealAndDelete(db, dir));
+        expect(db.isOpen, isFalse);
+        expect(dir.existsSync(), isFalse);
+      },
+    );
+
+    test('migration rollback close failure keeps the live database', () async {
+      final closeError = StateError('injected rollback close failure');
+      final factory = FaultyFactory(
+        migrationError: const FormatException('injected migration failure'),
+        firstCloseError: closeError,
+      );
+      Object? caught;
+      try {
+        await open(factory);
+      } catch (error) {
+        caught = error;
+      }
+      final db = factory.opened.single;
+      final dir = File(db.path).parent;
+      addTearDown(() => _closeRealAndDelete(db, dir));
+      expect(db.isOpen, isTrue);
+      expect(dir.existsSync(), isTrue, reason: 'rollback removed live DB');
+      final diagnostic = caught as TempCleanupError;
+      expect(diagnostic.kept, isTrue);
+      expect(diagnostic.cause?.error, same(closeError));
+      expect(diagnostic.target, dir.path);
+    });
+
+    test('replacement close failure keeps the live database', () async {
+      final old = await open(FaultyFactory());
+      await CommunityStore.closeForTest(old.path);
+      final closeError = StateError('injected replacement close failure');
+      final factory = FaultyFactory(firstCloseError: closeError);
+      final replacement = await CommunityStore.open(
+        path: old.path,
+        scopeRoot: '${old.path}.scope',
+        factory: factory,
+      );
+      final dir = File(old.path).parent;
+      addTearDown(() => _closeRealAndDelete(factory.opened.single, dir));
+      Object? caught;
+      try {
+        await TempStoreDirectory.closeStore(old);
+      } catch (error) {
+        caught = error;
+      }
+      expect(old.db.isOpen, isFalse);
+      expect(replacement.db.isOpen, isTrue);
+      expect(
+        dir.existsSync(),
+        isTrue,
+        reason: 'cleanup removed replacement DB',
+      );
+      final diagnostic = caught as TempCleanupError;
+      expect(diagnostic.kept, isTrue);
+      expect(diagnostic.failures.single.error, same(closeError));
+    });
+
     test('열기가 실패하면 그 자리에서 폴더를 지우고 열기 오류를 그대로 낸다', () async {
       final before = await tempDirsWithPrefix(prefix);
       final injected = StateError('injected open failure');
@@ -393,7 +519,7 @@ void cleanupFailureTests({
 
       Object? thrown;
       try {
-        await closeAndDeleteTempStore(store, dir);
+        await TempStoreDirectory.closeStore(store);
       } catch (e) {
         thrown = e;
       }

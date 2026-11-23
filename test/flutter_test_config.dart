@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'support/darwin_host_storage.dart';
+import 'support/fixture_teardown.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
@@ -33,5 +34,6 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   hostGenesisInstall();
   setUp(hostGenesisInstall);
   tearDown(hostGenesisInstall);
+  tearDown(closeRemainingFixtures);
   await testMain();
 }
