@@ -36,8 +36,9 @@ jobs:
         shell: bash
         run: |
           python3 tool/verify_java_runtime.py --ci
+      # 항상 설치한다: test/tool/release_gate_workflow_test.dart가 워크플로 조건식을 node로 평가한다.
+      # 러너(235·234)에는 시스템 node가 없어서, 조건부로 두면 flutter-test 단계가 node를 찾지 못해 실패한다.
       - uses: actions/setup-node@v6
-        if: inputs.staging_contracts == true
         with:
           node-version: 22
       - uses: actions/setup-python@v6
