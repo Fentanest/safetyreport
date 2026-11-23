@@ -2,12 +2,14 @@
 """Reclaim aged SafetyReport fixtures from a Linux runner host."""
 
 import argparse
+import errno
 import fcntl
 import os
 import pwd
 import re
 import shutil
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -15,6 +17,7 @@ MIN_AGE = 48 * 3600
 LEGACY = Path("/tmp")
 SCOPED = Path("/var/lib/safetyreport-ci/tmp")
 LOCK = SCOPED.parent / ".cleanup.lock"
+PROC = Path("/proc")
 
 DART_DB = re.compile(r"(?:sr_report_|sr_t6_up_|auth-fence-)[A-Z]{6}")
 DB_LOCK = re.compile(r"db-coordinator-[0-9]+")
@@ -60,7 +63,7 @@ def mounts():
         }
 
 
-def inspect_tree(path, uid, device, before, mountpoints):
+def inspect_tree(path, uid, device, before, mountpoints, *, for_removal=False):
     """Return allocated bytes, or None if the directory is outside policy."""
     def measure(node):
         if str(node) in mountpoints:
@@ -70,6 +73,9 @@ def inspect_tree(path, uid, device, before, mountpoints):
                 or max(info.st_mtime, info.st_ctime) > before):
             raise ValueError("recent file, different owner or filesystem")
         if stat.S_ISDIR(info.st_mode):
+            if for_removal and info.st_mode & stat.S_IRWXU != stat.S_IRWXU:
+                # Check the whole tree before rmtree can remove any of it.
+                raise PermissionError(errno.EACCES, "directory owner needs read, write and search access", node)
             return info.st_blocks * 512 + sum(measure(child) for child in node.iterdir())
         if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
             raise ValueError("non-regular or shared file")
@@ -94,7 +100,7 @@ def in_use(roots):
 
     held = set()
     workers = set()
-    for proc in Path("/proc").iterdir():
+    for proc in PROC.iterdir():
         if not proc.name.isdigit():
             continue
         try:
@@ -117,7 +123,7 @@ def in_use(roots):
                         held.update(matching(fields[5].rstrip("\n")))
         except (FileNotFoundError, ProcessLookupError):
             continue
-    with open("/proc/net/unix") as stream:
+    with (PROC / "net/unix").open() as stream:
         next(stream)
         for line in stream:
             fields = line.split(maxsplit=7)
@@ -130,7 +136,7 @@ def pre_job_worker(uid):
     """Allow only the caller's worker before it runs any user steps."""
     pid = os.getppid()
     while pid > 1:
-        proc = Path(f"/proc/{pid}")
+        proc = PROC / str(pid)
         if (proc / "comm").read_text().strip() == "Runner.Worker":
             if proc.stat().st_uid == uid:
                 return {pid}
@@ -151,14 +157,17 @@ def remove(path, expected, account):
     try:
         current = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
         if (current.st_ino, current.st_dev, current.st_ctime_ns) != expected:
-            raise RuntimeError(f"candidate changed before deletion: {path}")
-        os.setegid(account.pw_gid)
-        os.seteuid(account.pw_uid)
+            raise OSError(errno.ESTALE, "candidate changed before deletion", path)
         try:
+            os.setegid(account.pw_gid)
+            os.seteuid(account.pw_uid)
             shutil.rmtree(path.name, dir_fd=parent_fd)
         finally:
-            os.seteuid(0)
-            os.setegid(0)
+            try:
+                os.seteuid(0)
+                os.setegid(0)
+            except OSError as error:
+                raise RuntimeError("failed to restore cleanup privileges") from error
     finally:
         os.close(parent_fd)
 
@@ -172,6 +181,7 @@ def sweep(args, account):
     limit = time.time() - MIN_AGE
     mountpoints = mounts()
     candidates = []
+    failures = 0
     for root in roots:
         usage = shutil.disk_usage(root)
         vfs = os.statvfs(root)
@@ -192,11 +202,14 @@ def sweep(args, account):
                     candidates.append((path, (info.st_ino, info.st_dev, info.st_ctime_ns), size))
             except FileNotFoundError:
                 continue
+            except OSError as error:
+                failures += 1
+                print(f"candidate failure phase=inspect path={path} error={str(error)!r}", flush=True)
 
     workers, held = in_use(roots)
     if args.apply and workers - allowed_worker:
         print(f"skip cleanup: {len(workers - allowed_worker)} Runner.Worker process(es) active", flush=True)
-        return
+        return int(bool(failures))
     removable = [(p, identity, size) for p, identity, size in candidates if p not in held]
     for path, _, size in removable:
         print(f"candidate bytes={size} path={path}")
@@ -206,15 +219,24 @@ def sweep(args, account):
         workers, held = in_use(roots)
         if workers - allowed_worker:
             print(f"skip cleanup: {len(workers - allowed_worker)} Runner.Worker process(es) started", flush=True)
-            return
+            return int(bool(failures))
         for path, identity, size in removable:
-            if path in held or inspect_tree(path, account.pw_uid, identity[1], limit, mountpoints) != size:
+            try:
+                if path in held or inspect_tree(
+                    path, account.pw_uid, identity[1], limit, mountpoints, for_removal=True,
+                ) != size:
+                    continue
+                remove(path, identity, account)
+            except OSError as error:
+                failures += 1
+                print(f"candidate failure phase=remove path={path} error={str(error)!r}", flush=True)
                 continue
-            remove(path, identity, account)
             removed += 1
             total += size
             print(f"removed bytes={size} path={path}", flush=True)
-    print(f"result removed_directories={removed} removed_allocated_bytes={total}", flush=True)
+    print(f"result removed_directories={removed} removed_allocated_bytes={total} failed_candidates={failures}",
+          flush=True)
+    return int(bool(failures))
 
 
 def main():
@@ -237,10 +259,10 @@ def main():
             except BlockingIOError:
                 print("skip cleanup: another sweep is active")
                 return
-            sweep(args, account)
+            return sweep(args, account)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"SafetyReport cleanup stopped: {error}\n")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
