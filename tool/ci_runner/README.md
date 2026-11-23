@@ -46,6 +46,7 @@ BindPaths=/var/lib/safetyreport-ci/tmp:/tmp
 ```ini
 ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/safetyreport-ci/job_started.sh
 TMPDIR=/tmp
+TZ=Asia/Seoul
 GRADLE_USER_HOME=/var/lib/safetyreport-ci/gradle
 PUB_CACHE=/var/lib/safetyreport-ci/pub
 ```
@@ -61,6 +62,7 @@ better0101 ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/safetyrep
 ## 용량 기준과 캐시 유지
 
 - 시작 시 작업 디렉터리, runner temp, SDK 및 캐시가 놓인 파일시스템마다 가용 24 GiB와 200,000 inode를 요구한다. 같은 볼륨은 한 번만 검사하며 루트 예약 블록은 가용 공간에 포함하지 않는다. 공간이 부족하면 전용 임시 디렉터리를 한 차례 정리하고 다시 확인한다.
+- 빈 Gradle·pub 캐시에서 릴리스 AAB를 합성 키와 디버그 서명으로 빌드했을 때 checkout, 임시 폴더, 캐시, Android 사용자 홈의 합계는 최대 7.45 GiB 증가했다. 24 GiB를 확보하면 그 빌드가 쓰는 공간의 약 3.2배가 남는다.
 - 모바일 전용 Gradle 캐시는 16 GiB, Dart pub 캐시는 2 GiB를 상한으로 둔다. 시작 검사에서 초과한 캐시 경로를 표시한다. Gradle은 도구 자체 사용 시각 기반 정리를 먼저 사용한다. 공용 `~/.gradle`과 `~/.pub-cache`에는 다른 러너가 접근할 수 있으므로 이 도구의 정리 대상에서 제외한다. [Gradle 캐시 정리](https://docs.gradle.org/current/userguide/directory_layout.html)
 - 상한 초과가 지속되면 모바일 서비스를 정지하고(진행 중인 job 확인), 해당 Gradle daemon을 전용 `GRADLE_USER_HOME`과 해당 wrapper로 `--stop` 한다. `sudo lsof +D /var/lib/safetyreport-ci/gradle`로 열린 파일을 확인하고 `du -sh /var/lib/safetyreport-ci/gradle/*`에서 확인한 오래된 버전의 재생성 가능 캐시를 정리한다. pub 캐시는 같은 절차로 핸들을 확인한 뒤 `PUB_CACHE=/var/lib/safetyreport-ci/pub dart pub cache clean`으로 정리한다. 다음 작업은 필요한 의존성을 다시 받는다.
 - 234는 디스크가 더 작으므로 235의 Gradle·pub 캐시에서 Gradle 9.3.1 래퍼와 `caches/modules-2`, pub의 `hosted`, `hosted-hashes`, `git`만 준비한다. 공유 폴더의 구성 파일·로그와 이전 Gradle 배포판은 포함하지 않는다. Temurin 21과 staging 검사용 Python 3.12는 **모바일 러너**의 `_work/_tool` 캐시를 쓴다.
@@ -74,7 +76,9 @@ better0101 ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/safetyrep
 3. 생성된 `svc.sh` 서비스 이름이 기존 PC 서비스 `actions.runner.Fentanest-safetyreport.Git-Ubuntu26.service`와 같다. 234의 모바일 디렉터리에서만 `svc.sh`의 `SVC_NAME`과 서비스 설명을 모바일 이름 `actions.runner.Fentanest-safetyreport-mobile.Git-Ubuntu26.service`에 맞춘 뒤 `sudo ./svc.sh install better0101`로 설치한다. 시작 및 중지는 이 모바일 서비스 이름으로 실행한다.
 4. 두 호스트에서 전용 디스크 경로, 타이머, 시작 훅을 확인한다. 234에서 러너 계정, Temurin 21, Flutter pin, Android SDK와 모바일 서비스의 전용 경로를 사용해 `bash tool/verify_refactoring.sh`를 끝까지 실행한다. 13단계 ledger와 종료코드가 검증 결과다.
 
-각 Android 작업에서 checkout 뒤 `actions/setup-java`로 Temurin 21을 선택한다. 이 설정이 빠진 빌드 job이 있는 브랜치를 실행할 때는 모바일 러너의 `JAVA_HOME`에도 같은 Temurin 21을 지정한다. Gradle의 Java/Kotlin 17 출력 대상은 유지한다.
+현재 두 호스트의 모바일 서비스 기본 JDK는 OpenJDK 17이고, verify job은 checkout 뒤 `actions/setup-java`로 Temurin 21을 선택한다. 기존 빌드 job의 Gradle 실행은 서비스의 `JAVA_HOME`을 사용한다. 직접 verify를 실행할 때는 워크플로와 같이 Temurin 21의 `JAVA_HOME`과 `PATH`를 설정한다. Gradle의 Java/Kotlin 17 출력 대상은 유지한다.
+
+새 호스트에는 `build-essential clang cmake ninja-build pkg-config unzip zip libgtk-3-dev liblzma-dev libsqlite3-dev openjdk-17-jdk fonts-noto-cjk`가 필요하다. 위젯 검사는 Noto Sans CJK의 시스템 경로를 읽고, 일부 날짜 검사는 서울 시간대를 기준으로 단언한다. 모바일 서비스에 `TZ`를 지정해 호스트 시간대와 독립적으로 검사한다.
 
 ```sh
 python3 -B -m unittest discover -s tool/ci_runner -v

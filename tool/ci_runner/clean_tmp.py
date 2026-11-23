@@ -146,7 +146,7 @@ def pre_job_worker(uid):
 
 def remove(path, expected, account):
     # Remove only as the runner account. rmtree uses directory descriptors and
-    # never follows symlinks. The parent is a fixed root-owned directory or /tmp.
+    # never follows symlinks. The parent is a configured scratch directory.
     parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         current = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
@@ -167,6 +167,8 @@ def sweep(args, account):
     allowed_worker = pre_job_worker(account.pw_uid) if args.pre_job else set()
     bases = (LEGACY, SCOPED) if args.legacy else (SCOPED,)
     roots = [root for root in bases if root.is_dir() and not root.is_symlink()]
+    if not roots:
+        raise RuntimeError("no configured scratch directory exists")
     limit = time.time() - MIN_AGE
     mountpoints = mounts()
     candidates = []
