@@ -337,6 +337,29 @@ void main() {
     });
   });
 
+  test('a refused DB stamp restores the prior accepted credential', () async {
+    final backend = FakeDirectKakaoBackend();
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+    Future<LocalOwnerVerified> verify() async => await owner.verify(
+      interaction: acceptTestOwner, current: () => true,
+    ) as LocalOwnerVerified;
+
+    expect(await owner.accept(await verify(), current: () async => true), isTrue);
+    final previous = await owner.acceptedCredential(testKakaoId);
+    backend.memberId++;
+    expect(await owner.accept(
+      await verify(),
+      current: () async => true,
+      recordOwner: () async {
+        expect(await owner.currentKakaoId(), '${backend.memberId}');
+        return false;
+      },
+    ), isFalse);
+    expect(await owner.currentKakaoId(), testKakaoId);
+    final restored = await owner.acceptedCredential(testKakaoId);
+    expect(restored != null && restored.reference == previous?.reference, isTrue);
+  });
+
   group('verifyForImport', () {
     test('mints a ticket bound to member and generation', () async {
       final dir = await Directory.systemTemp.createTemp('sr_owner_verify_');

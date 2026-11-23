@@ -211,6 +211,7 @@ void main() {
     final error = await KakaoLogout.adopt(
       gate: gate,
       auth: auth,
+      localKakao: () async => '910001',
       wipe: (reason, id) async {
         calls.add((reason, id));
         owner = 'ok';
@@ -221,6 +222,18 @@ void main() {
     expect(gate.canEnter, isTrue);
     expect(await KakaoLogout.adopt(gate: gate, auth: auth, wipe: (_, _) async => fail('상태가 아닐 때는 지우지 않는다')),
         isNotNull);
+  });
+
+  test('adoption with a different direct confirmation does not delete data', () async {
+    final gate = gateWith((_) async => 'mismatch');
+    expect((await gate.refreshNow()).state, 'db_owner_mismatch');
+    final error = await KakaoLogout.adopt(
+      gate: gate,
+      auth: auth,
+      localKakao: () async => '910002',
+      wipe: (_, _) async => fail('data must stay intact'),
+    );
+    expect(error, contains('자료 주인으로 확인한 카카오 계정'));
   });
 
   testWidgets('onboarding shows the mismatch box with adopt and keep-data logout', (tester) async {

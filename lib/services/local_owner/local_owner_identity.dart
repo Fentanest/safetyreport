@@ -95,9 +95,12 @@ abstract class LocalOwnerIdentity {
   });
 
   /// Publish a confirmed candidate after the caller validates its DB scope.
+  /// [recordOwner] may stamp an empty DB only after that credential is durable.
+  /// Return false from it only when the stamp was definitively refused.
   Future<bool> accept(
     LocalOwnerVerified result, {
     required Future<bool> Function() current,
+    Future<bool> Function()? recordOwner,
   });
 
   /// 마지막으로 확인한 주인 번호. 확인할 수 없으면 null(→ 거절)이다.
@@ -213,9 +216,15 @@ final class FakeLocalOwnerIdentity implements LocalOwnerIdentity {
   Future<bool> accept(
     LocalOwnerVerified result, {
     required Future<bool> Function() current,
+    Future<bool> Function()? recordOwner,
   }) async {
     if (!await current()) return false;
+    final previous = _memberId;
     _memberId = result.memberId;
+    if (recordOwner != null && !await recordOwner()) {
+      _memberId = previous;
+      return false;
+    }
     return true;
   }
 

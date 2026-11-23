@@ -119,6 +119,7 @@ void main() {
     final error = await KakaoLogout.adopt(
       gate: gate,
       auth: auth,
+      localKakao: auth.currentKakaoId,
       wipe: (r, o) async {
         try {
           await LocalDbService.wipeReportData(r, thenOwner: o, scopeRoot: '${tmp.path}/scope');

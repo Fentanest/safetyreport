@@ -482,25 +482,24 @@ class _SetupScreenState extends State<SetupScreen> {
       switch (result) {
         case LocalOwnerVerified(:final memberId):
           var verdict = 'unknown';
+          Future<bool> sameScope() async {
+            await prefs.reload();
+            return current() &&
+                generation == _officialLoginGeneration &&
+                (prefs.getInt('native_config_generation') ?? 0) == config &&
+                await readDatabase() == database && current();
+          }
+
           final accepted = await identity.accept(
             result,
             current: () async {
-              await prefs.reload();
-              if (!current() ||
-                  generation != _officialLoginGeneration ||
-                  (prefs.getInt('native_config_generation') ?? 0) != config ||
-                  await readDatabase() != database ||
-                  !current()) {
-                return false;
-              }
-              verdict =
-                  await (SetupScreen.ownerCheckOverride?.call(memberId) ??
-                      LocalDbService.checkOwner(memberId));
-              if (!current() ||
-                  await readDatabase() != database ||
-                  !current()) {
-                return false;
-              }
+              if (!await sameScope()) return false;
+              verdict = await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+                  LocalDbService.checkOwner(memberId));
+              return (verdict == 'ok' || verdict == 'empty') && await sameScope();
+            },
+            recordOwner: () async {
+              if (!await sameScope()) return false;
               if (verdict == 'empty') {
                 verdict =
                     await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
@@ -509,15 +508,15 @@ class _SetupScreenState extends State<SetupScreen> {
                           expectedDatabase: database,
                           checkScope: () {
                             if (!current() ||
-                                (prefs.getInt('native_config_generation') ??
-                                        0) !=
-                                    config) {
+                                (prefs.getInt('native_config_generation') ?? 0) != config) {
                               throw StateError('owner_scope_changed');
                             }
                           },
                         ));
               }
-              return verdict == 'ok' && current();
+              // If the transaction committed, keep the credential even when
+              // the originating screen has already been dismissed.
+              return verdict == 'ok';
             },
           );
           if (accepted) return memberId;
@@ -1188,7 +1187,7 @@ class _SetupScreenState extends State<SetupScreen> {
               FilledButton(
                 key: const Key('setupOwnerRetry'),
                 onPressed: _loading ? null : _retryOwnerVerify,
-                child: const Text('다시 확인'),
+                child: const Text('로그인 방법 선택'),
               ),
             ],
           ],

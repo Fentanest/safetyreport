@@ -1041,6 +1041,12 @@ class LocalDbService {
     String? thenOwner, {
     String? scopeRoot,
   }) async {
+    if (thenOwner != null &&
+        !sameLocalOwner(thenOwner, await currentKakaoId())) {
+      throw ForeignDatabaseException(
+        '자료 주인으로 확인한 카카오 계정으로 로그인해 주세요.',
+      );
+    }
     await _rotateCommunityDataset(reason, scopeRoot: scopeRoot);
     final d = await db;
     final cleared = await d.transaction(

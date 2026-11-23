@@ -90,7 +90,8 @@ class _ImportOwner implements LocalOwnerIdentity {
   Future<bool> accept(
     LocalOwnerVerified result, {
     required Future<bool> Function() current,
-  }) => _real.accept(result, current: current);
+    Future<bool> Function()? recordOwner,
+  }) => _real.accept(result, current: current, recordOwner: recordOwner);
 
   @override
   Future<String?> currentKakaoId() => _real.currentKakaoId();

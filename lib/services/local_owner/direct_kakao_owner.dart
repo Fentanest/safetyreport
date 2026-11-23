@@ -609,6 +609,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   Future<bool> accept(
     LocalOwnerVerified result, {
     required Future<bool> Function() current,
+    Future<bool> Function()? recordOwner,
   }) async {
     if (_accepting ||
         result is! _ConfirmedOwner ||
@@ -618,15 +619,37 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     final candidate = result.candidate;
     _accepting = true;
     try {
-      if (!await candidate.isCurrent() ||
-          !await current() ||
-          !await candidate.isCurrent()) {
+      if (!await candidate.isCurrent() || !await current()) {
         return false;
       }
-      await _storage.write(
-        key: _acceptedKey,
-        value: candidate.credential._encode(),
-      );
+      final previous = recordOwner == null
+          ? null
+          : await _storage.read(key: _acceptedKey);
+      if (!await candidate.isCurrent()) return false;
+      final encoded = candidate.credential._encode();
+      await _storage.write(key: _acceptedKey, value: encoded);
+      if (recordOwner != null) {
+        await PrivateFiles.commitOwnerCredentials(appSecureStorageNamespace);
+        if (await _storage.read(key: _acceptedKey) != encoded) {
+          throw const FormatException('owner_credentials_unavailable');
+        }
+        // A thrown DB error may be an acknowledgement loss after commit.
+        // Keep the accepted credential then. The DB's owner check remains
+        // authoritative when the app resumes.
+        if (!await recordOwner()) {
+          if (await _storage.read(key: _acceptedKey) == encoded) {
+            if (previous == null) {
+              await _storage.delete(key: _acceptedKey);
+            } else {
+              await _storage.write(key: _acceptedKey, value: previous);
+            }
+            await PrivateFiles.commitOwnerCredentials(
+              appSecureStorageNamespace,
+            );
+          }
+          return false;
+        }
+      }
       invalidateOwnerConfirmations();
       return true;
     } finally {

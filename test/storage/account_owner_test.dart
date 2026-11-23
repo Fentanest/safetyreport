@@ -170,6 +170,9 @@ void main() {
   });
 
   test('session-only logout quarantines unowned data across reopen until explicit adopt', () async {
+    final readOwner = LocalDbService.currentKakaoId;
+    LocalDbService.currentKakaoId = () async => '910002';
+    addTearDown(() => LocalDbService.currentKakaoId = readOwner);
     await LocalDbService.quarantineUnverifiedOwner();
     await LocalDbService.closeDb();
     expect(await LocalDbService.checkOwner('910002'), 'quarantined');
@@ -192,11 +195,29 @@ void main() {
   });
 
   test('adopt wipes and stamps the new owner', () async {
+    final readOwner = LocalDbService.currentKakaoId;
+    LocalDbService.currentKakaoId = () async => '910002';
+    addTearDown(() => LocalDbService.currentKakaoId = readOwner);
     await LocalDbService.adoptOwnerIfEmpty('910001');
     await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002');
     expect(await _count('reports'), 0);
     expect(await LocalDbService.dbOwner(), '910002');
     expect(await LocalDbService.checkOwner('910002'), 'ok');
+  });
+
+  test('a mismatched explicit wipe preserves owner, reports and dataset', () async {
+    await LocalDbService.adoptOwnerIfEmpty('910001');
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    final dataset = await store.localDatasetId();
+    await expectLater(
+      LocalDbService.wipeReportData(
+        'db_owner_adopt', thenOwner: '910002', scopeRoot: '${dir.path}/scope',
+      ),
+      throwsA(isA<ForeignDatabaseException>()),
+    );
+    expect(await store.localDatasetId(), dataset);
+    expect(await LocalDbService.dbOwner(), '910001');
+    expect(await _count('reports'), 3);
   });
 
   test('nothing is wiped while sync or map conversion is running', () async {
