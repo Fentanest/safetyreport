@@ -1,9 +1,9 @@
 import 'status_read_cache.dart';
 import 'access_evidence.dart';
+import '../sharing/sharing_assembly.dart';
 import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
 import '../upload/community_schedule.dart' as schedule;
-import '../consent_catchup.dart';
 import '../cloud_availability.dart';
 import '../consent_history.dart';
 import '../soft_reset.dart';
@@ -23,7 +23,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import '../auth/auth_commit_fence.dart'
+    show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -38,11 +41,14 @@ import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
+import '../deletion_retry.dart'
+    show deletionCleanupNoticeText, deletionRetryNoticeText;
 import '../community_store.dart';
 import '../upload_hooks.dart';
 import '../notify/user_action_notifier.dart';
 import '../capture/reconnect_outbox.dart';
 import 'community_account_client.dart';
+import 'kakao_unlink_signal.dart';
 import 'community_client_rules.dart';
 import 'community_device_label.dart';
 import 'gate_state.dart';
@@ -50,6 +56,11 @@ import 'gate_state.dart';
 export 'gate_state.dart';
 
 /// writer 연결 충돌 (`connections` 409 `writer_conflict`).
+/// 한 번의 게이트 확인이 카카오 끊김을 이미 물었는가.
+class _KakaoUnlinkAsk {
+  bool asked = false;
+}
+
 class _GateScopeChanged implements Exception {}
 
 class _WriterConnectionFailure {
@@ -96,9 +107,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     String Function()? projectNamespace,
     Future<String> Function(String? kakaoId)? checkDataOwner,
     Future<CommunityGateLinkResult> Function()? serverGate,
+    Future<bool> Function()? mayQuerySharingOverride,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
-       _store = store,
+       _storeSlot = store,
        _secureStorage =
            secureStorage ??
            const FlutterSecureStorage(
@@ -116,7 +128,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
        _platformNameOverride = platformName,
        _projectNamespaceOverride = projectNamespace,
        _checkDataOwnerOverride = checkDataOwner,
-       _serverGateOverride = serverGate {
+       _serverGateOverride = serverGate,
+       _mayQuerySharingOverride = mayQuerySharingOverride {
     unawaited(OwnershipSupportExport().cleanup().catchError((_) {}));
     _observedDatasetGeneration = _datasetGeneration?.call();
     _observedAppMode = this.appMode;
@@ -129,38 +142,42 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _accessChanged() {
-    if (_disposed || _store == null) return;
+    final currentStore = _storeSlot;
+    if (_disposed || currentStore == null) return;
     final generation = _authGen;
     unawaited(
       () async {
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
-        var reason = await AccessEvidence(_store, prefs).rejection();
+        final rejected = await AccessEvidence(currentStore, prefs).rejection();
         final proof = AccessEvidence.decode(
           prefs.getString(processingIdentityKey),
         );
-        if (reason == null &&
+        final staleProof =
+            rejected == null &&
             proof != null &&
             proof['access_revision'] !=
-                (prefs.getString(accessRevisionKey) ?? '0')) {
-          reason = 'verification_required';
-        }
-        final pendingReset = await CommunityReset.pending(_store);
+                (prefs.getString(accessRevisionKey) ?? '0');
+        final pendingReset = await CommunityReset.pending(currentStore);
         if (_disposed || generation != _authGen) return;
-        if (pendingReset != null || reason != null) {
+        if (pendingReset != null || rejected != null || staleProof) {
           _localAllowed = false;
           _invalidated = true;
-          final state = pendingReset != null
-              ? 'revoke_pending'
-              : reason!.contains('consent') || reason.contains('revoke')
-              ? 'consent_required'
-              : reason == 'needs_foreground'
-              ? 'verification_required'
-              : reason;
+          // 저장된 거절 원문(출처 접두사 포함)은 한 경계에서만 게이트 상태 이름으로 바꾼다
+          // (gateStateForAccessRejection). 원문을 그대로 상태로 쓰면 정확한 이름을 비교하는
+          // 계정 복구 화면·공유 판정을 놓친다.
+          final next = pendingReset != null
+              ? const GateState(state: 'revoke_pending', canEnter: false)
+              : rejected != null
+              ? gateStateForAccessRejection(rejected)
+              : const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                );
           // Preserve the actionable owner/quarantine reasons already shown by
           // this gate; the cross-isolate signal only tightens permission.
-          if (_state.state != state || _state.canEnter) {
-            _apply(GateState(state: state, canEnter: false));
+          if (_state.state != next.state || _state.canEnter) {
+            _apply(next);
           }
           _checked = true;
           _notifyIfChanged();
@@ -172,6 +189,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   final Future<CommunityGateLinkResult> Function()? _serverGateOverride;
+  final Future<bool> Function()? _mayQuerySharingOverride;
   int _lastServerLock = 0;
   bool _clientWaiting = false;
   Future<void> _clientRefused() async {
@@ -191,16 +209,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// Client: the PHONE's own consent was revoked or the account removed (not the PC's state).
   /// A Client has no local login to reset; it consumes the G1 evidence and asks for consent again.
   Future<void> _clientOwnReset(String? account) async {
+    final currentStore = _storeSlot;
     _localAllowed = false;
-    if (_store != null && account != null) {
-      await ConsentHistory(_store).event(
+    if (currentStore != null && account != null) {
+      await ConsentHistory(currentStore).event(
         account,
         'consent_required',
         'remote-reset',
         grant: _lastStatus?.consentGrantId,
         localRevoke: true,
       );
-      await ConsentHistory(_store).clearG1(account);
+      await ConsentHistory(currentStore).clearG1(account);
     }
     _notice = '이 카카오 계정의 공유 동의가 철회됐거나 계정이 정리됐어요. 카카오 로그인과 공유 동의를 다시 진행해 주세요.';
     _apply(const GateState(state: 'consent_required', canEnter: false));
@@ -235,6 +254,27 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// 공용 저장소가 붙어 있는가(시작 때 열지 못했으면 false).
+  bool get hasStore => _storeSlot != null;
+
+  /// 시작 때 공용 저장소를 열지 못해 저장소 없이 만들어진 게이트에, 앱 안 회복이 연 저장소를
+  /// 한 번 붙인다(검수 3회차 P2). 이미 같은 저장소가 붙어 있으면 [GateStoreAttach.sameStore]
+  /// (중간에 멈춘 회복을 이어 가는 경우), 다른 저장소가 붙어 있으면 바꾸지 않고
+  /// [GateStoreAttach.otherStore]를 돌려준다(조용히 넘기지 않는다). 붙인 뒤 서버 대기 알림을 듣고,
+  /// 진행 중이던 확인(저장소 없이 시작)에 합류하지 않고 그 뒤에 저장소를 보는 새 확인을 한다.
+  Future<GateStoreAttach> attachStore(CommunityStore store) async {
+    final current = _storeSlot;
+    if (current != null) {
+      return identical(current, store)
+          ? GateStoreAttach.sameStore
+          : GateStoreAttach.otherStore;
+    }
+    _storeSlot = store;
+    CloudAvailability.shared?.addListener(_cloudChanged);
+    if (!_disposed) await _refreshAfterPending(silent: true);
+    return GateStoreAttach.attached;
+  }
+
   void _cloudChanged() {
     if (!_disposed && appMode != 'demo') unawaited(refreshNow(silent: true));
   }
@@ -245,11 +285,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (canEnter) return true;
-    if (!canBrowse) return false;
+    if (appMode == 'server') {
+      // Client(퇴역 모드): 기존 유예 판정을 그대로 쓴다.
+      if (!canBrowse) return false;
+      try {
+        return await _prepareLocalUse(
+          consentDenied: _state.state == 'consent_required',
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+    // 개인 사용은 로컬 판정(공식 계정·주인·DB 범위). 서버 동의·세션과 무관하다.
     try {
-      return await _prepareLocalUse(
-        consentDenied: _state.state == 'consent_required',
-      );
+      return await refreshPersonal();
     } catch (_) {
       return false;
     }
@@ -274,6 +323,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 로그인 상태 세대 — 확정된 로그인 변화마다 올린다. 이전 세대에 시작한 확인 결과는 적용하지 않는다(Codex 검수 P1).
   int _authGen = 0;
+
+  /// 게이트가 만들어진 시각(앱 실행 시작). D216 묵은 세션 판정에 쓴다 —
+  /// 세션 연결 시각이 이것보다 이전이면 이번 실행에서 새로 로그인한 것이 아니다.
+  final DateTime _bornAt = DateTime.now();
   int get generation => _authGen;
   void _assertCurrent(int generation, String mode) {
     if (_disposed || generation != _authGen || mode != appMode) {
@@ -322,6 +375,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _state.state,
       _state.canEnter,
       _localAllowed,
+      _personalAllowed,
+      _personalStatus.name,
       nextCloudAttempt?.toIso8601String(),
       _state.reasons,
       _passedMode,
@@ -352,6 +407,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _onAuthChanged() {
+    final currentStore = _storeSlot;
     if (_disposed) return;
     final phase = _auth.state.value.phase;
     final was = _authPhase;
@@ -379,8 +435,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _authGen++;
     invalidate(phase == CommunityAccountPhase.connected ? 'login' : 'logout');
     // A login while a withdrawal is pending finishes it (the session may have been lost meanwhile).
-    if (phase == CommunityAccountPhase.connected && _store != null) {
-      final store = _store;
+    if (phase == CommunityAccountPhase.connected && currentStore != null) {
+      final store = currentStore;
       unawaited(() async {
         try {
           if (await CommunityReset.pending(store) != null) {
@@ -412,7 +468,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   final CommunityAuthConfig _config;
   final CommunityAuthService? _authOverride;
-  final CommunityStore? _store;
+  CommunityStore? _storeSlot;
   final FlutterSecureStorage _secureStorage;
   final http.Client? _httpClient;
   final CommunityAccountClient? _accountClientOverride;
@@ -428,6 +484,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   CommunityAuthService get _auth =>
       _authOverride ?? CommunityAuthService.instance;
 
+  /// FLOW calls this after it binds the sharing scope used by auth bootstrap.
+  Future<void> restoreStartupAuthentication() => _auth.load();
+
   GateState _state = const GateState(
     state: 'verification_required',
     canEnter: false,
@@ -441,10 +500,70 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   // Local use during outages is limited to the last verified owner and seven days.
   bool _localAllowed = false;
   String? _hardLocalBlock;
+
+  /// 개인 사용 허용(공식 계정·로컬 주인·DB 범위 — 서버 동의·세션과 무관).
+  /// 서버 확인·공유 상태와 별도로 로컬 판정만으로 갱신한다.
+  bool _personalAllowed = false;
+  PersonalAccessStatus _personalStatus = PersonalAccessStatus.locked;
+
+  bool get personalAllowed => _personalAllowed;
+  PersonalAccessStatus get personalStatus => _personalStatus;
+  String get personalMessage => personalAccessMessage(_personalStatus);
+
+  /// 개인 접근을 로컬 판정으로 갱신한다(네트워크 0). 실패하면 허용하지 않는다.
+  Future<bool> refreshPersonal() async {
+    try {
+      final result = await checkPersonalAccess(
+        officialAccountId: () async => _officialAccountId?.call(),
+      );
+      _personalAllowed = result.allowed;
+      _personalStatus = result.status;
+    } catch (_) {
+      _personalAllowed = false;
+    }
+    _notifyIfChanged();
+    return _personalAllowed;
+  }
+
+  /// 공유를 위해 서버(206)를 물어도 되는가. 선택·과거 동의 기록이 없으면 false —
+  /// 미선택 폰의 206 요청·공유 worker 예약·native 제어 시작을 막는다.
+  /// 현재 연결된 세션이 있으면 true다(연동했다는 증거 — 서버에 새로 만드는 것이
+  /// 아니라 지금 상태를 읽는다. 토큰이 없으면 읽지 않고 돌아온다).
+  /// 로컬 읽기가 실패하면 "확인 못 함"([MayQueryResult.unknown])으로 드러낸다.
+  /// false로 합치지 않는다(P2-5). 확인 못 함이면 서버를 묻지 않고 다음 확인에
+  /// 맡긴다 — 연동 안 함으로 바꾸지 않는다.
+  Future<MayQueryResult> mayQuerySharingResult() async {
+    final currentStore = _storeSlot;
+    try {
+      final override = _mayQuerySharingOverride;
+      if (override != null) {
+        return (await override()) ? MayQueryResult.yes : MayQueryResult.no;
+      }
+      if (sessionStatus() != 'none') return MayQueryResult.yes;
+      final ok = await SharingStatusService(
+        priorConsentEvidence: () => sharingConsentEvidence(
+          store: currentStore,
+          dbOwner: LocalDbService.dbOwner,
+          sessionFingerprint: () => _auth.sessionFingerprint(),
+        ),
+      ).mayQueryServer();
+      return ok ? MayQueryResult.yes : MayQueryResult.no;
+    } catch (_) {
+      return MayQueryResult.unknown;
+    }
+  }
+
+  /// [mayQuerySharingResult]의 예전 모양. 확인 못 함은 묻지 않음으로 닫는다.
+  Future<bool> mayQuerySharing() async =>
+      (await mayQuerySharingResult()) == MayQueryResult.yes;
+
   bool get canBrowse =>
       !UpdateRequirement.isLocked &&
       ClientNotice.current.value?['level'] != 'required' &&
-      (canEnter || _localAllowed);
+      (canEnter ||
+          _personalAllowed ||
+          // Client(퇴역 모드): PC 자료는 서버 게이트+유예로만 본다. 기존 동작 유지.
+          (appMode == 'server' && _localAllowed));
   bool _localGraceExpired = false;
   bool get localGraceExpired => _localGraceExpired;
   bool get rateLimited => CloudAvailability.shared?.rateLimited ?? false;
@@ -459,7 +578,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<int> pendingUploads() async {
-    final store = _store;
+    final currentStore = _storeSlot;
+    final store = currentStore;
     final account = await _auth.sessionFingerprint();
     if (store == null || account == null) return 0;
     // A cloud outage deactivates context but retains its last verified scope.
@@ -493,6 +613,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> _prepareLocalUse({bool consentDenied = false}) async {
+    final currentStore = _storeSlot;
     _localAllowed = false;
     _localGraceExpired = false;
     // Client 도 같은 회원의 실제 마지막 확인 후 7일 유예를 받는다(PC 가 명시적으로 거절할 때만 잠금).
@@ -506,8 +627,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     if ((await UpdateRequirement.load(prefs)).locked ||
         ClientNotice.current.value?['level'] == 'required' ||
-        (_store != null &&
-            await AccessEvidence(_store, prefs).rejection() != null)) {
+        (currentStore != null &&
+            await AccessEvidence(currentStore, prefs).rejection() != null)) {
       return false;
     }
     final member = await _auth.sessionKakaoId();
@@ -529,9 +650,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             (prefs.getString(accessRevisionKey) ?? '0')) {
       return false;
     }
-    final history = _store == null
+    final history = currentStore == null
         ? null
-        : await ConsentHistory(_store).latest(account);
+        : await ConsentHistory(currentStore).latest(account);
     if (const {
       'suspended',
       'kakao_required',
@@ -555,7 +676,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       final official = await _officialAccountId?.call();
       if (official == null || official.trim().isEmpty) return false;
       dataset = datasetKeyForOfficialId(official);
-      final previousContext = await _store?.context();
+      final previousContext = await currentStore?.context();
       if (previousContext?['contributor_fingerprint'] == account &&
           previousContext?['dataset_key'] != null &&
           previousContext?['dataset_key'] != dataset) {
@@ -568,9 +689,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           binding['dataset_key'] != dataset) {
         return false;
       }
-      if (_store != null) {
+      if (currentStore != null) {
         await ConsentHistory(
-          _store,
+          currentStore,
         ).pauseCapture(account, dataset, consentDenied: consentDenied);
       }
     }
@@ -582,9 +703,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       final last = history?['last_g1'];
       dataset = last is Map ? last['dataset'] as String? : null;
     }
-    if (_store != null && history?['last_g1'] == null) {
+    if (currentStore != null && history?['last_g1'] == null) {
       graceHistory =
-          await ConsentHistory(_store).seedLastG1(account, member, dataset) ??
+          await ConsentHistory(currentStore).seedLastG1(account, member, dataset) ??
           history;
     }
     final lastChecked =
@@ -604,17 +725,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     )) {
       return false;
     }
-    if (_store != null &&
+    if (currentStore != null &&
         !await AccessEvidence(
-          _store,
+          currentStore,
           prefs,
         ).historyMatchesLocalDataset(graceHistory)) {
       return false;
     }
     _localAllowed = true;
-    if (_store != null) {
+    if (currentStore != null) {
       final binding = await AccessBinding.current(
-        _store,
+        currentStore,
         prefs,
         auth: _auth,
         namespace:
@@ -627,7 +748,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       );
       final last = graceHistory?['last_g1'];
       if (binding != null && last is Map && last['at'] is num) {
-        final evidence = AccessEvidence(_store, prefs);
+        final evidence = AccessEvidence(currentStore, prefs);
         await evidence.confirm(
           binding,
           await evidence.begin(),
@@ -652,11 +773,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// "기록해야 한다"를 먼저 DB에 남기므로, 기록이 실패하거나 앱이 죽어도 다음 확인이 다시 남긴다
   /// ([_flushConsentRecord]). 실패하면 예외를 그대로 낸다 — 화면이 사실대로 알린다.
   Future<void> recordConsentAccepted() async {
+    final currentStore = _storeSlot;
     // 끝까지 가기 전에는 "못 남김"이다(지문을 못 읽거나 의도를 못 남겨도 포함).
+    // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
+    // 보호 쪽(대기)으로 실패한다. 호출자는 예외를 보고 다음 확인에 맡긴다.
+    // 저장소 자체가 없으면 남길 곳이 없어 성공으로 둔다(서버가 정본).
     _consentRecordLost = true;
     final account = await _auth.sessionFingerprint();
-    final store = _store;
-    if (store == null || account == null) {
+    if (account == null || account.isEmpty) {
+      throw StateError('동의 기록을 남길 수 없습니다.');
+    }
+    final store = currentStore;
+    if (store == null) {
       _consentRecordLost = false;
       return;
     }
@@ -683,13 +811,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 남기지 못한 동의 기록이 있으면 다시 남긴다. 계정이 바뀌었으면 그 기록은 버린다. 남기지 못하면 false —
   /// 이 경우 게이트는 열리지 않고 다음 확인 때 다시 시도한다(기록 없이 들어가면 철회 표시가 남거나 소급 공유가 빠진다).
+  /// D210: 영속 의도(pending 행)가 없어도 메모리에 못 남김이 남아 있으면 같은 계정으로 지금 남긴다.
   Future<bool> _flushConsentRecord(String account) async {
-    final store = _store;
+    final currentStore = _storeSlot;
+    final store = currentStore;
     if (store == null) return true;
     try {
       final pending = await store.meta(_consentRecordPendingKey);
-      if (pending == null) return true;
-      if (pending != account) {
+      final target = pending ?? (_consentRecordLost ? account : null);
+      if (target == null) return true;
+      if (target != account) {
         await _clearConsentRecordPending(store);
         return true;
       }
@@ -703,12 +834,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> recordLocalRevocation({CommunityAccountClient? client}) async {
+    final currentStore = _storeSlot;
     final account = await _auth.sessionFingerprint();
-    if (_store == null || account == null) {
+    if (currentStore == null || account == null) {
       throw StateError('동의 철회 상태를 저장할 수 없습니다.');
     }
+    // capture origin의 철회 revision을 먼저 올린다(P2-8). 실패하면 철회를
+    // 중단한다 — revision 없이 철회를 진행하면 철회 직후 수집분이 옛 grant로
+    // 공유 journal에 들어갈 수 있다.
+    await bumpSharingRevocation(store: currentStore);
     await CommunityReset.begin(
-      _store,
+      currentStore,
       _lastStatus?.consentGrantId,
       auth: _auth,
       client: client ?? accountClient,
@@ -716,32 +852,462 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     invalidate('consent_revoked');
     await _prepareLocalUse(consentDenied: true);
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
-    _notice = '철회하는 중이에요. 서버에서 확인되면 카카오 로그인부터 다시 시작해요.';
+    _notice = '철회하는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.';
     await _deactivate('consent_revoked');
     _notifyIfChanged();
   }
 
   Future<void> retryRevocation({CommunityAccountClient? client}) async {
-    if (_store == null) return;
-    await CommunityReset.attempt(
-      _store,
+    final currentStore = _storeSlot;
+    if (currentStore == null) return;
+    final hadPending = await CommunityReset.pending(currentStore) != null;
+    final done = await CommunityReset.attempt(
+      currentStore,
       auth: _auth,
       client: client ?? accountClient,
       force: true,
     );
+    // 철회가 끝났으면(서버 확인) 로컬 선택 표시를 지운다(D216과 같은 규칙).
+    // 지우지 않으면 세션이 없어도 선택 표시로 서버를 계속 묻는다.
+    if (done && hadPending && await CommunityReset.pending(currentStore) == null) {
+      await _clearSharingSelectionMarks();
+    }
     await refreshNow();
+  }
+
+  /// 공유 선택 표시(선택·과거 유효 동의)를 지운다. D216 정리와 철회 완료가 쓴다.
+  /// 실패는 다음 확인에 맡긴다(조용히 넘어가지 않고 재시도 쪽으로 둔다 —
+  /// 호출자는 refreshNow로 다시 확인한다).
+  Future<void> _clearSharingSelectionMarks() async {
+    try {
+      await _clearSharingSelectionMarksStrict();
+    } catch (_) {}
+  }
+
+  /// 같은 일을 하되 실패를 올린다. 지우지 못한 채 다음 단계로 가면 안 되는 호출자가 쓴다.
+  Future<void> _clearSharingSelectionMarksStrict() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.remove(AppPrefsKeys.sharingSelected) ||
+        !await prefs.remove(AppPrefsKeys.sharingHadValidConsent)) {
+      throw StateError('sharing_selection_mark_not_cleared');
+    }
+  }
+
+  /// D216: 서버가 "동의 없음"을 확정한 뒤, 로컬에 동의 흔적이 전혀 없는 묵은
+  /// 세션이면 그 세션을 정리하고 로컬 선택 표시를 지운다. 그 뒤로는 지도 탭
+  /// 버튼을 누르기 전까지 206 요청 0이다(새 흐름에 "206 로그인만 하고 동의 안 함"
+  /// 상태는 없다). 서버 장애·판정 실패는 동의 없음으로 치지 않는다(여기 오지 않음).
+  /// 저장 직후·기록 대기·명시적 동의 이력·철회 진행 중인 계정은 손대지 않는다
+  /// (신규 동의 흐름·재시도 보호). 이번 실행에서 새로 로그인한 세션도 손대지 않는다.
+  Future<void> _releaseDormantSessionIfUnconsented(String? account) async {
+    final currentStore = _storeSlot;
+    try {
+      if (account == null || account.isEmpty) return;
+      if (_consentRecordLost) return;
+      final store = currentStore;
+      if (store == null) return;
+      if (await store.meta(_consentRecordPendingKey) != null) return;
+      final history = await ConsentHistory(store).latest(account);
+      if (history != null) {
+        if (history['accepted_explicitly'] == true) return;
+        if (history['consent_state'] == 'active' &&
+            history['grant_id'] != null) {
+          return;
+        }
+        if (history['local_revoke'] == true) return;
+      }
+      // 이번 실행에서 새로 로그인한 세션은 공유 설정 진행 중일 수 있어 손대지 않는다.
+      // 시계 오차·같은 실행 내 로그인을 위해 5분 여유를 둔다(늦어도 다음 확인에 정리됨).
+      final connectedAt = await _auth.sessionConnectedAt();
+      final connected = connectedAt == null
+          ? null
+          : DateTime.tryParse(connectedAt);
+      if (connected != null &&
+          !connected.isBefore(_bornAt.subtract(const Duration(minutes: 5)))) {
+        return;
+      }
+      await _auth.disconnect();
+      await _clearSharingSelectionMarks();
+    } catch (_) {
+      // 정리 실패는 다음 확인에 맡긴다. 개인 사용은 막지 않는다.
+    }
+  }
+
+  /// D290: 카카오 연결을 끊은 사람은 공유를 그만둔 사람으로 본다. 서버가 이 계정이
+  /// 연결 끊기·탈퇴로 지워졌다(지우는 중)고 **확실히** 알려 줬을 때만 부른다. 로그인
+  /// 만료 등 다른 이유로 세션이 끝난 사람에게는 부르지 않는다(공유 유지, 다시 로그인 안내).
+  /// 부르는 곳은 [_applyKakaoUnlink] 하나다([confirmed] 는 서버가 "예"라고 답한 그 세션).
+  ///
+  /// 순서가 뜻이 있다.
+  /// 1. 로컬 정리(계정 변경 줄 **밖**, 다시 해도 같은 결과):
+  ///    - 수집 중인 공유 기록이 옛 동의로 들어가지 않게 철회 revision 을 올린다.
+  ///    - 공유 선택 표시(선택·과거 유효 동의)를 지운다. 못 지우면 여기서 멈춘다.
+  ///    - 공유 확인 안내(상단 줄·알림)를 지운다.
+  ///    - [softReset]: 이 세션 지문에 "이 기기에서 철회" 기록, 기다리던 철회 마무리,
+  ///      문맥·쓰기 연결·원본 채우기·업로드 대기 정리, 백그라운드 공유 작업 취소.
+  ///    이 정리는 작업 세대를 올리고 문맥을 지우므로 계정 변경 줄 안에서 하면 그 줄의
+  ///    확인(`AccountChangeGuard.check`)이 늘 실패한다. 그래서 줄 밖에서 먼저 한다.
+  /// 2. 세션 끊기(줄 안): [CommunityAuthService.retireKakaoUnlinkedSession] 이 저장 세션이
+  ///    [confirmed] 의 것일 때만 지운다. 로그인이 진행 중이거나 세션이 바뀌었으면 던진다.
+  ///    그때 1은 이미 끝났고 다음 확인이 다시 온다(세션이 바뀌었으면 칸을 버린다).
+  /// 개인 신고와 그 주인 기록은 건드리지 않는다. 다시 공유하려면 지도 탭에서 처음부터 시작한다.
+  Future<void> stopSharingAfterKakaoUnlink(KakaoUnlinkProbe confirmed) async {
+    final currentStore = _storeSlot;
+    if (currentStore == null) throw StateError('kakao_unlink_requires_store');
+    await bumpSharingRevocation(store: currentStore);
+    await _clearSharingSelectionMarksStrict();
+    await UserActionNotifier.setAccessAction(null);
+    await softReset(
+      'kakao_unlinked',
+      endSession: () => _auth.retireKakaoUnlinkedSession(confirmed),
+    );
+    // 상태는 softReset 이 둔 새 설치와 같은 값(세션 없음 → kakao_required)이다.
+    _notice = null;
+    _checked = true;
+    _notifyIfChanged();
+  }
+
+  /// "아니오"·400 뒤에 "마지막으로 물은 때"를 적는 곳(커뮤니티 DB meta). 답을 저장하지 않는다.
+  static const kakaoUnlinkAskedKey = 'kakao_unlink_asked';
+
+  /// "아니오"를 받은 뒤 같은 세션으로 다시 묻기까지의 간격.
+  static const kakaoUnlinkAskAgain = Duration(hours: 24);
+
+  @visibleForTesting
+  DateTime Function() kakaoUnlinkNow = DateTime.now;
+
+  bool _kakaoUnlinkNoticePending = false;
+
+  /// 카카오 끊김으로 공유를 껐다는 안내를 아직 띄우지 않았다.
+  bool get kakaoUnlinkNoticePending => _kakaoUnlinkNoticePending;
+
+  /// 화면이 안내를 띄우기 직전에 부른다. true 는 한 번만 나온다.
+  Future<bool> takeKakaoUnlinkNotice() async {
+    final take = await _auth.takeKakaoUnlinkNotice();
+    if (_kakaoUnlinkNoticePending) {
+      _kakaoUnlinkNoticePending = false;
+      if (!_disposed) notifyListeners();
+    }
+    return take;
+  }
+
+  String _kakaoUnlinkAskScope(String userId, String? loginInstance) => sha256
+      .convert(utf8.encode('kakao-unlink-ask|v1|$userId|${loginInstance ?? ''}'))
+      .toString()
+      .substring(0, 16);
+
+  /// 이 세션으로 지금 물어도 되는가(최근에 "아니오"·400 을 받았으면 하루 뒤).
+  Future<bool> _kakaoUnlinkAskDue(
+    CommunityStore store,
+    String userId,
+    String? loginInstance,
+  ) async {
+    final raw = await store.meta(kakaoUnlinkAskedKey);
+    if (raw == null) return true;
+    try {
+      final json = jsonDecode(raw) as Map;
+      final at = (json['at'] as num).toInt();
+      final now = kakaoUnlinkNow().millisecondsSinceEpoch;
+      return json['scope'] != _kakaoUnlinkAskScope(userId, loginInstance) ||
+          at > now ||
+          now - at >= kakaoUnlinkAskAgain.inMilliseconds;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _kakaoUnlinkAsked(
+    CommunityStore store,
+    String userId,
+    String? loginInstance,
+  ) => store.setMeta(
+    kakaoUnlinkAskedKey,
+    jsonEncode({
+      'scope': _kakaoUnlinkAskScope(userId, loginInstance),
+      'at': kakaoUnlinkNow().millisecondsSinceEpoch,
+    }),
+  );
+
+  /// 신호 함수가 기다리라고 한 때(429·503 의 Retry-After)까지의 시각(커뮤니티 DB meta, ms).
+  static const kakaoUnlinkRetryAtKey = 'kakao_unlink_retry_at';
+
+  KakaoUnlinkCheckFault? _kakaoUnlinkFault;
+
+  /// 마지막 묻기가 앱 안쪽 실패로 끝났으면 그 실패(서버의 답이 아니다). 다음에 답을 받으면 null.
+  KakaoUnlinkCheckFault? get kakaoUnlinkFault => _kakaoUnlinkFault;
+
+  /// 지금 물어도 되는가: 서버 전체 대기(점검·요청 과다) 중이거나 신호 함수가 기다리라고
+  /// 한 시간 안이면 묻지 않는다. 칸은 그대로다(답 없음과 같다).
+  Future<bool> _kakaoUnlinkMayAskNow(CommunityStore store, String proof) async {
+    _kakaoUnlinkHeldBy = null;
+    if (await CloudAvailability.shared?.coolingDown() ?? false) {
+      _kakaoUnlinkHeldBy = 'cloudWait';
+    } else {
+      final until = int.tryParse(await store.meta(kakaoUnlinkRetryAtKey) ?? '');
+      if (until != null && until > kakaoUnlinkNow().millisecondsSinceEpoch) {
+        _kakaoUnlinkHeldBy = 'retryWait';
+      }
+    }
+    final held = _kakaoUnlinkHeldBy;
+    if (held == null) return true;
+    _kakaoUnlinkDiag(proof, held);
+    return false;
+  }
+
+  String? _kakaoUnlinkHeldBy;
+
+  /// 마지막 확인이 대기 때문에 묻지 않았으면 그 이유: `cloudWait`(서버 전체 대기) 또는
+  /// `retryWait`(신호 함수가 기다리라고 한 시간). 물었으면 null.
+  String? get kakaoUnlinkHeldBy => _kakaoUnlinkHeldBy;
+
+  /// 한 번 묻는다. 앱 안쪽 실패([KakaoUnlinkCheckFault])는 "답 없음"으로 바꾸지 않고
+  /// 따로 기록해 드러낸다. 그래도 끊김의 근거가 아니므로 null(끄지 않음·칸 유지)이다.
+  Future<KakaoUnlinkAnswer?> _kakaoUnlinkAskOnce(
+    CommunityStore store,
+    String proof,
+    Future<KakaoUnlinkReply> Function() ask,
+  ) async {
+    final KakaoUnlinkReply reply;
+    try {
+      reply = await ask();
+    } on KakaoUnlinkCheckFault catch (fault) {
+      _kakaoUnlinkFault = fault;
+      _kakaoUnlinkDiag(proof, fault.kind);
+      return null;
+    }
+    _kakaoUnlinkFault = null;
+    final wait = reply.retryAfterSeconds;
+    if (wait != null && wait > 0) {
+      await store.setMeta(
+        kakaoUnlinkRetryAtKey,
+        '${kakaoUnlinkNow().millisecondsSinceEpoch + (wait * 1000).ceil()}',
+      );
+    }
+    _kakaoUnlinkDiag(proof, reply.answer.name);
+    return reply.answer;
+  }
+
+  void _kakaoUnlinkDiag(String proof, String result) => RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.authRecovery,
+    RuntimeDiagStage.result,
+    target: proof,
+    code: result,
+  );
+
+  /// D290: 한 확인에서 한 번, 카카오 끊김을 묻고 "예"면 적용한다.
+  ///
+  /// 돌려주는 값이 true 면 이 확인은 여기서 끝낸다(적용했거나 적용이 멈춰 다음 확인에
+  /// 이어 간다 — 어느 쪽이든 이 확인이 읽어 둔 세션 상태는 더는 맞지 않는다).
+  /// 서버의 "예"(200 `unlinked:true`)가 아니면 공유를 건드리지 않는다.
+  Future<bool> _kakaoUnlinkStep(_KakaoUnlinkAsk once) async {
+    final KakaoUnlinkProbe? stored;
+    final ({KakaoUnlinkSession? session, bool loginBusy}) view;
+    try {
+      stored = await _auth.readKakaoUnlinkProbe();
+      view = await _auth.kakaoUnlinkSessionView();
+    } on AuthFenceWait {
+      // 저장소를 읽지 못했다. 칸이 없다고 치지 않고 이번에는 아무것도 하지 않는다.
+      return false;
+    }
+    final session = view.session;
+    var probe = stored;
+    if (probe != null) {
+      final same =
+          session != null && probe.matches(session.userId, session.loginInstance);
+      switch (probe.stage) {
+        case KakaoUnlinkStage.notice:
+          // 안내 전에 이미 다시 로그인한 사람에게는 띄우지 않는다.
+          if (session != null) {
+            await _auth.clearKakaoUnlinkProbe(probe);
+          } else if (!_kakaoUnlinkNoticePending) {
+            _kakaoUnlinkNoticePending = true;
+            if (!_disposed) notifyListeners();
+          }
+          return false;
+        case KakaoUnlinkStage.ask:
+          // 물어볼 토큰의 세션이 지금 세션이 아니다(새 로그인·연결 해제): 버린다.
+          if (!same) {
+            await _auth.clearKakaoUnlinkProbe(probe);
+            probe = null;
+          }
+        case KakaoUnlinkStage.confirmed:
+          // 세션이 없으면(끊기까지 끝난 뒤 꺼졌다) 마무리를 이어 간다.
+          if (session != null && !same) {
+            await _auth.clearKakaoUnlinkProbe(probe);
+            probe = null;
+          }
+      }
+    }
+    if (probe != null && probe.stage == KakaoUnlinkStage.confirmed) {
+      return _applyKakaoUnlink(probe);
+    }
+    // 저장소가 없으면 적용도, 물은 때 기록도 할 수 없다. 묻지 않는다.
+    final askStore = _storeSlot;
+    if (once.asked ||
+        askStore == null ||
+        appMode != 'standalone' ||
+        configStatus() != 'ok') {
+      return false;
+    }
+    if (probe != null) {
+      // (가) 토큰이 남아 있다.
+      if (!await _kakaoUnlinkAskDue(
+        askStore,
+        probe.userId,
+        probe.loginInstance,
+      )) {
+        return false;
+      }
+      if (!await _kakaoUnlinkMayAskNow(askStore, 'kakao_unlink_token')) {
+        return false;
+      }
+      once.asked = true;
+      final token = probe.accessToken!;
+      final answer = await _kakaoUnlinkAskOnce(
+        askStore,
+        'kakao_unlink_token',
+        () => _client().kakaoUnlinkCheck(accessToken: token),
+      );
+      switch (answer) {
+        case KakaoUnlinkAnswer.unlinked:
+          return _applyKakaoUnlink(
+            await _auth.confirmKakaoUnlink(probe.userId, probe.loginInstance),
+          );
+        case KakaoUnlinkAnswer.notUnlinked:
+          // "지금은 없음". 토큰 칸은 닫고, 연결 비밀이 있으면 하루 뒤 그 길로 다시 묻는다.
+          await _kakaoUnlinkAsked(
+            askStore,
+            probe.userId,
+            probe.loginInstance,
+          );
+          await _auth.clearKakaoUnlinkProbe(probe);
+        case KakaoUnlinkAnswer.cannotAsk:
+          await _auth.clearKakaoUnlinkProbe(probe);
+        case KakaoUnlinkAnswer.badRequest:
+          // 앱이 요청을 잘못 만들었다. 칸은 두고(고친 앱이 다시 묻는다) 되풀이하지 않는다.
+          await _kakaoUnlinkAsked(
+            askStore,
+            probe.userId,
+            probe.loginInstance,
+          );
+        case KakaoUnlinkAnswer.noAnswer:
+        case null:
+          break;
+      }
+      return false;
+    }
+    // (ㄷ) 토큰을 이미 지운 폰: 저장 세션의 사용자 id + 이 서버에 등록한 쓰기 연결 비밀.
+    if (session == null || !session.reauthRequired || session.userId.isEmpty) {
+      return false;
+    }
+    final connection = await _readStoredConnection();
+    final secret = connection?['connection_secret'];
+    final namespace =
+        _projectNamespaceOverride?.call() ??
+        projectNamespace(_config.supabaseUrl);
+    if (secret is! String ||
+        secret.isEmpty ||
+        connection?['project_namespace'] != namespace) {
+      return false;
+    }
+    // 저장 값이 손상돼 증명이 될 수 없는 모양이면 보내지 않는다. 닫아 두지도 않는다 —
+    // 값이 바뀌면(새 연결 등록·새 로그인) 다음 확인이 다시 본다.
+    if (!KakaoUnlinkSignal.connectionProofSendable(
+      userId: session.userId,
+      connectionSecret: secret,
+    )) {
+      _kakaoUnlinkDiag('kakao_unlink_connection', 'cannotAsk');
+      return false;
+    }
+    if (!await _kakaoUnlinkAskDue(
+      askStore,
+      session.userId,
+      session.loginInstance,
+    )) {
+      return false;
+    }
+    if (!await _kakaoUnlinkMayAskNow(askStore, 'kakao_unlink_connection')) {
+      return false;
+    }
+    once.asked = true;
+    final answer = await _kakaoUnlinkAskOnce(
+      askStore,
+      'kakao_unlink_connection',
+      () => _client().kakaoUnlinkCheck(
+        userId: session.userId,
+        connectionSecret: secret,
+      ),
+    );
+    switch (answer) {
+      case KakaoUnlinkAnswer.unlinked:
+        return _applyKakaoUnlink(
+          await _auth.confirmKakaoUnlink(session.userId, session.loginInstance),
+        );
+      case KakaoUnlinkAnswer.notUnlinked:
+      case KakaoUnlinkAnswer.cannotAsk:
+      case KakaoUnlinkAnswer.badRequest:
+        // 답을 저장하지 않는다. 물은 때만 적고 하루 뒤 다시 묻는다.
+        await _kakaoUnlinkAsked(
+          askStore,
+          session.userId,
+          session.loginInstance,
+        );
+      case KakaoUnlinkAnswer.noAnswer:
+      case null:
+        break;
+    }
+    return false;
+  }
+
+  /// 서버가 끊김을 확인한 세션([confirmed])에 그 답을 적용한다. true: 이 확인을 끝낸다.
+  ///
+  /// 적용 앞에서 다시 본다: 저장 세션이 [confirmed] 의 것이 아니면 답을 버리고(칸 삭제)
+  /// 아무것도 끄지 않는다. 로그인이 진행 중이면 칸을 둔 채 기다린다. 적용이 멈추면
+  /// (줄이 바쁨·그 사이 로그인 시작) 칸이 `confirmed` 로 남아 다음 확인이 이어 간다.
+  /// 그 밖의 실패(DB·저장소)는 삼키지 않고 올린다 — 칸은 남는다.
+  Future<bool> _applyKakaoUnlink(KakaoUnlinkProbe confirmed) async {
+    if (_storeSlot == null) return false;
+    try {
+      final ended = await _auth.runKakaoUnlinkApply(() async {
+        final view = await _auth.kakaoUnlinkSessionView();
+        final session = view.session;
+        if (session != null &&
+            !confirmed.matches(session.userId, session.loginInstance)) {
+          await _auth.clearKakaoUnlinkProbe(confirmed);
+          return false;
+        }
+        if (view.loginBusy) return false;
+        await stopSharingAfterKakaoUnlink(confirmed);
+        await _auth.markKakaoUnlinkNotice(confirmed);
+        return true;
+      });
+      if (ended) {
+        _kakaoUnlinkDiag('kakao_unlink_apply', 'applied');
+        _kakaoUnlinkNoticePending = true;
+        if (!_disposed) notifyListeners();
+      }
+      return ended;
+    } on AuthFenceWait catch (wait) {
+      _kakaoUnlinkDiag('kakao_unlink_apply', wait.code);
+      return true;
+    }
   }
 
   /// Server-confirmed withdrawal/account removal. Personal reports and owner stay locked in place.
   /// [keepSession]: the session is a new login made after the last G1 was confirmed (the
   /// disconnect webhook already removed the old one). Keep it and go straight to the consent screen (G4).
-  Future<void> softReset(String reason, {bool keepSession = false}) async {
+  Future<void> softReset(
+    String reason, {
+    bool keepSession = false,
+    Future<void> Function()? endSession,
+  }) async {
+    final currentStore = _storeSlot;
     _authGen++;
     _localAllowed = false;
-    if (_store != null) {
+    if (currentStore != null) {
       final account = await _auth.sessionFingerprint();
       if (account != null) {
-        await ConsentHistory(_store).event(
+        await ConsentHistory(currentStore).event(
           account,
           'consent_required',
           'remote-reset',
@@ -750,10 +1316,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       await CommunityReset.complete(
-        _store,
+        currentStore,
         auth: _auth,
         storage: _secureStorage,
         keepSession: keepSession,
+        endSession: endSession,
       );
     } else if (!keepSession) {
       await _auth.disconnect();
@@ -804,8 +1371,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   int? _resumeClaimGeneration;
 
   Future<void> _loadWriterSuperseded() async {
+    final currentStore = _storeSlot;
     // Unbound/onboarding gates have no upload store or cached writer to restore.
-    if (_writerSupersededLoaded || _store == null) return;
+    if (_writerSupersededLoaded || currentStore == null) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
@@ -865,6 +1433,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   _WriterConnectionFailure? _writerConnectionFailure;
   bool get writerConnectionDelayed =>
       _writerConnectionFailure?.transient == true;
+
+  /// 쓰기 연결이 일시 오류가 아닌 이유로 막혔으면 그 code(예: `official_account_required`,
+  /// `writer_conflict`). 동의가 유효해도(`canEnter`) 이 값이 있으면 업로드는 진행되지 않는다.
+  String? get writerConnectionBlockCode {
+    final failure = _writerConnectionFailure;
+    if (failure == null || failure.transient) return null;
+    return failure.code;
+  }
 
   Timer? _pollTimer;
   Future<GateState>? _inFlight;
@@ -960,6 +1536,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
   void invalidate(String reason) {
     StatusReadCache.shared.invalidate();
+    _personalAllowed = false;
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
       _invalidated = true;
       _setWriterSuperseded(true);
@@ -1017,9 +1594,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateState> requireFresh({
     Duration maxAge = communityGateFreshMaxAge,
   }) async {
-    if (_store != null &&
+    final currentStore = _storeSlot;
+    if (currentStore != null &&
         await AccessEvidence(
-              _store,
+              currentStore,
               await SharedPreferences.getInstance(),
             ).rejection() !=
             null) {
@@ -1033,6 +1611,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         age != null &&
         age <= maxAge.inSeconds) {
       return _state;
+    }
+    // A normal upload can be loading the shared status or holding the
+    // ownership publication lock. A refresh may need that very read/lock.
+    // Leave the current unit before starting or joining any gate refresh.
+    if (CloudAvailability.operationWriteExecutor != null) {
+      throw const AuthFreshSharingRequired();
     }
     final result = await refreshNow();
     // 네트워크 실패는 _refresh에서 즉시 차단한다. 성공 결과도 새 작업의 maxAge를 넘으면 사용하지 않는다.
@@ -1065,6 +1649,60 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     return refreshNow();
   }
 
+  /// 서버 거부(동의 없음·철회·정지)로 공유가 끊기면 예약·대기열만 중단한다.
+  /// 개인 사용은 계속된다. 철회 revision 올리기는 재시도 + 로컬 철회 기록으로
+  /// 닫는다 — 실패를 삼키면 철회 뒤 공유 journal이 만들어질 수 있다(P2-5).
+  void _cancelSharingOnDenial(String nextState) {
+    final currentStore = _storeSlot;
+    if (_state.canEnter &&
+        const {'consent_required', 'revoke_pending', 'suspended'}.contains(
+          nextState,
+        )) {
+      unawaited(CommunityUploadHooks.cancelBackgroundJobsNow());
+      final store = currentStore;
+      if (store != null) {
+        unawaited(_bumpRevocationGuarded(store));
+      }
+    }
+  }
+
+  /// 철회 revision 올리기. 3번까지 다시 시도한다(깨진 관측 근거 행은 더 이상 실패 원인이
+  /// 아니다 — bumpSharingRevocation이 더 큰 revision으로 남긴다). 그래도 안 되면(DB 쓰기
+  /// 실패) 같은 계정의 로컬 철회 기록(ConsentHistory)을 남긴다. 이 기록은 "전에 유효 동의가
+  /// 있었다"는 근거를 끄는 것이고, 폰에 기록된 관측 근거(capture origin)는 revision이 실제로
+  /// 오를 때까지 원 grant로 남는다(P3-11: 공유 생성을 다 막는다고 주장하지 않는다). 다음
+  /// 서버 확인이 다시 올린다. 마지막 기록마저 실패하면 원 오류를 진단에 남긴다.
+  Future<void> _bumpRevocationGuarded(CommunityStore store) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        await bumpSharingRevocation(store: store);
+        return;
+      } catch (_) {
+        if (attempt < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+    }
+    try {
+      final account = await _auth.sessionFingerprint();
+      if (account != null && account.isNotEmpty) {
+        await ConsentHistory(store).event(
+          account,
+          'consent_required',
+          'revocation-bump-failed',
+          localRevoke: true,
+        );
+      }
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'revocation_bump_failed',
+        error: error,
+      );
+    }
+  }
+
   /// [fromSyntheticCooldown]: 이번 호출의 원인이 로컬 `cloud_cooldown` 합성 503(다른 isolate가
   /// probe lease를 쥐고 있어 실제 서버에 묻지도 못한 응답)이면 true. 그 경우 쿨다운을 새로 쓰지
   /// 않는다 — 결함 1: 마감이 막 지난 순간 포그라운드 재시도 타이머와 WorkManager 복구가 함께
@@ -1076,6 +1714,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     String mode, {
     bool fromSyntheticCooldown = false,
   }) async {
+    final currentStore = _storeSlot;
     _assertCurrent(generation, mode);
     var localAccountOk = false;
     try {
@@ -1084,9 +1723,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _localAllowed = false;
     }
     final account = await _auth.sessionFingerprint();
-    if (_store != null && account != null) {
+    if (currentStore != null && account != null) {
       await ConsentHistory(
-        _store,
+        currentStore,
       ).event(account, 'unknown', 'cloud-check-failed');
     }
     // Ordinary network/500 failures schedule only this gate's retry. The
@@ -1188,7 +1827,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _releaseOfficialAccountGuarded(AccountChangeGuard guard) async {
-    if (!identical(guard.store, _store)) {
+    final currentStore = _storeSlot;
+    if (!identical(guard.store, currentStore)) {
       throw const AccountChangeFailure('gate_store');
     }
     await guard.check();
@@ -1319,15 +1959,28 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<GateState> refreshNow({bool silent = false}) {
-    return _inFlight ??= _refresh(
-      silent: silent,
-    ).whenComplete(() => _inFlight = null);
+    final pending = _inFlight;
+    if (pending != null) return pending;
+
+    Future<GateState> refresh() => _refresh(silent: silent);
+    // A normal V3 write checks the gate before opening SQL. A fresh account
+    // check owns its status/probe work independently of that upload's unit.
+    final started = CloudAvailability.operationWriteExecutor == null
+        ? refresh()
+        : AuthExecutionContext.runOutsideUnit(
+            () => CloudAvailability.withoutWriteExecutor(refresh),
+          );
+    return _inFlight = started.whenComplete(() => _inFlight = null);
   }
 
   /// 서버 상태를 바꾸는 요청(동의 저장 등)이 성공한 **뒤** 상태를 읽는다. 진행 중이던 확인은 저장 전에
   /// 시작했을 수 있어 그 결과에 합류하지 않고, 끝나길 기다린 뒤 새로 읽는다. 서버가 지시한 대기 중이면
   /// 읽지 않는다. 돌려주는 값: 저장 뒤에 시작한 읽기가 실제로 서버 응답을 받았는가.
-  Future<bool> refreshAfterChange() async {
+  Future<bool> refreshAfterChange() => _refreshAfterPending();
+
+  /// 진행 중인 확인에 합류하지 않고, 그 확인이 끝난 뒤 새 확인을 한다. 앞 확인의 결과·오류는
+  /// 그 확인을 부른 쪽이 받는다(여기서는 끝나기만 기다린다).
+  Future<bool> _refreshAfterPending({bool silent = false}) async {
     final pending = _inFlight;
     if (pending != null) {
       try {
@@ -1335,13 +1988,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     final before = _statusReadCount;
-    await refreshNow();
+    await refreshNow(silent: silent);
     return _statusReadCount > before;
   }
 
   int _statusReadCount = 0;
 
   Future<GateState> _refresh({bool silent = false}) async {
+    final currentStore = _storeSlot;
     final authGen = _authGen;
     final checkedMode = appMode;
     // 데모는 UI에서 직접 허용한다. 커뮤니티 게이트는 닫아 두어 작업·업로드
@@ -1371,10 +2025,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     }
     if (_changingOfficialAccount) return _state;
+    // 개인 접근은 로컬 판정(네트워크 0). 서버 확인과 무관하게 항상 갱신한다.
+    await refreshPersonal();
     if (!silent) {
       _checking = true;
       _notifyIfChanged();
     }
+    var lastCompleted = GateRefreshCheckpoint.personal;
     try {
       await _loadWriterSuperseded();
       _assertCurrent(authGen, checkedMode);
@@ -1399,11 +2056,48 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           ? sessionStatus(savedPhase: await _auth.savedSessionPhase())
           : sessionStatus();
       _assertCurrent(authGen, checkedMode);
+      // D290: 철회 대기보다 앞에서 묻는다(대기 중인 사람도 끊겼으면 여기서 끝난다).
+      final unlinkAsk = _KakaoUnlinkAsk();
+      if (await _kakaoUnlinkStep(unlinkAsk)) {
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
+      }
+      _assertCurrent(authGen, checkedMode);
       if (session != 'valid' && await _holdRevokePending()) return _state;
+      // A withdrawal whose account was deleted on the server cannot finish
+      // with that account; the same Kakao member signed in again ends it here
+      // (before this check's access attempt), instead of being told forever to
+      // sign in with the withdrawing account. Another member is unchanged.
+      if (session == 'valid' && currentStore != null) {
+        await CommunityReset.finishIfRejoined(currentStore, auth: _auth);
+        _assertCurrent(authGen, checkedMode);
+      }
       if (config != 'ok' || session != 'valid') {
         final next = evaluateGate(config: config, session: session);
         _apply(next);
         await _deactivate('gate:${next.state}');
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
+      }
+      // 공유를 선택하지 않은 폰은 서버 상태·정책·진단을 묻지 않는다 —
+      // 206 요청·공유 worker 예약·native 제어 시작 금지. 여기까지는 HTTP 0이다.
+      // 판정을 읽지 못하면(unknown) 묻지 않고 다음 확인에 맡긴다.
+      // 연동 안 함으로 바꾸지 않는다(P2-5).
+      lastCompleted = GateRefreshCheckpoint.session;
+      final mayQuery = await mayQuerySharingResult();
+      if (mayQuery == MayQueryResult.unknown) {
+        await _cloudUnavailable(authGen, checkedMode);
+        return _state;
+      }
+      if (mayQuery == MayQueryResult.no) {
+        _invalidated = true;
+        _lastStatus = null;
+        _verifiedAt = null;
+        _notice = null;
+        _apply(const GateState(state: 'sharing_unselected', canEnter: false));
+        await _deactivate('sharing_unselected');
         _checked = true;
         _notifyIfChanged();
         return _state;
@@ -1421,8 +2115,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
-      final token = await _auth.getAccessToken();
-      if (token == null || token.isEmpty) {
+      lastCompleted = GateRefreshCheckpoint.sharingSelection;
+      final firstToken = await _auth.getAccessToken();
+      if (firstToken == null || firstToken.isEmpty) {
+        // 이번 확인의 갱신이 방금 invalid grant 로 끝났으면 물어볼 칸이 지금 생겼다.
+        // 위에서 이미 물었으면 다시 묻지 않는다(한 확인에 한 번).
+        if (await _kakaoUnlinkStep(unlinkAsk)) {
+          _checked = true;
+          _notifyIfChanged();
+          return _state;
+        }
         // A withdrawal in progress outranks a lost session/token: the onboarding screen must keep
         // saying "철회 처리 중" (with the Kakao login that finishes it), not the generic expiry.
         if (await _holdRevokePending()) return _state;
@@ -1442,25 +2144,52 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.token;
+      var token = firstToken;
       final storedConnection = await _readStoredConnection();
-      final ownership = _store == null
+      final ownership = currentStore == null
           ? null
           : await OwnershipUploadGate.forStore(
-              _store,
+              currentStore,
               readIdentity: ProductAuthSessionReader(_auth).readIdentity,
               current: () async =>
                   !_disposed && authGen == _authGen && checkedMode == appMode,
             );
-      final evidence = _store == null
+      final evidence = currentStore == null
           ? null
-          : AccessEvidence(_store, await SharedPreferences.getInstance());
+          : AccessEvidence(currentStore, await SharedPreferences.getInstance());
       final accessAttempt = await evidence?.begin();
+      lastCompleted = GateRefreshCheckpoint.localEvidence;
       late final CommunityAccountStatus status;
+      Future<CommunityAccountStatus> readStatus(String accessToken) =>
+          _client().status(
+            accessToken: accessToken,
+            connectionId: storedConnection?['connection_id'] as String?,
+          );
       try {
-        status = await _client().status(
-          accessToken: token,
-          connectionId: storedConnection?['connection_id'] as String?,
-        );
+        try {
+          status = await readStatus(token);
+        } on CommunityAccountError catch (e) {
+          if (!e.isAuth) rethrow;
+          // The server did not accept this access token although it has not
+          // expired here (e.g. its session was deleted with the account,
+          // D282-1). Hand it back to the session owner: a real refresh either
+          // gives a new token (asked once more, never again in this check) or
+          // ends in "log in again" (refresh_token_not_found -> reauth), which
+          // the login screens show. Without this the session kept looking
+          // connected until the token expired, while every request failed.
+          final renewed = await _auth.getAccessTokenResult(rejected: token);
+          _assertCurrent(authGen, checkedMode);
+          final next = renewed.accessToken;
+          if (renewed.status != CommunityTokenStatus.ok ||
+              next == null ||
+              next.isEmpty ||
+              next == token) {
+            rethrow;
+          }
+          token = next;
+          status = await readStatus(next);
+        }
       } on CommunityAccountError catch (e) {
         _assertCurrent(authGen, checkedMode);
         if (e.serviceUnavailable) {
@@ -1487,6 +2216,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               : e.code;
           if (e.httpStatus == 403 || explicitAccessDenial(denied)) {
             _localAllowed = false;
+            _cancelSharingOnDenial(denied);
             if (denied == 'consent_required') {
               await _prepareLocalUse(consentDenied: true);
             }
@@ -1503,6 +2233,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.status;
       if (!isCurrentResponse(
         {'generation': authGen, 'mode': checkedMode, 'user_id': null},
         {
@@ -1520,13 +2251,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       _retryTimer?.cancel();
       _localCloudRetryAt = null;
-      if (_store != null && await CommunityReset.pending(_store) != null) {
+      if (currentStore != null && await CommunityReset.pending(currentStore) != null) {
         _localAllowed = false;
         await _refreshRevokeAccount();
         _apply(const GateState(state: 'revoke_pending', canEnter: false));
         _notice = '철회하는 중이에요. 자동으로 다시 시도해요.';
         CommunityReset.resumePending(
-          _store,
+          currentStore,
           auth: _auth,
           client: accountClient,
         );
@@ -1538,11 +2269,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (accessAttempt != null &&
           !await evidence!.attemptCurrent(accessAttempt)) {
         _localAllowed = false;
+        final rejected = await evidence.rejection();
         _apply(
-          GateState(
-            state: await evidence.rejection() ?? 'verification_required',
-            canEnter: false,
-          ),
+          rejected != null
+              ? gateStateForAccessRejection(rejected)
+              : const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                ),
         );
         _checked = true;
         _notifyIfChanged();
@@ -1567,13 +2301,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       _lastStatus = status;
       _statusReadCount++;
-      if (_store != null) {
-        await saveIngestStatus(_store, status.raw);
+      if (currentStore != null) {
+        await saveIngestStatus(currentStore, status.raw);
         _assertCurrent(authGen, checkedMode);
         // The status is the authority: a missing key is the same as null (notice and 426 mark cleared).
-        await ClientNotice.save(_store, status.raw['client_notice']);
+        await ClientNotice.save(currentStore, status.raw['client_notice']);
         // 업로드 일시 중지(5절): `ingest.paused` 가 있으면 그 값이 정본(없으면 저장값 유지).
-        await UploadPause.applyStatus(_store, status.raw);
+        await UploadPause.applyStatus(currentStore, status.raw);
       }
       // 필수 버전(6절): 정상 응답에서만 잠그고 푼다(키 없음·해석 불가는 마지막 판정 유지).
       await UpdateRequirement.applyStatus(status.raw);
@@ -1587,6 +2321,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.policy;
       _verifiedAt = DateTime.now();
       _invalidated = false;
       _notice = null;
@@ -1596,11 +2331,19 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         status: status.toGateInput(),
         ageSeconds: 0,
       );
-      if (next.canEnter) _hardLocalBlock = null;
+      if (next.canEnter) {
+        _hardLocalBlock = null;
+        // 서버가 유효 동의를 확인했다 — "전에 유효 동의가 있었음"으로 기록한다.
+        // 세션이 끊겨도 서버 재확인 대상으로 남는다(전부 ok migration 아님).
+        // 실패는 삼키지 않고 다음 확인에 맡긴다(P3-5: 미처리 비동기 오류 금지).
+        try {
+          await SharingScope.service?.markHadValidConsent();
+        } catch (_) {}
+      }
       final account = await _auth.sessionFingerprint();
       final member = await _auth.sessionKakaoId();
-      final prior = _store != null && account != null
-          ? await ConsentHistory(_store).latest(account)
+      final prior = currentStore != null && account != null
+          ? await ConsentHistory(currentStore).latest(account)
           : null;
       final verified = prior?['last_g1'];
       final hadG1 =
@@ -1647,7 +2390,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           return _state;
         }
       }
-      if (_store != null &&
+      if (currentStore != null &&
           account != null &&
           !await _flushConsentRecord(account)) {
         _assertCurrent(authGen, checkedMode);
@@ -1665,8 +2408,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
-      if (_store != null && account != null) {
-        await ConsentHistory(_store).event(
+      if (currentStore != null && account != null) {
+        await ConsentHistory(currentStore).event(
           account,
           next.state,
           'server-status',
@@ -1675,7 +2418,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         );
         if (next.canEnter &&
             await ConsentHistory(
-              _store,
+              currentStore,
             ).uploadBlocked(account, status.consentGrantId)) {
           await _prepareLocalUse(consentDenied: true);
           _apply(const GateState(state: 'consent_required', canEnter: false));
@@ -1687,10 +2430,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!next.canEnter) {
         _localAllowed = false;
+        _cancelSharingOnDenial(next.state);
         if (next.state == 'consent_required') {
           try {
             await _prepareLocalUse(consentDenied: true);
           } catch (_) {}
+          // D216: 서버 확정 "동의 없음" + 로컬 흔적 없는 묵은 세션 → 정리.
+          await _releaseDormantSessionIfUnconsented(account);
         }
         _apply(next);
         await _deactivate(
@@ -1707,6 +2453,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // Client에는 공식 로그인 설정이 없다. 연결된 PC가 자기 설정과 대조한다.
       var recoveredOutbox = 0;
       if (isWriter) {
+        lastCompleted = GateRefreshCheckpoint.consent;
         final officialId = await _officialAccountId?.call();
         _assertCurrent(authGen, checkedMode);
         if (officialId != null &&
@@ -1748,6 +2495,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           _notifyIfChanged();
           return _state;
         }
+        lastCompleted = GateRefreshCheckpoint.owner;
         // 연결만 일시 실패하면 자료는 계속 쓴다. 빈 주인의 기록은 연결 성공까지 기다린다.
         final blocked = await _ensureWriterConnection(
           status,
@@ -1756,6 +2504,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           checkedMode,
         );
         _writerConnectionFailure = blocked;
+        lastCompleted = GateRefreshCheckpoint.writer;
         if (blocked == null) {
           _assertCurrent(authGen, checkedMode);
           if (owner == 'empty') {
@@ -1819,14 +2568,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
+      lastCompleted = GateRefreshCheckpoint.context;
       _localAllowed = false;
       if (accessAttempt != null &&
           !await evidence!.attemptCurrent(accessAttempt)) {
         return _state;
       }
-      if (_store != null && account != null && member != null) {
+      if (currentStore != null && account != null && member != null) {
         final official = isWriter ? await _officialAccountId?.call() : null;
-        await ConsentHistory(_store).markG1(
+        await ConsentHistory(currentStore).markG1(
           account,
           member,
           official == null ? null : datasetKeyForOfficialId(official),
@@ -1841,7 +2591,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             !writerConnectionDelayed) {
           final prefs = await SharedPreferences.getInstance();
           final binding = await AccessBinding.current(
-            _store,
+            currentStore,
             prefs,
             auth: _auth,
             namespace:
@@ -1878,18 +2628,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
       }
-      if (_store != null) await ConsentHistory(_store).clearCapture();
+      lastCompleted = GateRefreshCheckpoint.accessEvidence;
+      if (currentStore != null) await ConsentHistory(currentStore).clearCapture();
       _apply(next);
       _passedMode = checkedMode;
+      lastCompleted = GateRefreshCheckpoint.state;
       if (_writerSuperseded) {
         await persistForBackground();
         await UserActionNotifier.setWriterSuperseded(true);
       }
       if (recoveredOutbox > 0) CommunityUploadHooks.wakeUploadNow('recovery');
       _checked = true;
-      final store = _store;
+      final store = currentStore;
       if (store != null && await deletionState(store: store) == 'unconfirmed') {
-        _notice = '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 설정에서 삭제 요청을 다시 눌러 주세요.';
+        _notice = deletionRetryNoticeText;
       }
       _notifyIfChanged();
       if (!_firstPassFired) {
@@ -1914,7 +2666,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // An unexpected failure used to escape refreshNow and leave the previous (often initial) state on
       // screen: the retry button looked dead and the generic "server" text stayed although the server
       // answered (2026-11-08 fold). A passed gate is not closed by this; a blocked one says what failed.
-      RuntimeDiagnostics.localDb('gate_refresh', e);
+      RuntimeDiagnostics.localDb('gate_refresh', e, lastCompleted: lastCompleted);
       if (!_state.canEnter) {
         _apply(
           GateState(
@@ -1950,10 +2702,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   String? get revokeAccountName => _revokeAccountName;
 
   Future<void> _refreshRevokeAccount() async {
+    final currentStore = _storeSlot;
     _revokeAccountMismatch = false;
     _revokeAccountName = null;
     try {
-      final item = _store == null ? null : await CommunityReset.pending(_store);
+      final item = currentStore == null ? null : await CommunityReset.pending(currentStore);
       if (item == null || sessionStatus() != 'valid') return;
       final account = await _auth.sessionFingerprint();
       if (account != null && account != item['account']) {
@@ -1965,7 +2718,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// While a withdrawal is pending the gate stays `revoke_pending` whatever the session looks like.
   Future<bool> _holdRevokePending() async {
-    final store = _store;
+    final currentStore = _storeSlot;
+    final store = currentStore;
     if (store == null || await CommunityReset.pending(store) == null) {
       return false;
     }
@@ -2279,6 +3033,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode,
   ) async {
+    final currentStore = _storeSlot;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_disposed ||
@@ -2308,7 +3063,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await prefs.setString(
           gateCacheKey,
           jsonEncode({
-            'state': next.state,
+            // 저장된 거절에서 온 상태인데 그 화면 이름이 접근 거절이 아니면(예:
+            // needs_foreground → verification_required) 원문을 남긴다. 화면 이름으로 덮으면
+            // 다른 엔진이 읽는 거절 기록이 사라진다. 화면 이름이 거절이면(예: logout →
+            // kakao_required) 예전처럼 이름을 쓴다 — 캐시 상태를 이름으로 읽는 곳(D250
+            // 판독의 중립 상태 등)이 있다.
+            'state':
+                next.accessRejectionSource != null &&
+                    !explicitAccessDenial(next.state)
+                ? next.accessRejectionSource
+                : next.state,
             'owner': next.canEnter ? _lastStatus?.fingerprint : stableOwner,
             'last_success_at': next.canEnter
                 ? _verifiedAt?.millisecondsSinceEpoch
@@ -2323,10 +3087,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
 
-      if (_store != null) {
-        await _store.transaction((tx) async {
+      if (currentStore != null) {
+        await currentStore.transaction((tx) async {
           if (next.canEnter &&
-              await _store.meta('access_explicit_denial_v1', tx) != null) {
+              await currentStore.meta('access_explicit_denial_v1', tx) != null) {
             return;
           }
           await publish();
@@ -2338,6 +3102,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _deactivate(String reason) async {
+    final currentStore = _storeSlot;
     final generation = _authGen;
     final mode = appMode;
     final state = _state;
@@ -2366,10 +3131,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // A fresh foreground account/data confirmation still permits reading when
     // another writer owns uploading. Headless blocked/needsForeground and all
     // cached-upload checks remain denied; no cached result activates a writer.
-    if (_store != null && explicitAccessDenial(deny) && !readonlyWriterResult) {
+    if (currentStore != null && explicitAccessDenial(deny) && !readonlyWriterResult) {
       try {
         await AccessEvidence(
-          _store,
+          currentStore,
           await SharedPreferences.getInstance(),
         ).reject(
           deny,
@@ -2393,7 +3158,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     try {
       final account = await _auth.sessionFingerprint();
-      if (_store != null &&
+      if (currentStore != null &&
           account != null &&
           const {
             'suspended',
@@ -2405,22 +3170,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             'db_owner_mismatch',
             'logout',
           }.contains(deny)) {
-        await ConsentHistory(_store).event(
+        await ConsentHistory(currentStore).event(
           account,
           deny == 'logout' ? 'kakao_required' : deny,
           'local-gate',
         );
-        await ConsentHistory(_store).clearCapture();
+        await ConsentHistory(currentStore).clearCapture();
         _localAllowed = false;
       }
-      await _store?.transaction((tx) async {
+      await currentStore?.transaction((tx) async {
         if (_disposed ||
             generation != _authGen ||
             mode != appMode ||
             !identical(state, _state)) {
           return;
         }
-        await _store.deactivateContext(reason, executor: tx);
+        await currentStore.deactivateContext(reason, executor: tx);
       });
     } catch (_) {}
   }
@@ -2430,7 +3195,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode,
   ) async {
-    final store = _store;
+    final currentStore = _storeSlot;
+    final store = currentStore;
     if (store == null) return 0;
     var recovered = 0;
     final stored = await _readStoredConnection();
@@ -2488,17 +3254,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _clearConfirmedWriterSuperseded(generation, mode);
         _assertCurrent(generation, mode);
       }
-      if (active != null &&
-          await ConsentHistory(
-            store,
-          ).needsCatchup(status.fingerprint!, status.consentGrantId!)) {
-        await ConsentCatchup(store).schedule(
-          active,
-          lineageChanged: await ConsentHistory(
-            store,
-          ).catchupLineageChanged(status.fingerprint!, status.consentGrantId!),
-        );
-      }
+      // D206: 동의 따라잡기 시작은 공유 설정·복구 확인·마이그레이션·예약 재개가
+      // 맡는다. 게이트 확인은 시작 지점이 아니다 — 여기서 시작하면 같은 grant의
+      // 전체 동기화가 두 번 돈다. 서버에 새 grant이 보여도(needsCatchup) 이
+      // 경로에서는 job을 만들지 않고, 재동의·복구는 각자의 진입에서 시작한다.
     } on _GateScopeChanged {
       rethrow;
     } catch (_) {
@@ -2525,6 +3284,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode,
   ) async {
+    final currentStore = _storeSlot;
     _writerConflict = null;
     _writerConnectionFailure = null;
     _manifestError = null;
@@ -2608,12 +3368,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _assertCurrent(generation, mode);
     if (lastAccepted != null && lastAccepted > 0) {
       try {
-        await _store?.raiseRevisionFloor(lastAccepted);
+        await currentStore?.raiseRevisionFloor(lastAccepted);
       } catch (_) {}
     }
     _assertCurrent(generation, mode);
     // 업로드 일시 중지(서버 점검) 중에는 manifest 도 503 이다 — 묻지 않고, 오류 안내도 띄우지 않는다.
-    final paused = _store != null && await UploadPause.isPaused(_store);
+    final paused = currentStore != null && await UploadPause.isPaused(currentStore);
     final manifestOk =
         paused || await CommunityUploadHooks.refreshServerCompletedNow();
     _assertCurrent(generation, mode);
@@ -2688,8 +3448,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode,
   ) async {
+    final currentStore = _storeSlot;
     try {
-      final store = _store;
+      final store = currentStore;
       if (store == null) {
         throw const ReconnectPreparationFailure('store_missing');
       }
@@ -2755,6 +3516,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> _requestTakeover() async {
+    final currentStore = _storeSlot;
     final generation = _authGen;
     final mode = appMode;
     final pendingCheck = _inFlight;
@@ -2801,7 +3563,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (_writerConnectionFailure != null ||
         _writerSuperseded ||
         !canEnter ||
-        (_store != null && await _store.activeContext() == null)) {
+        (currentStore != null && await currentStore.activeContext() == null)) {
       return false;
     }
     await CommunityUploadHooks.registerBackgroundJobsNow();
@@ -2895,9 +3657,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 적용은 이미 한 번 시도됐을 수 있다(requestDeletion) — 표시가 없으면 아무 일도 하지 않으므로 다시 불러도 안전하다.
     final ok = await CommunityUploadHooks.contributionsDeletedNow();
     if (!ok) {
-      _notice =
-          '서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. '
-          '설정에서 삭제 요청을 다시 눌러 주세요.';
+      // 서버에서는 지웠고 이 폰 정리만 남았다: 원래 글 + 지도 탭 버튼을 가리킨다(D309).
+      _notice = deletionCleanupNoticeText;
     }
     if (_disposed || generation != _authGen || mode != appMode) return false;
     await _clearStoredConnection(generation, mode);
@@ -2928,4 +3689,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
+}
+
+/// [CommunityGate.attachStore]의 결과.
+enum GateStoreAttach {
+  /// 저장소 없이 만들어진 게이트에 붙였다.
+  attached,
+
+  /// 같은 저장소가 이미 붙어 있다(중간에 멈춘 회복을 이어 간다).
+  sameStore,
+
+  /// 다른 저장소가 붙어 있어 바꾸지 않았다.
+  otherStore,
 }

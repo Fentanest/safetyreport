@@ -4,14 +4,15 @@ import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/worker_finish.dart';
-import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/app_storage_paths.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_ledger.dart';
 import 'package:safetyreport/community/campaign/control/control_ports.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_database_exchange.dart';
+import '../support/auth_product_host_fixture.dart';
 
 class _Owner implements ProcessLifeLock {
   _Owner(this.ok);
@@ -82,40 +83,83 @@ void main() {
         },
       );
       expect(events, ['close', 'finish']);
+      // The shared worker encoder re-observes the actual native ready of the
+      // ORIGINAL worker before its extra finalizer (worker_finish.dart). A
+      // mock answering ready with null used to stop that attempt before the
+      // finalizer, so close/no-proof/finish-once were never exercised.
+      final native = await AuthProductHostFixture.createUnbound();
+      addTearDown(native.dispose);
       const channel = MethodChannel('c2-p3-finish');
-      final sent = <Object?>[];
+      final finishes = <String>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
-        sent.add(call.arguments);
-        return null;
+        final reply = await native.host.command({
+          'op': 'worker.${call.method}',
+          if (call.arguments != null) 'args': call.arguments,
+        });
+        if (reply.containsKey('retryable')) {
+          throw PlatformException(
+            code: reply['code'] as String,
+            details: reply,
+          );
+        }
+        if (call.method == 'finish') {
+          finishes.add(controlV2Canonical(call.arguments));
+        }
+        return reply;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await native.host.command({
+        'op': 'new_session',
+        'kind': 'worker',
+        'task': 'community-upload-wake-v3',
+      });
       final broker = OwnershipBroker.engine;
+      broker.observeWorkerReady(await readWorkerReady(channel));
       final session = broker.bindWorkerSession(WorkerMode.legacy)!;
-      var closes = 0;
-      await sendWorkerFinish(
-        channel,
-        session,
-        const OwnedPending('legacy_no_proof'),
-        closeDatabase: () async {
-          closes++;
-          throw StateError('close');
-        },
+      var closes = 0, failClose = true;
+      Future<void> close() async {
+        closes++;
+        // An actual close failure (I/O), not a programming Error, which the
+        // encoder deliberately keeps visible by rethrowing.
+        if (failClose) {
+          throw const FileSystemException('close not acknowledged');
+        }
+      }
+
+      // A failed extra close is a pending obligation: no finish, no proof.
+      expect(
+        await sendWorkerFinish(
+          channel,
+          session,
+          const OwnedDispatchOutcome('deferred'),
+          closeDatabase: close,
+        ),
+        OwnedWorkerFinishState.pending,
       );
+      await Future<void>(() {});
       expect(closes, 1);
-      expect(sent, isEmpty);
-      await sendWorkerFinish(
-        channel,
-        session,
-        OwnedTerminal('deferred', broker.completionProof(session)!),
-        closeDatabase: () async {
-          closes++;
-          throw StateError('close');
-        },
+      expect(finishes, isEmpty);
+      expect(session.finishSent, isFalse);
+      expect(session.finishProof, isNull);
+      expect(session.finishPhase, WorkerFinishPhase.finishPending);
+      // The same original source retries; the close now completes and the
+      // single finish is sent exactly once.
+      failClose = false;
+      expect(
+        await sendWorkerFinish(
+          channel,
+          session,
+          const OwnedDispatchOutcome('deferred'),
+          closeDatabase: close,
+        ),
+        OwnedWorkerFinishState.sent,
       );
+      await Future<void>(() {});
       expect(closes, 2);
-      expect(sent, hasLength(1));
+      expect(finishes, hasLength(1));
+      expect(session.finishSent, isTrue);
     },
   );
   test(
@@ -205,7 +249,7 @@ void main() {
       final input = File('${root.path}/input.db')..writeAsStringSync('new');
       File(path).writeAsStringSync('old');
       File('$path-wal').writeAsStringSync('uncheckpointed');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', 
         path: '${root.path}/community.db',
       );
       try {

@@ -1,3 +1,10 @@
+import '../v3/normal_due.dart';
+import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
+import '../diagnostics/runtime_diagnostics.dart';
+import 'share_upload_service.dart';
+import '../sharing/sharing_status.dart';
+import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
+import '../v3/normal_backlog.dart';
 import '../gate/status_read_cache.dart';
 import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
@@ -10,6 +17,7 @@ import '../v3/app_runtime.dart';
 import '../v3/capability.dart';
 import '../v3/client.dart';
 import '../v3/run_identity.dart';
+import '../v3/wire.dart' show InvalidV3UploadTrigger;
 import '../../services/community_auth_config.dart';
 import '../../services/work_log.dart';
 import '../cloud_availability.dart';
@@ -603,6 +611,8 @@ class CommunityUploader {
   }
 
   CommunityUploader({
+    required this.sharing,
+    this.participation,
     required this.gate,
     required this.tokens,
     required this.appMode,
@@ -631,6 +641,8 @@ class CommunityUploader {
                : Future<void>.value()),
        _monotonicFn = monotonicMs ?? _stopwatchMs;
 
+  final SharingStatusService sharing;
+  final SyncSqlParticipation? participation;
   final CommunityGateCheck gate;
   final CommunityTokenSource tokens;
   final CommunityAppModeSource appMode;
@@ -681,6 +693,20 @@ class CommunityUploader {
   /// 업로드 1회 실행. 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다. 합류한 호출이 manual/midnight/recovery/reshare 면
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    final bool active;
+    try {
+      active = await sharing.isSharingActive();
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
+      rethrow;
+    }
+    if (!active) {
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.sharingActive,
+        code: 'sharing_not_allowed',
+      );
+      return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
+    }
     final arrived = _runSeq; // 내가 도착하기 전까지 시작된 실행 수
     final waits = _enqueueTriggers.contains(trigger);
     if (waits) _waitingEnqueue[trigger] = (_waitingEnqueue[trigger] ?? 0) + 1;
@@ -756,6 +782,10 @@ class CommunityUploader {
         isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
       );
       if (!acquired) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: 'busy_other_run',
+        );
         result = UploadRunResult(
           runId: runId,
           result: 'busy_other_run',
@@ -803,7 +833,8 @@ class CommunityUploader {
           } catch (_) {}
         }
       }
-    } catch (_) {
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.preflight, error: error);
       result = UploadRunResult(
         runId: runId,
         result: 'failed',
@@ -825,6 +856,7 @@ class CommunityUploader {
   /// 다음에 깨어날 시각: 신고별 가장 앞 대기 행의 next_retry_at 과 전송 제어 next_attempt_at 중 가장 이른 것.
   /// 전송 제어가 cooling_down 이면 그 시각 전에는 깨지 않는다. 보낼 것이 없으면 null.
   Future<DateTime?> nextDueAt() async {
+    if (!await sharing.mayQueryServer()) return null;
     final store = await _openStore();
     final ctx = await store.activeContext();
     if (ctx == null) return null;
@@ -843,7 +875,10 @@ class CommunityUploader {
           local: await store.localDatasetId(),
         ),
       );
-      return v3NextDue(state, now: DateTime.now().toUtc());
+      final now=DateTime.now().toUtc();
+      final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
+      final requestDue=await v3NextDue(state,now:now);
+      return journalDue==null ? requestDue : requestDue==null || journalDue.isBefore(requestDue) ? journalDue : requestDue;
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
@@ -870,6 +905,7 @@ class CommunityUploader {
     final store = await _openStore();
     final ctx = await store.activeContext();
     final fingerprint = ctx?['contributor_fingerprint'];
+    final v3Active = ctx != null && await _isV3ActiveLocal(ctx);
     final last = await store.db.rawQuery(
       'SELECT * FROM upload_runs ORDER BY started_at DESC LIMIT 1',
     );
@@ -889,8 +925,7 @@ class CommunityUploader {
     var quarantined = 0, stored = 0, published = 0;
     var lastAckUnknown = false;
     var unreadSources = 0;
-    var countsAreReports = true;
-    if (ctx != null && fingerprint != null) {
+    if (!v3Active && ctx != null && fingerprint != null) {
       // One latest saved, eligible report in the active account/consent/dataset
       // scope. Historical outbox rows remain evidence, never current failures.
       const panelFrom = latestUploadFrom;
@@ -967,38 +1002,35 @@ class CommunityUploader {
         }
       } catch (_) {}
     }
-    // v3 활성 문맥의 표시는 저장된 v3 outcome 유무로 판단한다(서버 조회 없음).
-    // legacy outbox 경로와 v3 lane을 flavor가 아니라 데이터로 구분한다.
-    if (ctx != null) {
-      // 194 화면 결함 수정: v3 활성 문맥의 상태는 v3 저장소 한 곳에서 계산하고
-      // legacy와 더하지 않는다. flavor 분기와 떨어진 순수 함수로만 옮긴다.
+    final owner = await CommunityAuthService.instance.sessionUserId();
+    // Use the same local lane decision as the upload scheduler. The first run
+    // may already have committed ACKs before it publishes an outcome.
+    if (v3Active) {
       final v3 = parseV3ActiveNumbers(
         savedJson: await store.meta('v3_status:$fingerprint'),
         activeCtx: ctx,
       );
-      if (v3 != null) {
-        countsAreReports = false;
-        states['pending'] = 0;
-        states['in_flight'] = 0;
-        states['retry_wait'] = v3.retryWait;
-        states['blocked'] = v3.blocked;
-        stored = v3.stored;
-        published = v3.published;
-        lastAck = v3.ackedAt;
-        lastAckUnknown = v3.timeUnknown;
-        lastAckUnknown = v3.timeUnknown;
-        // 대기 관련 시각도 v3 한 곳에서 온다. legacy outbox 행은 v3 runtime이
-        // 다시 보내지 않는 유령이므로 MIN(captured_at)·MIN(next_retry_at)을
-        // 쓰지 않는다. v3 queue에는 확인 시각 열이 없어 oldest는 비운다.
-        oldest = null;
-        nextRetry = v3.nextRetryAt;
-        // legacy 전용 필드는 v3 활성 문맥에서 0·빈 값으로 둔다.
-        states['auth_required'] = 0;
-        states['dead_letter'] = 0;
-        reasons.clear();
-        quarantined = 0;
-        lastProjection = null;
-      }
+      final local = await store.localDatasetId();
+      final backlog = await readNormalUploadBacklog(
+        db: store.db,
+        namespace: projectNamespace(supabaseUrl),
+        local: local,
+        context: ctx,
+        owner: owner,
+      );
+      states['pending'] = backlog.pending;
+      states['blocked'] = backlog.blocked + backlog.unconfirmed;
+      stored = backlog.completed;
+      published = backlog.published;
+      lastAck = await readV3LastStorageConfirmation(
+        store.db,
+        owner: owner,
+        local: local,
+        context: ctx,
+      );
+      lastAckUnknown = lastAck == null && stored > 0;
+      oldest = backlog.oldest;
+      nextRetry = v3?.nextRetryAt;
     }
     if (ctx != null) {
       // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
@@ -1020,7 +1052,6 @@ class CommunityUploader {
         unreadSources = 0;
       }
     }
-    final owner = await CommunityAuthService.instance.sessionUserId();
     final legacy = owner != null && ctx != null
         ? await LegacyOutbox.summary(
             store.db,
@@ -1032,7 +1063,6 @@ class CommunityUploader {
           )
         : const LegacySummary();
     return UploadStatus(
-      countsAreReports: countsAreReports,
       legacy: legacy,
       pending:
           states['pending']! + states['retry_wait']! + states['in_flight']!,
@@ -1064,6 +1094,7 @@ class CommunityUploader {
 
   /// 재동의·takeover 뒤 사용자가 명시적으로 요청한 reshare.
   Future<UploadRunResult> requestReshare() async {
+    if (!await sharing.isSharingActive()) return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
     final store = await _openStore();
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       return UploadRunResult(
@@ -1085,7 +1116,9 @@ class CommunityUploader {
 SELECT rl.source_report_id AS id FROM report_latest rl
 JOIN source_journal j ON j.event_id = rl.event_id
 WHERE j.eligible = 1 AND j.blocked_reason IS NULL
+ORDER BY rl.source_report_id
 ''');
+    await verifyReshareSourceGrants(store, latest.map((row) => row['id'] as String));
     var issued = 0;
     for (final row in latest) {
       final id = await issueReshare(row['id'] as String, store: store);
@@ -1147,8 +1180,15 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     // P2-B: gate·context 확정 뒤 resolve를 시도하기 전까지는 null이다.
     // resolve를 시도했는데 keyed가 아니면 결과 코드에 표시한다.
     bool? resolvedKeyed;
+    var preflight = true;
 
     Future<UploadRunResult> finish(String result) async {
+      if (preflight) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: state.errorCode ?? result,
+        );
+      }
       final out = UploadRunResult(
         runId: runId,
         result: result,
@@ -1168,6 +1208,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
 
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       state.errorCode = 'client_mode'; // 폰이 writer 가 아니다(Client·데모) — 기록하지 않는다
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.preflight, code: 'client_mode');
       return UploadRunResult(
         runId: runId,
         result: 'blocked_gate',
@@ -1286,10 +1327,12 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     )) {
       return finish('busy_other_run');
     }
+    preflight = false;
     V3Activation activation;
     try {
       activation = await _resolveV3Activation(ctx);
     } on V3Failure catch (e) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: e);
       // Sticky-active but unusable advertisement (D23): retry, never legacy.
       state.errorCode = e.code;
       if (e.code == 'writer_superseded') {
@@ -1304,6 +1347,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         gate is BackgroundUploadGateCheck &&
         !await (gate as BackgroundUploadGateCheck).permitsV3()) {
       state.errorCode = 'fresh_status_required';
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.v3Admission,
+        code: 'fresh_status_required',
+      );
       return finish('cooldown');
     }
     if (activation == V3Activation.v3) {
@@ -1321,6 +1368,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           if (!snapshot.matches(
               owner: liveOwner, context: liveCtx, local: liveLocal)) {
             state.errorCode = 'context_mismatch';
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.v3Admission,
+              code: 'context_mismatch',
+            );
             return await finish('blocked_gate');
           }
         } catch (_) {}
@@ -1363,6 +1414,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         );
         if (!entered) {
           state.errorCode = 'context_mismatch';
+          RuntimeDiagnostics.uploadStall(
+            UploadStallPhase.v3Admission,
+            code: 'context_mismatch',
+          );
           return await finish('blocked_gate');
         }
       }
@@ -1374,12 +1429,27 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           outcome = await runtimeHook(
               ctx, trigger, owner, runId, runSnapshot);
         } else {
-          runtime = await V3AppRuntime.open();
+          try {
+            runtime = await V3AppRuntime.open(
+              sharing: sharing,
+              participation: participation,
+            );
+          } catch (error) {
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.v3Admission,
+              error: error,
+            );
+            rethrow;
+          }
           // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
           // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
           if (pinned != null &&
               (runtime.identity.owner != pinned.owner ||
                   runtime.identity.loginEpoch != pinned.loginEpoch)) {
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.v3Admission,
+              code: 'context_mismatch',
+            );
             throw const V3Failure('context_mismatch', retryable: false);
           }
           outcome = await runtime.upload(
@@ -1433,6 +1503,19 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
               ? 'blocked_gate'
               : 'sent',
         );
+      } on AuthFreshSharingRequired catch (error) {
+        // The upload's real native unit has settled. Wake the normal lane,
+        // whose next run checks the gate before entering another unit.
+        state.errorCode = error.code;
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+        return await finish('more_pending');
+      } on InvalidV3UploadTrigger {
+        state.errorCode = InvalidV3UploadTrigger.code;
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: InvalidV3UploadTrigger.code,
+        );
+        return await finish('blocked_gate');
       } on V3Failure catch (e) {
         state.errorCode = e.reason ?? e.code;
         if (e.code == 'writer_superseded') {

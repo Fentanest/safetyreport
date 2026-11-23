@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -128,7 +130,7 @@ void main() {
         );
         expect(await _ids(), {'live'});
         await expectLater(
-          LocalDbService.replaceFromBackup(path),
+          restoreFreshDb(path),
           throwsA(
             isA<LegacyDatabaseException>().having(
               (e) => e.toString(),
@@ -162,14 +164,14 @@ void main() {
         final copy = await File(main).copy('$main.before_import.$i.bak');
         original[copy.path] = await copy.readAsBytes();
       }
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
       try {
         await store.db.execute(
           "CREATE TEMP TRIGGER fail_import_dataset BEFORE INSERT ON meta WHEN NEW.key='local_dataset_id' BEGIN SELECT RAISE(ABORT,'synthetic dataset failure'); END",
         );
         for (var i = 0; i < 3; i++) {
           await expectLater(
-            LocalDbService.replaceFromBackup(incoming),
+            restoreFreshDb(incoming),
             throwsException,
           );
           final actual = File(main).parent
@@ -187,7 +189,7 @@ void main() {
           }
         }
         await store.db.execute('DROP TRIGGER fail_import_dataset');
-        await LocalDbService.replaceFromBackup(incoming);
+        await restoreFreshDb(incoming);
         expect(await _ids(), {'next'});
         final actual = File(main).parent
             .listSync()
@@ -207,9 +209,107 @@ void main() {
     },
   );
 
+  // SOL-05: 가져오기·복원 직전 사본과 되돌리기. D178 전에는 서버 DB 가져오기로
+  // 단언했다(server_import_test). 같은 요구를 남은 진입인 앱 백업 복원으로 값 단언한다.
+  Future<String> ownedBackup(String id) async {
+    await stampOwner(await LocalDbService.db);
+    return makeBackup(id);
+  }
+
+  Future<void> clearUndoCopies() async {
+    final dbFile = File(await LocalDbService.getDbPath());
+    for (final f in dbFile.parent.listSync().whereType<File>()) {
+      if (f.uri.pathSegments.last.contains('.before_import.')) f.deleteSync();
+    }
+  }
+
+  test(
+    'a successful restore keeps the previous DB as a backup, newest three only (SOL-05)',
+    () async {
+      await clearUndoCopies();
+      final backups = [for (var i = 0; i < 5; i++) await ownedBackup('r$i')];
+      for (final path in backups) {
+        await restoreFreshDb(path);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(await _ids(), contains('r4'));
+      final latest = await LocalDbService.latestImportBackup();
+      expect(latest, isNotNull);
+      final copy = await openDatabase(
+        latest!,
+        readOnly: true,
+        singleInstance: false,
+      );
+      final ids = (await copy.query('reports', columns: ['ID']))
+          .map((r) => r['ID'] as String)
+          .toSet();
+      await copy.close();
+      expect(ids, contains('r3'), reason: '마지막 복원 직전 DB');
+      expect(ids, isNot(contains('r4')));
+      final dbPath = await LocalDbService.getDbPath();
+      final base = File(dbPath).uri.pathSegments.last;
+      final kept = File(dbPath).parent
+          .listSync()
+          .whereType<File>()
+          .where(
+            (f) => f.uri.pathSegments.last.startsWith('$base.before_import.'),
+          )
+          .length;
+      expect(kept, LocalDbService.importBackupKeep);
+    },
+  );
+
+  test(
+    'the settings revert brings back the DB from before the last restore, and can be undone (SOL-05 recheck)',
+    () async {
+      await clearUndoCopies();
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: null),
+        isFalse,
+        reason: '사본이 없으면 아무것도 하지 않는다',
+      );
+      final a = await ownedBackup('A');
+      final b = await ownedBackup('B');
+      await restoreFreshDb(a);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await restoreFreshDb(b);
+      expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
+      final before = await LocalDbService.latestImportBackup();
+      expect(before, isNotNull);
+      await expectLater(
+        LocalDbService.revertToPreviousImport(ticket: null),
+        throwsA(isA<ForeignDatabaseException>()),
+        reason: '사본이 있어도 티켓 없이는 되돌리지 않는다',
+      );
+      expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
+      final revertTicket = await freshTicketForTest(
+        before!,
+        purpose: ImportPurpose.revertPrevious,
+      );
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: revertTicket),
+        isTrue,
+      );
+      expect(await _ids(), allOf(contains('A'), isNot(contains('B'))));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final latest = await LocalDbService.latestImportBackup();
+      expect(latest, isNotNull);
+      final revertAgain = await freshTicketForTest(
+        latest!,
+        purpose: ImportPurpose.revertPrevious,
+      );
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: revertAgain),
+        isTrue,
+        reason: '되돌리기 직전 DB(B)도 사본으로 남는다',
+      );
+      expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
+    },
+  );
+
   test('a backup from this app version is swapped in', () async {
     final path = await makeBackup('cur-1');
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     expect(await _ids(), {'cur-1'});
   });
 
@@ -221,7 +321,7 @@ void main() {
         version: LocalDbService.dbVersion + 1,
       );
       await expectLater(
-        LocalDbService.replaceFromBackup(path),
+        restoreFreshDb(path),
         throwsException,
       );
       expect(await _ids(), {'live'});
@@ -249,7 +349,7 @@ void main() {
       'traffic',
       '자동차·교통위반-신호위반',
     );
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     expect(await _ids(), {'old-17'});
     expect(
       await (await LocalDbService.db).getVersion(),
@@ -287,7 +387,7 @@ void main() {
     final path = '${files.path}/backup_raw.db';
     await LocalDbService.exportBackup(path);
     await deleteDatabase(await LocalDbService.getDbPath());
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     final d = await LocalDbService.db;
     final row =
         (await d.query(
@@ -315,7 +415,7 @@ void main() {
     final path = '${files.path}/multilaw.db';
     await LocalDbService.exportBackup(path);
     await deleteDatabase(await LocalDbService.getDbPath());
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     final d = await LocalDbService.db;
     expect((await d.query('reports', columns: ['위반법규'])).single['위반법규'], raw);
     expect(
@@ -335,6 +435,35 @@ void main() {
     );
   });
 
+  test('a creation-scope record file is refused by restore and enrolled nowhere', () async {
+    // CS13: 외부 record를 import 패키지로 반입하면 거절하고, 등록·소비하지 않는다.
+    final recordPath = '${files.path}/some-target.creation-record.json';
+    await File(recordPath).writeAsString(
+      CreationScopeRecord.encode(
+        creationOperationId: '00000000-0000-4000-8000-000000000001',
+        logicalStore: '/elsewhere/community.db',
+        stage: '/elsewhere/community.db.publish-stage',
+        dbUuid: 'db-external',
+        creator: 'external',
+        operation: 'external-op',
+      ),
+      flush: true,
+    );
+    final before = await File(recordPath).readAsString();
+    await LocalDbService.upsertReport(
+      _report('live', 'SPP-live'),
+      'traffic',
+      '자동차·교통위반-신호위반',
+    );
+    await expectLater(restoreFreshDb(recordPath), throwsException);
+    expect(await _ids(), {'live'}, reason: '라이브 DB를 건드리지 않는다');
+    expect(
+      await File(recordPath).readAsString(),
+      before,
+      reason: '외부 record를 소비·변경하지 않는다',
+    );
+  });
+
   test('a server DB is refused by the app backup restore', () async {
     final path = '${files.path}/server.db';
     final s = await openDatabase(path);
@@ -346,7 +475,7 @@ void main() {
       'traffic',
       '자동차·교통위반-신호위반',
     );
-    await expectLater(LocalDbService.replaceFromBackup(path), throwsException);
+    await expectLater(restoreFreshDb(path), throwsException);
     expect(await _ids(), {'live'});
   });
 
@@ -355,15 +484,20 @@ void main() {
     // 새로 생긴 것 중 잠시 뒤에도 남아 있는 것(= 실제로 정리되지 않은 것)만 실패로 본다.
     Set<String> staging() => Directory.systemTemp
         .listSync()
-        .where((e) => e.path.contains('mysafetyreport_restore_staged_'))
+        .where(
+          (e) =>
+              e.path.contains('mysafetyreport_restore_staged_') ||
+              // 스테이징은 이제 준비 사본 폴더 안에서 이름만 바꾼다.
+              e.path.contains('mysafetyreport_import_'),
+        )
         .map((e) => e.path)
         .toSet();
     final before = staging();
     final path = await makeBackup('cur-2');
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     final refused = await makeBackup('old-2', version: 11, dropColumns: []);
     await expectLater(
-      LocalDbService.replaceFromBackup(refused),
+      restoreFreshDb(refused),
       throwsA(isA<LegacyDatabaseException>()),
     );
     var leftovers = staging().difference(before);

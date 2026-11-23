@@ -1,6 +1,5 @@
-import 'widgets/sr_snack_bar.dart';
 import 'community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
+    show registerM1fAuthProduct;
 import 'community/upload/upload_background.dart'
     show openCommunityStoreForBackground;
 
@@ -8,7 +7,6 @@ import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'services/app_prefs_keys.dart';
-import 'services/native_work_scheduler.dart';
 import 'services/work_log.dart';
 import 'widgets/app_splash.dart';
 import 'screens/client_retirement_screen.dart';
@@ -18,8 +16,6 @@ import 'services/cache_hygiene.dart';
 import 'services/db_failure.dart';
 import 'services/notification_background.dart';
 import 'community/upload_hooks.dart';
-import 'community/cloud_availability.dart';
-import 'services/community_auth_config.dart';
 import 'widgets/cloud_delay_banner.dart';
 import 'services/client_compatibility.dart';
 import 'services/server_contract.dart';
@@ -39,11 +35,11 @@ import 'screens/report_list_screen.dart';
 import 'screens/report_management_screen.dart';
 import 'screens/statistics_screen.dart';
 import 'screens/setup_screen.dart';
+import 'services/local_owner/local_owner_identity.dart';
 import 'screens/rebuild_prepare_failure_screen.dart';
 import 'screens/official_account_start_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/permission_screen.dart';
-import 'screens/community_onboarding_screen.dart';
 import 'screens/community_rebuild_screen.dart';
 import 'models/app_mode.dart';
 import 'models/app_theme_mode.dart';
@@ -61,14 +57,16 @@ import 'services/db_optimize_state.dart';
 import 'services/permission_service.dart';
 import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
-import 'community/community_wiring.dart';
+import 'community/community_assembly.dart';
 import 'community/gate/community_gate.dart';
+import 'community/sharing/sharing_assembly.dart';
+import 'community/sharing/sharing_recovery.dart';
 import 'community/gate/first_run_mode.dart';
 import 'community/update_requirement.dart';
 import 'services/app_version.dart';
 import 'community/upload_pause.dart';
 import 'community/raw_backfill_runtime.dart';
-import 'community/backfill_progress.dart';
+import 'widgets/sr_snack_bar.dart';
 import 'community/notify/user_action_notifier.dart';
 import 'announcements/announcement_presenter.dart';
 import 'screens/update_required_screen.dart';
@@ -96,6 +94,9 @@ import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
+import 'services/runner_legacy_transfer_evidence.dart';
+import 'services/transfer_intake_runner.dart';
+import 'widgets/app_exit_cleanup_overlay.dart';
 import 'community/diagnostics/runtime_diagnostics.dart';
 
 @pragma('vm:entry-point')
@@ -109,7 +110,6 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 인증 보호 설치는 campaign scheduling flag와 별개다. load/초기화보다 먼저 등록한다.
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   _bootstrapLogResult = WorkResult.completed;
   await WorkLog.track<void>(
     WorkCategory.bootstrap,
@@ -131,44 +131,44 @@ Future<void> _mainWithoutWorkLog() async {
   if (storageReadiness != SecureStorageReadiness.ready) {
     _bootstrapLogResult = WorkResult.deferred;
     runApp(
-      SecureStorageRecoveryApp(readiness: storageReadiness, onRecovered: main),
+      SecureStorageRecoveryApp(
+        readiness: storageReadiness,
+        onRecovered: main,
+        // D256 escape: this app start is counted by the screen (failure shown there, never swallowed).
+        countThisStart: true,
+      ),
     );
     return;
   }
-  unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
+  // optlink-4.9.1 F6 (D245): decide transferred-in shared files (T2) and quarantine them (T3) BEFORE any shared
+  // consumer reads or writes them (community task registration, community store, auth/product bootstrap).
+  // An unfinished quarantine keeps the community side closed for this session; the next start resumes it.
+  final transfer = await TransferIntakeRunner().run();
+  // The CREATION-SCOPE §5 legacy adoption judges with this same F6 reading (never a second, later one).
+  MainProcessTransferEvidence.record(transfer);
+  // D204: the sharing status check is reserved only after the Dart sharing judgment (WorkLog sharing scheduling),
+  // never here for every phone.
   await BundledSqlite.initialize();
   // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가
-  // DbOptimizeState 변경마다 다시 그려진다. 아래 준비(게이트·알림 초기화·백그라운드 작업
-  // 등록 — onGatePassed 에서 1회)의 순서·의존은 그대로 두고, 첫 화면 지연은 늘지 않는다.
+  // DbOptimizeState 변경마다 다시 그려진다. 백그라운드 등록은 onGatePassed 에서 1회 한다.
   runApp(const StartupLoadingApp());
   // 앱 캐시에 남은 스테이징 사본·오래된 첨부를 정리한다(2026-10-17 제보 — 캐시 삭제 뒤 정상). 시작을 기다리게 하지 않는다.
   unawaited(CacheHygiene.runAtStartup());
-  // 아래 네 준비는 서로 기다릴 필요가 없어 함께 기다린다(SQ-P12). 순서가 필요한 보안 저장소 확인과 DB 엔진 초기화는 위에서 먼저 끝냈다.
-  // 각 단계의 실패 처리는 예전과 같다(카카오 세션 복원 실패만 시작을 멈춘다).
+  // 서로 독립인 준비를 함께 기다린다(SQ-P12). 카카오 세션은 공유 배선 뒤에 읽는다.
   final communityAuth = CommunityAuthService.instance;
-  final communityStoreFuture = CommunityStore.open().then<CommunityStore?>(
-    (store) {
-      unawaited(
-        SharedPreferences.getInstance().then(
-          (p) => p.remove('community_bootstrap_failure'),
-        ),
-      );
-      return store;
-    },
-    onError: (Object _) {
-      _bootstrapLogResult = WorkResult.bootstrapFailed;
-      unawaited(
-        SharedPreferences.getInstance().then(
-          (p) => p.setString(
-            'community_bootstrap_failure',
-            'community_db_open_failed',
+  // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함). F6 전송 격리가
+  // 끝나지 않은 세션은 그 실패를 그대로 넘겨 열지 않는다(저장소 계층 fence도 같은 이유로 막는다).
+  final communityStoreFuture = CommunityAssembly.openStore(
+    open: transfer.communityAllowed
+        ? CommunityStore.open
+        : () => Future<CommunityStore>.error(
+            transfer.failure ?? StateError('transfer_quarantine_open'),
           ),
-        ),
-      );
-      return null;
-    },
-  );
+  ).then((store) {
+    if (store == null) _bootstrapLogResult = WorkResult.bootstrapFailed;
+    return store;
+  });
   await Future.wait<void>([
     // Standalone 하루 1회 로그인 점검(BackgroundLoginCheck). 등록/해제는 ReportProvider 가 모드에 따라 한다.
     () async {
@@ -176,9 +176,6 @@ Future<void> _mainWithoutWorkLog() async {
         await Workmanager().initialize(backgroundTaskDispatcher);
       } catch (_) {}
     }(),
-    // 보안 저장소의 기존 카카오 세션을 게이트 생성·첫 검사 전에 복원한다.
-    // 그렇지 않으면 재실행 때 기본 disconnected 상태를 보고 연결 화면을 다시 연다.
-    communityAuth.load(),
     // 기관·지역 registry 스냅샷(통계·표시용 현행명). 실패해도 앱은 기존 normalize 로 동작한다.
     () async {
       try {
@@ -187,24 +184,13 @@ Future<void> _mainWithoutWorkLog() async {
     }(),
     communityStoreFuture,
   ]);
-  // 커뮤니티 계정(Standalone) 로그인 복귀 링크 — SetupScreen·설정 등 어느 화면에서든 받도록 앱 시작 때 등록.
-  // 게이트 중에도 수신한다(게이트가 끝나면 상태가 반영된다). 세션 복원(load)이 끝난 뒤에 받는다.
   final reportProvider = ReportProvider();
   // 저장된 데모 모드를 첫 게이트 검사·인증 링크 처리 전에 확정한다.
   await reportProvider.init();
   final preparedStore = await communityStoreFuture;
   if (preparedStore != null) {
-    CloudAvailability.shared = CloudAvailability(
-      preparedStore,
-      CommunityAuthConfig.fromEnvironment.supabaseUrl,
-    );
-    await CloudAvailability.shared!.deadline();
+    await CommunityAssembly.prepareStoreServices(preparedStore);
   }
-  CommunityAuthLinkChannel.start((link) async {
-    if (!reportProvider.isStandaloneDemo) {
-      await communityAuth.handleCallbackLink(link);
-    }
-  });
   final CommunityStore? communityStore = await communityStoreFuture;
   final gate = CommunityGate(
     auth: communityAuth,
@@ -256,10 +242,18 @@ Future<void> _mainWithoutWorkLog() async {
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
-    CommunityWiring.wire(communityGate: gate, store: communityStore);
-    // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
-    unawaited(BackfillProgress.report(communityStore, start: true));
+    // 공유 조립(시작). 시작 때 열지 못했으면 공유 카드가 같은 함수로 앱 안에서 회복한다.
+    await CommunityAssembly.assembleSharing(store: communityStore, gate: gate);
+  } else {
+    // 저장소를 기다리는 화면에도 저장된 세션의 상태를 표시한다.
+    await communityAuth.load();
   }
+  // 저장된 세션을 복원한 뒤 로그인 복귀 링크 수신을 시작한다.
+  CommunityAuthLinkChannel.start((link) async {
+    if (!reportProvider.isStandaloneDemo) {
+      await communityAuth.handleCallbackLink(link);
+    }
+  });
   unawaited(WorkLog.initialize());
   runApp(
     MultiProvider(
@@ -276,11 +270,19 @@ Future<void> _mainWithoutWorkLog() async {
 }
 
 class SafetyReportApp extends StatefulWidget {
-  const SafetyReportApp({super.key, this.serverVersionCheck});
+  const SafetyReportApp({
+    super.key,
+    this.serverVersionCheck,
+    this.localOwnerIdentity,
+  });
 
   /// 위젯 테스트에서는 네트워크 없이 버전 검사 결과를 주입한다.
   final Future<ServerConnectionResult> Function(String baseUrl, String apiKey)?
   serverVersionCheck;
+
+  /// 앱이 여는 설정 화면들의 직접 카카오 주인 확인자. 비우면 제품 확인자
+  /// ([DirectKakaoOwner.instance])를 쓴다. 시험은 여기로 가짜를 넣는다.
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   @override
   State<SafetyReportApp> createState() => _SafetyReportAppState();
@@ -510,13 +512,16 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       scaffoldMessengerKey: communityAuthMessengerKey,
       builder: (context, child) => SrSnackHost(
         owner: _snackOwner,
-        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-            ? (child ?? const SizedBox.shrink())
-            : ClientNoticeHost(
-                child: CommunityAuthPrompt(
-                  child: child ?? const SizedBox.shrink(),
+        // Keep the app's notice binding while the exit overlay opens or closes.
+        child: AppExitCleanupOverlay(
+          child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+              ? (child ?? const SizedBox.shrink())
+              : ClientNoticeHost(
+                  child: CommunityAuthPrompt(
+                    child: child ?? const SizedBox.shrink(),
+                  ),
                 ),
-              ),
+        ),
       ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
@@ -574,7 +579,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       _pendingCredentials.clear();
     }
     if (provider.isStandaloneDemo) return const MainNavigationScreen();
-    // 모바일 일원화: 업데이트 뒤 처음 실행한 기존 Client 사용자 → Standalone 전환 안내(PC DB 받아 변환 / 나중에 하기).
+    // 모바일 일원화: 업데이트 뒤 처음 실행한 기존 Client 사용자 → Standalone 전환 안내.
     if (provider.isConfigured && provider.appMode == AppMode.server) {
       return const ClientRetirementScreen();
     }
@@ -582,13 +587,18 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       return SetupScreen(
         credentials: _pendingCredentials,
         onModeSelected: (mode) => setState(() => _initialModeChoice = mode),
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (!gate.isChecked) {
       return const StartupLoadingScreen(accountCheck: true);
     }
     if (!gate.canEnter && gate.canBrowse && provider.isConfigured) {
-      return const MainNavigationScreen();
+      // 공유하지 않고 쓴다: 다시 불러오기는 개인 기능이라 공유와 무관하게
+      // 안내·실행 경로를 거친다. 공유 쪽 동작은 여기서 시작하지 않는다.
+      return UnsharedRebuildFlow(
+        localOwnerIdentity: widget.localOwnerIdentity,
+      );
     }
     if (!gate.canEnter &&
         const {
@@ -602,30 +612,27 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         accountRecovery: true,
         offerKakaoSwitch: gate.state.state == 'official_account_taken',
         initialNotice: gate.notice ?? LocalDbService.officialResetMessage,
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
-    if (!gate.canBrowse) {
-      return CommunityOnboardingScreen(
-        gate: gate,
-        // 없으면 동의를 저장하지 못한다("커뮤니티 서버 설정이 없어 동의를 저장할 수 없습니다", 2026-09-27 dev 빌드에서 발견)
-        accountClient: gate.accountClient,
-        onReportsWiped: provider.refreshAll,
-        clientServer:
-            provider.appMode == AppMode.server && serverVersion?.isOk == true
-            ? (baseUrl: provider.baseUrl, apiKey: provider.apiKey)
+    if (!gate.canBrowse && provider.isConfigured) {
+      // 개인 접근이 막혔다(공식 계정·주인·DB 범위). 공유 동의 화면으로 가두지 않고
+      // 공식 로그인·주인 확인부터 다시 한다. 서버 동의·세션 문제는 공유만 제한한다.
+      return SetupScreen(
+        key: const ValueKey('personal-access-recovery'),
+        initialMode: AppMode.standalone,
+        accountRecovery: true,
+        initialNotice: gate.personalMessage.isNotEmpty
+            ? gate.personalMessage
             : null,
-        onNext: () async {
-          await gate.requireFresh();
-        },
-        onBackToModeSelection: !provider.isConfigured
-            ? () => setState(() => _initialModeChoice = null)
-            : null,
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (!provider.isConfigured) {
       return _SetupFlow(
         initialMode: _initialModeChoice,
         credentials: _pendingCredentials,
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     if (provider.appMode == AppMode.server) {
@@ -642,10 +649,10 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     if (provider.appMode == AppMode.standalone) {
       return OfficialAccountStartScreen(
         key: ValueKey(provider.accountConfigEpoch),
-        child: const _PostGateFlow(),
+        child: _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity),
       );
     }
-    return const _PostGateFlow();
+    return _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity);
   }
 }
 
@@ -869,10 +876,15 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
 
 /// 게이트 통과 뒤 신규 설치 흐름: 모드 무관 권한(common) → 기존 SetupScreen.
 class _SetupFlow extends StatefulWidget {
-  const _SetupFlow({this.initialMode, this.credentials});
+  const _SetupFlow({
+    this.initialMode,
+    this.credentials,
+    this.localOwnerIdentity,
+  });
 
   final AppMode? initialMode;
   final PendingStandaloneCredentials? credentials;
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   @override
   State<_SetupFlow> createState() => _SetupFlowState();
@@ -893,13 +905,56 @@ class _SetupFlowState extends State<_SetupFlow> {
     return SetupScreen(
       initialMode: widget.initialMode,
       credentials: widget.credentials,
+      localOwnerIdentity: widget.localOwnerIdentity,
+    );
+  }
+}
+
+/// 공유하지 않고 쓰는 사용자의 홈 진입: 다시 불러오기(개인 기능) 안내·실행을
+/// 공유 여부와 무관하게 거친 뒤 메인으로 간다. 공유 시작·재개·복구 등 공유 쪽
+/// 동작은 여기서 하지 않는다(공유 판정 뒤에만 도는 것은 _PostGateFlow에 둔다).
+class UnsharedRebuildFlow extends StatefulWidget {
+  const UnsharedRebuildFlow({
+    super.key,
+    this.prepare,
+    this.runner,
+    this.localOwnerIdentity,
+  });
+
+  /// 시험용 판정 주입. 없으면 커뮤니티 저장소로 초기화가 필요한지 판정한다.
+  final Future<CommunityRebuild?> Function()? prepare;
+
+  /// 시험용 실행기. 없으면 앱 전역 [StandaloneRebuildRunner.instance].
+  final StandaloneRebuildRunner? runner;
+
+  final LocalOwnerIdentity? localOwnerIdentity;
+
+  @override
+  State<UnsharedRebuildFlow> createState() => _UnsharedRebuildFlowState();
+}
+
+class _UnsharedRebuildFlowState extends State<UnsharedRebuildFlow> {
+  bool _rebuildDone = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_rebuildDone) return const MainNavigationScreen();
+    return StandaloneRebuildGate(
+      prepare: widget.prepare,
+      runner: widget.runner,
+      localOwnerIdentity: widget.localOwnerIdentity,
+      onDone: () {
+        if (mounted) setState(() => _rebuildDone = true);
+      },
     );
   }
 }
 
 /// 설정 완료 사용자 흐름: Client 서비스 시작 → 초기화(필요 시) → 메인.
 class _PostGateFlow extends StatefulWidget {
-  const _PostGateFlow();
+  const _PostGateFlow({this.localOwnerIdentity});
+
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   @override
   State<_PostGateFlow> createState() => _PostGateFlowState();
@@ -922,8 +977,24 @@ class _PostGateFlowState extends State<_PostGateFlow> {
   Future<void> _startVerifiedServices() async {
     final gate = context.read<CommunityGate>();
     await gate.persistForBackground();
-    if (mounted && gate.canEnter) {
-      await context.read<ReportProvider>().onGatePassed();
+    // 개인 접근이면 시작한다(공유 시작은 onGatePassed 안에서 따로 판단).
+    if (mounted && gate.canBrowse) {
+      final provider = context.read<ReportProvider>();
+      await provider.onGatePassed();
+      // 확인 뒤 죽은 공유 시작을 이어서 한다(멱등). 개인 시작과 무관하게 돈다.
+      unawaited(
+        SharingRecovery.retryIfConfirmed(
+          gate: gate,
+          officialUsername: provider.standaloneUsername,
+        ),
+      );
+      // D200 이행: 유효 동의자의 전체 확인 1회(조용한 이행은 끝난 사용자만).
+      unawaited(
+        SharingRecovery.migrateSilentlyIfNeeded(
+          gate: gate,
+          officialUsername: provider.standaloneUsername,
+        ),
+      );
     }
   }
 
@@ -947,6 +1018,7 @@ class _PostGateFlowState extends State<_PostGateFlow> {
         onDone: () {
           if (mounted) setState(() => _rebuildDone = true);
         },
+        localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
     return const MainNavigationScreen();
@@ -1083,13 +1155,11 @@ bool rebuildAppliesOnDevice(ReportProvider provider) =>
 /// Standalone 초기화 판정·실행 객체. 새 설치 판정에 개인 DB 사실(신고 수·이전 DB 를 비운 기록)을 쓴다.
 /// 시작 버튼이 있는 화면만 [gateFresh] 를 넘긴다(판정만 할 때는 게이트를 확인하지 않는다).
 ///
-/// [scopeGeneration] 은 [ReportProvider.accountConfigEpoch] 를 본다 — 모드 전환(Client↔Standalone)·
-/// 계정 변경(아이디·데모 전환)·로그아웃만 올라간다. [ReportProvider.datasetEpoch] 는 쓰지 않는다 —
-/// 거기엔 표시 필터('취하 데이터 숨기기'·'중복 신고 대표건만 반영') 변경도 섞여 있어서, 진행 중 다시 불러오기가
-/// 그 세대만 보면 필터만 바꿔도 계정이 바뀐 것으로 오판해 `rebuild_generation_changed` 로 중단한다
-/// (Astra 재검수2 #4). DB 복원·서버 DB 가져오기는 [CommunityStore.rotateDataset] 이 돌리는
-/// `local_dataset_id` 로 이미 따로 걸린다(CommunityRebuild 의 scope 비교) — 이 세대엔 얹지 않는다.
-/// [engine]·[backup]·[manifestCheck] 는 시험 주입용(없으면 실제 수집·백업·공유 목록 확인).
+/// D217: [personalCheck]는 로컬 개인 확인만(서버 요청 0 — [checkPersonalAccess]
+/// 계열), [sharing]은 조립된 공유 상태, [onSharingPending]은 기존 업로드 wake다.
+/// 셋 다 주입 가능하고, 없으면 로컬 기본값·전역 조립·업로드 wake를 쓴다.
+/// [scopeGeneration] 은 [ReportProvider.accountConfigEpoch] 를 본다 — 모드 전환
+/// (Client↔Standalone)·계정 변경(아이디·데모 전환)·로그아웃만 올라간다.
 @visibleForTesting
 CommunityRebuild standaloneRebuild(
   CommunityStore store,
@@ -1098,6 +1168,9 @@ CommunityRebuild standaloneRebuild(
   RebuildEngine? engine,
   Future<RebuildBackupResult> Function(String runId)? backup,
   Future<ManifestResult> Function()? manifestCheck,
+  RebuildPersonalCheck? personalCheck,
+  SharingStatusService? sharing,
+  RebuildSharingWake? onSharingPending,
 }) => CommunityRebuild(
   store: store,
   localDatasetId: store.localDatasetId,
@@ -1108,12 +1181,50 @@ CommunityRebuild standaloneRebuild(
     return datasetKeyForOfficialId(id);
   },
   gateFresh: gateFresh ?? () async => false,
+  personalCheck: personalCheck ?? () => _standalonePersonalCheck(provider),
+  sharing: sharing ?? SharingScope.service,
+  onSharingPending: onSharingPending ?? _wakeUploadForRebuild,
   personalDbPath: LocalDbService.getDbPath,
   personalDbFacts: LocalDbService.personalDbFacts,
   engine: engine ?? const RebuildEngine(),
   backup: backup,
   manifestCheck: manifestCheck,
 );
+
+/// D217 로컬 개인 확인: 공식 계정·로컬 주인·DB 범위만 본다(서버 요청 0).
+/// [checkPersonalAccess] 결과를 공유 계약의 enum으로 옮긴다.
+Future<RebuildPersonalAccess> _standalonePersonalCheck(
+  ReportProvider provider,
+) async {
+  try {
+    final result = await checkPersonalAccess(
+      officialAccountId: () async {
+        final id = provider.standaloneUsername;
+        return id.isEmpty ? null : id;
+      },
+    );
+    return switch (result.status) {
+      PersonalAccessStatus.ok => RebuildPersonalAccess.ready,
+      PersonalAccessStatus.noOfficialAccount =>
+        RebuildPersonalAccess.loginRequired,
+      PersonalAccessStatus.ownerEmpty => RebuildPersonalAccess.ownerRequired,
+      PersonalAccessStatus.locked || PersonalAccessStatus.ownerQuarantined =>
+        RebuildPersonalAccess.locked,
+      PersonalAccessStatus.accountChangePending =>
+        RebuildPersonalAccess.scopeChanged,
+    };
+  } catch (_) {
+    return RebuildPersonalAccess.storageUnavailable;
+  }
+}
+
+/// D217 공유 대기 wake: 기존 업로드 깨우기에 맡긴다(기다리지 않음).
+/// 공유 성공으로 보지 않고 grant를 만들지 않는다.
+void _wakeUploadForRebuild(String originalRunId) {
+  try {
+    CommunityUploadHooks.wakeUploadNow('rebuild:$originalRunId');
+  } catch (_) {}
+}
 
 /// [StandaloneRebuildGate._prepare] 가 [StandaloneRebuildRunner.attach] 에 넘기는 범위 키.
 /// 계정·데이터셋이 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·로그아웃만 본다.
@@ -1141,8 +1252,12 @@ class StandaloneRebuildGate extends StatefulWidget {
     this.cleanup,
     this.exitApp,
     this.lockRetryDelay = const Duration(seconds: 2),
+    this.localOwnerIdentity,
   });
   final VoidCallback onDone;
+
+  /// 다른 계정 DB로 막혔을 때 여는 설정 화면의 주인 확인자. 비우면 제품 확인자.
+  final LocalOwnerIdentity? localOwnerIdentity;
 
   /// 시험용 판정 주입. 없으면 커뮤니티 저장소로 초기화가 필요한지 판정한다(필요하면 그 객체, 아니면 null).
   final Future<CommunityRebuild?> Function()? prepare;
@@ -1258,6 +1373,11 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       await injected();
       return;
     }
+    // ENGINE-ORPHAN 6: the engine ends only after its owned control cleanup actually completed.
+    if (!await AppExit.waitOwnedControlBeforeExit()) {
+      if (mounted) setState(() => _exiting = false);
+      return;
+    }
     await AppExit.closeDatabaseBeforeExit();
     await SystemNavigator.pop();
     exit(0);
@@ -1339,6 +1459,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
             initialMode: AppMode.standalone,
             initialNotice: snap.error.toString(),
             accountRecovery: true,
+            localOwnerIdentity: widget.localOwnerIdentity,
           );
         }
         if (snap.hasError) {
@@ -1433,39 +1554,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       _historyListened = history..addListener(_onHistoryChanged);
       history.load();
       _checkPendingChanges();
-      unawaited(_maybeShowPcRestoreHint());
+      unawaited(_clearRetiredPcRestoreHint());
       unawaited(_maybeShowAnnouncements());
     });
     unawaited(ReviewPromptService.recordAppOpen());
   }
 
-  /// 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게 첫 로그인 뒤 한 번만 알린다.
-  /// 보통은 로그인 화면이 Standalone 을 켜기 전에 이미 띄우고 표시를 지운다(SetupScreen). 이것은 그 경로를 거치지 않은
-  /// 경우(예: 로그인 중 앱 종료 뒤 다른 경로로 설정 완료)를 위한 예비 경로다.
-  Future<void> _maybeShowPcRestoreHint() async {
+  /// Clear the obsolete marker left by a previous version.
+  Future<void> _clearRetiredPcRestoreHint() async {
     final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(AppPrefsKeys.pcRestoreHintPending) != true) return;
-    if (!mounted) return;
-    final p = context.read<ReportProvider>();
-    if (p.isStandaloneDemo || p.appMode != AppMode.standalone) return;
-    await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('이전 서버 DB 복원'),
-        content: const Text(
-          '이전에 쓰던 서버의 DB를 가져올 예정이면 동기화하기 전에 먼저 가져와 주세요.\n'
-          '서버에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 누르면 돼요.',
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('확인'),
-          ),
-        ],
-      ),
-    );
+    if (prefs.containsKey(AppPrefsKeys.pcRestoreHintPending)) {
+      await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
+    }
   }
 
   /// 앱 공지(9절): 메인 화면 진입·복귀 때. 게이트를 못 지났거나(둘러보기만 가능) 잠금 중이면 부르지 않는다.
@@ -1524,9 +1624,21 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   /// 올리지 못한 신고 다시 시도(1회 전송 '다시 시도'와 같다) 뒤 상단 안내를 새로 판단한다.
   Future<void> _retryHeldReports() async {
     try {
-      await RawBackfillRuntime.retry();
+      await RawBackfillRuntime.retry(
+        sharing:
+            SharingScope.service ??
+            (throw StateError('sharing_status_unavailable')),
+      );
       await UserActionNotifier.clear();
-    } catch (_) {}
+    } catch (error) {
+      // 다시 시도가 실패하면 삼키지 않고 알린다(안내는 남겨 다시 누를 수 있다).
+      if (!mounted) return;
+      showSrSnack(
+        context,
+        '올리지 못한 신고를 다시 시도하지 못했어요. 잠시 뒤 다시 눌러 주세요. (${error.runtimeType})',
+        kind: SrSnackKind.error,
+      );
+    }
   }
 
   @override

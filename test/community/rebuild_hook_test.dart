@@ -14,7 +14,7 @@ import '../support/kakao_owner.dart';
 
 Future<CommunityStore> openStore(Directory dir) async {
   sqfliteFfiInit();
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db', factory: databaseFactoryFfi);
   await store.setContext({
     'contributor_fingerprint': 'fp1',
@@ -86,7 +86,7 @@ void main() {
       }
     });
 
-    test('mergeRebuildStaging: 병합만, 없는 행은 carry-forward', () async {
+    test('unscoped legacy rebuild merge is explicit rejection and preserves original staging', () async {
       sqfliteFfiInit();
       final dir = await Directory.systemTemp.createTemp('sr_t6_merge_');
       final store = await openStore(dir);
@@ -105,11 +105,12 @@ void main() {
             scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R0', trigger: 'rebuild', rebuildRunId: 'run1',
             store: store,);
-        final merged = await mergeRebuildStaging('run1', store: store);
-        expect(merged, equals(2));
+        final original=await store.db.query('report_latest_staging');
+        await expectLater(mergeRebuildStaging('run1',store:store),throwsUnsupportedError);
+        expect(await store.db.query('report_latest_staging'),original);
         final latest = await store.db.rawQuery(
             'SELECT source_report_id AS id FROM report_latest ORDER BY id');
-        expect(latest.map((r) => r['id']).toList(), equals(['R0', 'R1']));
+        expect(latest.map((r) => r['id']).toList(), equals(['R0']));
         // 영구 실패 R2 는 staging 에 없어 기존 행 그대로 (여기서는 없음).
         final r2 = await store.db.rawQuery(
             "SELECT * FROM report_latest WHERE source_report_id='R2'");
@@ -133,7 +134,7 @@ void main() {
       final prevPath = await databaseFactory.getDatabasesPath();
       await databaseFactory.setDatabasesPath(dir.path);
       SharedPreferences.setMockInitialValues({});
-      try {
+        try {
         // 현재 DB: 최소 reports 한 건 (마이그레이션으로 생성).
         final db = await LocalDbService.db;
         final version = await db.getVersion();
@@ -148,13 +149,13 @@ void main() {
         final backupPath = '${dir.path}/backup.db';
         await LocalDbService.exportBackup(backupPath);
         // community dataset id 기록.
-        final before = await CommunityStore.open();
+        final before = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final beforeId = await before.localDatasetId();
         await CommunityStore.closeForTest(before.path);
 
-        await LocalDbService.replaceFromBackup(backupPath);
+        await restoreFreshDb(backupPath);
 
-        final after = await CommunityStore.open();
+        final after = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final afterId = await after.localDatasetId();
         expect(afterId, isNot(equals(beforeId)));
         final history = await after.meta('dataset_history');
@@ -230,7 +231,7 @@ void main() {
       final prevPath = await databaseFactory.getDatabasesPath();
       await databaseFactory.setDatabasesPath(dir.path);
       SharedPreferences.setMockInitialValues({});
-      try {
+        try {
         final db = await LocalDbService.db;
         await db.insert('reports', {'ID': 'live1', '신고번호': 'SPP-live1', 'category': 'parking'});
         await stampOwner(db);
@@ -242,7 +243,7 @@ void main() {
         await LocalDbService.closeDb();
         // 커뮤니티 저장소 파일 자리를 폴더로 막아 열기 실패를 만든다.
         await Directory('${dir.path}/$communityStoreFileName').create();
-        await expectLater(LocalDbService.replaceFromBackup(backupPath), throwsA(isA<Exception>()));
+        await expectLater(restoreFreshDb(backupPath), throwsA(isA<Exception>()));
         final after = await LocalDbService.db;
         final rows = await after.rawQuery("SELECT ID FROM reports WHERE ID='live2'");
         expect(rows, hasLength(1), reason: '교체되지 않았다');

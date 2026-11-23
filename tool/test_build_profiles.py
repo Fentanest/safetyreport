@@ -69,14 +69,28 @@ class BuildProfileArgs(unittest.TestCase):
         )
 
     def test_production_generates_define(self):
+        # The Kakao key became a production requirement in 609bc6ca (first-run direct Kakao login); this test was
+        # not given it since and failed at 970fee4a. Both defines are asserted.
         proc = self.run_profile(
-            "production", {"PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER": "123456789012"}
+            "production",
+            {
+                "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER": "123456789012",
+                "KAKAO_NATIVE_APP_KEY": "synthetic",
+            },
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertIn(
-            "ARGS:--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=123456789012",
+            "ARGS:--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=123456789012"
+            " --dart-define=KAKAO_NATIVE_APP_KEY=synthetic",
             proc.stdout,
         )
+
+    def test_production_missing_kakao_key_fails_build_step(self):
+        proc = self.run_profile(
+            "production", {"PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER": "123456789012"}
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Kakao native app key required", proc.stderr)
 
     def test_production_missing_number_fails_build_step(self):
         proc = self.run_profile("production", {})
@@ -86,6 +100,39 @@ class BuildProfileArgs(unittest.TestCase):
     def test_staging_still_requires_number(self):
         proc = self.run_profile("staging", {})
         self.assertNotEqual(proc.returncode, 0)
+
+    # D291 preview: the release code (production args, no flavor/target change) with the staging server only.
+    PREVIEW_ENV = {
+        "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER": "123456789012",
+        "KAKAO_NATIVE_APP_KEY": "synthetic",
+        "COMMUNITY_SUPABASE_URL": "https://v3-staging.worklazy.net",
+        "COMMUNITY_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_synthetic",
+        "SR_PRODUCTION_COMMUNITY_URL": "https://production.invalid",
+    }
+
+    def test_preview_args_equal_production_args(self):
+        prod = self.run_profile("production", self.PREVIEW_ENV)
+        preview = self.run_profile("preview", self.PREVIEW_ENV)
+        self.assertEqual(prod.returncode, 0, msg=prod.stderr)
+        self.assertEqual(preview.returncode, 0, msg=preview.stderr)
+        self.assertEqual(preview.stdout, prod.stdout)
+        self.assertNotIn("--flavor", preview.stdout)
+        self.assertNotIn("staging_main.dart", preview.stdout)
+
+    def test_preview_refuses_wrong_server_or_staging_build(self):
+        for key, value, message in (
+            ("COMMUNITY_SUPABASE_URL", "https://production.invalid", "staging HTTPS origin"),
+            ("COMMUNITY_SUPABASE_PUBLISHABLE_KEY", "", "staging public key"),
+            ("SR_PRODUCTION_COMMUNITY_URL", "", "SR_PRODUCTION_COMMUNITY_URL"),
+            ("SR_PRODUCTION_COMMUNITY_URL", "https://v3-staging.worklazy.net", "SR_PRODUCTION_COMMUNITY_URL"),
+            ("SR_STAGING_BUILD", "1", "not a staging flavor"),
+            ("SR_TEST_APPLICATION_ID", "com.example", "package override"),
+        ):
+            env = dict(self.PREVIEW_ENV)
+            env[key] = value
+            proc = self.run_profile("preview", env)
+            self.assertNotEqual(proc.returncode, 0, msg=key)
+            self.assertIn(message, proc.stderr, msg=key)
 
 
 if __name__ == "__main__":

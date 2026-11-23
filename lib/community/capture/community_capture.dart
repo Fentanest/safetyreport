@@ -1,3 +1,5 @@
+import 'server_completed.dart' show applyPendingDeletionIn;
+import 'original_observation_scope.dart';
 // 커뮤니티 capture (contracts/community-ingest/observation.md 4절, local-store.md).
 //
 // 인터페이스 계약 interfaces.md 모바일 절의 Dart 동등 이름:
@@ -105,6 +107,14 @@ Map<String, Object?> buildAdapterInput(
   };
 }
 
+/// An observation's personal commit witness, not sharing/network authority.
+typedef PersonalCaptureCommitWitness = ({
+  String localDatasetId,
+  String eventId,
+});
+String personalCaptureCommitKey(String sourceId) =>
+    'community_capture_commit_v1:$sourceId';
+
 class CaptureResult {
   const CaptureResult({
     required this.eventId,
@@ -112,6 +122,7 @@ class CaptureResult {
     required this.eligible,
     required this.payloadSha256,
     required this.sourceRevision,
+    this.localDatasetId,
   });
 
   /// 새 이벤트가 없으면 null.
@@ -124,6 +135,7 @@ class CaptureResult {
 
   /// 새 이벤트가 없으면 null.
   final int? sourceRevision;
+  final String? localDatasetId;
 }
 
 class CaptureStoreUnavailable extends StateError {
@@ -198,9 +210,12 @@ Future<CaptureResult> capture(
   final statusBefore = scope.status;
   // The captured status is checked again in the write transaction. A change
   // parks this attempt; raw events must never silently downgrade to v1.
-  final rawBefore = rawV2Ready(statusBefore);
+  final rawBefore = scope.isLocalDraft || rawV2Ready(statusBefore);
   // Raw preparation failure leaves raw_required evidence; it is not a v1 fallback.
-  if (rawDetailSnapshot == null && rawBefore) {
+  if (!scope.isLocalDraft &&
+      rawDetailSnapshot == null &&
+      rawBefore &&
+      !{'realtime', 'rebuild', 'sync'}.contains(trigger)) {
     try {
       rawDetailSnapshot = await rawForAdapter(sourceReportId, adapterInput);
     } catch (_) {
@@ -210,7 +225,36 @@ Future<CaptureResult> capture(
   return s.transaction((tx) async {
     await beforeWrite?.call(tx);
     await scope.validate(s, tx);
+    await applyPendingDeletionIn(tx);
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
+    if (guardDeleted || resend) {
+      final original = await tx.rawQuery(
+        'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? ORDER BY source_revision DESC LIMIT 1',
+        [localDatasetId, sourceReportId],
+      );
+      // 같은 grant·owner·dataset·이름공간의 관측만 재해석한다(재라벨 금지, D206·D212·D215).
+      // 개인 저장이 확인된(saved) 관측만 발급한다 — 미확인 pending/failed는 보내지 않고
+      // 호출자가 보류한다(D212·D214·D234). 재파싱은 차단된 관측 전체를 막고, 재전송의
+      // 삭제 차단은 아래 resend 검사가 맡는다(그 밖의 차단 사유는 새 관측에서 다시 정한다).
+      if (original.isEmpty ||
+          !sameGrantObservationScope(
+            observation: original.single,
+            localDatasetId: localDatasetId,
+            context: scope.context,
+            projectNamespace: scope.projectNamespace,
+          ) ||
+          original.single['personal_save_state'] != 'saved' ||
+          (guardDeleted && original.single['blocked_reason'] != null)) {
+        return CaptureResult(
+          eventId: null,
+          eventType: null,
+          eligible: false,
+          payloadSha256: sha,
+          sourceRevision: null,
+        );
+      }
+    }
+
     // Resend is a reinterpretation of an old observation, not a new collection.
     // Recheck under the publishing transaction: deletion may follow candidate selection.
     // 재파싱도 되살리면 안 된다: 사용자가 지운 공유 관측은 새 completed_observation 을
@@ -299,13 +343,17 @@ Future<CaptureResult> capture(
       storedReportNumber = latest['report_number'] as String?;
       codeBlocked = latest['blocked_reason'] == 'blocked:$agencyCodeTooLong';
     }
-    final contextRows = await tx.rawQuery('SELECT * FROM context WHERE id=1');
+    final contextRows = scope.isLocalDraft
+        ? [scope.context]
+        : await tx.rawQuery('SELECT * FROM context WHERE id=1');
     Map<String, Object?>? contextRow = contextRows.isEmpty
         ? null
         : contextRows.first;
-    var contextActive = contextRow != null && contextRow['state'] == 'active';
+    var hasObservationScope =
+        scope.isLocalDraft ||
+        (contextRow != null && contextRow['state'] == 'active');
     String? offlineBlocked;
-    if (!contextActive) {
+    if (!hasObservationScope) {
       final raw = await s.meta('offline_capture', tx);
       final offline = raw == null ? null : jsonDecode(raw) as Map;
       if (offline != null && offline['local_dataset_id'] == localDatasetId) {
@@ -317,11 +365,11 @@ Future<CaptureResult> capture(
                 'contributor_fingerprint': offline['account'],
               };
         offlineBlocked = offline['blocked_reason'] as String?;
-        contextActive =
+        hasObservationScope =
             true; // Capture scope only, NOT an upload authorization.
       }
     }
-    final contextDatasetKey = contextActive
+    final contextDatasetKey = hasObservationScope
         ? contextRow!['dataset_key']?.toString()
         : null;
 
@@ -335,7 +383,7 @@ Future<CaptureResult> capture(
       );
       if (staging.isNotEmpty) {
         final journals = await tx.rawQuery(
-          'SELECT payload_sha256, eligible, report_number, blocked_reason FROM source_journal WHERE event_id=?',
+          'SELECT payload_sha256, eligible, report_number, blocked_reason, personal_save_state FROM source_journal WHERE event_id=?',
           [staging.first['event_id']],
         );
         if (journals.isNotEmpty) prev = journals.first;
@@ -345,8 +393,10 @@ Future<CaptureResult> capture(
       tx,
       localDatasetId,
       sourceReportId,
-      datasetKey: contextActive ? contextRow!['dataset_key']?.toString() : null,
-      fingerprint: contextActive
+      datasetKey: hasObservationScope
+          ? contextRow!['dataset_key']?.toString()
+          : null,
+      fingerprint: hasObservationScope
           ? contextRow!['contributor_fingerprint']?.toString()
           : null,
     );
@@ -366,18 +416,21 @@ Future<CaptureResult> capture(
     );
 
     Map<String, Object?>? rawEvent;
-    final storedStatus = await s.meta('ingest_status', tx);
+    final storedStatus = scope.isLocalDraft
+        ? null
+        : await s.meta('ingest_status', tx);
     final rawStatus = storedStatus == null
         ? <String, Object?>{}
         : (jsonDecode(storedStatus) as Map).cast<String, Object?>();
     final consent = rawStatus['consent'];
     final ready =
         rawV2Ready(rawStatus) &&
-        contextActive &&
+        hasObservationScope &&
         consent is Map &&
         consent['grant_id'] == contextRow?['consent_grant_id'];
-    final rawMode = contextRow != null && ready;
+    final rawMode = scope.isLocalDraft || (contextRow != null && ready);
     if (rawDetailSnapshot != null && rawMode) {
+      if (contextRow == null) throw const UploadScopeChanged();
       final raw = rawDetailSnapshot['raw'];
       if (raw is! Map || raw['body'] is! String) {
         throw const FormatException('raw_body_required');
@@ -411,7 +464,17 @@ Future<CaptureResult> capture(
       }
     }
 
+    if (eligible &&
+        rawEvent != null &&
+        prev != null &&
+        {'realtime', 'rebuild', 'sync'}.contains(trigger) &&
+        ['pending', 'failed'].contains(prev['personal_save_state'])) {
+      // A new successful fetch must not disappear behind an older uncommitted
+      // equal-content attempt. It gets its own nonce and exact save witness.
+      eventType = 'completed_observation';
+    }
     final rawMissing = rawMode && rawEvent == null;
+    if (scope.isLocalDraft && rawMissing) eventType = 'completed_observation';
     if (eligible &&
         (force || (rawMissing && prev?['blocked_reason'] != 'raw_required'))) {
       eventType = 'completed_observation';
@@ -493,12 +556,14 @@ Future<CaptureResult> capture(
       'payload_json': canonical,
       'payload_sha256': sha,
       'eligible': eligible ? 1 : 0,
-      'contributor_fingerprint': contextActive
+      'contributor_fingerprint': hasObservationScope
           ? contextRow!['contributor_fingerprint']
           : null,
-      'connection_id': contextActive ? contextRow!['connection_id'] : null,
-      'writer_epoch': contextActive ? contextRow!['writer_epoch'] : null,
-      'consent_grant_id': contextActive
+      'connection_id': hasObservationScope
+          ? contextRow!['connection_id']
+          : null,
+      'writer_epoch': hasObservationScope ? contextRow!['writer_epoch'] : null,
+      'consent_grant_id': hasObservationScope
           ? contextRow!['consent_grant_id']
           : null,
       'personal_save_state': 'pending',
@@ -506,9 +571,9 @@ Future<CaptureResult> capture(
           ? 'raw_required'
           : codeBlocked
           ? 'blocked:$agencyCodeTooLong'
-          : (contextActive ? offlineBlocked : 'no_active_context'),
+          : (hasObservationScope ? offlineBlocked : 'no_active_context'),
     });
-    if (contextActive && offlineBlocked == null) {
+    if (!scope.isLocalDraft && hasObservationScope && offlineBlocked == null) {
       if (codeBlocked || rawMissing) {
         await tx.insert('outbox', {
           'event_id': eventId,
@@ -554,6 +619,7 @@ Future<CaptureResult> capture(
       eligible: eligible,
       payloadSha256: sha,
       sourceRevision: revision,
+      localDatasetId: localDatasetId,
     );
   });
 }
@@ -568,7 +634,7 @@ Future<Map<String, Object?>?> _latestJournal(
   String? fingerprint,
 }) async {
   final journals = await tx.rawQuery(
-    'SELECT payload_sha256, eligible, report_number, blocked_reason, ack_status, '
+    'SELECT payload_sha256, eligible, report_number, blocked_reason, ack_status, personal_save_state, '
     '(CASE WHEN raw_event_json IS NULL THEN NULL ELSE 1 END) AS raw_event_json FROM source_journal '
     'WHERE local_dataset_id=? AND source_report_id=? AND dataset_key IS ? '
     'AND contributor_fingerprint IS ? ORDER BY source_revision DESC LIMIT 1',
@@ -611,39 +677,12 @@ Future<void> markPersonalSave(
   );
 }
 
-/// 시작 시 정리: 10분 넘게 pending 인 행을 개인 DB 원본과 대조해 saved/failed 로 맞춘다.
-/// [lookupStatusRaw] = 신고별 개인 DB 원본 상세 행의 status_raw(C_NOW 라벨).
+/// Retired status-only recovery. A status label/time cannot prove the personal
+/// raw commit. NormalCaptureBridge performs the exact original-grant recovery.
 Future<int> reconcilePendingSaves(
   Future<String?> Function(String sourceReportId) lookupStatusRaw, {
   CommunityStore? store,
   DateTime? now,
 }) async {
-  final s = store ?? await CommunityStore.open();
-  final cutoff = isoUtc(
-    (now ?? DateTime.now()).subtract(const Duration(minutes: 10)),
-  );
-  final rows = await s.db.rawQuery(
-    "SELECT event_id, source_report_id, payload_json FROM source_journal "
-    "WHERE personal_save_state='pending' AND captured_at < ?",
-    [cutoff],
-  );
-  var fixed = 0;
-  for (final row in rows) {
-    final site = await lookupStatusRaw(row['source_report_id'] as String);
-    String? payloadRaw;
-    try {
-      final payload =
-          jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
-      payloadRaw = payload['status_raw']?.toString();
-    } catch (_) {
-      payloadRaw = null;
-    }
-    final ok = site != null && site == payloadRaw;
-    await s.db.rawUpdate(
-      'UPDATE source_journal SET personal_save_state=? WHERE event_id=?',
-      [ok ? 'saved' : 'failed', row['event_id']],
-    );
-    fixed++;
-  }
-  return fixed;
+  throw UnsupportedError('pending_save_requires_exact_raw_provenance');
 }

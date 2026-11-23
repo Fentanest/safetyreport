@@ -13,22 +13,23 @@ void main() {
   setUpAll(sqfliteFfiInit);
   setUp(() async {
     dir = Directory.systemTemp.createTempSync('sr_upload_progress_');
-    store = await CommunityStore.open(path: '${dir.path}/community.db', factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', path: '${dir.path}/community.db', factory: databaseFactoryFfi);
   });
   tearDown(() async {
     await store.db.close();
     dir.deleteSync(recursive: true);
   });
 
-  Future<void> journal(String id, int revision, {String? ackedAt, bool outbox = false}) async {
-    await store.db.insert('source_journal', {
+  Future<void> journal(String id, int revision, {String? ackedAt, bool outbox = false, DatabaseExecutor? into}) async {
+    final db = into ?? store.db;
+    await db.insert('source_journal', {
       'event_id': id, 'project_namespace': 'ns', 'local_dataset_id': 'd1', 'source_report_id': 'R$revision',
       'source_revision': revision, 'event_type': 'observed', 'captured_at': '2026-09-28T00:00:00.000Z',
       'capture_trigger': 'realtime', 'schema_version': 1, 'parser_version': 'p1', 'payload_json': '{}',
       'payload_sha256': 'h', 'eligible': 1, 'acked_at': ackedAt,
     });
     if (outbox) {
-      await store.db.insert('outbox', {
+      await db.insert('outbox', {
         'event_id': id, 'state': 'pending', 'enqueued_trigger': 'realtime', 'enqueued_at': '2026-09-28T00:00:00.000Z',
       });
     }
@@ -60,10 +61,15 @@ void main() {
 
   test('SQLite 변수 한도를 넘는 이벤트 수도 나눠서 센다', () async {
     final ids = <String>[];
-    for (var i = 1; i <= 1200; i++) {
-      await journal('e$i', i, ackedAt: i.isEven ? '2026-09-28T00:00:01.000Z' : null, outbox: i.isOdd);
-      ids.add('e$i');
-    }
+    // The 1,200 rows are fixture setup, not what is measured: one transaction (one commit/fsync on the
+    // FULL-synchronous WAL store) instead of 1,800 autocommits that, under disk load, ate the 30 s budget.
+    await store.db.transaction((txn) async {
+      for (var i = 1; i <= 1200; i++) {
+        await journal('e$i', i, ackedAt: i.isEven ? '2026-09-28T00:00:01.000Z' : null, outbox: i.isOdd, into: txn);
+        ids.add('e$i');
+      }
+    });
+    expect(ids, hasLength(1200));
     expect(await logsOf(() => SyncEngine.logUploadProgress(store, ids)), ['600/1200건 전송']);
   });
 }

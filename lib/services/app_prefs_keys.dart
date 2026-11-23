@@ -37,7 +37,7 @@ class AppPrefsKeys {
   static const nativeAgencyLearnedCodes = 'nativeAgencyLearnedCodesV1';
 
   /// 모바일 일원화: 기존 Client 사용자가 전환 안내에서 '나중에 하기'를 고르면 true. 첫 로그인 뒤
-  /// "PC DB를 복원할 예정이면 동기화 전에 복원하세요" 안내를 한 번 띄우고 지운다.
+  /// 이전 버전에서 저장한 복원 안내 키. 앱 진입 시 정리한다.
   static const pcRestoreHintPending = 'pcRestoreHintPending';
   static const standaloneToken = 'standaloneToken';
   static const standaloneTokenExpiresAt = 'standaloneTokenExpiresAt';
@@ -86,6 +86,14 @@ class AppPrefsKeys {
 
   // DB 모드 전환 시 setup_screen 이 적용할 임시 액션
   static const pendingDbImport = 'pending_db_import';
+
+  /// 지도 탭의 "자료 공유" 버튼으로 연동을 선택했는가(FLOW 공유 상태 서비스).
+  /// 서버를 물어도 되는지를 정할 뿐, 이 값으로 업로드를 허용하지 않는다.
+  static const sharingSelected = 'sharing_selected_v1';
+
+  /// 서버가 유효 동의를 확인한 적이 있는가(FLOW 공유 상태 서비스).
+  /// 값을 전부 ok로 바꾸는 migration으로 세우지 않는다.
+  static const sharingHadValidConsent = 'sharing_had_valid_consent_v1';
 
   // Standalone 자동 로그인 결과 기록 (설정 계정 카드·대시보드 경고용)
   static const standaloneAuthLastAt = 'standalone_auth_last_at';

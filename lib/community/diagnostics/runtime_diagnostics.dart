@@ -1,3 +1,4 @@
+import 'control_capacity_snapshot.dart';
 // U2 observation only. No authority, persistence, retry, timer or platform call.
 import 'dart:async';
 import '../../services/app_platform_capabilities.dart';
@@ -10,6 +11,12 @@ import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
+import '../creation_scope_record.dart' show CreationScopeException;
+import '../attestation/handshake.dart' show AttestationExchangeFailure;
+import '../auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../campaign/control/control_channel.dart' show ControlError;
+import '../campaign/control/control_v2_transport.dart'
+    show ControlV2NativeError, ControlV2Wait;
 
 enum RuntimeDiagEvent {
   authTransition,
@@ -22,6 +29,8 @@ enum RuntimeDiagEvent {
   owner,
   channel,
   backgroundCheck,
+  shareStart,
+  uploadStall,
 }
 
 enum RuntimeDiagStage {
@@ -45,7 +54,33 @@ enum RuntimeDiagStage {
   error,
 }
 
-enum RuntimeDiagChannel { campaignControl, communityWork }
+enum GateRefreshCheckpoint {
+  personal,
+  session,
+  sharingSelection,
+  token,
+  localEvidence,
+  status,
+  policy,
+  consent,
+  owner,
+  writer,
+  context,
+  accessEvidence,
+  state,
+}
+
+enum UploadStallPhase {
+  sharingActive,
+  jobRecovery,
+  manifest,
+  preflight,
+  v3Admission,
+  sqlParticipation,
+  nativeEntry,
+}
+
+enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
 
 /// A closed vocabulary and hashed references keep untrusted native responses,
 /// exception messages, credentials and file paths out of release logcat.
@@ -103,8 +138,22 @@ class RuntimeDiagnostics {
   }
 
   static const _methods = {
+    'recoverControl',
     'status',
     'processIncarnation',
+    'issueIntentTicket',
+    'laneSnapshot',
+    'stageRequest',
+    'executeRequest',
+    'resolveRequest',
+    'consumeApplied',
+    'consumeRequest',
+    'ackRequest',
+    'cancelUnaccepted',
+    'ackApplied',
+    'finishOwnedScope',
+    'completionProgress',
+    'bootstrapActualEnd',
     'beginBootstrap',
     'bootstrapDbVerified',
     'enterOrCoalesceDriver',
@@ -127,15 +176,7 @@ class RuntimeDiagnostics {
     'dbResetBegin',
     'dbResetComplete',
     'dbResetObserved',
-    'requestEvaluation',
-    'acquirePlanner',
-    'releasePlanner',
-    'publishPlan',
-    'finishDriverWithPlan',
     'finishDriverWithoutPlan',
-    'recordUnitOutcome',
-    'unitRetry',
-    'repairPendingDeliveries',
     'ready',
     'finish',
   };
@@ -153,6 +194,23 @@ class RuntimeDiagnostics {
 
   static const _codes = {
     ..._nativeInstallWaits,
+    // D290 카카오 끊김 확인(게이트). 값이 아니라 닫힌 결과 이름만 남긴다.
+    'kakao_unlink_token',
+    'kakao_unlink_connection',
+    'kakao_unlink_apply',
+    'unlinked',
+    'notUnlinked',
+    'cannotAsk',
+    'badRequest',
+    'noAnswer',
+    'cloudWait',
+    'retryWait',
+    'egressRefused',
+    'internalError',
+    'applied',
+    'auth_login_in_progress',
+    'auth_session_changed',
+    'AuthTransitionRequired',
     'Ready',
     'Recovering',
     'Reserved',
@@ -165,6 +223,7 @@ class RuntimeDiagnostics {
     'Revoking',
     'Stopped',
     'Busy',
+    'BootstrapRequired',
     'AlreadyEntered',
     'Coalesced',
     'Drained',
@@ -208,6 +267,106 @@ class RuntimeDiagnostics {
     'install_join',
     'transition_provider_unavailable',
     'store_unavailable',
+    // 공용 저장소·보류 작업·원문 보충·개인 저장 표시의 실패(원인 수리 검수 3회차 P3).
+    'community_db_open_failed',
+    // 공용 저장소 열기의 typed 실패(OWNER 원 생성 기록·F6 전송 격리 대기) — CommunityAssembly.openFailureCode.
+    'community_transfer_quarantine_pending',
+    'community_creation_root_unavailable',
+    'community_creation_parent_missing',
+    'community_creation_record_unreadable',
+    'community_creation_record_malformed',
+    'community_creation_record_foreign',
+    'community_creation_write_failed',
+    'community_creation_installation_unavailable',
+    // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
+    'local_owner_not_configured',
+    // CREATION-SCOPE §4 첫 bind 거절 사유(D253 정렬: ActivationFirstBind·reader·port·activateThenFirstBind 공통).
+    'creation_absent',
+    'creation_unreadable',
+    'creation_malformed',
+    'creation_foreign',
+    'creation_receipt_absent',
+    'creation_receipt_malformed',
+    'creation_receipt_legacy',
+    'creation_binding_mismatch',
+    'creation_db_mismatch',
+    'creation_not_published',
+    'creation_operation_changed',
+    'creation_lock_busy',
+    'creation_lock_changed',
+    'creation_released',
+    'activation_binding_changed',
+    'activation_order_unknown',
+    'activation_unconfirmed',
+    'sql_activation_unconfirmed',
+    'native_already_bound',
+    'native_bound_other_db',
+    // CREATION-SCOPE §5 legacy adoption gateway 거절 사유(D265, legacyAdoptionRefusalReason).
+    'legacy_transferred',
+    'legacy_transfer_unresolved',
+    'legacy_quarantine_in_progress',
+    'legacy_trace_present',
+    'legacy_read_unreadable',
+    'legacy_read_malformed',
+    'legacy_native_intake_unavailable',
+    'legacy_recovery_out_of_phase',
+    'legacy_transfer_intake_failed',
+    'legacy_transfer_intake_unavailable',
+    'deferred_start_failed',
+    'raw_backfill_retry_failed',
+    'raw_backfill_wake_schedule_failed',
+    'personal_save_mark_failed',
+    'upload_pause_unreadable',
+    'upload_pause_malformed',
+    'community_recovery_gate_store_present',
+    'community_recovery_failed',
+    'sharing_recovery_blocked',
+    'sharing_status_unknown',
+    'share_start_session',
+    'share_start_proof',
+    'share_start_consent',
+    'share_start_gate',
+    'share_start_scope',
+    'share_start_job',
+    'share_start_unexpected',
+    'share_job_not_started',
+    'sharing_not_allowed',
+    'sharing_status_unavailable',
+    'sharing_scope_changed',
+    'sharing_job_admission_busy',
+    'sharing_job_admission_unavailable',
+    'sharing_job_lock_order',
+    'config_invalid',
+    'kakao_required',
+    'kakao_reauth_required',
+    'session_unreadable',
+    'verification_required',
+    'status_stale',
+    'local_check_failed',
+    'local_db_unavailable',
+    'consent_record_pending',
+    'sharing_unselected',
+    'consent_required',
+    'server_consent_required',
+    'revoke_pending',
+    'suspended',
+    'official_account_mismatch',
+    'official_account_taken',
+    'official_account_required',
+    'official_account_change_required',
+    'db_owner_mismatch',
+    'client_account_mismatch',
+    'writer_conflict',
+    'connection_superseded',
+    'connection_suspended',
+    'reconnect_preparation_failed',
+    'update_required',
+    'needs_foreground',
+    'policy_missing',
+    'policy_mismatch',
+    'auth_transition_cancelled',
+    'control_cleanup_pending',
+    'bootstrap_cleanup_pending',
     'db_replaced',
     'db_unverified',
     'auth_session_mismatch',
@@ -255,6 +414,19 @@ class RuntimeDiagnostics {
     'yield',
     'stopped',
     'failure',
+    // DbOptimize 사용자 노출 note의 닫힌 어휘(화면에는 쉬운 말만, 종류는 여기로).
+    // 바꾸면 test/services/db_optimize_user_text_test.dart의 매핑 표도 함께 고친다.
+    'local_reparse_record_failed',
+    'community_store_unavailable',
+    'personal_saved_sharing_mark_pending',
+    'lease_busy',
+    'fetch_failed',
+    'fetch_failed_retryable',
+    'missing_result',
+    'timeout',
+    'no_report',
+    'row_changed',
+    'parse_failed',
     'incomplete',
     'end_unconfirmed',
     'close_unconfirmed',
@@ -262,6 +434,95 @@ class RuntimeDiagnostics {
     'unused_end_unconfirmed',
     'unused_close_unconfirmed',
   };
+
+  /// Codes shared by the setup notice and its sanitized diagnostic.
+  static String? knownShareStartCode(String? code) =>
+      _codes.contains(code) ? code : null;
+
+  static const _stallCodes = {
+    ..._codes,
+    'unexpected',
+    'internal',
+    'client_mode',
+    'needs_auth',
+    'needs_consent',
+    'busy_other_run',
+    'deletion_cleanup_pending',
+    'gate_not_fresh',
+    'writer_epoch_missing',
+    'fresh_status_required',
+    'upload_trigger_invalid',
+    'context_mismatch',
+    'capability_unavailable',
+    'normal_admission_busy',
+    'normal_admission_unavailable',
+    'native_execution_unavailable',
+    'driver_StorageWait',
+    'driver_Busy',
+    'driver_Stopped',
+    'unit_StorageWait',
+    'unit_Busy',
+    'unit_Stopped',
+    'root_broker_unavailable',
+    'sync_participation_ended',
+    'sync_participation_scope_changed',
+    'manifest_busy_upload_lease',
+    'manifest_no_context',
+    'manifest_no_token',
+    'manifest_paused',
+    'manifest_auth',
+    'manifest_consent_required',
+    'manifest_writer_required',
+    'manifest_rate_limited',
+    'manifest_server_error',
+    'manifest_network',
+    'manifest_invalid_response',
+  };
+  static final _stallPhases = UploadStallPhase.values.map((p) => p.name).toSet();
+  static final _stallClock = Stopwatch()..start();
+  static final _lastStall = <(UploadStallPhase, String), int>{};
+
+  static String? _closedErrorCode(Object? error) {
+    final code = switch (error) {
+      AuthFenceWait(:final code) => code,
+      ControlError(:final code) => code,
+      ControlV2NativeError(:final code) => code,
+      ControlV2Wait(:final reason) => reason,
+      AttestationExchangeFailure(:final code) => code,
+      StateError(message: final String message)
+          when message == 'sync_participation_ended' ||
+              message == 'sync_participation_scope_changed' => message,
+      _ => null,
+    };
+    return _stallCodes.contains(code) ? code : null;
+  }
+
+  /// Observe one reason per phase at the upload controller's 30s back-off floor.
+  /// Repeated wake requests must not turn a stalled upload into a logcat loop.
+  static void uploadStall(
+    UploadStallPhase phase, {
+    String? code,
+    Object? error,
+  }) {
+    if (!enabled) return;
+    final reason = _stallCodes.contains(code)
+        ? code!
+        : _closedErrorCode(error) ?? (error == null ? 'blocked' : 'unexpected');
+    final key = (phase, reason);
+    final now = _stallClock.elapsedMilliseconds;
+    final last = _lastStall[key];
+    if (last != null && now - last < 30000) return;
+    _lastStall[key] = now;
+    emit(
+      RuntimeDiagEvent.uploadStall,
+      RuntimeDiagStage.error,
+      phase: phase.name,
+      code: reason,
+      error: error,
+    );
+  }
+
+  static final _typeName = RegExp(r'^[A-Za-z_][A-Za-z_0-9]{0,95}$');
 
   static String _ref(String value) =>
       'h:${sha256.convert(utf8.encode(value)).toString().substring(0, 16)}';
@@ -273,6 +534,8 @@ class RuntimeDiagnostics {
     StateError() => 'state',
     ArgumentError() => 'argument',
     FormatException() => 'format',
+    // OWNER typed 실패는 코드까지 남긴다(자체 enum이라 안전, 외부 입력 아님).
+    CreationScopeException(:final code) => 'creation_scope_${code.name}',
     _ => 'other',
   };
 
@@ -302,6 +565,7 @@ class RuntimeDiagnostics {
     int? participants,
     int? permits,
     int? barriers,
+    ControlCapacitySnapshot? capacity,
     Object? error,
   }) {
     if (!enabled) return;
@@ -314,6 +578,7 @@ class RuntimeDiagnostics {
         'event': event.name,
         'stage': stage == RuntimeDiagStage.tBegin ? 'T_begin' : stage.name,
       };
+      if (capacity != null) record['control_capacity'] = capacity.toJson();
       void value(String key, String? text, Set<String> allowed) {
         if (text == null) return;
         record[key] = allowed.contains(text) ? text : 'other';
@@ -337,10 +602,18 @@ class RuntimeDiagnostics {
       value(
         'code',
         code,
-        isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
+        event == RuntimeDiagEvent.uploadStall
+            ? _stallCodes
+            : isIosApp
+            ? {..._codes, 'native_Unsupported'}
+            : _codes,
       );
       value('target', target, _codes);
-      value('phase', phase, _codes);
+      value(
+        'phase',
+        phase,
+        event == RuntimeDiagEvent.uploadStall ? _stallPhases : _codes,
+      );
       value('unit', unit, _units);
       value('method', method, _methods);
       ref('op', operation);
@@ -357,9 +630,11 @@ class RuntimeDiagnostics {
       count('permits', permits);
       count('barriers', barriers);
       if (channel != null) {
-        record['channel'] = channel == RuntimeDiagChannel.campaignControl
-            ? 'campaign_control_v1'
-            : 'community_work';
+        record['channel'] = switch (channel) {
+          RuntimeDiagChannel.campaignControl => 'campaign_control_v1',
+          RuntimeDiagChannel.communityWork => 'community_work',
+          RuntimeDiagChannel.campaignControlV2 => 'campaign_control_v2',
+        };
       }
       if (grant != null) record['grant'] = grant;
       if (replayed != null) record['replayed'] = replayed;
@@ -386,6 +661,7 @@ class RuntimeDiagnostics {
     'gate_owner',
     'gate_adopt',
     'gate_refresh',
+    'publish_deferred',
   };
   static const _localDbMethods = {
     'dbConnect',
@@ -406,7 +682,11 @@ class RuntimeDiagnostics {
   /// Names the step, the refused native lease call/range and who holds leases
   /// (kind x this engine / another live engine / destroyed engine, counts and
   /// max age in seconds). No path, id, SQL or message text is logged.
-  static void localDb(String step, Object error) {
+  static void localDb(
+    String step,
+    Object error, {
+    GateRefreshCheckpoint? lastCompleted,
+  }) {
     if (!enabled) return;
     try {
       final record = <String, Object>{
@@ -419,6 +699,13 @@ class RuntimeDiagnostics {
         'step': _localDbSteps.contains(step) ? step : 'other',
         'error': error is DatabaseStorageBusy ? 'busy' : _error(error),
       };
+      if (lastCompleted != null) {
+        record['last_completed'] = lastCompleted.name;
+        final type = error.runtimeType.toString();
+        record['error_type'] = _typeName.hasMatch(type) ? type : 'other';
+        final code = _closedErrorCode(error);
+        if (code != null) record['code'] = code;
+      }
       final detail = error is DatabaseStorageBusy ? error.detail : null;
       if (detail != null) {
         final method = detail['method'];
@@ -615,6 +902,9 @@ class RuntimeDiagnostics {
     if (!enabled) return;
     try {
       final recovery = data['lastRecovery'];
+      final capacity = ControlCapacitySnapshot.tryParse(
+        data['controlCapacity'],
+      );
       emit(
         RuntimeDiagEvent.nativeState,
         RuntimeDiagStage.observed,
@@ -623,6 +913,7 @@ class RuntimeDiagnostics {
         ledger: _text(data['ledgerEpoch']),
         process: _text(data['processEpoch']),
         engine: _text(data['engineId']),
+        capacity: capacity,
         participants: recovery is Map
             ? _integer(recovery['participants'])
             : null,

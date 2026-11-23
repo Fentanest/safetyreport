@@ -20,6 +20,7 @@ import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 Future<void> resetDb() async {
   DbOptimize.resetForTest();
@@ -151,7 +152,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async =>
         throw Exception('sol_r3_ownership_lost');
     try {
-      final ok = await StandaloneAutoSyncService.drainIfPending();
+      final ok = await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
       expect(ok, isFalse);
     } finally {
       SyncEngine.openCommunityStoreForTest = null;
@@ -169,13 +170,13 @@ void main() {
     var starts = 0;
     DbOptimize.manualStarter = () async {
       starts++;
-      return SyncEngine.runDeferredManual();
+      return SyncEngine.runDeferredManual(sharing: personalOnlyInTest);
     };
     // 저장소 확인 실패 → SyncEngine.start 예외 종료를 재현한다.
     SyncEngine.openCommunityStoreForTest = () async =>
         throw Exception('sol_r3_store_unavailable');
     try {
-      final result = await SyncEngine.start();
+      final result = await SyncEngine.start(sharing: personalOnlyInTest);
       expect(result.failed, isTrue);
     } finally {
       SyncEngine.openCommunityStoreForTest = null;

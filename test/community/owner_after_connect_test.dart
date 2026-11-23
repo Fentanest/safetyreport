@@ -2,14 +2,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -29,7 +32,7 @@ void main() {
     setUpSecureStorage();
     dir = await Directory.systemTemp.createTemp('d131-owner-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
     server = FakeAccountServer();
   });
@@ -249,6 +252,32 @@ void main() {
     test(
       'offline grace requires an existing matching owner (owned=$owned)',
       () async {
+        // 새 모델: 개인 사용은 공식 계정·로컬 주인·DB 범위만 본다(서버 유예 불필요).
+        // 서버가 닿지 않아도 둘이 맞으면 앱을 쓴다.
+        databaseFactory = databaseFactoryFfi;
+        final personalPath = await LocalDbService.getDbPath();
+        await deleteDatabase(personalPath);
+        addTearDown(() async {
+          await LocalDbService.closeDb();
+          await deleteDatabase(personalPath);
+        });
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+        await prefs.setString(
+          AppPrefsKeys.standaloneUsername,
+          'official-fixture',
+        );
+        await prefs.setString('official_session_epoch', 'e1');
+        const storage = FlutterSecureStorage();
+        await storage.write(
+          key: 'official_session_v1',
+          value: const OfficialSession(
+            token: 't',
+            username: 'official-fixture',
+            epoch: 'e1',
+            cookies: {'JSESSIONID': 'j'},
+          ).encode(),
+        );
         if (owned) await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
         await ConsentHistory(store).event(
           (await auth.sessionFingerprint())!,

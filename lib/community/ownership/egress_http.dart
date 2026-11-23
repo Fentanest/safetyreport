@@ -38,7 +38,7 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     sink: sink,
     origin: base,
     publicKey: publicKey,
-    readiness: gate?.readiness,
+    readiness: gate?.sendReadiness,
     fenceKey: gate?.dbNamespace,
     budget: budget ?? _zoneBudget(),
     clock: clock,
@@ -63,6 +63,11 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     onSubmitted?.call();
   } catch (_) {}
   if (cloud == null || pass == null) return submission.response;
+  if (RoutePolicy.keepsOwnWait(packet.route)) {
+    // 응답은 공용 대기에 적지 않는다. 잡았던 확인 잠금만 돌려준다.
+    await cloud.abandon(pass);
+    return submission.response;
+  }
   return cloud.complete(pass, probe, () => submission.response);
 }
 

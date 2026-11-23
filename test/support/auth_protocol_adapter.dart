@@ -11,7 +11,14 @@ class AuthProtocolAdapter implements AuthSessionTransitions {
     AuthSessionChange change, {
     required Future<void> Function() effect,
     required Future<ExternalAuthSession?> Function() readSession,
-  }) => effect();
+    Future<bool> Function()? beforeBegin,
+  }) async {
+    if (beforeBegin != null && !await beforeBegin()) {
+      throw const AuthFenceWait('auth_transition_cancelled');
+    }
+    await effect();
+  }
+
   @override
   Future<T> officialScope<T>(
     AccountChangeGuard guard,

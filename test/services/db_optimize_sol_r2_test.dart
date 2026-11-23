@@ -16,6 +16,7 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
@@ -25,6 +26,10 @@ import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import '../support/capture_judge.dart';
 
 Map<String, dynamic> envelopeFor(String id) => {
   'resultCode': '0000',
@@ -209,18 +214,32 @@ void main() {
   });
 
   test('2a. 백업 복원·서버 DB 가져오기 실패 종료에서도 교체 훅이 불린다', () async {
+    // 티켓 필수화 뒤에는 verify가 진입보다 먼저 실패하므로, 진입 실패를 보려면
+    // 실제 파일로 민팅한 티켓을 들고 존재하지 않는 경로로 진입한다. 훅은 진입의
+    // finally에서 불리므로(검증 단계가 아니다) 기대값은 그대로다.
     var calls = 0;
     LocalDbService.onDatabaseReplaced = () {
       calls++;
     };
+    final probe = File('${tempDbDir.path}/sol_r2_probe.db');
+    await probe.writeAsString('probe');
+    final restoreTicket = await freshTicketForTest(
+      probe.path,
+      purpose: ImportPurpose.backupRestore,
+    );
     await expectLater(
-      LocalDbService.replaceFromBackup('/nonexistent/sol_r2_backup.db'),
+      LocalDbService.replaceFromBackup(
+        '/nonexistent/sol_r2_backup.db',
+        ticket: restoreTicket,
+        scopeRoot: '${tempDbDir.path}/scope',
+      ),
       throwsA(anything),
     );
     expect(calls, 1);
+    // D178: 은퇴한 서버 DB 입력은 늘 거절하지만 같은 종료(finally)에서 훅을 부른다.
     await expectLater(
       LocalDbService.importFromServerDb('/nonexistent/sol_r2_server.db'),
-      throwsA(anything),
+      throwsA(isA<BackupInputException>()),
     );
     expect(calls, 2);
   });
@@ -244,11 +263,11 @@ void main() {
       'stats': {},
     });
     final ownerOfDb = LocalDbService.currentKakaoId;
-    LocalDbService.currentKakaoId = () async => 'kakao-solr2';
+    LocalDbService.currentKakaoId = () async => '920001';
     try {
       await LocalDbService.setMeta(
         LocalDbService.kakaoMemberMetaKey,
-        'kakao-solr2',
+        '920001',
       );
       await LocalDbService.closeDb();
       final backupPath = '${tempDbDir.path}/sol_r2_backup.db';
@@ -261,7 +280,7 @@ void main() {
       };
       DbOptimize.captureForTest = fakeCapture();
       // 실제 복원 경로(성공).
-      await LocalDbService.replaceFromBackup(backupPath);
+      await restoreFreshDb(backupPath, '920001');
       expect(hookCalls, 1);
       // 재판단으로 최적화가 돌아 done 이 된다(네트워크 없이 저장된 원본만으로).
       await waitForCondition(
@@ -305,7 +324,7 @@ void main() {
       backgroundWorker: false,
     );
     SyncEngine.localAccessAllowed = () async => false;
-    final started = await SyncEngine.runDeferredManual();
+    final started = await SyncEngine.runDeferredManual(sharing: personalOnlyInTest);
     expect(started, isFalse);
     expect(await DbOptimize.peekManualSync(), isNotNull);
   });
@@ -329,7 +348,7 @@ void main() {
       busyResult,
     );
     try {
-      final started = await SyncEngine.runDeferredManual();
+      final started = await SyncEngine.runDeferredManual(sharing: personalOnlyInTest);
       expect(started, isFalse);
       expect(await DbOptimize.peekManualSync(), isNotNull);
     } finally {
@@ -346,7 +365,7 @@ void main() {
     );
     // 같은 소유권 구역에서 중지 요청 — 실제 취소 경로(_stopping)로 끝난다.
     final started = await SyncOperationAdmission.run<bool>(
-      () => SyncEngine.runDeferredManual(),
+      () => SyncEngine.runDeferredManual(sharing: personalOnlyInTest),
       false,
       stopRequested: () => true,
     );
@@ -367,7 +386,7 @@ void main() {
     };
     // 게이트 거절로 끝나는 실제 동기화 — 종료 훅이 보류를 꺼내 시작한다.
     SyncEngine.localAccessAllowed = () async => false;
-    await SyncEngine.start();
+    await SyncEngine.start(sharing: personalOnlyInTest);
     expect(starts, 1);
     expect(await DbOptimize.peekManualSync(), isNull);
   });
@@ -434,7 +453,9 @@ void main() {
     expect(await DbOptimize.peekManualSync(), isNotNull);
     final job = DbOptimizeState.jobForStatus()!;
     expect(
-      (job['log'] as List).any((line) => '$line'.contains('보류 삭제 실패')),
+      (job['log'] as List).any(
+        (line) => '$line'.contains('보류 기록을 지우지 못했어요'),
+      ),
       isTrue,
     );
     // 다음 훅·실행에서 다시 시작한다(드물게 한 번 더 시작될 수 있음 — 유실보다 낫다).
@@ -462,6 +483,52 @@ void main() {
     await DbOptimize.runDeferredStarters();
     expect(starts, 2);
     expect(await DbOptimize.isDrainDeferred(), isTrue);
+  });
+
+  // 검수 2회차 P3: 보류 시작점의 실패를 삼키지 않는다. 두 시작점을 모두 시도하고, 실패마다
+  // 원래 오류 종류를 진단에, 쉬운 말 한 줄을 작업 기록에 남긴 뒤 호출자에게 typed 예외로 알린다.
+  // 보류 요청은 지우지 않는다(다음 기회에 다시 시작).
+  test('4d. 시작점 실패는 기록하고 호출자에게 알리며 다른 시작점과 보류는 그대로', () async {
+    await DbOptimize.deferManualSync(
+      fullSync: false,
+      preserveDataset: false,
+      backgroundWorker: false,
+    );
+    await DbOptimize.markDrainDeferred();
+    DbOptimize.manualStarter = () async => throw StateError('manual broke');
+    var drains = 0;
+    DbOptimize.drainStarter = () async {
+      drains++;
+      return true;
+    };
+    final lines = <String>[];
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    await expectLater(
+      DbOptimize.runDeferredStarters(),
+      throwsA(
+        isA<DeferredStartFailed>().having(
+          (e) => e.failed,
+          'failed',
+          ['manual'],
+        ),
+      ),
+    );
+    expect(drains, 1, reason: '앞 시작점이 실패해도 다음 시작점은 시도한다');
+    expect(await DbOptimize.isDrainDeferred(), isFalse);
+    expect(await DbOptimize.peekManualSync(), isNotNull, reason: '실패한 보류는 남는다');
+    final failed = lines.where((l) => l.contains('"stage":"error"')).toList();
+    expect(failed, hasLength(1));
+    expect(failed.single, contains('"error":"state"'));
+    expect(failed.single, contains('"code":"deferred_start_failed"'));
+    final job = DbOptimizeState.jobForStatus()!;
+    expect(
+      (job['log'] as List).where(
+        (line) => '$line'.contains('미뤄 둔 동기화를 시작하지 못했어요'),
+      ),
+      hasLength(1),
+    );
   });
 
   testWidgets('5a. 처음 마운트돼도 오류와 로그가 보인다', (tester) async {
@@ -507,6 +574,7 @@ void main() {
         throw CaptureStoreUnavailable('community_store_unavailable');
     // 실제 오류 경로: 최적화 실행 → 작업 예외 → error + 영속.
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       wait: true,
@@ -522,6 +590,7 @@ void main() {
     // 재시도 시작(실제 성공 경로)하면 해제된다.
     DbOptimize.captureForTest = fakeCapture();
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       wait: true,

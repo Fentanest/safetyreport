@@ -14,6 +14,7 @@
 | [community-account.md](community-account.md) | 커뮤니티 계정(카카오, Supabase Auth) — Standalone PKCE·딥링크·보안 저장, Client 서버 API 카드 (2026-09-25 신규) | 커뮤니티 로그인·딥링크·토큰 저장 작업 전 |
 | [in-app-notices.md](in-app-notices.md) | 앱 안 안내의 단일 소유·소실 관측·오류 보존·SDK 직접 호출 이관 | 배너·SnackBar·네이티브 안내 작업 전 |
 | [support-device-info.md](support-device-info.md) | 문의 양식 기기 정보와 iOS native 구현 계약 | 플랫폼 표시·GitHub 문의·iMac 구현 전 |
+| [local-owner-vs-shared-session.md](local-owner-vs-shared-session.md) | 두 인증 상태의 경계, 로컬 주인 확인 쪽 — 직접 카카오 로그인·키 배선·대조 규칙 (2026-11-14 OPTLINK-OWNER) | 폰 DB 주인 확인·가져오기/복원·계정 변경 작업 전 |
 | [legacy-claude-reference.md](legacy-claude-reference.md) | 원문 보관 | 이관 누락 의심 시 대조 |
 
 ## 제목별 대응표 (원문 줄 번호 → 새 위치)

@@ -1,3 +1,6 @@
+import 'package:safetyreport/community/capture/local_capture_draft.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/services/maintenance_service.dart';
 // 아이폰의 공식 연결 실패가 대기 목록 확인의 결과 안내에 정해진 문구로 남고, 다음 신고로 넘어가지 않으며
 // 대기 목록이 그대로인지 확인한다. 합성 응답·실제 SQLite만 쓴다(pending_queue_skip_test 와 같은 틀).
 import 'dart:io';
@@ -85,13 +88,14 @@ void main() {
     await LocalDbService.closeDb();
     await databaseFactory.setDatabasesPath(dir.path);
     store = await CommunityStore.open(
+      scopeRoot: '${dir.path}/community.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
     SyncEngine.projectNamespaceForTest = 'fold209';
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async => null);
     originalHttp = HttpOverrides.current;
@@ -116,7 +120,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  Future<void> seed(({String id, String number}) r) =>
+  Future<void> seed(({String id, String number}) r) async =>
       SyncEngine.captureAndSaveDetail(
         cNo: r.id,
         item: {},
@@ -126,7 +130,11 @@ void main() {
         communityStore: store,
         retryFile: SyncEngine.retryFileForTest!,
         projectNamespace: 'fold209',
-        captureActive: true,
+        localDraft: await LocalCaptureDraft.beforeFetch(
+          sharing: backgroundCaptureJudge(store: store),
+          store: store,
+          projectNamespace: 'fold209',
+        ),
       );
 
   Future<List<String>> queue() async {
@@ -147,6 +155,7 @@ void main() {
     bool backgroundWorker = true,
   }) async {
     final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: backgroundCaptureJudge(store: store),
       backgroundWorker: backgroundWorker,
       prefer: prefer,
     );

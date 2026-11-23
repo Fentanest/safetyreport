@@ -4,10 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/excel_export_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/duplicate_projection_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/kakao_owner.dart';
-import '../support/server_db_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -107,26 +107,17 @@ void main() {
 
   for (final withColumns in [false, true]) {
     test(
-      'PC import then mobile backup/restore preserves all columns, NULL, empty, newlines (extra=$withColumns)',
+      'Mobile backup/restore preserves all columns, NULL, empty, newlines (extra=$withColumns)',
       () async {
-        final sourcePath = '${dir.path}/server-$withColumns.db';
-        final server = await openServerSchemaDb(sourcePath);
-        await stampOwner(server, table: 'mysafety_sync_meta');
-        if (withColumns) {
-          await server.execute(
-            'ALTER TABLE mysafety_report ADD COLUMN 보완_첨부사진 TEXT',
-          );
-          await server.execute(
-            'ALTER TABLE mysafety_report ADD COLUMN 보완_첨부파일 TEXT',
-          );
-        }
+        final imported = await LocalDbService.db;
+        await stampOwner(imported);
         for (var i = 0; i < 3; i++) {
           final value = [
             null,
             '',
             'https://example.invalid/한글.jpg\nhttps://example.invalid/2.mp4',
           ][i];
-          await insertServerReport(server, {
+          await imported.insert('reports', {
             'ID': 'p$i',
             'category': 'traffic',
             '신고번호': 'SPP-$i',
@@ -136,36 +127,19 @@ void main() {
             'synced_at': 123,
             '첨부사진': '원본\n사진',
             '담당자': i == 0 ? null : '',
-            if (withColumns) ...{'보완_첨부사진': value, '보완_첨부파일': value},
+            '보완_첨부사진': withColumns ? value : null,
+            '보완_첨부파일': withColumns ? value : null,
           });
         }
-        await server.insert('mysafety_sync_meta', {
+        await imported.insert('sync_meta', {
           'key': 'synthetic-key',
           'value': '메타\n값',
         });
-        final sourceRows = await server.query('mysafety_report', orderBy: 'ID');
-        await server.close();
-        expect(await LocalDbService.importFromServerDb(sourcePath), 3);
-        final imported = await LocalDbService.db;
-        final importedRows = await imported.query('reports', orderBy: 'ID');
-        for (var i = 0; i < 3; i++) {
-          for (final entry in sourceRows[i].entries) {
-            if (entry.key == '감시목록') continue; // 감시목록 원천은 별도 표다.
-            expect(importedRows[i][entry.key], entry.value, reason: entry.key);
-          }
-          expect(
-            importedRows[i]['보완_첨부사진'],
-            withColumns ? sourceRows[i]['보완_첨부사진'] : null,
-          );
-          expect(
-            importedRows[i]['보완_첨부파일'],
-            withColumns ? sourceRows[i]['보완_첨부파일'] : null,
-          );
-        }
+        await DuplicateProjectionService.refreshDuplicateGroups(imported);
         final before = await snapshot(imported);
         final backupPath = '${dir.path}/backup-$withColumns.db';
         await LocalDbService.exportBackup(backupPath);
-        await LocalDbService.replaceFromBackup(backupPath);
+        await restoreFreshDb(backupPath);
         final after = await snapshot(await LocalDbService.db);
         expect(after, before);
       },

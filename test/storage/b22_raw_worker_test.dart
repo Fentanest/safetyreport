@@ -130,6 +130,7 @@ Future<void> _deadEngine(List<Object> a) async {
   );
   final reg = await helper.handle(const FfiMethodCall('srRawRegister')) as Map;
   if (start) {
+    final openBefore = _fds(path).length;
     // The root dies while its worker runs: the reply is never received here.
     unawaited(
       helper
@@ -143,7 +144,13 @@ Future<void> _deadEngine(List<Object> a) async {
           )
           .catchError((_) => null),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The root must die while its worker holds the file open. A fixed 300 ms wait let the root exit before a
+    // slow helper started the worker under load (the helper then cancels it at its gate: a different case).
+    // The helper's 'running' count is set before the worker opens the file, so wait for the worker's own open
+    // file in this process instead (one more fd on the database family than before the start).
+    while (_fds(path).length <= openBefore) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
   }
   ready.send([reg['hostId'], reg['workerId'], writerId]);
   Isolate.exit();
@@ -167,14 +174,19 @@ Map<String, Object?> _rowsWithoutCloseEntry(Object? a) {
 SqfliteIsolate _helper(String owner) =>
     SqfliteIsolate(sendPort: OrphanDbRecovery.lookupHelper(owner)!);
 
+/// Until the owner's raw workers are no longer running. A helper ends only after its running workers closed
+/// themselves or exited (`srRawQuiesceAll`), so a helper that is gone means the same. The wait is not a time
+/// budget: it used to be 100 polls x 100 ms against a 9 s hold and crashed on `lookupHelper(owner)!` when the
+/// helper ended between two polls under load. A worker that never ends fails by the test timeout.
 Future<void> _untilIdle(String owner) async {
-  for (var i = 0; i < 100; i++) {
+  while (true) {
+    final port = OrphanDbRecovery.lookupHelper(owner);
+    if (port == null) return;
     final s =
-        await _helper(owner).handle(const FfiMethodCall('srRawStats')) as Map;
+        await SqfliteIsolate(sendPort: port).handle(const FfiMethodCall('srRawStats')) as Map;
     if (s['running'] == 0) return;
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
-  fail('worker did not finish');
 }
 
 void main() {

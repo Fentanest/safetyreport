@@ -28,6 +28,7 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 /// answers 가 없으면 파싱한 답변일은 '' 이다(진행 중 행과 새 활동 없음).
 Map<String, dynamic> envelopeFor(
@@ -159,7 +160,7 @@ fakeCapture(Map<String, String> seen, List<String> events) =>
     };
 
 Future<CommunityStore> openTestStore(Directory dir, String name) async {
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/$name.db'}.scope', 
     path: '${dir.path}/$name.db',
     factory: databaseFactoryFfi,
   );
@@ -203,6 +204,7 @@ void main() {
 
   late Directory tempDbDir;
   late Directory tempRawDir;
+  CommunityStore? testStore;
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -219,6 +221,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
     DbOptimize.rawFileDirForTest = tempRawDir;
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 저장소로 고정한다.
+    testStore = await openTestStore(tempDbDir, 'community-setup');
+    DbOptimize.openStoreForTest = () async => testStore;
+    SyncEngine.openCommunityStoreForTest = () async => testStore!;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
     DbOptimize.loginRetryInterval = const Duration(milliseconds: 1);
@@ -231,6 +237,17 @@ void main() {
   });
   tearDown(() async {
     await resetDb();
+    final pendingStore = testStore;
+    testStore = null;
+    if (pendingStore != null) {
+      try {
+        final path = pendingStore.path;
+        try {
+          await pendingStore.db.close();
+        } catch (_) {}
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    }
   });
 
   Future<OptimizeRunResult> runAll({
@@ -238,6 +255,7 @@ void main() {
     Function(String id)?
     fetchFn,
   }) => DbOptimize.processAll(
+    sharing: personalOnlyInTest,
     fetchFn:
         fetchFn ?? (_) async => throw Exception('상세 조회 실패 (x, 404)'),
     isSyncing: () => false,
@@ -418,10 +436,10 @@ void main() {
     expect(DbOptimize.blocksSync, isFalse);
     expect(await DbOptimize.isProcessingPersisted(), isFalse);
     // 알림 동기화(빈 큐)는 바로 실행된다.
-    expect(await StandaloneAutoSyncService.drainIfPending(), isTrue);
+    expect(await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest), isTrue);
     // 로그인(동기화 성공) 뒤 재개 — drain 성공이 wake 을 남겼으므로 재판단하면 끝난다.
     expired = false;
-    await DbOptimize.notifySyncSucceeded();
+    await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
     await waitForDone();
     expect((await DbOptimize.readMeta())!['done'], isTrue);
   });

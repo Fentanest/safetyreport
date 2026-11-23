@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -56,6 +57,50 @@ android {
     defaultConfig {
         // Fixture/profile APK uses a separate sandbox on the test emulator.
         applicationId = System.getenv("SR_TEST_APPLICATION_ID") ?: "com.fentanest.mysafetyreport"
+        // 직접 카카오 로그인 키의 원천은 하나다: Flutter `--dart-define=KAKAO_NATIVE_APP_KEY=…`.
+        // 앱(Dart)은 그 값을 String.fromEnvironment로 컴파일해 넣고, Gradle은 Flutter가 넘기는 같은 값
+        // (`-Pdart-defines`, base64 항목을 쉼표로 이은 것)을 읽어 복귀 scheme(kakao<키>://oauth)에 쓴다.
+        // 예전에는 Gradle만 환경 변수를 봐서, 환경 변수만 주고 dart-define을 빠뜨린 빌드가 manifest에는
+        // 키가 있고 앱에는 키가 없는 채로 조용히 성공했다(2026-11-15 S20 미리보기). 앱을 패키징
+        // (assemble/bundle/install)할 때 이 값이 비면 debug·release 모두 빌드를 멈춘다. 예외 설정은 없다.
+        // 단위 시험·lint 작업은 패키징이 아니라서 검사하지 않는다(CI verify). 값은 로그에 찍지 않는다.
+        val dartDefines: Map<String, String> =
+            (project.findProperty("dart-defines") as String?)
+                ?.split(",")
+                ?.filter { it.isNotEmpty() }
+                ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+                ?.mapNotNull { entry ->
+                    val at = entry.indexOf('=')
+                    if (at <= 0) null else entry.substring(0, at) to entry.substring(at + 1)
+                }
+                ?.toMap()
+                ?: emptyMap()
+        val kakaoNativeAppKey = dartDefines["KAKAO_NATIVE_APP_KEY"] ?: ""
+        // 패키징 여부는 실제로 실행될 이 앱의 "앱 산출물을 만드는" 작업의 종류로 판단한다: APK를 묶는
+        // PackageApplication, AAB를 묶는 PackageBundleTask(assemble/bundle/install<Variant>는 모두 이 작업을 거친다).
+        // 이름 접두어로 판단하던 때는 단위 시험·lint가 끌어오는 packageDebugResources·
+        // bundleDebugClassesToRuntimeJar 같은 중간 작업에도 걸려 키 없는 verify를 멈췄고(통합 검수 P1),
+        // 그 전에는 명령줄 문자열의 "install"(시험 필터 이름)에도 걸렸다.
+        val appProject = project
+        val appPackagingTypes = setOf(
+            "com.android.build.gradle.tasks.PackageApplication",
+            "com.android.build.gradle.internal.tasks.PackageBundleTask",
+        )
+        gradle.taskGraph.whenReady {
+            val packaging = allTasks.any { task ->
+                task.project == appProject &&
+                    generateSequence<Class<*>>(task.javaClass) { it.superclass }
+                        .any { it.name in appPackagingTypes }
+            }
+            if (packaging && kakaoNativeAppKey.isEmpty()) {
+                throw GradleException(
+                    "KAKAO_NATIVE_APP_KEY dart-define이 비어 있어 Android 패키징을 중단합니다. " +
+                        "직접 카카오 로그인에 필요한 네이티브 앱 키를 --dart-define=KAKAO_NATIVE_APP_KEY=… 로 넘겨 주세요 " +
+                        "(앱과 manifest가 같은 값을 씁니다).",
+                )
+            }
+        }
+        manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

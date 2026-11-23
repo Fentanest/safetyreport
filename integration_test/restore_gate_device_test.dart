@@ -4,7 +4,7 @@
 // Synthetic data only: no login, no network, no account, no personal data.
 //
 // Injected (test seams that already exist in product code):
-//   * LocalDbService.currentKakaoId  -> the Kakao login check before a restore.
+//   * Synthetic Kakao owner and backend -> issue a real one-use restore ticket.
 //   * DatabaseFiles.faultForTest     -> only in trace/kill phases: observe the
 //     file-storage steps, or SIGKILL this process at one chosen step.
 // Product code used as-is: BundledSqlite (Android SQLite engine), exportBackup,
@@ -45,8 +45,10 @@ import 'package:safetyreport/services/cache_hygiene.dart';
 import 'package:safetyreport/services/db_export_location.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/sqlite_connection.dart';
 
+import '../test/support/kakao_owner.dart' show freshTicketForTest;
 import 'support/restore_gate_v264_schema.dart';
 import 'support/restore_gate_data.dart';
 import 'support/restore_gate_seed.dart';
@@ -195,7 +197,7 @@ Future<void> _boot({bool clean = false}) async {
     await prefs.setString(AppPrefsKeys.appMode, 'standalone');
     await prefs.setBool(AppPrefsKeys.standaloneDemoMode, false);
   }
-  // The only injected gate: who is logged in (no Kakao account on this device).
+  // The fixture supplies the same synthetic owner to the login check and ticket issuer.
   LocalDbService.currentKakaoId = () async => _kakao;
   await BundledSqlite.initialize(); // same engine set-up as main()
   await CacheHygiene.runAtStartup(); // same start-up cleanup as main()
@@ -223,7 +225,14 @@ Future<void> _restoreLikeSettings(String pickedPath) async {
   if (kind != 'mobile') {
     throw Exception('쓸 수 없는 파일이에요 ($kind)');
   }
-  await LocalDbService.replaceFromBackup(staged);
+  await LocalDbService.replaceFromBackup(
+    staged,
+    ticket: await freshTicketForTest(
+      staged,
+      memberId: _kakao,
+      purpose: ImportPurpose.backupRestore,
+    ),
+  );
 }
 
 Future<String> _privateBackup(String name) async {
@@ -447,7 +456,15 @@ Future<void> _suite() async {
   _log('a. before_import copies ${undos.length}');
 
   // revert to previous import (settings "되돌리기") and back.
-  final reverted = await LocalDbService.revertToPreviousImport();
+  final undoPath = await LocalDbService.latestImportBackup();
+  if (undoPath == null) throw StateError('Expected a previous DB snapshot');
+  final reverted = await LocalDbService.revertToPreviousImport(
+    ticket: await freshTicketForTest(
+      undoPath,
+      memberId: _kakao,
+      purpose: ImportPurpose.revertPrevious,
+    ),
+  );
   final rv = await _liveSnap();
   _check(
     'a. revertToPreviousImport -> previous state (== A)',

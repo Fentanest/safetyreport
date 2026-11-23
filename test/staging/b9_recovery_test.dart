@@ -40,6 +40,8 @@ void main() {
     return;
   }
   late Directory dir;
+  // The app's store open with this test's explicit creation scope root (never guessed on a host).
+  Future<CommunityStore> openStore() => CommunityStore.open(scopeRoot: '${dir.path}/scope');
   setUp(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -50,7 +52,7 @@ void main() {
   });
   tearDown(() async {
     await LocalDbService.closeDb();
-    await CommunityStore.closeForTest((await CommunityStore.open()).path);
+    await CommunityStore.closeForTest((await CommunityStore.open(scopeRoot: '${dir.path}/scope')).path);
     await dir.delete(recursive: true);
   });
 
@@ -131,8 +133,8 @@ void main() {
     test(
       'observation = buildPayload 15 keys, no extras; hashes line up',
       () async {
-        await seedStagingFixture();
-        final store = await CommunityStore.open();
+        await seedStagingFixture(openStore: openStore);
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final db = await LocalDbService.db;
         final contract =
             jsonDecode(
@@ -183,8 +185,8 @@ void main() {
     test(
       'rejected, other dead_letter and pending rows: sealed/raw_evidence_missing, nothing queued, rows untouched',
       () async {
-        await seedStagingFixture();
-        final store = await CommunityStore.open();
+        await seedStagingFixture(openStore: openStore);
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final legacy = await legacyOf(store);
         final before = {for (final id in events) id: await journal(store, id)};
         final outboxBefore = await store.db.query(
@@ -239,8 +241,8 @@ void main() {
     test(
       'sealed row, same DB: discovery queues the report ready/pending, upload ACKs, rediscovery adds nothing',
       () async {
-        await seedStagingFixture();
-        final store = await CommunityStore.open();
+        await seedStagingFixture(openStore: openStore);
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final legacy = await legacyOf(store);
         final physical =
             (await store.db.rawQuery(
@@ -326,8 +328,8 @@ void main() {
     test(
       'cannot recover: the original raw is gone from the personal DB',
       () async {
-        await seedStagingFixture();
-        final store = await CommunityStore.open();
+        await seedStagingFixture(openStore: openStore);
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final legacy = await legacyOf(store);
         final physical =
             (await store.db.rawQuery(
@@ -368,8 +370,8 @@ void main() {
     test(
       'cannot recover: an ownership-excluded report is never sent',
       () async {
-        await seedStagingFixture();
-        final store = await CommunityStore.open();
+        await seedStagingFixture(openStore: openStore);
+        final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final q = await queueOf(store, 'b9-excluded');
         final result = await drain(
           q,

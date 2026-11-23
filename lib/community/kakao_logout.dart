@@ -16,14 +16,24 @@ class KakaoLogout {
   KakaoLogout._();
 
   /// 주인 표시를 읽지 못하면 예외. 확인 창은 자료를 보호하고 세션만 닫는 복구 경로를 제공한다.
+  ///
+  /// 로컬 주인(직접 확인 번호)으로 판정한다. 206 세션은 쓰지 않는다(D210).
+  /// - 주인을 알 수 없으면 throw한다 → 호출자는 지우지 않고 세션만 닫는다.
+  /// - 주인은 아는데 로그인을 확인하지 못하면 throw한다 → 같은 보호 경로.
+  ///   (예전에는 이 경우 지우는 쪽으로 기울었다. 고침.)
+  /// - 주인이 없으면 true를 돌려준다(기존 동작 유지).
   static Future<bool> wipesData({
     required CommunityGate? gate,
     required CommunityAuthService auth,
     Future<String?> Function()? dbOwner,
+    Future<String?> Function()? localKakao,
   }) async {
     if (gate != null && !gate.isWriter) return false;
     final owner = await (dbOwner ?? LocalDbService.dbOwner)();
-    final kakao = await auth.sessionKakaoId();
+    final kakao = await (localKakao ?? LocalDbService.currentKakaoId)();
+    if (owner != null && kakao == null) {
+      throw StateError('local owner unverified');
+    }
     return !(owner != null && kakao != null && owner != kakao);
   }
 

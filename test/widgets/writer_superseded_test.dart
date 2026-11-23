@@ -1,4 +1,5 @@
 import '../support/pump_until.dart';
+import '../community/sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -72,7 +73,7 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
     dir = await Directory.systemTemp.createTemp('d133-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -168,7 +169,7 @@ void main() {
       await store.db.execute('DROP TABLE previous_runs');
       await store.setMeta('schema_version', '4');
       await CommunityStore.closeForTest(store.path);
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfiNoIsolate,
       );
@@ -404,7 +405,7 @@ void main() {
           );
         });
         addTearDown(client.close);
-        CommunityUploader uploader() => CommunityUploader(
+        CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
           gate: LiveGateCheck(gate),
           tokens: u.FakeTokens(),
           appMode: () async => AppMode.standalone,
@@ -443,7 +444,7 @@ void main() {
         final controller = CommunityUploadController();
         addTearDown(controller.stop);
         CommunityUploadHooks.registerBackgroundJobs = () async {
-          controller.start(() async => uploader());
+          controller.start(() async => uploader(), sharing:AllowedSharing());
         };
         CommunityUploadHooks.wakeUpload = controller.wake;
         expect(await gate.requestTakeover(), isTrue);
@@ -497,7 +498,7 @@ void main() {
         return http.Response('{}', 500);
       });
       addTearDown(client.close);
-      final uploader = CommunityUploader(
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
         gate: LiveGateCheck(gate),
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,

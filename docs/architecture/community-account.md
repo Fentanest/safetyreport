@@ -106,6 +106,15 @@ HTTP 401이면서 분류 결과가 `server_error`인 경우(본문에 오류 코
 - 만료 60초 전부터 `POST /auth/v1/token?grant_type=refresh_token {refresh_token}`. 동시 호출은 `Future` 하나를 공유(single-flight) → 갱신 한 번.
 - 성공: **회전된 access+refresh 를 한 번에** 저장. 갱신 중 저장된 refresh token 이 바뀌었으면(연결 해제·교체·다른 isolate 의 갱신) 덮어쓰지 않고 현재 값을 쓴다.
 - `refresh_token_not_found` / `refresh_token_already_used` / `session_not_found` / `session_expired`(또는 400 `invalid_grant`) → 토큰을 지우고 계정 표시 정보만 남긴 채 `reauth_required`("다시 로그인 필요").
+- **카카오 연결 끊김 확인(D290, 2026-11-17).** 위 응답만으로는 "끊어서 지워진 계정"과 "로그인 만료"를 가를 수 없어 서버 신호 함수 `community-kakao-unlink-check`에 묻는다. 요청·응답 모양(경로·본문·답 분류)은 `lib/community/gate/kakao_unlink_signal.dart` 한 파일에 있고, 전송은 `CommunityAccountClient.kakaoUnlinkCheck`가 공통 전송 경로로 한다(전송 패킷을 만드는 파일 목록을 늘리지 않는다).
+  - 칸 `community_kakao_unlink_probe_v1`(보안 저장소): `user_id`·`login_instance`·`access_token`(묻기 전)·`stage`. 단계는 `ask` → `confirmed` → `notice` 순서로만 간다. `ask`는 새로고침이 invalid grant로 끝난 자리(`_refreshLocked`)에서 토큰을 지우기 전에 쓴다(못 쓰면 토큰을 지우지 않는다). `_retireExpected`에는 두지 않는다(다른 발급처 세션 폐기도 지나간다).
+  - 묻기·적용은 게이트(`CommunityGate._kakaoUnlinkStep`)가 한다. 게이트는 앞쪽 isolate에만 있으므로 다른 isolate의 새로고침은 칸만 남긴다. 한 확인에 한 번 묻고, 철회 대기 판정보다 앞이다.
+  - 200 `unlinked:true`만 "예"다. `false`·코드 `auth_required`가 있는 401은 칸을 지운다. 그 밖(코드 없는 401·404·429·5xx·네트워크)은 칸을 남기고 다음 확인에 다시 묻는다. 400은 칸을 남기고 하루 뒤에만 다시 묻는다.
+  - 토큰이 없는 폰은 저장 세션 `user_id` + `community_connection_v1`의 `connection_secret`(같은 서버에 등록한 것만)으로 묻는다. "아니오"는 저장하지 않고 물은 때만 커뮤니티 DB meta `kakao_unlink_asked`에 적어 하루 뒤 다시 묻는다.
+  - 적용(`stopSharingAfterKakaoUnlink`)은 로컬 정리를 계정 변경 줄 **밖**에서 먼저 한다. `CommunityReset.complete`의 `stopWork`가 작업 세대를 올리고 문맥을 지우므로 줄 안에서 하면 그 줄의 `AccountChangeGuard.check()`가 늘 실패한다. 세션 끊기(`retireKakaoUnlinkedSession`)만 줄 안에서 하고, 저장 세션이 칸의 세션이 아니거나 로그인이 진행 중이면 `beforeBegin`에서 멈춘다(미완 전환이 남지 않는다). `disconnect()`는 쓰지 않는다(로그인 후보를 버리고 누구 세션이든 지운다).
+  - 로그인 확정(`confirmCandidate`)은 진행 중인 적용이 끝날 때까지 기다린다.
+  - 묻기 전에 대기를 본다: 서버 전체 대기(`CloudAvailability.coolingDown`) 중이면 묻지 않고, 신호 함수가 429·503에 준 `Retry-After`(커뮤니티 DB meta `kakao_unlink_retry_at`)가 남아 있어도 묻지 않는다. 칸은 그대로다. 신호 함수의 429·503은 공용 대기에 적지 않는다(`RoutePolicy.keepsOwnWait` — 그 함수만의 한도라 업로드·상태 확인을 멈출 이유가 아니다).
+  - 묻기의 오류: 시간 초과·네트워크만 "답 없음"이다. 공통 전송 경로의 거절과 내부 오류는 `KakaoUnlinkCheckFault`(`egressRefused`·`internalError`)로 올라가 진단에 따로 남고(`CommunityGate.kakaoUnlinkFault`), 공유·칸은 건드리지 않는다.
   단, 그 사이 다른 isolate 가 이미 회전했으면(저장값이 바뀜) 재로그인 상태로 바꾸지 않는다.
 - 네트워크·5xx·429 → 세션 유지. access 가 아직 유효하면 그대로 주고, 만료됐으면 `temporarilyUnavailable`.
 - 백그라운드 isolate(예: workmanager)에서도 보안 저장소를 읽어 쓸 수 있다. single-flight 는 isolate 안에서만 유효하므로
@@ -331,6 +340,12 @@ SQLite 트랜잭션과 `copyReadOnlyDatabaseSnapshot`으로 WAL을 포함한 일
 자동 복구와 명시적 재연결은 `_recoverOutbox`의 이벤트 복사·최신 포인터 변경·옛 outbox 교체를 공유한다. 원래 journal·내용·해시·수집 시각은 보존하고 새 event ID/revision·현재 namespace/connection/epoch만 발급한다. 처리 도중 범위가 바뀌거나 쓰기가 실패하면 전체 롤백한다. 재시작 후 최신 포인터가 이미 새 pending 또는 ACK 이벤트를 가리키면 다시 발급하지 않는다. 일반 업로더의 `_enqueueUnacked`도 같은 범위의 더 최신 `reshare`가 대체한 옛 journal을 다시 넣지 않는다. 이후 새 수집으로 최신 포인터가 또 바뀌어도 보존한 재발급 journal을 근거로 제외한다. 이 보호가 없으면 현재 connection·namespace가 옛 이벤트와 같은 경우 원본 증거가 다시 전송될 수 있다. 재발급 건수만큼 HTTP 요청을 한 번에 보내지 않으며 요청당 20개·실행 예산·간격·백오프는 기존 업로더 규칙을 유지한다. `stored`, `duplicate`, `stale_ignored`의 정상 ACK는 기존 응답 처리로 journal에 기록하고 outbox에서 제거한다.
 
 안내줄 `pendingUploads()`와 공유 패널은 `latestUploadFrom`으로 같은 최신 신고 범위를 사용한다. 안내줄은 미ACK이며 outbox에 남은 최신 신고만 센다. 과거 미ACK journal·다른 namespace·다른 계정/동의/자료·개인 저장 실패·부적격은 세지 않는다. 일시 오류로 context가 inactive여도 마지막 동일 계정의 범위는 표시용으로만 읽으며, 업로드 권한으로 쓰지 않는다. 0건일 때는 ‘연결되면 공유 상태를 다시 확인해요.’로 표시해 상태 확인 실패를 공유 완료 판정으로 표현하지 않는다.
+
+#### 코드 대조 정정 (2.7.6 지도 공유 상세)
+
+위 집계 설명은 legacy 전송에 해당한다. v3는 업로더의 로컬 활성 판정을 공유하고, 첫 실행 결과가 기록되기 전부터 현재 공유 범위의 신고 의무와 검증된 영수증으로 대기 건수를 계산한다. 마지막 저장 확인은 같은 계정·로컬 자료·서버 자료·동의·연결의 검증된 저장 ACK가 기록된 시각이다. 실행이 진행 중이거나 이후 단계에서 실패해도 앞서 저장된 확인은 읽을 수 있다.
+
+원문 보충은 대기 항목의 정확한 journal 이벤트가 v3의 최신 관측과 일치하고 영수증 및 관측 이력 검증을 통과하면 저장 완료로 집계한다. 독립적인 보류 건수와 동기화·점검·공식 로그인 대기는 상세에 표시한다. manifest 준비 실패는 원문 보충 표식을 직접 갱신하지 않는다.
 
 ### 코드 대조 정정
 

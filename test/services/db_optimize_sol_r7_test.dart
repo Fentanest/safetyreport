@@ -22,12 +22,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 Map<String, dynamic> envelopeFor(
   String id, {
@@ -90,6 +92,31 @@ Report reportFor(String id, {String? number}) => Report(
   attachedPhotos: '',
 );
 
+
+CommunityStore? testStore;
+
+Future<CommunityStore> openTestStore() async {
+  // 명시 주입용 시험 저장소: 매 호출에 scopeRoot를 넘긴다(전역 가변 정적 없음).
+  final dir = await Directory.systemTemp.createTemp('sr_dbopt_solr7_community_');
+  final store = await CommunityStore.open(
+    scopeRoot: '${dir.path}/scope',
+    path: '${dir.path}/community.db',
+    factory: databaseFactoryFfi,
+  );
+  return store;
+}
+
+Future<void> closeTestStore(CommunityStore store) async {
+  final path = store.path;
+  try {
+    await store.db.close();
+  } catch (_) {}
+  await CommunityStore.closeForTest(path);
+  try {
+    await Directory(File(path).parent.path).delete(recursive: true);
+  } catch (_) {}
+}
+
 Future<void> resetDb() async {
   DbOptimize.resetForTest();
   MaintenanceService.resetForTest();
@@ -142,6 +169,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
     DbOptimize.rawFileDirForTest = tempRawDir;
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 저장소로 고정한다.
+    testStore = await openTestStore();
+    DbOptimize.openStoreForTest = () async => testStore;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
     DbOptimize.loginRetryInterval = const Duration(milliseconds: 1);
@@ -154,6 +184,9 @@ void main() {
   });
   tearDown(() async {
     await resetDb();
+    final pendingStore = testStore;
+    testStore = null;
+    if (pendingStore != null) await closeTestStore(pendingStore);
   });
 
   Future<OptimizeRunResult> runAll({
@@ -161,6 +194,7 @@ void main() {
     Function(String id)?
     fetchFn,
   }) => DbOptimize.processAll(
+    sharing: personalOnlyInTest,
     fetchFn: fetchFn ?? (_) async => throw Exception('상세 조회 실패 (x, 404)'),
     isSyncing: () => false,
     rebuildPending: () async => false,

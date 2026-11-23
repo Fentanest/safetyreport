@@ -11,6 +11,10 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
+import 'package:safetyreport/services/safepeople_adapter.dart'
+    show safepeopleSourceApi;
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -71,7 +75,7 @@ void main() {
     await databaseFactory.setDatabasesPath(dir.path);
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -88,7 +92,7 @@ void main() {
     });
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
   });
   tearDown(() async {
     SyncEngine.openCommunityStoreForTest = null;
@@ -181,7 +185,6 @@ void main() {
       communityStore: store,
       retryFile: File('${dir.path}/community_capture_retry.json'),
       projectNamespace: projectNamespace('https://example.supabase.co'),
-      captureActive: true,
     );
     expect(saved.saved.isNew, isTrue);
 
@@ -207,6 +210,58 @@ void main() {
     for (final k in rawDetailReporterKeys) {
       expect(result.containsKey(k), isFalse, reason: k);
     }
+  });
+
+  // 2026-11-17 S20: 42 reports never saved — an app-API supplement round without attachments
+  // (name array key absent, name strings null, address list empty) was rejected at this save step.
+  test('captureAndSaveDetail saves an app-API report whose supplement round has no attachments', () async {
+    final detail = _detail();
+    final cNo = detail['C_NO'].toString();
+    final envelope = <String, dynamic>{
+      'source_api': safepeopleSourceApi,
+      'result': detail,
+      'native': {
+        'detail': {
+          'singoList': {'cNo': cNo},
+          'splmntList': [
+            {
+              'splmntDmndNo': 1,
+              'splmntUrlRfilesArr': <String>[],
+              'splmntCFiles': null,
+              'splmntCFilesView': null,
+              'splmntCRFiles': null,
+            },
+          ],
+        },
+      },
+    };
+    final saved = await SyncEngine.captureAndSaveDetail(
+      cNo: cNo,
+      item: const {},
+      detail: detail,
+      envelope: envelope,
+      rawSource: 'crawl',
+      rawFileDir: Directory('${dir.path}/raw_details')..createSync(),
+      trigger: 'realtime',
+      tracker: CaptureTracker(),
+      communityStore: store,
+      retryFile: File('${dir.path}/community_capture_retry.json'),
+      projectNamespace: projectNamespace('https://example.supabase.co'),
+    );
+    expect(saved.saved.isNew, isTrue);
+    final rows = await (await LocalDbService.db).query(
+      'reports',
+      columns: ['보완_첨부사진', '보완_첨부파일'],
+      where: 'ID=?',
+      whereArgs: [cNo],
+    );
+    expect(rows, hasLength(1));
+    expect(rows.single['보완_첨부사진'], '');
+    expect(rows.single['보완_첨부파일'], '');
+    expect(
+      (await LocalDbService.getDetailRaw(cNo))!['raw_sha256'],
+      prepareRawDetail(envelope).sha256,
+    );
   });
 
   test('removing reports removes their detail rows too', () async {

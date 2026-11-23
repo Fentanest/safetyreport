@@ -9,6 +9,129 @@ import 'persistence.dart';
 import 'source_queue.dart';
 import 'wire.dart';
 
+/// Original legacy JSON/format decoder, without migration, discard or writes.
+Map<String, Object?> decodeLegacyMetadata(Object? value) =>
+    (jsonDecode(value as String) as Map).cast<String, Object?>();
+
+Map<String, Object?> readLegacyOwnedMetadata(Object? value) {
+  final decoded = decodeLegacyMetadata(value);
+  if (decoded['format_version'] != 1) {
+    throw const V3Failure('legacy_format_unavailable', retryable: true);
+  }
+  return decoded;
+}
+
+/// Original H metadata predicate shared by reservation selection and readonly
+/// history inspection. A known stage is not a grant or an adoption operation.
+Map<String, Object?> readLegacyHandoffMetadata(
+  Object? raw, {
+  required String expectedStorageScope,
+  required Iterable<String> itemIds,
+}) {
+  final value = readLegacyOwnedMetadata(raw);
+  if (value['storage_scope'] != expectedStorageScope ||
+      !itemIds.contains(value['item_id']) ||
+      !['reserved', 'event_bound', 'sealed_history'].contains(value['stage'])) {
+    throw const V3Failure('legacy_format_unavailable', retryable: true);
+  }
+  return value;
+}
+
+/// Original bindSelected H/observation/event correlation. Readonly history
+/// uses the original H reference, not a current queue alias or a new grant.
+bool legacyHandoffObservationMatches({
+  required Map? observation,
+  required Map event,
+  required Map proof,
+}) =>
+    !(observation == null ||
+        observation['journal_event_id'] != proof['journal_event_id'] ||
+        observation['journal_revision'] != proof['journal_revision'] ||
+        event['source_report_id'] != proof['source_report_id'] ||
+        (event['raw'] as Map?)?['sha256'] != proof['raw_sha256'] ||
+        event['supplement_sha256'] != proof['supplement_sha256'] ||
+        observation['binding'] is! Map ||
+        ![
+          'connection_id',
+          'consent_grant_id',
+          'writer_epoch',
+        ].every((k) => (observation['binding'] as Map)[k] == proof[k]));
+
+/// Original full/compact raw content check. No owner inference, queue/adoption,
+/// signed request manufacture, or mutation of the original journal is made.
+Map<String, Object?>? readLegacyContentEvidence(Map row) {
+  try {
+    final raw = decodeLegacyMetadata(row['raw_event_json']);
+    if (raw['client_observation'] != null ||
+        raw['client_observation_sha256'] != null) {
+      return null; // no v3 representation proof for legacy-only semantics
+    }
+    final r = raw['raw'];
+    if (r is! Map ||
+        r['sha256'] is! String ||
+        raw['supplement_sha256'] is! String) {
+      return null;
+    }
+    if (raw['compact'] != true) {
+      if (r['body'] is! String || raw['supplement'] is! Map) return null;
+      final bytes = utf8.encode(r['body'] as String);
+      if (bytes.length != r['size'] ||
+          sha256.convert(bytes).toString() != r['sha256'] ||
+          v3Hash(raw['supplement']) != raw['supplement_sha256']) {
+        return null;
+      }
+    }
+    return {
+      'raw_sha256': r['sha256'],
+      'supplement_sha256': raw['supplement_sha256'],
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Original historical owner/grant/journal/content identity, never an inference
+/// from current login. These pure results alone grant no recovery or upload.
+String legacyOriginalOriginKey(Map proof) => v3Hash({
+  for (final k in [
+    'owner',
+    'dataset_key',
+    'local_dataset_id',
+    'contributor_fingerprint',
+    'connection_id',
+    'consent_grant_id',
+    'writer_epoch',
+    'journal_event_id',
+    'journal_revision',
+    'source_report_id',
+    'raw_sha256',
+    'supplement_sha256',
+  ])
+    k: proof[k],
+});
+
+bool legacyOriginalProofMatches({
+  required String owner,
+  required Map row,
+  required Map proof,
+  required Map content,
+}) =>
+    proof['owner'] == owner &&
+    proof['dataset_key'] == row['dataset_key'] &&
+    proof['local_dataset_id'] == row['local_dataset_id'] &&
+    proof['contributor_fingerprint'] == row['contributor_fingerprint'] &&
+    proof['journal_event_id'] == row['event_id'] &&
+    proof['journal_revision'] == row['source_revision'] &&
+    proof['source_report_id'] == row['source_report_id'] &&
+    proof['witness_ref'] is String &&
+    (proof['witness_ref'] as String).isNotEmpty &&
+    [
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+    ].every((k) => row[k] != null && proof[k] == row[k]) &&
+    content.keys.every((k) => proof[k] == content[k]);
+
 class _DigestSink implements Sink<Digest> {
   Digest? value;
   @override
@@ -51,6 +174,215 @@ class LegacyScope {
   String get stateScope =>
       v3StateScope(owner: owner, dataset: dataset, local: local);
   String get queueScope => '$owner/$dataset/$local';
+}
+
+/// Original target/crosswalk/ACK validation using the SAME existing read view.
+/// No initialize, migration, queue adoption, checkpoint, SQL write, or HTTP.
+/// Null means original correlation is not proven; never fabricate a new target.
+Future<Map<String, Object?>?> inspectLegacyOriginalTargetReadOnly({
+  required DatabaseExecutor tx,
+  required LegacyScope scope,
+  required SqlV3State state,
+  required Map row,
+  required Map content,
+  required String id,
+  Map? proof,
+}) async {
+  if (!identical(state.executor, tx) ||
+      state.scope !=
+          v3StateScope(
+            owner: scope.owner,
+            dataset: row['dataset_key'],
+            local: '${row['local_dataset_id']}',
+          )) {
+    throw ArgumentError('legacy_original_read_scope_mismatch');
+  }
+
+  final observation = await state.read('observation:$id');
+  if (observation == null ||
+      observation['journal_event_id'] != row['event_id'] ||
+      observation['journal_revision'] != row['source_revision'] ||
+      observation['source_report_id'] != row['source_report_id'] ||
+      !content.keys.every((k) => observation[k] == content[k]) ||
+      observation['binding'] is! Map ||
+      !scope.binding.keys.every(
+        (k) => (observation['binding'] as Map)[k] == row[k],
+      )) {
+    return null;
+  }
+  final tracking = await state.read('tracking:$id');
+  final body = await state.read('batch:$id') ?? await state.read('qbatch:$id');
+  final origin =
+      body ??
+      tracking ??
+      (proof == null
+          ? null
+          : {
+              'account_id': proof['owner'],
+              'dataset_key': proof['dataset_key'],
+              'binding': {
+                for (final k in [
+                  'connection_id',
+                  'consent_grant_id',
+                  'writer_epoch',
+                ])
+                  k: proof[k],
+              },
+            });
+  if (origin == null ||
+      origin['account_id'] != scope.owner ||
+      origin['dataset_key'] != row['dataset_key']) {
+    return null;
+  }
+  final binding = origin['binding'] is Map ? origin['binding'] as Map : origin;
+  if (!scope.binding.keys.every((k) => binding[k] == row[k])) return null;
+  Map? event;
+  if (body != null &&
+      body['events'] is List &&
+      (body['events'] as List).length == 1) {
+    event = (body['events'] as List).single as Map;
+  }
+  event ??= tracking?['event'] as Map?;
+  if (event == null && proof != null) {
+    final head = await state.read('head:${row['source_report_id']}');
+    if ((head?['event'] as Map?)?['event_id'] == id) {
+      event = head!['event'] as Map;
+    }
+  }
+  if (event == null ||
+      event['event_id'] != id ||
+      event['source_report_id'] != row['source_report_id'] ||
+      (event['raw'] as Map?)?['sha256'] != content['raw_sha256'] ||
+      event['supplement_sha256'] != content['supplement_sha256'] ||
+      event['source_revision'] != observation['source_revision']) {
+    return null;
+  }
+  if (event['raw'] is Map && (event['raw'] as Map)['body'] != null) {
+    final raw = event['raw'] as Map;
+    if (raw['body'] is! String) return null;
+    final bytes = utf8.encode(raw['body'] as String);
+    if (bytes.length != raw['size'] ||
+        sha256.convert(bytes).toString() != raw['sha256']) {
+      return null;
+    }
+  }
+  final queueScope =
+      '${scope.owner}/${row['dataset_key']}/${row['local_dataset_id']}';
+  final identity = v3SourceIdentity(
+    sourceId: '${row['source_report_id']}',
+    state: 'ready',
+    rawSha256: content['raw_sha256'],
+    supplementSha256: content['supplement_sha256'],
+  );
+  final items = await tx.query(
+    'v3_source_queue',
+    where: 'scope=? AND source_id=? AND identity=?',
+    whereArgs: [queueScope, row['source_report_id'], identity],
+  );
+  String? item;
+  for (final q in items) {
+    final link = await state.read(
+      'intent_item:${v3Hash(queueScope)}:${q['item_id']}',
+    );
+    if (link?['event_id'] == id &&
+        link?['identity'] == identity &&
+        link?['scope'] == queueScope &&
+        link?['item_id'] == q['item_id'] &&
+        link?['source_id'] == row['source_report_id'] &&
+        link?['state'] == 'ready') {
+      item = q['item_id'] as String;
+      break;
+    }
+  }
+  if (item == null) {
+    final prefix = 'handoff:$id:';
+    final rows = await tx.rawQuery(
+      "SELECT value FROM v3_client_state WHERE scope=? AND substr(key,1,?)=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.scope') END=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.identity') END=? ORDER BY key LIMIT 20",
+      [state.scope, prefix.length, prefix, queueScope, identity],
+    );
+    for (final row in rows) {
+      final retained = decodeLegacyMetadata(row['value']);
+      final candidate = retained['item_id'];
+      if (candidate is! String ||
+          retained['source_id'] != event['source_report_id'] ||
+          retained['event_id'] != id ||
+          retained['state'] != 'ready') {
+        continue;
+      }
+      final link = await state.read(
+        'intent_item:${v3Hash(queueScope)}:$candidate',
+      );
+      if (link?['event_id'] == id &&
+          link?['identity'] == identity &&
+          link?['item_id'] == candidate &&
+          link?['scope'] == queueScope &&
+          link?['source_id'] == event['source_report_id']) {
+        item = candidate;
+        break;
+      }
+    }
+  }
+  if (item == null) return null; // missing history is never a new queue
+
+  final inactive = await v3IsInactive(state, id);
+  final guard = await state.read(
+    quarantineGuardKey(
+      sourceReportId: '${row['source_report_id']}',
+      rawSha256: content['raw_sha256'],
+      supplementSha256: content['supplement_sha256'],
+      connectionId: row['connection_id'],
+      consentGrantId: row['consent_grant_id'],
+      writerEpoch: row['writer_epoch'],
+    ),
+  );
+  final ack = await state.read('ack:$id') ?? await state.read('qack:$id');
+  bool stored = false, unknown = false;
+  if (ack != null) {
+    try {
+      final request =
+          body ??
+          {
+            'request_id': tracking?['request_id'],
+            'events': [event],
+          };
+      final digest = body != null
+          ? v3HashForRequest(body)
+          : tracking?['request_digest'];
+      if (digest is! String) return null;
+      validateV3Ack(ack, request, digest);
+      if (tracking != null &&
+          (tracking['request_digest'] != ack['request_digest'] ||
+              tracking['request_id'] != ack['request_id'])) {
+        return null;
+      }
+      final result = (ack['results'] as List).single as Map;
+      stored =
+          result['durable'] == true &&
+          result['attested'] == true &&
+          [
+            'stored',
+            'duplicate',
+            'attestation_promoted',
+          ].contains(result['status']);
+    } on FormatException catch (e) {
+      if (e.message == 'ack_unknown') {
+        unknown = true;
+      } else {
+        return null;
+      }
+    }
+  }
+  return {
+    'event_id': id,
+    'item_id': item,
+    'identity': identity,
+    'queue_scope': queueScope,
+    'storage_scope': state.scope,
+    'inactive': inactive || guard != null,
+    'stored': stored,
+    'unknown': unknown,
+    'verification_wait': ack != null && !stored && !unknown,
+  };
 }
 
 class LegacySummary {
@@ -277,15 +609,8 @@ class LegacyOutbox {
     return json;
   }
 
-  Map<String, Object?> _decode(Object? v) =>
-      (jsonDecode(v as String) as Map).cast<String, Object?>();
-  Map<String, Object?> _owned(Object? value) {
-    final decoded = _decode(value);
-    if (decoded['format_version'] != 1) {
-      throw const V3Failure('legacy_format_unavailable', retryable: true);
-    }
-    return decoded;
-  }
+  Map<String, Object?> _decode(Object? v) => decodeLegacyMetadata(v);
+  Map<String, Object?> _owned(Object? value) => readLegacyOwnedMetadata(value);
 
   Future<Map<String, Object?>?> _one(
     DatabaseExecutor ex,
@@ -429,71 +754,16 @@ class LegacyOutbox {
   Map<String, Object?> _descriptor(Map row) => {
     for (final k in _columns.where((k) => k != 'raw_event_json')) k: row[k],
   };
-  Map<String, Object?>? _content(Map row) {
-    try {
-      final raw = _decode(row['raw_event_json']);
-      if (raw['client_observation'] != null ||
-          raw['client_observation_sha256'] != null) {
-        return null; // no v3 representation proof for legacy-only semantics
-      }
-      final r = raw['raw'];
-      if (r is! Map ||
-          r['sha256'] is! String ||
-          raw['supplement_sha256'] is! String) {
-        return null;
-      }
-      if (raw['compact'] != true) {
-        if (r['body'] is! String || raw['supplement'] is! Map) return null;
-        final bytes = utf8.encode(r['body'] as String);
-        if (bytes.length != r['size'] ||
-            sha256.convert(bytes).toString() != r['sha256'] ||
-            v3Hash(raw['supplement']) != raw['supplement_sha256']) {
-          return null;
-        }
-      }
-      return {
-        'raw_sha256': r['sha256'],
-        'supplement_sha256': raw['supplement_sha256'],
-      };
-    } catch (_) {
-      return null;
-    }
-  }
+  Map<String, Object?>? _content(Map row) => readLegacyContentEvidence(row);
 
-  String _originKey(Map proof) => v3Hash({
-    for (final k in [
-      'owner',
-      'dataset_key',
-      'local_dataset_id',
-      'contributor_fingerprint',
-      'connection_id',
-      'consent_grant_id',
-      'writer_epoch',
-      'journal_event_id',
-      'journal_revision',
-      'source_report_id',
-      'raw_sha256',
-      'supplement_sha256',
-    ])
-      k: proof[k],
-  });
-
+  String _originKey(Map proof) => legacyOriginalOriginKey(proof);
   bool _proofMatches(Map row, Map proof, Map content) =>
-      proof['owner'] == scope.owner &&
-      proof['dataset_key'] == row['dataset_key'] &&
-      proof['local_dataset_id'] == row['local_dataset_id'] &&
-      proof['contributor_fingerprint'] == row['contributor_fingerprint'] &&
-      proof['journal_event_id'] == row['event_id'] &&
-      proof['journal_revision'] == row['source_revision'] &&
-      proof['source_report_id'] == row['source_report_id'] &&
-      proof['witness_ref'] is String &&
-      (proof['witness_ref'] as String).isNotEmpty &&
-      [
-        'connection_id',
-        'consent_grant_id',
-        'writer_epoch',
-      ].every((k) => row[k] != null && proof[k] == row[k]) &&
-      content.keys.every((k) => proof[k] == content[k]);
+      legacyOriginalProofMatches(
+        owner: scope.owner,
+        row: row,
+        proof: proof,
+        content: content,
+      );
 
   /// Default historical-owner verifier: original journal crosswalk plus preserved
   /// v3 body/tracking account, not activation/current-session inference.
@@ -568,194 +838,15 @@ class LegacyOutbox {
         local: '${row['local_dataset_id']}',
       ),
     );
-    final observation = await state.read('observation:$id');
-    if (observation == null ||
-        observation['journal_event_id'] != row['event_id'] ||
-        observation['journal_revision'] != row['source_revision'] ||
-        observation['source_report_id'] != row['source_report_id'] ||
-        !content.keys.every((k) => observation[k] == content[k]) ||
-        observation['binding'] is! Map ||
-        !scope.binding.keys.every(
-          (k) => (observation['binding'] as Map)[k] == row[k],
-        )) {
-      return null;
-    }
-    final tracking = await state.read('tracking:$id');
-    final body =
-        await state.read('batch:$id') ?? await state.read('qbatch:$id');
-    final origin =
-        body ??
-        tracking ??
-        (proof == null
-            ? null
-            : {
-                'account_id': proof['owner'],
-                'dataset_key': proof['dataset_key'],
-                'binding': {
-                  for (final k in [
-                    'connection_id',
-                    'consent_grant_id',
-                    'writer_epoch',
-                  ])
-                    k: proof[k],
-                },
-              });
-    if (origin == null ||
-        origin['account_id'] != scope.owner ||
-        origin['dataset_key'] != row['dataset_key']) {
-      return null;
-    }
-    final binding = origin['binding'] is Map
-        ? origin['binding'] as Map
-        : origin;
-    if (!scope.binding.keys.every((k) => binding[k] == row[k])) return null;
-    Map? event;
-    if (body != null &&
-        body['events'] is List &&
-        (body['events'] as List).length == 1) {
-      event = (body['events'] as List).single as Map;
-    }
-    event ??= tracking?['event'] as Map?;
-    if (event == null && proof != null) {
-      final head = await state.read('head:${row['source_report_id']}');
-      if ((head?['event'] as Map?)?['event_id'] == id) {
-        event = head!['event'] as Map;
-      }
-    }
-    if (event == null ||
-        event['event_id'] != id ||
-        event['source_report_id'] != row['source_report_id'] ||
-        (event['raw'] as Map?)?['sha256'] != content['raw_sha256'] ||
-        event['supplement_sha256'] != content['supplement_sha256'] ||
-        event['source_revision'] != observation['source_revision']) {
-      return null;
-    }
-    if (event['raw'] is Map && (event['raw'] as Map)['body'] != null) {
-      final raw = event['raw'] as Map;
-      if (raw['body'] is! String) return null;
-      final bytes = utf8.encode(raw['body'] as String);
-      if (bytes.length != raw['size'] ||
-          sha256.convert(bytes).toString() != raw['sha256']) {
-        return null;
-      }
-    }
-    final queueScope =
-        '${scope.owner}/${row['dataset_key']}/${row['local_dataset_id']}';
-    final identity = v3SourceIdentity(
-      sourceId: '${row['source_report_id']}',
-      state: 'ready',
-      rawSha256: content['raw_sha256'],
-      supplementSha256: content['supplement_sha256'],
+    return inspectLegacyOriginalTargetReadOnly(
+      tx: tx,
+      scope: scope,
+      state: state,
+      row: row,
+      content: content,
+      id: id,
+      proof: proof,
     );
-    final items = await tx.query(
-      'v3_source_queue',
-      where: 'scope=? AND source_id=? AND identity=?',
-      whereArgs: [queueScope, row['source_report_id'], identity],
-    );
-    String? item;
-    for (final q in items) {
-      final link = await state.read(
-        'intent_item:${v3Hash(queueScope)}:${q['item_id']}',
-      );
-      if (link?['event_id'] == id &&
-          link?['identity'] == identity &&
-          link?['scope'] == queueScope &&
-          link?['item_id'] == q['item_id'] &&
-          link?['source_id'] == row['source_report_id'] &&
-          link?['state'] == 'ready') {
-        item = q['item_id'] as String;
-        break;
-      }
-    }
-    if (item == null) {
-      final prefix = 'handoff:$id:';
-      final rows = await tx.rawQuery(
-        "SELECT value FROM v3_client_state WHERE scope=? AND substr(key,1,?)=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.scope') END=? AND CASE WHEN json_valid(value) THEN json_extract(value,'\$.identity') END=? ORDER BY key LIMIT 20",
-        [state.scope, prefix.length, prefix, queueScope, identity],
-      );
-      for (final row in rows) {
-        final retained = _decode(row['value']);
-        final candidate = retained['item_id'];
-        if (candidate is! String ||
-            retained['source_id'] != event['source_report_id'] ||
-            retained['event_id'] != id ||
-            retained['state'] != 'ready') {
-          continue;
-        }
-        final link = await state.read(
-          'intent_item:${v3Hash(queueScope)}:$candidate',
-        );
-        if (link?['event_id'] == id &&
-            link?['identity'] == identity &&
-            link?['item_id'] == candidate &&
-            link?['scope'] == queueScope &&
-            link?['source_id'] == event['source_report_id']) {
-          item = candidate;
-          break;
-        }
-      }
-    }
-    if (item == null) return null; // missing history is never a new queue
-
-    final inactive = await v3IsInactive(state, id);
-    final guard = await state.read(
-      quarantineGuardKey(
-        sourceReportId: '${row['source_report_id']}',
-        rawSha256: content['raw_sha256'],
-        supplementSha256: content['supplement_sha256'],
-        connectionId: row['connection_id'],
-        consentGrantId: row['consent_grant_id'],
-        writerEpoch: row['writer_epoch'],
-      ),
-    );
-    final ack = await state.read('ack:$id') ?? await state.read('qack:$id');
-    bool stored = false, unknown = false;
-    if (ack != null) {
-      try {
-        final request =
-            body ??
-            {
-              'request_id': tracking?['request_id'],
-              'events': [event],
-            };
-        final digest = body != null
-            ? v3HashForRequest(body)
-            : tracking?['request_digest'];
-        if (digest is! String) return null;
-        validateV3Ack(ack, request, digest);
-        if (tracking != null &&
-            (tracking['request_digest'] != ack['request_digest'] ||
-                tracking['request_id'] != ack['request_id'])) {
-          return null;
-        }
-        final result = (ack['results'] as List).single as Map;
-        stored =
-            result['durable'] == true &&
-            result['attested'] == true &&
-            [
-              'stored',
-              'duplicate',
-              'attestation_promoted',
-            ].contains(result['status']);
-      } on FormatException catch (e) {
-        if (e.message == 'ack_unknown') {
-          unknown = true;
-        } else {
-          return null;
-        }
-      }
-    }
-    return {
-      'event_id': id,
-      'item_id': item,
-      'identity': identity,
-      'queue_scope': queueScope,
-      'storage_scope': state.scope,
-      'inactive': inactive || guard != null,
-      'stored': stored,
-      'unknown': unknown,
-      'verification_wait': ack != null && !stored && !unknown,
-    };
   }
 
   Future<void> _writeDisposition(
@@ -1650,17 +1741,11 @@ class LegacyOutbox {
       );
       for (final row in rows) {
         if (row['value'] is! String) throw const V3StorageWait();
-        final value = (jsonDecode(row['value'] as String) as Map);
-        if (value['format_version'] != 1 ||
-            value['storage_scope'] != state.scope ||
-            !chunk.contains(value['item_id']) ||
-            ![
-              'reserved',
-              'event_bound',
-              'sealed_history',
-            ].contains(value['stage'])) {
-          throw const V3Failure('legacy_format_unavailable', retryable: true);
-        }
+        final value = readLegacyHandoffMetadata(
+          row['value'],
+          expectedStorageScope: state.scope,
+          itemIds: chunk,
+        );
         if (value['stage'] == 'reserved') found[row['origin'] as String] = row;
       }
     }
@@ -1698,19 +1783,11 @@ class LegacyOutbox {
       }
       final proof = h['proof'] as Map;
       final observation = await state.read('observation:${event['event_id']}');
-      final proofMatches =
-          !(observation == null ||
-              observation['journal_event_id'] != proof['journal_event_id'] ||
-              observation['journal_revision'] != proof['journal_revision'] ||
-              event['source_report_id'] != proof['source_report_id'] ||
-              (event['raw'] as Map?)?['sha256'] != proof['raw_sha256'] ||
-              event['supplement_sha256'] != proof['supplement_sha256'] ||
-              observation['binding'] is! Map ||
-              ![
-                'connection_id',
-                'consent_grant_id',
-                'writer_epoch',
-              ].every((k) => (observation['binding'] as Map)[k] == proof[k]));
+      final proofMatches = legacyHandoffObservationMatches(
+        observation: observation,
+        event: event,
+        proof: proof,
+      );
       final updated = {
         ...h,
         'stage': proofMatches ? 'event_bound' : 'sealed_history',

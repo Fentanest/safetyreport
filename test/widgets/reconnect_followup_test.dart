@@ -1,4 +1,5 @@
 import '../support/pump_until.dart';
+import '../community/sharing_fixture.dart';
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:async';
 import 'dart:convert';
@@ -76,7 +77,7 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
     dir = await Directory.systemTemp.createTemp('d133-followup-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -200,7 +201,7 @@ void main() {
         );
       });
       addTearDown(client.close);
-      CommunityUploader uploader() => CommunityUploader(
+      CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: LiveGateCheck(gate),
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,
@@ -212,7 +213,7 @@ void main() {
       );
       CommunityUploadHooks.registerBackgroundJobs = () async {
         registrations++;
-        controller.start(() async => uploader());
+        controller.start(() async => uploader(), sharing:AllowedSharing());
         if (!resumed.isCompleted) resumed.complete();
       };
       CommunityUploadHooks.wakeUpload = controller.wake;

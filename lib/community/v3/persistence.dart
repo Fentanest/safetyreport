@@ -1,3 +1,4 @@
+import 'state_due_sql.dart';
 import 'dart:convert';
 import '../auth/auth_commit_fence.dart';
 import '../auth/authorized_sql.dart' as auth;
@@ -99,12 +100,41 @@ Map<String, Object?> _decodeState(Object? value, int bytes, int rowId) {
   };
 }
 
+/// Pure existing decoder only. This performs no schema initialization,
+/// migration, marker publication, pruning, queue/cursor change or I/O.
+Map<String, Object?> decodeV3StateValueReadOnly(
+  Object? value, {
+  required int bytes,
+  required int rowId,
+}) => Map.unmodifiable(_decodeState(value, bytes, rowId));
+
 /// A V3 state that lives in a SQL executor and can therefore join a queue
 /// write into the same transaction (M1e). A state without a SQL executor
 /// cannot store a challenge with its ACK atomically and must refuse to.
 abstract interface class SqlBacked {
   DatabaseExecutor get executor;
   String get stateScope;
+}
+
+/// Production enumeration is bounded even when a released scope retains
+/// thousands of full heads/batches. Memory stores retain their small test API.
+Stream<MapEntry<String, Map<String, Object?>>> v3Entries(
+  V3State state,
+  String prefix,
+) async* {
+  if (state is! SqlV3State) {
+    yield* Stream.fromIterable((await state.entries(prefix)).entries);
+    return;
+  }
+  var after = '';
+  while (true) {
+    final page = await state.entriesPage(prefix, after: after);
+    if (page.isEmpty) return;
+    for (final entry in page.entries) {
+      yield entry;
+    }
+    after = page.keys.last;
+  }
 }
 
 typedef V3WriteExecutor =
@@ -265,7 +295,31 @@ class SqlV3State implements AtomicV3State, SqlBacked {
   }
 
   @override
-  Future<Map<String, Map<String, Object?>>> entries(String prefix) async {
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
+      _entries(prefix);
+
+  Future<Map<String, Map<String, Object?>>> entriesPage(
+    String prefix, {
+    required String after,
+    int limit = 20,
+  }) {
+    if (limit < 1 || limit > 200) throw ArgumentError('v3_state_page_limit');
+    return _entries(prefix, after: after, limit: limit);
+  }
+
+  Future<Map<String, Map<String, Object?>>> _entries(
+    String prefix, {
+    String? after,
+    int? limit,
+  }) async {
+    final points = prefix.runes.toList();
+    String? upper;
+    for (var i = points.length - 1; i >= 0; i--) {
+      if (points[i] < 0x10ffff) {
+        upper = String.fromCharCodes([...points.take(i), points[i] + 1]);
+        break;
+      }
+    }
     // Marker visibility precedes decoding a batch. Inactive legacy evidence
     // stays in-place; neither body nor ACK is needed to skip it.
     final rows = await db.rawQuery(
@@ -274,8 +328,8 @@ class SqlV3State implements AtomicV3State, SqlBacked {
       "(m.key='quarantined:'||substr(r.key,7) OR m.key='superseded:'||substr(r.key,7))) inactive, "
       'CASE WHEN length(CAST(r.value AS BLOB))<=? THEN r.value END value, '
       'length(CAST(r.value AS BLOB)) bytes FROM v3_client_state r '
-      'WHERE r.scope=? AND substr(r.key,1,?)=? ORDER BY r.key',
-      [3 * 1024 * 1024, scope, prefix.length, prefix],
+      '''WHERE r.scope=? AND r.key>=? ${upper == null ? '' : 'AND r.key<?'} ${after == null ? '' : 'AND r.key>?'} ORDER BY r.key ${limit == null ? '' : 'LIMIT ?'}''',
+      [3 * 1024 * 1024, scope, prefix, ?upper, ?after, ?limit],
     );
     return {
       for (final r in rows)
@@ -447,7 +501,7 @@ Future<Map<String, Object?>?> v3JournalEvidence(
 String v3IntentPrefix(String guardKey) =>
     'qintent:${guardKey.substring('qguard:'.length)}:';
 
-Map<String, Object?> _barrier(String id, Map<String, Object?> marker) {
+Map<String, Object?> readV3QuarantineBarrier(String id, Map<String, Object?> marker) {
   final known = compactV3QuarantineMarker(marker);
   return {
     'source_report_id': known['source_report_id'],
@@ -478,14 +532,14 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
   for (final row in (await state.entries(v3IntentPrefix(guardKey))).values) {
     final id = row['quarantined_event_id'];
     if (id is String && await state.read('repair:$id') == null) {
-      out[id] = _barrier(id, row);
+      out[id] = readV3QuarantineBarrier(id, row);
     }
   }
   if (out.isEmpty &&
       guard != null &&
       guard['quarantined_event_id'] is String &&
       await state.read('repair:${guard['quarantined_event_id']}') == null) {
-    out[guard['quarantined_event_id'] as String] = _barrier(
+    out[guard['quarantined_event_id'] as String] = readV3QuarantineBarrier(
       guard['quarantined_event_id'] as String,
       guard,
     );
@@ -493,7 +547,7 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
   if (guard?['guard_version'] != 2) {
     final id = guard?['quarantined_event_id'];
     if (id is String && await state.read('repair:$id') == null) {
-      out.putIfAbsent(id, () => _barrier(id, guard!));
+      out.putIfAbsent(id, () => readV3QuarantineBarrier(id, guard!));
     }
     for (final entry in (await state.entries('quarantined:')).entries) {
       final marker = entry.value,
@@ -512,7 +566,7 @@ Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
         writerEpoch: marker['writer_epoch'],
       );
       if (key == guardKey && await state.read('repair:$id') == null) {
-        out[id] = {...?out[id], ..._barrier(id, marker)};
+        out[id] = {...?out[id], ...readV3QuarantineBarrier(id, marker)};
       }
     }
   }
@@ -746,7 +800,7 @@ Future<void> quarantineEntry(
           final floor = (await state.read('rev:$src'))?['max'];
           unresolved[keyId] = {
             ...?unresolved[keyId],
-            ..._barrier(keyId, exact),
+            ...readV3QuarantineBarrier(keyId, exact),
             'floor_revision': floor is int ? floor : null,
           };
         }
@@ -773,7 +827,7 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
     if (due == null || value.isBefore(due!)) due = value;
   }
 
-  for (final entry in (await state.entries('batch:')).entries) {
+  await for (final entry in v3Entries(state, 'batch:')) {
     // 격리·대체된 entry는 due 대상에서 제외한다 (in-place 유지).
     // marker + budget=0이어도 Skip: 네트워크 소진으로 active를 되살리거나
     // 즉시 due를 반복하지 않는다.
@@ -783,66 +837,103 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
       if (await state.read('quarantined:$kid') != null) continue;
       if (await state.read('superseded:$kid') != null) continue;
     }
+    if (entry.value['purpose'] == 'campaign') continue;
+    if (validatedRecoveredReceipt(
+          entry.value,
+          await state.read('binding_recovery:${key.substring(6)}'),
+          key.substring(6),
+        ) !=
+        null) {
+      continue;
+    }
     consider(now);
   }
-  for (final entry in (await state.entries('renewal:')).entries) {
+  await for (final entry in v3Entries(state, 'renewal:')) {
     final id = entry.key.substring('renewal:'.length);
+    if ((entry.value['body'] as Map?)?['purpose'] == 'campaign') continue;
     if (!await v3IsInactive(state, id) && await state.read('ack:$id') == null) {
       consider(now);
     }
   }
-  for (final head in (await state.entries('head:')).values) {
-    if (head['event'] is! Map) continue;
-    final id = (head['event'] as Map)['event_id'];
-    if (id is String) {
-      if (await state.read('quarantined:$id') != null) continue;
-      if (await state.read('superseded:$id') != null) continue;
+  if (state is SqlBacked) {
+    final headDue = await sqlV3HeadDue(state, now);
+    if (headDue != null) consider(headDue);
+  } else {
+    await for (final h in v3Entries(state, 'head:')) {
+      final head = h.value;
+      if (head['event'] is! Map) continue;
+      final e = head['event'] as Map;
+      if (head['head_namespace'] is String &&
+              (head['head_namespace'] as String).startsWith('campaign:') ||
+          (e['metadata'] as Map?)?['collection_purpose'] == 'campaign') {
+        continue;
+      }
+      final id = (head['event'] as Map)['event_id'];
+      if (id is String) {
+        if (await state.read('quarantined:$id') != null) continue;
+        if (await state.read('superseded:$id') != null) continue;
+        final original = await state.read('batch:$id');
+        if (original != null &&
+            validatedRecoveredReceipt(
+                  original,
+                  await state.read('binding_recovery:$id'),
+                  id,
+                ) !=
+                null) {
+          continue;
+        }
+      }
+      if (await state.read('blocked:$id') != null) continue;
+      final ack =
+          await state.read('ack:$id') ??
+          (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
+      if (ack == null) {
+        consider(now);
+        continue;
+      }
+      final results = ack['results'];
+      if (results is List &&
+          results.length == 1 &&
+          (results.single as Map)['status'] == 'rejected') {
+        continue;
+      }
+      final receipt = await state.read('receipt:$id');
+      // validated published만 무조건 due 제거. attested not_public은 저장된
+      // 다음 시각으로 due 유지/복구하고 fresh 즉시 재조회만 생략한다.
+      // attested=false는 terminal 문자열만으로 종결하지 않는다.
+      if (receipt?['_validated'] == true &&
+          receipt?['attested'] == true &&
+          receipt?['state'] == 'published') {
+        continue;
+      }
+      consider(
+        DateTime.fromMillisecondsSinceEpoch(
+          receipt?['_next_poll_ms'] as int? ?? now.millisecondsSinceEpoch,
+          isUtc: true,
+        ),
+      );
     }
-    if (await state.read('blocked:$id') != null) continue;
-    final ack =
-        await state.read('ack:$id') ??
-        (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
-    if (ack == null) {
-      consider(now);
-      continue;
-    }
-    final results = ack['results'];
-    if (results is List &&
-        results.length == 1 &&
-        (results.single as Map)['status'] == 'rejected') {
-      continue;
-    }
-    final receipt = await state.read('receipt:$id');
-    // validated published만 무조건 due 제거. attested not_public은 저장된
-    // 다음 시각으로 due 유지/복구하고 fresh 즉시 재조회만 생략한다.
-    // attested=false는 terminal 문자열만으로 종결하지 않는다.
-    if (receipt?['_validated'] == true &&
-        receipt?['attested'] == true &&
-        receipt?['state'] == 'published') {
-      continue;
-    }
-    consider(
-      DateTime.fromMillisecondsSinceEpoch(
-        receipt?['_next_poll_ms'] as int? ?? now.millisecondsSinceEpoch,
-        isUtc: true,
-      ),
-    );
   }
-  for (final entry in (await state.entries('receipt_due:')).entries) {
-    final id = entry.key.substring('receipt_due:'.length);
-    if (await v3IsInactive(state, id)) continue;
-    final receipt = await state.read('receipt:$id');
-    if (receipt?['_validated'] == true &&
-        receipt?['attested'] == true &&
-        receipt?['state'] == 'published') {
-      continue;
+  if (state is SqlBacked) {
+    final receiptDue = await sqlV3ReceiptDue(state as SqlBacked, now);
+    if (receiptDue != null) consider(receiptDue);
+  } else {
+    await for (final entry in v3Entries(state, 'receipt_due:')) {
+      final id = entry.key.substring('receipt_due:'.length);
+      if (await v3IsInactive(state, id)) continue;
+      final receipt = await state.read('receipt:$id');
+      if (receipt?['_validated'] == true &&
+          receipt?['attested'] == true &&
+          receipt?['state'] == 'published') {
+        continue;
+      }
+      consider(
+        DateTime.fromMillisecondsSinceEpoch(
+          entry.value['ms'] as int? ?? now.millisecondsSinceEpoch,
+          isUtc: true,
+        ),
+      );
     }
-    consider(
-      DateTime.fromMillisecondsSinceEpoch(
-        entry.value['ms'] as int? ?? now.millisecondsSinceEpoch,
-        isUtc: true,
-      ),
-    );
   }
   if (due == null) return null;
   final retry = (await state.read('retry'))?['after_ms'] as int?;

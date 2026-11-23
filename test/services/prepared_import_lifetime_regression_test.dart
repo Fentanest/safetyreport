@@ -11,7 +11,13 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
+
+/// 시험용 티켓. override가 실제 claim을 우회하므로 값 내용은 쓰지 않는다.
+class _LifetimeTestTicket extends ImportOwnerTicket {
+  const _LifetimeTestTicket();
+}
 
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
@@ -46,16 +52,19 @@ void main() {
     final directory = await PrivateFiles.preparedImportsDirectory();
     input = File('${directory.path}/server_db_123.db')
       ..writeAsStringSync('complete download');
+    PendingDbImportAction.validateOverride = (_) async {};
     PendingDbImportAction.applyOverride = (_) async => 'applied';
   });
   tearDown(() {
     PendingDbImportAction.applyOverride = null;
+    PendingDbImportAction.validateOverride = null;
     PathProviderPlatform.instance = oldPaths;
     root.deleteSync(recursive: true);
   });
   test('applied import deletes only the app-owned preparation', () async {
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     final outcome = await PendingDbImportAction.applyPending(
+      ticketFor: (_) async => const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
     );
     expect(outcome.status, PendingDbImportStatus.applied);
@@ -66,6 +75,7 @@ void main() {
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
+      ticketFor: (_) async => const _LifetimeTestTicket(),
       onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
     );
     expect(outcome.status, PendingDbImportStatus.discarded);
@@ -77,7 +87,7 @@ void main() {
       () async {
         SharedPreferencesStorePlatform.instance = _FailingPrefs(throws);
         await expectLater(
-          PendingDbImportAction.save(ConvertServerDbAction(input.path)),
+          PendingDbImportAction.save(CopyMobileBackupAction(input.path)),
           throwsStateError,
         );
         expect(input.existsSync(), isFalse);
@@ -85,10 +95,11 @@ void main() {
     );
   }
   test('cancelled handoff cleans input but retry keeps it', () async {
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     PendingDbImportAction.applyOverride = (_) async =>
         throw StateError('failed');
     final outcome = await PendingDbImportAction.applyPending(
+      ticketFor: (_) async => const _LifetimeTestTicket(),
       onFailure: (_, _) async => null,
     );
     expect(outcome.status, PendingDbImportStatus.kept);
@@ -104,7 +115,7 @@ void main() {
       await PendingDbImportAction.save(
         DetectAndApplyDbFileAction(original.path),
       );
-      await PendingDbImportAction.applyPending(onFailure: (_, _) async => null);
+      await PendingDbImportAction.applyPending(ticketFor: (_) async => const _LifetimeTestTicket(), onFailure: (_, _) async => null);
       expect(original.readAsStringSync(), 'user');
     },
   );
@@ -144,7 +155,7 @@ void main() {
         'sha256': sha256.convert(input.readAsBytesSync()).toString(),
       }),
     );
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
     await PreparedDbImports.sweepCompleted();
     expect(input.existsSync(), isTrue);
     input.writeAsStringSync('changed');
@@ -159,8 +170,8 @@ void main() {
     File(
       '${databases.path}/standalone_reports.db.exchange.json',
     ).writeAsStringSync('unknown');
-    await PendingDbImportAction.save(ConvertServerDbAction(input.path));
-    await PendingDbImportAction.applyPending(onFailure: (_, _) async => null);
+    await PendingDbImportAction.save(CopyMobileBackupAction(input.path));
+    await PendingDbImportAction.applyPending(ticketFor: (_) async => const _LifetimeTestTicket(), onFailure: (_, _) async => null);
     expect(input.existsSync(), isTrue);
   });
 }

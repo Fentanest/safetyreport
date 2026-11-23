@@ -43,9 +43,8 @@ class _CommunityCandidateConfirmationState
       ValueListenableBuilder<CommunityAuthState>(
         valueListenable: widget.service.state,
         builder: (context, state, _) {
-          final candidate = state.candidate;
-          if (state.phase != CommunityAccountPhase.confirmRequired ||
-              candidate == null) {
+          final candidate = state.generalCandidate;
+          if (candidate == null) {
             return const SizedBox.shrink();
           }
           final enabled = widget.enabled && !_busy;
@@ -77,14 +76,20 @@ class _CommunityCandidateConfirmationState
                 children: [
                   OutlinedButton(
                     onPressed: enabled
-                        ? () => _run(widget.service.cancelCandidate)
+                        ? () => _run(
+                            () => widget.service.cancelCandidate(
+                              expected: candidate,
+                            ),
+                          )
                         : null,
                     child: const Text('취소'),
                   ),
                   FilledButton(
                     onPressed: enabled
                         ? () => _run(() async {
-                            await widget.service.confirmCandidate();
+                            await widget.service.confirmCandidate(
+                              expected: candidate,
+                            );
                           })
                         : null,
                     child: const Text('이 계정으로 연결'),

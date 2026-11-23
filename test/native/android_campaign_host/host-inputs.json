@@ -1,0 +1,42 @@
+{
+  "kotlin": [
+    "test/native/android_campaign_host/ContentValues.kt",
+    "test/native/android_campaign_host/Cursor.kt",
+    "test/native/android_campaign_host/SQLiteDatabase.kt",
+    "test/native/android_campaign_host/V2Main.kt",
+    "test/native/android_campaign_host/V2LongRun.kt",
+    "test/native/android_campaign_host/BarrierMutationMain.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryLegacyRow.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignInput.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControlV2.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControlV2Input.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeCompletionSession.kt",
+    "packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignV2GoldenDriver.kt",
+    "packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/BarrierNativeGoldenDriver.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryModels.kt",
+    "packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignNativeTestFacade.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryGate.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/BootstrapIoGate.kt",
+    "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/ControlBootstrapIo.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/BootstrapAvailabilityWaiters.kt",
+    "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeCompletionMailbox.kt",
+    "packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CompletionHostPort.kt"
+  ],
+  "metadata": [
+    "test/native/android_campaign_host/build_v2.py",
+    "test/native/android_campaign_host/toolchain.json",
+    "test/native/android_campaign_host/host-inputs.json",
+    "contracts/campaign-control-v2/schema.json",
+    "contracts/campaign-control-v2/golden-transitions.json",
+    "test/native/android_campaign_host/build_recovery_host.py",
+    "packages/community_attestation/android/build.gradle",
+    "packages/app_file_storage/android/build.gradle"
+  ],
+  "additionalInputRoots": [
+    "packages/community_attestation/android/src/main",
+    "packages/community_attestation/android/src/test",
+    "packages/app_file_storage/android/src/main",
+    "packages/app_file_storage/native"
+  ]
+}

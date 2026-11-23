@@ -111,25 +111,25 @@ void main() {
     FlutterSecureStorage.setMockInitialValues(secure);
   });
 
-  group('Standalone 커뮤니티 계정 카드', () {
+  group('Standalone 커뮤니티 공유 카드 (D219: 버튼 없이 안내만)', () {
+    // 설정에서는 연동을 시작하지 않는다. 어떤 계정 상태에서도 로그인·동의
+    // 버튼이 없고, 지도 탭 안내만 보인다. 공유 중인 폰은 _CommunityShareSection
+    // 시험(test/widgets/community_share_card_test.dart)이 맡는다.
+    const notice = '지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요.';
     final cases = <String, (void Function(), bool, List<String>)>{
-      '설정되지 않음': (() {}, false, ['설정되지 않음']),
-      '연결 안 됨': (
-        () {},
-        true,
-        ['연결 안 됨', '카카오 계정으로 연결', '계정만 연결해서는 신고가 공유되지 않아요.'],
-      ),
+      '설정되지 않음': (() {}, false, [notice]),
+      '연결 안 됨': (() {}, true, [notice]),
       '연결됨': (
         () => secure[CommunityAuthService.sessionKey] = _session(),
         true,
-        ['연결됨', '기존연결계정', '카카오 로그아웃'],
+        [notice],
       ),
       '다시 로그인 필요': (
         () => secure[CommunityAuthService.sessionKey] = _session(
           state: 'reauth_required',
         ),
         true,
-        ['다시 로그인 필요', '다시 로그인', '카카오 로그아웃'],
+        [notice],
       ),
       '브라우저 대기': (
         () => secure[CommunityAuthService.pendingLoginKey] = jsonEncode({
@@ -139,7 +139,7 @@ void main() {
           'started_at': _now.millisecondsSinceEpoch,
         }),
         true,
-        ['브라우저 로그인 대기', '다시 시작'],
+        [notice],
       ),
     };
 
@@ -165,9 +165,15 @@ void main() {
             for (final t in texts) {
               expect(find.textContaining(t), findsWidgets, reason: t);
             }
-            if (!configured) {
-              expect(find.text('카카오 계정으로 연결'), findsNothing);
-            }
+            // 연동 진입 버튼이 없다.
+            expect(find.text('카카오 계정으로 연결'), findsNothing);
+            expect(find.text('다른 카카오 계정으로 로그인'), findsNothing);
+            expect(find.text('카카오 로그아웃'), findsNothing);
+            expect(find.text('다시 로그인'), findsNothing);
+            expect(find.text('공유 동의 확인'), findsNothing);
+            expect(find.text('동의 내용 보기'), findsNothing);
+            expect(find.text('동의 철회'), findsNothing);
+            expect(find.text('다시 시도'), findsNothing);
           });
         }
       }
@@ -259,7 +265,7 @@ void main() {
         _status('confirm_required'),
         ['연결한 서버를 확인해 주세요.', '서버가확인한아주긴카카오닉네임사용자', '이 계정으로 연결', '바뀌어요'],
       ),
-      'connected': (_status('connected'), ['연결됨', '연결된서버계정', '서버 설정 화면에서']),
+      'connected': (_status('connected'), ['연결됨', '연결된서버계정', '지금 연결은 그대로예요']),
       'reauth_required': (_status('reauth_required'), ['다시 로그인 필요', '다시 연결']),
       'no permission': (
         _status('disconnected', canManage: false),
@@ -295,6 +301,8 @@ void main() {
             }
             // 1회용 연결 링크는 화면에 글자로 나오지 않는다.
             expect(find.textContaining('safeauth/#r='), findsNothing);
+            // 앱에 없는 카카오 로그아웃을 안내하지 않는다(사용자 결정, 2026-11-16).
+            expect(find.textContaining('로그아웃'), findsNothing);
           });
         }
       }

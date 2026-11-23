@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // M1b/V2-B1 라우팅 매트릭스: 정식에서 v3 활성 이력이 없는 scope만 [2]에서 v2 유지.
 // 활성 scope는 [2]/광고 없음에서 v3 중단·재시도, legacy 0·봉인 불변. staging은 D24 고정 v3.
 import 'dart:convert';
@@ -59,7 +60,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(WorkLog.channel, (_) async => null);
     dir = await Directory.systemTemp.createTemp('v3-routing-matrix-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await store.setContext({
       'contributor_fingerprint': 'fp1',
@@ -94,7 +95,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader() => CommunityUploader(
+  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
         gate: _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,

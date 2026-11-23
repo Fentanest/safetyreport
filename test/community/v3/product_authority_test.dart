@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 import 'dart:async';
 import 'package:safetyreport/community/auth/authorized_sql.dart' as sql;
 import 'dart:convert';
@@ -31,12 +32,13 @@ class _Units implements AuthBusinessUnitProvider {
   _Units(this.port);
   final WritePort port;
   int entered = 0, ended = 0;
+  bool expectIndependent = false;
   @override
   Future<T> withUnit<T>(
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
   ) async {
-    expect(SyncOperationAdmission.ownsCurrentSync, isTrue);
+    expect(SyncOperationAdmission.ownsCurrentSync, !expectIndependent);
     entered++;
     try {
       return await AuthExecutionContext.run(port, body);
@@ -564,7 +566,7 @@ void main() {
         final result = await uploader.run(
           inputs: [raw('source1')],
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           binding: binding,
           observations: [
@@ -671,7 +673,7 @@ void main() {
         final partial = await uploader().run(
           inputs: [raw('source1'), normal],
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           binding: binding,
           observations: items,
@@ -705,7 +707,7 @@ void main() {
         final selected = await uploader().run(
           inputs: [raw('source1')],
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           binding: binding,
           observations: items
@@ -732,7 +734,7 @@ void main() {
     );
   }
   test(
-    'default runtime supplies shared authority and keeps Q1 unknown sealed, HTTP zero',
+    'normal runtime uses one independent common unit and keeps Q1 unknown sealed, HTTP zero',
     () async {
       await seed(1);
       await f.store.acquireLease(
@@ -752,17 +754,19 @@ void main() {
         token: ({rejected}) async => 'synthetic',
         current: () async => true,
       );
+      units.expectIndependent = true;
       final runtime = V3AppRuntime.forTesting(
         auth: auth,
         identity: identity,
         client: client,
         api: api,
         store: f.store,
+        sharing:AllowedSharing(),
       );
       final result = await runtime.uploadWithProductAuthority(
         (await f.store.activeContext())!,
         'test',
-        'test',
+        'realtime',
         ownsLease: () async => true,
         leaseOwner: 'upload-run',
         fixedRunScope: snapshot,
@@ -804,7 +808,7 @@ void main() {
       final old = (await f.fence.readAuthority())!;
       final path = f.store.path;
       await CommunityStore.closeForTest(path);
-      f.store = await CommunityStore.open(
+      f.store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path,
         factory: databaseFactoryFfi,
       );

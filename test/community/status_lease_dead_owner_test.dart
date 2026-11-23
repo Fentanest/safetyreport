@@ -99,7 +99,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       tmp = await Directory.systemTemp.createTemp('status_lease_');
       dbPath = '${tmp.path}/community.db';
-      store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+      store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     });
     tearDown(() async {
       CloudAvailability.shared = null;

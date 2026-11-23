@@ -36,25 +36,99 @@ internal class CampaignOwnerLock(private val file:File, private val identity:(Fi
 internal object CampaignControl {
     val io=Executors.newCachedThreadPool()
     val engineIdentity=ThreadLocal<String>()
-    private var instance:CampaignLedger?=null
+    val completionContext=ThreadLocal<NativeCompletionSession>()
+    private val sessionBindings=java.util.WeakHashMap<BinaryMessenger,NativeCompletionSession>()
+    internal fun sessionFor(messenger:BinaryMessenger):NativeCompletionSession=synchronized(sessionBindings) {
+        val injected=completionContext.get()
+        sessionBindings[messenger]?.let {if(injected!=null && injected !== it)throw ControlError("CompletionMismatch");return@synchronized it}
+        (injected ?: NativeCompletionSession.engine(engineIdentity.get() ?: uuid())).also {
+            sessionBindings[messenger]=it
+            // ENGINE-ORPHAN B1: immutable messenger→engine binding for storage's first admission (leaf, no session lock).
+            BootstrapIoGate.bindEngine(messenger,it.engineId)
+        }
+    }
+    internal fun releaseSession(messenger:BinaryMessenger,session:NativeCompletionSession)=synchronized(sessionBindings) {
+        if(sessionBindings[messenger] === session && (session.scopeClosed || !session.rootWasEverAttached) && session.pendingCalls<=1)sessionBindings.remove(messenger)
+    }
+    @Volatile private var instance:CampaignLedger?=null
+    private var recovery:ControlRecoveryCoordinator?=null
     private var owner:CampaignOwnerLock?=null
     private var failed:String?=null
+    internal var beforeGetForTest:(()->Unit)?=null
+    internal var afterOwnerForTest:(()->Unit)?=null
     internal var afterOpenForTest:((SQLiteDatabase)->Unit)?=null
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     val runningWorkers=ConcurrentHashMap<String,Any>()
+    fun recover(context:Context,session:NativeCompletionSession,args:JSONObject):JSONObject {
+        val request=ControlRecoveryRequest.parse(args)
+        if(android.os.Build.VERSION.SDK_INT<28 || Application.getProcessName()!=context.applicationContext.packageName)throw ControlError("UnsupportedProcess")
+        val coordinator=synchronized(this) {
+            recovery ?: run {
+                val app=context.applicationContext
+                val held=owner ?: CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")){f ->Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"}}.also {owner=it}
+                held.storageProof().check()
+                ControlRecoveryCoordinator(app,held){instance}.also {recovery=it}
+            }
+        }
+        return coordinator.call(session,request)
+    }
     @Synchronized fun get(context:Context):CampaignLedger {
+        beforeGetForTest?.invoke()
         // No directory, SQLite, WM or owner-lock access before this check.
         if(android.os.Build.VERSION.SDK_INT<28 || Application.getProcessName()!=context.applicationContext.packageName) throw ControlError("UnsupportedProcess")
         failed?.let {throw ControlError(it)}
         instance?.let {return it}
+        if(recovery?.blocksOrdinaryGet==true)throw ControlError("BootstrapRequired")
+        val app=context.applicationContext
+        val lock=try {owner ?: CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }.also {owner=it}}
+        catch(_:Exception){failed="Unavailable";throw ControlError("Unavailable")}
+        owner=lock
+        afterOwnerForTest?.invoke()
+        val recoveryIo=ControlRecoveryIo(app,app.noBackupFilesDir){lock.storageProof().check()}
+        // Routing refusals are state-dependent and never sticky: approval/journal
+        // progress must be able to unblock a later call in this same process.
+        // Everything else (integrity verdicts, storage failures) is sticky.
+        var bypassSticky=false
+        fun holdRouting():Nothing {
+            bypassSticky=true
+            throw ControlError("BootstrapRequired")
+        }
         try {
-            val app=context.applicationContext
-            val lock=CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }
-            owner=lock
+            // Quarantine first: a disputed directory is refused before any probe or
+            // pin write touches it (interrupted manifests stay byte-identical).
+            val controlFile=File(app.noBackupFilesDir,"campaign_control_v1.db")
+            val earlyQuarantine=NativeStorage.quarantineFiles(app,controlFile.path)
+            if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
+            if(!controlFile.exists() && listOf("-wal","-shm","-journal").any {File(controlFile.path+it).exists()})throw ControlError("Fault")
+            // TORN-WRITES: an uncommitted journal `.new` is gone before the capture below reads the journal names.
+            // Same mapping as the journal read below: a lost owner or an unreadable journal name is the preserved Fault.
+            try {ControlRecoveryJournal(recoveryIo).discardUncommitted()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
+            // Read-only integrity verdict before any pin or open: a corrupt family is
+            // refused without writing anything. A 0-byte main with empty/absent
+            // sidecars is not corruption (D228 empty input); it skips the open check.
+            val skippableEmpty=controlFile.exists() && controlFile.length()==0L &&
+                listOf("-wal","-shm","-journal").all {suffix ->val side=File(controlFile.path+suffix);!side.exists() || side.length()==0L}
+            if(controlFile.exists() && !skippableEmpty)inspectExistingControlReadOnly(controlFile,lock)
+            // Pre-open probe and capture. The pin is stored only after the open below,
+            // once a possibly minted fingerprint is known (P1-2 (a)).
+            val preProbe=ControlRecoveryProbe(recoveryIo).inspect()
+            val preAudit=if(preProbe.kind==RecoveryProbeKind.FAULT)null
+            else try {ControlRecoveryInventory(app,recoveryIo,preProbe).capture().also {it.intake()}}
+            catch(e:ControlError){throw e}
+            catch(e:java.io.IOException){throw ControlError("Fault")}
+            catch(e:android.database.SQLException){throw ControlError("Fault")}
+            catch(e:java.sql.SQLException){throw ControlError("Fault")}
+            val preFp=measuredFingerprintPresent(preProbe.controlMetadata)
+            // A pending adoption/recovery plan routes to observe first instead of opening.
+            val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
+            if(retained!=null) {
+                if(!(retained.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained.phase==RecoveryJournalPhase.APPROVED))holdRouting()
+            }else {
+                // Empty (0-byte or eligible-shape) control input routes to observe first;
+                // a genuinely absent family is fresh genesis and opens normally.
+                if(preProbe.kind==RecoveryProbeKind.NEEDS_SOURCE && preProbe.inventory.any {it.present})holdRouting()
+            }
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
-            val quarantine=NativeStorage.quarantineFiles(app,file.path)
-            val proof=lock.storageProof()
-            quarantine.resumeForOwner(proof) // before any SQLite open/create
             var opened:SQLiteDatabase?=null
             fun openLedger():CampaignLedger {
                 check(lock.valid())
@@ -69,72 +143,164 @@ internal object CampaignControl {
                     lock.valid() && file.exists() && runCatching {Os.stat(file.path).let {"${it.st_dev}:${it.st_ino}"}==inode}.getOrDefault(false)
                 }
             }
-            val ledger=try {openLedger()}catch(corrupt:android.database.sqlite.SQLiteDatabaseCorruptException) {
-                opened?.let {db -> closeForTest?.invoke(db) ?: db.close()}
-                opened=null // a failed close must never reach quarantine/fresh open
-                check(lock.valid())
-                quarantine.quarantineForOwner(proof)
-                openLedger()
+            val ledger=try {openLedger()}catch(failure:Exception) {
+                // Preserve the original family. No move/reset/fresh second open on any failure.
+                try {opened?.let {db ->closeForTest?.invoke(db) ?: db.close()}}catch(_:Exception){throw ControlError("Fault")}
+                throw (failure as? ControlError ?: ControlError("Fault"))
             }
-            instance=ledger;return ledger
-        } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
+            // P1-2 (a): the first open wrote the upgrade and the fingerprint in one
+            // transaction. A measured never-bound row waits for adoption (or first
+            // bind) instead of ordinary use. The pin lands now, with the measured
+            // verdict; the pre-open capture already preserved any prior rows.
+            val openRow=try {ledger.v2Read("control","1")}catch(_:Exception){throw ControlError("Fault")} ?: throw ControlError("Fault")
+            val measuredVerdict=legacyRowStatus(openRow)
+            val minted=!preFp && openRow.has("legacyRowFingerprint")
+            if(ControlRecoveryOriginAudit(recoveryIo).load()==null && preAudit!=null) {
+                val finalAudit=if(minted) {
+                    val fixed=linkedMapOf<String,NativeHistoryRead>()
+                    val stored=JSONObject(preAudit.encoded).getJSONObject("sources")
+                    stored.keys().forEach {key ->fixed[key]=NativeHistoryRead.entries.single {it.wire==stored.getString(key)}}
+                    fixed["native.control_valid_row"]=if(measuredVerdict=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT
+                    NativeRecoveryAudit.fromStatuses(fixed)
+                }else preAudit
+                try {ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(finalAudit,measuredVerdict ?: preProbe.legacyRow))}
+                catch(e:PinWriteFailed) {
+                    // TORN-WRITES: nothing reached the final name; a later call (or the next start) writes the pin
+                    // again. Never a sticky Fault, never an in-place write.
+                    try {closeForTest?.invoke(opened!!) ?: opened!!.close()}catch(_:Exception){throw ControlError("Fault")}
+                    bypassSticky=true;throw ControlError("StorageWait")
+                }
+            }
+            if(measuredVerdict=="v275_never_bound" && !(retained?.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained?.phase==RecoveryJournalPhase.APPROVED)) {
+                try {closeForTest?.invoke(opened!!) ?: opened!!.close()}catch(_:Exception){throw ControlError("Fault")}
+                holdRouting()
+            }
+            instance=ledger
+            // ENGINE-ORPHAN 3.2: storage binds community bootstrap leases to THIS ledger's capability gate.
+            com.fentanest.app_file_storage.ControlBootstrapIo.gate=ledger.bootstrapGate
+            return ledger
+        } catch(e:Exception) {
+            if(bypassSticky && e is ControlError && e.code in setOf("BootstrapRequired","StorageWait"))throw e
+            failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)
+        }
+    }
+    private fun inspectExistingControlReadOnly(file:File,lock:CampaignOwnerLock) {
+        if(!lock.valid())throw ControlError("Fault")
+        var probe:SQLiteDatabase?=null
+        try {
+            probe=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { })
+            probe.rawQuery("PRAGMA quick_check",null).use {if(!it.moveToFirst() || it.getString(0)!="ok")throw ControlError("Fault")}
+            val count=probe.rawQuery("SELECT count(*) FROM control",null).use {it.moveToFirst();it.getLong(0)}
+            if(count!=1L)throw ControlError("Fault")
+            val c=probe.rawQuery("SELECT body FROM control WHERE id='1'",null).use {if(!it.moveToFirst())throw ControlError("Fault");JSONObject(it.getString(0))}
+            if(c.number("schemaVersion") !in 1L..2L || c.text("resetState") !in setOf("Ready","InProgress"))throw ControlError("Fault")
+            fun validUuid(value:String) {if(runCatching {java.util.UUID.fromString(value).toString()==value}.getOrDefault(false).not())throw ControlError("Fault")}
+            validUuid(c.text("ledgerEpoch"))
+            if(c.has("boundDbUuid") && !c.isNull("boundDbUuid"))validUuid(c.text("boundDbUuid"))
+            if(c.has("resetTargetUuid"))validUuid(c.text("resetTargetUuid"))
+            if(!lock.valid())throw ControlError("Fault")
+        }catch(_:Exception) {throw ControlError("Fault")}
+        finally {
+            probe?.let {db ->try {closeForTest?.invoke(db) ?: db.close()}catch(_:Exception){throw ControlError("Fault")}}
+        }
     }
     @Synchronized fun detached(engine:String) { instance?.detached(engine) }
-    fun repair(context:Context,l:CampaignLedger,engine:String):List<String> {
-        val s=l.observe(engine)
-        val request=uuid()
-        val pending=l.call("repairPendingDeliveries",obj("protocol" to 1,"requestId" to request,"limit" to 20,
-        "ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch")),engine)
-        val ids=pending.getJSONArray("tickets")
-        val adapter=CampaignDeliveryAdapter(l,AndroidCampaignWork(context.applicationContext))
-        val effects=(0 until ids.length()).map {adapter.repair(ids.getString(it))}
-        pending.put("effects",org.json.JSONArray(effects)).put("code",campaignDeliveryResult(effects))
-        l.completeRepair(request,pending)
-        return effects
-    }
-    fun legacyWake(context:Context):Boolean = try {
-        val l=get(context);val s=l.observe("legacy")
-        if(s.text("health")!="Ready") false else {
-            l.call("requestEvaluation",obj("protocol" to 1,"requestId" to uuid(),"eventId" to uuid(),
-                "ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch"),"dbUuid" to s.text("boundDbUuid")),"legacy")
-            val effects=repair(context,l,"legacy")
-            !effects.contains("ScheduleWait")
-        }
-    } catch(e:Exception) {false}
 
 }
 
-internal class CampaignControlChannel(private val app:Context, messenger:BinaryMessenger) {
-    val engineId=CampaignControl.engineIdentity.get() ?: uuid()
-    private val channel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v1")
+internal class CampaignControlChannel(private val app:Context, private val messenger:BinaryMessenger) {
+    val completionSession=CampaignControl.sessionFor(messenger)
+    val engineId=completionSession.engineId
+    private val legacyChannel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v1")
+    private val channel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v2")
     private val main=Handler(Looper.getMainLooper())
-    init { channel.setMethodCallHandler { call,result ->
-        if(call.method !in CampaignLedger.methods) {result.error("Unsupported","Unsupported",null);return@setMethodCallHandler}
-        val args=call.arguments as? Map<*,*>
-        if(args==null || (args["protocol"] !is Int && args["protocol"] !is Long || (args["protocol"] as Number).toLong()!=1L) || args.keys.any {it !is String}) {result.error("Invalid","Invalid",null);return@setMethodCallHandler}
-        CampaignControl.io.execute {
+    @Volatile private var detached=false
+    private var attachment:CampaignAttachment?=null
+    internal var ledgerForTest:(()->CampaignLedger)?=null
+    private fun ledger()=ledgerForTest?.invoke() ?: CampaignControl.get(app)
+    init {
+        // Weak transport binding does not keep a dead engine/messenger alive.
+        // Root closure is deliberately not a transport-unregistration signal.
+        val weak=java.lang.ref.WeakReference(this);val handler=main
+        completionSession.bindCompletionProgress(object:CompletionDeliveryScheduler {
+            override fun post(action:()->Unit){handler.post {action()}}
+            override fun after(delayMs:Long,action:()->Unit):CompletionDeliveryCancellation {
+                val task=Runnable {action()};handler.postDelayed(task,delayMs)
+                return CompletionDeliveryCancellation {handler.removeCallbacks(task)}
+            }
+        },object:CompletionDeliverySink {
+            override fun available()=weak.get()?.detached==false
+            override fun send(event:JSONObject,ack:(JSONObject?)->Unit) {
+                val target=weak.get();if(target==null || target.detached){ack(null);return}
+                target.channel.invokeMethod("completionProgress",codec(event),object:MethodChannel.Result {
+                    override fun success(result:Any?){ack((result as? Map<*,*>)?.let {JSONObject(it)})}
+                    override fun error(code:String,message:String?,details:Any?){ack(null)}
+                    override fun notImplemented(){ack(null)}
+                })
+            }
+        })
+        legacyChannel.setMethodCallHandler { _,result ->
+            try {rejectLegacyControlV1()}catch(e:ControlError) {result.error(e.code,e.code,codec(controlV2ErrorEnvelope(e.code)))}
+        }
+        channel.setMethodCallHandler { call,result ->
+        // ENGINE-ORPHAN 4.1: deferred, wake-only waiter; never waits inside the session serial.
+        if(call.method=="awaitBootstrapAvailability") {val args=(call.arguments as? Map<*,*>)?.let {m ->if(m.keys.all {it is String})JSONObject(m) else null} ?: JSONObject();awaitBootstrapAvailability(completionSession,::ledger,args,{main.post(it)}) {v,code ->if(v!=null)result.success(codec(v)) else result.error(code!!,code,codec(controlV2ErrorEnvelope(code,true)))};return@setMethodCallHandler}
+        val input=try {
+            val args=call.arguments as? Map<*,*> ?: invalid()
+            if(args.keys.any {it !is String})invalid()
+            JSONObject(args).also {validateControlV2Input(call.method,it)}
+        }catch(e:Exception) {
+            val code=(e as? ControlError)?.code ?: "Invalid"
+            result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))));return@setMethodCallHandler
+        }
+        completionSession.submit {
+            var callbackEffect:CampaignControlV2.Callback?=null
+            var callbackLedger:CampaignLedger?=null
             try {
-                val input=JSONObject(args)
-                validateControlInput(call.method,input)
-                val ledger=CampaignControl.get(app)
-                val value=ledger.call(call.method,input,engineId)
-                if(call.method=="repairPendingDeliveries" && !value.optBoolean("replayed")) {
-                    val tickets=value.getJSONArray("tickets")
-                    val adapter=CampaignDeliveryAdapter(ledger,AndroidCampaignWork(app))
-                    val effects=(0 until tickets.length()).map {adapter.repair(tickets.getString(it))}
-                    value.put("code",campaignDeliveryResult(effects))
-                    value.put("effects",org.json.JSONArray(effects))
-                    ledger.completeRepair(input.text("requestId"),value)
+                if(detached)throw ControlError("Foreign")
+                if(call.method=="recoverControl") {
+                    val value=CampaignControl.recover(app,completionSession,input)
+                    main.post {result.success(codec(value))}
+                    return@submit
                 }
-                main.post {result.success(codec(value))}
-            } catch(e:Exception) {val code=(e as? ControlError)?.code ?: "Fault";main.post {result.error(code,code,null)}}
+                if(call.method=="finishOwnedScope") {
+                    val value=completionSession.finishOwnedScope(input)
+                    main.post {result.success(codec(value))}
+                    return@submit
+                }
+                completionSession.assertOrdinary(call.method,input)
+                if(completionSession.root==null && call.method !in setOf("status","processIncarnation"))throw ControlError("CompletionUnavailable")
+                val ledger=completionSession.boundLedger ?: ledger()
+                val createdAttachment=attachment==null
+                val owner=attachment ?: run {
+                    completionSession.markAttachAttempt()
+                    ledger.v2.attach(engineId,completionSession).also {attachment=it}
+                }
+                val effect=ledger.v2.beginCallback(owner,createdAttachment);callbackEffect=effect;callbackLedger=ledger
+                val value=ledger.v2.call(owner,call.method,input)
+                val observation=call.method in setOf("status","processIncarnation","laneSnapshot")
+                ledger.v2.completeCallbackExecution(effect,observation,completionSession.cachedTaskReply())
+                main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(effect)}}
+            }catch(e:Exception) {
+                callbackEffect?.let {callbackLedger!!.v2.classifyFailedCallback(it,completionSession.cachedTaskReply())}
+                val code=(e as? ControlError)?.code ?: "Fault"
+                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))))}finally {callbackEffect?.let {callbackLedger!!.v2.endCallback(it)}}}
+            }
         }
     } }
     fun detach() {
+        if(detached)return
+        detached=true
         channel.setMethodCallHandler(null)
-        CampaignControl.io.execute {runCatching {CampaignControl.detached(engineId)}}
+        legacyChannel.setMethodCallHandler(null)
+        completionSession.submit {
+            completionSession.sealDetached()
+            CampaignControl.releaseSession(messenger,completionSession)
+            completionSession.releaseSerialIfTerminal()
+        }
     }
 }
+
 internal fun codec(v:Any?):Any?=when(v) {
     null,JSONObject.NULL -> null
     is JSONObject -> v.keys().asSequence().associateWith {codec(v.get(it))}

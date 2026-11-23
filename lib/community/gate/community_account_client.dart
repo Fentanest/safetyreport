@@ -5,6 +5,9 @@ import '../ownership/support_summary.dart';
 import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
 import 'dart:async';
+import 'dart:io' show IOException;
+import '../cloud_availability.dart' show retryAfter;
+import '../v3/client.dart' show V3Failure;
 import '../ownership/egress_http.dart';
 import '../ownership/send_coordinator.dart';
 import 'dart:convert';
@@ -16,6 +19,7 @@ import 'package:http/http.dart' as http;
 
 import '../../services/app_version.dart';
 import 'community_client_rules.dart';
+import 'kakao_unlink_signal.dart';
 
 /// `community-account` 함수 REST 클라이언트 (`contracts/community-ingest/account-api.md`).
 ///
@@ -300,6 +304,72 @@ class CommunityAccountClient {
     return CommunityDeleteResult.parse(json);
   }
 
+  http.Client _open() => _client ?? http.Client();
+
+  /// D290 신호 함수에 묻는다(`community-account` 가 아닌 별도 함수, 계약은
+  /// [KakaoUnlinkSignal]). [accessToken] 이 있으면 토큰 증명, 없으면 [userId] 와
+  /// [connectionSecret] 의 연결 증명이다(Authorization 헤더 없음).
+  ///
+  /// 오류가 가는 곳:
+  /// - 시간 초과, 네트워크(소켓·TLS·`http.ClientException`): 서버에 닿지 못했다 →
+  ///   [KakaoUnlinkAnswer.noAnswer].
+  /// - 공통 전송 경로의 거절([V3Failure]): [KakaoUnlinkCheckFault] `egressRefused`.
+  /// - 그 밖(인자·등록 안 된 경로·예상 못 한 예외): [KakaoUnlinkCheckFault] `internalError`.
+  /// 뒤의 둘은 "답 없음"으로 바꾸지 않고 던진다. 호출자는 기록하되 공유를 건드리지 않는다.
+  Future<KakaoUnlinkReply> kakaoUnlinkCheck({
+    String? accessToken,
+    String? userId,
+    String? connectionSecret,
+  }) async {
+    if ((accessToken == null) == (userId == null || connectionSecret == null)) {
+      throw const KakaoUnlinkCheckFault('internalError', detail: 'proof');
+    }
+    final owned = _open();
+    try {
+      final res = await sendViaEgress(
+        sink: owned,
+        origin: supabaseUrl,
+        publicKey: publishableKey,
+        accessToken: accessToken,
+        timeout: timeout,
+        packet: FrozenPacket(
+          kind: EgressKind.authPrep,
+          route: KakaoUnlinkSignal.route,
+          body: accessToken != null
+              ? KakaoUnlinkSignal.tokenBody
+              : KakaoUnlinkSignal.connectionBody(
+                  userId: userId!,
+                  connectionSecret: connectionSecret!,
+                ),
+          jsonEncoding: true,
+          anonymous: accessToken == null,
+        ),
+      );
+      final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+      return KakaoUnlinkReply(
+        KakaoUnlinkSignal.classify(res.statusCode, text),
+        retryAfterSeconds: KakaoUnlinkSignal.carriesOwnWait(res.statusCode, text)
+            ? retryAfter(res.headers['retry-after'], DateTime.now())
+            : null,
+      );
+    } on TimeoutException {
+      return const KakaoUnlinkReply(KakaoUnlinkAnswer.noAnswer);
+    } on IOException {
+      return const KakaoUnlinkReply(KakaoUnlinkAnswer.noAnswer);
+    } on http.ClientException {
+      return const KakaoUnlinkReply(KakaoUnlinkAnswer.noAnswer);
+    } on V3Failure catch (refused) {
+      throw KakaoUnlinkCheckFault('egressRefused', detail: refused.code);
+    } catch (error) {
+      throw KakaoUnlinkCheckFault(
+        'internalError',
+        detail: error.runtimeType.toString(),
+      );
+    } finally {
+      if (_client == null) owned.close();
+    }
+  }
+
   Future<Map<String, Object?>> _post(
     String action,
     Map<String, Object?> body,
@@ -322,7 +392,7 @@ class CommunityAccountClient {
     final changesStatus = StatusReadCache.changesStatus(route);
     if (changesStatus) statusReads?.invalidate();
     final version = await versionHeaders();
-    final owned = _client ?? http.Client();
+    final owned = _open();
     try {
       // Ownership egress is the only sink; HEAD's actual-request hook keeps
       // observing the real in-flight Future (completion tracking, D77/M6).

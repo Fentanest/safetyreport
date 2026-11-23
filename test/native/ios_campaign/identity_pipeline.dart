@@ -178,7 +178,7 @@ void main() {
           final path = '${dir.path}/backup.db';
           await LocalDbService.exportBackup(path);
           await deleteDatabase(await LocalDbService.getDbPath());
-          await LocalDbService.replaceFromBackup(path);
+          await restoreFreshDb(path);
           expect(await (await LocalDbService.db).query('reports'), before);
           expect(
             await (await LocalDbService.db).query('report_detail_raw'),

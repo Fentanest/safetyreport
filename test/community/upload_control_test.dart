@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // 업로드 장애 대응 UC-1 시나리오 (요청서 §12-A) — 실제 업로더·ingest 클라이언트 + 가짜 HTTP 계층·시계·난수.
 //
 // PC tests/test_community_upload_control.py 와 같은 시나리오·같은 기대값(대기 시각·결과 코드·행 상태).
@@ -141,13 +142,13 @@ class Harness {
     sqfliteFfiInit();
     final dir = await Directory.systemTemp.createTemp('sr_uc1_');
     path = '${dir.path}/community.db';
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
     await store.setContext(ctxA);
   }
 
   Future<void> restart() async {
     await CommunityStore.closeForTest(path);
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
   }
 
   Future<void> close() async {
@@ -167,7 +168,7 @@ class Harness {
     return http.Response.bytes(utf8.encode(body), status, headers: respHeaders);
   });
 
-  CommunityUploader uploader({int budget = runMaxRequests, int limit = maxBodyBytes}) => CommunityUploader(
+  CommunityUploader uploader({int budget = runMaxRequests, int limit = maxBodyBytes}) => CommunityUploader(sharing: AllowedSharing(),
         gate: gate,
         tokens: tokens,
         appMode: () async => AppMode.standalone,
@@ -424,18 +425,21 @@ void main() {
     expect(due, at((await h.control())!['next_attempt_at']));
     h.responder = (env, _) => ackBody(env['events'] as List);
     final controller = CommunityUploadController(now: () => h.now);
-    controller.start(() async => h.uploader());
+    controller.start(() async => h.uploader(), sharing:AllowedSharing());
     await controller.idle();
     expect(h.requests.length, 1, reason: '시각 전에는 깨지 않는다');
     expect(controller.scheduledAt, due);
     h.now = due!.add(const Duration(seconds: 1));
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    // The controller's wake is a real Timer (about 2.5s here; measured 2.6~5.4s
+    // under parallel load). Wait for the condition itself; the generous cap
+    // only turns a real hang into a failure, it is not a performance budget.
+    final deadline = DateTime.now().add(const Duration(seconds: 90));
     while (await h.row(id) != null && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     controller.stop();
     expect(await h.row(id), isNull, reason: '재시도 시각이 되면 새 수집 없이 복구한다');
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('midnight success does not block later recovery', () async {
     final first = await h.capture('R1');
@@ -522,7 +526,7 @@ void main() {
         headers['Authorization'] == 'Bearer tok2' ? ackBody(env['events'] as List) : errBody(401, 'auth_required');
     final sleeps = <(int, Duration)>[];
     var clock = 0;
-    final u = CommunityUploader(
+    final u = CommunityUploader(sharing: AllowedSharing(),
       gate: h.gate,
       tokens: h.tokens,
       appMode: () async => AppMode.standalone,
@@ -865,7 +869,7 @@ void main() {
   test('client and demo modes never send or record', () async {
     await h.capture('R1');
     for (final (mode, demo) in [(AppMode.server, false), (AppMode.standalone, true)]) {
-      final u = CommunityUploader(
+      final u = CommunityUploader(sharing: AllowedSharing(),
         gate: h.gate,
         tokens: h.tokens,
         appMode: () async => mode,

@@ -1,0 +1,1317 @@
+import 'dart:async';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/community/ownership/send_coordinator.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/normal_writer.dart';
+import 'package:safetyreport/services/db_optimize.dart';
+import '../../support/auth_product_host_fixture.dart';
+import '../../support/fixture_first_bind.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:community_attestation/community_attestation.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/v3/app_runtime.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/backfill_store.dart';
+import 'package:safetyreport/community/community_store.dart'
+    show CommunityStore, isoUtc;
+import 'package:safetyreport/community/community_assembly.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import '../../support/auth_product_restart_fixture.dart';
+import 'package:safetyreport/community/raw_backfill.dart';
+import 'package:safetyreport/community/raw_backfill_runtime.dart';
+import 'package:safetyreport/community/upload/community_ingest_client.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/widgets/community_upload_panel.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'normal_source_fixture.dart';
+import 'upload_test.dart' as wire;
+import '../auth/auth_fence_fixture.dart';
+import '../fake_account.dart';
+import '../uploader_test.dart' as legacy;
+import '../upload_panel_test.dart' show pumpPanel;
+import '../ownership/common_status_test.dart' as ownership;
+import '../../support/capture_judge.dart';
+
+class _Auth extends StubAuthService {
+  @override
+  Future<String?> sessionUserId() async => NormalSourceFixture.owner;
+  @override
+  Future<({String owner, String loginEpoch})?> workLogIdentity() async =>
+      (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope');
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async =>
+      const ExternalAuthSession(
+        ownerId: NormalSourceFixture.owner,
+        loginInstance: 'original-login-instance',
+        usable: true,
+      );
+}
+
+class _GateAuth extends _Auth {
+  _GateAuth(this.fingerprint);
+  final String fingerprint;
+  @override
+  Future<String?> sessionFingerprint() async => fingerprint;
+}
+
+class _BackfillReceiptBackend extends RawBackfillRuntimeBackend {
+  _BackfillReceiptBackend(NormalSourceFixture f)
+    : super(
+        f.store,
+        () => true,
+        slice: const Duration(minutes: 1),
+        sharing: f.sharing,
+        projectNamespaceOverride: f.scope.projectNamespace,
+      );
+
+  @override
+  Future<bool> optimizationReady() async => true;
+}
+
+class _CloudAdmissions extends CloudAvailability {
+  _CloudAdmissions(super.store, super.url, {super.now});
+  final modes = <(String, CloudWriteRequirement)>[];
+  @override
+  Future<CloudPass> admit(
+    http.BaseRequest request, {
+    CloudWriteRequirement requirement = CloudWriteRequirement.legacy,
+  }) {
+    modes.add((request.url.path, requirement));
+    return super.admit(request, requirement: requirement);
+  }
+}
+
+class _Units implements AuthBusinessUnitProvider {
+  _Units(this.port);
+  final WritePort port;
+  int started = 0, ended = 0;
+  @override
+  Future<T> withUnit<T>(
+    String uuid,
+    Future<T> Function(AuthExecutionContext) body,
+  ) async {
+    expect(uuid, 'db-1');
+    started++;
+    try {
+      return await AuthExecutionContext.run(port, body);
+    } finally {
+      ended++;
+    }
+  }
+}
+
+class _RuntimeUploader implements CommunityUploader {
+  _RuntimeUploader(this.run);
+  final Future<Map<String, int>> Function() run;
+  @override
+  Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    await run();
+    return const UploadRunResult(runId: 'synthetic', result: 'sent');
+  }
+
+  @override
+  Future<DateTime?> nextDueAt() async => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late NormalSourceFixture f;
+  late _Auth auth;
+  late _Units units;
+  late V3Http api;
+  late http.Client client;
+  int actual = 0, sequence = 0, budgetCalls = 0;
+  final routes = <String>[];
+  final uploadBearers = <String?>[];
+  var bearer = 'synthetic';
+  String? lock;
+  String? expectedCollector;
+  Completer<void>? holdRaw;
+  late Completer<void> rawStarted;
+  setUp(() async {
+    f = NormalSourceFixture();
+    await f.open();
+    auth = _Auth();
+    units = _Units(WritePort());
+    actual = sequence = budgetCalls = 0;
+    routes.clear();
+    uploadBearers.clear();
+    bearer = 'synthetic';
+    lock = null;
+    expectedCollector = null;
+    holdRaw = null;
+    rawStarted = Completer<void>();
+    await f.store.setMeta('db_incarnation', 'db-1');
+    await f.store.db.execute(AuthCommitFence.schema);
+    await f.store.db.insert('auth_authority', {
+      'id': 1,
+      'format_version': 1,
+      'db_incarnation': 'db-1',
+      'auth_generation': 1,
+      'phase': 'stable',
+      'owner_id': NormalSourceFixture.owner,
+      'login_instance': 'original-login-instance',
+    });
+    AuthCommitFenceBindings.businessUnits = units;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, (call) async {
+          final id = (call.arguments as Map)['lease_id'] as String;
+          if (call.method == 'authLockSessionAcquire') {
+            if (lock != null && lock != id) return false;
+            lock = id;
+            return true;
+          }
+          if (call.method == 'authLockSessionRelease') {
+            expect(lock, id);
+            lock = null;
+            return null;
+          }
+          throw MissingPluginException();
+        });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AndroidAttestationProvider.channel, (
+          call,
+        ) async {
+          expect(AuthExecutionContext.current, isNotNull);
+          expect(units.port.open, 0);
+          if (call.method == 'nextSequence') return ++sequence;
+          if (call.method == 'sign') {
+            return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+          }
+          throw MissingPluginException();
+        });
+    client = MockClient((request) async {
+      actual++;
+      expect(
+        AuthExecutionContext.current,
+        isNotNull,
+        reason: 'normal runtime never sends unitless',
+      );
+      expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+      expect(
+        (await f.store.leaseRow('personal_sync'))?['owner'],
+        expectedCollector,
+      );
+      expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
+      final route = request.url.path.split('/functions/v1/').last;
+      routes.add(route);
+      if (route == 'community-ingest-v3') {
+        uploadBearers.add(request.headers['Authorization']);
+      }
+      final body =
+          (jsonDecode(
+                    utf8.decode(
+                      request.headers['content-encoding'] == 'gzip'
+                          ? gzip.decode(request.bodyBytes)
+                          : request.bodyBytes,
+                    ),
+                  )
+                  as Map)
+              .cast<String, Object?>();
+      final Map<String, Object?> response;
+      if (route == 'community-account/status') {
+        response = {'account_upload': ownership.allowedCtl('8')};
+      } else if (route == 'community-ingest-v3/ownership-status') {
+        response = ownership.page();
+      } else {
+        response = await f.server.post(
+          route,
+          body,
+          compressed: route == 'community-ingest-v3',
+        );
+      }
+      if (route == 'community-ingest-v3' && holdRaw != null) {
+        if (!rawStarted.isCompleted) rawStarted.complete();
+        await holdRaw!.future;
+      }
+      return http.Response(jsonEncode(response), 200);
+    });
+    api = V3Http(
+      origin: 'https://example.supabase.co',
+      publicKey: 'synthetic',
+      client: client,
+      token: ({rejected}) async => bearer,
+      current: () async => true,
+      sendGate: () async {
+        budgetCalls++;
+        return true;
+      },
+    );
+  });
+  tearDown(() async {
+    final oldCloud = CloudAvailability.shared;
+    CloudAvailability.shared = null;
+    oldCloud?.dispose();
+    expect(units.port.open, 0);
+    expect(lock, isNull);
+    AuthCommitFenceBindings.businessUnits = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(AndroidAttestationProvider.channel, null);
+    client.close();
+    await f.close();
+  });
+  V3AppRuntime runtime({
+    bool inject = true,
+    SyncSqlParticipation? participation,
+    Map<String, Object?> sessionScope = const {},
+  }) => V3AppRuntime.forTesting(
+    auth: auth,
+    identity: (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope'),
+    client: client,
+    api: api,
+    store: f.store,
+    sharing: inject ? f.sharing : null,
+    participation: participation,
+    testUploadSession: () async {
+      expect(AuthExecutionContext.current, isNotNull);
+      return wire.issued(overrides: sessionScope);
+    },
+  );
+  Future<Map<String, int>> upload(V3AppRuntime value) => value.upload(
+    f.context,
+    '2.7.5',
+    'realtime',
+    ownsLease: () async =>
+        throw StateError('raw external lease writer forbidden'),
+    leaseOwner: 'synthetic-lease',
+  );
+  test(
+    'unwired runtime fails before SQL/session/HTTP and cannot fabricate a unit',
+    () async {
+      await expectLater(
+        upload(runtime(inject: false)),
+        throwsA(
+          isA<V3Failure>().having(
+            (e) => e.code,
+            'code',
+            'sharing_service_required',
+          ),
+        ),
+      );
+      expect(actual, 0);
+      expect(units.started, 0);
+      expect(sequence, 0);
+    },
+  );
+  List<String> captureStalls() {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    return lines;
+  }
+
+  void expectStall(List<String> lines, String phase, String code) {
+    expect(
+      lines.where(
+        (line) => line.contains('"event":"uploadStall"') &&
+            line.contains('"phase":"$phase"') && line.contains('"code":"$code"'),
+      ),
+      hasLength(1),
+    );
+  }
+
+  test(
+    'Android V3 releases the sharing unit before refreshing an expired gate',
+    () async {
+      const official = 'synthetic-official';
+      const dbUuid = AuthProductHostFixture.dbUuid;
+      OwnershipBroker.resetEngineForTest();
+      addTearDown(OwnershipBroker.resetEngineForTest);
+      final host = await AuthProductHostFixture.createUnboundAndroidChannel();
+      addTearDown(host.dispose);
+      final boot = await AuthControlBootstrap(
+        client: host.client,
+        firstBind: FixtureFirstBind(),
+        bootstrapDb: () async => dbUuid,
+        newId: controlV2NewNonce,
+      ).run(endCapabilityOnFailure: true);
+      expect(boot.status, ControlBootstrapStatus.ran);
+      await f.store.setMeta('db_incarnation', dbUuid);
+      await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+      f.context['dataset_key'] = datasetKeyForOfficialId(official);
+      f.context['policy_version'] = '2026-09-28.1';
+      f.state = SqlV3State(
+        f.store.db,
+        v3StateScope(
+          owner: NormalSourceFixture.owner,
+          local: NormalSourceFixture.local,
+          dataset: f.context['dataset_key'],
+        ),
+      );
+      await f.state.initialize();
+      await f.bind();
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityGate.connectionStorageKey: jsonEncode(f.context),
+      });
+      final gateAuth = _GateAuth(f.context['contributor_fingerprint'] as String)
+        ..setPhase(CommunityAccountPhase.connected);
+      final status = statusJson(fingerprint: gateAuth.fingerprint);
+      status['consent'] = {
+        ...(status['consent'] as Map),
+        'grant_id': f.context['consent_grant_id'],
+      };
+      status['ingest'] = {
+        'contracts': [2, 3],
+        'raw_policy_version': '2026-09-28.1',
+      };
+      status['connection'] = {
+        'status': 'active',
+        'bound_to_current_session': true,
+        'connection_id': f.context['connection_id'],
+        'writer_epoch': f.context['writer_epoch'],
+      };
+      status['account_upload'] = ownership.allowedCtl('8');
+      final account = FakeAccountServer(status: () => status);
+      final config = testAuthConfig();
+      var cacheNow = DateTime.utc(2026, 11, 22);
+      final cache = StatusReadCache(now: () => cacheNow);
+      CloudAvailability.shared = CloudAvailability(f.store, config.supabaseUrl);
+      final probe = V3Http(
+        origin: config.supabaseUrl,
+        publicKey: config.publishableKey,
+        statusReads: cache,
+        client: client,
+        token: ({rejected}) async => gateAuth.tokenResult,
+        current: () async => true,
+      );
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: config,
+        auth: gateAuth,
+        store: f.store,
+        accountClient: CommunityAccountClient(
+          supabaseUrl: config.supabaseUrl,
+          publishableKey: config.publishableKey,
+          client: account.client,
+          statusReads: cache,
+        ),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => official,
+      );
+      addTearDown(gate.dispose);
+      var expired = false;
+      f.sharing = assembleSharingStatus(
+        store: f.store,
+        requireFreshSharing: () => expired
+            ? gate.requireFresh(maxAge: Duration.zero)
+            : gate.requireFresh(),
+      );
+      AuthControlSharing.bind(
+        service: f.sharing,
+        mayQueryServer: f.sharing.mayQueryServer,
+        isSharingActive: f.sharing.isSharingActive,
+      );
+      addTearDown(AuthControlSharing.unbind);
+      AuthCommitFenceBindings.businessUnits = M1fAuthBusinessUnits(
+        client: host.client,
+        newId: controlV2NewNonce,
+      );
+      expect((await gate.refreshNow()).canEnter, true);
+      final initialStatus = account.statusCalls;
+
+      for (final duringStatusLoad in [true, false]) {
+        cacheNow = cacheNow.add(const Duration(seconds: 31));
+        final logs = captureStalls();
+        final before = account.statusCalls;
+        final rawBefore = actual;
+        Future<void> check({SyncSqlParticipation? participation}) => NormalV3Writer.run<void>(
+          store: f.store,
+          sharing: f.sharing,
+          owner: NormalSourceFixture.owner,
+          readSession: auth.externalAuthSession,
+          participation: participation,
+          body: (writer) => CloudAvailability.withWriteExecutor(
+            writer.atomic,
+            () async {
+              await writer.atomic((tx) async {
+                await f.store.setMeta('resume_probe', 'written', tx);
+              });
+              expired = true;
+              if (duringStatusLoad) {
+                await probe.post(
+                  'community-account/status',
+                  {'connection_id': f.context['connection_id']},
+                  cloudWriteRequirement: CloudWriteRequirement.normalV3,
+                );
+              } else {
+                await PublicationFence.forDb(dbUuid).exclusive(
+                  () => writer.verifyRead((_) async {}),
+                );
+              }
+            },
+          ),
+        );
+        Future<void> expectYield(Future<void> run) => expectLater(
+          run.timeout(const Duration(seconds: 15)),
+          throwsA(isA<AuthFreshSharingRequired>()),
+        );
+        if (duringStatusLoad) {
+          await SyncOperationAdmission.runPersonal(
+            () async {
+              final participation = SyncOperationAdmission.issueSqlParticipation()!;
+              await expectYield(check(participation: participation));
+              expect(participation.isLive, true);
+            },
+            null,
+            openStore: () async => f.store,
+          );
+        } else {
+          await expectYield(check());
+        }
+        expect(account.statusCalls, before);
+        expect(actual, rawBefore);
+        expect(logs.any((line) =>
+            line.contains('"event":"unit"') && line.contains('"stage":"ended"')), true);
+        expired = false;
+        expect((await gate.refreshNow()).canEnter, true);
+      }
+      expect(account.statusCalls, initialStatus + 2);
+      await f.seed(1);
+      await f.observe(1, 'saved across the fresh gate boundary');
+      final result = await upload(runtime(sessionScope: {
+        'dataset_key': f.context['dataset_key'],
+      }));
+      expect(result['acked'], 1);
+      expect(f.server.sent, hasLength(1));
+    },
+    skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+        ? 'requires actual Android channel host'
+        : false,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'Android upload resumes after collection when the status cache expires',
+    () async {
+      const officialAccount = 'synthetic-official';
+      const dbUuid = AuthProductHostFixture.dbUuid;
+      OwnershipBroker.resetEngineForTest();
+      addTearDown(OwnershipBroker.resetEngineForTest);
+      final host = await AuthProductHostFixture.createUnboundAndroidChannel();
+      addTearDown(host.dispose);
+      final boot = await AuthControlBootstrap(
+        client: host.client,
+        firstBind: FixtureFirstBind(),
+        bootstrapDb: () async => dbUuid,
+        newId: controlV2NewNonce,
+      ).run(endCapabilityOnFailure: true);
+      expect(boot.status, ControlBootstrapStatus.ran);
+      await f.store.setMeta('db_incarnation', dbUuid);
+      await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+      f.context['dataset_key'] = datasetKeyForOfficialId(officialAccount);
+      f.context['policy_version'] = '2026-09-28.1';
+      f.state = SqlV3State(
+        f.store.db,
+        v3StateScope(
+          owner: NormalSourceFixture.owner,
+          local: NormalSourceFixture.local,
+          dataset: f.context['dataset_key'],
+        ),
+      );
+      await f.state.initialize();
+      await f.bind();
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityGate.connectionStorageKey: jsonEncode(f.context),
+      });
+      final gateAuth = _GateAuth(f.context['contributor_fingerprint'] as String)
+        ..setPhase(CommunityAccountPhase.connected);
+      final status = statusJson(fingerprint: gateAuth.fingerprint);
+      status['consent'] = {
+        ...(status['consent'] as Map),
+        'grant_id': f.context['consent_grant_id'],
+      };
+      status['ingest'] = {
+        'contracts': [2, 3],
+        'raw_policy_version': '2026-09-28.1',
+      };
+      status['connection'] = {
+        'status': 'active',
+        'bound_to_current_session': true,
+        'connection_id': f.context['connection_id'],
+        'writer_epoch': f.context['writer_epoch'],
+      };
+      final account = FakeAccountServer(status: () => status);
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: testAuthConfig(),
+        auth: gateAuth,
+        store: f.store,
+        accountClient: account.accountClient(),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => officialAccount,
+      );
+      addTearDown(gate.dispose);
+      CloudAvailability.shared = CloudAvailability(f.store, testAuthConfig().supabaseUrl);
+      var expireDuringUpload = false;
+      f.sharing = assembleSharingStatus(
+        store: f.store,
+        requireFreshSharing: () async {
+          if (expireDuringUpload &&
+              CloudAvailability.operationWriteExecutor != null) {
+            expireDuringUpload = false;
+            gate.invalidate('fixture_status_expired');
+          }
+          return gate.requireFresh();
+        },
+      );
+      AuthControlSharing.bind(
+        service: f.sharing,
+        mayQueryServer: f.sharing.mayQueryServer,
+        isSharingActive: f.sharing.isSharingActive,
+      );
+      addTearDown(AuthControlSharing.unbind);
+      AuthCommitFenceBindings.businessUnits = M1fAuthBusinessUnits(
+        client: host.client,
+        newId: controlV2NewNonce,
+      );
+      final firstStatus = await gate.refreshNow();
+      expect(firstStatus.canEnter, isTrue, reason: firstStatus.state);
+      final sessionScope = {'dataset_key': f.context['dataset_key']};
+      await f.seed(3);
+      final first = await SyncOperationAdmission.runPersonal(
+        () async {
+          expectedCollector =
+              (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+          await f.observe(1, 'collector observation');
+          final result = await upload(runtime(
+            participation: SyncOperationAdmission.issueSqlParticipation(),
+            sessionScope: sessionScope,
+          ));
+          await f.observe(2, 'remaining observation');
+          return result;
+        },
+        null,
+        openStore: () async => f.store,
+      );
+      expect(first?['acked'], 1, reason: 'counts=$first routes=$routes');
+      expectedCollector = null;
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+
+      expect(await DbOptimize.needsRun(), isTrue);
+      await f.store.setMeta(
+        'raw_backfill',
+        '{"state":"paused","reason":"sync_busy"}',
+      );
+
+      final failures = <Object>[];
+      final acknowledgements = <int>[];
+      final controller = CommunityUploadController(
+        onFailure: (error, _) => failures.add(error),
+      );
+      addTearDown(controller.stop);
+      final before = account.statusCalls;
+      expireDuringUpload = true;
+      await expectLater(
+        upload(runtime(sessionScope: sessionScope)),
+        throwsA(isA<AuthFreshSharingRequired>()),
+      );
+      expect(expireDuringUpload, isFalse);
+      expect(account.statusCalls, before);
+      expect(f.server.sent, hasLength(1));
+      final refreshed = await Future.wait([
+        gate.requireFresh(),
+        gate.requireFresh(),
+      ]);
+      expect(refreshed.every((status) => status.canEnter), true);
+      bearer = 'synthetic-refreshed';
+      controller.start(
+        () async => _RuntimeUploader(() async {
+          final result = await upload(runtime(sessionScope: sessionScope));
+          acknowledgements.add(result['acked']!);
+          return result;
+        }),
+        sharing: f.sharing,
+      );
+      await controller.idle();
+      expect(failures, isEmpty);
+      expect(acknowledgements, [1]);
+      expect(account.statusCalls, before + 1);
+      expect(f.server.sent, hasLength(2));
+
+      await f.observe(3, 'remaining observation with optimization marker');
+      await f.store.setMeta('raw_backfill', '{"state":"waiting_optimize"}');
+      controller.wake('recovery');
+      await controller.idle();
+      expect(failures, isEmpty);
+      expect(acknowledgements, [1, 1]);
+      expect(f.server.sent, hasLength(3));
+      expect(uploadBearers, [
+        'Bearer synthetic',
+        'Bearer synthetic-refreshed',
+        'Bearer synthetic-refreshed',
+      ]);
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+    },
+    skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+        ? 'requires actual Android channel host'
+        : false,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  test('an independent attempt reports V3 admission busy before HTTP', () async {
+    final lines = captureStalls();
+    await f.store.acquireLease('personal_sync', 'active-owner', const Duration(minutes: 5));
+    await expectLater(
+      upload(runtime()),
+      throwsA(isA<V3Failure>().having((e) => e.code, 'code', 'normal_admission_busy')),
+    );
+    expectStall(lines, 'v3Admission', 'normal_admission_busy');
+    expect(actual, 0);
+  });
+
+  test('a stale collector permit reports SQL participation before HTTP', () async {
+    final lines = captureStalls();
+    final permit = await SyncOperationAdmission.runPersonal(
+      () async => SyncOperationAdmission.issueSqlParticipation(),
+      null,
+      openStore: () async => f.store,
+    );
+    expect(permit, isNotNull);
+    await expectLater(upload(runtime(participation: permit!)), throwsStateError);
+    expectStall(lines, 'sqlParticipation', 'sync_participation_ended');
+    expect(actual, 0);
+  });
+
+  test('missing native provider fails closed before session or HTTP', () async {
+    final lines = captureStalls();
+    AuthCommitFenceBindings.businessUnits = null;
+    await expectLater(
+      upload(runtime()),
+      throwsA(
+        isA<V3Failure>().having(
+          (e) => e.code,
+          'code',
+          'native_execution_unavailable',
+        ),
+      ),
+    );
+    expectStall(lines, 'nativeEntry', 'native_execution_unavailable');
+    expect(actual, 0);
+    expect(sequence, 0);
+  });
+  test(
+    'normal runtime supplies original Cloud writer for expired probe SQL and actual JSON response',
+    () async {
+      final cloud = _CloudAdmissions(
+        f.store,
+        'https://example.supabase.co',
+        now: () => f.now,
+      );
+      CloudAvailability.shared = cloud;
+      await cloud.failed(statusCode: 503, retryAfterSeconds: 60);
+      f.now = f.now.add(const Duration(hours: 1));
+      await f.seed(1);
+      await f.observe(1, 'cloud-scope-json');
+      final result = await upload(runtime());
+      expect(result['published'], 1);
+      expect(f.server.sent.length, 1);
+      expect(await cloud.coolingDown(), false);
+      expect(await f.store.leaseRow('${cloud.key}:probe'), isNull);
+      expect(units.started, 1);
+      expect(units.ended, 1);
+      expect(units.port.begin, units.port.end);
+      expect(units.port.open, 0);
+      expect(
+        cloud.modes.any(
+          (entry) => entry.$1.endsWith('/community-account/status'),
+        ),
+        true,
+      );
+      for (final entry in cloud.modes) {
+        expect(
+          entry.$2,
+          CloudWriteRequirement.normalV3,
+          reason:
+              'every Cloud SQL route inside normal runtime is explicitly normal: ${entry.$1}',
+        );
+      }
+    },
+  );
+  test(
+    'normal runtime hold blocks ownership preparation raw HTTP and budget before JSON',
+    () async {
+      final cloud = CloudAvailability(
+        f.store,
+        'https://example.supabase.co',
+        now: () => f.now,
+      );
+      CloudAvailability.shared = cloud;
+      await cloud.failed(statusCode: 503);
+      await f.seed(1);
+      await f.observe(1, 'held-normal-json');
+      final journal = await f.store.db.query('source_journal');
+      Map<String, int>? outcome;
+      V3Failure? refusal;
+      try {
+        outcome = await upload(runtime());
+      } on V3Failure catch (error) {
+        refusal = error;
+      }
+      expect(refusal?.code, anyOf(isNull, 'cloud_cooldown'));
+      if (outcome != null) {
+        expect(outcome['sent'], 0);
+        expect(outcome['waiting'], 1);
+      }
+      expect(actual, 0, reason: 'ownership preparation is normal traffic too');
+      expect(budgetCalls, 0);
+      expect(sequence, 0);
+      expect(f.server.sent, isEmpty);
+      expect(await f.store.db.query('source_journal'), journal);
+      expect(units.started, 1);
+      expect(units.ended, 1);
+    },
+  );
+  test(
+    'normal runtime journal to actual HTTP and terminal receipt uses original common unit',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'current-json');
+      final outcome = await upload(runtime());
+      expect(outcome['acked'], 1);
+      expect(outcome['published'], 1);
+      expect(units.started, 1);
+      expect(units.ended, 1);
+      expect(units.port.begin, greaterThan(0));
+      expect(units.port.begin, units.port.end);
+      expect(f.server.sent, hasLength(1));
+      final event = ((f.server.sent.single['events'] as List).single as Map);
+      final snapshot = (await f.source.load(f.id(1))).snapshot!;
+      expect(
+        (event['raw'] as Map)['sha256'],
+        (snapshot['raw'] as Map)['sha256'],
+      );
+      expect(event['supplement_sha256'], snapshot['supplement_sha256']);
+      expect(
+        (await f.state.read('receipt:${event['event_id']}'))!['_validated'],
+        isTrue,
+      );
+      expect(routes, contains('community-ingest-v3'));
+      expect(actual, greaterThan(1));
+      expect(
+        (await f.store.leaseRow('personal_sync'))?['owner'],
+        expectedCollector,
+      );
+    },
+  );
+  testWidgets('map share panel follows storage after manifest recovery', (
+    tester,
+  ) async {
+    final previous = CommunityAuthService.instance;
+    CommunityAuthService.instance = auth;
+    CommunityUploader.stagingBranchForTest = true;
+    addTearDown(() {
+      CommunityAuthService.instance = previous;
+      CommunityUploader.stagingBranchForTest = null;
+    });
+    final reader = CommunityUploader(
+      sharing: f.sharing,
+      gate: legacy.FakeGate(),
+      tokens: legacy.FakeTokens(),
+      appMode: () async => AppMode.standalone,
+      supabaseUrl: api.origin,
+      publishableKey: 'synthetic',
+      clientVersion: '2.7.6',
+      openStore: () async => f.store,
+    );
+    final controller = CommunityUploadController(onFailure: (e, _) => throw e);
+    addTearDown(controller.stop);
+    var reachable = false;
+    final manifestClient = CommunityIngestClient(
+      supabaseUrl: api.origin,
+      publishableKey: 'synthetic',
+      httpClient: MockClient((request) async {
+        expect(request.url.path, '/functions/v1/community-ingest/manifest');
+        if (!reachable) return http.Response('', 404);
+        return http.Response(
+          jsonEncode({
+            'protocol': 1,
+            'total': 0,
+            'manifest_token': '1',
+            'key_prefixes': [],
+            'dataset_key': f.context['dataset_key'],
+            'writer_epoch': f.context['writer_epoch'],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(manifestClient.close);
+    const run = 'synthetic-backfill';
+    final backend = _BackfillReceiptBackend(f);
+    final items = SqliteBackfillItems(f.store, backend.check);
+    Future<CommunityPanelData> panel() async {
+      final status = await reader.uploadStatus();
+      return CommunityPanelData(
+        clientMode: false,
+        rawBackfill: await RawBackfillRuntime.status(f.store),
+        pending: status.pending,
+        blocked: status.blocked,
+        lastCentralAckAt: status.lastCentralAckAt,
+      );
+    }
+
+    final before = await tester.runAsync(() async {
+      await f.seed(1);
+      final observation = await f.observe(1, 'current-json');
+      await backend.scope();
+      await items.reset(run, {
+        f.id(1): {
+          'state': 'queued',
+          'eligible': true,
+          'event_id': observation.eventId!,
+        },
+      });
+      // An independent backfill pause can coexist with manifest preparation
+      // failure. The manifest request itself does not write the backfill marker.
+      await f.store.setMeta(
+        'raw_backfill',
+        jsonEncode({
+          ...backend.activeScope!,
+          'run_id': run,
+          'phase': 'uploading',
+          'state': 'paused',
+          'reason': 'sync_busy',
+          'next_attempt_at': 0,
+          'listing_complete': true,
+        }),
+      );
+      controller.start(
+        () async => _RuntimeUploader(() => upload(runtime())),
+        sharing: f.sharing,
+        prepareSharing: () async {
+          final result = await manifestClient.fetchManifestPage(
+            'synthetic',
+            f.context['connection_id'] as String,
+          );
+          expect(result.httpStatus, reachable ? 200 : 404);
+          return result;
+        },
+      );
+      await controller.idle();
+      expect(f.server.sent, isEmpty);
+      return panel();
+    });
+    if (before == null) return; // runAsync already reported the exception.
+    await pumpPanel(tester, before);
+    expect(find.text('보내기 대기 1건'), findsOneWidget);
+    expect(find.text('동기화 중이라 잠시 기다려요'), findsNothing);
+    expect(find.text('신고 내용 확인을 잠시 멈췄어요'), findsWidgets);
+    expect(find.textContaining('마지막 저장 확인'), findsNothing);
+
+    final after = await tester.runAsync(() async {
+      reachable = true;
+      controller.wake('recovery');
+      await controller.idle();
+      expect(f.server.sent, hasLength(1));
+      expect(
+        await f.store.meta('v3_status:${f.context['contributor_fingerprint']}'),
+        isNull,
+      );
+      final during = await reader.uploadStatus();
+      expect(during.stored, 1);
+      final event = (f.server.sent.single['events'] as List).single as Map;
+      final tracking = (await f.state.read('tracking:${event['event_id']}'))!;
+      final confirmedAt = DateTime.fromMillisecondsSinceEpoch(
+        tracking['finalized_at_ms'] as int,
+        isUtc: true,
+      );
+      expect(during.lastCentralAckAt, isoUtc(confirmedAt));
+      final marker = await RawBackfill(
+        load: () => RawBackfillRuntime.status(f.store),
+        save: (marker, _) =>
+            f.store.setMeta('raw_backfill', jsonEncode(marker)),
+        backend: backend,
+        items: items,
+      ).run();
+      expect(marker?['state'], 'done');
+      expect(marker?['stats']['sent'], 1);
+      return panel();
+    });
+    if (after == null) return;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpPanel(tester, after);
+    expect(find.text('보내기 대기 없음'), findsOneWidget);
+    expect(find.text('보내기 대기 0건'), findsOneWidget);
+    expect(find.textContaining('마지막 저장 확인'), findsOneWidget);
+    expect(find.textContaining('보내지 못했어요'), findsNothing);
+    expect(find.text('신고 내용 다시 보내기'), findsNothing);
+    expect(find.text('동기화 중이라 잠시 기다려요'), findsNothing);
+  });
+  test(
+    'next government response is held while prior saved JSON obtains actual ACK and receipt',
+    () async {
+      await f.seed(1);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      addTearDown(() {
+        CommunityUploadHooks.wakeParticipatingUpload = null;
+        CommunityUploadHooks.prepareCollectionUploadPump = null;
+      });
+      final acked = Completer<void>(), governmentNext = Completer<void>();
+      controller.start(
+        () async => _RuntimeUploader(() => upload(runtime())),
+        sharing: f.sharing,
+        buildParticipating: (permit) async => _RuntimeUploader(() async {
+          final outcome = await upload(runtime(participation: permit));
+          if (outcome['acked'] == 1 && !acked.isCompleted) acked.complete();
+          return outcome;
+        }),
+      );
+      await controller.idle();
+      CommunityUploadHooks.wakeParticipatingUpload =
+          controller.wakeWithParticipation;
+      var collectorEnded = false;
+      final collecting = SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
+          expectedCollector =
+              (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+          await f.observe(1, 'new-json');
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await governmentNext.future;
+        }),
+        null,
+        openStore: () async => f.store,
+      ).whenComplete(() => collectorEnded = true);
+      await acked.future;
+      expect(collectorEnded, isFalse);
+      expect(f.server.sent, hasLength(1));
+      final event = ((f.server.sent.single['events'] as List).single as Map);
+      expect(
+        (await f.state.read('receipt:${event['event_id']}'))!['state'],
+        'published',
+      );
+      expect(
+        (await f.store.leaseRow('personal_sync'))!['owner'],
+        expectedCollector,
+      );
+      governmentNext.complete();
+      await collecting;
+      await controller.idle();
+      expectedCollector = null;
+      expect(units.port.open, 0);
+    },
+  );
+  test(
+    'shared raw HTTP is held while the next personal save proceeds under the unchanged collector lease',
+    () async {
+      await f.seed(2);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      addTearDown(() {
+        CommunityUploadHooks.wakeParticipatingUpload = null;
+        CommunityUploadHooks.prepareCollectionUploadPump = null;
+      });
+      controller.start(
+        () async => _RuntimeUploader(() => upload(runtime())),
+        sharing: f.sharing,
+        buildParticipating: (permit) async =>
+            _RuntimeUploader(() => upload(runtime(participation: permit))),
+      );
+      await controller.idle();
+      CommunityUploadHooks.wakeParticipatingUpload =
+          controller.wakeWithParticipation;
+      holdRaw = Completer<void>();
+      final storedSecond = Completer<void>(),
+          governmentNext = Completer<void>();
+      final collecting = SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
+          final lease = (await f.store.leaseRow('personal_sync'))!;
+          expectedCollector = lease['owner'] as String;
+          await f.observe(1, 'first');
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await rawStarted.future;
+          await f.observe(2, 'second');
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          expect(await f.store.leaseRow('personal_sync'), lease);
+          expect(units.port.open, 0);
+          storedSecond.complete();
+          await governmentNext.future;
+        }),
+        null,
+        openStore: () async => f.store,
+      );
+      await storedSecond.future;
+      expect((await f.source.load(f.id(2))).snapshot, isNotNull);
+      expect(f.server.sent, hasLength(1));
+      holdRaw!.complete();
+      await controller.idle();
+      expect(f.server.sent, hasLength(2));
+      governmentNext.complete();
+      await collecting;
+      expectedCollector = null;
+      expect(units.port.open, 0);
+    },
+  );
+  for (final cut in [
+    'seal',
+    'work-revision',
+    'access-revision',
+    'binding',
+    'db-incarnation',
+    'auth-generation',
+  ]) {
+    test(
+      'late actual runtime ACK after $cut cannot write; immutable batch remains for recovery',
+      () async {
+        await f.seed(1);
+        final errors = <Object>[];
+        final controller = CommunityUploadController(
+          onFailure: (e, s) => errors.add(e),
+        );
+        addTearDown(controller.stop);
+        addTearDown(() {
+          CommunityUploadHooks.wakeParticipatingUpload = null;
+          CommunityUploadHooks.prepareCollectionUploadPump = null;
+        });
+        controller.start(
+          () async => _RuntimeUploader(() => upload(runtime())),
+          sharing: f.sharing,
+          buildParticipating: (permit) async =>
+              _RuntimeUploader(() => upload(runtime(participation: permit))),
+        );
+        await controller.idle();
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+        holdRaw = Completer<void>();
+        final governmentNext = Completer<void>();
+        final collecting = SyncOperationAdmission.runPersonal(
+          () => SyncEngine.withCollectionUploadPump(sharing: personalOnlyInTest, () async {
+            expectedCollector =
+                (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+            await f.observe(1, 'one-accepted-body');
+            await SyncEngine.finishCollectionUpload(isRebuild: true);
+            await governmentNext.future;
+          }),
+          null,
+          openStore: () async => f.store,
+        );
+        await rawStarted.future;
+        final original = f.server.sent.single;
+        final id = ((original['events'] as List).single as Map)['event_id'];
+        expect(await f.state.read('batch:$id'), original);
+        if (cut == 'seal') {
+          governmentNext.complete();
+          await collecting;
+          expectedCollector = null;
+        }
+        if (cut == 'work-revision') {
+          await f.store.setMeta('work_generation', '1');
+        }
+        if (cut == 'access-revision') {
+          await f.store.setMeta('access_explicit_denial_v1', 'consent_revoked');
+          await f.store.setMeta('access_denial_revision_v1', '1');
+        }
+        if (cut == 'binding') {
+          await f.store.setContext({
+            ...f.context,
+            'connection_id': '77777777-7777-4777-8777-777777777777',
+            'writer_epoch': 8,
+          });
+        }
+        if (cut == 'db-incarnation') {
+          await f.store.setMeta('db_incarnation', 'db-2');
+        }
+        if (cut == 'auth-generation') {
+          await f.store.db.update('auth_authority', {
+            'auth_generation': 2,
+          }, where: 'id=1');
+        }
+        holdRaw!.complete();
+        await controller.idle();
+        expect(errors, isNotEmpty);
+        expect(await f.state.read('batch:$id'), original);
+        expect(await f.state.read('ack:$id'), isNull);
+        expect(await f.state.read('tracking:$id'), isNull);
+        expect(await f.state.entries('settlement:'), isEmpty);
+        expect(units.port.open, 0);
+        if (!governmentNext.isCompleted) {
+          governmentNext.complete();
+          await collecting;
+          expectedCollector = null;
+        }
+        if (cut == 'seal') {
+          // A later independent attempt is allowed only after the original owner
+          // ended. It replays the retained exact request, not a replacement UUID.
+          holdRaw = null;
+          controller.wake('recovery');
+          await controller.idle();
+          expect(f.server.sent, hasLength(2));
+          expect(f.server.sent.last, original);
+          expect(
+            f.server.originals,
+            hasLength(1),
+            reason: 'one server-side event effect',
+          );
+          expect((await f.state.read('receipt:$id'))!['state'], 'published');
+        }
+      },
+    );
+  }
+
+  test(
+    'Android restart installs auth after sharing assembly and sends the saved queue',
+    () async {
+      const officialAccount = 'synthetic-official';
+      const login = 'original-login-instance';
+      const dbUuid = AuthProductRestartFixture.dbUuid;
+      // The fixture's first native bind also uses the engine broker. Give it
+      // a fresh transport before starting either of its two host processes.
+      OwnershipBroker.resetEngineForTest();
+      addTearDown(OwnershipBroker.resetEngineForTest);
+      final native = await AuthProductRestartFixture.create(androidChannel: true);
+      addTearDown(native.dispose);
+      await f.store.setMeta('db_incarnation', dbUuid);
+      await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+      f.context['dataset_key'] = datasetKeyForOfficialId(officialAccount);
+      f.context['policy_version'] = '2026-09-28.1';
+      await f.bind();
+      await f.seed(1);
+      await f.observe(1, 'saved while the previous app process was alive');
+
+      final path = f.store.path;
+      final scopeRoot = f.store.creationScopeRoot;
+      await CommunityStore.closeForTest(path);
+      await native.restartHostProcess();
+      f.store = await CommunityStore.open(path: path, scopeRoot: scopeRoot);
+      expect(await f.store.db.query('source_journal'), hasLength(1));
+      expect(f.server.sent, isEmpty);
+
+      OwnershipBroker.resetEngineForTest();
+      AuthControlSharing.unbind();
+      SharingScope.resetForTest();
+      CommunityAssembly.resetForTest();
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthControlWiring.invoker = native.invoke;
+      registerM1fAuthProduct(openStore: () async => f.store);
+      final oldManifest = CommunityUploadHooks.refreshServerCompleted;
+      addTearDown(() {
+        AuthCommitFenceBindings.businessUnits = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthControlWiring.invoker = null;
+        AuthControlSharing.unbind();
+        SharingScope.resetForTest();
+        CommunityAssembly.resetForTest();
+        CommunityUploadHooks.refreshServerCompleted = oldManifest;
+        CommunityUploadController.instance.stop();
+      });
+
+      const storage = FlutterSecureStorage();
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: jsonEncode({
+          'user_id': NormalSourceFixture.owner,
+          'login_instance': login,
+          'state': 'active',
+          'access_token': 'synthetic-access',
+          'refresh_token': 'synthetic-refresh',
+          'expires_at': 4102444800,
+          'kakao_id': '901234',
+          'connected_at': DateTime.now().toUtc()
+              .subtract(const Duration(hours: 1)).toIso8601String(),
+        }),
+        CommunityGate.connectionStorageKey: jsonEncode(f.context),
+      });
+      final restored = CommunityAuthService(
+        config: testAuthConfig(),
+        storage: storage,
+        client: MockClient((_) async => throw StateError('unexpected OAuth request')),
+      );
+      final status = statusJson(
+        fingerprint: f.context['contributor_fingerprint'] as String,
+      );
+      status['consent'] = {
+        ...(status['consent'] as Map),
+        'grant_id': f.context['consent_grant_id'],
+      };
+      status['ingest'] = {
+        'contracts': [2, 3],
+        'raw_policy_version': '2026-09-28.1',
+      };
+      status['connection'] = {
+        'status': 'active',
+        'bound_to_current_session': true,
+        'connection_id': f.context['connection_id'],
+        'writer_epoch': f.context['writer_epoch'],
+      };
+      final account = FakeAccountServer(status: () => status);
+      final gate = CommunityGate(
+        auth: restored,
+        store: f.store,
+        config: testAuthConfig(),
+        accountClient: account.accountClient(),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => officialAccount,
+        checkDataOwner: ownerOk,
+      );
+      addTearDown(gate.dispose);
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+
+      final assembling = CommunityAssembly.assembleSharing(store: f.store, gate: gate);
+      CommunityUploadHooks.refreshServerCompleted = () async => true;
+      await assembling;
+
+      expect(AuthCommitFenceBindings.businessUnits, isA<M1fAuthBusinessUnits>());
+      expect(restored.state.value.phase, CommunityAccountPhase.connected);
+      expect(
+        lines.where((line) =>
+          line.contains('"event":"authInstall"') && line.contains('"code":"installed"')),
+        hasLength(1),
+      );
+      expect(lines.any((line) => line.contains('"code":"sharing_status_unavailable"')), isFalse);
+      expect((await gate.requireFresh()).canEnter, isTrue);
+      f.sharing = SharingScope.service!;
+
+      final identity = (await restored.workLogIdentity())!;
+      final result = await upload(V3AppRuntime.forTesting(
+        auth: restored,
+        identity: identity,
+        client: client,
+        api: api,
+        store: f.store,
+        sharing: f.sharing,
+        testUploadSession: () async => wire.issued(
+          overrides: {'dataset_key': f.context['dataset_key']},
+        ),
+      ));
+      expect(result['acked'], 1, reason: 'counts=$result routes=$routes');
+      expect(f.server.sent, hasLength(1));
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+    },
+    skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+        ? 'requires actual Android channel host'
+        : false,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+}

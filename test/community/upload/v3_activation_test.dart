@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -39,7 +40,7 @@ void main() {
     sqfliteFfiInit();
     SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('v3-nofallback-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi);
     await store.setContext({
@@ -68,7 +69,7 @@ void main() {
   });
 
   test('v3 decided never falls back to the legacy v2 lane', () async {
-    final uploader = CommunityUploader(
+    final uploader = CommunityUploader(sharing: AllowedSharing(),
       gate: _Gate(),
       tokens: _Tokens(),
       appMode: () async => AppMode.standalone,

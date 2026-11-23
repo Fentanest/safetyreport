@@ -72,6 +72,8 @@ void main() {
     bool initialRead = true,
     CommunityStore? store,
   }) async {
+    // 시험의 연결은 새 로그인으로 둔다(D216 묵은 세션 정리에서 제외).
+    auth.connectedAt = DateTime.now().toUtc().toIso8601String();
     final client = CommunityAccountClient(
       supabaseUrl: 'https://proj.supabase.test',
       publishableKey: 'sb_publishable_test',
@@ -318,7 +320,11 @@ void main() {
         final tmp = Directory.systemTemp.createTempSync('consent_record_');
         final dbPath = '${tmp.path}/community.db';
         final store = (await tester.runAsync(
-          () => CommunityStore.open(path: dbPath, factory: databaseFactoryFfi),
+          () => CommunityStore.open(
+            scopeRoot: '$dbPath.scope',
+            path: dbPath,
+            factory: databaseFactoryFfi,
+          ),
         ))!;
         addTearDown(() async {
           ConsentHistory.failAcceptedWritesForTest = false;

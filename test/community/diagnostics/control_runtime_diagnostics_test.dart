@@ -1,118 +1,277 @@
+// D229: actual typed v2/native host and the production worker encoder. Legacy
+// product assertions are preserved/mapped in baseline/*.reference and the team
+// migration table. Session-latch/plugin engine E2E remains a device-only check.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/community/auth/auth_commit_fence.dart' as core;
-import 'package:safetyreport/community/auth/authorized_sql.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
-import 'package:safetyreport/community/campaign/control/control_types.dart';
+import 'package:safetyreport/community/campaign/control/control_executor.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
-import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
-import 'package:safetyreport/community/campaign/slice/slice_units.dart';
-import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
-import 'package:safetyreport/community/consent_catchup.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
-import 'package:safetyreport/services/background_login_check.dart';
-import '../../support/product_unit_harness.dart';
-import '../campaign/control/control_harness.dart';
-import '../campaign/control/fake_native.dart';
+import 'package:safetyreport/services/worker_finish.dart';
+import '../../support/auth_product_host_fixture.dart';
+import '../../support/fixture_first_bind.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  late AuthProductHostFixture native;
+  late OwnershipBroker broker;
+  late Directory directory;
+  CommunityStore? store;
   final records = <Map<String, Object?>>[];
-  const worker = MethodChannel('com.fentanest.mysafetyreport/community_work');
-  const secret = '123e4567-e89b-42d3-a456-426614174000';
-  setUp(() {
+  const workerChannel = MethodChannel(
+    'com.fentanest.mysafetyreport/community_work',
+  );
+  const secret = '11111111-1111-4111-8111-111111111111';
+  final uuid = RegExp(
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',
+  );
+  void capture(String line) => records.add(
+    (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+        .cast<String, Object?>(),
+  );
+  setUp(() async {
     OwnershipBroker.resetEngineForTest();
+    broker = OwnershipBroker.engine;
+    native = await AuthProductHostFixture.createUnbound();
+    directory = await Directory.systemTemp.createTemp('typed-diag-');
     records.clear();
     RuntimeDiagnostics.enabled = true;
-    RuntimeDiagnostics.sink = (line) => records.add(
-      (jsonDecode(line.substring('SR_U2 '.length)) as Map)
-          .cast<String, Object?>(),
+    RuntimeDiagnostics.sink = capture;
+    AuthControlSharing.bind(
+      service: Object(),
+      mayQueryServer: () async => true,
+      isSharingActive: () async => true,
     );
   });
-  tearDown(() {
+  tearDown(() async {
     RuntimeDiagnostics.enabled = true;
     RuntimeDiagnostics.sink = null;
-    CampaignSliceWiring.enabled = false;
-    CampaignSliceWiring.invoker = null;
-    core.AuthCommitFenceBindings.productBootstrap = null;
-    core.AuthCommitFenceBindings.sessionTransitions = null;
-    core.AuthCommitFenceBindings.businessUnits = null;
-    ConsentCatchup.authFenceFactory = null;
-    ConsentCatchup.authSessionReader = null;
-    ConsentCatchup.standaloneAuthEntry = null;
+    AuthControlSharing.unbind();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(worker, null);
+        .setMockMethodCallHandler(workerChannel, null);
+    if (store != null) {
+      await CommunityStore.closeForTest(store!.path);
+      store = null;
+    }
+    await native.dispose();
+    await directory.delete(recursive: true);
   });
-  List<Map<String, Object?>> channelRecords() =>
-      records.where((r) => r['event'] == 'channel').toList();
-  Map<String, Object?> ready() => {
-    'code': 'Ready',
-    'grant': false,
-    'replayed': false,
-    'health': 'Ready',
-    'boundDbUuid': secret,
-    'ledgerEpoch': 'ledger-canary',
-    'processEpoch': 'process-canary',
-    'engineId': 'engine-canary',
-    'lastRecovery': {'participants': 7, 'permits': 3, 'barriers': 1},
-  };
+  List<Map<String, Object?>> wire({
+    String? method,
+    String channel = 'campaign_control_v2',
+  }) => records
+      .where(
+        (r) =>
+            r['event'] == 'channel' &&
+            r['channel'] == channel &&
+            (method == null || r['method'] == method),
+      )
+      .toList();
+  void correlated(List<Map<String, Object?>> rows) {
+    final groups = <int, List<Map<String, Object?>>>{};
+    for (final row in rows) {
+      expect(row['call'], isA<int>());
+      groups.putIfAbsent(row['call'] as int, () => []).add(row);
+    }
+    expect(groups, isNotEmpty);
+    for (final attempt in groups.values) {
+      expect(attempt, hasLength(2));
+      expect(attempt.first['stage'], 'call');
+      expect(attempt.last['stage'], anyOf('reply', 'error'));
+      expect(attempt.first['method'], attempt.last['method']);
+      expect(attempt.first['channel'], attempt.last['channel']);
+    }
+  }
+
+  void masked() {
+    final text = jsonEncode(records);
+    expect(
+      uuid.hasMatch(text),
+      isFalse,
+      reason: 'only hashed refs, never raw resource/session/account UUIDs',
+    );
+    for (final forbidden in [
+      'token-canary',
+      '/data/user/0/secret',
+      'capability',
+      'intentNonce',
+      'sessionId',
+      'ownerId',
+      'account_id',
+      'report_id',
+      'lease_id',
+    ]) {
+      expect(text, isNot(contains(forbidden)));
+    }
+  }
+
+  Future<void> bootstrap({
+    Completer<void>? entered,
+    Completer<void>? release,
+  }) async {
+    final result = await AuthControlBootstrap(
+      firstBind: FixtureFirstBind(),
+      client: native.client,
+      newId: controlV2NewNonce,
+      bootstrapDb: () async {
+        entered?.complete();
+        if (release != null) await release.future;
+        sqfliteFfiInit();
+        store = await CommunityStore.open(scopeRoot: '${'${directory.path}/community.db'}.scope',
+          path: '${directory.path}/community.db',
+          factory: databaseFactoryFfi,
+        );
+        await store!.setMeta('db_incarnation', AuthProductHostFixture.dbUuid);
+        await store!.db.execute(AuthCommitFence.schema);
+        await store!.db.execute('CREATE TABLE probe(value TEXT)');
+        await store!.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': AuthProductHostFixture.dbUuid,
+          'auth_generation': 1,
+          'phase': 'stable',
+          'owner_id': 'A',
+          'login_instance': 'A-1',
+        });
+        return AuthProductHostFixture.dbUuid;
+      },
+    ).run(endCapabilityOnFailure: true);
+    expect(result.status, ControlBootstrapStatus.ran);
+  }
 
   test(
-    'client status exposes native lastRecovery observation with masked identity',
+    'actual typed status records one pair and never invents unsupported recovery counts',
     () async {
-      final c = CampaignControlClient(
-        (_, _) async => ready(),
-        newRequestId: () => secret,
+      final reply = await native.client.status();
+      correlated(wire());
+      expect(wire().map((r) => r['stage']), ['call', 'reply']);
+      final observed = records.singleWhere((r) => r['event'] == 'nativeState');
+      expect(observed['ledger_ref'], matches(r'^h:[0-9a-f]{16}$'));
+      expect(observed.containsKey('participants'), isFalse);
+      expect(
+        jsonEncode(records),
+        isNot(contains(reply.data['producerCapability'])),
       );
-      final r = await c.status();
-      expect(r.code, 'Ready');
-      final rows = channelRecords();
-      expect(rows.map((r) => r['stage']), ['call', 'reply']);
-      expect(rows.first['call'], rows.last['call']);
-      final snapshot = records.singleWhere((r) => r['event'] == 'nativeState');
-      expect(snapshot['participants'], 7);
-      expect(snapshot['permits'], 3);
-      expect(snapshot['barriers'], 1);
-      expect(snapshot['db_ref'], matches(r'^h:[0-9a-f]{16}$'));
-      expect(jsonEncode(records), isNot(contains(secret)));
-      expect(jsonEncode(records), isNot(contains('ledger-canary')));
+      masked();
+    },
+  );
+  test(
+    'D124 auth install reserve uses original caller trigger and one unit per run',
+    () async {
+      await bootstrap();
+      final reserves = <Map<String, Object?>>[];
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthControlWiring.invoker = native.invoke;
+      native.beforeCall = (method, args) {
+        if (method == 'stageRequest' &&
+            (args['command'] as Map)['businessMethod'] == 'reserveUnit') {
+          reserves.add(
+            Map.of(
+              records.lastWhere(
+                (r) => r['method'] == method && r['stage'] == 'call',
+              ),
+            ),
+          );
+        }
+      };
+      registerM1fAuthProduct(openStore: () async => store);
+      try {
+        await AuthProductLifecycle.ensureInstalled();
+        expect(AuthCommitFenceBindings.sessionTransitions, isNotNull);
+        expect(
+          reserves,
+          hasLength(2),
+        ); // source verification then actual install
+        final runs = <int, int>{};
+        for (final reserve in reserves) {
+          expect(reserve['caller'], 'auth_business');
+          expect(
+            reserve['run'],
+            isA<int>().having((n) => n, 'positive', greaterThan(0)),
+          );
+          final run = reserve['run'] as int;
+          runs[run] = (runs[run] ?? 0) + 1;
+        }
+        expect(runs.values, everyElement(1));
+        expect(reserves.where((r) => r['trigger'] == 'install'), hasLength(1));
+        expect(reserves.where((r) => r['trigger'] == 'other'), hasLength(1));
+        correlated(wire());
+        masked();
+      } finally {
+        native.beforeCall = null;
+        AuthControlWiring.invoker = null;
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+      }
     },
   );
 
   test(
-    'concurrent channel calls have distinct IDs; reply order is observed not assumed',
+    'legacy optional recovery DTO keeps its masked counts without changing the wire schema',
+    () {
+      RuntimeDiagnostics.nativeSnapshot({
+        'health': 'Ready',
+        'boundDbUuid': secret,
+        'ledgerEpoch': secret,
+        'processEpoch': secret,
+        'engineId': secret,
+        'lastRecovery': {'participants': 7, 'permits': 3, 'barriers': 1},
+      });
+      final observation = records.single;
+      expect(
+        (
+          observation['participants'],
+          observation['permits'],
+          observation['barriers'],
+        ),
+        (7, 3, 1),
+      );
+      masked();
+    },
+  );
+  test(
+    'concurrent real replies retain different call IDs and observed completion order',
     () async {
-      final entered = Completer<void>(), release = Completer<void>();
-      final c = CampaignControlClient((method, _) async {
-        if (method == 'status') {
-          entered.complete();
+      final first = Completer<void>(), release = Completer<void>();
+      var calls = 0;
+      final client = CampaignControlClient((method, args) async {
+        final index = calls++;
+        final result = await native.host.invoke(method, args);
+        if (index == 0) {
+          first.complete();
           await release.future;
         }
-        return ready();
-      }, newRequestId: () => secret);
-      final a = c.status();
-      await entered.future.timeout(const Duration(seconds: 10));
+        return result;
+      }, newRequestId: controlV2NewNonce);
+      final pending = client.status();
+      await first.future;
       try {
-        await c.processIncarnation();
+        await client.status();
       } finally {
         release.complete();
       }
-      await a;
-      final rows = channelRecords();
-      expect(rows.map((r) => '${r['method']}.${r['stage']}'), [
-        'status.call',
-        'processIncarnation.call',
-        'processIncarnation.reply',
-        'status.reply',
-      ]);
+      await pending;
+      final rows = wire();
+      expect(rows.map((r) => r['stage']), ['call', 'call', 'reply', 'reply']);
       expect(rows[0]['call'], rows[3]['call']);
       expect(rows[1]['call'], rows[2]['call']);
       expect(rows[0]['call'], isNot(rows[1]['call']));
+      correlated(rows);
+      masked();
     },
   );
-
   for (final code in [
     'Invalid',
     'Unsupported',
@@ -127,355 +286,402 @@ void main() {
     secret,
   ]) {
     test(
-      'channel failure $code preserves typed error; never prints message/details',
+      'typed channel error $code preserves its code and masks all message/details',
       () async {
-        final c = CampaignControlClient(
-          (_, _) async => throw PlatformException(
-            code: code,
-            message: 'token-canary /data/user/0/secret',
-            details: secret,
-          ),
-          newRequestId: () => secret,
+        native.beforeCall = (_, _) => throw PlatformException(
+          code: code,
+          message: 'token-canary /data/user/0/secret',
+          details: secret,
         );
         await expectLater(
-          c.processIncarnation(),
+          native.client.status(),
           throwsA(isA<ControlError>().having((e) => e.code, 'code', code)),
         );
-        expect(channelRecords().map((r) => r['stage']), ['call', 'error']);
-        expect(records.last['code'], code == secret ? 'other' : code);
-        expect(records.last['error'], 'platform');
-        expect(jsonEncode(records), isNot(contains(secret)));
-        expect(jsonEncode(records), isNot(contains('token-canary')));
-        expect(jsonEncode(records), isNot(contains('/data/')));
+        final rows = wire();
+        expect(rows.map((r) => r['stage']), ['call', 'error']);
+        expect(rows.last['code'], code == secret ? 'other' : code);
+        correlated(rows);
+        masked();
       },
     );
   }
-
   test(
-    'bootstrap reports local UUID only after actual I/O; accepted result is separate',
+    'bootstrap local observation follows actual I/O and native verification is separate',
     () async {
-      final h = await CH.createUnbound();
-      addTearDown(h.dispose);
-      final c = CampaignControlClient(
-        FakeNative(h).invoke,
-        newRequestId: h.req,
-      );
       final entered = Completer<void>(), release = Completer<void>();
-      final future = CampaignSliceRunner(
-        client: c,
-        units: const [],
-        dbUuid: () async => secret,
-        wallMs: () => h.wall,
-        newId: h.req,
-        bootstrapDb: () async {
-          entered.complete();
-          await release.future;
-          return secret;
-        },
-      ).runBootstrap();
-      await entered.future.timeout(const Duration(seconds: 10));
+      final pending = bootstrap(entered: entered, release: release);
+      await entered.future;
       try {
         expect(records.where((r) => r['code'] == 'db_local_verified'), isEmpty);
         expect(records.where((r) => r['code'] == 'BootstrapReady'), isEmpty);
       } finally {
         release.complete();
       }
-      expect((await future).reason, 'BootstrapReady');
+      await pending;
       expect(
         records.where((r) => r['event'] == 'bootstrap').map((r) => r['code']),
         [null, 'db_local_verified', 'Ready', 'BootstrapReady'],
       );
-      expect(jsonEncode(records), isNot(contains(secret)));
+      correlated(wire());
+      masked();
     },
   );
-
-  Future<ProductUnitHarness> product() async {
-    final h = ProductUnitHarness();
-    await h.open(
-      owner: secret,
-      context: {
-        'contributor_fingerprint': 'fp',
-        'dataset_key': 'dataset',
-        'connection_id': 'connection',
-        'consent_grant_id': 'grant',
-        'writer_epoch': 1,
-      },
-    );
-    addTearDown(h.close);
-    return h;
-  }
-
-  CampaignSliceRunner runner(ProductUnitHarness h, List<SliceUnit> units) =>
-      CampaignSliceRunner(
-        client: h.client,
-        units: units,
-        dbUuid: () async => 'dbA',
-        localDbUuid: () => h.store.meta('db_incarnation'),
-        authFence: h.auth.authority,
-        sessionReader: h.auth.reader,
-        wallMs: () => h.native.wall,
-        newId: h.native.req,
-      );
-  ClosureUnit unit(
-    ProductUnitHarness h,
-    String name, {
-    bool gate = true,
-    UnitResultKind kind = UnitResultKind.progress,
-    Future<void>? child,
-    Completer<void>? bodyEntered,
-  }) => ClosureUnit(
-    name: name,
-    gateFn: (_) async => gate,
-    dueFn: (_) async => const OwnerDue.noWake(),
-    runFn: (ctx, _, children) async {
-      await ctx.writeRunner!<bool>((tx, wc) async {
-        await UnitAuthSession.current!.requireInTx(tx, wc);
-        await tx.insert('probe', {'k': name, 'v': '1'});
-        return true;
-      });
-      if (child != null) children.add(child);
-      bodyEntered?.complete();
-      return UnitRunResult(kind);
-    },
-  );
-
   for (final mode in ['enabled', 'disabled', 'throwing-sink']) {
     test(
-      'six actual core writers and End/outcome behavior is unchanged: $mode',
+      'actual normal SQL/End is invariant under diagnostics $mode',
       () async {
-        final h = await product();
+        await bootstrap();
+        records.clear();
         RuntimeDiagnostics.enabled = mode != 'disabled';
         if (mode == 'throwing-sink') {
           RuntimeDiagnostics.sink = (_) => throw StateError('log full');
         }
-        final result = await runner(h, [
-          for (var i = 0; i < CampaignSliceRunner.order.length; i++)
-            unit(
-              h,
-              CampaignSliceRunner.order[i],
-              kind: UnitResultKind.values[i % UnitResultKind.values.length],
-            ),
-        ]).runSlice('diagnostic-test');
-        expect(result.status, SliceStatus.ran);
-        expect(
-          await h.auth.base.keys,
-          unorderedEquals(CampaignSliceRunner.order),
-        );
-        expect(await h.native.count('permit', where: "state!='closed'"), 0);
-        expect(await h.native.count('participant', where: "state!='ended'"), 0);
-        if (mode == 'enabled') {
-          for (final name in CampaignSliceRunner.order) {
-            final rows = records
-                .where((r) => r['event'] == 'unit' && r['unit'] == name)
-                .toList();
-            expect(rows.map((r) => r['stage']), [
-              'entered',
-              'bodyStart',
-              'bodyResult',
-              'ended',
-            ]);
-            final index = CampaignSliceRunner.order.indexOf(name);
-            expect(
-              rows.last['code'],
-              UnitResultKind.values[index % UnitResultKind.values.length].name,
-            );
-            expect(rows.map((r) => r['parent_ref']).toSet(), hasLength(1));
-            expect(rows.map((r) => r['handle_ref']).toSet(), hasLength(1));
-            final handle = rows.first['handle_ref'];
-            final closed = records.indexWhere(
-              (r) =>
-                  r['event'] == 'owner' &&
-                  r['stage'] == 'ended' &&
-                  r['handle_ref'] == handle,
-            );
-            expect(closed, greaterThanOrEqualTo(0));
-            expect(records.indexOf(rows.last), greaterThan(closed));
-          }
-          expect(
-            records
-                .where((r) => r['event'] == 'unit')
-                .map((r) => r['parent_ref'])
-                .toSet(),
-            hasLength(1),
+        await M1fAuthBusinessUnits(
+          client: native.client,
+          newId: controlV2NewNonce,
+        ).withUnit(AuthProductHostFixture.dbUuid, (execution) async {
+          final fence = AuthCommitFence(
+            store: store!,
+            dbUuid: AuthProductHostFixture.dbUuid,
           );
-          expect(jsonEncode(records), isNot(contains(secret)));
+          final ticket = await fence.captureTicket(
+            readSession: () async => const ExternalAuthSession(
+              ownerId: 'A',
+              loginInstance: 'A-1',
+              usable: true,
+            ),
+            execution: execution,
+          );
+          await fence.withAuthWrite(
+            ticket: ticket,
+            action: (tx, _) => tx.insert('probe', {'value': 'kept'}),
+          );
+        });
+        expect(await store!.db.query('probe'), [
+          {'value': 'kept'},
+        ]);
+        final rows =
+            (await native.host.command({'op': 'snapshot'}))['rows'] as Map;
+        expect(rows['participant'], 0);
+        expect(rows['permit'], 0);
+        if (mode == 'enabled') {
+          final child = records
+              .where((r) => r['event'] == 'unit' && r.containsKey('parent_ref'))
+              .toList();
+          expect(child.map((r) => r['stage']), [
+            'entered',
+            'bodyStart',
+            'bodyResult',
+            'ended',
+          ]);
+          final handle = child.first['handle_ref'];
+          final ownerEnd = records.indexWhere(
+            (r) =>
+                r['event'] == 'owner' &&
+                r['stage'] == 'ended' &&
+                r['handle_ref'] == handle,
+          );
+          expect(ownerEnd, greaterThanOrEqualTo(0));
+          expect(records.indexOf(child.last), greaterThan(ownerEnd));
+          correlated(wire());
+          masked();
         } else {
           expect(records, isEmpty);
         }
       },
     );
   }
-
-  test('gate Skip is distinct from body execution and actual End', () async {
-    final h = await product();
-    expect(
-      (await runner(h, [unit(h, 'U-N', gate: false)]).runSlice('skip')).status,
-      SliceStatus.ran,
-    );
-    final rows = records.where((r) => r['event'] == 'unit').toList();
-    expect(rows.map((r) => r['stage']), ['entered', 'skipped', 'ended']);
-    expect(rows[1]['code'], 'gate_closed');
-    expect(await h.auth.base.keys, isEmpty);
-  });
-
   test(
-    'body result is not actual End while an original child remains open',
+    'sharing policy skip is distinct from body execution and actual End',
     () async {
-      final h = await product();
-      final entered = Completer<void>(), release = Completer<void>();
-      final future = runner(h, [
-        unit(h, 'U-M2', child: release.future, bodyEntered: entered),
-      ]).runSlice('join');
-      await entered.future.timeout(const Duration(seconds: 10));
-      try {
-        expect(
-          records.where((r) => r['event'] == 'unit' && r['stage'] == 'ended'),
-          isEmpty,
-        );
-        expect(
-          await h.native.count(
-            'participant',
-            where: "unit='U-M2' AND state='running'",
-          ),
-          1,
-        );
-      } finally {
-        release.complete();
-      }
-      expect((await future).status, SliceStatus.ran);
+      AuthControlSharing.bind(
+        service: Object(),
+        mayQueryServer: () async => true,
+        isSharingActive: () async => false,
+      );
+      await expectLater(
+        M1fAuthBusinessUnits(
+          client: native.client,
+          newId: controlV2NewNonce,
+        ).withUnit(
+          AuthProductHostFixture.dbUuid,
+          (_) async => fail('denied body'),
+        ),
+        throwsA(isA<AuthFenceWait>()),
+      );
+      expect(records.map((r) => r['stage']), ['skipped']);
+      expect(records.single['code'], 'gate_closed');
       expect(
-        records.where((r) => r['event'] == 'unit' && r['stage'] == 'ended'),
-        hasLength(1),
+        File('${native.host.directory.path}/android-control.db').existsSync(),
+        isFalse,
       );
     },
   );
-
-  test(
-    'uncertain native End is pending, never a false ended marker; original cleanup can confirm',
-    () async {
-      final h = await product();
-      final native = FakeNative(h.native);
-      var failEnd = true;
-      h.client = CampaignControlClient((method, args) async {
-        if (method == 'end' && failEnd) {
-          throw PlatformException(code: 'StorageWait', message: secret);
-        }
-        return native.invoke(method, args);
-      }, newRequestId: h.native.req);
-      try {
-        final result = await runner(h, [
-          unit(h, 'U-M2'),
-        ]).runSlice('pending-end');
-        expect(result.reason, 'cleanup_pending');
-        final entered = records.singleWhere(
-          (r) => r['event'] == 'unit' && r['stage'] == 'entered',
-        );
-        final handle = entered['handle_ref'];
-        expect(
-          records.where(
-            (r) =>
-                r['event'] == 'owner' &&
-                r['stage'] == 'cleanupPending' &&
-                r['handle_ref'] == handle,
-          ),
-          isNotEmpty,
-        );
-        expect(
-          records.where(
-            (r) => r['stage'] == 'ended' && r['handle_ref'] == handle,
-          ),
-          isEmpty,
-        );
-        expect(OwnershipBroker.engine.pendingCleanups, isNotEmpty);
-      } finally {
-        failEnd = false;
-        await OwnershipBroker.engine.retryPendingCleanups();
-        await OwnershipBroker.engine.retryPendingCleanups();
+  test('body result cannot log End while its original child is open', () async {
+    await bootstrap();
+    records.clear();
+    final bodyResult = Completer<void>(), release = Completer<void>();
+    RuntimeDiagnostics.sink = (line) {
+      capture(line);
+      final r = records.last;
+      if (r['event'] == 'unit' &&
+          r['stage'] == 'bodyResult' &&
+          r.containsKey('parent_ref') &&
+          !bodyResult.isCompleted) {
+        bodyResult.complete();
       }
-      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+    };
+    final executor = ControlExecutor(
+      control: native.client,
+      newRequestId: controlV2NewNonce,
+    );
+    final pending = executor.withDriver<String>(
+      dbUuid: AuthProductHostFixture.dbUuid,
+      body: (driver, _) async {
+        final child = await executor.withUnit<String>(
+          unit: 'U-C.local',
+          dbUuid: AuthProductHostFixture.dbUuid,
+          scope: null,
+          parent: driver.handle,
+          body: (_, children) async {
+            children.add(release.future);
+            return 'kept';
+          },
+        );
+        return child.value!;
+      },
+    );
+    await bodyResult.future.timeout(const Duration(seconds: 10));
+    try {
+      expect(records.where((r) => r['stage'] == 'ended'), isEmpty);
       expect(
-        records.where((r) => r['event'] == 'owner' && r['stage'] == 'ended'),
+        ((await native.host.command({'op': 'snapshot'}))['rows']
+            as Map)['participant'],
+        2,
+      );
+    } finally {
+      release.complete();
+    }
+    expect((await pending).value, 'kept');
+    expect(
+      records.where(
+        (r) =>
+            r['event'] == 'unit' &&
+            r['stage'] == 'ended' &&
+            r.containsKey('parent_ref'),
+      ),
+      hasLength(1),
+    );
+    correlated(wire());
+    masked();
+  });
+  test(
+    'uncertain actual native End stays pending, original cleanup alone logs End',
+    () async {
+      await bootstrap();
+      records.clear();
+      var failEnd = true;
+      final nonces = <String>{};
+      native.beforeCall = (method, args) {
+        if (method == 'stageRequest' &&
+            (args['command'] as Map)['businessMethod'] == 'end') {
+          nonces.add((args['ticket'] as Map)['intentNonce'] as String);
+          if (failEnd) {
+            throw PlatformException(
+              code: 'StorageWait',
+              message: secret,
+              details: {
+                'code': 'StorageWait',
+                'accepted': false,
+                'retryable': true,
+              },
+            );
+          }
+        }
+      };
+      final executor = ControlExecutor(
+        control: native.client,
+        newRequestId: controlV2NewNonce,
+      );
+      await expectLater(
+        executor.withDriver<void>(
+          dbUuid: AuthProductHostFixture.dbUuid,
+          body: (driver, _) async {
+            await executor.withUnit<void>(
+              unit: 'U-C.local',
+              dbUuid: AuthProductHostFixture.dbUuid,
+              scope: null,
+              parent: driver.handle,
+              body: (_, children) async {},
+            );
+          },
+        ),
+        throwsA(isA<UnitCleanupPending>()),
+      );
+      expect(broker.pendingCleanups, isNotEmpty);
+      expect(records.where((r) => r['stage'] == 'ended'), isEmpty);
+      expect(
+        records.where(
+          (r) => r['event'] == 'owner' && r['stage'] == 'cleanupPending',
+        ),
         isNotEmpty,
       );
-      expect(await h.native.count('participant', where: "state!='ended'"), 0);
+      failEnd = false;
+      await broker.retryPendingCleanups();
+      expect(broker.pendingCleanups, isEmpty);
+      expect(
+        nonces,
+        hasLength(1),
+        reason: 'only the original end intent resumes',
+      );
+      expect(
+        records.where((r) => r['event'] == 'owner' && r['stage'] == 'ended'),
+        hasLength(2),
+      );
+      expect(
+        ((await native.host.command({'op': 'snapshot'}))['rows']
+            as Map)['participant'],
+        0,
+      );
+      correlated(wire());
+      masked();
     },
   );
-
-  test(
-    'actual Worker ready/control evaluation/finish order uses two channel labels',
-    () async {
-      final h = await CH.create();
-      addTearDown(h.dispose);
-      CampaignSliceWiring.enabled = true;
-      CampaignSliceWiring.invoker = FakeNative(h).invoke;
-      final methods = <String>[];
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(worker, (call) async {
-            methods.add(call.method);
-            if (call.method == 'ready') {
-              return {'task': communityCampaignWakeTaskName};
-            }
-            return null;
+  Future<WorkerSession> worker({bool failFinish = false}) async {
+    await native.host.command({
+      'op': 'new_session',
+      'kind': 'worker',
+      'task': 'community-upload-wake-v3',
+    });
+    final ready = await native.host.command({'op': 'worker.ready'});
+    broker.observeWorkerReady(ready);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(workerChannel, (call) async {
+          if (failFinish && call.method == 'finish') {
+            throw PlatformException(code: 'StorageWait', message: secret);
+          }
+          final reply = await native.host.command({
+            'op': 'worker.${call.method}',
+            if (call.arguments != null) 'args': call.arguments,
           });
-      await runFixedCommunityBackground(); // legacy evaluation branch: no DB or unit body.
-      expect(methods, ['ready', 'finish']);
-      final rows = channelRecords();
-      expect(rows.first['channel'], 'community_work');
-      expect(rows.first['method'], 'ready');
-      expect(rows.last['channel'], 'community_work');
-      expect(rows.last['method'], 'finish');
-      expect(rows.last['stage'], 'reply');
+          if (reply.containsKey('accepted')) {
+            throw PlatformException(
+              code: reply['code'] as String,
+              details: reply,
+            );
+          }
+          return reply;
+        });
+    return broker.bindWorkerSession(WorkerMode.legacy)!;
+  }
+
+  test(
+    'production worker ready/finish each have one correlated pair and no control get',
+    () async {
+      final session = await worker();
+      records.clear();
       expect(
-        rows.any(
-          (r) =>
-              r['channel'] == 'campaign_control_v1' &&
-              r['method'] == 'requestEvaluation',
+        await sendWorkerFinish(
+          workerChannel,
+          session,
+          const OwnedDispatchOutcome('not_eligible'),
         ),
-        isTrue,
+        OwnedWorkerFinishState.sent,
       );
-      expect(rows.where((r) => r['method'] == 'ready').map((r) => r['stage']), [
-        'call',
-        'reply',
+      final rows = wire(channel: 'community_work');
+      expect(rows.map((r) => '${r['method']}.${r['stage']}'), [
+        'ready.call',
+        'ready.reply',
+        'finish.call',
+        'finish.reply',
       ]);
+      correlated(rows);
+      masked();
       expect(
-        rows.where((r) => r['method'] == 'finish').map((r) => r['stage']),
-        ['call', 'reply'],
+        File('${native.host.directory.path}/android-control.db').existsSync(),
+        isFalse,
       );
     },
   );
-
   test(
-    'Worker ready failure keeps no-finish behavior and logs only safe code',
+    'failed worker ready has one safe error and never yields a completion',
     () async {
-      final methods = <String>[];
+      final calls = <String>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(worker, (call) async {
-            methods.add(call.method);
+          .setMockMethodCallHandler(workerChannel, (call) async {
+            calls.add(call.method);
             throw PlatformException(code: 'Unavailable', message: secret);
           });
-      await runFixedCommunityBackground();
-      expect(methods, ['ready']);
-      expect(records.map((r) => r['stage']), ['call', 'error']);
-      expect(records.last['code'], 'Unavailable');
-      expect(jsonEncode(records), isNot(contains(secret)));
+      await expectLater(
+        readWorkerReady(workerChannel),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(calls, ['ready']);
+      expect(broker.pendingWorkerFinish, isNull);
+      correlated(wire(channel: 'community_work'));
+      masked();
     },
   );
-
   test(
-    'bootstrap finish StorageWait keeps original acknowledgement semantics',
+    'worker StorageWait preserves pending; no false finished acknowledgement',
     () async {
-      final broker = OwnershipBroker.engine;
-      final session = broker.bindWorkerSession(WorkerMode.bootstrap)!
-        ..bootstrapEmptyScope = true;
-      final proof = broker.completionProof(session)!;
+      final session = await worker(failFinish: true);
+      records.clear();
+      expect(
+        await sendWorkerFinish(
+          workerChannel,
+          session,
+          const OwnedDispatchOutcome('deferred'),
+        ),
+        OwnedWorkerFinishState.pending,
+      );
+      expect(session.finishSent, isFalse);
+      expect(session.finishPhase, isNot(WorkerFinishPhase.finished));
+      final rows = wire(method: 'finish', channel: 'community_work');
+      expect(rows.where((r) => r['stage'] == 'error'), hasLength(3));
+      correlated(rows);
+      masked();
+    },
+  );
+  test(
+    'local observations cause no platform queue or diagnostics HTTP side effect',
+    () {
+      var platformCalls = 0;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(worker, (_) async {
-            throw PlatformException(code: 'StorageWait', message: secret);
-          });
-      await sendWorkerFinish(worker, session, OwnedTerminal('deferred', proof));
-      expect(session.finishPhase, WorkerFinishPhase.finished);
-      expect(records.map((r) => r['stage']), ['call', 'error']);
-      expect(records.last['code'], 'StorageWait');
+          .setMockMethodCallHandler(
+            const MethodChannel('com.fentanest.mysafetyreport/attestation'),
+            (_) async {
+              platformCalls++;
+              throw StateError('unexpected native work-log/queue');
+            },
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('com.fentanest.mysafetyreport/attestation'),
+              null,
+            ),
+      );
+      var httpClients = 0;
+      HttpOverrides.runZoned(
+        () {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.call,
+            channel: RuntimeDiagChannel.campaignControlV2,
+            method: 'stageRequest',
+            call: 1,
+          );
+        },
+        createHttpClient: (_) {
+          httpClients++;
+          throw StateError('unexpected runtime diagnostic HTTP');
+        },
+      );
+      expect(httpClients, 0);
+      expect(platformCalls, 0);
+      expect(records, hasLength(1));
+      masked();
     },
   );
 }

@@ -1,4 +1,12 @@
 import 'official_ios_failure.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import '../community/sharing/sharing_status.dart';
+import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../community/diagnostics/runtime_diagnostics.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
+import 'file_storage.dart' show DatabaseStorageBusy;
+import 'db_failure.dart';
+import '../community/capture/local_capture_draft.dart';
 import 'server_error_message.dart';
 import 'dart:async';
 import 'dart:io';
@@ -11,6 +19,7 @@ import 'db_optimize.dart';
 import 'db_optimize_state.dart';
 import 'duplicate_projection_service.dart';
 import 'local_db_service.dart';
+import 'maintenance_service.dart';
 import 'official_api_error.dart';
 import 'network_request_exception.dart';
 import 'standalone_api_service.dart';
@@ -212,8 +221,9 @@ class SingleSyncSummary {
 class StandaloneAutoSyncService {
   // 한두 건의 항목 오류는 넘기되, 전체 장애 때 큐 전체에 요청을 보내지 않는다.
   static const _maxConsecutiveItemFailures = 3;
-  static bool _running = false;
-  static bool get isRunning => _running;
+  static final _running = ValueNotifier(false);
+  static bool get isRunning => _running.value;
+  static ValueListenable<bool> get runningListenable => _running;
 
   /// Pending 큐 read — `StandalonePendingQueueStore.read` 의 호환 alias.
   /// 외부 호출자가 줄어들면 제거 예정.
@@ -299,8 +309,13 @@ class StandaloneAutoSyncService {
   /// 이미 돌고 있으면 그 drain 이 넘겨받는다: 다음 항목으로 이것을 먼저 꺼내고, 그 전에 끝나면 끝난 뒤 한 번 더
   /// 확인한다(검수 fold209-7060def4 — 예전에는 바쁘면 그냥 false 로 끝나 선택이 사라졌다). 차례가 끝내 오지 않은
   /// 신고는 [SingleSyncOutcome.notReached] 로 남긴다.
+  ///
+  /// [sharing]은 수집 판정(D235)이다 — 호출부가 반드시 정한다. 그 isolate의 판정
+  /// (`collectionCaptureJudge`)을 넘기고, null은 "판정 없음"(개인만 저장, 공유 재시도
+  /// 의도 보존)이다. 연동 안 함과 다르다.
   static Future<bool> drainIfPending({
     bool backgroundWorker = false,
+    required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
     Set<String> prefer = const {},
   }) async {
@@ -314,6 +329,7 @@ class StandaloneAutoSyncService {
     try {
       started = await _admittedDrain(
         backgroundWorker: backgroundWorker,
+        sharing: sharing,
         validateScope: validateScope,
       );
       // Requests that arrived while this drain was busy and did not get their turn: check them now, once.
@@ -325,6 +341,7 @@ class StandaloneAutoSyncService {
           _requested.isNotEmpty) {
         await _admittedDrain(
           backgroundWorker: backgroundWorker,
+          sharing: sharing,
           validateScope: validateScope,
         );
       }
@@ -347,6 +364,7 @@ class StandaloneAutoSyncService {
 
   static Future<bool> _admittedDrain({
     required bool backgroundWorker,
+    required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
   }) async {
     SyncEngine.wireOfficialApiHooks();
@@ -356,15 +374,22 @@ class StandaloneAutoSyncService {
     // 알림 대기열 자체는 기존 영속 큐가 맡는다. 소유권을 잡기 전에 판단해 큐를 막지 않는다.
     if (DbOptimize.blocksSync || await DbOptimize.isProcessingPersisted()) {
       SyncEngine.emitLog(DbOptimizeState.deferLogLine);
-      DbOptimize.drainStarter ??= StandaloneAutoSyncService.runDeferredDrain;
+      DbOptimize.drainStarter = () =>
+          StandaloneAutoSyncService.runDeferredDrain(sharing: sharing);
       await DbOptimize.markDrainDeferred();
       return false;
     }
     var started = false;
     try {
-      started = await SyncOperationAdmission.run(
+      started = await SyncOperationAdmission.runPersonal(
         () => LocalDbService.runBackgroundWork(
-          () => _drainIfPending(backgroundWorker: backgroundWorker),
+          () => SyncEngine.withCollectionUploadPump(
+            () => _drainIfPending(
+              backgroundWorker: backgroundWorker,
+              sharing: sharing,
+            ),
+            sharing: sharing,
+          ),
         ),
         false,
         openStore: SyncEngine.openCommunityStoreForTest,
@@ -378,9 +403,15 @@ class StandaloneAutoSyncService {
         SyncEngine.emitOfficialFailure(error);
         return false;
       }
-      SyncEngine.emitLog(
-        '휴대폰 저장소를 확인하지 못해 개별 동기화를 시작하지 않았어요. 대기 중인 신고는 그대로 남아 있어요.',
+      // Closed labels only: exception text can contain account IDs, paths or
+      // SQL. The original type family and known cause remain diagnosable.
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: _startFailureCode(error),
+        error: error,
       );
+      SyncEngine.emitLog(_startFailureMessage(error));
       try {
         await DbOptimize.notifySyncFinished();
       } catch (_) {}
@@ -392,7 +423,7 @@ class StandaloneAutoSyncService {
     // 재확인한다(재진입 가드 유지 — 이중 시작 금지).
     try {
       if (started) {
-        await DbOptimize.notifySyncSucceeded();
+        await DbOptimize.notifySyncSucceeded(sharing: sharing);
       } else {
         await DbOptimize.notifySyncFinished();
       }
@@ -400,21 +431,74 @@ class StandaloneAutoSyncService {
     return started;
   }
 
-  /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
-  static Future<bool> runDeferredDrain() async {
-    if (!await DbOptimize.isDrainDeferred()) return true;
-    return drainIfPending();
+  static String _startFailureCode(Object error) {
+    if (error is DatabaseException ||
+        error is FileSystemException ||
+        error is DatabaseStorageBusy) {
+      final kind = classifyDbFailure(error);
+      return kind == DbFailureKind.inUse || kind == DbFailureKind.locked
+          ? 'StorageWait'
+          : 'store_unavailable';
+    }
+    if (error is CaptureStoreUnavailable &&
+        const {
+          'local_capture_scope_unavailable',
+          'local_capture_origin_unavailable',
+        }.contains(error.message)) {
+      return 'preparation_unverified';
+    }
+    if (error is AuthFenceWait &&
+        const {
+          'auth_session_mismatch',
+          'transition_pending',
+          'preparation_unverified',
+          'store_unavailable',
+          'StorageWait',
+          'CapacityWait',
+        }.contains(error.code)) {
+      return error.code;
+    }
+    return 'unavailable';
   }
 
-  static Future<bool> _drainIfPending({bool backgroundWorker = false}) async {
+  static String _startFailureMessage(Object error) {
+    const retained = '대기 중인 신고는 그대로 남아 있어요.';
+    if (error is DatabaseException ||
+        error is FileSystemException ||
+        error is DatabaseStorageBusy) {
+      return switch (classifyDbFailure(error)) {
+        DbFailureKind.storageFull =>
+          '휴대폰 저장공간이 부족해 개별 확인을 시작하지 못했어요. 공간을 비운 뒤 다시 시도해 주세요. $retained',
+        DbFailureKind.inUse || DbFailureKind.locked =>
+          '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. $retained',
+        DbFailureKind.other =>
+          '${plainDbFailureCause(error)} 개별 확인을 시작하지 않았어요. 다시 시도해 주세요. $retained',
+      };
+    }
+    return '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. $retained';
+  }
+
+  /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
+  static Future<bool> runDeferredDrain({
+    required LocalCaptureJudge sharing,
+  }) async {
+    if (!await DbOptimize.isDrainDeferred()) return true;
+    return drainIfPending(sharing: sharing);
+  }
+
+  static Future<bool> _drainIfPending({
+    bool backgroundWorker = false,
+    required LocalCaptureJudge sharing,
+  }) async {
     final deadline = DateTime.now().add(const Duration(minutes: 6));
-    if (_running || SyncEngine.isRunning) return false;
+    if (isRunning || SyncEngine.isRunning) return false;
     // DB 최적화가 실제로 신고를 처리하는 동안만 뒤로 미룬다(명세 7-3).
     // (소유권을 잡기 전 drainIfPending() 에서 이미 판단했다. 여기서 한 번 더 막아 경합에 대비한다.)
     // 별도 엔진에서는 메모리 상태가 보이지 않으므로 영속 표시도 본다(명세 7-4).
     if (DbOptimize.blocksSync || await DbOptimize.isProcessingPersisted()) {
       SyncEngine.emitLog(DbOptimizeState.deferLogLine);
-      DbOptimize.drainStarter ??= StandaloneAutoSyncService.runDeferredDrain;
+      DbOptimize.drainStarter = () =>
+          StandaloneAutoSyncService.runDeferredDrain(sharing: sharing);
       await DbOptimize.markDrainDeferred();
       return false;
     }
@@ -423,7 +507,7 @@ class StandaloneAutoSyncService {
       return false;
     }
     SyncEngine.beginOperation();
-    _running = true;
+    _running.value = true;
     _singleFetchChanges = [];
     bool didAnyWork = false;
     bool completedAll = false;
@@ -484,7 +568,7 @@ class StandaloneAutoSyncService {
         final spp = claim.reportNumber;
         attempted.add(spp);
 
-        var result = await _tryFetchSingle(spp);
+        var result = await _tryFetchSingle(spp, sharing: sharing);
 
         // 네트워크 일시 오류 → 큐 유지하고 drain 종료 (네트워크 복구 후 다음 launch 재시도)
         // C_NO 가 DB 에 있는데도 errno=104 등으로 실패한 경우 증분 fallback 으로 빠지면 안 됨.
@@ -523,6 +607,7 @@ class StandaloneAutoSyncService {
             final sync = await SyncEngine.start(
               fullSync: false,
               backgroundWorker: backgroundWorker,
+              sharing: sharing,
               listYears: years,
             );
             if (sync.failed ||
@@ -540,7 +625,7 @@ class StandaloneAutoSyncService {
               break;
             }
             // 증분 후 DB 에 들어왔을 가능성 → 한 번 더 개별 시도
-            result = await _tryFetchSingle(spp);
+            result = await _tryFetchSingle(spp, sharing: sharing);
             // 증분 후 재시도에서도 네트워크 오류면 큐 유지하고 종료
             if (result == _FetchResult.networkError) {
               SyncEngine.emitLog(
@@ -644,8 +729,8 @@ class StandaloneAutoSyncService {
           didAnyWork &&
           !didIncremental &&
           !LocalDbService.closeRequested) {
-        final filled = await SyncEngine.backfillMissingPhotos();
-        if (filled > 0) SyncEngine.emitLog('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
+        final photo = await SyncEngine.backfillMissingPhotos();
+        MaintenanceService.backfillLogLines(photo).forEach(SyncEngine.emitLog);
       }
 
       if (preflightDone) await SyncEngine.uploadCapturedAfterSync();
@@ -663,7 +748,7 @@ class StandaloneAutoSyncService {
           (primary != null && stopsOfficialIosRun(primary)) ||
           SyncEngine.stopRequested ||
           (backgroundWorker && DateTime.now().isAfter(deadline));
-      _running = false;
+      _running.value = false;
       // CrawlScreen 의 'sync 진행 중' 인디케이터 해제 신호.
       // (개별 fetch 는 SyncEngine.start() 를 거치지 않으므로 done 이벤트가 자동 emit 안 됨.)
       if (didAnyWork) {
@@ -689,7 +774,10 @@ class StandaloneAutoSyncService {
   ///
   /// 답변 알림에 대한 갱신 요청이므로 종결여부와 무관하게 항상 크롤링.
   /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
-  static Future<_FetchResult> _tryFetchSingle(String reportNumber) async {
+  static Future<_FetchResult> _tryFetchSingle(
+    String reportNumber, {
+    required LocalCaptureJudge sharing,
+  }) async {
     _displayHttpStatuses.remove(reportNumber);
     SyncEngine.emitLog('개별 동기화: $reportNumber 확인 중...');
     final existing = await LocalDbService.getReportByNumber(reportNumber);
@@ -700,18 +788,17 @@ class StandaloneAutoSyncService {
     final beforeStatus = existing.status;
     try {
       SyncEngine.emitLog('상세 내용을 받는 중 (ID=${existing.id})');
+      final community = await SyncEngine.openCommunitySession();
+      final localDraft = await LocalCaptureDraft.beforeFetch(
+        sharing: sharing,
+        store: community.store,
+        projectNamespace: community.projectNamespace,
+      );
       final fetched = await StandaloneApiService.fetchReportDetail(existing.id);
       await SyncOperationAdmission.checkOwnership();
       // 증분·rebuild 와 같은 함수로 capture+저장한다. 재로그인 재시도 경로가
       // 같은 건을 두 번 불러도 두 번째는 동일 내용이라 이벤트가 생기지 않는다.
       // 알림 단건도 원본 표·파일에 저장한다(원본 출처 'notification', 명세 1-3).
-      final community = await SyncEngine.openCommunitySession();
-      var captureActive = false;
-      if (community.store != null) {
-        captureActive = await SyncEngine.communityCaptureReady(
-          community.store!,
-        );
-      }
       if (SyncEngine.stopRequested) return _FetchResult.networkError;
       SavedDetail saved;
       try {
@@ -726,7 +813,7 @@ class StandaloneAutoSyncService {
           communityStore: community.store,
           retryFile: community.retryFile,
           projectNamespace: community.projectNamespace,
-          captureActive: captureActive,
+          localDraft: localDraft,
           isCancelled: () => SyncEngine.stopRequested,
         );
       } on CaptureStoreUnavailable catch (e) {

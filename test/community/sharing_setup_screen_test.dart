@@ -1,0 +1,464 @@
+// 지도 공유 설정 화면: 206 로그인 → 주인 대조 → 동의문 → 최종 동의 → 공유 시작.
+// 206·카카오 SDK 없이 가짜로 돈다. 각 단계의 실패는 이 화면에만 보인다.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/sharing_setup_screen.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/server_error_message.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'fake_account.dart';
+
+class _FakeGate extends CommunityGate {
+  _FakeGate({required CommunityAccountClient client, super.store})
+    : super(
+        config: testAuthConfig(),
+        accountClient: client,
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'user1',
+      );
+
+  bool enter = false;
+  CommunityAccountStatus? cannedStatus;
+  int refreshCalls = 0;
+  bool failRecord = false;
+  bool outstanding = false;
+  GateState? decision;
+
+  @override
+  GateState get state => decision ?? super.state;
+
+  @override
+  bool get canEnter => enter;
+
+  @override
+  CommunityAccountStatus? get lastStatus => cannedStatus;
+
+  @override
+  Future<bool> refreshAfterChange() async {
+    refreshCalls++;
+    cannedStatus ??= CommunityAccountStatus.parse(statusJson());
+    return true;
+  }
+
+  @override
+  Future<void> recordConsentAccepted() async {
+    if (failRecord) throw StateError('consent record failed');
+  }
+
+  @override
+  bool get consentRecordOutstanding => outstanding;
+
+  @override
+  void claimForThisDevice() {}
+
+  @override
+  void startPolling() {}
+}
+
+/// 연결된 세션의 서버 사용자 UUID와 세션 지문을 서로 다른 값으로 준다(저장소 I/O 없음).
+/// 화면은 이 서비스의 기본 경로(`sessionUserId`)로 owner를 읽어야 한다.
+class _SessionAuth extends StubAuthService {
+  @override
+  Future<String?> sessionUserId() async =>
+      state.value.phase == CommunityAccountPhase.disconnected
+      ? null
+      : 'user-uuid-1';
+}
+
+class _FakeProvider extends ReportProvider {
+  @override
+  String get standaloneUsername => 'user1';
+}
+
+ShareUploadProgress _progress(ShareUploadScope scope) => ShareUploadProgress(
+  scope: scope,
+  phase: ShareUploadPhase.collecting,
+  checkedReports: 10,
+  completedReports: 4,
+  pendingReports: 6,
+  collectionComplete: false,
+  updatedAt: DateTime.utc(2026, 11, 14),
+);
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void main() {
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+
+  late _SessionAuth auth;
+  late FakeAccountServer server;
+  late Directory dir;
+  late CommunityStore store;
+  late _FakeGate gate;
+  late _FakeProvider provider;
+  late List<(ShareUploadScope, ShareUploadStartReason)> starts;
+  late int progressReads;
+  late List<Map<String, dynamic>> diagnostics;
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    SharingScope.resetForTest();
+    SharingStarter.resetForTest();
+    SharingScope.install(SharingStatusService());
+    auth = _SessionAuth()..setPhase(CommunityAccountPhase.disconnected);
+    server = FakeAccountServer(status: () => statusJson());
+    dir = await Directory.systemTemp.createTemp('sharing-setup-');
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    gate = _FakeGate(client: server.accountClient(), store: store);
+    addTearDown(gate.dispose);
+    provider = _FakeProvider();
+    addTearDown(provider.dispose);
+    starts = [];
+    progressReads = 0;
+    final previousSink = RuntimeDiagnostics.sink;
+    diagnostics = [];
+    RuntimeDiagnostics.sink = (line) {
+      final entry =
+          jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+              as Map<String, dynamic>;
+      if (entry['event'] == 'shareStart') diagnostics.add(entry);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+  });
+
+  tearDown(() async {
+    try {
+      await CommunityStore.closeForTest('${dir.path}/community.db');
+    } catch (_) {}
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+  });
+
+  Widget app({
+    bool useStarter = true,
+    bool useProgressReader = true,
+    bool nullStarter = false,
+    Object? starterError,
+    ShareUploadProgress Function(ShareUploadScope)? progressFor,
+    Future<String?> Function()? dbOwner,
+    String? officialUsername,
+    bool useAccountClient = true,
+  }) {
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider<ReportProvider>.value(value: provider),
+        ChangeNotifierProvider<CommunityGate>.value(value: gate),
+      ],
+      child: MaterialApp(
+        home: SharingSetupScreen(
+          gate: gate,
+          auth: auth,
+          accountClient: useAccountClient ? server.accountClient() : null,
+          store: store,
+          proofBuilder: (_) async => 'test-proof',
+          recordConsent: (_) async {},
+          starter: nullStarter
+              ? (scope, {required reason}) async => null
+              : useStarter
+              ? (scope, {required reason}) async {
+                  if (starterError != null) throw starterError;
+                  starts.add((scope, reason));
+                  return _progress(scope);
+                }
+              : null,
+          progressReader: useProgressReader
+              ? (scope) async {
+                  progressReads++;
+                  return progressFor?.call(scope) ?? _progress(scope);
+                }
+              : null,
+          dbOwner: dbOwner ?? () async => '12345',
+          officialUsername: officialUsername ?? 'user1',
+          localDatasetId: () async => 'local-test',
+        ),
+      ),
+    );
+  }
+
+  test('owner link decisions', () {
+    expect(decideOwnerLink('123', '123'), OwnerLinkDecision.proceed);
+    expect(decideOwnerLink('123', null), OwnerLinkDecision.adopt);
+    expect(decideOwnerLink('123', ''), OwnerLinkDecision.adopt);
+    expect(decideOwnerLink('999', '123'), OwnerLinkDecision.mismatch);
+    expect(decideOwnerLink(null, '123'), OwnerLinkDecision.unknown);
+    expect(decideOwnerLink('', '123'), OwnerLinkDecision.unknown);
+  });
+
+  testWidgets('disconnected start shows intro and makes no 206 calls', (
+    tester,
+  ) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('카카오로 로그인하고 계속하기'), findsOneWidget);
+    expect(
+      find.text('공유하지 않아도 앱을 계속 쓸 수 있어요.'),
+      findsOneWidget,
+    );
+    expect(server.requests, isEmpty);
+  });
+
+  testWidgets(
+    'sharing setup leaves an ordinary account candidate to its confirmation flow',
+    (tester) async {
+      auth.state.value = CommunityAuthState(
+        CommunityAccountPhase.confirmRequired,
+        candidate: const CommunityCandidate(
+          displayName: '다른 계정',
+          hasEmail: false,
+          isDifferentAccount: false,
+          kakaoId: '99999',
+        ),
+      );
+      await tester.pumpWidget(app());
+      await _settle(tester);
+      expect(find.text('카카오로 로그인하고 계속하기'), findsOneWidget);
+      expect(auth.state.value.phase, CommunityAccountPhase.confirmRequired);
+      expect(auth.state.value.candidate, isNotNull);
+      expect(server.requests, isEmpty);
+    },
+  );
+
+  testWidgets('match confirms and consent starts sharing with scope', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    await tester.pumpWidget(app());
+    await _settle(tester);
+    // 동의문이 보인다(버튼을 누른 뒤이므로 조회해도 된다).
+    final shown = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data ?? '')
+        .where((d) => d.isNotEmpty)
+        .join(' || ');
+    expect(shown, contains('최종 동의하고 공유 시작'), reason: 'SCREEN: $shown');
+
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    final consentButton = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, '최종 동의하고 공유 시작'),
+    );
+    expect(
+      consentButton.onPressed,
+      isNotNull,
+      reason: '동의 체크 뒤 버튼이 켜져야 한다',
+    );
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+
+    final after = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data ?? '')
+        .where((d) => d.isNotEmpty)
+        .join(' || ');
+    expect(starts, hasLength(1), reason: 'AFTER: $after');
+    expect(starts.single.$2, ShareUploadStartReason.consentGranted);
+    final scope = starts.single.$1;
+    // 계약: ownerId는 서버 사용자 UUID다. 세션 지문과 다른 값이다.
+    expect(scope.ownerId, 'user-uuid-1');
+    expect(scope.ownerId, isNot('fp-32hex'));
+    expect(scope.consentGrantId, isNotEmpty);
+    expect(scope.datasetKey, isNotEmpty);
+    expect(scope.localDatasetId, isNotEmpty);
+    // 진행 표시: 확인 N / 완료 M / 대기 K를 따로 보인다.
+    expect(find.textContaining('신고 확인 10건'), findsOneWidget);
+    expect(find.textContaining('전송 완료 4건'), findsOneWidget);
+    expect(find.textContaining('전송 대기 6건'), findsOneWidget);
+    expect(find.byKey(const Key('sharingSetupOpenMap')), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
+    await tester.pumpWidget(Container());
+  });
+
+  testWidgets('consent works through the gate account client fallback', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    await tester.pumpWidget(
+      app(useAccountClient: false),
+    );
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(starts, hasLength(1));
+    expect(starts.single.$2, ShareUploadStartReason.consentGranted);
+    await tester.pumpWidget(Container());
+  });
+
+  testWidgets('without a starter the screen never fakes success', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    await tester.pumpWidget(
+      app(useStarter: false, useProgressReader: false),
+    );
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(starts, isEmpty);
+    expect(find.textContaining('준비하고 있어요'), findsOneWidget);
+    expect(find.textContaining('신고 확인'), findsNothing);
+  });
+
+  void expectStartFailure(String code, {String? message}) {
+    final expected = message ?? '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
+    expect(find.text('$expected ($code)'), findsOneWidget);
+    expect(find.textContaining('신고 확인'), findsNothing);
+    expect(starts, isEmpty);
+    expect(diagnostics, hasLength(1));
+    expect(diagnostics.single['stage'], 'error');
+    expect(diagnostics.single['phase'], 'share_start_job');
+    expect(diagnostics.single['code'], code);
+  }
+
+  for (final (error, decision, code, gateMessage)
+      in <(Object, GateState?, String, String?)>[
+    for (final code in ['official_account_mismatch', 'official_account_taken'])
+      (
+        const AuthFenceWait('sharing_not_allowed'),
+        GateState(state: code, canEnter: false),
+        code,
+        serverErrorMessage(code),
+      ),
+    (
+      const AuthFenceWait('sharing_job_admission_busy'),
+      const GateState(state: 'ok', canEnter: true),
+      'sharing_job_admission_busy',
+      null,
+    ),
+    (StateError('sensitive-fixture-value'), null, 'share_start_unexpected', null),
+  ]) {
+    testWidgets('starter failure exposes only the safe code $code', (
+      tester,
+    ) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.decision = decision;
+      await tester.pumpWidget(app(starterError: error));
+      await _settle(tester);
+      await tester.tap(find.byType(CheckboxListTile));
+      await _settle(tester);
+      await tester.tap(find.text('최종 동의하고 공유 시작'));
+      await _settle(tester);
+      expectStartFailure(code, message: gateMessage);
+      expect(find.textContaining('sensitive-fixture-value'), findsNothing);
+      expect(
+        jsonEncode(diagnostics),
+        isNot(contains('sensitive-fixture-value')),
+      );
+    });
+  }
+
+  testWidgets('starter returning null shows an error, not fake progress', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    await tester.pumpWidget(app(nullStarter: true));
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(find.text('공유하고 있어요.'), findsNothing);
+    expectStartFailure('share_job_not_started');
+  });
+
+  testWidgets('record failure is shown, not swallowed', (tester) async {
+    // P3-1: 서버는 받았는데 휴대폰 기록을 못 남기면 그 사실을 알린다.
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.failRecord = true;
+    gate.outstanding = true;
+    await tester.pumpWidget(app());
+    await _settle(tester);
+    await tester.tap(find.byType(CheckboxListTile));
+    await _settle(tester);
+    await tester.tap(find.text('최종 동의하고 공유 시작'));
+    await _settle(tester);
+    expect(
+      find.textContaining('이 휴대폰에 기록하지 못했어요'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('historical evidence hold is explained, not faked as done', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(
+        progressFor: (scope) => ShareUploadProgress(
+          scope: scope,
+          phase: ShareUploadPhase.blocked,
+          checkedReports: 10,
+          completedReports: 4,
+          pendingReports: 6,
+          collectionComplete: false,
+          updatedAt: DateTime.utc(2026, 11, 14),
+          waitReason: ShareUploadWaitReason.historicalEvidenceUnconfirmed,
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.textContaining('예전 기록을 확인하지 못해'), findsOneWidget);
+    expect(find.textContaining('신고 확인 10건'), findsOneWidget);
+    expect(find.text('전송 완료'), findsNothing);
+  });
+
+  testWidgets('already sharing opens progress directly', (tester) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(app());
+    await _settle(tester);
+    expect(find.textContaining('신고 확인 10건'), findsOneWidget);
+    expect(find.byKey(const Key('sharingSetupOpenMap')), findsOneWidget);
+    expect(progressReads, greaterThan(0));
+    await tester.pumpWidget(Container());
+  });
+
+  testWidgets('already sharing with an unreadable progress does not show consent again (P3-10)', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(progressFor: (_) => throw StateError('progress unavailable')),
+    );
+    await _settle(tester);
+    expect(find.byKey(const Key('sharingSetupProgressUnavailable')), findsOneWidget);
+    expect(find.text('최종 동의하고 공유 시작'), findsNothing);
+    expect(find.text('카카오로 로그인하고 계속하기'), findsNothing);
+    await tester.pumpWidget(Container());
+  });
+}

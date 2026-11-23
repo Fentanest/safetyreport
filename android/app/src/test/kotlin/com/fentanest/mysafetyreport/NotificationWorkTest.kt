@@ -210,4 +210,49 @@ class NotificationWorkTest {
         row.use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
     }
 
+    @Test fun rejectedSmsWorkReturnsRetryAndPendingOutlivesNineDayOldReceipt() {
+        prefs.edit().putString("flutter.appMode", "standalone")
+            .putString("flutter.standaloneUsername", "synthetic").putString(NotificationSources.KEY, "1:sms").commit()
+        org.robolectric.shadows.ShadowTelephony.ShadowSms.setDefaultSmsPackage("fixture.sms")
+        store.putNotification(prefs, PrefsInbox.QUEUE, "SPP-2026-0000001", "fixture.sms")
+        for (reason in listOf("blocked", "needs_foreground", "scope_changed", "retry", "grace_expired", "official_login_required", "timeout")) {
+            store.read(prefs, PrefsInbox.QUEUE, emptyList(), "synthetic-worker")
+            val worker = worker()
+            set(worker, "hadPending", true)
+            set(worker, "completionReason", reason)
+            @Suppress("UNCHECKED_CAST")
+            (NotificationWork::class.java.getDeclaredField("owners").apply { isAccessible = true }.get(worker) as MutableSet<String>).add("synthetic-worker")
+            val future = androidx.concurrent.futures.CallbackToFutureAdapter.getFuture<ListenableWorker.Result> { callback ->
+                set(worker, "completion", callback)
+                NotificationWork::class.java.getDeclaredMethod("finish", Boolean::class.javaPrimitiveType).apply {
+                    isAccessible = true; invoke(worker, false)
+                }
+                "synthetic SMS denial"
+            }
+            drain(worker)
+            assertEquals(reason, ListenableWorker.Result.retry(), future.get())
+            assertEquals(1, store.pendingCount(prefs, PrefsInbox.QUEUE))
+            store.readableDatabase.rawQuery("SELECT terminal,claim_owner FROM events", null).use {
+                assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)); assertTrue(it.isNull(1))
+            }
+        }
+        // Persist every time-bearing receipt/claim as nine days old. Events themselves
+        // have no expiry column: receipt cleanup must not delete pending obligations.
+        val nineDaysAgo = System.currentTimeMillis() - java.time.Duration.ofDays(9).toMillis()
+        store.writableDatabase.execSQL("UPDATE notification_receipts SET created_at=?", arrayOf(nineDaysAgo))
+        store.writableDatabase.execSQL("UPDATE events SET claim_until=?", arrayOf(nineDaysAgo))
+        resetStore()
+        store = ProcessingInboxStore.get(context)
+        assertEquals(1, store.pendingCount(prefs, PrefsInbox.QUEUE))
+        store.putNotification(prefs, PrefsInbox.QUEUE, "SPP-2026-0000002", "fixture.sms")
+        store.readableDatabase.rawQuery("SELECT COUNT(*) FROM notification_receipts WHERE created_at=?", arrayOf(nineDaysAgo.toString())).use {
+            assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0))
+        }
+        @Suppress("UNCHECKED_CAST")
+        val batch = store.read(prefs, PrefsInbox.QUEUE, emptyList(), "later-worker")["pending"] as List<Map<String, String>>
+        assertEquals(setOf("SPP-2026-0000001", "SPP-2026-0000002"), batch.map { it["value"] }.toSet())
+        store.acknowledge(batch.filter { it["value"] == "SPP-2026-0000001" }.map { "flutter." + it.getValue("key") }, "later-worker")
+        assertEquals(1, store.pendingCount(prefs, PrefsInbox.QUEUE))
+    }
+
 }

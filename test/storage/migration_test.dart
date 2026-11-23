@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import '../support/community_test_scope.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -165,6 +166,8 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     dir = Directory.systemTemp.createTempSync('sr_migration_test_');
     await databaseFactory.setDatabasesPath(dir.path);
+    // 명시 주입(강제 복원): 개인 DB 열기 중 내부 선회전이 쓸 community 루트.
+    await useCommunityScopeRoot(dir);
   });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -264,7 +267,7 @@ void main() {
     await reader.rawQuery('SELECT count(*) FROM reports'); // 이 스냅샷이 있는 동안 WAL 을 본 파일로 다 옮기지 못한다
     await writer.insert('reports', {'ID': 'wal-only', '신고번호': 'SPP-WAL'});
     try {
-      final info = await LocalDbService.resetLegacyDatabase(path, beforeReset: () async {});
+      final info = await LocalDbService.resetLegacyDatabase(path, scopeRoot: '$path.scope', beforeReset: () async {});
       final copy = await openDatabase(info!['backup'] as String, readOnly: true, singleInstance: false);
       expect((await copy.query('reports', where: 'ID = ?', whereArgs: ['wal-only'])), hasLength(1),
           reason: 'WAL 에만 있던 행도 백업에 들어간다');
@@ -287,7 +290,7 @@ void main() {
     final early = await openDatabase(path, singleInstance: false);
     await early.rawQuery('PRAGMA journal_mode=WAL');
     try {
-      await LocalDbService.resetLegacyDatabase(path, beforeReset: () async {});
+      await LocalDbService.resetLegacyDatabase(path, scopeRoot: '$path.scope', beforeReset: () async {});
       expect(await early.getVersion(), LocalDbService.dbVersion);
       expect((await early.rawQuery('SELECT count(*) AS n FROM reports')).first['n'], 0);
       expect((await early.rawQuery('PRAGMA integrity_check')).first.values.first, 'ok');
@@ -307,7 +310,7 @@ void main() {
       f.deleteSync();
     }
     Object? writeError;
-    final info = await LocalDbService.resetLegacyDatabase(path, beforeReset: () async {
+    final info = await LocalDbService.resetLegacyDatabase(path, scopeRoot: '$path.scope', beforeReset: () async {
       final other = await openDatabase(path, singleInstance: false);
       try {
         await other.rawQuery('PRAGMA busy_timeout=200');
@@ -332,7 +335,7 @@ void main() {
     await _makeOldDb(10);
     final path = await LocalDbService.getDbPath();
     expect(path, endsWith(LocalDbService.demoDbFileName));
-    final store = await CommunityStore.open();
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     final before = await store.localDatasetId();
     await LocalDbService.db;
     expect(await store.localDatasetId(), before);
@@ -363,7 +366,7 @@ void main() {
     for (final f in legacyBackups(path)) {
       f.deleteSync();
     }
-    final info = await LocalDbService.resetLegacyDatabase(path, beforeReset: () async {});
+    final info = await LocalDbService.resetLegacyDatabase(path, scopeRoot: '$path.scope', beforeReset: () async {});
     expect(info, isNotNull);
     final db = await openDatabase(path, singleInstance: false);
     expect(await db.getVersion(), LocalDbService.dbVersion);
@@ -384,7 +387,7 @@ void main() {
       f.deleteSync();
     }
     await expectLater(
-      LocalDbService.resetLegacyDatabase(path, beforeReset: () async => throw StateError('no community store')),
+      LocalDbService.resetLegacyDatabase(path, scopeRoot: '$path.scope', beforeReset: () async => throw StateError('no community store')),
       throwsStateError,
     );
     final raw = await openDatabase(path, singleInstance: false);
@@ -667,7 +670,7 @@ void main() {
     for (final f in legacyBackups(path15)) {
       f.deleteSync();
     }
-    final reset15 = await LocalDbService.resetLegacyDatabase(path15, beforeReset: () async {});
+    final reset15 = await LocalDbService.resetLegacyDatabase(path15, scopeRoot: '$path15.scope', beforeReset: () async {});
     expect(reset15, isNotNull);
     expect(reset15!['from_version'], 15);
     for (final f in legacyBackups(path15)) {
@@ -678,7 +681,7 @@ void main() {
     await _makeOldDb(16);
     final path16 = await LocalDbService.getDbPath();
     expect(
-      await LocalDbService.resetLegacyDatabase(path16, beforeReset: () async {}),
+      await LocalDbService.resetLegacyDatabase(path16, scopeRoot: '$path16.scope', beforeReset: () async {}),
       isNull,
       reason: 'v16 은 migrateInPlace 몫이다 — resetLegacyDatabase 는 손대지 않는다',
     );

@@ -22,7 +22,7 @@ void main() {
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('bg_rebuild_block');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );

@@ -38,7 +38,7 @@ Future<CommunityStore> openTestStore() async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_t6_capture_');
   final path = '${dir.path}/community.db';
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '$path.scope', 
     path: path,
     factory: databaseFactoryFfi,
   );
@@ -303,6 +303,77 @@ void main() {
       );
       expect(detail.first['c_now_label'], equals('수용'));
       expect(await store.meta('next_revision'), equals('2'));
+    });
+
+    Future<String> observeForDeletion(String id) async => (await capture(
+      adapter(),
+      scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
+      sourceReportId: id,
+      trigger: 'realtime',
+      store: store,
+    )).eventId!;
+
+    Future<Map<Object?, Object?>> deletionReasons() async => {
+      for (final row in await store.db.query('source_journal'))
+        row['event_id']: row['blocked_reason'],
+    };
+
+    test('D370 finishes old confirmed deletion before a new observation', () async {
+      final old = await observeForDeletion('old-report');
+      await store.setMeta(
+        '${deletionKeyPrefix}old',
+        '{"state":"confirmed","at":"2026-11-21T01:00:00.000Z"}',
+      );
+      final fresh = await observeForDeletion('new-report');
+      expect(await applyPendingDeletion(store: store), true);
+      expect(await deletionReasons(), {old: 'deleted_by_user', fresh: null});
+      final outbox = await store.db.query(
+        'outbox', where: 'event_id = ?', whereArgs: [fresh],
+      );
+      expect(outbox.single['state'], 'pending');
+    });
+
+    for (final field in ['consent_grant_id', 'connection_id']) {
+      test('D370 preserves a new $field while finishing a pending deletion', () async {
+        final old = await observeForDeletion('old-report');
+        await beginDeletion(store: store);
+        final during = await observeForDeletion('old-report-before-response');
+        final priorContext = (await store.context())!;
+        await store.setContext({
+          for (final column in contextFields) column: priorContext[column],
+          field: '33333333-3333-4333-8333-333333333333',
+        });
+        final fresh = await observeForDeletion('new-report');
+        expect(await applyPendingDeletion(store: store), false);
+        expect(await deletionReasons(), {old: null, during: null, fresh: null});
+        await confirmDeletion(store: store);
+        expect(await applyPendingDeletion(store: store), true);
+        expect(await deletionReasons(), {
+          old: 'deleted_by_user',
+          during: 'deleted_by_user',
+          fresh: null,
+        });
+        final outbox = await store.db.query(
+          'outbox', where: 'event_id = ?', whereArgs: [fresh],
+        );
+        expect(outbox.single['state'], 'pending');
+      });
+    }
+
+    test('confirmation of an older prepared marker includes captures before the reply', () async {
+      final old = await observeForDeletion('old-report');
+      final start = (await store.db.rawQuery(
+        'SELECT max(rowid) AS boundary FROM source_journal',
+      )).single['boundary'];
+      await store.setMeta(
+        '${deletionKeyPrefix}legacy',
+        '{"state":"prepared","through_rowid":$start}',
+      );
+      final during = await observeForDeletion('old-report-before-response');
+      await confirmDeletion(store: store);
+      expect(await deletionReasons(), {
+        old: 'deleted_by_user', during: 'deleted_by_user',
+      });
     });
 
     test('이중 capture 없음: 같은 내용 두 번째는 이벤트 없음', () async {
@@ -648,7 +719,7 @@ void main() {
         [r.eventId],
       );
       expect(row.first['s'], equals('saved'));
-      // 10분 지난 pending 행: 개인 DB 원본과 status_raw 가 같으면 saved.
+      // D212: 시간과 같은 status만으로 원 개인 commit을 증명할 수 없다.
       final old = isoUtcForTest(
         DateTime.now().toUtc().subtract(const Duration(minutes: 11)),
       );
@@ -656,16 +727,14 @@ void main() {
         "UPDATE source_journal SET personal_save_state='pending', captured_at=? WHERE event_id=?",
         [old, r.eventId],
       );
-      final fixed = await reconcilePendingSaves(
-        (id) async => '수용',
-        store: store,
-      );
-      expect(fixed, equals(1));
+      var statusLookups=0;
+      await expectLater(reconcilePendingSaves((id) async {statusLookups++;return '수용';},store:store),throwsUnsupportedError);
+      expect(statusLookups,0);
       final row2 = await store.db.rawQuery(
         'SELECT personal_save_state AS s FROM source_journal WHERE event_id=?',
         [r.eventId],
       );
-      expect(row2.first['s'], equals('saved'));
+      expect(row2.first['s'], equals('pending'));
     });
 
     test('CaptureTracker 3회 연속 실패면 중단 신호', () {

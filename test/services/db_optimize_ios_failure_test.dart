@@ -1,3 +1,4 @@
+import '../community/sharing_fixture.dart';
 // 아이폰의 공식 연결 실패가 DB 최적화에서 (1) 다음 신고로 넘어가지 않고, (2) 같은 종류로 올라가
 // 마지막 경계(최적화 상태 줄·로그)에 정해진 안내로 보이는지 확인한다. db_optimize_test 와 같은 틀.
 import 'dart:io';
@@ -67,6 +68,7 @@ void main() {
         DbOptimize.captureForTest = fakeCapture({}, []);
         final calls = <String>[];
         await DbOptimize.maybeStart(
+          sharing: AllowedSharing(),
           fetchFn: (id) async {
             calls.add(id);
             throw entry.value();
@@ -96,6 +98,7 @@ void main() {
       DbOptimize.captureForTest = fakeCapture({}, []);
       final calls = <String>[];
       final result = await DbOptimize.processAll(
+        sharing: AllowedSharing(),
         fetchFn: (id) async {
           calls.add(id);
           throw const OfficialIosTransportException('tls');
@@ -120,6 +123,7 @@ void main() {
       DbOptimize.captureForTest = fakeCapture({}, []);
       final calls = <String>[];
       final result = await DbOptimize.processAll(
+        sharing: AllowedSharing(),
         fetchFn: (id) async {
           calls.add(id);
           throw const OfficialIosTransportException('buffer_limit');

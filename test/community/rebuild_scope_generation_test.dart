@@ -16,6 +16,11 @@ import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// 수집이 끝나지 않은 채로 잡아 둔다(테스트가 중간에 세대를 바꿀 시간을 번다).
@@ -50,11 +55,38 @@ void main() {
   late CommunityStore store;
   late ReportProvider provider;
 
+  // D217: every rebuild start runs the real local personal check
+  // (main.dart _standalonePersonalCheck → checkPersonalAccess): configured
+  // official account, its stored official session and a recorded personal DB
+  // owner. Prepare that actual state instead of injecting a verdict.
+  const officialId = 'user1';
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('rebuild_scope_gen_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
-    SharedPreferences.setMockInitialValues({});
+    store = await CommunityStore.open(
+      scopeRoot: '$dbPath.scope',
+      path: dbPath,
+      factory: databaseFactoryFfi,
+    );
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(tmp.path);
+    await LocalDbService.closeDb();
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: officialId,
+      'official_session_epoch': 'e1',
+    });
+    await const FlutterSecureStorage().write(
+      key: 'official_session_v1',
+      value: const OfficialSession(
+        token: 't',
+        username: officialId,
+        epoch: 'e1',
+        cookies: {'JSESSIONID': 'j'},
+      ).encode(),
+    );
+    expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
     provider = ReportProvider();
     await provider.init();
   });
@@ -62,6 +94,7 @@ void main() {
   tearDown(() async {
     provider.dispose();
     CommunityRebuildGuard.active = false;
+    await LocalDbService.closeDb();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
@@ -80,11 +113,48 @@ void main() {
     return rebuild;
   }
 
+  /// The engine must be entered; a start refused before it (for example by
+  /// the personal check) fails here at once with its notice, not by timeout.
+  Future<void> entered(
+    _HoldEngine engine,
+    CommunityRebuild rebuild,
+    Future<bool> run,
+  ) async {
+    final first = await Future.any<String>([
+      engine.entered.future.then((_) => 'entered'),
+      run.then((value) => 'finished:$value'),
+    ]);
+    expect(first, 'entered', reason: 'refused before the engine: ${rebuild.notice}');
+  }
+
+  test('D217: without a configured official account the start is refused '
+      'with a notice and never reaches the engine', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(AppPrefsKeys.standaloneUsername);
+    final unconfigured = ReportProvider();
+    await unconfigured.init();
+    addTearDown(unconfigured.dispose);
+    final engine = _HoldEngine();
+    final rebuild = standaloneRebuild(
+      store,
+      unconfigured,
+      gateFresh: () async => true,
+      engine: engine,
+      backup: (_) async =>
+          const RebuildBackupResult(ok: true, ref: 'b', check: 'ok'),
+      manifestCheck: () async => const ManifestResult(ManifestStatus.ok),
+    );
+    addTearDown(rebuild.dispose);
+    expect(await rebuild.start(confirmedBy: 'user'), isFalse);
+    expect(engine.entered.isCompleted, isFalse);
+    expect(rebuild.notice, isNotNull);
+  });
+
   test('진행 중 표시 필터를 바꿔도 다시 불러오기가 중단되지 않는다', () async {
     final engine = _HoldEngine();
     final rebuild = make(engine);
     final run = rebuild.start(confirmedBy: 'user');
-    await engine.entered.future;
+    await entered(engine, rebuild, run);
     expect(rebuild.isExecuting, isTrue);
 
     // 설정 화면의 '취하 데이터 숨기기'·'중복 신고 대표건만 반영' 토글과 같은 호출.
@@ -103,7 +173,7 @@ void main() {
     final engine = _HoldEngine();
     final rebuild = make(engine);
     final run = rebuild.start(confirmedBy: 'user');
-    await engine.entered.future;
+    await entered(engine, rebuild, run);
     expect(rebuild.isExecuting, isTrue);
 
     // setConfig·setStandaloneConfig·resetConfig 가 공통으로 하는 일(모드 전환·계정 변경·로그아웃).
@@ -125,7 +195,7 @@ void main() {
           'run_id': 'stuck-run',
           'required_version': communityRebuildRequiredVersion,
           'local_dataset_id': await store.localDatasetId(),
-          'source_account_namespace': '',
+          'source_account_namespace': datasetKeyForOfficialId(officialId),
           'state': stuckState,
           'phase': 'collect',
           'last_error': 'Bad state: rebuild_generation_changed',
@@ -148,7 +218,8 @@ void main() {
           reason: 'user_paused·누락 동의 대기가 아니면 다시 불러오기는 재개 대상이다',
         );
         expect(runner.resumeIfDue(), isTrue);
-        await engine.entered.future;
+        final resumed = Completer<bool>();
+        await entered(engine, rebuild, resumed.future);
         expect(engine.runs, ['stuck-run'], reason: '같은 run 을 이어서 진행한다');
         engine.hold.complete(_doneOutcome);
         // 고정 100ms 대기가 아니라 완료 조건을 최대 5s까지 폴링한다(부하 flake 방지).
@@ -173,7 +244,7 @@ void main() {
         'last_error': 'Bad state: rebuild_generation_changed',
         'updated_at': '2026-01-01T00:00:00Z',
       });
-      // provider.standaloneUsername 은 비어 있다 → source_account_namespace == ''.
+      // 이 scope 의 source_account_namespace 는 user1 의 키다.
       final engine = _HoldEngine();
       final rebuild = make(engine);
       await rebuild.refresh();

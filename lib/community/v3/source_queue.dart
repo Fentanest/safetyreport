@@ -6,6 +6,34 @@ import 'wire.dart';
 import 'persistence.dart';
 import 'settlement.dart';
 
+/// Queue observation namespace, separate from the stable grant job identity.
+/// Authentication session refresh changes neither; connection/epoch changes
+/// isolate queue identities without rewriting the old evidence.
+String v3NormalQueueScope({
+  required String namespace,
+  required String owner,
+  required String local,
+  required Map<String, Object?> context,
+}) {
+  final keys = ['dataset_key', 'consent_grant_id', 'connection_id'];
+  if (namespace.isEmpty ||
+      owner.isEmpty ||
+      local.isEmpty ||
+      keys.any(
+        (key) => context[key] is! String || (context[key] as String).isEmpty,
+      ) ||
+      context['writer_epoch'] is! int ||
+      (context['writer_epoch'] as int) < 1) {
+    throw ArgumentError('normal_queue_scope_invalid');
+  }
+  return 'v2:${v3Hash({
+    'namespace': namespace,
+    'owner': owner,
+    'local': local,
+    for (final key in [...keys, 'writer_epoch']) key: context[key],
+  })}';
+}
+
 String v3SourceIdentity({
   required String sourceId,
   required String state,
@@ -149,6 +177,52 @@ class V3StoredSource {
   }
 }
 
+/// Original settlement correlation checks, without acknowledgement, pruning,
+/// schema/cursor work or a caller-supplied success flag. 'ready' is a local
+/// structural result only; it grants no native/recovery/HTTP authority.
+Future<String> inspectV3QueueSettlementReadOnly({
+  required DatabaseExecutor db,
+  required SqlV3State state,
+  required String queueScope,
+  required V3Settlement item,
+}) async {
+  if (item.scope != queueScope || !item.durable) {
+    return 'not_durable';
+  }
+  final saved = await state.read(
+    'settlement:${v3Hash(queueScope)}:${item.itemId}',
+  );
+  if (saved == null || jsonEncode(saved) != jsonEncode(item.toJson())) {
+    return 'not_durable';
+  }
+  if (item.observation.state == 'ready') {
+    final link = await state.read(
+      'intent_item:${v3Hash(queueScope)}:${item.itemId}',
+    );
+    if (link?['event_id'] != item.eventId ||
+        link?['identity'] != item.identity) {
+      return 'not_durable';
+    }
+  }
+  final rows = await db.query(
+    'v3_source_queue',
+    where: 'scope=? AND item_id=?',
+    whereArgs: [queueScope, item.itemId],
+  );
+  if (rows.isEmpty) {
+    return 'missing';
+  }
+  final row = rows.single;
+  if (row['identity'] != item.identity ||
+      row['source_id'] != item.observation.sourceId) {
+    return 'observation_changed';
+  }
+  if (row['delivery'] != 'pending') {
+    return row['delivery'] == 'delivered' ? 'already_settled' : 'superseded';
+  }
+  return 'ready';
+}
+
 /// Durable capture queue. This is local discovery, never a server ACK/certificate.
 /// The caller scopes it to owner/dataset/local identity/binding and holds a lease.
 /// Its transaction fence must read context using the supplied executor —
@@ -191,14 +265,17 @@ class V3SourceQueue {
     await ex.execute(
       'CREATE TABLE IF NOT EXISTS v3_source_queue(position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, delivery TEXT NOT NULL DEFAULT \'pending\', retry_count INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER)',
     );
-    for (final column in ['retry_count', 'next_retry_ms']) {
+    for (final column in ['retry_count', 'next_retry_ms', 'priority']) {
       final info = await ex.rawQuery('PRAGMA table_info(v3_source_queue)');
       if (!info.any((c) => c['name'] == column)) {
         await ex.execute(
-          'ALTER TABLE v3_source_queue ADD COLUMN $column ${column == 'retry_count' ? 'INTEGER NOT NULL DEFAULT 0' : 'INTEGER'}',
+          'ALTER TABLE v3_source_queue ADD COLUMN $column ${column != 'next_retry_ms' ? 'INTEGER NOT NULL DEFAULT 0' : 'INTEGER'}',
         );
       }
     }
+    await ex.execute(
+      'CREATE INDEX IF NOT EXISTS v3_source_queue_priority ON v3_source_queue(scope,delivery,priority DESC,position)',
+    );
     await ex.execute(
       'CREATE INDEX IF NOT EXISTS v3_source_queue_head ON v3_source_queue(scope,source_id,position DESC)',
     );
@@ -207,7 +284,8 @@ class V3SourceQueue {
     );
   }
 
-  Future<Map<String, Object?>?> _cursor(DatabaseExecutor tx) async {
+  Future<Map<String, Object?>?> cursor([DatabaseExecutor? executor]) async {
+    final tx = executor ?? db;
     final rows = await tx.query(
       'v3_source_cursor',
       where: 'scope=?',
@@ -217,7 +295,7 @@ class V3SourceQueue {
   }
 
   Future<int> captureNext(V3StoredSource source, {int limit = 20}) async {
-    final before = await _cursor(db);
+    final before = await cursor(db);
     if (before?['complete'] == 1) return 0;
     final page = await source.page(
       after: before?['after_id'] as String? ?? '',
@@ -226,48 +304,12 @@ class V3SourceQueue {
     );
     return _atomic((tx) async {
       if (!await current(tx)) throw StateError('v3_source_scope_changed');
-      if (jsonEncode(await _cursor(tx)) != jsonEncode(before)) {
+      if (jsonEncode(await cursor(tx)) != jsonEncode(before)) {
         throw StateError('v3_source_cursor_changed');
       }
       var inserted = 0;
       for (final item in page.items) {
-        // "Already there" compares against the latest pending/delivered row.
-        // Superseded rows are excluded: they record that an older observation
-        // was replaced, and must not block rediscovery of live content (P2-B).
-        final head = await tx.query(
-          'v3_source_queue',
-          where:
-              'scope=? AND source_id=? AND delivery IN (\'pending\',\'delivered\')',
-          whereArgs: [scope, item.sourceId],
-          orderBy: 'position DESC',
-          limit: 1,
-        );
-        if (head.isNotEmpty && head.single['identity'] == item.identity) {
-          continue;
-        }
-        await tx.insert('v3_source_queue', {
-          'scope': scope,
-          'item_id': newUuidV4(),
-          'source_id': item.sourceId,
-          'identity': item.identity,
-          'source_state': item.state,
-          // No payload copy: the snapshot is reloaded at send time and the
-          // identity is compared, so stalled uploads stay small.
-          'input_json': null,
-          'supersedes_id': head.isEmpty ? null : head.single['item_id'],
-        });
-        if (head.isNotEmpty) {
-          // A newer observation replaces older pending ones; they must not
-          // linger and stall the next passes.
-          await tx.update(
-            'v3_source_queue',
-            {'delivery': 'superseded'},
-            where:
-                'scope=? AND source_id=? AND delivery=\'pending\' AND identity<>?',
-            whereArgs: [scope, item.sourceId, item.identity],
-          );
-        }
-        inserted++;
+        if ((await enqueueIn(tx, item)).inserted) inserted++;
       }
       await tx.insert('v3_source_cursor', {
         'scope': scope,
@@ -279,10 +321,108 @@ class V3SourceQueue {
     });
   }
 
-  Future<void> beginNextPass() => _atomic((tx) async {
+  /// The original common writer owns [tx]. Does not create a writer/transaction.
+  /// The bridge commits this row and its capture link in this same transaction.
+  Future<({String itemId, bool inserted})> enqueueIn(
+    Transaction tx,
+    V3SourceItem item, {
+    int priority = 0,
+    bool retryDelivered = false,
+  }) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
+    final rows = await tx.query(
+      'v3_source_queue',
+      where: "scope=? AND source_id=? AND delivery IN ('pending','delivered')",
+      whereArgs: [scope, item.sourceId],
+      orderBy: 'position DESC',
+      limit: 1,
+    );
+    final head = rows.isEmpty ? null : rows.single;
+    if (head?['identity'] == item.identity &&
+        (head?['delivery'] == 'pending' || !retryDelivered)) {
+      if (priority > (head!['priority'] as int)) {
+        await tx.update(
+          'v3_source_queue',
+          {'priority': priority},
+          where: 'scope=? AND item_id=?',
+          whereArgs: [scope, head['item_id']],
+        );
+      }
+      // Identity promotion must preserve failure/backoff history.
+      return (itemId: head['item_id'] as String, inserted: false);
+    }
+    final itemId = newUuidV4();
+    await tx.insert('v3_source_queue', {
+      'scope': scope,
+      'item_id': itemId,
+      'source_id': item.sourceId,
+      'identity': item.identity,
+      'source_state': item.state,
+      'input_json': null,
+      'supersedes_id': head?['item_id'],
+      'priority': priority,
+    });
+    await tx.update(
+      'v3_source_queue',
+      {'delivery': 'superseded'},
+      where: "scope=? AND source_id=? AND delivery='pending' AND item_id<>?",
+      whereArgs: [scope, item.sourceId, itemId],
+    );
+    return (itemId: itemId, inserted: true);
+  }
+
+  Future<void> beginNextPass() => _atomic((tx) async {
+    final before = await cursor(tx);
+    if (before != null && before['complete'] != 1) {
+      throw StateError('v3_source_pass_incomplete');
+    }
     await tx.delete('v3_source_cursor', where: 'scope=?', whereArgs: [scope]);
   });
+
+  /// Freeze the selection before defer/supersede changes the actionable window.
+  /// Reserve one historical slot, or the oldest fresh slot if history is empty.
+  Future<List<Map<String, Object?>>> selectionWindow(
+    int nowMs, {
+    int limit = 20,
+  }) async {
+    Future<List<Map<String, Object?>>> rows(
+      String kind,
+      String order,
+    ) => db.query(
+      'v3_source_queue',
+      where:
+          "scope=? AND delivery='pending' AND $kind AND (next_retry_ms IS NULL OR next_retry_ms<=?)",
+      whereArgs: [scope, nowMs],
+      orderBy: order,
+      limit: 100,
+    );
+    final fresh = await rows('priority>0', 'priority DESC,position');
+    final history = await rows('priority=0', 'position');
+    if (fresh.isEmpty) return history;
+    final first = fresh.take(limit > 1 ? limit - 1 : 1).toList();
+    if (history.isNotEmpty && limit > 1) {
+      first.add(history.first);
+    } else if (fresh.length >= limit && limit > 1) {
+      final oldest = (await rows('priority>0', 'position')).first;
+      if (!first.any((r) => r['item_id'] == oldest['item_id'])) {
+        first.add(oldest);
+      }
+    }
+    final selected = {for (final row in first) row['item_id']};
+    return [
+      ...first,
+      ...fresh.where((r) => !selected.contains(r['item_id'])),
+      ...history.where((r) => !selected.contains(r['item_id'])),
+    ].take(100).toList();
+  }
+
+  Future<int> historicalActionableCount(int nowMs) async =>
+      (await db.rawQuery(
+            "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND priority=0 AND delivery='pending' AND (next_retry_ms IS NULL OR next_retry_ms<=?)",
+            [scope, nowMs],
+          )).single['n']
+          as int;
+
   Future<List<Map<String, Object?>>> pending({
     int limit = 20,
     int offset = 0,
@@ -299,7 +439,7 @@ class V3SourceQueue {
       'v3_source_queue',
       where: "scope=? AND delivery='pending'$extra",
       whereArgs: [scope],
-      orderBy: 'position',
+      orderBy: 'priority DESC,position',
       limit: limit,
       offset: offset,
     );
@@ -402,51 +542,20 @@ class V3SourceQueue {
   Future<Map<String, String>> acknowledgeSettlements(
     Iterable<V3Settlement> settlements, {
     required SqlV3State state,
+    SqlV3State Function(Transaction)? stateIn,
   }) => _atomic((tx) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
-    final durable = state.inExecutor(tx);
+    final durable = stateIn?.call(tx) ?? state.inExecutor(tx);
     final outcomes = <String, String>{};
     for (final item in settlements) {
-      if (item.scope != scope || !item.durable) {
-        outcomes[item.itemId] = 'not_durable';
-        continue;
-      }
-      final saved = await durable.read(
-        'settlement:${v3Hash(scope)}:${item.itemId}',
+      final inspection = await inspectV3QueueSettlementReadOnly(
+        db: tx,
+        state: durable,
+        queueScope: scope,
+        item: item,
       );
-      if (saved == null || jsonEncode(saved) != jsonEncode(item.toJson())) {
-        outcomes[item.itemId] = 'not_durable';
-        continue;
-      }
-      if (item.observation.state == 'ready') {
-        final link = await durable.read(
-          'intent_item:${v3Hash(scope)}:${item.itemId}',
-        );
-        if (link?['event_id'] != item.eventId ||
-            link?['identity'] != item.identity) {
-          outcomes[item.itemId] = 'not_durable';
-          continue;
-        }
-      }
-      final rows = await tx.query(
-        'v3_source_queue',
-        where: 'scope=? AND item_id=?',
-        whereArgs: [scope, item.itemId],
-      );
-      if (rows.isEmpty) {
-        outcomes[item.itemId] = 'missing';
-        continue;
-      }
-      final row = rows.single;
-      if (row['identity'] != item.identity ||
-          row['source_id'] != item.observation.sourceId) {
-        outcomes[item.itemId] = 'observation_changed';
-        continue;
-      }
-      if (row['delivery'] != 'pending') {
-        outcomes[item.itemId] = row['delivery'] == 'delivered'
-            ? 'already_settled'
-            : 'superseded';
+      if (inspection != 'ready') {
+        outcomes[item.itemId] = inspection;
         continue;
       }
       final changed = await tx.update(

@@ -26,7 +26,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     tmp = Directory.systemTemp.createTempSync('consent_flush_');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
   });
   tearDown(() async {
@@ -108,6 +108,23 @@ void main() {
     addTearDown(gate.dispose);
     await expectLater(gate.recordConsentAccepted(), throwsStateError);
     expect(gate.consentRecordOutstanding, isTrue);
+  });
+
+  test('a null account id throws instead of silently succeeding, and the next check records it', () async {
+    // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
+    // 보호 쪽(대기)으로 실패한다.
+    auth.setPhase(CommunityAccountPhase.disconnected);
+    final gate = makeGate(FakeAccountServer());
+    await expectLater(gate.recordConsentAccepted(), throwsStateError);
+    expect(gate.consentRecordOutstanding, isTrue);
+    expect(await store.meta('consent_record_pending_v1'), isNull);
+
+    auth.setPhase(CommunityAccountPhase.connected);
+    final opened = await gate.refreshNow();
+    expect(opened.canEnter, isTrue);
+    expect(gate.consentRecordOutstanding, isFalse);
+    final history = await ConsentHistory(store).latest('fp-32hex');
+    expect(history?['local_revoke'], isFalse);
   });
 }
 

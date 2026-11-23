@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/screens/rebuild_prepare_failure_screen.dart';
 import 'package:safetyreport/services/db_failure.dart';
 import 'package:safetyreport/services/file_storage.dart' show DatabaseStorageBusy;
@@ -181,5 +183,38 @@ void main() {
     for (final promise in ['잠시', '종료', '다시 열어', '다시 실행']) {
       expect(screen, isNot(contains(promise)));
     }
+  });
+
+  // 공개 이슈 31: 2.7.5 다시 로그인 창에 "AuthFenceWait(auth_session_unavailable)"가
+  // 그대로 보였다. 대기 계열은 쉬운 안내 + 괄호 속 오류 코드로만 보인다(실패는 실패로).
+  test('auth protection waits show the plain notice with the code, never the type name', () {
+    expect(
+      loginAccountSaveWaitMessage,
+      "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.",
+    );
+    for (final (error, code) in [
+      (const AuthFenceWait('auth_session_unavailable'), 'auth_session_unavailable'),
+      (const AuthFenceWait('local_scope_transition_pending'), 'local_scope_transition_pending'),
+      (const AuthStorageWait(), 'StorageWait'),
+      (const AuthCapacityWait(), 'CapacityWait'),
+    ]) {
+      final ui = describeLoginFailure(error);
+      expect(ui, isNot(contains('AuthFenceWait')));
+      expect(ui, isNot(contains('Auth')));
+      // D312(2026-11-17 사용자 결정): 이 문구를 글자 그대로 쓴다.
+      expect(
+        ui,
+        "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요. ($code)",
+      );
+    }
+  });
+
+  test('server-check errors in the login window drop the type name and keep the code', () {
+    const error = CommunityAccountError(
+      code: 'auth_required',
+      message: '카카오 인증을 먼저 마쳐 주세요.',
+    );
+    expect('$error', contains('CommunityAccountError'));
+    expect(describeLoginFailure(error), '카카오 인증을 먼저 마쳐 주세요. (auth_required)');
   });
 }

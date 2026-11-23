@@ -20,9 +20,9 @@ class NamedWritePort extends WritePort {
     dbUuid: uuid,
   );
   @override
-  Future<void> actualTxnEnd(String permitId, String requestId) {
+  Future<void> actualTxnEnd(String permitId) {
     if (failClose) throw const core.AuthFenceWait('permit_close_unconfirmed');
-    return super.actualTxnEnd(permitId, requestId);
+    return super.actualTxnEnd(permitId);
   }
 }
 

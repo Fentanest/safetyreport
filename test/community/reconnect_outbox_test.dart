@@ -173,7 +173,7 @@ void main() {
       final path = store.path;
       await activate();
       await CommunityStore.closeForTest(path);
-      store = await CommunityStore.open(
+      store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path,
         factory: databaseFactoryFfi,
       );

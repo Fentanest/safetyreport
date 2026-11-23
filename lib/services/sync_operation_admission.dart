@@ -1,3 +1,4 @@
+import '../community/auth/fence_facts.dart';
 import 'dart:async';
 import '../community/ownership/admission.dart';
 import '../community/auth/authorized_sql.dart' show AuthSessionReader;
@@ -14,7 +15,8 @@ enum SyncAdmissionReason { ownershipBlocked, communityBlocked }
 class SyncAdmissionDenied implements Exception {
   const SyncAdmissionDenied(this.reason);
   final SyncAdmissionReason reason;
-  static const ownershipMessage = '공유 업로드가 보류됐어요. 운영자에게 문의해 주세요.';
+  static const ownershipMessage =
+      '공유만 보류됐어요. 운영자에게 문의해 주세요. 신고 조회·동기화는 그대로 쓸 수 있어요.';
   @override
   String toString() => reason == SyncAdmissionReason.ownershipBlocked
       ? ownershipMessage
@@ -32,6 +34,167 @@ class _SyncOwner {
   bool Function()? stopRequested;
   Future<void> Function()? validateScope;
   void Function()? onProgress;
+
+  /// 개인 수집 입장(runPersonal)으로 들어왔는가. 진행 중 검사에서 공유 전용
+  /// 사유(revision·context)를 취소 조건으로 쓰지 않는다.
+  bool personalOnly = false;
+
+  /// 정상 수집 zone인가. 계정 변경 가드(runAccountChange)의 owner는 SQL 참가권을
+  /// 발급하지 않는다.
+  bool collectionZone = false;
+
+  /// 수집 종료·취소가 시작됐는가. 신규 SQL 참가는 봉쇄하고 등록된 것만 join한다.
+  bool sealed = false;
+
+  /// 등록된 짧은 SQL 참가. 수집 종료 때 join한다(HTTP 전체는 기다리지 않는다).
+  final List<Future<void>> pendingSql = [];
+}
+
+/// 현재 normal 수집 owner만 발급하는 process-local opaque SQL 참가권.
+///
+/// private 생성자라 외부에서 만들 수 없다. 원 owner·lease token·세대·접근
+/// revision·DB scope에 묶인다. lease 읽기만으로 합류권을 추정하지 않는다.
+/// AccountChangeGuard·다른 isolate·소멸한 owner의 참가권은 발급하지 않는다.
+/// DB·WorkManager 입력에 serialize하지 않는다(메모리 수명).
+final class SyncSqlParticipation {
+  SyncSqlParticipation._(
+    this._owner,
+    this._leaseId,
+    this._generation,
+    this._accessRevision,
+    this._context,
+  );
+
+  final _SyncOwner _owner;
+  final String _leaseId;
+  final String _generation;
+  final String? _accessRevision;
+  final Map<String, Object?>? _context;
+
+  /// 원 owner가 살아 있고 봉쇄되지 않았는가(현재 값 기준, 검사는 실행 때 다시 한다).
+  bool get isLive =>
+      identical(SyncOperationAdmission._owner, _owner) &&
+      !_owner.lost &&
+      !_owner.sealed;
+
+  /// 참가권의 짧은 SQL만 원 owner zone에서 실행한다. HTTP는 참가하지 않는다.
+  ///
+  /// 실행 전에 원 owner·lease·세대·revision·scope가 현재인지 확인하고, 짧은
+  /// 참가 Future를 등록한 뒤 CONTROL의 검증된 SQL만 실행한다. 현재 uploader의
+  /// AuthExecutionContext zone 값은 보존하고 원 sync-owner key만 교체한다.
+  /// 원 token으로 lease를 갱신·해제하거나 일반 수집을 시작할 권한은 없다.
+  /// 실패는 그대로 호출자에게 전달한다(공유 서버 거절을 개인 수집 취소로 바꾸지
+  /// 않는다 — owner.lost를 세우지 않는다).
+  /// 참가 callback은 SQL-only 계약이다. 임의 async body를 owner zone에 넣는
+  /// 공개 escape가 아니다 — CONTROL의 preflight/atomic 경로만 소비한다.
+  /// 무효(stale) 참가권은 다른 owner나 독립 입장으로 자동 fallback하지 않는다.
+  /// 모든 실패는 비동기로 전달한다(호출자는 await 자리에 try/catch를 둔다).
+  /// 동기 fast-fail(끝난·봉쇄·교체)도 Future 오류로 나간다.
+  Future<T> runSql<T>(Future<T> Function() sqlOnly) {
+    final owner = _owner;
+    if (owner.store == null ||
+        !identical(SyncOperationAdmission._owner, owner) ||
+        owner.lost ||
+        owner.sealed ||
+        !owner.collectionZone) {
+      return Future.error(StateError('sync_participation_ended'));
+    }
+    return _runSqlAsync(owner, sqlOnly);
+  }
+
+  Future<T> _runSqlAsync<T>(
+    _SyncOwner owner,
+    Future<T> Function() sqlOnly,
+  ) async {
+    // Kept (S3 reverted here): this pre-check is runSql's own contract — any
+    // participant body is refused on a changed scope before it runs, even one
+    // that does not re-check inside its transaction
+    // (sync_sql_participation_test "scope change rejects participation…").
+    await SyncOperationAdmission._requireParticipationScope(owner, this, null);
+    // 여기부터 실행 시작까지 await이 없다 — 같은 isolate에서 원자적이다.
+    // 봉쇄 뒤의 신규 참가는 막고, slot 등록을 callback 시작보다 먼저 둔다.
+    // callback이 동기적으로 throw해도 slot은 settle된다.
+    if (owner.sealed ||
+        owner.lost ||
+        !identical(SyncOperationAdmission._owner, owner)) {
+      throw StateError('sync_participation_ended');
+    }
+    final done = Completer<void>();
+    owner.pendingSql.add(done.future);
+    late final Future<T> execution;
+    try {
+      execution = runZoned(
+        sqlOnly,
+        zoneValues: {SyncOperationAdmission._ownerKey: owner},
+      );
+    } catch (_) {
+      done.complete();
+      owner.pendingSql.remove(done.future);
+      rethrow;
+    }
+    execution.then((_) => done.complete(), onError: (_) => done.complete());
+    try {
+      return await execution;
+    } finally {
+      owner.pendingSql.remove(done.future);
+    }
+  }
+
+  /// 원 DB·원 owner·취소·work_generation·접근거절 revision·공유 scope를 그 tx
+  /// 안에서 검증한다. 새 owner의 현재값으로 원 evidence를 바꾸지 않으며,
+  /// 실패해도 owner.lost를 세우지 않는다.
+  Future<void> requireInTx(Transaction tx) {
+    final owner = _owner;
+    if (!identical(SyncOperationAdmission._owner, owner) ||
+        owner.lost ||
+        !owner.collectionZone) {
+      throw StateError('sync_participation_ended');
+    }
+    // 같은 값을 복제해 둔 다른 DB의 tx는 받지 않는다 — 원 DB 자체여야 한다.
+    // (AccountTransitionAdmission.current의 DB identity 검사와 같은 규칙)
+    final store = owner.store;
+    if (store == null || !identical(tx.database, store.db)) {
+      throw StateError('sync_participation_scope_changed');
+    }
+    if (SyncOperationAdmission.cancelled) {
+      throw StateError('sync_cancelled');
+    }
+    return SyncOperationAdmission._requireParticipationScope(owner, this, tx);
+  }
+}
+
+/// 개인 수집도 중단시키는 거부 사유(DB·local·안전신문고 계정·주인·버전 잠금).
+/// 공유 전용 사유(서버 세션·동의·연결·공유 정지·연결·기기 확인)는 개인을 멈추지
+/// 않는다. revision은 `AccessEvidence.reject`에서만 오르고 사유는
+/// `access_explicit_denial_v1`에 따로 남으므로, 섞인 값을 통째로 무시하지 않고
+/// 사유로 가른다. 공유 전용이 아닌 사유(모르는 값·비어 있음 포함)는 멈추는 쪽으로 둔다.
+bool personalDenialStops(String? reason) {
+  if (reason == null || reason.isEmpty) return true;
+  final r = reason.replaceFirst(
+    RegExp(r'^(gate:|invalidated:|status:|writer:)'),
+    '',
+  );
+  // 아래만 공유 전용이다. 이 밖에 개인 보호 사유(db_owner_mismatch,
+  // official_account_*, logout, ownership_*, update_required 등)와 모르는
+  // 사유는 개인 수집을 중단시킨다.
+  return !const {
+    'kakao_required',
+    'kakao_reauth_required',
+    'auth_required',
+    'login_required',
+    'kakao_missing',
+    'reauth_required',
+    'consent_required',
+    'consent_revoked',
+    'consent_outdated',
+    'revoke_pending',
+    'suspended',
+    'contributor_suspended',
+    'writer_superseded',
+    'connection_superseded',
+    'connection_suspended',
+    'needs_foreground',
+  }.contains(r);
 }
 
 /// Manual sync and inbox drain share an owner. A drain may call its fallback
@@ -78,8 +241,8 @@ class SyncOperationAdmission {
   @visibleForTesting
   static AuthSessionReader? ownershipSessionsForTest;
 
-  // D83: only a confirmed restriction of this authenticated account blocks
-  // official sync. Unknown upload admission still follows existing local auth.
+  // D220(D83 대체): 확정된 소유권 보류는 공유 입장만 막는다. 개인 입장은
+  // _run에서 거절하지 않고 진행 중에도 중단하지 않는다.
   static Future<bool> _ownershipBlocked(CommunityStore store) async =>
       (await ownershipUploadAdmission(
         store: store,
@@ -87,7 +250,11 @@ class SyncOperationAdmission {
       )).reason ==
       OwnershipAdmissionReason.ownershipBlocked;
 
+  // D220(D83 대체): 소유권 보류는 공유만 막는다. 개인 수집(수동·자동·전체
+  // 다시 불러오기)은 보류 중에도 돈다. 진행 중인 개인 수집도 소유 보류로
+  // 중단되지 않는다.
   static Future<void> _refreshOwnershipStop(_SyncOwner owner) async {
+    if (owner.personalOnly) return;
     if (await _ownershipBlocked(owner.store!)) {
       owner.ownershipStopRequested = true;
     }
@@ -140,40 +307,65 @@ class SyncOperationAdmission {
     if (cancelled) throw StateError('sync_cancelled');
     if (executor == null) await owner.validateScope?.call();
     if (owner.context != null) {
-      final ctx = await (executor ?? owner.store!.db).query(
-        'context',
-        where: "id=1 AND state='active'",
+      final ctx = await FenceFacts.activeContextRows(
+        executor ?? owner.store!.db,
       );
       // 게이트의 일시 비활성화(poll 의 503·쿨다운)는 동기화를 끊지 않는다 — 그 처리는 capture 의 offline 경로에 맡긴다.
       // 식별 필드가 다를 때와 work_generation 변경만 실패로 본다.
-      if (ctx.isNotEmpty &&
-          ![
-            'contributor_fingerprint',
-            'connection_id',
-            'writer_epoch',
-            'consent_grant_id',
-            'dataset_key',
-          ].every((k) => ctx.first[k] == owner.context![k])) {
-        owner.lost = true;
-        throw StateError('sync_context_changed');
+      if (ctx.isNotEmpty) {
+        if (owner.personalOnly) {
+          // 개인 수집은 공식 계정 바인딩(dataset_key)만 본다. 공유 연결의
+          // grant·connection·epoch·카카오 지문 churn은 개인을 멈추지 않는다
+          // ("카카오에서 철회해도 개인 계속").
+          if (ctx.first['dataset_key'] != owner.context!['dataset_key']) {
+            owner.lost = true;
+            throw StateError('sync_context_changed');
+          }
+        } else if (![
+          'contributor_fingerprint',
+          'connection_id',
+          'writer_epoch',
+          'consent_grant_id',
+          'dataset_key',
+        ].every((k) => ctx.first[k] == owner.context![k])) {
+          owner.lost = true;
+          throw StateError('sync_context_changed');
+        }
       }
     }
-    if (owner.accessRevision != null &&
-        (await owner.store!.meta('access_denial_revision_v1', executor) ??
-                '0') !=
-            owner.accessRevision) {
-      owner.lost = true;
-      throw StateError('sync_access_denied');
+    if (owner.accessRevision != null) {
+      final currentRevision =
+          await owner.store!.meta('access_denial_revision_v1', executor) ?? '0';
+      if (currentRevision != owner.accessRevision) {
+        var endsRun = true;
+        if (owner.personalOnly) {
+          // revision은 공유 전용 사유로도 오른다. 사유를 가려 공유 사유면
+          // 그 지점을 다시 기준으로 삼고 계속한다. 개인 사유면 중단한다.
+          final reason = await owner.store!.meta(
+            'access_explicit_denial_v1',
+            executor,
+          );
+          if (!personalDenialStops(reason)) {
+            owner.accessRevision = currentRevision;
+            endsRun = false;
+          }
+        }
+        if (endsRun) {
+          owner.lost = true;
+          throw StateError('sync_access_denied');
+        }
+      }
     }
     final gen = await owner.store!.meta('work_generation', executor);
     if ((gen ?? '0') != owner.generation) {
       owner.lost = true;
       throw StateError('sync_generation_changed');
     }
-    final rows = await (executor ?? owner.store!.db).query(
-      'leases',
-      where: 'name=? AND owner=? AND until>?',
-      whereArgs: ['personal_sync', owner.leaseId, isoUtc(DateTime.now())],
+    final rows = await FenceFacts.leasesOwnedUntilAfter(
+      executor ?? owner.store!.db,
+      'personal_sync',
+      owner.leaseId,
+      isoUtc(DateTime.now()),
     );
     if (rows.isEmpty || cancelled) {
       owner.lost = true;
@@ -302,6 +494,45 @@ class SyncOperationAdmission {
     bool Function()? stopRequested,
     Future<void> Function()? validateScope,
     void Function()? onProgress,
+  }) => _run(
+    body,
+    busy,
+    personalOnly: false,
+    openStore: openStore,
+    stopRequested: stopRequested,
+    validateScope: validateScope,
+    onProgress: onProgress,
+  );
+
+  /// 개인 수집·저장용 입장. 공유 서버의 명시적 거부(`access_explicit_denial_v1`)는
+  /// 개인 작업을 거절하지 않는다(서버 세션·동의·공유 정지는 공유만 제한).
+  /// 개인 작업의 중복 실행·DB 범위·공식 계정 변경 방지는 그대로 둔다.
+  /// 소유권 확인(확정된 중복 차단)은 양쪽에 둔다 — 서버에 묻지 않고 로컬 판정만 쓴다.
+  static Future<T> runPersonal<T>(
+    Future<T> Function() body,
+    T busy, {
+    Future<CommunityStore> Function()? openStore,
+    bool Function()? stopRequested,
+    Future<void> Function()? validateScope,
+    void Function()? onProgress,
+  }) => _run(
+    body,
+    busy,
+    personalOnly: true,
+    openStore: openStore,
+    stopRequested: stopRequested,
+    validateScope: validateScope,
+    onProgress: onProgress,
+  );
+
+  static Future<T> _run<T>(
+    Future<T> Function() body,
+    T busy, {
+    required bool personalOnly,
+    Future<CommunityStore> Function()? openStore,
+    bool Function()? stopRequested,
+    Future<void> Function()? validateScope,
+    void Function()? onProgress,
   }) async {
     if (_owner != null) {
       if (identical(Zone.current[_ownerKey], _owner)) {
@@ -312,7 +543,9 @@ class SyncOperationAdmission {
     }
     final owner = _SyncOwner()
       ..validateScope = validateScope
-      ..onProgress = onProgress;
+      ..onProgress = onProgress
+      ..personalOnly = personalOnly
+      ..collectionZone = true;
     owner.stopRequested = () =>
         owner.ownershipStopRequested || stopRequested?.call() == true;
     _owner = owner;
@@ -321,10 +554,14 @@ class SyncOperationAdmission {
     try {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
-      if (await store.meta('access_explicit_denial_v1') != null) {
+      if (!personalOnly &&
+          await store.meta('access_explicit_denial_v1') != null) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
       }
-      if (await _ownershipBlocked(store)) {
+      // D220: 소유권 보류는 공유 입장(run)만 거절한다. 개인 입장(runPersonal)은
+      // 통과한다(수동·자동·전체 다시 불러오기 허용). 원 queue·ACK·receipt·로컬
+      // 삭제/이관 없음, 운영자 해제 뒤 공유 재개는 그대로.
+      if (!personalOnly && await _ownershipBlocked(store)) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
       }
       owner.generation = await store.meta('work_generation') ?? '0';
@@ -355,6 +592,14 @@ class SyncOperationAdmission {
       return await runZoned(body, zoneValues: {_ownerKey: owner});
     } finally {
       heartbeat?.cancel();
+      // 신규 SQL 참가를 먼저 봉쇄하고, 이미 등록된 짧은 SQL만 join한다.
+      // raw HTTP 전체는 기다리지 않는다.
+      owner.sealed = true;
+      try {
+        await Future.wait(owner.pendingSql.toList());
+      } catch (_) {
+        // 참가 실패는 uploader의 보존/대기 결과로 이미 전달됐다.
+      }
       try {
         if (store != null) {
           await store.releaseLease('personal_sync', owner.leaseId);
@@ -363,6 +608,80 @@ class SyncOperationAdmission {
         if (identical(_owner, owner)) _owner = null;
       }
     }
+  }
+
+  /// 현재 normal 수집 owner만 SQL 참가권을 발급한다. 계정 변경 가드·다른
+  /// isolate·소멸한 owner·봉쇄된 owner에게는 발급하지 않는다.
+  /// lease 읽기만으로 합류권을 추정하지 않는다.
+  ///
+  /// 참가권은 개인 수집 owner의 SQL 범위일 뿐 공유 허가가 아니다 —
+  /// 공유 쓰기 허가(소유 보류 포함)는 공유 쓰기 권한 장치
+  /// (CONTROL `NormalProductAuthority`)가 판정한다 (D220).
+  static SyncSqlParticipation? issueSqlParticipation() {
+    final owner = Zone.current[_ownerKey] as _SyncOwner?;
+    if (owner == null ||
+        !identical(_owner, owner) ||
+        owner.lost ||
+        owner.sealed ||
+        !owner.collectionZone ||
+        owner.store == null) {
+      return null;
+    }
+    return SyncSqlParticipation._(
+      owner,
+      owner.leaseId,
+      owner.generation,
+      owner.accessRevision,
+      owner.context == null ? null : Map.of(owner.context!),
+    );
+  }
+
+  /// 참가권의 원 scope가 현재와 같은지 확인한다(공유 쓰기이므로 엄격 — 공유 전용
+  /// 사유라도 revision이 바뀌면 참가하지 않는다).
+  static Future<void> _requireParticipationScope(
+    _SyncOwner owner,
+    SyncSqlParticipation participation,
+    DatabaseExecutor? executor,
+  ) async {
+    final store = owner.store;
+    if (store == null) throw StateError('sync_participation_ended');
+    final db = executor ?? store.db;
+    final leases = await FenceFacts.leasesOwnedUntilAfter(
+      db,
+      'personal_sync',
+      participation._leaseId,
+      isoUtc(DateTime.now()),
+    );
+    if (leases.isEmpty) throw StateError('sync_participation_scope_changed');
+    if ((await store.meta('work_generation', executor) ?? '0') !=
+        participation._generation) {
+      throw StateError('sync_participation_scope_changed');
+    }
+    if ((await store.meta('access_denial_revision_v1', executor) ?? '0') !=
+        (participation._accessRevision ?? '0')) {
+      throw StateError('sync_participation_scope_changed');
+    }
+    if (participation._context != null) {
+      final ctx = await FenceFacts.activeContextRows(db);
+      if (ctx.isEmpty ||
+          ![
+            'contributor_fingerprint',
+            'connection_id',
+            'writer_epoch',
+            'consent_grant_id',
+            'dataset_key',
+          ].every((k) => ctx.first[k] == participation._context![k])) {
+        throw StateError('sync_participation_scope_changed');
+      }
+    }
+  }
+
+  /// HTTP 실행용: private sync-owner zone 값만 분리한다. 원 `_owner` static이나
+  /// DB lease를 지우지 않고, 원 operation의 로그·취소 scope를 잃지 않는다.
+  /// HTTP 실행 중에는 collection owner 재진입권이 없다(`ownsCurrentSync=false`).
+  static Future<T> runDetached<T>(Future<T> Function() body) {
+    if (Zone.current[_ownerKey] == null) return body();
+    return runZoned(body, zoneValues: {_ownerKey: null});
   }
 }
 
@@ -408,5 +727,17 @@ class AccountOpFence {
     }
     await SyncOperationAdmission.checkOwnership(executor: tx);
     await auth.requireAuthInTx(tx, ticket, context);
+  }
+
+  /// [requireInTx] for a read-only fence transaction (no AuthWriteContext).
+  Future<void> requireInRead(Transaction tx) async {
+    if (!identical(Zone.current[SyncOperationAdmission._ownerKey], _owner) ||
+        !identical(SyncOperationAdmission._owner, _owner) ||
+        _owner.lost ||
+        !identical(tx.database, auth.store.db)) {
+      throw const AuthFenceWait('account_ownership_lost');
+    }
+    await SyncOperationAdmission.checkOwnership(executor: tx);
+    await auth.requireAuthInRead(tx, ticket);
   }
 }

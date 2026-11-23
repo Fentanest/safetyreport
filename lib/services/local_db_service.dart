@@ -1,6 +1,6 @@
 import 'file_storage.dart';
-import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/shared_scope_assessment.dart';
 import '../models/report_sort.dart';
 import 'report_sort_store.dart';
 import 'law_values.dart';
@@ -15,6 +15,8 @@ import 'app_prefs_keys.dart';
 import 'database_snapshot.dart';
 import 'db_export_diagnostics.dart';
 import 'community_auth_service.dart';
+import 'local_owner/direct_kakao_owner.dart';
+import 'local_owner/local_owner_identity.dart';
 import 'sync_operation_admission.dart';
 import 'orphan_db_recovery.dart' show OwnerHelperPortServer;
 // The pinned helper's request client (third_party/sqflite_common_ffi, SR patch P8).
@@ -32,14 +34,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate' show SendPort;
 
-import 'package:flutter/foundation.dart'
-    show visibleForTesting, listEquals, mapEquals;
+import 'package:flutter/foundation.dart' show visibleForTesting, mapEquals;
 import 'package:path/path.dart';
 import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
-import '../community/capture/community_capture.dart' show CaptureResult;
+import '../community/capture/community_capture.dart' show CaptureResult, PersonalCaptureCommitWitness, personalCaptureCommitKey;
 import '../community/community_store.dart';
 import '../models/report.dart';
 import 'agency_registry.dart';
@@ -110,18 +111,15 @@ class DbBusyException implements Exception {
   String toString() => message;
 }
 
-/// 가져올 DB 의 모르는 열에 값이 있어 교체하지 않았을 때(감사 SOL-02). 메시지는 그대로 화면에 보인다.
-class UnknownColumnsException implements Exception {
-  UnknownColumnsException(this.columns);
-  final List<String> columns;
-
+/// Unsupported restore input. Kept separate from account, busy and IO failures.
+class BackupInputException implements Exception {
+  const BackupInputException([this.message = '이 앱에서 만든 백업 파일만 가져올 수 있어요.']);
+  final String message;
   @override
-  String toString() =>
-      '이 앱이 모르는 열(${columns.join(', ')})에 값이 있어 가져오지 않았어요. 그대로 가져오면 그 값이 사라져요. '
-      '앱을 최신 버전으로 업데이트한 뒤 다시 시도해 주세요.';
+  String toString() => message;
 }
 
-/// 지원 범위를 벗어난 버전 DB(2026-10-17 명세 2절: 모바일 17~18, 서버 6~7은 올려서 받는다).
+/// 지원 범위를 벗어난 앱 백업 버전. 앱17~19만 받고 그 안의 예전 백업은 올려서 받는다.
 /// 가져오기·복원은 이 오류로 멈추고(무엇이든 바꾸기 전에), 앱의 기존 DB 는 [LocalDbService.resetLegacyDatabase] 가 백업 뒤 비운다.
 /// 서버 core/storage/exchange.py 의 LegacyDatabaseRefused 와 같은 규칙·문구.
 /// 다른 카카오 계정의 DB(또는 주인을 모르는 DB) — 가져오지 않는다(PC account_data.ForeignDatabaseRefused 와 같은 규칙).
@@ -347,11 +345,20 @@ class LocalDbService {
   static const mobileMinSupportedSchema = 17;
 
   /// 서버 DB 스키마 버전(PRAGMA user_version). contracts/storage-contract.json 의 schema_version.server 와 같아야 한다(테스트가 확인).
-  /// 서버 DB 가져오기는 6~7을 받는다(6은 같은 업그레이드 로직으로 올려서 받는다 — 원본 표는 비어 있다).
+  /// 과거 저장 계약/fixture 값. D178 이후 가져오기·변환에는 사용하지 않는다.
   static const serverSchemaVersion = 7;
 
-  /// 올려서 받는 서버 DB 하한(2026-10-17 명세 2절). 6 미만은 지금처럼 거절한다.
+  /// 과거 계약의 하한. 모든 외부 PC 형식은 버전과 무관하게 거절한다.
   static const serverMinSupportedSchema = 6;
+
+  /// 시험 전용 명시 루트: 커뮤니티 dataset 선회전이 필요할 때만 쓴다.
+  ///
+  /// null이면 제품 경로(플랫폼 확정 루트, 데스크탑은 typed 거절) 그대로다 —
+  /// 기본값을 가리지 않는다. 시험 setup에서 자기 임시 폴더로 지정하고
+  /// tearDown에서 null로 되돌린다. 직접 여는 호출은 각 API의 `scopeRoot`
+  /// 인자로 넘긴다.
+  @visibleForTesting
+  static String? communityScopeRootForTest;
 
   static Future<Database> _open() async {
     final path = await getDbPath();
@@ -384,6 +391,7 @@ class LocalDbService {
       await resetLegacyDatabase(
         path,
         beforeReset: basename(path) == demoDbFileName ? () async {} : null,
+        scopeRoot: communityScopeRootForTest,
       );
     });
     final database = await openAppDatabase(
@@ -567,11 +575,140 @@ class LocalDbService {
   static const officialChangePhaseKey = 'official_account_change_phase_v1';
 
   /// Reads only local session identity. Tests may supply a synthetic identity.
+  /// 206 세션이 없으면 null이다(로컬 폴백은 하지 않는다 — 폴백은 게이트와
+  /// refresh가 명시적으로 한다).
   @visibleForTesting
   static Future<({String kakaoId, String fingerprint, String connectedAt})?>
   Function()
   accountChangeIdentity = () =>
       CommunityAuthService.instance.readAccountChangeIdentity();
+
+  /// 206 세션 없이 직접 확인만 있는 폰의 계정 변경 identity. 세션의
+  /// connected_at 같은 시각이 없으므로 계정 귀속 지문을 그대로 쓴다(형식은
+  /// 비어 있지 않은 문자열이기만 하면 되고, 파싱하지 않는다). 직접 확인이
+  /// 없으면 null이다.
+  static Future<({String kakaoId, String fingerprint, String connectedAt})?>
+  readLocalOwnerChangeIdentity() async {
+    final kakao = await currentKakaoId();
+    if (kakao == null || kakao.isEmpty) return null;
+    final fingerprint = crypto.sha256
+        .convert(utf8.encode('sr-local-owner|v1|$kakao'))
+        .toString()
+        .substring(0, 32);
+    return (
+      kakaoId: kakao,
+      fingerprint: fingerprint,
+      connectedAt: fingerprint,
+    );
+  }
+
+  /// 게이트 진입 시점의 로컬 주인 스냅샷. 재개·재확인 때 같은 값이어야 한다.
+  /// 세션 유무와 무관한 로컬 사실만 담는다(세션 identity와 섞지 않는다).
+  /// `verifySeq`는 성공한 직접 확인마다 오르는 프로세스 내 순번으로,
+  /// A→B→A 같은 되돌림도 잡는다.
+  static Future<({String memberId, int verifySeq})?> assessLocalOwner() async {
+    final kakao = await currentKakaoId();
+    if (kakao == null || kakao.isEmpty) return null;
+    return (memberId: kakao, verifySeq: DirectKakaoOwner.lastVerifySeq);
+  }
+
+  /// 공유 판정용 로컬 증거(제품 정본 — 통합 wiring이 가져다 쓴다).
+  ///
+  /// - memberId: 직접 확인 번호와 실제 개인 DB owner가 일치할 때만 그 번호.
+  ///   DB owner가 따로 있으면 거절 사유다(206 세션으로 메우지 않는다).
+  /// - ownerRevision: 같은 상태면 안정적인 검증 순번. 재검증·A→B→A·교체 때
+  ///   바뀐다(프로세스 내 순번이라 재시작하면 0부터 다시 센다 — 재시작은 DB
+  ///   경로·identity 대조와 함께 보므로 되돌림으로 오인하지 않는다).
+  /// - databasePath/databaseIdentity: 현재 canonical 개인 DB 경로와 실제
+  ///   파일·manager identity. community UUID·경로 문자열로 대신하지 않는다.
+  /// - configurationRevision: reload 뒤 `native_config_generation`.
+  ///   키 없음(=virgin)일 때만 0이다. 잘못된 타입·음수·읽기 실패를 0으로
+  ///   치환하지 않고 unreadable로 돌린다.
+  /// - personalChangeState: phase·journal 판독 성공 기준. 없음→none,
+  ///   종결→completed, 미완료→pending(+원 fence_change_id/target).
+  ///   손상은 unreadable. pending은 queue·HTTP와 무관하다.
+  /// 읽기에 실패하면 throw 대신 unreadable 증거를 돌려준다. assessment가
+  /// unavailable으로 닫으므로 이번 변경만 대기하고 평소 사용은 잠그지 않는다.
+  static Future<SharedLocalEvidence> readLocalSharedEvidence() async {
+    SharedLocalEvidence unreadable() => const SharedLocalEvidence(
+      memberId: '',
+      ownerRevision: '',
+      databasePath: '',
+      databaseIdentity: '',
+      configurationRevision: -1,
+      personalChangeState: PersonalChangeState.unreadable,
+    );
+    try {
+      final kakao = await currentKakaoId();
+      if (kakao == null || kakao.isEmpty) return unreadable();
+      final owner = await dbOwner();
+      if (owner != null && owner != kakao) return unreadable();
+      final snapshot = await assessLocalOwner();
+      if (snapshot == null || snapshot.memberId != kakao) return unreadable();
+      final path = await getDbPath();
+      final String identity;
+      try {
+        identity = await DatabaseFiles.identity(File(path));
+      } catch (_) {
+        return unreadable();
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      var configurationRevision = 0;
+      try {
+        final stored = prefs.getInt('native_config_generation');
+        if (stored == null) {
+          // virgin(키 없음)일 때만 0. 키는 있는데 정수가 아니면 손상이다.
+          if (prefs.containsKey('native_config_generation')) {
+            return unreadable();
+          }
+        } else if (stored < 0) {
+          return unreadable();
+        } else {
+          configurationRevision = stored;
+        }
+      } catch (_) {
+        return unreadable();
+      }
+      Map<String, dynamic>? phase;
+      try {
+        phase = await _OfficialAccountChange.phaseForEvidence();
+      } catch (_) {
+        return unreadable();
+      }
+      final pending = await getMeta(officialChangePendingKey);
+      PersonalChangeState state;
+      if (phase == null) {
+        state = pending != null
+            ? PersonalChangeState.pending
+            : PersonalChangeState.none;
+      } else if (phase['stage'] == 'completed') {
+        state = PersonalChangeState.completed;
+      } else {
+        state = PersonalChangeState.pending;
+      }
+      String? changeId;
+      String? targetDigest;
+      final fenceId = phase?['fence_change_id'];
+      if (fenceId is String && fenceId.isNotEmpty) changeId = fenceId;
+      final phaseTarget = phase?['target'];
+      if (phaseTarget is String && phaseTarget.isNotEmpty) {
+        targetDigest = phaseTarget;
+      }
+      return SharedLocalEvidence(
+        memberId: kakao,
+        ownerRevision: '${snapshot.verifySeq}',
+        databasePath: path,
+        databaseIdentity: identity,
+        configurationRevision: configurationRevision,
+        personalChangeState: state,
+        personalChangeId: changeId,
+        personalTargetDigest: targetDigest,
+      );
+    } catch (_) {
+      return unreadable();
+    }
+  }
 
   static Future<bool> prepareOfficialAccountChange({
     Future<bool> Function()? confirmReset,
@@ -582,6 +719,10 @@ class LocalDbService {
     Future<bool> Function()? remoteResetRequired,
     void Function()? checkMemoryScope,
     Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
+    SharedScopeReader Function(CommunityStore store)? scopeReader,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) => runZoned(
     () => _OfficialAccountChange.run(
       resetRequired: resetRequired,
@@ -592,6 +733,8 @@ class LocalDbService {
       remoteResetRequired: remoteResetRequired,
       checkMemoryScope: checkMemoryScope,
       releaseBinding: releaseBinding,
+      scopeReader: scopeReader,
+      scopeRoot: scopeRoot,
     ),
     zoneValues: {_realDatabaseKey: true},
   );
@@ -621,15 +764,59 @@ class LocalDbService {
   }
 
   /// 지금 로그인한 카카오 회원번호(가져오기 검사용). 시험은 바꿔 끼운다. 확인할 수 없으면 null(→ 거절).
-  @visibleForTesting
+  /// D210부터 로그아웃 판정도 이 접점을 쓴다(세션 대신 직접 확인 기준).
   static Future<String?> Function() currentKakaoId = _defaultCurrentKakaoId;
 
   static Future<String?> _defaultCurrentKakaoId() async {
     try {
-      return await CommunityAuthService.instance.currentKakaoId();
+      // 206을 거치지 않는 직접 확인(SharedPreferences에 둔 확인 번호).
+      // 확인할 수 없으면 null(→ 거절). 206 세션 조회로 대체하지 않는다.
+      return await DirectKakaoOwner.instance.currentKakaoId();
     } catch (_) {
       return null;
     }
+  }
+
+  /// 공식 계정 변경 진입 전 주인 대조. 시험용으로 분리한 게이트다.
+  /// 로컬 주인(직접 확인 번호 + 폰 DB 표식)을 기준으로 하고, 206 세션
+  /// identity는 세션이 있을 때만 추가로 대조한다. 세션이 없어도 로컬 대조만으로
+  /// 통과한다. 세션 불일치·표식 불일치는 그대로 거절한다.
+  /// [snapshot]은 게이트 시점의 로컬 주인 고정값이다. refresh가 같은 값인지
+  /// 대조해 도중 계정·확인 변경(A→B→A 포함)을 버린다.
+  /// 실행 모드 선택은 판정의 몫이다. 이 게이트는 localOnly 같은 경로 표식을
+  /// 돌려주지 않는다(D213 — 경로는 assessment가 정한다).
+  @visibleForTesting
+  static Future<
+    ({
+      String kakao,
+      ({String kakaoId, String fingerprint, String connectedAt}) identity,
+      ({String memberId, int verifySeq}) snapshot,
+    })
+  >
+  requireLocalOwnerForChange() async {
+    final snapshot = await assessLocalOwner();
+    if (snapshot == null) {
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+    }
+    final kakao = snapshot.memberId;
+    final owner = await dbOwner();
+    if (owner != null && owner != kakao) {
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+    }
+    // 206 세션은 있을 때만 대조한다(합성 identity 포함). 없으면 로컬 대조만으로
+    // 통과한다. 판정은 이 세션 유무가 아니라 SharedScopeAssessment가 정한다.
+    final session = await accountChangeIdentity();
+    if (session != null) {
+      if (session.kakaoId != kakao) {
+        throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+      }
+      return (kakao: kakao, identity: session, snapshot: snapshot);
+    }
+    final local = await readLocalOwnerChangeIdentity();
+    if (local == null) {
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+    }
+    return (kakao: kakao, identity: local, snapshot: snapshot);
   }
 
   /// 가져올 DB 파일의 주인 카카오 회원번호. 서버 DB 는 mysafety_sync_meta, 모바일 DB 는 sync_meta.
@@ -647,7 +834,11 @@ class LocalDbService {
   }
 
   /// 가져오기·복원 전: 파일의 주인이 지금 로그인한 카카오 계정과 같아야 한다. 무엇이든 바꾸기 전에 부른다.
-  static Future<void> _refuseForeignOwner(Database source, String table) async {
+  /// 통과하면 파일 주인을 돌려준다. 티켓 대조([_claimImportTicket])는 이 뒤에 각 진입이 직접 한다.
+  static Future<String> _refuseForeignOwner(
+    Database source,
+    String table,
+  ) async {
     final current = await currentKakaoId();
     if (current == null) {
       throw ForeignDatabaseException(
@@ -664,6 +855,42 @@ class LocalDbService {
     if (owner != current) {
       throw ForeignDatabaseException(
         '다른 카카오 계정의 DB는 가져올 수 없어요. 지금 로그인한 계정으로 만든 DB만 가져올 수 있어요.',
+      );
+    }
+    return owner;
+  }
+
+  /// 직전 직접 확인의 일회용 티켓을 검증·소모한다. 파일 잠금 안에서, 파괴적
+  /// 작업 전에 부른다. 검증에 통과하면 소모되며(이후 단계의 성공·실패와
+  /// 무관하게 같은 티켓으로 다시 들어올 수 없다), 검증 실패·claim 전 읽기
+  /// 실패는 소모하지 않는다(옛 티켓의 실패가 새 티켓을 소모하지 않음).
+  /// 실패한 진입의 재시도는 새 확인이 필요하다. 없거나·위조거나·범위가
+  /// 바뀌었으면 거절한다.
+  static Future<void> _claimImportTicket({
+    required ImportOwnerTicket? ticket,
+    required ImportPurpose purpose,
+    required String entryPath,
+    required String stagedDbPath,
+    required String fileOwner,
+  }) async {
+    final current = await currentKakaoId();
+    if (current == null || ticket == null) {
+      throw ForeignDatabaseException(
+        '카카오 로그인을 확인하지 못해 DB를 가져올 수 없어요. 다시 로그인한 뒤 시도해 주세요.',
+      );
+    }
+    try {
+      await DirectKakaoOwner.instance.claimImportTicket(
+        ticket: ticket,
+        purpose: purpose,
+        entryPath: entryPath,
+        stagedDbPath: stagedDbPath,
+        fileOwner: fileOwner,
+        currentMemberId: current,
+      );
+    } on ImportTicketRejected {
+      throw ForeignDatabaseException(
+        '카카오 로그인을 확인하지 못해 DB를 가져올 수 없어요. 다시 로그인한 뒤 시도해 주세요.',
       );
     }
   }
@@ -734,18 +961,24 @@ class LocalDbService {
   static Future<Map<String, Object?>> wipeReportData(
     String reason, {
     String? thenOwner,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     _refuseDuringBackgroundWork('신고 내역을 지울');
     // 백업·복원과 같은 파일 배타 구간: 막 시작한 작업은 끝날 때까지 기다리고, 그동안 새 동기화·화면은 [db] 에서 기다린다
     // (지우는 도중이나 지운 뒤에 옛 작업이 신고를 다시 쓰지 않게 — Codex 검수 P1).
-    return _withFileExclusive(() => _wipeReportDataLocked(reason, thenOwner));
+    return _withFileExclusive(
+      () => _wipeReportDataLocked(reason, thenOwner, scopeRoot: scopeRoot),
+    );
   }
 
   static Future<Map<String, Object?>> _wipeReportDataLocked(
     String reason,
-    String? thenOwner,
-  ) async {
-    await _rotateCommunityDataset(reason);
+    String? thenOwner, {
+    String? scopeRoot,
+  }) async {
+    await _rotateCommunityDataset(reason, scopeRoot: scopeRoot);
     final d = await db;
     final cleared = await d.transaction(
       (txn) => _clearPersonalReportTables(txn, thenOwner),
@@ -1011,6 +1244,9 @@ class LocalDbService {
   static Future<Map<String, Object?>?> resetLegacyDatabase(
     String path, {
     Future<void> Function()? beforeReset,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
   }) async {
     if (!File(path).existsSync()) return null;
     final db = await openAppDatabase(
@@ -1055,7 +1291,11 @@ class LocalDbService {
         // Read through the transaction that already owns the source lock; the
         // separate destination never ATTACHes or reopens the locked source.
         await copyReadOnlyDatabaseSnapshot(path, backup, sourceSnapshot: txn);
-        await (beforeReset ?? () => _rotateCommunityDataset('legacy_reset'))();
+        await (beforeReset ??
+            () => _rotateCommunityDataset(
+                  'legacy_reset',
+                  scopeRoot: scopeRoot,
+                ))();
 
         for (final r in await txn.rawQuery(
           "SELECT name FROM sqlite_master WHERE type='view'",
@@ -1999,6 +2239,7 @@ class LocalDbService {
     String? ssnpcCd,
     String? ssnpcType,
     RawDetailUpsert? rawDetail,
+    PersonalCaptureCommitWitness? captureCommitWitness,
   }) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -2176,6 +2417,17 @@ class LocalDbService {
           'fetched_at': rawDetail.fetchedAt,
           'source': rawDetail.source,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      // D214: same fate as the original report/raw transaction. No witness
+      // argument means the exact existing SQL path, including zero meta writes.
+      final witness=captureCommitWitness;
+      if(witness!=null) {
+        if (witness.localDatasetId.isEmpty || witness.eventId.isEmpty) {
+          throw const FormatException('capture_commit_witness_invalid');
+        }
+        await txn.insert('sync_meta',{'key':personalCaptureCommitKey(r.id),
+          'value':jsonEncode({'local_dataset_id':witness.localDatasetId,'event_id':witness.eventId})},
+          conflictAlgorithm:ConflictAlgorithm.replace);
       }
     });
     _invalidateProjectRowsCache();
@@ -2385,6 +2637,18 @@ class LocalDbService {
           'fetched_at': rawDetail.fetchedAt,
           'source': rawDetail.source,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      // D214 separate reparse hunk: the real capture callback produced this
+      // nonce BEFORE the personal transaction; post-save marking must prove
+      // this transaction too. Null/legacy test callbacks add no SQL.
+      final eventId=capResult?.eventId, local=capResult?.localDatasetId;
+      if(eventId!=null && local!=null) {
+        if (eventId.isEmpty || local.isEmpty) {
+          throw const FormatException('capture_commit_witness_invalid');
+        }
+        await txn.insert('sync_meta',{'key':personalCaptureCommitKey(r.id),
+          'value':jsonEncode({'local_dataset_id':local,'event_id':eventId})},
+          conflictAlgorithm:ConflictAlgorithm.replace);
       }
     });
     if (changedResult) _invalidateProjectRowsCache();
@@ -4973,53 +5237,63 @@ class LocalDbService {
     await DuplicateProjectionService.refreshDuplicateGroups(d);
   }
 
-  /// 업로드/선택된 .db 파일의 종류 판별.
-  /// - server: mysafety_report(스키마 6~7) 서버 DB(이전 버전 mysafetymerge_* 도 server — 가져오기가 버전으로 거절)
-  /// - mobile: reports + category 컬럼을 가진 모바일 standalone DB
-  /// - unknown: 알 수 없음
+  /// One selected main file, including legacy Android WAL-header backups.
+  /// No source-directory companion discovery and no source provenance claim.
+  static String requireSingleBackupFile(List<String?> paths) {
+    if (paths.length != 1 || paths.single == null || paths.single!.isEmpty) {
+      throw const BackupInputException('이 앱에서 만든 백업 파일 하나만 선택해 주세요.');
+    }
+    return paths.single!;
+  }
+
+  static Future<String> _dbKind(Database source) async {
+    final tables = (await source.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table'",
+    )).map((r) => (r['name'] as String).toLowerCase()).toSet();
+    // Reject any legacy table, including mixed databases, before accepting reports.
+    if (tables.any((name) => name.startsWith('mysafety'))) return 'server';
+    if (!tables.contains('reports')) return 'unknown';
+    final columns = await source.rawQuery('PRAGMA table_info(reports)');
+    return columns.any((r) => r['name'] == 'category') ? 'mobile' : 'unknown';
+  }
+
+  /// Kind inspection only; a legacy kind is never a supported restore format.
   static Future<String> detectDbKind(String dbPath) async {
-    final src = File(dbPath);
-    if (!src.existsSync()) return 'unknown';
-
-    final preparedDbPath = await _prepareExternalDbSnapshot(dbPath);
-    final extDb = await openAppDatabase(preparedDbPath, readOnly: true);
+    if (!File(dbPath).existsSync()) return 'unknown';
+    final prepared = await _prepareExternalDbSnapshot(dbPath);
+    Database? source;
     try {
-      final tables = await extDb.rawQuery(
-        "SELECT name FROM sqlite_master WHERE type='table'",
-      );
-      final tableNames = tables
-          .map((r) => r['name']?.toString() ?? '')
-          .where((s) => s.isNotEmpty)
-          .toSet();
-
-      if (tableNames.contains('reports') &&
-          !tableNames.contains('mysafety') &&
-          !tableNames.contains('mysafety_report')) {
-        try {
-          final cols = await extDb.rawQuery("PRAGMA table_info(reports)");
-          final colNames = cols
-              .map((r) => r['name']?.toString() ?? '')
-              .where((s) => s.isNotEmpty)
-              .toSet();
-          if (colNames.contains('category')) {
-            return 'mobile';
-          }
-        } catch (_) {}
-      }
-
-      // 스키마 6~7 서버 DB. 이전 버전(mysafety + mysafetymerge_*)도 server 로 알아보고 가져오기의 버전 검사가 거절한다.
-      if (tableNames.contains('mysafety_report') ||
-          (tableNames.contains('mysafety') &&
-              (tableNames.contains('mysafetymerge_traffic') ||
-                  tableNames.contains('mysafetymerge_parking') ||
-                  tableNames.contains('mysafetymerge_other')))) {
-        return 'server';
-      }
-
-      return 'unknown';
+      source = await openAppDatabase(prepared, readOnly: true);
+      return await _dbKind(source);
     } finally {
-      await extDb.close();
-      await _cleanupPreparedSnapshot(preparedDbPath);
+      await source?.close();
+      await _cleanupPreparedSnapshot(prepared);
+    }
+  }
+
+  /// Validate pending input before account preparation/reset confirmation.
+  /// Replacement repeats these checks and its existing scope/commit guards.
+  static Future<void> validateBackupFiles(List<String?> paths) async {
+    final path = requireSingleBackupFile(paths);
+    final prepared = await _prepareExternalDbSnapshot(path);
+    Database? source;
+    try {
+      source = await openAppDatabase(prepared, readOnly: true);
+      if (await _dbKind(source) != 'mobile') throw const BackupInputException();
+      _refuseOutOfRangeVersion(
+        await source.getVersion(),
+        min: mobileMinSupportedSchema,
+        max: dbVersion,
+        label: '앱',
+      );
+      await _refuseForeignOwner(source, 'sync_meta');
+      final result = (await source.rawQuery(
+        'PRAGMA integrity_check',
+      )).first.values.first;
+      if (result != 'ok') throw Exception('백업 파일 검사에서 문제가 발견됐어요: $result');
+    } finally {
+      await source?.close();
+      await _cleanupPreparedSnapshot(prepared);
     }
   }
 
@@ -5055,11 +5329,17 @@ class LocalDbService {
     }
 
     final tmpDir = await DatabaseFiles.temporary('mysafetyreport_import_');
-    final preparedDbPath = join(tmpDir.path, basename(sourceDbPath));
+    final preparedDbPath = join(tmpDir.path, 'backup.db');
     try {
-      // Read all tables from one SQLite snapshot, including committed WAL rows.
-      // Never drop a required sidecar or turn an open/checkpoint failure into success.
-      await copyReadOnlyDatabaseSnapshot(sourceDbPath, preparedDbPath);
+      // External restore accepts exactly one main file. Open only a fresh private
+      // copy, never discover or read companions beside the selected source.
+      // WAL-header legacy Android backups remain supported (D178).
+      final input = join(tmpDir.path, 'input.db');
+      await DatabaseFiles.copy(File(sourceDbPath), File(input));
+      await copyReadOnlyDatabaseSnapshot(input, preparedDbPath);
+      // 논리 사본이 모든 값을 읽어 대조했으니 사설 입력 사본은 더 쓰지 않는다.
+      // 지우는 것은 이 함수가 만든 임시 폴더 안의 input.db 묶음뿐이다(원본 아님).
+      await DatabaseFiles.removeFamily(input);
     } catch (_) {
       await _cleanupPreparedSnapshot(preparedDbPath);
       rethrow;
@@ -5107,12 +5387,20 @@ class LocalDbService {
     } catch (_) {}
   }
 
-  /// 가장 최근 가져오기·복원 직전 사본으로 되돌린다(감사 SOL-05). 되돌리기도 복원이라 지금 DB 가 새 사본으로 남는다.
-  /// 사본이 없으면 false.
-  static Future<bool> revertToPreviousImport() async {
+  /// 가장 최근 가져오기·복원 직전 사본으로 되돌린다(감사 SOL-05). 되돌리기도 복원이라
+  /// 일회용 티켓이 필요하다. 사본이 없으면 false.
+  /// [ticket]은 반드시 넘긴다(생략 불가). 없거나 무효하면 거절한다.
+  /// 취소했으면 호출하지 말고 조용히 끝낸다. FLOW가 verifyForImport로 받아서 넘긴다.
+  static Future<bool> revertToPreviousImport({
+    required ImportOwnerTicket? ticket,
+  }) async {
     final latest = await latestImportBackup();
     if (latest == null) return false;
-    await replaceFromBackup(latest);
+    await replaceFromBackup(
+      latest,
+      ticket: ticket,
+      purpose: ImportPurpose.revertPrevious,
+    );
     return true;
   }
 
@@ -5143,695 +5431,17 @@ class LocalDbService {
     return database;
   }
 
-  static Future<void> _validateServerDbSchema(Database serverDb) async {
-    final tableRows = await serverDb.rawQuery(
-      'SELECT name FROM sqlite_master WHERE type = \'table\'',
-    );
-    final tableNames = tableRows
-        .map((r) => r['name']?.toString() ?? '')
-        .where((name) => name.isNotEmpty)
-        .toSet();
-
-    if (!tableNames.contains('mysafety_report')) {
-      throw Exception('서버 DB가 아니에요. 신고 표(mysafety_report)가 없어요.');
-    }
-    final columns = await serverDb.rawQuery(
-      'PRAGMA table_info(mysafety_report)',
-    );
-    final columnNames = columns
-        .map((c) => c['name']?.toString() ?? '')
-        .where((name) => name.isNotEmpty)
-        .toSet();
-    if (!columnNames.containsAll(const {'ID', '신고번호', '위반장소', 'category'})) {
-      throw Exception('서버 DB의 신고 표(mysafety_report) 형식이 올바르지 않아요.');
-    }
-
-    // A supported, authenticated zero-row snapshot is valid.
+  /// Compatibility rejection for old callers/pending actions. No converter remains.
+  static Future<void> preflightServerDbImport(String path) async {
+    throw const BackupInputException();
   }
 
-  /// Reject rows the converter could silently omit or replace.
-  /// 앱에는 상세까지 받은 신고(category 가 있는 행)만 둘 자리가 있다. 목록에서만 본 신고(category NULL — 서버 크롤링이
-  /// 상세를 아직 못 받은 행)가 있으면 옮기면 사라지므로 가져오기를 거절한다(Astra 재검수 검토 항목 1, 예전 앱의
-  /// '목록에 대응하는 상세 행이 없습니다' 거절과 같은 규칙). 분류는 5분류만, 본문 행은 가져올 신고가 있어야 한다.
-  static Future<void> _preflightServerPopulation(
-    Database serverDb,
-    Set<String> tables,
-  ) async {
-    final listOnly =
-        Sqflite.firstIntValue(
-          await serverDb.rawQuery(
-            'SELECT count(*) FROM mysafety_report WHERE category IS NULL',
-          ),
-        ) ??
-        0;
-    if (listOnly > 0) {
-      throw FormatException(
-        '서버에서 상세를 아직 받지 않은 신고(목록만 있는 신고) $listOnly건이 있어 그대로 옮길 수 없어요. '
-        '서버의 동기화가 끝난 뒤 DB를 다시 받아 주세요.',
-      );
-    }
-    const source =
-        'SELECT ID, category FROM mysafety_report WHERE category IS NOT NULL';
-    final invalid = await serverDb.rawQuery(
-      "SELECT 1 FROM ($source) WHERE ID IS NULL OR typeof(ID)!='text' OR trim(ID)='' OR trim(ID)!=ID LIMIT 1",
-    );
-    if (invalid.isNotEmpty) {
-      throw const FormatException('신고 ID가 없거나 형식이 올바르지 않아요.');
-    }
-    final marks = List.filled(report_category.categories.length, '?').join(',');
-    final unknown = await serverDb.rawQuery(
-      'SELECT ID, category FROM ($source) WHERE category NOT IN ($marks) LIMIT 5',
-      report_category.categories,
-    );
-    if (unknown.isNotEmpty) {
-      throw FormatException(
-        '이 앱이 모르는 신고 분류가 있어요 (category): '
-        '${unknown.map((r) => '${r['ID']}=${r['category']}').join(', ')}',
-      );
-    }
-    if (tables.contains('mysafety_report_body')) {
-      final orphan = await serverDb.rawQuery(
-        'SELECT 1 FROM mysafety_report_body b WHERE NOT EXISTS '
-        '(SELECT 1 FROM ($source) r WHERE r.ID=b.ID) LIMIT 1',
-      );
-      if (orphan.isNotEmpty) {
-        throw const FormatException(
-          '서버 DB에 신고 원문(mysafety_report_body)은 있는데 짝이 되는 신고가 없어 가져올 수 없어요.',
-        );
-      }
-    }
-    // 상세 원본도 보존할 신고가 있어야 한다 — 없으면 옮기다 조용히 사라지므로 거절한다(본문 원문과 같은 규칙).
-    // 표가 없으면(서버 6) 검사가 필요 없다.
-    if (tables.contains('mysafety_report_detail_raw')) {
-      final orphan = await serverDb.rawQuery(
-        'SELECT 1 FROM mysafety_report_detail_raw d WHERE NOT EXISTS '
-        '(SELECT 1 FROM ($source) r WHERE r.ID=d.ID) LIMIT 1',
-      );
-      if (orphan.isNotEmpty) {
-        throw const FormatException('상세 원본은 있는데 짝이 되는 신고가 없어 가져올 수 없어요.');
-      }
-    }
-  }
-
-  static Future<void> _verifyImportedTable(
-    Database source,
-    Set<String> sourceTables,
-    Database target,
-    String sourceTable,
-    String targetTable,
-  ) async {
-    if (!sourceTables.contains(sourceTable)) return;
-    final info = await target.rawQuery('PRAGMA table_info("$targetTable")');
-    final keys = info
-        .where((r) => (r['pk'] as int) > 0)
-        .map((r) => r['name'] as String)
-        .toList();
-    final types = await _columnTypes(target, targetTable);
-    if (keys.isEmpty) throw FormatException('$targetTable 확인용 키가 없어요.');
-    await for (final rows in _readServerTablePages(
-      source,
-      sourceTables,
-      sourceTable,
-    )) {
-      final expectedRows = [
-        for (final row in rows)
-          {
-            for (final entry in row.entries)
-              if (types.containsKey(entry.key))
-                entry.key: _coerceForColumn(entry.value, types[entry.key]),
-          },
-      ];
-      final args = <Object?>[];
-      for (final row in expectedRows) {
-        args.addAll(keys.map((k) => row[k]));
-      }
-      final actualRows = await target.query(
-        targetTable,
-        where: List.filled(
-          rows.length,
-          '(${keys.map((k) => '"$k" IS ?').join(' AND ')})',
-        ).join(' OR '),
-        whereArgs: args,
-      );
-      String key(Map<String, Object?> row) =>
-          jsonEncode(keys.map((k) => row[k]).toList());
-      final actual = {for (final row in actualRows) key(row): row};
-      if (actual.length != expectedRows.length) {
-        throw FormatException('$targetTable의 원본 키를 그대로 옮기지 못했어요.');
-      }
-      for (final expected in expectedRows) {
-        final row = actual[key(expected)];
-        if (row == null) {
-          throw FormatException('$targetTable의 원본 키를 그대로 옮기지 못했어요.');
-        }
-        _verifyCells(targetTable, expected, row);
-      }
-    }
-  }
-
-  static void _verifyCells(
-    String table,
-    Map<String, Object?> expected,
-    Map<String, Object?> actual,
-  ) {
-    for (final entry in expected.entries) {
-      final value = actual[entry.key];
-      final expectedValue = entry.value;
-      final equal = expectedValue is List<int> && value is List<int>
-          ? listEquals(expectedValue, value)
-          : value == expectedValue;
-      final sameType =
-          (expectedValue == null && value == null) ||
-          (expectedValue is int && value is int) ||
-          (expectedValue is double && value is double) ||
-          (expectedValue is String && value is String) ||
-          (expectedValue is List<int> && value is List<int>);
-      if (!equal || !sameType) {
-        throw FormatException('$table.${entry.key} 값을 그대로 옮기지 못했어요.');
-      }
-    }
-  }
-
-  /// 서버 DB 의 표를 원시 값 그대로 읽는다. 표가 없으면(구서버) 빈 목록, 그 밖의 읽기 오류는 그대로 올린다
-  /// (예전처럼 삼키면 조용히 빈 값이 들어갔다 — M-28). 가져오기는 임시 DB 에서 하므로 실패해도 기존 데이터는 그대로다.
-  static Future<List<Map<String, Object?>>> _readServerTable(
-    Database serverDb,
-    Set<String> serverTables,
-    String table,
-  ) async {
-    if (!serverTables.contains(table)) return const [];
-    return serverDb.query(table);
-  }
-
-  /// 서버 표 하나를 rowid 순서로 128행씩 읽는다.
-  static Stream<List<Map<String, Object?>>> _readServerTablePages(
-    Database serverDb,
-    Set<String> serverTables,
-    String table,
-  ) async* {
-    if (!serverTables.contains(table)) return;
-    int? cursor;
-    while (true) {
-      final rows = await PerformanceTrace.sql(
-        'exchange.table_page',
-        () => serverDb.rawQuery(
-          'SELECT rowid AS _sr_cursor, * FROM "$table" ${cursor == null ? "" : "WHERE rowid>?"} ORDER BY rowid LIMIT 128',
-          cursor == null ? [] : [cursor],
-        ),
-      );
-      if (rows.isEmpty) return;
-      cursor = rows.last['_sr_cursor'] as int;
-      yield rows
-          .map((r) => Map<String, Object?>.from(r)..remove('_sr_cursor'))
-          .toList();
-    }
-  }
-
-  /// 서버 신고 행을 **원본**(mysafety_report — 목록·상세·분류)에서 읽는다. 상세까지 받은 행(category 있음)만.
-  /// 서버 화면용 표(mysafety_report_effective)에는 사용자 수정값과 "6개월 초과" 첨부 가림이 덮여 있어서, 그걸 앱 원본으로 저장하면
-  /// 다시 서버로 복원할 때 사이트 원본이 사라진다(저장 계층 재설계 R2). 수정값은 report_override 로 따로 온다.
-  static Stream<List<Map<String, Object?>>> _readServerReportRows(
-    Database serverDb,
-    Set<String> serverTables,
-  ) async* {
-    final hasBody = serverTables.contains('mysafety_report_body');
-    int? cursor;
-    while (true) {
-      final rows = await PerformanceTrace.sql(
-        'exchange.report_page',
-        () => serverDb.rawQuery(
-          'SELECT d.rowid AS _sr_cursor, d.*, '
-          '${hasBody ? 'rr.ID' : 'NULL'} AS _sr_raw_present, '
-          '${hasBody ? 'rr.raw_content' : 'NULL'} AS _sr_raw_content, '
-          '${hasBody ? 'rr.raw_type' : 'NULL'} AS _sr_raw_type, '
-          '${hasBody ? 'rr.saved_at' : 'NULL'} AS _sr_saved_at '
-          'FROM mysafety_report d '
-          '${hasBody ? 'LEFT JOIN mysafety_report_body rr ON rr.ID=d.ID ' : ''}'
-          'WHERE d.category IS NOT NULL'
-          '${cursor == null ? "" : " AND d.rowid>?"} ORDER BY d.rowid LIMIT 128',
-          cursor == null ? [] : [cursor],
-        ),
-      );
-      if (rows.isEmpty) return;
-      cursor = rows.last['_sr_cursor'] as int;
-      yield rows;
-    }
-  }
-
-  /// 계약 타입(integer/real)에 맞춘다. 숫자 문자열은 숫자로, 빈 문자열은 NULL 로(숫자 열에 '' 는 잘못된 값).
-  static Object? _coerceForColumn(Object? value, String? declaredType) {
-    final type = (declaredType ?? '').toUpperCase();
-    if (value is num) {
-      if (!value.isFinite || (type.contains('INT') && value != value.toInt())) {
-        throw const FormatException('숫자 열에 그대로 옮길 수 없는 값이 있어요.');
-      }
-      return value;
-    }
-    if (value is! String) return value;
-    if (type.contains('INT')) {
-      if (value.trim().isEmpty) return null;
-      final integer = int.tryParse(value.trim());
-      if (integer != null) return integer;
-      final number = double.tryParse(value.trim());
-      if (number != null && number.isFinite && number == number.toInt()) {
-        return number.toInt();
-      }
-      throw const FormatException('정수 열에 그대로 옮길 수 없는 값이 있어요.');
-    }
-    if (type.contains('REAL')) {
-      if (value.trim().isEmpty) return null;
-      final number = double.tryParse(value.trim());
-      if (number == null || !number.isFinite) {
-        throw const FormatException('실수 열에 그대로 옮길 수 없는 값이 있어요.');
-      }
-      return number;
-    }
-    return value;
-  }
-
-  static Future<Map<String, String>> _columnTypes(
-    DatabaseExecutor db,
-    String table,
-  ) async => {
-    for (final r in await db.rawQuery('PRAGMA table_info("$table")'))
-      r['name'] as String: (r['type'] as String?) ?? '',
-  };
-
-  /// 서버 DB 에서 읽는 표에 이 앱이 모르는 열이 있고 그 열에 NULL 아닌 값('' 포함)이 있으면 교체 전에 멈춘다.
-  /// 그대로 가져오면 그 값이 조용히 사라진다(PROJECT_RULES 3-1, 감사 SOL-02 — PC exchange.UnknownColumns 와 같은 규칙).
-  /// 아는 열 = 이 앱의 대상 표 열(계약 storage-contract.json 과 같음 — test/storage/storage_contract_test.dart).
-  static Future<void> _refuseUnknownServerColumns(
-    Database serverDb,
-    Set<String> serverTables,
-    DatabaseExecutor localDb,
-  ) async {
-    final reportColumns = (await _columnTypes(localDb, 'reports')).keys.toSet();
-    final known = <String, Set<String>>{
-      'mysafety_report': reportColumns,
-      'mysafety_report_body': (await _columnTypes(
-        localDb,
-        'report_raw',
-      )).keys.toSet(),
-      'mysafety_report_detail_raw': (await _columnTypes(
-        localDb,
-        'report_detail_raw',
-      )).keys.toSet(),
-      'mysafety_sync_meta': const {'key', 'value'},
-      'mysafety_watchlist': const {'신고번호'},
-      'mysafety_geocode_cache': (await _columnTypes(
-        localDb,
-        'geocode_cache',
-      )).keys.toSet(),
-      'mysafety_duplicate_group': (await _columnTypes(
-        localDb,
-        DuplicateProjectionService.groupTable,
-      )).keys.toSet(),
-      'mysafety_duplicate_member': (await _columnTypes(
-        localDb,
-        DuplicateProjectionService.memberTable,
-      )).keys.toSet(),
-      'mysafety_report_override': (await _columnTypes(
-        localDb,
-        'report_override',
-      )).keys.toSet(),
-      'mysafety_duplicate_decision': (await _columnTypes(
-        localDb,
-        'duplicate_decision',
-      )).keys.toSet(),
-    };
-    final problems = <String>[];
-    for (final entry in known.entries) {
-      if (!serverTables.contains(entry.key)) continue;
-      for (final col in (await _columnTypes(serverDb, entry.key)).keys) {
-        if (entry.value.contains(col)) continue;
-        final n =
-            Sqflite.firstIntValue(
-              await serverDb.rawQuery(
-                'SELECT COUNT(*) FROM "${entry.key}" WHERE "$col" IS NOT NULL',
-              ),
-            ) ??
-            0;
-        if (n > 0) problems.add('${entry.key}.$col($n행)');
-      }
-    }
-    if (problems.isNotEmpty) {
-      throw UnknownColumnsException(problems);
-    }
-  }
-
-  // ── 서버 DB → 모바일 DB 변환 ────────────────────────────────────────────────
-
-  /// 서버 DB(스키마 6~7: mysafety_report + mysafety_report_body + 사용자 표 + mysafety_watchlist)를 읽어
-  /// 모바일 DB(같은 열의 reports 표)로 옮긴다. 6은 같은 업그레이드 로직으로 올려서 받는다(원본 표는 비어 있다).
-  /// 상세 원본(mysafety_report_detail_raw → report_detail_raw)은 BLOB 바이트 그대로 옮긴다(재압축 금지).
-  ///
-  /// [serverDbPath] 서버에서 받은 .db 파일의 절대 경로.
-  /// 반환: 임포트한 신고 건수.
-  /// 모바일 일원화(Client 사용자 전환): PC DB를 실제로 가져오기 **전에** 같은 검사를 미리 돌린다.
-  /// 스키마 버전 범위·스키마 구조·행 사전 점검·모르는 열 거절을 임시 사본과 임시 대상 DB로만 확인하고,
-  /// 개인 DB·설정은 건드리지 않는다. 카카오 계정 소유자 확인은 로그인 뒤 [importFromServerDb] 가 한다.
-  /// 문제가 있으면 [importFromServerDb] 와 같은 예외를 던진다.
-  static Future<void> preflightServerDbImport(String serverDbPath) async {
-    final preparedDbPath = await _prepareExternalDbSnapshot(serverDbPath);
-    Database? serverDb;
-    Directory? stagingDir;
-    Database? target;
+  static Future<int> importFromServerDb(String path) async {
+    _refuseDuringBackgroundWork('백업 복원을');
     try {
-      serverDb = await openAppDatabase(preparedDbPath, readOnly: true);
-      _refuseOutOfRangeVersion(
-        await serverDb.getVersion(),
-        min: serverMinSupportedSchema,
-        max: serverSchemaVersion,
-        label: '서버',
-      );
-      await _validateServerDbSchema(serverDb);
-      final serverTables = (await serverDb.rawQuery(
-        "SELECT name FROM sqlite_master WHERE type='table'",
-      )).map((r) => r['name'] as String).toSet();
-      await _preflightServerPopulation(serverDb, serverTables);
-      stagingDir = await DatabaseFiles.temporary('mysafetyreport_preflight_');
-      target = await _createImportTargetDb(
-        join(stagingDir.path, 'preflight_target.db'),
-      );
-      await _refuseUnknownServerColumns(serverDb, serverTables, target);
+      throw const BackupInputException();
     } finally {
-      await target?.close();
-      await serverDb?.close();
-      if (stagingDir != null) {
-        try {
-          await DatabaseFiles.remove(stagingDir, recursive: true);
-        } catch (_) {}
-      }
-      await _cleanupPreparedSnapshot(preparedDbPath);
-    }
-  }
-
-  static Future<int> importFromServerDb(String serverDbPath) async {
-    requireProductionSource();
-    _refuseDuringBackgroundWork('서버 DB 가져오기를');
-    try {
-      return await _withFileExclusive(
-        () => _importFromServerDbLocked(serverDbPath),
-      );
-    } finally {
-      // 파일 잠금이 풀린 뒤 — 성공·실패 공통 종료에서 새 DB 의 최적화를 재판단한다.
       _notifyDatabaseReplaced();
-    }
-  }
-
-  static Future<int> _importFromServerDbLocked(String serverDbPath) async {
-    final destination = await getDbPath();
-    final owner = await currentKakaoId();
-    final preferences = await SharedPreferences.getInstance();
-    final generation = preferences.getInt('native_config_generation') ?? 0;
-    final preparedDbPath = await _prepareExternalDbSnapshot(serverDbPath);
-    final serverDb = await openAppDatabase(preparedDbPath, readOnly: true);
-    Directory? stagingDir;
-    Database? localDb;
-
-    try {
-      // 지원 범위(서버 6~7) 밖의 서버 DB 는 가져오지 않는다 — 무엇이든 바꾸기 전에.
-      // 6은 원본 표 없이 그대로 받는다(서버가 같은 업그레이드 로직으로 올리면 채운다).
-      _refuseOutOfRangeVersion(
-        await serverDb.getVersion(),
-        min: serverMinSupportedSchema,
-        max: serverSchemaVersion,
-        label: '서버',
-      );
-      // 다른 카카오 계정(또는 주인을 모르는) 서버 DB 는 가져오지 않는다 — 무엇이든 바꾸기 전에
-      await _refuseForeignOwner(serverDb, 'mysafety_sync_meta');
-      await _validateServerDbSchema(serverDb);
-
-      stagingDir = await DatabaseFiles.temporary(
-        'mysafetyreport_import_staged_',
-      );
-      final stagedDbPath = join(
-        stagingDir.path,
-        'standalone_reports_import.db',
-      );
-      localDb = await _createImportTargetDb(stagedDbPath);
-
-      final serverTables = (await serverDb.rawQuery(
-        "SELECT name FROM sqlite_master WHERE type='table'",
-      )).map((r) => r['name'] as String).toSet();
-      final reportTypes = await _columnTypes(localDb, 'reports');
-
-      await _preflightServerPopulation(serverDb, serverTables);
-
-      // 서버 sync_meta 의 'watchlist' 는 구서버의 낡은 사본일 수 있어 쓰지 않는다(S-15). 원천은 mysafety_watchlist.
-      final syncMetaRows =
-          (await _readServerTable(serverDb, serverTables, 'mysafety_sync_meta'))
-              // 'legacy_reset' 은 PC 서버가 자기 DB 를 비웠던 기록(PC 컨테이너 백업 경로 포함)이라 이 기기와 무관하다 —
-              // 가져오면 앱이 '이 기기 DB 를 비웠다'는 안내를 잘못 띄운다(2026-10-25 사용자 결정: 가져오지 않는다).
-              .where(
-                (r) =>
-                    r['key'] != 'map_backfill_state' &&
-                    r['key'] != 'watchlist' &&
-                    r['key'] != legacyResetMetaKey,
-              )
-              .toList();
-      final watchNumbers =
-          (await _readServerTable(serverDb, serverTables, 'mysafety_watchlist'))
-              .map((r) => r['신고번호']?.toString() ?? '')
-              .where((s) => s.isNotEmpty)
-              .toSet();
-
-      await _refuseUnknownServerColumns(serverDb, serverTables, localDb);
-      int imported = 0;
-
-      await localDb.transaction((txn) async {
-        // 행마다 insert 를 기다리면 Android 에서 행마다 플랫폼 채널 왕복이 생긴다 → 500개씩 묶어 보낸다(M-27).
-        var batch = txn.batch();
-        var queued = 0;
-        Future<void> flush() async {
-          if (queued == 0) return;
-          await batch.commit(noResult: true);
-          batch = txn.batch();
-          queued = 0;
-        }
-
-        Future<void> put(String table, Map<String, Object?> row) async {
-          batch.insert(table, row, conflictAlgorithm: ConflictAlgorithm.abort);
-          if (++queued >= 500) await flush();
-        }
-
-        await for (final rows in _readServerReportRows(
-          serverDb,
-          serverTables,
-        )) {
-          for (final row in rows) {
-            final reportId = row['ID']?.toString() ?? '';
-            if (reportId.isEmpty) throw const FormatException('신고 ID가 비어 있어요.');
-            // 값은 바꾸지 않는다(NULL 은 NULL). 모바일에 있는 열만, 계약 타입에 맞춰. category·entry_value·SSNPC 도 서버 행 그대로.
-            final importedRow = <String, Object?>{
-              for (final e in row.entries)
-                if (reportTypes.containsKey(e.key))
-                  e.key: _coerceForColumn(e.value, reportTypes[e.key]),
-              'raw_content': '',
-            };
-            importedRow['감시목록'] = watchNumbers.contains(importedRow['신고번호'])
-                ? 'Y'
-                : 'N';
-            await put('reports', importedRow);
-            if (row['_sr_raw_present'] != null) {
-              await put('report_raw', {
-                'ID': reportId,
-                'raw_content': row['_sr_raw_content'],
-                'raw_type': row['_sr_raw_type'],
-                'saved_at': row['_sr_saved_at'],
-              });
-            }
-            imported++;
-          }
-        }
-
-        for (final row in syncMetaRows) {
-          await put('sync_meta', row);
-        }
-        // 감시목록은 비어 있어도 기록한다(키가 없으면 앱이 예전 값을 남길 수 있음 — M-8).
-        await put('sync_meta', {
-          'key': 'watchlist',
-          'value': watchNumbers.join(','),
-        });
-
-        const copied = {
-          'mysafety_geocode_cache': 'geocode_cache',
-          'mysafety_duplicate_group': DuplicateProjectionService.groupTable,
-          'mysafety_duplicate_member': DuplicateProjectionService.memberTable,
-          'mysafety_report_override': 'report_override',
-          'mysafety_duplicate_decision': 'duplicate_decision',
-          'mysafety_report_detail_raw': 'report_detail_raw',
-        };
-        for (final pair in copied.entries) {
-          final types = await _columnTypes(txn, pair.value);
-          await for (final rows in _readServerTablePages(
-            serverDb,
-            serverTables,
-            pair.key,
-          )) {
-            for (final row in rows) {
-              await put(pair.value, {
-                for (final e in row.entries)
-                  if (types.containsKey(e.key))
-                    e.key: _coerceForColumn(e.value, types[e.key]),
-              });
-            }
-          }
-        }
-        await flush();
-      });
-
-      await for (final rows in _readServerReportRows(serverDb, serverTables)) {
-        final ids = rows.map((r) => r['ID']).toList();
-        final marks = List.filled(ids.length, '?').join(',');
-        final actualReports = {
-          for (final r in await localDb.query(
-            'reports',
-            where: 'ID IN ($marks)',
-            whereArgs: ids,
-          ))
-            r['ID']: r,
-        };
-        final actualRaw = {
-          for (final r in await localDb.query(
-            'report_raw',
-            where: 'ID IN ($marks)',
-            whereArgs: ids,
-          ))
-            r['ID']: r,
-        };
-        for (final row in rows) {
-          final expected = <String, Object?>{
-            for (final e in row.entries)
-              if (reportTypes.containsKey(e.key))
-                e.key: _coerceForColumn(e.value, reportTypes[e.key]),
-            'raw_content': '',
-            '감시목록': watchNumbers.contains(row['신고번호']) ? 'Y' : 'N',
-          };
-          final actual = actualReports[row['ID']];
-          if (actual == null) {
-            throw const FormatException('신고 원본 키를 그대로 옮기지 못했어요.');
-          }
-          _verifyCells('reports', expected, actual);
-          if (row['_sr_raw_present'] != null) {
-            final raw = actualRaw[row['ID']];
-            if (raw == null) {
-              throw const FormatException('신고 원문 키를 그대로 옮기지 못했어요.');
-            }
-            _verifyCells('report_raw', {
-              'ID': row['ID'],
-              'raw_content': row['_sr_raw_content'],
-              'raw_type': row['_sr_raw_type'],
-              'saved_at': row['_sr_saved_at'],
-            }, raw);
-          }
-        }
-      }
-      for (final pair in const {
-        'mysafety_geocode_cache': 'geocode_cache',
-        'mysafety_duplicate_group': DuplicateProjectionService.groupTable,
-        'mysafety_duplicate_member': DuplicateProjectionService.memberTable,
-        'mysafety_report_override': 'report_override',
-        'mysafety_duplicate_decision': 'duplicate_decision',
-        'mysafety_report_detail_raw': 'report_detail_raw',
-      }.entries) {
-        await _verifyImportedTable(
-          serverDb,
-          serverTables,
-          localDb,
-          pair.key,
-          pair.value,
-        );
-      }
-      for (final row in syncMetaRows) {
-        final actual = await localDb.query(
-          'sync_meta',
-          where: 'key=?',
-          whereArgs: [row['key']],
-        );
-        if (actual.length != 1) {
-          throw const FormatException('앱 정보(메타데이터) 키를 그대로 옮기지 못했어요.');
-        }
-        _verifyCells('sync_meta', row, actual.single);
-      }
-      await _refuseForeignOwner(serverDb, 'mysafety_sync_meta');
-      final duplicateGroupCount =
-          Sqflite.firstIntValue(
-            await localDb.rawQuery(
-              'SELECT COUNT(*) FROM ${DuplicateProjectionService.groupTable}',
-            ),
-          ) ??
-          0;
-
-      final hasLastSync = syncMetaRows.any(
-        (row) => (row['key']?.toString() ?? '') == 'last_sync',
-      );
-      if (!hasLastSync) {
-        await localDb.insert('sync_meta', {
-          'key': 'last_sync',
-          'value': DateTime.now().toIso8601String(),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-      if (duplicateGroupCount == 0) {
-        await DuplicateProjectionService.refreshDuplicateGroups(localDb);
-      }
-
-      final reportCountRows = await localDb.rawQuery(
-        'SELECT COUNT(*) AS cnt FROM reports',
-      );
-      if (reportCountRows.single['cnt'] != imported) {
-        throw const FormatException('가져온 결과의 신고 수가 원본과 달라요.');
-      }
-
-      // 이미 새 분류 기준으로 모은 PC 자료인가: 스키마 7 이상(상세 원본 저장은 2026-10-17 부터)이고
-      // 모든 신고에 PC 3.1.0 출시 뒤에 받은 상세 원본이 있다 → 1회 다시 불러오기를 건너뛴다.
-      final standardRows = await localDb.rawQuery(
-        'SELECT COUNT(*) AS n, '
-        'SUM(CASE WHEN d.fetched_at >= ? THEN 1 ELSE 0 END) AS current '
-        'FROM reports r LEFT JOIN report_detail_raw d ON d.ID = r.ID',
-        [pcSourceStandardSince],
-      );
-      final standardTotal = (standardRows.single['n'] as int?) ?? 0;
-      final pcCurrentStandard =
-          await serverDb.getVersion() >= 7 &&
-          standardTotal > 0 &&
-          standardRows.single['current'] == standardTotal;
-
-      await localDb.close();
-      localDb = null;
-      // 개인 DB 교체 직전 커뮤니티 dataset 선회전 — 실패하면 교체하지 않는다(H-02).
-      await _publishDatabaseExchange(
-        stagedDbPath,
-        'server_import',
-        destination: destination,
-        owner: owner,
-        generation: generation,
-      );
-      _invalidateProjectRowsCache();
-      if (pcCurrentStandard) {
-        // 표시를 못 남겨도 가져오기는 끝났다 — 그 경우 예전처럼 다시 불러오기를 한 번 한다.
-        try {
-          final store = await CommunityStore.open();
-          await store.setMeta(
-            '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
-            pcImportStandardVersion,
-          );
-        } catch (_) {}
-      }
-      return imported;
-    } finally {
-      await serverDb.close();
-      if (localDb != null) {
-        try {
-          await localDb.close();
-        } catch (_) {}
-      }
-      if (stagingDir != null) {
-        try {
-          await DatabaseFiles.remove(stagingDir, recursive: true);
-        } catch (_) {}
-      }
-      await _cleanupPreparedSnapshot(preparedDbPath);
     }
   }
 
@@ -5841,6 +5451,7 @@ class LocalDbService {
     required String destination,
     required String? owner,
     required int generation,
+    String? scopeRoot,
   }) async {
     Future<void> checkScope() async {
       final preferences = await SharedPreferences.getInstance();
@@ -5857,7 +5468,7 @@ class LocalDbService {
 
     await checkScope();
     await closeDb();
-    final store = await CommunityStore.open();
+    final store = await CommunityStore.open(scopeRoot: scopeRoot);
     await LocalDatabaseExchange.recover(destination, store: store);
     final pendingUndo = File(
       '$destination.import-undo-pending-${newUuidV4()}.db',
@@ -5938,9 +5549,12 @@ class LocalDbService {
   /// 교체가 실패해도 되돌리지 않는다(초기화 1회 추가 비용). 저장소를 열지 못하면 중단한다.
   /// 개인 DB 를 다른 데이터셋으로 바꾸기 직전: 커뮤니티 dataset 을 선회전한다(S-20, PC exchange.restore 와 같은 규칙).
   /// 실패하면 교체하지 않는다 — 옛 journal 과 새 개인 DB 신고가 섞이는 것을 막는다(Sol 통합 검토 H-02).
-  static Future<void> _rotateCommunityDataset(String reason) async {
+  static Future<void> _rotateCommunityDataset(
+    String reason, {
+    String? scopeRoot,
+  }) async {
     try {
-      final store = await CommunityStore.open();
+      final store = await CommunityStore.open(scopeRoot: scopeRoot);
       await store.deactivateContext(reason);
       await store.rotateDataset(reason);
     } catch (e) {
@@ -5964,20 +5578,54 @@ class LocalDbService {
 
   /// 모바일 백업 .db 로 현재 DB 를 바꾼다(저장 계층 재설계 R1d, M-11).
   /// 임시 사본에서 종류·버전 확인 → 마이그레이션 → 무결성 검사를 마친 뒤 `_commitImportedDatabase` 로 교체한다
-  /// (기존 DB 는 `<db>.before_import.<시각>.bak` 으로 남기고(최근 3개) 실패하면 되돌린다). 서버 DB 는 importFromServerDb 를 쓴다.
-  static Future<void> replaceFromBackup(String backupDbPath) async {
+  /// (기존 DB 는 `<db>.before_import.<시각>.bak` 으로 남기고(최근 3개) 실패하면 되돌린다). 앱 형식의 단일 파일만 받는다.
+  /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
+  static Future<void> replaceFromBackup(
+    String backupDbPath, {
+    required ImportOwnerTicket? ticket,
+    ImportPurpose purpose = ImportPurpose.backupRestore,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
+  }) => replaceFromBackupFiles(
+    [backupDbPath],
+    ticket: ticket,
+    purpose: purpose,
+    scopeRoot: scopeRoot,
+  );
+
+  static Future<void> replaceFromBackupFiles(
+    List<String?> paths, {
+    required ImportOwnerTicket? ticket,
+    ImportPurpose purpose = ImportPurpose.backupRestore,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
+  }) async {
+    final backupDbPath = requireSingleBackupFile(paths);
     _refuseDuringBackgroundWork('백업 복원을');
     try {
-      return await _withFileExclusive(
-        () => _replaceFromBackupLocked(backupDbPath),
+      await _withFileExclusive(
+        () => _replaceFromBackupLocked(
+          backupDbPath,
+          ticket: ticket,
+          purpose: purpose,
+          scopeRoot: scopeRoot,
+        ),
       );
+      return;
     } finally {
       // 파일 잠금이 풀린 뒤 — 성공·실패 공통 종료에서 새 DB 의 최적화를 재판단한다.
       _notifyDatabaseReplaced();
     }
   }
 
-  static Future<void> _replaceFromBackupLocked(String backupDbPath) async {
+  static Future<void> _replaceFromBackupLocked(
+    String backupDbPath, {
+    required ImportOwnerTicket? ticket,
+    required ImportPurpose purpose,
+    String? scopeRoot,
+  }) async {
     final destination = await getDbPath();
     final owner = await currentKakaoId();
     final preferences = await SharedPreferences.getInstance();
@@ -5986,25 +5634,32 @@ class LocalDbService {
     if (!File(backupDbPath).existsSync()) {
       throw Exception('백업 파일을 찾지 못했어요: $backupDbPath');
     }
-    final kind = await detectDbKind(backupDbPath);
-    if (kind != 'mobile') {
-      throw Exception('이 앱의 백업 파일이 아니에요. ($kind) 서버 DB는 서버 DB 가져오기로 가져와 주세요.');
-    }
     final preparedDbPath = await _prepareExternalDbSnapshot(backupDbPath);
-    Directory? stagingDir;
     Database? staged;
     try {
-      stagingDir = await DatabaseFiles.temporary(
-        'mysafetyreport_restore_staged_',
+      // 종류 판정은 방금 검사한 준비 사본에서 한다(같은 잠금 안·같은 바이트,
+      // 입력 사본을 다시 만들지 않는다). 무엇이든 바꾸기 전에 거절한다.
+      final kindProbe = await openAppDatabase(
+        preparedDbPath,
+        readOnly: true,
+        singleInstance: false,
       );
-      final stagedPath = join(stagingDir.path, 'standalone_reports_restore.db');
-      await DatabaseFiles.copy(File(preparedDbPath), File(stagedPath));
-      for (final ext in ['-wal', '-shm']) {
-        final side = File('$preparedDbPath$ext');
-        if (side.existsSync()) {
-          await DatabaseFiles.copy(side, File('$stagedPath$ext'));
-        }
+      final String kind;
+      try {
+        kind = await _dbKind(kindProbe);
+      } finally {
+        await kindProbe.close();
       }
+      if (kind != 'mobile') {
+        throw const BackupInputException();
+      }
+      // 준비 사본은 이 함수만 쓰고 버리는 새 사설 파일이다. 다시 복사하지 않고
+      // 같은 폴더 안에서 이름만 바꿔 스테이징으로 쓴다(정리는 아래 finally).
+      final stagedPath = join(
+        dirname(preparedDbPath),
+        'standalone_reports_restore.db',
+      );
+      await DatabaseFiles.rename(File(preparedDbPath), File(stagedPath));
 
       final probe = await openAppDatabase(
         stagedPath,
@@ -6016,7 +5671,15 @@ class LocalDbService {
       if (version >= mobileMinSupportedSchema && version <= dbVersion) {
         // 다른 카카오 계정(또는 주인을 모르는) 백업은 복원하지 않는다(직전 DB 되돌리기도 이 경로) — 무엇이든 바꾸기 전에
         try {
-          await _refuseForeignOwner(probe, 'sync_meta');
+          final fileOwner = await _refuseForeignOwner(probe, 'sync_meta');
+          // 직전 직접 확인의 일회용 티켓을 파일 잠금 안에서 검증·소모한다.
+          await _claimImportTicket(
+            ticket: ticket,
+            purpose: purpose,
+            entryPath: backupDbPath,
+            stagedDbPath: stagedPath,
+            fileOwner: fileOwner,
+          );
         } on ForeignDatabaseException catch (e) {
           probeError = e.message;
         }
@@ -6057,6 +5720,20 @@ class LocalDbService {
       if (integrity != 'ok') {
         throw Exception('백업 파일 검사에서 문제가 발견됐어요: $integrity');
       }
+      // 서버 DB 가져오기의 면제 조건과 같은 조건(현행 스키마·원본 기준)으로 판정한다.
+      // 상세 원본 표는 스키마 18부터 있으므로 그 이전 백업은 여기서 걸러진다.
+      // 옛 백업·원본 기준 미달 백업은 면제하지 않는다 — 그대로 다시 불러오기가 필요하다.
+      final standardRows = await staged.rawQuery(
+        'SELECT COUNT(*) AS n, '
+        'SUM(CASE WHEN d.fetched_at >= ? THEN 1 ELSE 0 END) AS current '
+        'FROM reports r LEFT JOIN report_detail_raw d ON d.ID = r.ID',
+        [pcSourceStandardSince],
+      );
+      final standardTotal = (standardRows.single['n'] as int?) ?? 0;
+      final restoreCurrentStandard =
+          version >= 18 &&
+          standardTotal > 0 &&
+          standardRows.single['current'] == standardTotal;
       await staged.close();
       staged = null;
       // 개인 DB 교체 직전 커뮤니티 dataset 선회전 — 실패하면 교체하지 않는다(H-02).
@@ -6066,17 +5743,23 @@ class LocalDbService {
         destination: destination,
         owner: owner,
         generation: generation,
+        scopeRoot: scopeRoot,
       );
       _invalidateProjectRowsCache();
+      if (restoreCurrentStandard) {
+        // 표시를 못 남겨도 복원은 끝났다 — 그 경우 예전처럼 다시 불러오기를 한 번 한다.
+        try {
+          final store = await CommunityStore.open(scopeRoot: scopeRoot);
+          await store.setMeta(
+            '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
+            pcImportStandardVersion,
+          );
+        } catch (_) {}
+      }
     } finally {
       if (staged != null) {
         try {
           await staged.close();
-        } catch (_) {}
-      }
-      if (stagingDir != null) {
-        try {
-          await DatabaseFiles.remove(stagingDir, recursive: true);
         } catch (_) {}
       }
       await _cleanupPreparedSnapshot(preparedDbPath);

@@ -5,6 +5,8 @@
 | ID | 항목 | 상태 | 언제 |
 |---|---|---|---|
 | BL-1 | Play `H2.h.b` 2단계: flutter_secure_storage 11 + file_picker 13 + **SQLite 엔진 버전 올리기** | 구현·호스트 검증 완료, 옵션 충돌·기기 검증 미해결 | 1단계(v10) 릴리즈 뒤, 사용자 대부분이 v10 을 한 번 연 다음 릴리즈 |
+| BL-2 | 백그라운드 작업의 진단 바인딩 누락. 매 실행 `sharing_unbound` 오류가 기록되며 전송에는 영향이 없다. 근거는 `lib/services/work_log.dart:185–221`과 팀 보고 `.team/status/sol-276-sharing-unbound.md` 1절. | 대기 | 2.7.6 이후 |
+| BL-3 | 동기화 기록이 없으면 지도 공유 상세에는 ‘공유할 신고를 확인하고 있어요’와 ‘보내기 대기 0건’만 보인다. 동기화를 시작할 수 있도록 안내를 추가한다. 근거는 팀 보고 `.team/reports/S20-FIRST-SHARE-276-opus.md`의 223 재시험 18:39 관찰. | 대기 | 2.7.6 이후 |
 
 ## BL-1 Play `H2.h.b` 2단계 — flutter_secure_storage 11 + file_picker 13
 

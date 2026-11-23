@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // Fixed reconstruction of review Y1/Y2; no production-source edits required.
 import 'dart:async';
 import 'dart:convert';
@@ -134,9 +135,12 @@ void main() {
         key: 'sb_publishable_test',
       ),
     );
-    store = await CommunityStore.open();
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await store.setMeta('local_dataset_id', 'local');
     await store.setMeta('db_incarnation', 'test-db');
+    await store.db.execute(AuthCommitFence.schema);
+    await store.db.insert('auth_authority',{'id':1,'format_version':1,'db_incarnation':'test-db','auth_generation':1,
+      'phase':'stable','owner_id':owner,'login_instance':'fixed-login'});
     await store.setContext({
       'contributor_fingerprint': sha256
           .convert(utf8.encode('sr-community-account|v1|$owner'))
@@ -187,7 +191,11 @@ void main() {
         current: () async => true,
       ),
       store: store,
+      sharing:AllowedSharing(),
     );
+    // Setup's new store writes OWNER's creation receipt (one native
+    // inspectExistingInstallation); denied() counts only the upload under test.
+    nativeCalls = 0;
   });
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -199,36 +207,25 @@ void main() {
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
   });
-  Future<void> upload() async {
-    final result = await runtime.uploadWithProductAuthority(
-      (await store.activeContext())!,
-      'test',
-      'test',
-      ownsLease: () async => true,
-      leaseOwner: 'upload-owner',
-      fixedRunId: snapshot.runId,
-      fixedRunScope: snapshot,
-    );
-    expect(result['acked'], 1);
-    expect(server.sent, hasLength(1));
-    final tables = await store.db.rawQuery(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_outbox_disposition'",
-    );
-    if (tables.isNotEmpty) {
-      expect(await store.db.query('legacy_outbox_disposition'), isEmpty);
-    }
-    expect(
-      nativeCalls,
-      greaterThan(0),
-    ); // attestation only, never Q2 auth permits.
+  Future<void> denied(String code) async {
+    final rawBefore=await (await LocalDbService.db).query('report_detail_raw');
+    await expectLater(runtime.uploadWithProductAuthority(
+      (await store.activeContext())!,'test','realtime',ownsLease:() async=>true,
+      leaseOwner:'upload-owner',fixedRunId:snapshot.runId,fixedRunScope:snapshot),
+      throwsA(isA<V3Failure>().having((e)=>e.code,'code',code)));
+    expect(server.sent,isEmpty);
+    expect(nativeCalls,0);
+    expect(await (await LocalDbService.db).query('report_detail_raw'),rawBefore);
+    final tables=await store.db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_outbox_disposition'");
+    if(tables.isNotEmpty) expect(await store.db.query('legacy_outbox_disposition'),isEmpty);
   }
 
   test(
-    'review Y1 no Q2 provider: pending normal report uploads, legacy disposition zero',
-    upload,
+    'D183: missing native common writer cannot fall back to unitless normal JSON',
+    () => denied('native_execution_unavailable'),
   );
   test(
-    'review Y2 different sync admission owner cannot stop the normal upload lane',
+    'D209: another owner cannot be borrowed without its opaque participant',
     () async {
       final entered = Completer<void>(), release = Completer<void>();
       final sync = SyncOperationAdmission.run(
@@ -241,7 +238,7 @@ void main() {
       );
       await entered.future;
       try {
-        await upload();
+        await denied('normal_admission_busy');
       } finally {
         release.complete();
         await sync;

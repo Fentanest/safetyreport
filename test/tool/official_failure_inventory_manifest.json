@@ -24,47 +24,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/community/campaign/campaign_sender.dart#<library>.runCampaignLane#reach-catch#0#3b082dadb304",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 campaign lane의 auth.AuthStale만 정규화. 정부 요청 없음.",
-    "owner": "<library>.runCampaignLane",
-    "testFile": "test/community/campaign/campaign_sender_test.dart",
-    "test": "전체 전송: 고정·서명·2페이지+commit, envelope 필드 전파"
-  },
-  {
-    "id": "lib/community/campaign/reconcile_sender.dart#CampaignReconcileSender._putRunBackoff#reach-catch#0#efb46cbadf33",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 reconcile의 WriteFenceClosed는 SQL rollback 이후 처리. 공식 전송과 무관.",
-    "owner": "CampaignReconcileSender._putRunBackoff",
-    "testFile": "test/community/campaign/reconcile_write_fence_test.dart",
-    "test": "backoff tx: 사후 UnitFence 철회 → 행이 남지 않는다 (reviewer 반례)"
-  },
-  {
-    "id": "lib/community/campaign/slice/slice_runner.dart#CampaignSliceRunner._body#reach-finally#0#e126779c8214",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 scope 준비/닫기 owner. AuthUnavailable/AuthStorageWait만 처리하며 공식 전송 없음.",
-    "owner": "CampaignSliceRunner._body",
-    "testFile": "test/community/campaign/control/slice_runner_test.dart",
-    "test": "유닛 실패는 다른 허용 유닛을 생략하지 않고 NoProgress로 기록, 다음 slice 입구가 하한으로 건너뜀"
-  },
-  {
-    "id": "lib/community/campaign/slice/slice_runner.dart#CampaignSliceRunner._body#reach-catch#0#e126779c8214",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 scope 준비/닫기 owner. AuthUnavailable/AuthStorageWait만 처리하며 공식 전송 없음.",
-    "owner": "CampaignSliceRunner._body",
-    "testFile": "test/community/campaign/control/slice_runner_test.dart",
-    "test": "유닛 실패는 다른 허용 유닛을 생략하지 않고 NoProgress로 기록, 다음 slice 입구가 하한으로 건너뜀"
-  },
-  {
-    "id": "lib/community/campaign/slice/slice_runner.dart#CampaignSliceRunner._body#reach-catch#1#e126779c8214",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 scope 준비/닫기 owner. AuthUnavailable/AuthStorageWait만 처리하며 공식 전송 없음.",
-    "owner": "CampaignSliceRunner._body",
-    "testFile": "test/community/campaign/control/slice_runner_test.dart",
-    "test": "유닛 실패는 다른 허용 유닛을 생략하지 않고 NoProgress로 기록, 다음 slice 입구가 하한으로 건너뜀"
-  },
-  {
-    "id": "lib/community/ownership/send_coordinator.dart#OwnershipEgress._enterSink#reach-finally#0#a89aa3318f27",
+    "id": "lib/community/ownership/send_coordinator.dart#OwnershipEgress._enterSink#reach-finally#0#a0e616584e6b",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 egress sink의 permit 표시를 finally에서 닫음. sink.send 원래 Future를 그대로 반환.",
     "owner": "OwnershipEgress._enterSink",
@@ -72,7 +32,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#0#1287b9a96c8e",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#0#d627807e482e",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -82,7 +42,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#1#da6f0eb244ae",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#1#fdc534b63533",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -92,7 +52,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#2#da6f0eb244ae",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#2#fdc534b63533",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -102,7 +62,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#0#1287b9a96c8e",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#0#d627807e482e",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -112,7 +72,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#1#1287b9a96c8e",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#1#d627807e482e",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -122,7 +82,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#2#1287b9a96c8e",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#2#d627807e482e",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -140,7 +100,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#0#861a36f8cb7a",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#0#eff27611b63d",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -148,7 +108,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#1#861a36f8cb7a",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#1#eff27611b63d",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -156,7 +116,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#2#73f45ff32db5",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#2#2224ca726d10",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -164,7 +124,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#3#a39895159be1",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#3#96aa27b3945a",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -172,7 +132,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#4#dbd6b4878c88",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#4#d74955a2f209",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -180,7 +140,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-unawaited#0#da885e1be3a4",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-unawaited#0#ccf1ddc4c313",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.start",
@@ -188,7 +148,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-catchError#0#f33c6dfb9bf5",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-catchError#0#9db76820e32a",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.start",
@@ -196,7 +156,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.wake#reach-unawaited#0#b3b3ac37d78d",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.wake#reach-unawaited#0#b32e6e452dd1",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.wake",
@@ -204,7 +164,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.wake#reach-catchError#0#49e357018443",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.wake#reach-catchError#0#166373bd41a0",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.wake",
@@ -212,7 +172,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime._plan#reach-unawaited#0#fd8d3fcfe09d",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime._plan#reach-unawaited#0#ee512bc0c2bb",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime._plan",
@@ -220,7 +180,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime._plan#reach-catchError#0#d8ea3b01cb0f",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime._plan#reach-catchError#0#4b1006f2eb57",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime._plan",
@@ -228,7 +188,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.run#reach-catch#0#e57a72d2c961",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.run#reach-catch#0#f49b7216b236",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.run",
@@ -284,7 +244,7 @@
     "test": "경로·헤더(버전 헤더 포함)·본문"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-finally#0#2ab55795db54",
+    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-finally#0#502929497be1",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 탈퇴 재시도. 이름이 겹친 prepare/current이며 정부 요청 없음.",
     "owner": "CommunityReset.attempt",
@@ -292,7 +252,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-catch#0#2ab55795db54",
+    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-catch#0#502929497be1",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 탈퇴 재시도. 이름이 겹친 prepare/current이며 정부 요청 없음.",
     "owner": "CommunityReset.attempt",
@@ -316,7 +276,7 @@
     "test": "v3 decided never falls back to the legacy v2 lane"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#e95df4d28c69",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#6455f0945732",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -324,7 +284,7 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#e95df4d28c69",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#6455f0945732",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -332,7 +292,7 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#2e25dfee8862",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#cddb6fe47417",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 원본 전송의 V3Failure/FormatException 처리. 정부 조회와 다른 transport.",
     "owner": "V3Upload._run",
@@ -340,7 +300,7 @@
     "test": "[3] → 실패 → [1] → []: legacy 무접촉, 적재 그대로, 활성화 유지"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#2e25dfee8862",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#cddb6fe47417",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 원본 전송의 V3Failure/FormatException 처리. 정부 조회와 다른 transport.",
     "owner": "V3Upload._run",
@@ -348,7 +308,7 @@
     "test": "[3] → 실패 → [1] → []: legacy 무접촉, 적재 그대로, 활성화 유지"
   },
   {
-    "id": "lib/main.dart#_MainNavigationScreenState._retryHeldReports#reach-catch#0#a5a17b2fd7c0",
+    "id": "lib/main.dart#_MainNavigationScreenState._retryHeldReports#reach-catch#0#4f70a1791970",
     "disposition": "reviewed_owner",
     "reason": "retry 호출의 원래 run marker가 중단 원인을 소유. 여기서는 UI 재시도 명령/로컬 알림 해제의 예외만 관찰.",
     "owner": "_MainNavigationScreenState._retryHeldReports",
@@ -356,7 +316,7 @@
     "test": "shared PC/mobile backfill traces"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider.onGatePassed#reach-catch#0#ef5b718a8685",
+    "id": "lib/providers/report_provider.dart#ReportProvider.onGatePassed#reach-catch#0#0e508a5fb1fc",
     "disposition": "reviewed_owner",
     "reason": "gate terminal은 받은 오류의 안전한 toString 안내. 계정 준비 try는 로컬 DB/보안 저장 및 커뮤니티 바인딩만, 공식 cancelAll은 try 밖에서 자체 _iosDrain owner가 관찰하므로 이 catch의 typed 전송 경로가 아니다.",
     "owner": "ReportProvider.onGatePassed",
@@ -364,7 +324,7 @@
     "test": "A27 confirmed login tags saved with tokens after begin; logout and mode clear close first"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#b4344fd946b6",
+    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#16c86aa634d5",
     "disposition": "reviewed_owner",
     "reason": "gate terminal은 받은 오류의 안전한 toString 안내. 계정 준비 try는 로컬 DB/보안 저장 및 커뮤니티 바인딩만, 공식 cancelAll은 try 밖에서 자체 _iosDrain owner가 관찰하므로 이 catch의 typed 전송 경로가 아니다.",
     "owner": "ReportProvider.prepareStandaloneAccount",
@@ -392,30 +352,6 @@
     "disposition": "reviewed_owner",
     "reason": "로그인 terminal은 describeLoginFailure 안내. 서버 연결 시험은 Client API이며 공식 typed 오류 경로와 별개.",
     "owner": "_SettingsScreenState._testConnection",
-    "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
-  },
-  {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._loginStandalone#finally#0#b4a1808ff3e7",
-    "disposition": "reviewed_owner",
-    "reason": "공식 로그인 terminal은 describeLoginFailure 안내. 설치 진행 보고 unawaited는 자체 reporter owner이며 원래 실패 표시를 대체하지 않음.",
-    "owner": "_SetupScreenState._loginStandalone",
-    "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
-  },
-  {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._loginStandalone#catch#0#0956e7e8c15b",
-    "disposition": "reviewed_owner",
-    "reason": "공식 로그인 terminal은 describeLoginFailure 안내. 설치 진행 보고 unawaited는 자체 reporter owner이며 원래 실패 표시를 대체하지 않음.",
-    "owner": "_SetupScreenState._loginStandalone",
-    "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
-  },
-  {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._loginStandalone#catch#1#b4a1808ff3e7",
-    "disposition": "reviewed_owner",
-    "reason": "공식 로그인 terminal은 describeLoginFailure 안내. 설치 진행 보고 unawaited는 자체 reporter owner이며 원래 실패 표시를 대체하지 않음.",
-    "owner": "_SetupScreenState._loginStandalone",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)"
   },
@@ -524,22 +460,6 @@
     "test": "attachment cache retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>._dispatchFixedBackgroundTask#reach-catch#0#24dc01211d23",
-    "disposition": "no_official_transport",
-    "reason": "Android WorkManager 진입점. iOS 제품 예약/호출 없음; iOS 로그인 서비스와 혼동하지 않음.",
-    "owner": "<library>._dispatchFixedBackgroundTask",
-    "testFile": "test/services/background_login_check_test.dart",
-    "test": "Client 모드·데모·살아 있는 토큰이면 로그인하지 않는다"
-  },
-  {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask#reach-catch#0#20d77d412f52",
-    "disposition": "no_official_transport",
-    "reason": "Android WorkManager 진입점. iOS 제품 예약/호출 없음; iOS 로그인 서비스와 혼동하지 않음.",
-    "owner": "<library>.runCommunityUploadTask",
-    "testFile": "test/services/background_login_check_test.dart",
-    "test": "Client 모드·데모·살아 있는 토큰이면 로그인하지 않는다"
-  },
-  {
     "id": "lib/services/bounded_duplicate_rebuild.dart#_BoundedDuplicateRebuild._legacyMajorities#reach-finally#0#bddb1f9e22cc",
     "disposition": "no_official_transport",
     "reason": "로컬 SQLite 재계산과 worker SendPort IPC. 공식 전송이 없고 원래 작업 실패/정리 실패를 구별.",
@@ -612,7 +532,7 @@
     "test": "서버 오프라인 → 오류만, Supabase 주소는 부르지 않고 폰에 아무것도 저장하지 않음 (M06·M07)"
   },
   {
-    "id": "lib/services/db_failure.dart#<library>.describeLoginFailure#handler#0#702050ac3cbb",
+    "id": "lib/services/db_failure.dart#<library>.describeLoginFailure#handler#0#c58e3dbd9029",
     "disposition": "reviewed_owner",
     "reason": "DB 실패 분기 외에는 받은 공식 오류의 안전한 userMessage/toString을 로그인 terminal 안내로 유지한다.",
     "owner": "<library>.describeLoginFailure",
@@ -630,7 +550,7 @@
     "test2": "iOS optimizer pending stops at the first report"
   },
   {
-    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#finally#0#97ff40abd993",
+    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#finally#0#0afa21726b72",
     "disposition": "reviewed_owner",
     "reason": "fetchEnvelope run 전파; item은 종류를 가진 별도 outcome/로컬 stats로 종료하고 다음 신고. terminal error 상태/로그는 안전한 안내, 로컬 동기화 이벤트는 원래 객체.",
     "owner": "DbOptimize._maybeStartAsync",
@@ -640,7 +560,7 @@
     "test2": "iOS optimizer pending stops at the first report"
   },
   {
-    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#catch#0#b6e92a2f6ba4",
+    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#catch#0#018754680e85",
     "disposition": "reviewed_owner",
     "reason": "fetchEnvelope run 전파; item은 종류를 가진 별도 outcome/로컬 stats로 종료하고 다음 신고. terminal error 상태/로그는 안전한 안내, 로컬 동기화 이벤트는 원래 객체.",
     "owner": "DbOptimize._maybeStartAsync",
@@ -782,7 +702,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/maintenance_service.dart#MaintenanceService.startPhotoBackfill#catchError#0#472c0a4471b8",
+    "id": "lib/services/maintenance_service.dart#MaintenanceService.startPhotoBackfill#catchError#0#e953586950a2",
     "disposition": "reviewed_owner",
     "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
     "owner": "MaintenanceService.startPhotoBackfill",
@@ -792,7 +712,7 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/maintenance_service.dart#MaintenanceService._fillOne#catch#0#0241363052c8",
+    "id": "lib/services/maintenance_service.dart#MaintenanceService._fillOne#catch#0#835efcb1f35f",
     "disposition": "reviewed_owner",
     "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
     "owner": "MaintenanceService._fillOne",
@@ -812,7 +732,7 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/maintenance_service.dart#MaintenanceService.backfillMissing#catch#0#8c9dcb52595a",
+    "id": "lib/services/maintenance_service.dart#MaintenanceService.backfillMissing#catch#0#64022401566b",
     "disposition": "reviewed_owner",
     "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
     "owner": "MaintenanceService.backfillMissing",
@@ -822,7 +742,7 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/maintenance_service.dart#MaintenanceService.startPhotoBackfill#handler#0#cd33106bea7f",
+    "id": "lib/services/maintenance_service.dart#MaintenanceService.startPhotoBackfill#handler#0#74fdb7ac85ce",
     "disposition": "reviewed_owner",
     "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
     "owner": "MaintenanceService.startPhotoBackfill",
@@ -832,7 +752,7 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#641b8de08070",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#ee578a56e11f",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -840,7 +760,7 @@
     "test": "scope change prevents POST"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#641b8de08070",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#ee578a56e11f",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -1706,7 +1626,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._admittedDrain#catch#0#1917d6d7e30b",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._admittedDrain#catch#0#2aca18a93b02",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._admittedDrain",
@@ -1716,7 +1636,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#finally#0#81ca7ff20635",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#finally#0#2b2064acce24",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._drainIfPending",
@@ -1726,7 +1646,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#0#ec37e4282257",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#0#1aba2d11a0fb",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._drainIfPending",
@@ -1736,7 +1656,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#1#81ca7ff20635",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#1#2b2064acce24",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._drainIfPending",
@@ -1746,7 +1666,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#0#8ccee940fd8f",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#0#8c3b81b67d7e",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1756,7 +1676,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#1#8ccee940fd8f",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#1#8c3b81b67d7e",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1766,7 +1686,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#2#8ccee940fd8f",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#2#8c3b81b67d7e",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1776,7 +1696,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#3#8ccee940fd8f",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#3#8c3b81b67d7e",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1786,7 +1706,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#4#8ccee940fd8f",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#4#8c3b81b67d7e",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1796,7 +1716,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#5#8ccee940fd8f",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#catch#5#8c3b81b67d7e",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1806,7 +1726,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#reach-catch#0#dfb32259af5d",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#reach-catch#0#f8a9250e5e20",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1816,7 +1736,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#reach-catch#1#dfb32259af5d",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._tryFetchSingle#reach-catch#1#f8a9250e5e20",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._tryFetchSingle",
@@ -1890,7 +1810,7 @@
     "test": "regional statistics retain item failures and stop on unknown failures"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#finally#0#86a5fb1e5823",
+    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#finally#0#bd67c7cc1cbb",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._startOwned",
@@ -1900,7 +1820,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#catch#0#86a5fb1e5823",
+    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#catch#0#bd67c7cc1cbb",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._startOwned",
@@ -1910,7 +1830,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#ac42ac351053",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#73ced62e2816",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1920,7 +1840,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#ac42ac351053",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#73ced62e2816",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1930,7 +1850,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#ac42ac351053",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#73ced62e2816",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1940,7 +1860,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#f80d8cf9d21d",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#b04f42493c67",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1950,7 +1870,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#d40cec543e85",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#198bf026e98c",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1960,7 +1880,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#d40cec543e85",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#198bf026e98c",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1970,7 +1890,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#d40cec543e85",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#198bf026e98c",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1980,7 +1900,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#8225bc91410b",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#b39243646a61",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1990,7 +1910,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#8225bc91410b",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#b39243646a61",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2000,7 +1920,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#8225bc91410b",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#b39243646a61",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2010,7 +1930,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#8225bc91410b",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#b39243646a61",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2020,7 +1940,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine.captureAndSaveDetail#catch#0#4d1477887cd0",
+    "id": "lib/services/sync_engine.dart#SyncEngine.captureAndSaveDetail#catch#0#7f57f5369931",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine.captureAndSaveDetail",
@@ -2030,7 +1950,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/widgets/community_upload_panel.dart#<library>.rawBackfillProgress#handler#0#0dbbe66b3356",
+    "id": "lib/widgets/community_upload_panel.dart#<library>.rawBackfillProgress#handler#0#8e64dcf324a3",
     "disposition": "reviewed_owner",
     "reason": "로컬 진행 marker의 notice를 아이폰 paused/failed/holds 카드에 표시한다. 서버 진행 보고에는 notice/kind를 새로 넣지 않는다.",
     "owner": "<library>.rawBackfillProgress",
@@ -2146,5 +2066,117 @@
     "test": "iOS video queue waits for its owner beyond the old slot timeout",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "Android video queue retains the original thirty-second slot timeout"
+  },
+  {
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.refreshPersonal#reach-catch#0#f65827884ebc",
+    "disposition": "no_official_transport",
+    "reason": "로컬 계정·주인·DB 접근 판정이다. 공식 연결을 열지 않고 확인이 실패하면 개인 접근을 닫는다.",
+    "owner": "CommunityGate.refreshPersonal",
+    "testFile": "test/community/personal_access_test.dart",
+    "test": "no official account is denied before touching the DB"
+  },
+  {
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.requireLocalAccess#reach-catch#0#936784e6900a",
+    "disposition": "no_official_transport",
+    "reason": "로컬 계정·주인·DB 접근 판정이다. 공식 연결을 열지 않고 확인이 실패하면 개인 접근을 닫는다.",
+    "owner": "CommunityGate.requireLocalAccess",
+    "testFile": "test/community/personal_access_test.dart",
+    "test": "no official account is denied before touching the DB"
+  },
+  {
+    "id": "lib/main.dart#<library>._standalonePersonalCheck#reach-catch#0#c7e6e72d56e6",
+    "disposition": "no_official_transport",
+    "reason": "로컬 계정·주인·DB 접근 판정이다. 공식 연결을 열지 않고 확인이 실패하면 개인 접근을 닫는다.",
+    "owner": "<library>._standalonePersonalCheck",
+    "testFile": "test/community/personal_access_test.dart",
+    "test": "no official account is denied before touching the DB"
+  },
+  {
+    "id": "lib/services/background_login_check.dart#<library>._headlessPersonalCheck#reach-catch#0#a3e01920a0bc",
+    "disposition": "no_official_transport",
+    "reason": "로컬 계정·주인·DB 접근 판정이다. 공식 연결을 열지 않고 확인이 실패하면 개인 접근을 닫는다.",
+    "owner": "<library>._headlessPersonalCheck",
+    "testFile": "test/community/personal_access_test.dart",
+    "test": "no official account is denied before touching the DB"
+  },
+  {
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#finally#0#5edcfe279ef3",
+    "disposition": "reviewed_owner",
+    "reason": "filling과 uploading 슬라이스의 로컬 배치 변경을 flush한다. 완료 마커는 flush 뒤 확정하며 iOS 중단은 그 커서와 안내를 유지한다.",
+    "owner": "RawBackfill.run",
+    "testFile": "test/community/backfill_ios_failure_test.dart",
+    "test": "iOS backfill pending keeps cursor attempts and progress notice"
+  },
+  {
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-finally#1#319d13202a09",
+    "disposition": "reviewed_owner",
+    "reason": "filling과 uploading 슬라이스의 로컬 배치 변경을 flush한다. 완료 마커는 flush 뒤 확정하며 iOS 중단은 그 커서와 안내를 유지한다.",
+    "owner": "RawBackfill.run",
+    "testFile": "test/community/backfill_ios_failure_test.dart",
+    "test": "iOS backfill pending keeps cursor attempts and progress notice"
+  },
+  {
+    "id": "lib/community/soft_reset.dart#CommunityReset.finishIfRejoined#reach-finally#0#5f194c6f55aa",
+    "disposition": "no_official_transport",
+    "reason": "기존 공유 세션과 철회 기록을 대조한 뒤 revoke lease를 종료한다. 공식 서버로 요청하지 않는다.",
+    "owner": "CommunityReset.finishIfRejoined",
+    "testFile": "test/community/revoke_pending_gate_test.dart",
+    "test": "withdrawal pending while the account was deleted same member, new account: the wait ends and consent is asked"
+  },
+  {
+    "id": "lib/community/v3/binding_recovery.dart#V3BindingRecovery.resolve#reach-catch#0#4f6f11860b53",
+    "disposition": "no_official_transport",
+    "reason": "공유 서버의 원 요청과 증빙을 대조하여 복구한다. 공식 연결의 요청·실패 타입과 분리된다.",
+    "owner": "V3BindingRecovery.resolve",
+    "testFile": "test/community/v3/normal_binding_recovery_test.dart",
+    "test": "delayed original commit wins between lookup and binding rejection"
+  },
+  {
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._doOfficialLogin#catch#0#4e787f7d1065",
+    "disposition": "reviewed_owner",
+    "reason": "설정 단계 진단은 사유 코드만 기록한다. 공식 로그인 원 오류를 바꾸지 않고 rethrow하여 실제 안내 owner에 넘긴다.",
+    "owner": "_SetupScreenState._doOfficialLogin",
+    "testFile": "test/native/ios_campaign/error_surface.dart",
+    "test": "portal login preserves P raised after the guard (inside the try)"
+  },
+  {
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#2c38076dd57a",
+    "disposition": "no_official_transport",
+    "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
+    "owner": "_SetupScreenState._verifyOwnerAndRecord",
+    "testFile": "test/community/entry_order_test.dart",
+    "test": "pending import waits while first screen logs in and verifies owner"
+  },
+  {
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#2c38076dd57a",
+    "disposition": "no_official_transport",
+    "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
+    "owner": "_SetupScreenState._verifyOwnerAndRecord",
+    "testFile": "test/community/entry_order_test.dart",
+    "test": "pending import waits while first screen logs in and verifies owner"
+  },
+  {
+    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#3e2bbbe1bb1e",
+    "disposition": "no_official_transport",
+    "reason": "공유 부트스트랩용 로컬 설정 기록 판독이다. 손상이나 판독 오류를 기존 설치의 흔적 부재로 바꾸지 않는다.",
+    "owner": "<library>.inspectControlBootstrapSources",
+    "testFile": "test/services/control_bootstrap_inspection_test.dart",
+    "test": "실제 저장 상태가 값으로 읽힌다"
+  },
+  {
+    "id": "lib/widgets/community_upload_panel.dart#_CommunityUploadPanelHostState._retryRaw#reach-catch#0#7af86b3c3676",
+    "disposition": "reviewed_owner",
+    "reason": "실행의 iOS 항목·연결 실패 안내는 백필 진행 마커가 소유한다. 재시도 자체의 실패는 진단과 명시적 안내를 남기고 진행 잠금을 해제한다.",
+    "owner": "_CommunityUploadPanelHostState._retryRaw",
+    "testFile": "test/widgets/upload_panel_retry_sharing_test.dart",
+    "test": "a failed retry is shown and recorded by its code"
+  },
+  {
+    "id": "lib/widgets/community_upload_panel.dart#_CommunityUploadPanelHostState._retryRaw#reach-finally#0#7af86b3c3676",
+    "disposition": "reviewed_owner",
+    "reason": "실행의 iOS 항목·연결 실패 안내는 백필 진행 마커가 소유한다. 재시도 자체의 실패는 진단과 명시적 안내를 남기고 진행 잠금을 해제한다.",
+    "owner": "_CommunityUploadPanelHostState._retryRaw",
+    "testFile": "test/widgets/upload_panel_retry_sharing_test.dart",
+    "test": "a failed retry is shown and recorded by its code"
   }
 ]

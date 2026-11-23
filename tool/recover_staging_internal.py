@@ -2,28 +2,50 @@
 """Reuse a verified CI staging AAB; commit internal only under explicit review mode.
 
 Credentials stay in the approved GitHub environment. --validate-only is offline.
+--profile preview-internal (D291) commits a preview build (release code, staging community server) the same way;
+without --profile the staging-internal behaviour is unchanged.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import staging_internal_policy as policy  # noqa: E402  (the single upload-branch/versionName definition)
 
 PKG = 'com.fentanest.mysafetyreport'
 REPO = 'Fentanest/safetyreport'
 
+# Per internal profile: the build-profile.txt the artifact must carry, the internal release name suffix and the
+# tester-facing note. staging-internal values are the ones this script always used.
+PROFILES = {
+    'staging-internal': {
+        'build_profile': 'staging',
+        'release_suffix': 'staging',
+        'note': 'v3 스테이징 검증용입니다. 시험계정과 합성 자료만 사용하며 앱 증명·서명 업로드·수신 영수증 경로를 확인합니다.',
+    },
+    'preview-internal': {
+        'build_profile': 'preview',
+        'release_suffix': 'preview',
+        'note': '내부 시험용입니다. 출시할 앱과 같고, 지도 공유만 시험 서버로 연결됩니다.',
+    },
+}
 
-def artifact(root, code, aab_path=None):
+
+def artifact(root, code, aab_path=None, profile='staging-internal'):
     files = list(root.rglob('build-meta.json'))
     if len(files) != 1:
         raise ValueError('one verified build metadata file required')
     meta_path = files[0]
     meta = json.loads(meta_path.read_text())
-    if meta['version'] != f'2.7.0+{code}' or meta['signing'] != 'release':
+    if meta['version'] != f'{policy.version_name(profile)}+{code}' or meta['signing'] != 'release':
         raise ValueError('artifact version/signing mismatch')
-    if (meta_path.parent / 'build-profile.txt').read_text().strip() != 'staging':
-        raise ValueError('only staging artifacts may be recovered')
+    expected_profile = PROFILES[profile]['build_profile']
+    if (meta_path.parent / 'build-profile.txt').read_text().strip() != expected_profile:
+        raise ValueError(f'only {expected_profile} artifacts may be recovered')
     # main의 mapping AAB 제외(3758c2a7) 이후 mapping artifact에 AAB가 없다.
     # AAB는 별도 -aab artifact로 받아 --aab로 넘긴다. 없으면 예전 배치(같은 dist 안) 그대로 둔다.
     aab = Path(aab_path) if aab_path is not None else meta_path.parent / 'aab/mysafetyreport.aab'
@@ -36,6 +58,21 @@ def artifact(root, code, aab_path=None):
     return meta, aab, actual
 
 
+def source_verified(jobs):
+    """True only when the source run built the AAB after a passed verification.
+
+    A run verifies in exactly one of two ways: its own verify job, or validate-verify-reuse
+    accepting a completed verify.yml run of the same commit (then its own verify job is skipped).
+    Anything else, including both skipped or either failed, is not verified.
+    """
+    if jobs.get('build-aab') != 'success':
+        return False
+    own, reused = jobs.get('verify / verify'), jobs.get('validate-verify-reuse')
+    if own == 'success':
+        return reused in (None, 'skipped')
+    return own in (None, 'skipped') and reused == 'success'
+
+
 def mapping_path(root):
     files = list(root.rglob('aab/mapping.txt'))
     if len(files) != 1:
@@ -46,6 +83,7 @@ def mapping_path(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--profile', choices=sorted(PROFILES), default='staging-internal')
     parser.add_argument('--aab', required=False, default=None, type=Path,
                         help='Separate AAB file (mapping-excluded -aab artifact). Omit only for legacy same-dist layout.')
     parser.add_argument('--version-code', required=True, type=int)
@@ -54,7 +92,8 @@ def main():
     parser.add_argument('--upload-mapping', action='store_true')
     parser.add_argument('--automatic-internal', action='store_true', help='Explicitly approved internal automatic mode; omit review query parameter')
     args = parser.parse_args()
-    meta, aab, digest = artifact(args.directory, args.version_code, args.aab)
+    profile = PROFILES[args.profile]
+    meta, aab, digest = artifact(args.directory, args.version_code, args.aab, args.profile)
     print(json.dumps({'version_code': args.version_code, 'aab_sha256': digest, 'source_commit': meta['commit']}))
     if args.validate_only:
         return
@@ -65,12 +104,12 @@ def main():
     r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}', headers=github, timeout=60)
     r.raise_for_status()
     source = r.json()
-    if source['head_sha'] != meta['commit'] or source['head_branch'] != 'feat/2.7.0':
+    if source['head_sha'] != meta['commit'] or source['head_branch'] not in policy.upload_branches(args.profile):
         raise ValueError('source run identity mismatch')
     r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}/jobs?per_page=100', headers=github, timeout=60)
     r.raise_for_status()
     jobs = {j['name']: j['conclusion'] for j in r.json()['jobs']}
-    if jobs.get('build-aab') != 'success' or jobs.get('verify / verify') != 'success':
+    if not source_verified(jobs):
         raise ValueError('source build and verification must have succeeded')
     creds = service_account.Credentials.from_service_account_info(
         json.loads(os.environ['SA_JSON']), scopes=['https://www.googleapis.com/auth/androidpublisher'])
@@ -118,8 +157,8 @@ def main():
                 response = requests.post(upload_mapping, headers={**headers, 'Content-Type': 'application/octet-stream'}, data=stream, timeout=120)
             response.raise_for_status()
         call('PUT', endpoint + '/tracks/internal', {'track': 'internal', 'releases': [{
-            'name': f'2.7.0 ({args.version_code}) staging', 'versionCodes': [str(args.version_code)], 'status': 'completed',
-            'releaseNotes': [{'language': 'ko-KR', 'text': 'v3 스테이징 검증용입니다. 시험계정과 합성 자료만 사용하며 앱 증명·서명 업로드·수신 영수증 경로를 확인합니다.'}],
+            'name': f"{policy.version_name(args.profile)} ({args.version_code}) {profile['release_suffix']}", 'versionCodes': [str(args.version_code)], 'status': 'completed',
+            'releaseNotes': [{'language': 'ko-KR', 'text': profile['note']}],
         }]})
         review_query = '' if args.automatic_internal else '?changesNotSentForReview=true'
         call('POST', endpoint + ':commit' + review_query)

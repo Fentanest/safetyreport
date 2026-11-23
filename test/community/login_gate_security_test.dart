@@ -30,7 +30,7 @@ void main() {
   ]) {
     test('existing account: $scenario remains verified during login', () async {
       final dir = await Directory.systemTemp.createTemp('gate-security-');
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi,
       );
@@ -50,6 +50,8 @@ void main() {
           'display_name': 'fixture',
           'state': 'active',
           'kakao_id': '12345',
+          // 살아 있는 세션으로 둔다(D216 묵은 세션 정리에서 제외).
+          'connected_at': DateTime.now().toUtc().toIso8601String(),
         }),
       };
       final old = secure[CommunityAuthService.sessionKey];
@@ -144,7 +146,7 @@ void main() {
       'new login $action + repeated resume stays closed without cooldown',
       () async {
         final dir = await Directory.systemTemp.createTemp('gate-new-exit-');
-        final store = await CommunityStore.open(
+        final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
           path: '${dir.path}/community.db',
           factory: databaseFactoryFfi,
         );

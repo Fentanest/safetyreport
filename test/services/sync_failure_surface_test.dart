@@ -1,3 +1,5 @@
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
@@ -25,13 +27,14 @@ void main() {
     await databaseFactory.setDatabasesPath(dir.path);
     SharedPreferences.setMockInitialValues({});
     store = await CommunityStore.open(
+      scopeRoot: '${dir.path}/community.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = fixture.kNs;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     StandaloneApiService.detailForTest = (_) async =>
         throw const SocketException('synthetic offline');
     final db = await LocalDbService.db;
@@ -104,7 +107,10 @@ void main() {
             detailCalls++;
             throw entry.value();
           };
-          final result = await SyncEngine.start(backgroundWorker: true);
+          final result = await SyncEngine.start(
+            sharing: backgroundCaptureJudge(store: store),
+            backgroundWorker: true,
+          );
           final notice = (entry.value() as UserFacingError).userMessage;
           expect(result.failed, isTrue);
           expect(result.errorMessage, contains(notice));
@@ -137,7 +143,10 @@ void main() {
         calls.add(id);
         throw failure;
       };
-      final result = await SyncEngine.start(backgroundWorker: true);
+      final result = await SyncEngine.start(
+        sharing: backgroundCaptureJudge(store: store),
+        backgroundWorker: true,
+      );
       await Future<void>.delayed(Duration.zero);
       await sub.cancel();
       expect(calls, ['002', '003']);

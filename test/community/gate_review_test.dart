@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,8 +13,11 @@ import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/soft_reset.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -33,7 +37,7 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('gate_review_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );
@@ -163,6 +167,8 @@ void main() {
     test(
       'a new device (no G1 evidence) with a revoked account sees the consent screen at once',
       () async {
+        // 새 기기에서 막 로그인한 세션은 정리하지 않는다(D216: 이번 실행의 새 로그인 보호).
+        auth.connectedAt = DateTime.now().toUtc().toIso8601String();
         final gate = makeGate(
           FakeAccountServer(status: () => status(consent: 'revoked')),
         );
@@ -316,6 +322,50 @@ void main() {
     test(
       'an existing user whose first status check fails offline is not locked',
       () async {
+        // 새 모델: 개인 사용은 서버 확인과 무관하다(공식 계정·로컬 주인·DB 범위만
+        // 본다). 서버가 닿지 않아도 공식 계정·주인 기록이 있으면 앱을 쓴다.
+        // 개인 DB는 이 시험 전용 폴더에 둔다(기본 경로는 다른 시험과 함께 쓴다).
+        databaseFactory = databaseFactoryFfi;
+        final defaultDatabasesPath = await databaseFactoryFfi
+            .getDatabasesPath();
+        final personalDir = await Directory.systemTemp.createTemp(
+          'gate-review-personal-',
+        );
+        await databaseFactoryFfi.setDatabasesPath(personalDir.path);
+        addTearDown(() async {
+          await LocalDbService.closeDb();
+          await deleteDatabase(await LocalDbService.getDbPath());
+          await personalDir.delete(recursive: true);
+          await databaseFactoryFfi.setDatabasesPath(defaultDatabasesPath);
+        });
+        // 새 모델: 개인 사용은 서버 확인과 무관하다(공식 계정·로컬 주인·DB 범위만
+        // 본다). 서버가 닿지 않아도 공식 로그인·주인 기록이 있으면 앱을 쓴다.
+        // 유예 창(grace)은 더 이상 쓰지 않는다.
+        final personalPath = await LocalDbService.getDbPath();
+        await deleteDatabase(personalPath);
+        addTearDown(() async {
+          await LocalDbService.closeDb();
+          await deleteDatabase(personalPath);
+        });
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+        await prefs.setString(
+          AppPrefsKeys.standaloneUsername,
+          'User@Example.com',
+        );
+        await prefs.setString('official_session_epoch', 'e1');
+        const storage = FlutterSecureStorage();
+        await storage.write(
+          key: 'official_session_v1',
+          value: const OfficialSession(
+            token: 't',
+            username: 'User@Example.com',
+            epoch: 'e1',
+            cookies: {'JSESSIONID': 'j'},
+          ).encode(),
+        );
+        await LocalDbService.adoptOwnerIfEmpty('910001');
+        auth.kakaoId = '910001';
         // History written by the previous app version: no last_g1, only the verified ok transition.
         await ConsentHistory(store).storage.write(
           key: ConsentHistory.key('fp-32hex'),
@@ -353,9 +403,8 @@ void main() {
         expect(
           gate.canBrowse,
           isTrue,
-          reason: '같은 계정·자료의 실제 확인 시각을 보존해 7일 안에만 허용',
+          reason: '서버가 닿지 않아도 개인 조회·동기화·알림은 계속된다',
         );
-        expect((await history())!['last_g1'], isNotNull);
       },
     );
 

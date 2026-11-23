@@ -4,6 +4,7 @@ import 'file_storage.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import '../community/community_store.dart';
+import '../community/sharing/sharing_assembly.dart';
 
 /// Connects the personal-file publication and community dataset rotation.
 /// This private journal is not part of the server/mobile exchange schema.
@@ -71,6 +72,14 @@ class LocalDatabaseExchange {
       await store.rotateDataset(
         reason,
         newDatasetId: record['next_dataset'] as String,
+        // 개인 DB 교체로 dataset 이 바뀌면 저장된 공유 관측 근거도 같은 tx 안에서
+        // 새 dataset 으로 옮긴다(수동 전체 동기화의 회전과 같은 규칙).
+        // 행 없음·철회 툼스톤이면 옮길 것이 없고, 어긋나거나 깨진 행이면 추정으로
+        // 옮기지 않고 둔다 — 이후 수집이 fail-closed 로 막히고(beforeFetch)
+        // 다시 동의하면 새 근거가 기록된다.
+        onRotate: (tx, from, to) async {
+          await moveLocalCaptureDataset(db: tx, from: from ?? '', to: to);
+        },
       );
       await commit();
       if (await _hash(destination) != record['prepared_sha256']) {

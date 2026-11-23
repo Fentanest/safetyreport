@@ -5,7 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from recover_staging_internal import artifact, mapping_path
+import staging_internal_policy as policy
+from recover_staging_internal import artifact, mapping_path, source_verified
 
 
 class ArtifactGuards(unittest.TestCase):
@@ -17,7 +18,7 @@ class ArtifactGuards(unittest.TestCase):
         self.aab = self.root / 'aab/mysafetyreport.aab'
         self.aab.write_bytes(b'synthetic CI artifact')
         (self.root / 'build-profile.txt').write_text('staging\n')
-        self.meta = {'version': '2.7.0+192', 'signing': 'release',
+        self.meta = {'version': policy.version_name() + '+192', 'signing': 'release',
                      'outputs': {'aab': {'signing_cert': 'synthetic public certificate',
                                         'files': {'mysafetyreport.aab': hashlib.sha256(self.aab.read_bytes()).hexdigest()}}}}
         self.save()
@@ -71,6 +72,80 @@ class ArtifactGuards(unittest.TestCase):
         bad.write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError, 'digest'):
             artifact(mapping_root, 192, bad)
+
+
+
+class PreviewArtifactGuards(unittest.TestCase):
+    """D291 preview-internal: only a build-profile.txt 'preview' artifact of the preview versionName is accepted,
+    and the staging-internal default still refuses it (the two profiles never accept each other's artifact)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'aab').mkdir()
+        self.aab = self.root / 'aab/mysafetyreport.aab'
+        self.aab.write_bytes(b'synthetic preview artifact')
+        (self.root / 'build-profile.txt').write_text('preview\n')
+        meta = {'version': policy.version_name('preview-internal') + '+220', 'signing': 'release',
+                'outputs': {'aab': {'signing_cert': 'synthetic public certificate',
+                                   'files': {'mysafetyreport.aab': hashlib.sha256(self.aab.read_bytes()).hexdigest()}}}}
+        (self.root / 'build-meta.json').write_text(json.dumps(meta))
+
+    def test_preview_artifact_accepted_only_under_preview_profile(self):
+        _, path, _ = artifact(self.root, 220, profile='preview-internal')
+        self.assertEqual(path, self.aab)
+        with self.assertRaisesRegex(ValueError, 'only staging artifacts'):
+            artifact(self.root, 220)
+
+    def test_staging_and_production_artifacts_rejected_under_preview_profile(self):
+        for other in ('staging', 'production'):
+            (self.root / 'build-profile.txt').write_text(other + '\n')
+            with self.assertRaisesRegex(ValueError, 'only preview artifacts'):
+                artifact(self.root, 220, profile='preview-internal')
+
+
+class UploadPolicy(unittest.TestCase):
+    """tool/staging_internal_policy.json is the one definition the workflow and this script read."""
+
+    def test_only_listed_branches_upload(self):
+        self.assertEqual(policy.upload_branches(), ['hotfix/2.7.x-ledger-dart'])
+        self.assertTrue(policy.ref_allowed('refs/heads/hotfix/2.7.x-ledger-dart'))
+        for ref in ('refs/heads/main', 'refs/heads/feat/2.7.0', 'refs/heads/dev', 'refs/tags/v2.7.6',
+                    'refs/heads/hotfix/2.7.x-ledger-dart-copy'):
+            self.assertFalse(policy.ref_allowed(ref), ref)
+        self.assertEqual(policy.main(['--check-ref', 'refs/heads/main']), 1)
+        self.assertEqual(policy.main(['--check-ref', 'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
+
+    def test_preview_policy_is_its_own_file_with_the_same_guard(self):
+        self.assertEqual(policy.upload_branches('preview-internal'), ['hotfix/2.7.x-ledger-dart'])
+        self.assertEqual(policy.version_name('preview-internal'), '2.7.6')
+        self.assertEqual(policy.POLICIES['preview-internal'].name, 'preview_internal_policy.json')
+        for ref in ('refs/heads/main', 'refs/heads/dev', 'refs/tags/v2.7.6', 'refs/heads/hotfix/2.7.x-ledger-dart-copy'):
+            self.assertFalse(policy.ref_allowed(ref, 'preview-internal'), ref)
+        self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref', 'refs/heads/main']), 1)
+        self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref',
+                                      'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
+
+class SourceRunVerification(unittest.TestCase):
+    def test_own_verify_or_validated_reuse_only(self):
+        ok = 'success'
+        self.assertTrue(source_verified({'build-aab': ok, 'verify / verify': ok, 'validate-verify-reuse': 'skipped'}))
+        self.assertTrue(source_verified({'build-aab': ok, 'verify / verify': ok}))
+        self.assertTrue(source_verified({'build-aab': ok, 'verify': 'skipped', 'verify / verify': 'skipped',
+                                         'validate-verify-reuse': ok}))
+        self.assertTrue(source_verified({'build-aab': ok, 'verify': 'skipped', 'validate-verify-reuse': ok}))
+        for jobs in [
+            {'build-aab': ok, 'verify / verify': 'skipped', 'validate-verify-reuse': 'skipped'},
+            {'build-aab': ok},
+            {'build-aab': ok, 'verify / verify': 'failure', 'validate-verify-reuse': ok},
+            {'build-aab': ok, 'verify / verify': ok, 'validate-verify-reuse': 'failure'},
+            {'build-aab': ok, 'verify / verify': 'cancelled', 'validate-verify-reuse': 'skipped'},
+            {'build-aab': ok, 'verify / verify': 'skipped', 'validate-verify-reuse': 'failure'},
+            {'build-aab': 'failure', 'verify / verify': ok},
+            {'build-aab': 'skipped', 'validate-verify-reuse': ok},
+        ]:
+            self.assertFalse(source_verified(jobs), jobs)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,9 @@
+import '../community/diagnostics/runtime_diagnostics.dart';
 import 'app_platform_capabilities.dart';
 import '../community/gate/status_read_cache.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/shared_scope_types.dart';
 import 'sync_operation_admission.dart';
 import '../community/cloud_availability.dart';
 import '../community/ownership/egress_http.dart';
@@ -64,12 +66,15 @@ class CommunityCandidate {
 
   /// 로그인한 카카오 회원번호(모르면 null) — 화면이 이 기기 신고 자료의 주인과 비교해 "자료가 지워진다"를 알린다.
   final String? kakaoId;
+  final String? _sharingAttemptId;
+
   const CommunityCandidate({
     required this.displayName,
     required this.hasEmail,
     required this.isDifferentAccount,
     this.kakaoId,
-  });
+    String? sharingAttemptId,
+  }) : _sharingAttemptId = sharingAttemptId;
 }
 
 class CommunityAuthState {
@@ -88,6 +93,19 @@ class CommunityAuthState {
     this.notice,
     this.noticeSerial = 0,
   });
+
+  CommunityCandidate? get generalCandidate =>
+      phase == CommunityAccountPhase.confirmRequired &&
+          candidate?._sharingAttemptId == null
+      ? candidate
+      : null;
+}
+
+// Keep the public ValueNotifier API; only its own subclass inspects listener
+// ownership, avoiding protected ChangeNotifier state outside the notifier.
+class _PresentationStateNotifier extends ValueNotifier<CommunityAuthState> {
+  _PresentationStateNotifier(super.value);
+  bool get observed => hasListeners;
 }
 
 /// 복귀 링크 처리 결과(테스트·로그용).
@@ -151,7 +169,7 @@ class CommunityDisconnectResult {
 /// - Supabase Auth REST 계약은 GoTrue v2.197.0 기준(safeauth protocol.md §6). supabase_flutter 는 쓰지 않는다.
 ///
 /// 설계: `docs/architecture/community-account.md`.
-class CommunityAuthService {
+class CommunityAuthService implements SharedScopeSessionReader {
   static const sessionKey = AppPrefsKeys.communitySession;
   static const pendingLoginKey = AppPrefsKeys.communityPendingLogin;
   static const consumedCallbackKey = AppPrefsKeys.communityConsumedCallback;
@@ -218,7 +236,7 @@ class CommunityAuthService {
        _now = now ?? DateTime.now,
        _random = random,
        _timeout = timeout,
-       state = ValueNotifier(
+       state = _PresentationStateNotifier(
          CommunityAuthState(
            (config ?? CommunityAuthConfig.fromEnvironment).isConfigured
                ? CommunityAccountPhase.disconnected
@@ -239,34 +257,255 @@ class CommunityAuthService {
     AuthSessionChange change,
     Future<void> Function() effect, {
     Future<void> Function()? whenNoSession,
+    Future<bool> Function()? beforeBegin,
   }) async {
-    if (sessionTransitions == null &&
-        change.target.phase == AuthPhase.loggedOut) {
-      final String? raw;
-      try {
-        raw = await _storage.read(key: sessionKey);
-      } catch (_) {
-        throw const AuthStorageWait();
-      }
-      if (raw == null) {
-        await whenNoSession?.call();
-        return;
-      }
-    }
-    await AuthProductLifecycle.ensureInstalled();
-    final transitions = sessionTransitions;
-    if (transitions == null) {
-      throw const AuthFenceWait('transition_provider_unavailable');
-    }
-    StatusReadCache.shared.invalidate();
+    _sessionChanges++;
     try {
-      await transitions.apply(
-        change,
-        effect: effect,
-        readSession: externalAuthSession,
-      );
-    } finally {
+      if (sessionTransitions == null &&
+          change.target.phase == AuthPhase.loggedOut) {
+        final String? raw;
+        try {
+          raw = await _storage.read(key: sessionKey);
+        } catch (_) {
+          throw const AuthStorageWait();
+        }
+        if (raw == null) {
+          await whenNoSession?.call();
+          return;
+        }
+      }
+      await AuthProductLifecycle.ensureInstalled();
+      final transitions = sessionTransitions;
+      if (transitions == null) {
+        throw const AuthFenceWait('transition_provider_unavailable');
+      }
       StatusReadCache.shared.invalidate();
+      try {
+        await transitions.apply(
+          change,
+          effect: effect,
+          readSession: externalAuthSession,
+          beforeBegin: beforeBegin,
+        );
+      } finally {
+        StatusReadCache.shared.invalidate();
+      }
+    } finally {
+      _sessionChanges--;
+      if (_sessionChanges == 0 && _installationRecheckPending) {
+        _installationRecheckPending = false;
+        if (state.value.phase == CommunityAccountPhase.preparing &&
+            _presentationObserved) {
+          unawaited(recheckPreparation());
+        }
+      }
+    }
+  }
+
+  /// Read-only SOURCE for account-change assessment. Unlike _safeRead, storage
+  /// failure is explicit. No refresh, retirement, delete, native install or HTTP.
+  /// The hash binds the raw source; no credentials enter the returned DTO/logs.
+  @override
+  Future<SharedSessionInspection> inspectSharedSessionStrict() async {
+    AuthCommitFence.requireOutsideSql();
+    final revision = _accountIdentityRevision;
+    final changes = _sessionChanges;
+    final memoryPending = _interactiveLogin;
+    Map<String, String> entries;
+    String? raw;
+    try {
+      raw = await _storage.read(key: sessionKey);
+      entries = await _storage.readAll();
+    } on Exception {
+      return SharedSessionInspection(
+        kind: SharedSessionKind.unreadable,
+        sourceStamp: 'unreadable',
+        reason: 'secure_read_failed',
+      );
+    }
+    if (entries[sessionKey] != raw ||
+        revision != _accountIdentityRevision ||
+        changes != _sessionChanges ||
+        memoryPending != _interactiveLogin) {
+      return SharedSessionInspection(
+        kind: SharedSessionKind.unreadable,
+        sourceStamp: 'changed',
+        reason: 'secure_source_changed',
+      );
+    }
+    final relevant = <String, String>{
+      for (final key
+          in (entries.keys
+              .where(
+                (key) =>
+                    key == sessionKey ||
+                    key == pendingLoginKey ||
+                    key == 'community_v3_attestation_pending' ||
+                    key == 'community_v3_upload_session' ||
+                    key.startsWith('community_consent_history_v1:'),
+              )
+              .toList()
+            ..sort()))
+        key: entries[key]!,
+    };
+    final stamp = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              'source': relevant,
+              'identity_revision': revision,
+              'changes': changes,
+              'interactive': memoryPending,
+              'namespace': config.supabaseUrl,
+            }),
+          ),
+        )
+        .toString();
+    SharedSessionInspection invalid(String reason) => SharedSessionInspection(
+      kind: SharedSessionKind.invalid,
+      sourceStamp: stamp,
+      reason: reason,
+    );
+    try {
+      final pending = entries[pendingLoginKey];
+      if (pending != null && _PendingLogin.decode(pending) == null) {
+        return invalid('pending_login_invalid');
+      }
+      var bindingPresent = false;
+      for (final key in [
+        'community_v3_attestation_pending',
+        'community_v3_upload_session',
+      ]) {
+        final stored = entries[key];
+        if (stored == null) continue;
+        final binding = jsonDecode(stored);
+        if (binding is! Map || binding.isEmpty) {
+          return invalid('stored_binding_invalid');
+        }
+        bindingPresent = true;
+      }
+      final history = <SharedHistoryEvidence>[];
+      for (final key in relevant.keys.where(
+        (key) => key.startsWith('community_consent_history_v1:'),
+      )) {
+        final fingerprint = key.substring(
+          'community_consent_history_v1:'.length,
+        );
+        if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(fingerprint)) {
+          return invalid('consent_history_invalid');
+        }
+        final value = jsonDecode(relevant[key]!);
+        if (value is! Map) return invalid('consent_history_invalid');
+        final g1 = value['last_g1'];
+        if (g1 != null && g1 is! Map) return invalid('consent_history_invalid');
+        final member = g1 is Map ? g1['member'] : null;
+        final dataset = g1 is Map ? g1['dataset'] : null;
+        final grant = value['grant_id'];
+        if ([
+          member,
+          dataset,
+          grant,
+        ].any((v) => v != null && (v is! String || v.isEmpty))) {
+          return invalid('consent_history_invalid');
+        }
+        history.add(
+          SharedHistoryEvidence(
+            accountFingerprint: fingerprint,
+            localMemberId: member as String?,
+            datasetKey: dataset as String?,
+            grantId: grant as String?,
+          ),
+        );
+      }
+      final identityPending = memoryPending || changes != 0 || pending != null;
+      if (raw == null) {
+        return SharedSessionInspection(
+          kind: SharedSessionKind.absent,
+          sourceStamp: stamp,
+          identityPending: identityPending,
+          bindingPresent: bindingPresent,
+          history: history,
+        );
+      }
+      final value = jsonDecode(raw);
+      if (value is! Map || (value['v'] != null && value['v'] != 1)) {
+        return invalid('session_format_invalid');
+      }
+      for (final key in [
+        'user_id',
+        'login_instance',
+        'access_token',
+        'refresh_token',
+        'kakao_id',
+        'connected_at',
+        'state',
+      ]) {
+        if (value[key] != null && value[key] is! String) {
+          return invalid('session_format_invalid');
+        }
+      }
+      final owner = value['user_id'] as String?;
+      final login = value['login_instance'] as String?;
+      final member = value['kakao_id'] as String?;
+      final connected = value['connected_at'] as String?;
+      final expires = value['expires_at'];
+      if (owner == null ||
+          owner.isEmpty ||
+          (expires != null &&
+              (expires is! int || expires < 0 || expires > 8640000000000)) ||
+          (member != null && !RegExp(r'^[0-9]{1,20}$').hasMatch(member)) ||
+          (connected != null && DateTime.tryParse(connected) == null) ||
+          (value['state'] != null &&
+              !['active', 'reauth_required'].contains(value['state']))) {
+        return invalid('session_format_invalid');
+      }
+      final access = value['access_token'] as String?;
+      final refresh = value['refresh_token'] as String?;
+      if (config.isConfigured &&
+          access != null &&
+          _hasForeignAccessIssuer(access)) {
+        return invalid('session_issuer_mismatch');
+      }
+      final legacy =
+          value['v'] == null ||
+          login == null ||
+          login.isEmpty ||
+          member == null ||
+          connected == null ||
+          expires == null ||
+          access == null ||
+          refresh == null;
+      final SharedSessionKind kind;
+      if (legacy) {
+        kind = SharedSessionKind.legacy;
+      } else if (!config.isConfigured ||
+          value['state'] == 'reauth_required' ||
+          refresh.isEmpty ||
+          access.isEmpty) {
+        kind = SharedSessionKind.inactive;
+      } else if (DateTime.fromMillisecondsSinceEpoch(
+        (expires as int) * 1000,
+      ).isAfter(_now())) {
+        kind = SharedSessionKind.usable;
+      } else {
+        kind = SharedSessionKind.expired;
+      }
+      return SharedSessionInspection(
+        kind: kind,
+        sourceStamp: stamp,
+        ownerId: owner,
+        loginInstance: login,
+        kakaoMemberId: member,
+        connectedAt: connected,
+        projectNamespace: config.isConfigured
+            ? projectNamespace(config.supabaseUrl)
+            : null,
+        identityPending: identityPending,
+        bindingPresent: bindingPresent,
+        history: history,
+      );
+    } on FormatException {
+      return invalid('secure_json_invalid');
     }
   }
 
@@ -314,7 +553,7 @@ class CommunityAuthService {
   }
 
   _CandidateSession? _candidate;
-  Future<CommunityLinkOutcome>? _linkInFlight;
+  ({Future<CommunityLinkOutcome> result, String? sharingAttemptId})? _linkInFlight;
   Future<CommunityTokenResult>? _tokenInFlight;
   int _noticeSerial = 0;
   int _accountIdentityRevision = 0;
@@ -322,19 +561,168 @@ class CommunityAuthService {
 
   // ── 상태 ──────────────────────────────────────────────────
 
-  /// 저장소에서 상태를 다시 읽는다(앱 시작·설정 화면 진입).
-  Future<void> load() async {
+  Future<void>? _preparationFlight;
+  int? _flightIdentityRevision;
+  int? _flightScopeRevision;
+  AuthSessionTransitions? _flightProducer;
+  int _preparationScopeRevision = 0;
+  int _sessionChanges = 0;
+  bool _installationRecheckPending = false;
+  StreamSubscription<AuthProductInstallation>? _installationWatch;
+  int? _watchIdentityRevision;
+  int? _watchScopeRevision;
+
+  /// DB/mode owner calls this before replacing its scope. A late preparation
+  /// result cannot publish into the new scope; no credential is changed here.
+  void invalidatePreparation() {
+    _preparationScopeRevision++;
+    final watch = _installationWatch;
+    _installationWatch = null;
+    if (watch != null) unawaited(watch.cancel());
+  }
+
+  bool get _presentationObserved {
+    final notifier = state;
+    return notifier is _PresentationStateNotifier && notifier.observed;
+  }
+
+  bool get _interactiveLogin =>
+      _candidate != null ||
+      const {
+        CommunityAccountPhase.awaitingBrowser,
+        CommunityAccountPhase.exchanging,
+        CommunityAccountPhase.confirmRequired,
+      }.contains(state.value.phase);
+
+  void _watchInstallation() {
+    if (_installationWatch != null &&
+        _watchIdentityRevision == _accountIdentityRevision &&
+        _watchScopeRevision == _preparationScopeRevision) {
+      return;
+    }
+    final old = _installationWatch;
+    if (old != null) unawaited(old.cancel());
+    final identityRevision = _accountIdentityRevision;
+    final scopeRevision = _preparationScopeRevision;
+    _watchIdentityRevision = identityRevision;
+    _watchScopeRevision = scopeRevision;
+    final weak = WeakReference(this);
+    late final StreamSubscription<AuthProductInstallation> watch;
+    watch = AuthProductLifecycle.installations.listen((installation) {
+      final service = weak.target;
+      // This subscription repairs observable presentation, not background auth
+      // authority. Detached/disposed views need no retained service or I/O.
+      if (service == null ||
+          !service._presentationObserved ||
+          service._accountIdentityRevision != identityRevision ||
+          service._preparationScopeRevision != scopeRevision) {
+        unawaited(watch.cancel());
+        if (service != null && identical(service._installationWatch, watch)) {
+          service._installationWatch = null;
+        }
+        return;
+      }
+      if (!installation.isCurrent ||
+          service.state.value.phase != CommunityAccountPhase.preparing) {
+        return;
+      }
+      if (service._sessionChanges != 0) {
+        service._installationRecheckPending = true;
+        return;
+      }
+      // An ongoing load already joins that installation and startup recovery.
+      if (service._preparationFlight != null) return;
+      unawaited(service.recheckPreparation());
+    });
+    _installationWatch = watch;
+  }
+
+  /// All UI/load/install-success entrances share the actual recovery flight.
+  Future<void> load() => recheckPreparation();
+
+  Future<void> recheckPreparation() {
+    final running = _preparationFlight;
+    final revision = _accountIdentityRevision;
+    final scopeRevision = _preparationScopeRevision;
+    final producer = sessionTransitions;
+    if (running != null &&
+        _flightIdentityRevision == revision &&
+        _flightScopeRevision == scopeRevision &&
+        (_flightProducer == null || identical(_flightProducer, producer))) {
+      return running;
+    }
+    _flightIdentityRevision = revision;
+    _flightScopeRevision = scopeRevision;
+    _flightProducer = producer;
+    late final Future<void> flight;
+    flight = () async {
+      try {
+        await _loadPreparation(revision, scopeRevision, producer);
+      } finally {
+        if (identical(_preparationFlight, flight)) _preparationFlight = null;
+      }
+    }();
+    _preparationFlight = flight;
+    return flight;
+  }
+
+  bool _sameSession(_StoredSession? a, _StoredSession? b) =>
+      a?.userId == b?.userId &&
+      a?.loginInstance == b?.loginInstance &&
+      a?.isActive == b?.isActive;
+
+  Future<void> _loadPreparation(
+    int revision,
+    int scopeRevision,
+    AuthSessionTransitions? originalProducer,
+  ) async {
+    bool current() =>
+        _sessionChanges == 0 &&
+        revision == _accountIdentityRevision &&
+        scopeRevision == _preparationScopeRevision &&
+        !_interactiveLogin;
+    _StoredSession? original;
+    var readIdentity = false;
     try {
+      try {
+        original = await _readSession();
+      } on AuthFenceWait {
+        rethrow;
+      } catch (_) {
+        throw const AuthStorageWait();
+      }
+      readIdentity = true;
+      if (!current()) return;
+      await _updatePendingLogin(() async {
+        final pending = await _readPending();
+        if (pending != null &&
+            pending.sharingSetup &&
+            !_sharingAttemptCurrent(pending.attemptId)) {
+          await _storage.delete(key: pendingLoginKey);
+        }
+      });
+      if (!current()) return;
       final recovery = await AuthProductLifecycle.start(
         readSession: externalAuthSession,
         transitions: _sessionTransitions,
       );
+      final verifiedProducer = sessionTransitions;
+      if (!current() ||
+          (originalProducer != null &&
+              !identical(originalProducer, verifiedProducer))) {
+        return;
+      }
       if (recovery == AuthStartupRecovery.unavailable) {
-        await _emitStartupWait();
+        await _emitStartupWait(current, original, readIdentity);
         return;
       }
       if (recovery == AuthStartupRecovery.pending) {
         final session = await _readSession();
+        if (!current() ||
+            !_sameSession(original, session) ||
+            !identical(verifiedProducer, sessionTransitions)) {
+          return;
+        }
         _emit(
           CommunityAccountPhase.reauthRequired,
           account: session?.info,
@@ -343,10 +731,14 @@ class CommunityAuthService {
         return;
       }
       await _retireForeignSession();
-      if (_candidate != null) return; // 확인 대기 중이면 그대로 둔다.
-      if (state.value.phase == CommunityAccountPhase.exchanging) return;
+      if (!current()) return;
       final pending = await _readPending();
       final session = await _readSession();
+      if (!current() ||
+          !_sameSession(original, session) ||
+          !identical(verifiedProducer, sessionTransitions)) {
+        return;
+      }
       if (config.isConfigured &&
           pending != null &&
           !_isPendingExpired(pending) &&
@@ -354,24 +746,54 @@ class CommunityAuthService {
         _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
         return;
       }
-      await _emitBase();
-    } on AuthFenceWait {
-      // Startup observes unavailable/pending protection; it must not abort the
-      // app's Future.wait or mutate credentials to make installation succeed.
-      // Identity-changing entrances still call ensureInstalled and propagate
-      // their typed Wait, so a later explicit operation can retry safely.
-      await _emitStartupWait();
+      _emitBaseSession(session);
+    } on AuthFenceWait catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authRecovery,
+        RuntimeDiagStage.observed,
+        code: error.code,
+      );
+      await _emitStartupWait(current, original, readIdentity);
     }
   }
 
-  Future<void> _emitStartupWait() async {
-    // Preserve an explicit login/candidate already in progress, as load does on
-    // the normal path. Its eventual credential commit still retries installation.
-    if (_candidate != null ||
-        state.value.phase == CommunityAccountPhase.exchanging) {
+  Future<void> _emitStartupWait(
+    bool Function() current,
+    _StoredSession? original,
+    bool readIdentity,
+  ) async {
+    if (!current()) return;
+    _StoredSession? session;
+    // Strict read (not _safeRead): only a read that succeeded may conclude
+    // "no stored session". presentation only; never cleanup/write.
+    var noStoredSession = false;
+    try {
+      final raw = await _storage.read(key: sessionKey);
+      noStoredSession = raw == null;
+      session = raw == null ? null : _StoredSession.decode(raw);
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authRecovery,
+        RuntimeDiagStage.error,
+        code: 'StorageWait',
+        error: error,
+      );
+      // Unreadable is neither logged out nor connected. Keep a retryable wait
+      // without fabricating an identity or cleaning up credentials.
+      if (!current()) return;
+    }
+    if (!current() || (readIdentity && !_sameSession(original, session))) {
       return;
     }
-    final session = await _readSession(); // presentation only; no cleanup/write
+    if (noStoredSession) {
+      // The installation wait protects a stored credential. With none stored
+      // there is nothing to protect, so this is the ordinary signed-out state,
+      // not "preparing" (which the gate reads as a live session and which made
+      // a phone that never chose sharing schedule cloud retries every 30 s).
+      // A later Kakao login installs again on its own (_changeSession).
+      _emitBaseSession(null);
+      return;
+    }
     _emit(
       config.isConfigured
           ? CommunityAccountPhase.preparing
@@ -379,8 +801,9 @@ class CommunityAuthService {
       account: config.isConfigured ? session?.info : null,
       notice: isIosApp
           ? iosCommunityUnavailableMessage
-          : '계정 연결 준비가 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.',
+          : '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
     );
+    if (config.isConfigured) _watchInstallation();
   }
 
   void _emit(
@@ -389,6 +812,11 @@ class CommunityAuthService {
     CommunityCandidate? candidate,
     String? notice,
   }) {
+    if (phase != CommunityAccountPhase.preparing) {
+      final watch = _installationWatch;
+      _installationWatch = null;
+      if (watch != null) unawaited(watch.cancel());
+    }
     if (notice != null) _noticeSerial++;
     state.value = CommunityAuthState(
       phase,
@@ -417,6 +845,14 @@ class CommunityAuthService {
       return;
     }
     final session = await _readSession();
+    _emitBaseSession(session, notice: notice);
+  }
+
+  void _emitBaseSession(_StoredSession? session, {String? notice}) {
+    if (!config.isConfigured) {
+      _emit(CommunityAccountPhase.unconfigured, notice: notice);
+      return;
+    }
     if (session == null) {
       _emit(CommunityAccountPhase.disconnected, notice: notice);
     } else if (session.reauthRequired || _hasForeignIssuer(session)) {
@@ -440,7 +876,18 @@ class CommunityAuthService {
   ///
   /// [switchAccount] 가 true 면 카카오에 `prompt=login` 을 보내 브라우저에 남은 카카오 세션을 무시하고
   /// 계정 입력부터 다시 받는다(안전신문고 계정과 연결된 카카오 계정이 아닐 때 다른 계정으로 바꾸는 경로).
-  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) async {
+  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) =>
+      _startLogin(switchAccount: switchAccount);
+
+  Future<CommunityStartOutcome> startSharingSetupLogin({
+    required bool Function() current,
+    bool switchAccount = false,
+  }) => _startLogin(switchAccount: switchAccount, current: current);
+
+  Future<CommunityStartOutcome> _startLogin({
+    required bool switchAccount,
+    bool Function()? current,
+  }) async {
     if (!config.isConfigured) {
       await _emitBase();
       return CommunityStartOutcome.unconfigured;
@@ -451,18 +898,33 @@ class CommunityAuthService {
       await _emitBase(notice: '서버 연결이 늦어지고 있어요. 위쪽 안내에 나온 재확인 시간까지 기다려 주세요.');
       return CommunityStartOutcome.coolingDown;
     }
+    if (current?.call() == false) return CommunityStartOutcome.launchFailed;
     final verifier = CommunityPkce.generateVerifier(_random);
     final pending = _PendingLogin(
       attemptId: CommunityPkce.randomToken(16, _random),
       verifier: verifier,
       startedAt: _now(),
+      sharingSetup: current != null,
     );
-    await _storage.write(key: pendingLoginKey, value: pending.encode());
+    final saved = await _updatePendingLogin(() async {
+      if (current?.call() == false) return false;
+      await _storage.write(key: pendingLoginKey, value: pending.encode());
+      _sharingLogin = current == null
+          ? null
+          : (attemptId: pending.attemptId, owner: current);
+      return true;
+    });
+    if (!saved) return CommunityStartOutcome.launchFailed;
     final url = buildAuthorizeUri(
       CommunityPkce.challengeFor(verifier),
       switchAccount: switchAccount,
     );
     final session = await _readSession();
+    if (current != null && !_sharingAttemptCurrent(pending.attemptId)) {
+      _forgetSharingAttempt(pending.attemptId);
+      await _removePendingLogin(pending.attemptId);
+      return CommunityStartOutcome.launchFailed;
+    }
     _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
     var launched = false;
     try {
@@ -471,8 +933,10 @@ class CommunityAuthService {
       launched = false;
     }
     if (!launched) {
-      await _storage.delete(key: pendingLoginKey);
-      await _emitBase(notice: '브라우저를 열지 못했어요. 다시 시도해 주세요.');
+      _forgetSharingAttempt(pending.attemptId);
+      if (await _removePendingLogin(pending.attemptId)) {
+        await _emitBase(notice: '브라우저를 열지 못했어요. 다시 시도해 주세요.');
+      }
       return CommunityStartOutcome.launchFailed;
     }
     return CommunityStartOutcome.launched;
@@ -487,9 +951,48 @@ class CommunityAuthService {
         if (switchAccount) 'prompt': 'login',
       });
 
+  ({String attemptId, bool Function() owner})? _sharingLogin;
+
+  bool _sharingAttemptCurrent(String attemptId) {
+    final attempt = _sharingLogin;
+    return attempt != null && attempt.attemptId == attemptId && attempt.owner();
+  }
+
+  void _forgetSharingAttempt(String attemptId) {
+    if (_sharingLogin?.attemptId == attemptId) _sharingLogin = null;
+  }
+
+  Future<void>? _pendingLoginWrites;
+
+  // Compare the request ID and remove it in the same turn as other writes to
+  // the pending slot, so disposing an old screen cannot delete a new attempt.
+  Future<T> _updatePendingLogin<T>(Future<T> Function() action) {
+    final previous = _pendingLoginWrites;
+    final result = previous == null
+        ? Future<T>.sync(action)
+        : previous.then((_) => action());
+    late final Future<void> tail;
+    tail = result
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .whenComplete(() {
+          if (identical(_pendingLoginWrites, tail)) _pendingLoginWrites = null;
+        });
+    _pendingLoginWrites = tail;
+    return result;
+  }
+
+  Future<bool> _removePendingLogin(String attemptId) =>
+      _updatePendingLogin(() async {
+        if ((await _readPending())?.attemptId != attemptId) return false;
+        await _storage.delete(key: pendingLoginKey);
+        return true;
+      });
+
   /// 브라우저에서 돌아오지 않은 로그인을 버린다.
   Future<void> cancelPendingLogin() async {
-    await _storage.delete(key: pendingLoginKey);
+    ++_accountIdentityRevision;
+    _sharingLogin = null;
+    await _updatePendingLogin(() => _storage.delete(key: pendingLoginKey));
     await _emitBase();
   }
 
@@ -504,12 +1007,16 @@ class CommunityAuthService {
     if (_linkInFlight != null) {
       return Future.value(CommunityLinkOutcome.ignoredDuplicate);
     }
+    final sharingAttemptId = _sharingLogin?.attemptId;
     final future = _handleCallback(cb);
-    _linkInFlight = future;
-    return future.whenComplete(() => _linkInFlight = null);
+    _linkInFlight = (result: future, sharingAttemptId: sharingAttemptId);
+    return future.whenComplete(() {
+      if (identical(_linkInFlight?.result, future)) _linkInFlight = null;
+    });
   }
 
   Future<CommunityLinkOutcome> _handleCallback(CommunityCallback cb) async {
+    final revision = _accountIdentityRevision;
     final fingerprint = sha256
         .convert(utf8.encode('${cb.kind.name}|${cb.code ?? cb.errorCode}'))
         .toString();
@@ -518,25 +1025,46 @@ class CommunityAuthService {
       return CommunityLinkOutcome.ignoredDuplicate;
     }
     final pending = await _readPending();
+    if (revision != _accountIdentityRevision) {
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
     if (pending == null) {
       await _emitBase(notice: '진행 중인 로그인이 없어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredNoPending;
     }
     if (_isPendingExpired(pending)) {
-      await _storage.delete(key: pendingLoginKey);
+      if (!await _removePendingLogin(pending.attemptId)) {
+        return CommunityLinkOutcome.ignoredNoPending;
+      }
+      _forgetSharingAttempt(pending.attemptId);
       await _emitBase(notice: '로그인 시간이 지났어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredExpired;
     }
     // 교환 전에 대기 로그인을 소비한다 — 이후 어떤 경로로 같은 링크가 와도 다시 교환하지 않는다.
-    await _storage.write(key: consumedCallbackKey, value: fingerprint);
-    await _storage.delete(key: pendingLoginKey);
+    final consumed = await _updatePendingLogin(() async {
+      if (revision != _accountIdentityRevision ||
+          (await _readPending())?.attemptId != pending.attemptId) {
+        return false;
+      }
+      await _storage.write(key: consumedCallbackKey, value: fingerprint);
+      await _storage.delete(key: pendingLoginKey);
+      return true;
+    });
+    if (!consumed) return CommunityLinkOutcome.ignoredNoPending;
+    final sharingAttempt = pending.sharingSetup ? pending.attemptId : null;
+    bool current() =>
+        revision == _accountIdentityRevision &&
+        (sharingAttempt == null || _sharingAttemptCurrent(sharingAttempt));
+    if (!current()) return CommunityLinkOutcome.ignoredNoPending;
 
     switch (cb.kind) {
       case CommunityCallbackKind.cancelled:
+        _forgetSharingAttempt(pending.attemptId);
         await _emitBase(notice: '카카오 로그인을 취소했어요.');
         return CommunityLinkOutcome.cancelled;
       case CommunityCallbackKind.error:
       case CommunityCallbackKind.notOurs:
+        _forgetSharingAttempt(pending.attemptId);
         await _emitBase(notice: '카카오 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
         return CommunityLinkOutcome.failed;
       case CommunityCallbackKind.code:
@@ -544,6 +1072,7 @@ class CommunityAuthService {
     }
 
     final existing = await _readSession();
+    if (!current()) return CommunityLinkOutcome.ignoredNoPending;
     _emit(CommunityAccountPhase.exchanging, account: existing?.info);
 
     final _Tokens tokens;
@@ -553,6 +1082,8 @@ class CommunityAuthService {
         'code_verifier': pending.verifier,
       });
       if (res.statusCode != 200) {
+        if (!current()) return CommunityLinkOutcome.ignoredNoPending;
+        _forgetSharingAttempt(pending.attemptId);
         final code = _errorCode(res);
         final expired =
             code == 'flow_state_expired' ||
@@ -568,11 +1099,26 @@ class CommunityAuthService {
       tokens = _Tokens.parse(_body(res), _now());
     } catch (_) {
       // 네트워크 오류로 교환 결과를 모름 — 같은 코드를 다시 교환하지 않는다.
+      if (!current()) return CommunityLinkOutcome.ignoredNoPending;
+      _forgetSharingAttempt(pending.attemptId);
       await _emitBase(notice: '네트워크 문제로 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
     }
 
-    return _offerVerifiedTokens(tokens, existing);
+    if (!current()) {
+      await _logoutLocal(tokens.access);
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
+    final outcome = await _offerVerifiedTokens(
+      tokens,
+      existing,
+      current: current,
+      sharingAttempt: sharingAttempt,
+    );
+    if (outcome != CommunityLinkOutcome.confirmRequired) {
+      _forgetSharingAttempt(pending.attemptId);
+    }
+    return outcome;
   }
 
   /// Provider-neutral completion of a token exchange. Always verifies /user and
@@ -596,8 +1142,10 @@ class CommunityAuthService {
 
   Future<CommunityLinkOutcome> _offerVerifiedTokens(
     _Tokens tokens,
-    _StoredSession? existing,
-  ) async {
+    _StoredSession? existing, {
+    bool Function()? current,
+    String? sharingAttempt,
+  }) async {
     if (_hasForeignAccessIssuer(tokens.access)) {
       await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
       return CommunityLinkOutcome.failed;
@@ -609,15 +1157,32 @@ class CommunityAuthService {
       user = _User.parse(_body(res));
     } catch (_) {
       await _logoutLocal(tokens.access);
+      if (current?.call() == false) {
+        return CommunityLinkOutcome.ignoredNoPending;
+      }
       await _emitBase(notice: '계정 정보를 확인하지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
     }
 
+    if (current?.call() == false) {
+      await _logoutLocal(tokens.access);
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
     _candidate = _CandidateSession(tokens, user);
+    // A deleted server account (Kakao unlink, D282-1) comes back with a new
+    // user id for the SAME Kakao member: that is not an account change. Only
+    // two readable, equal member numbers count as the same person; an unknown
+    // number on either side keeps the warning.
+    final existingMember = existing?.kakaoId;
+    final sameMember =
+        existingMember != null &&
+        existingMember.isNotEmpty &&
+        existingMember == user.kakaoId;
     final different =
         existing != null &&
         existing.userId.isNotEmpty &&
-        existing.userId != user.id;
+        existing.userId != user.id &&
+        !sameMember;
     _emit(
       CommunityAccountPhase.confirmRequired,
       account: existing?.info,
@@ -626,9 +1191,106 @@ class CommunityAuthService {
         hasEmail: user.hasEmail,
         isDifferentAccount: different,
         kakaoId: user.kakaoId,
+        sharingAttemptId: sharingAttempt,
       ),
     );
     return CommunityLinkOutcome.confirmRequired;
+  }
+
+  _CandidateSession? _currentCandidate(CommunityCandidate candidate) =>
+      identical(state.value.candidate, candidate) ? _candidate : null;
+
+  _CandidateSession? _currentSharingCandidate(CommunityCandidate candidate) {
+    final attemptId = candidate._sharingAttemptId;
+    return attemptId != null && _sharingAttemptCurrent(attemptId)
+        ? _currentCandidate(candidate)
+        : null;
+  }
+
+  /// A verified login awaiting consent supplies only the sharing setup calls.
+  /// It is not returned by any of the stored-session readers.
+  String? sharingCandidateToken(CommunityCandidate candidate) {
+    final pending = _currentSharingCandidate(candidate);
+    if (pending == null || !pending.tokens.expiresAt.isAfter(_now())) {
+      return null;
+    }
+    return pending.tokens.access;
+  }
+
+  ({String owner, String loginEpoch})? sharingCandidateIdentity(
+    CommunityCandidate candidate,
+  ) {
+    final pending = _currentSharingCandidate(candidate);
+    if (pending == null || !pending.tokens.expiresAt.isAfter(_now())) {
+      return null;
+    }
+    return (owner: pending.user.id, loginEpoch: pending.loginInstance);
+  }
+
+  CommunityCandidate? sharingSetupCandidate(bool Function() owner) {
+    final attempt = _sharingLogin;
+    final visible = state.value.candidate;
+    return attempt != null &&
+            identical(attempt.owner, owner) &&
+            owner() &&
+            attempt.attemptId == visible?._sharingAttemptId
+        ? visible
+        : null;
+  }
+
+  Future<void> cancelSharingSetupLogin(bool Function() owner) async {
+    final attempt = _sharingLogin;
+    if (attempt == null || !identical(attempt.owner, owner)) return;
+    _sharingLogin = null;
+    if (_linkInFlight?.sharingAttemptId == attempt.attemptId) {
+      _linkInFlight = null;
+    }
+    final revision = ++_accountIdentityRevision;
+    final before = state.value;
+    final visible = before.candidate;
+    _CandidateSession? discarded;
+    if (visible != null && visible._sharingAttemptId == attempt.attemptId) {
+      // The confirmation caller owns its error. Wait for its session write to
+      // settle before logging out a token that might already have been saved.
+      await _confirming?.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {},
+      );
+      discarded = _currentCandidate(visible);
+      if (discarded != null) _candidate = null;
+    }
+    await _removePendingLogin(attempt.attemptId);
+    if (discarded != null ||
+        before.phase == CommunityAccountPhase.awaitingBrowser ||
+        before.phase == CommunityAccountPhase.exchanging) {
+      final session = await _readSession();
+      if (revision == _accountIdentityRevision &&
+          (identical(state.value, before) ||
+              (discarded != null &&
+                  identical(state.value.candidate, visible)))) {
+        _emitBaseSession(session);
+      }
+    }
+    if (discarded != null) await _logoutLocal(discarded.tokens.access);
+  }
+
+  /// Shares the original protected session-commit path with other login flows.
+  Future<bool> confirmSharingCandidate(
+    CommunityCandidate candidate, {
+    required bool Function() owner,
+    required bool Function() current,
+  }) {
+    bool inScope() =>
+        identical(sharingSetupCandidate(owner), candidate) && current();
+    if (_confirming != null || !inScope()) return Future.value(false);
+    final attempt = _confirmCandidateOnce(
+      expected: candidate,
+      current: inScope,
+    );
+    _confirming = attempt;
+    return attempt.whenComplete(() {
+      if (identical(_confirming, attempt)) _confirming = null;
+    });
   }
 
   Future<bool>? _confirming;
@@ -636,26 +1298,46 @@ class CommunityAuthService {
   /// "이 계정으로 연결" — 이때만 세션을 저장한다(한 키에 한 번 쓰기). 한 번에 하나만 실행한다.
   /// 저장에 성공한 뒤에만 후보를 지운다 — 실패하면 확인 화면을 유지해 다시 누를 수 있게 한다
   /// (서버 community_auth_service 의 영속 후보와 같은 동작, 서버 기술일지 2026-10-04 D2-05).
-  Future<bool> confirmCandidate() {
+  Future<bool> confirmCandidate({CommunityCandidate? expected}) {
+    final candidate = state.value.generalCandidate;
+    if (candidate == null ||
+        (expected != null && !identical(candidate, expected))) {
+      return Future.value(false);
+    }
     final running = _confirming;
     if (running != null) return running;
-    final attempt = _confirmCandidateOnce();
+    final attempt = _confirmCandidateOnce(
+      expected: candidate,
+      current: () => identical(state.value.generalCandidate, candidate),
+    );
     _confirming = attempt;
     return attempt.whenComplete(() {
       if (identical(_confirming, attempt)) _confirming = null;
     });
   }
 
-  Future<bool> _confirmCandidateOnce() async {
+  Future<bool> _confirmCandidateOnce({
+    required CommunityCandidate expected,
+    required bool Function() current,
+  }) async {
+    // 확인된 카카오 끊김의 로컬 정리가 도는 동안에는 새 세션을 저장하지 않는다.
+    // 정리가 끝난 뒤(그 정리는 이 후보를 보고 세션 끊기를 멈춘다) 저장한다.
+    final applying = _kakaoUnlinkApply;
+    if (applying != null) await applying;
     _accountIdentityRevision++;
     final c = _candidate;
-    if (c == null) return false;
+    if (c == null || !identical(_currentCandidate(expected), c) || !current()) {
+      return false;
+    }
     final _StoredSession? old;
     try {
       old = await _readSession();
       await _changeSession(c.change, () async {
+        if (!current() || !identical(_candidate, c)) {
+          throw const AuthFenceWait('auth_transition_cancelled');
+        }
         await _storage.write(key: sessionKey, value: _sessionFor(c).encode());
-      });
+      }, beforeBegin: () async => current() && identical(_candidate, c));
     } on AuthFenceWait {
       rethrow;
     } catch (_) {
@@ -671,6 +1353,8 @@ class CommunityAuthService {
       return false;
     }
     if (identical(_candidate, c)) _candidate = null;
+    final sharingAttempt = expected._sharingAttemptId;
+    if (sharingAttempt != null) _forgetSharingAttempt(sharingAttempt);
     if (old != null && old.accessToken.isNotEmpty) {
       // 바뀐 이전 세션은 이 기기에서만 로그아웃(best effort).
       unawaited(_logoutLocal(old.accessToken));
@@ -694,16 +1378,24 @@ class CommunityAuthService {
 
   /// "취소" — 새 세션을 `logout?scope=local` 로 닫고 버린다. 기존 연결은 그대로.
   /// 확정 저장이 진행 중이면 그 결과를 기다린다 — 저장 중인 토큰을 로그아웃시키지 않는다.
-  Future<void> cancelCandidate() async {
+  Future<void> cancelCandidate({CommunityCandidate? expected}) async {
+    final visible = state.value.generalCandidate;
+    if (visible == null || (expected != null && !identical(visible, expected))) {
+      return;
+    }
     final confirming = _confirming;
     if (confirming != null && await confirming) return;
+    if (!identical(state.value.generalCandidate, visible)) return;
     final c = _candidate;
     _candidate = null;
     if (c != null) await _logoutLocal(c.tokens.access);
     final old = await _readSession();
-    await _emitBase(
-      notice: old == null ? '연결을 취소했어요.' : '연결을 취소했어요. 기존 연결은 그대로예요.',
-    );
+    if (identical(state.value.generalCandidate, visible)) {
+      _emitBaseSession(
+        old,
+        notice: old == null ? '연결을 취소했어요.' : '연결을 취소했어요. 기존 연결은 그대로예요.',
+      );
+    }
   }
 
   // ── 세션 공급 ──────────────────────────────────────────────
@@ -952,6 +1644,14 @@ class CommunityAuthService {
           current.accessToken != s.accessToken) {
         return _fromCurrent(current);
       }
+      // D290: 이 세션의 마지막 토큰은 "카카오 연결 끊기로 지워진 계정인가"를
+      // 서버에 물을 유일한 증명이다. 토큰을 지우기 전에 칸에 둔다. 칸을 못 쓰면
+      // 토큰도 지우지 않는다(다음 갱신이 같은 400을 받아 다시 여기로 온다).
+      if (!await _saveKakaoUnlinkProbe(s)) {
+        return const CommunityTokenResult(
+          CommunityTokenStatus.temporarilyUnavailable,
+        );
+      }
       throw AuthTransitionRequired(
         ExternalAuthSession(
           ownerId: s.userId,
@@ -959,6 +1659,20 @@ class CommunityAuthService {
           usable: s.isActive,
         ),
       );
+    }
+    // D290: 서버는 카카오 끊기로 지우는 중인 계정을 먼저 막는다(`user_banned`). 이 응답은
+    // "다시 로그인"이 아니어서 세션과 토큰을 그대로 두지만, 끊김인지는 물어볼 수 있다.
+    // 물어볼 칸만 둔다(못 써도 토큰이 남아 있어 잃는 것이 없다). 정지 등 다른 이유면
+    // 서버가 "아니오"라고 답하고, 게이트는 같은 세션으로 하루 뒤에야 다시 묻는다.
+    if (res.statusCode == 400 && _errorCode(res) == 'user_banned') {
+      final current = await _readSession();
+      if (current != null &&
+          current.refreshToken == s.refreshToken &&
+          current.userId == s.userId &&
+          current.loginInstance == s.loginInstance &&
+          current.accessToken == s.accessToken) {
+        await _saveKakaoUnlinkProbe(s);
+      }
     }
     // 5xx·429·그 밖의 응답 — 세션은 유지.
     return stillValid
@@ -989,6 +1703,217 @@ class CommunityAuthService {
     final code = _errorCode(res);
     if (_invalidGrantCodes.contains(code)) return true;
     return res.statusCode == 400 && code == 'invalid_grant';
+  }
+
+  // ── 카카오 연결 끊김 확인(D290) ────────────────────────────
+
+  /// 끊김을 물을 증명과 그 진행 단계를 두는 칸. 값은 토큰을 담으므로 보안 저장소에만 둔다.
+  static const kakaoUnlinkProbeKey = 'community_kakao_unlink_probe_v1';
+
+  Future<void>? _kakaoUnlinkApply;
+
+  /// 갱신이 invalid grant 로 끝난 자리에서만 부른다. true: 칸이 준비됐다(또는 둘 것이 없다).
+  Future<bool> _saveKakaoUnlinkProbe(_StoredSession s) async {
+    if (s.userId.isEmpty || s.accessToken.isEmpty) return true;
+    try {
+      final existing = KakaoUnlinkProbe._decode(
+        await _storage.read(key: kakaoUnlinkProbeKey),
+      );
+      // 같은 세션에 이미 "예"가 적혀 있으면 덮어쓰지 않는다(적용을 이어 간다).
+      if (existing != null &&
+          existing.stage != KakaoUnlinkStage.ask &&
+          existing.matches(s.userId, s.loginInstance)) {
+        return true;
+      }
+      await _storage.write(
+        key: kakaoUnlinkProbeKey,
+        value: KakaoUnlinkProbe._(
+          userId: s.userId,
+          loginInstance: s.loginInstance,
+          accessToken: s.accessToken,
+          stage: KakaoUnlinkStage.ask,
+        )._encode(),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 칸을 읽는다. 저장소를 읽지 못하면 [AuthStorageWait] — "칸 없음"으로 바꾸지 않는다.
+  Future<KakaoUnlinkProbe?> readKakaoUnlinkProbe() async {
+    final String? raw;
+    try {
+      raw = await _storage.read(key: kakaoUnlinkProbeKey);
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return null;
+    final probe = KakaoUnlinkProbe._decode(raw);
+    // 읽을 수 없는 값은 물을 수도 적용할 수도 없다. 지운다.
+    if (probe == null) await _storage.delete(key: kakaoUnlinkProbeKey);
+    return probe;
+  }
+
+  /// 저장 세션의 주인과 "다시 로그인 필요" 여부, 그리고 로그인이 진행 중인가.
+  /// 네트워크·쓰기 없음. 저장소를 읽지 못하면 [AuthStorageWait].
+  Future<({KakaoUnlinkSession? session, bool loginBusy})>
+  kakaoUnlinkSessionView() async {
+    final s = await _readSessionStrict();
+    return (
+      session: s == null
+          ? null
+          : KakaoUnlinkSession._(
+              userId: s.userId,
+              loginInstance: s.loginInstance,
+              reauthRequired: s.reauthRequired,
+            ),
+      loginBusy: await _loginBusy(),
+    );
+  }
+
+  Future<_StoredSession?> _readSessionStrict() async {
+    final String? raw;
+    try {
+      raw = await _storage.read(key: sessionKey);
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return null;
+    final session = _StoredSession.decode(raw);
+    if (session == null) throw const AuthFenceWait('auth_session_invalid');
+    return session;
+  }
+
+  /// 로그인이 진행 중인가: 메모리의 후보·교환 중·확정 중, 또는 기한(10분) 안의
+  /// 저장된 대기 로그인. 버려진 대기 로그인(기한 지남)과 화면 단계는 보지 않는다.
+  Future<bool> _loginBusy() async {
+    if (_candidate != null || _linkInFlight != null || _confirming != null) {
+      return true;
+    }
+    final String? raw;
+    try {
+      raw = await _storage.read(key: pendingLoginKey);
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return false;
+    final pending = _PendingLogin.decode(raw);
+    return pending != null && !_isPendingExpired(pending);
+  }
+
+  /// 서버가 "끊겼다"고 답한 사실을 그 세션에 묶어 적는다(토큰은 버린다).
+  /// 이 뒤로는 다시 묻지 않고 적용을 이어 간다.
+  Future<KakaoUnlinkProbe> confirmKakaoUnlink(
+    String userId,
+    String? loginInstance,
+  ) => _writeKakaoUnlinkStage(userId, loginInstance, KakaoUnlinkStage.confirmed);
+
+  /// 적용이 끝났다. 안내를 한 번 띄울 차례임을 적는다.
+  Future<KakaoUnlinkProbe> markKakaoUnlinkNotice(KakaoUnlinkProbe probe) =>
+      _writeKakaoUnlinkStage(
+        probe.userId,
+        probe.loginInstance,
+        KakaoUnlinkStage.notice,
+      );
+
+  Future<KakaoUnlinkProbe> _writeKakaoUnlinkStage(
+    String userId,
+    String? loginInstance,
+    KakaoUnlinkStage stage,
+  ) async {
+    final probe = KakaoUnlinkProbe._(
+      userId: userId,
+      loginInstance: loginInstance,
+      accessToken: null,
+      stage: stage,
+    );
+    await _storage.write(key: kakaoUnlinkProbeKey, value: probe._encode());
+    return probe;
+  }
+
+  /// [probe] 가 아직 그 칸이면 지운다. 그 사이 다른 세션의 칸으로 바뀌었으면 두고 false.
+  Future<bool> clearKakaoUnlinkProbe(KakaoUnlinkProbe probe) async {
+    final current = await readKakaoUnlinkProbe();
+    if (current == null) return true;
+    if (current.stage != probe.stage ||
+        !current.matches(probe.userId, probe.loginInstance)) {
+      return false;
+    }
+    await _storage.delete(key: kakaoUnlinkProbeKey);
+    return true;
+  }
+
+  /// 안내를 띄울 차례면 칸을 지우고 true. 한 번만 true 다.
+  Future<bool> takeKakaoUnlinkNotice() async {
+    final current = await readKakaoUnlinkProbe();
+    if (current == null || current.stage != KakaoUnlinkStage.notice) {
+      return false;
+    }
+    await _storage.delete(key: kakaoUnlinkProbeKey);
+    return true;
+  }
+
+  /// 확인된 끊김의 적용(로컬 정리 + 기대한 세션 끊기)을 감싼다. 이 안에서는
+  /// 로그인 확정([confirmCandidate])이 새 세션을 저장하지 않고 끝나기를 기다린다.
+  Future<T> runKakaoUnlinkApply<T>(Future<T> Function() body) async {
+    while (_kakaoUnlinkApply != null) {
+      await _kakaoUnlinkApply;
+    }
+    final done = Completer<void>();
+    _kakaoUnlinkApply = done.future;
+    try {
+      return await body();
+    } finally {
+      _kakaoUnlinkApply = null;
+      done.complete();
+    }
+  }
+
+  /// 서버가 끊김을 확인한 **그 세션만** 이 기기에서 지운다. 서버 로그아웃은 하지 않는다
+  /// (계정이 이미 없다). [disconnect] 와 달리 로그인 후보를 버리지 않고, 저장 세션이
+  /// [probe] 의 것이 아니면 손대지 않는다.
+  ///
+  /// 멈추는 경우는 모두 [AuthFenceWait] 다: 로그인 진행 중(`auth_login_in_progress`),
+  /// 세션이 바뀜(`auth_session_changed`), 계정 변경 줄이 바쁨. 확인은 줄을 잡은 뒤
+  /// 전환을 시작하기 전([beforeBegin])에 하므로, 멈춰도 미완 전환이 남지 않는다.
+  /// 세션이 이미 없으면 할 일이 없다.
+  Future<void> retireKakaoUnlinkedSession(KakaoUnlinkProbe probe) async {
+    /// true: 저장 세션이 [probe] 의 것이다. false: 세션이 이미 없다.
+    Future<bool> expected() async {
+      if (await _loginBusy()) {
+        throw const AuthFenceWait('auth_login_in_progress');
+      }
+      final current = await _readSessionStrict();
+      if (current == null) return false;
+      if (!probe.matches(current.userId, current.loginInstance)) {
+        throw const AuthFenceWait('auth_session_changed');
+      }
+      return true;
+    }
+
+    final inflight = _tokenInFlight;
+    if (inflight != null) {
+      try {
+        await inflight;
+      } catch (_) {}
+    }
+    if (!await expected()) return;
+    _accountIdentityRevision++;
+    await _changeSession(
+      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
+      () async {
+        if (!await expected()) return;
+        await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: 'community_v3_upload_session');
+        await _storage.delete(key: sessionKey);
+      },
+      beforeBegin: () async {
+        await expected();
+        return true;
+      },
+    );
+    await _emitBase();
   }
 
   // ── 연결 해제 / 초기화 ─────────────────────────────────────
@@ -1236,10 +2161,12 @@ class _PendingLogin {
   final String attemptId;
   final String verifier;
   final DateTime startedAt;
+  final bool sharingSetup;
   const _PendingLogin({
     required this.attemptId,
     required this.verifier,
     required this.startedAt,
+    required this.sharingSetup,
   });
 
   String encode() => jsonEncode({
@@ -1247,6 +2174,7 @@ class _PendingLogin {
     'attempt_id': attemptId,
     'verifier': verifier,
     'started_at': startedAt.millisecondsSinceEpoch,
+    if (sharingSetup) 'sharing_setup': true,
   });
 
   static _PendingLogin? decode(String raw) {
@@ -1257,6 +2185,7 @@ class _PendingLogin {
       return _PendingLogin(
         attemptId: j['attempt_id'] as String? ?? '',
         verifier: verifier,
+        sharingSetup: j['sharing_setup'] == true,
         startedAt: DateTime.fromMillisecondsSinceEpoch(
           (j['started_at'] as num).toInt(),
         ),
@@ -1473,6 +2402,82 @@ class _StoredSession {
       return null;
     }
   }
+}
+
+/// 카카오 끊김 확인의 단계. 뒤로 가지 않는다.
+enum KakaoUnlinkStage {
+  /// 물어볼 토큰이 있다.
+  ask,
+
+  /// 서버가 "끊겼다"고 답했다. 적용을 끝내야 한다.
+  confirmed,
+
+  /// 적용이 끝났다. 안내를 한 번 띄운다.
+  notice,
+}
+
+/// 끊김 확인 칸의 내용. 한 세션(userId + loginInstance)에 묶인다.
+/// 토큰을 담으므로 로그·문자열로 내보내지 않는다(`toString` 을 두지 않는다).
+class KakaoUnlinkProbe {
+  const KakaoUnlinkProbe._({
+    required this.userId,
+    required this.loginInstance,
+    required this.accessToken,
+    required this.stage,
+  });
+  final String userId;
+  final String? loginInstance;
+
+  /// [KakaoUnlinkStage.ask] 일 때만 있다.
+  final String? accessToken;
+  final KakaoUnlinkStage stage;
+
+  bool matches(String userId, String? loginInstance) =>
+      this.userId == userId && this.loginInstance == loginInstance;
+
+  String _encode() => jsonEncode({
+    'v': 1,
+    'user_id': userId,
+    if (loginInstance != null) 'login_instance': loginInstance,
+    if (accessToken != null) 'access_token': accessToken,
+    'stage': stage.name,
+  });
+
+  static KakaoUnlinkProbe? _decode(String? raw) {
+    if (raw == null) return null;
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final userId = j['user_id'];
+      final stage = KakaoUnlinkStage.values.asNameMap()[j['stage']];
+      final token = j['access_token'];
+      if (j['v'] != 1 || userId is! String || userId.isEmpty || stage == null) {
+        return null;
+      }
+      if (stage == KakaoUnlinkStage.ask && (token is! String || token.isEmpty)) {
+        return null;
+      }
+      return KakaoUnlinkProbe._(
+        userId: userId,
+        loginInstance: j['login_instance'] as String?,
+        accessToken: stage == KakaoUnlinkStage.ask ? token as String : null,
+        stage: stage,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// 저장 세션에서 끊김 확인에 필요한 것만.
+class KakaoUnlinkSession {
+  const KakaoUnlinkSession._({
+    required this.userId,
+    required this.loginInstance,
+    required this.reauthRequired,
+  });
+  final String userId;
+  final String? loginInstance;
+  final bool reauthRequired;
 }
 
 /// isolate 간 토큰 갱신 잠금. body 를 잠금 안에서 실행한다.

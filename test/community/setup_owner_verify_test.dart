@@ -1,0 +1,267 @@
+// 첫 실행 순서: 실제 안전신문고 로그인 → 직접 카카오 주인 확인 → 주인 기록 → 설정 적용.
+// 취소·실패는 그 단계에서 다시 시도한다(건너뛰기 없음, 기존 자료 삭제 0).
+// 206·카카오 SDK를 쓰지 않는다(FakeLocalOwnerIdentity + loginOverride + 주인 대조 주입).
+// 실제 DB 동작은 test/storage/account_owner_test.dart가 맡는다 — 위젯 시험(FakeAsync
+// zone)에서 실제 SQLite I/O가 멈추는 것을 피한다(3X-NEWINSTALL-TEST-HANG과 같은 부류).
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/setup_screen.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import 'package:safetyreport/services/pending_standalone_credentials.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Provider extends ReportProvider {
+  _Provider(this.events);
+
+  final List<String> events;
+
+  @override
+  Future<void> setStandaloneConfig(
+    String username, {
+    required String phoneNumber,
+    bool isDemoMode = false,
+    Future<bool> Function()? confirmAccountReset,
+  }) async {
+    events.add('activate:$username:$phoneNumber:demo=$isDemoMode');
+  }
+
+  @override
+  Future<void> refreshAll() async {}
+}
+
+/// 메모리 주인 DB: check/adopt의 실제 동작과 같은 판정만 한다.
+class _MemoryOwner {
+  String? owner;
+  bool quarantined = false;
+
+  Future<String> check(String memberId) async {
+    if (quarantined) return 'quarantined';
+    if (owner == null) return 'empty';
+    return owner == memberId ? 'ok' : 'mismatch';
+  }
+
+  Future<String> adopt(String memberId) async {
+    if (quarantined) return 'quarantined';
+    if (owner == null) {
+      owner = memberId;
+      return 'ok';
+    }
+    return owner == memberId ? 'ok' : 'mismatch';
+  }
+}
+
+Future<void> _settleLogin(WidgetTester tester) async {
+  await tester.tap(find.text('로그인'));
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<void> _enterLogin(WidgetTester tester) async {
+  await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
+  await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw1');
+  await tester.enterText(
+    find.widgetWithText(TextField, '휴대폰번호'),
+    '010-1234-5678',
+  );
+  await _settleLogin(tester);
+}
+
+Future<void> _tapRetry(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('setupOwnerRetry')));
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void main() {
+  late List<String> events;
+  late _Provider provider;
+  late _MemoryOwner db;
+
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    events = [];
+    provider = _Provider(events);
+    db = _MemoryOwner();
+    SetupScreen.standaloneLoginOverride = (u, p) async =>
+        events.add('login:$u:$p');
+    SetupScreen.ownerCheckOverride = db.check;
+    SetupScreen.ownerAdoptOverride = db.adopt;
+    addTearDown(() {
+      SetupScreen.standaloneLoginOverride = null;
+      SetupScreen.ownerCheckOverride = null;
+      SetupScreen.ownerAdoptOverride = null;
+    });
+  });
+
+  Widget app({
+    LocalOwnerIdentity? owner,
+    PendingStandaloneCredentials? carried,
+    void Function(AppMode)? onModeSelected,
+  }) {
+    return MultiProvider(
+      providers: [ChangeNotifierProvider<ReportProvider>.value(value: provider)],
+      child: MaterialApp(
+        home: SetupScreen(
+          initialMode: onModeSelected == null ? AppMode.standalone : null,
+          credentials: carried,
+          onModeSelected: onModeSelected,
+          localOwnerIdentity: owner,
+        ),
+      ),
+    );
+  }
+
+  testWidgets('official login then owner check then activate', (tester) async {
+    await tester.pumpWidget(
+      app(owner: FakeLocalOwnerIdentity(memberId: '12345')),
+    );
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, [
+      'login:user:pw1',
+      'activate:user:01012345678:demo=false',
+    ]);
+    expect(db.owner, '12345');
+  });
+
+  testWidgets('owner cancel stays and retry continues', (tester) async {
+    final fake = FakeLocalOwnerIdentity();
+    fake.answer(const LocalOwnerCancelled());
+    await tester.pumpWidget(app(owner: fake));
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, ['login:user:pw1']);
+    expect(find.textContaining('취소했어요'), findsOneWidget);
+    expect(find.byKey(const Key('setupOwnerRetry')), findsOneWidget);
+
+    fake.answer(const LocalOwnerVerified('12345'));
+    await _tapRetry(tester);
+    expect(events.last, 'activate:user:01012345678:demo=false');
+    expect(db.owner, '12345');
+  });
+
+  testWidgets('owner network failure stays and retry continues', (tester) async {
+    final fake = FakeLocalOwnerIdentity();
+    fake.answer(const LocalOwnerFailure(LocalOwnerFailureKind.network));
+    await tester.pumpWidget(app(owner: fake));
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, ['login:user:pw1']);
+    expect(find.textContaining('연결하지 못했어요'), findsOneWidget);
+
+    fake.answer(const LocalOwnerVerified('12345'));
+    await _tapRetry(tester);
+    expect(events.last, 'activate:user:01012345678:demo=false');
+  });
+
+  testWidgets('owner mismatch does not activate or overwrite owner', (
+    tester,
+  ) async {
+    db.owner = '99999';
+    await tester.pumpWidget(
+      app(owner: FakeLocalOwnerIdentity(memberId: '12345')),
+    );
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, ['login:user:pw1']);
+    expect(find.textContaining('주인과 달라요'), findsOneWidget);
+    expect(events.where((e) => e.startsWith('activate:')), isEmpty);
+    expect(db.owner, '99999');
+  });
+
+  testWidgets('quarantined owner stays without wiping data', (tester) async {
+    db.quarantined = true;
+    await tester.pumpWidget(
+      app(owner: FakeLocalOwnerIdentity(memberId: '12345')),
+    );
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, ['login:user:pw1']);
+    expect(find.textContaining('그대로 두었어요'), findsOneWidget);
+    expect(events.where((e) => e.startsWith('activate:')), isEmpty);
+  });
+
+  // 확인자 인자를 비우면 제품 확인자(DirectKakaoOwner.instance)가 쓰인다.
+  // 시험 빌드에는 카카오 앱 키가 없어 그 확인자가 '준비 중'으로 멈춘다 —
+  // 주인 단계를 건너뛰고 모드를 켜지 않는다.
+  testWidgets('default Kakao owner without an app key stops without skipping', (
+    tester,
+  ) async {
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, ['login:user:pw1']);
+    // 키 없음은 다시 눌러도 풀리지 않는 앱 설정 오류다(총괄 지시 2026-11-15): 사실대로 알린다.
+    expect(find.textContaining('앱 설정 오류'), findsOneWidget);
+    expect(find.textContaining('다시 눌러 주세요'), findsNothing);
+    expect(events.where((e) => e.startsWith('activate:')), isEmpty);
+  });
+
+  testWidgets('first screen logs in for real and carries verified login', (
+    tester,
+  ) async {
+    final carried = PendingStandaloneCredentials();
+    AppMode? selected;
+    await tester.pumpWidget(
+      app(
+        owner: FakeLocalOwnerIdentity(memberId: '12345'),
+        carried: carried,
+        onModeSelected: (mode) => selected = mode,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(events, ['login:user:pw1']);
+    expect(selected, AppMode.standalone);
+    expect(carried.officialLoginDone, isTrue);
+    expect(carried.ownerMemberId, '12345');
+  });
+
+  testWidgets('carried verified login applies config without logging in again', (
+    tester,
+  ) async {
+    final carried = PendingStandaloneCredentials();
+    carried.set(
+      username: 'user',
+      password: 'pw1',
+      phone: '010-1234-5678',
+      officialLoginDone: true,
+      ownerMemberId: '12345',
+    );
+    await tester.pumpWidget(
+      app(owner: FakeLocalOwnerIdentity(memberId: '12345'), carried: carried),
+    );
+    await tester.pumpAndSettle();
+    // 자동 진행: 공식 로그인을 되풀이하지 않고 설정을 적용한다.
+    expect(events.where((e) => e.startsWith('login:')), isEmpty);
+    expect(events, ['activate:user:01012345678:demo=false']);
+  });
+
+  test('PendingStandaloneCredentials matches verified login only', () {
+    final carried = PendingStandaloneCredentials();
+    expect(carried.isEmpty, isTrue);
+    carried.set(
+      username: 'user',
+      password: 'pw1',
+      phone: '010-1234-5678',
+      officialLoginDone: true,
+      ownerMemberId: '12345',
+    );
+    expect(carried.matchesVerified('user', '12345'), isTrue);
+    expect(carried.matchesVerified('other', '12345'), isFalse);
+    expect(carried.matchesVerified('user', '99999'), isFalse);
+    expect(carried.matchesVerified('user', null), isFalse);
+    carried.clear();
+    expect(carried.isEmpty, isTrue);
+    expect(carried.matchesVerified('user', '12345'), isFalse);
+  });
+}

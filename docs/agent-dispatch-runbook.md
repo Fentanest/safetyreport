@@ -165,6 +165,13 @@ base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경�
 - Gemini 결론은 Opus 가 코드/이미지/테스트로 재확인한 뒤 수용·반박하고 `docs/reviews/` 에 남긴다.
 - 동시성: 같은 파일·디바이스·실행 앱을 두 에이전트가 동시에 만지지 않는다. `main.dart`/테마/Provider/pubspec/Manifest/Gradle 은 작업서에 담당자 1명.
 
+### Android 시험 빌드의 검사 결과 재사용
+
+1. 구현 커밋을 승인된 원격 브랜치에 push한다. 같은 SHA로 검수를 시작하면서 `verify.yml`을 수동 실행한다. `staging-internal`용이면 `staging_contracts=true`를 지정하고, `alpha`와 `preview-internal`용이면 기본값 `false`를 쓴다.
+2. 검수와 검사 13단계가 모두 통과하면 `build-apk.yml`을 같은 커밋에서 수동 실행하고 `profile`과 `verified_run_id`에 검사 실행 번호를 지정한다. 두 실행의 SHA와 검사 조건이 맞으면 번호 할당, AAB 빌드, Play 시험 트랙 업로드로 이어진다. 13단계 결과 파일은 1일 보관한다. 만료되면 같은 SHA로 검사를 다시 실행한다.
+3. 검사 실행을 재사용하지 않는 빌드는 `verified_run_id`를 비워 두면 된다. 기존 staging AAB를 다시 올릴 때는 `reuse_run_id`를 사용한다. 두 실행 번호를 한 번에 지정하면 실패한다.
+4. 재사용 검증만 시험할 때는 같은 SHA에서 `build-apk.yml`의 `profile`, `verified_run_id`와 `verify_reuse_only=true`를 지정한다. 검증 작업만 실행되며 Play에 접속하지 않는다.
+
 ## 6. 설치·연결한 도구 기록
 
 | 도구 | 출처 / 버전 | 설치 위치·범위 | 권한 | 검증 |

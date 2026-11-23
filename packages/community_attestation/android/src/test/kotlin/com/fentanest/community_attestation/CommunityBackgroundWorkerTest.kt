@@ -39,16 +39,8 @@ class CommunityBackgroundWorkerTest {
         register()
         assertEquals(first.id,manager.getWorkInfosForUniqueWork(unique).get().single().id)
     }
-    @Test fun oldQueuedDiagnosticIsDeferredBeforeCreatingAnEngine() {
-        val before=System.currentTimeMillis()
-        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
-            .putLong("diagnostics_last_engine",System.currentTimeMillis()).commit()
-        val worker=TestListenableWorkerBuilder<CommunityBackgroundWorker>(app)
-            .setInputData(Data.Builder().putString("task",CommunityBackgroundWorker.DIAGNOSTICS_TASK).build()).build()
-        assertEquals(ListenableWorker.Result.success(),worker.startWork().get(5,TimeUnit.SECONDS))
-        val next=WorkManager.getInstance(app).getWorkInfosByTag("community-task:${CommunityBackgroundWorker.DIAGNOSTICS_TASK}").get().single { !it.state.isFinished }
-        assertTrue(next.nextScheduleTimeMillis >= before+TimeUnit.MINUTES.toMillis(15))
-    }
+    // D204 replaces pre-Dart deferral with the actual Worker/Plugin policy-first tests in
+    // OwnedCommunityWorkerTest. The budget/cadence and legacy-chain values below remain unchanged.
     @Test fun twentyEarlyCallsCoalesceAtTheRemainingDeadline() {
         val now=System.currentTimeMillis()
         val interval=TimeUnit.MINUTES.toMillis(15)

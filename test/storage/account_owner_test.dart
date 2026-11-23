@@ -12,6 +12,9 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/server_db_fixture.dart';
+import '../support/kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 
 Report _report(int i) => Report(
   id: 'm-$i',
@@ -63,13 +66,13 @@ Future<int> _count(String table) async =>
     (await (await LocalDbService.db).rawQuery('SELECT count(*) AS n FROM $table')).first['n'] as int;
 
 /// 지금 스키마(6)의 서버 DB — 주인 [owner] 를 mysafety_sync_meta 에 적는다.
-Future<String> _serverDb(Directory dir, String? owner) async {
+Future<String> _serverDb(Directory dir, String? owner, {String id = 's1'}) async {
   final path = '${dir.path}/server_${DateTime.now().microsecondsSinceEpoch}.db';
   final db = await openServerSchemaDb(path);
   await insertServerReport(db, {
-    'ID': 's1',
+    'ID': id,
     '상태': '수용',
-    '신고번호': 'SPP-S1',
+    '신고번호': 'SPP-$id',
     '신고명': '신호위반',
     '신고일': '2026-09-01',
     '감시목록': 'N',
@@ -145,10 +148,10 @@ void main() {
       'value': '불수용',
       'updated_at': 1,
     });
-    final store = await CommunityStore.open();
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     final dataset = await store.localDatasetId();
     expect(await _count('reports'), 3);
-    final info = await LocalDbService.wipeReportData('kakao_logout');
+    final info = await LocalDbService.wipeReportData('kakao_logout', scopeRoot: '${dir.path}/scope');
     expect(await store.localDatasetId(), isNot(dataset), reason: '지운 자료의 공유 대기 사본이 다음 계정으로 가지 않게 먼저 선회전');
     expect(await _count('reports'), 0);
     expect(await _count('report_override'), 0);
@@ -172,7 +175,7 @@ void main() {
     expect(await LocalDbService.adoptOwnerIfEmpty('910002'), 'quarantined');
     expect(await LocalDbService.dbOwner(), isNull);
     expect(await _count('reports'), 3);
-    await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002');
+    await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002', scopeRoot: '${dir.path}/scope');
     expect(await LocalDbService.checkOwner('910002'), 'ok');
     expect(await _count('reports'), 0);
     expect(await LocalDbService.checkOwner('910001'), 'mismatch');
@@ -229,16 +232,17 @@ void main() {
       for (final (owner, current) in [('910002', '910001'), (null, '910001'), ('910001', null)]) {
         LocalDbService.currentKakaoId = () async => current;
         final path = await _serverDb(dir, owner);
-        await expectLater(LocalDbService.importFromServerDb(path), throwsA(isA<ForeignDatabaseException>()),
+        await expectLater(LocalDbService.importFromServerDb(path), throwsA(isA<BackupInputException>()),
             reason: '$owner/$current');
         expect(await _count('reports'), 3);
         expect(await LocalDbService.dbOwner(), '910001');
       }
     });
 
-    test('a server DB of the same account is imported and keeps the owner', () async {
+    test('D178 same-account server DB is refused and keeps existing owner', () async {
       final path = await _serverDb(dir, '910001');
-      expect(await LocalDbService.importFromServerDb(path), 1);
+      await expectLater(LocalDbService.importFromServerDb(path), throwsA(isA<BackupInputException>()));
+      expect(await _count('reports'), 3);
       expect(await LocalDbService.dbOwner(), '910001');
     });
 
@@ -255,7 +259,7 @@ void main() {
           await db.update('sync_meta', {'value': owner}, where: 'key = ?', whereArgs: [LocalDbService.kakaoMemberMetaKey]);
         }
         await db.close();
-        await expectLater(LocalDbService.replaceFromBackup(copy), throwsA(isA<ForeignDatabaseException>()),
+        await expectLater(restoreFreshDb(copy), throwsA(isA<ForeignDatabaseException>()),
             reason: '$owner');
         expect(await _count('reports'), 3);
         expect(await LocalDbService.dbOwner(), '910001');
@@ -263,9 +267,81 @@ void main() {
       final same = '${dir.path}/backup_same.db';
       await LocalDbService.closeDb();
       await File(live).copy(same);
-      await LocalDbService.replaceFromBackup(same);
+      // 로그인한 카카오 계정을 모르면 같은 주인의 백업도 받지 않는다(서버 DB 시험에서 옮긴 경우).
+      LocalDbService.currentKakaoId = () async => null;
+      await expectLater(restoreFreshDb(same), throwsA(isA<ForeignDatabaseException>()));
+      expect(await LocalDbService.dbOwner(), '910001');
+      LocalDbService.currentKakaoId = () async => testKakaoId;
+      await restoreFreshDb(same);
       expect(await _count('reports'), 3);
       expect(await LocalDbService.dbOwner(), '910001');
+    });
+  });
+
+  // 티켓 요구(직전 직접 확인 1회분, 개정 묶음, 1회 소모)는 D178 뒤 남은 진입인
+  // 앱 백업 복원으로 값 단언한다(예전에는 서버 DB 가져오기로 단언했다).
+  group('fresh verify ticket', () {
+    setUp(() async => LocalDbService.adoptOwnerIfEmpty('910001'));
+
+    /// 지금 DB(주인 910001, 신고 3건)를 복사해 신고를 [keep]건만 남긴 앱 백업.
+    /// 복원되면 신고 수가 [keep]으로 바뀌므로 적용 여부를 값으로 본다.
+    Future<String> appBackup(String name, int keep) async {
+      final live = await LocalDbService.getDbPath();
+      await LocalDbService.closeDb();
+      final path = '${dir.path}/$name.db';
+      await File(live).copy(path);
+      final db = await openDatabase(path, singleInstance: false);
+      await db.delete('reports', where: 'ID NOT IN (${List.filled(keep, '?').join(',')})',
+          whereArgs: [for (var i = 1; i <= keep; i++) 'm-$i']);
+      await db.close();
+      return path;
+    }
+
+    test('no ticket (verify never called) refuses even with matching owner', () async {
+      await DirectKakaoOwner.instance.forgetForTest();
+      final path = await appBackup('no_ticket', 1);
+      await expectLater(
+        LocalDbService.replaceFromBackup(path, ticket: null, scopeRoot: '$path.scope'),
+        throwsA(
+          isA<ForeignDatabaseException>().having(
+            (e) => e.toString(),
+            'message',
+            contains('다시 로그인'),
+          ),
+        ),
+      );
+      expect(await _count('reports'), 3);
+    });
+
+    test('generation changed after verify refuses until re-verified', () async {
+      final path = await appBackup('generation', 1);
+      final stale = await freshTicketForTest(path, purpose: ImportPurpose.backupRestore);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('native_config_generation', 1);
+      await expectLater(
+        LocalDbService.replaceFromBackup(path, ticket: stale, scopeRoot: '$path.scope'),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      expect(await _count('reports'), 3);
+      final fresh = await freshTicketForTest(path, purpose: ImportPurpose.backupRestore);
+      await LocalDbService.replaceFromBackup(path, ticket: fresh, scopeRoot: '$path.scope');
+      expect(await _count('reports'), 1);
+    });
+
+    test('one success consumes the ticket; a second entry needs a new verify', () async {
+      final first = await appBackup('first', 2);
+      final second = await appBackup('second', 1);
+      final used = await freshTicketForTest(first, purpose: ImportPurpose.backupRestore);
+      await LocalDbService.replaceFromBackup(first, ticket: used, scopeRoot: '$first.scope');
+      expect(await _count('reports'), 2);
+      await expectLater(
+        LocalDbService.replaceFromBackup(second, ticket: used, scopeRoot: '$second.scope'),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      expect(await _count('reports'), 2);
+      final fresh = await freshTicketForTest(second, purpose: ImportPurpose.backupRestore);
+      await LocalDbService.replaceFromBackup(second, ticket: fresh, scopeRoot: '$second.scope');
+      expect(await _count('reports'), 1);
     });
   });
 }

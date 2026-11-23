@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthCommitFenceBindings;
+import 'package:safetyreport/community/auth/auth_control_adapters.dart' show registerM1fAuthProduct;
 
 // Structural entry guards complement the runtime bootstrap/controller tests.
 // Ignore comments/literals so imports, helper declarations and prose cannot
@@ -98,12 +100,9 @@ void _before(String body, String registration, String entrance) {
 
 void _productionOrder(String source) {
   final main = _body(source, 'main');
-  for (final register in [
-    'registerM1fAuthProduct(',
-    'registerAuthProductConsumers();',
-  ]) {
-    _before(main, register, 'awaitWorkLog.track<void>(');
-  }
+  // 새 구조: 앱 진입은 공통 원 delegate(registerM1fAuthProduct) 하나만 등록한다. 소비자
+  // (businessUnits·sessionTransitions)는 그 bootstrap 결과로 설치된다(auth_product_lifecycle).
+  _before(main, 'registerM1fAuthProduct(', 'awaitWorkLog.track<void>(');
   expect(main, contains('_mainWithoutWorkLog,'));
   final startup = _body(source, '_mainWithoutWorkLog');
   _before(startup, 'awaitFuture.wait<void>([', 'communityAuth.load()');
@@ -111,12 +110,12 @@ void _productionOrder(String source) {
 
 void _stagingOrder(String source) {
   final installer = _body(source, 'registerStagingAuthProduct');
+  // 제품 진입(main.dart)과 같은 등록 하나. 캠페인 소비자 등록은 폐지됐다(aec58c30).
   expect(installer, contains('registerM1fAuthProduct('));
-  expect(installer, contains('registerAuthProductConsumers();'));
   final main = _body(source, 'main');
   for (final entrance in [
     'awaitauth.load();',
-    'awaitenterStagingApp();',
+    'awaitenterStagingApp(openStore:CommunityStore.open);',
   ]) {
     _before(main, 'registerStagingAuthProduct();', entrance);
   }
@@ -152,7 +151,6 @@ void main() {
   test('P3-3 guards reject registration moved after startup/load', () {
     for (final call in [
       'registerM1fAuthProduct(openStore: openCommunityStoreForBackground);',
-      'registerAuthProductConsumers();',
     ]) {
       final moved = production
           .replaceFirst(call, '')
@@ -178,9 +176,10 @@ void main() {
     'P3-3 declarations/comments/literals cannot substitute for entry registration',
     () {
       final missing = production.replaceFirst(
-        '  registerAuthProductConsumers();',
-        "  // registerAuthProductConsumers();\n  final ignored = 'registerAuthProductConsumers();';",
+        '  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);',
+        "  // registerM1fAuthProduct(openStore: x);\n  final ignored = 'registerM1fAuthProduct(';",
       );
+      expect(missing, isNot(production), reason: '변이가 실제로 적용돼야 한다');
       expect(() => _productionOrder(missing), throwsA(isA<TestFailure>()));
       final helperOnly = staging.replaceFirst(
         '  registerStagingAuthProduct();\n  final readiness',
@@ -199,7 +198,6 @@ void main() {
       }
       for (final call in [
         'registerM1fAuthProduct(\n    openStore: openStore ?? openCommunityStoreForBackground,\n  );',
-        'registerAuthProductConsumers();',
       ]) {
         expect(
           () => _stagingOrder(staging.replaceFirst(call, '')),
@@ -208,4 +206,12 @@ void main() {
       }
     },
   );
+
+  test('P3-3 the entry registration installs the product bootstrap binding (value)', () {
+    final previous = AuthCommitFenceBindings.productBootstrap;
+    addTearDown(() => AuthCommitFenceBindings.productBootstrap = previous);
+    AuthCommitFenceBindings.productBootstrap = null;
+    registerM1fAuthProduct(openStore: () async => null);
+    expect(AuthCommitFenceBindings.productBootstrap, isNotNull);
+  });
 }

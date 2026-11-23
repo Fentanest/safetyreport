@@ -42,7 +42,7 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('kakao_logout_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     auth = _CountingAuth()..setPhase(CommunityAccountPhase.connected);
     server = FakeAccountServer();
   });
@@ -94,21 +94,37 @@ void main() {
   });
 
   test('logout keeps the data only when it is known to belong to another account', () async {
+    // D210: 직접 확인 번호로 판정한다. 206 세션은 쓰지 않는다(auth.kakaoId를
+    // 건드려도 판정이 바뀌지 않는다).
     final gate = gateWith(ownerOk);
-    for (final (owner, session, wipes) in [
+    final realLocalKakao = LocalDbService.currentKakaoId;
+    addTearDown(() => LocalDbService.currentKakaoId = realLocalKakao);
+    for (final (owner, local, wipes) in [
       ('910001', '910001', true),
       (null, '910001', true),
-      ('910001', null, true),
       ('910002', '910001', false),
     ]) {
-      auth.kakaoId = session;
+      LocalDbService.currentKakaoId = () async => local;
       expect(
         await KakaoLogout.wipesData(gate: gate, auth: auth, dbOwner: () async => owner),
         wipes,
-        reason: '$owner/$session',
+        reason: '$owner/$local',
       );
     }
-    auth.kakaoId = '910001';
+    // 아는 주인 + 로그인 미확인 -> 예외 발생 -> 호출자는 보호 경로(지우지 않고
+    // 세션만 닫음). 예전에는 지우는 쪽(true)으로 기울었다. 고침.
+    LocalDbService.currentKakaoId = () async => null;
+    await expectLater(
+      KakaoLogout.wipesData(gate: gate, auth: auth, dbOwner: () async => '910001'),
+      throwsStateError,
+      reason: '로그인을 확인하지 못하면 보호 쪽으로 간다(D210)',
+    );
+    LocalDbService.currentKakaoId = () async => throw StateError('keystore');
+    await expectLater(
+      KakaoLogout.wipesData(gate: gate, auth: auth, dbOwner: () async => '910001'),
+      throwsStateError,
+      reason: '로그인 읽기 실패도 보호 쪽으로 간다(D210)',
+    );
     await expectLater(
       KakaoLogout.wipesData(gate: gate, auth: auth, dbOwner: () async => throw StateError('disk')),
       throwsStateError,

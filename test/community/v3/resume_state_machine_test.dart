@@ -102,22 +102,33 @@ void main() {
     expect(result.settlements.single.eventId, id);
     expect(api.sent, hasLength(1));
   });
-  test('superseded old binding allows same item to bind replacement', () async {
-    final a = f.input('supersede');
-    final obs = observation('same-item', a);
-    api.lose = true;
-    await expectLater(run([a], obs: [obs]), throwsA(isA<Exception>()));
-    final old =
-        ((await state.read('head:supersede'))!['event'] as Map)['event_id'];
-    api.lose = false;
-    final result = await run(
-      [a],
-      obs: [obs],
-      binding: {...fx.binding, 'writer_epoch': 8},
-    );
-    expect(await state.read('superseded:$old'), isNotNull);
-    expect(result.settlements.single.eventId, isNot(old));
-  });
+  test(
+    'same-grant binding recovery settles original request without replacement or fake ACK',
+    () async {
+      final a = f.input('supersede');
+      final obs = observation('same-item', a);
+      api.lose = true;
+      await expectLater(run([a], obs: [obs]), throwsA(isA<Exception>()));
+      final old =
+          ((await state.read('head:supersede'))!['event'] as Map)['event_id'];
+      api.lose = false;
+      final result = await run(
+        [a],
+        obs: [obs],
+        binding: {...fx.binding, 'writer_epoch': 8},
+      );
+      expect(await state.read('superseded:$old'), isNull);
+      expect(result.settlements.single.eventId, old);
+      expect(result.settlements.single.reference, 'binding_recovery:$old');
+      expect(await state.read('ack:$old'), isNull);
+      expect((await state.read('batch:$old'))!['writer_epoch'], 7);
+      expect(
+        api.sent,
+        hasLength(1),
+        reason: 'original received request is not posted again',
+      );
+    },
+  );
   test('fix2_repair_survives_normalization_and_upload', () async {
     final a = f.input('repair');
     final obs = observation('old-item', a);
@@ -195,7 +206,7 @@ void main() {
   });
   test('fix2_late_older_quarantine_cannot_lower_guard', () async {
     final a = f.input('guard-order');
-    V3Upload lane(int generation, int journal) => V3Upload(
+    V3Upload lane(int journal) => V3Upload(
       api: api,
       state: state,
       session: () async => f.issued(),
@@ -204,7 +215,6 @@ void main() {
       current: () async => true,
       runId: () async => 'run',
       now: () => tick,
-      headNamespace: 'campaign:$generation:',
       journalEvidence: (input) async => {
         'journal_revision': journal,
         'journal_event_id': 'j$journal',
@@ -212,15 +222,10 @@ void main() {
         'supplement_sha256': input['supplement_sha256'],
       },
     );
-    final old = await lane(
-      1,
-      10,
-    ).event(a, binding: fx.binding, revisionOverride: 10);
+    final old = await lane(10).event(a, binding: fx.binding);
+    await lane(11).event(f.input('guard-order', 30), binding: fx.binding);
     tick = tick.add(const Duration(hours: 1));
-    final newer = await lane(
-      2,
-      21,
-    ).event(a, binding: fx.binding, revisionOverride: 21);
+    final newer = await lane(21).event(a, binding: fx.binding);
     Future<void> mark(Map<String, Object?> e) async => quarantineEntry(
       state,
       keyId: e['event_id'] as String,
@@ -241,22 +246,27 @@ void main() {
     await mark(newer);
     tick = tick.add(const Duration(minutes: 1));
     await mark(old);
-    await state.remove('head:campaign:2:guard-order');
+    await state.remove('head:guard-order');
     await reopen();
     final g = (await state.entries('qguard:')).values.single;
-    expect(g['campaign_generation'], 2);
+    expect(g['campaign_generation'], isNull);
+    expect(g['source_revision'], 3);
     expect(g['journal_revision'], 21);
 
     await expectLater(
-      lane(2, 21).event(a, binding: fx.binding, revisionOverride: 21),
+      lane(22).event(a, binding: fx.binding),
       throwsA(predicate((e) => e is StateError && e.message == 'quarantined')),
       reason:
-          'no new manifest generation or journal revision after the newest rejected intent',
+          'a later clock or journal number alone cannot release a normal guard',
     );
-    final allowed = await lane(
-      3,
-      22,
-    ).event(a, binding: fx.binding, revisionOverride: 22);
+    // A new attested DIFFERENT observation after both quarantines permits a
+    // fresh A intent. Journal/generation inflation cannot substitute for it.
+    tick = tick.add(const Duration(minutes: 1));
+    final different = await run([f.input('guard-order', 40)]);
+    expect(different['published'], 1);
+    expect(api.sent, hasLength(1));
+    final allowed = await lane(22).event(a, binding: fx.binding);
+    expect(allowed['source_revision'], 5);
     expect(allowed['event_id'], isNot(newer['event_id']));
     expect(await state.read('quarantined:${old['event_id']}'), isNotNull);
     expect(await state.read('quarantined:${newer['event_id']}'), isNotNull);
@@ -290,7 +300,7 @@ void main() {
       await state.initialize();
       tick = DateTime.utc(2026, 11, 2);
       final input = f.input('model-guard');
-      V3Upload lane(int generation, int journal) => V3Upload(
+      V3Upload lane(int journal) => V3Upload(
         api: api,
         state: state,
         session: () async => f.issued(),
@@ -299,7 +309,6 @@ void main() {
         current: () async => true,
         runId: () async => 'run',
         now: () => tick,
-        headNamespace: generation == 0 ? '' : 'campaign:$generation:',
         journalEvidence: (e) async => {
           'journal_revision': journal,
           'journal_event_id': 'j$journal',
@@ -309,18 +318,17 @@ void main() {
       );
       final events = <Map<String, Object?>>[];
       events.add(
-        await lane(0, 10).event(input, binding: fx.binding),
+        await lane(10).event(input, binding: fx.binding),
       ); // wire 1 != journal 10
-      await lane(0, 11).event(f.input('model-guard', 30), binding: fx.binding);
+      await lane(11).event(f.input('model-guard', 30), binding: fx.binding);
       events.add(
-        await lane(0, 21).event(input, binding: fx.binding),
+        await lane(21).event(input, binding: fx.binding),
       ); // wire 3 != journal 21
+      await lane(22).event(f.input('model-guard', 40), binding: fx.binding);
       events.add(
-        await lane(
-          2,
-          21,
-        ).event(input, binding: fx.binding, revisionOverride: 21),
-      );
+        await lane(32).event(input, binding: fx.binding),
+      ); // wire 5 != journal 32
+      const journalRevisions = [10, 21, 32];
       for (final key in (await state.entries('head:')).keys) {
         await state.remove(key);
       }
@@ -446,12 +454,12 @@ void main() {
           );
           expect(
             guard['journal_revision'],
-            active.map((i) => i == 0 ? 10 : 21).reduce(max),
+            active.map((i) => journalRevisions[i]).reduce(max),
             reason: 'I2 journal $why',
           );
           expect(
             guard['campaign_generation'],
-            active.contains(2) ? 2 : null,
+            isNull,
             reason: 'I2 generation $why',
           );
           expect(
@@ -462,11 +470,7 @@ void main() {
           for (final i in active) {
             final before = jsonEncode(await state.entries(''));
             await expectLater(
-              lane(i == 2 ? 2 : 0, i == 0 ? 10 : 21).event(
-                input,
-                binding: fx.binding,
-                revisionOverride: i == 2 ? 21 : null,
-              ),
+              lane(journalRevisions[i]).event(input, binding: fx.binding),
               throwsA(
                 predicate((e) => e is StateError && e.message == 'quarantined'),
               ),
@@ -510,7 +514,7 @@ void main() {
         }
         expect(
           (await state.read('rev:model-guard'))!['max'],
-          21,
+          5,
           reason: 'I4 wire floor unchanged $why',
         );
         expect(
@@ -717,6 +721,7 @@ void main() {
             } else {
               api.lose = false;
               final before = api.sent.length;
+              final fixedBefore = await hof();
               final result = await run(
                 [a],
                 obs: [
@@ -726,6 +731,38 @@ void main() {
                 ],
                 binding: bind,
               );
+              if (index == 3 && op == 'supersede') {
+                expect(
+                  result.settlements,
+                  isEmpty,
+                  reason:
+                      'a binding change does not relabel stale A after B $why',
+                );
+                expect(result.unsettled, contains(obs.itemId), reason: why);
+                expect(
+                  api.sent.length,
+                  before,
+                  reason: 'no obsolete A HTTP $why',
+                );
+                expect(
+                  await hof(),
+                  fixedBefore,
+                  reason:
+                      'stale alias cannot rewrite head/observation/floor $why',
+                );
+                expect(
+                  await state.read('batch:$original'),
+                  archived,
+                  reason: 'original request retained $why',
+                );
+                expect(
+                  await state.read('ack:$original'),
+                  isNull,
+                  reason: 'no fabricated ACK $why',
+                );
+                completed = false;
+                continue;
+              }
               final currentResults = result.settlements
                   .where((s) => s.itemId == obs.itemId)
                   .toList();
@@ -744,11 +781,29 @@ void main() {
                 settlement.eventId,
                 reason: 'I6 $why',
               );
-              if (op == 'supersede' || released) {
+              if (released) {
                 expect(
                   settlement.eventId,
                   isNot(original),
                   reason: 'I1 replacement $why',
+                );
+              }
+              if (op == 'supersede') {
+                expect(
+                  settlement.eventId,
+                  original,
+                  reason: 'same grant receipt points to original request $why',
+                );
+                expect(
+                  settlement.reference,
+                  'binding_recovery:$original',
+                  reason: why,
+                );
+                expect(await state.read('ack:$original'), isNull, reason: why);
+                expect(
+                  api.sent.length,
+                  before,
+                  reason: 'no duplicate request effect $why',
                 );
               }
               if (completed) {

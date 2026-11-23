@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'dart:async';
+import '../auth/fence_facts.dart';
 import 'package:crypto/crypto.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
@@ -5,6 +8,7 @@ import '../../services/community_auth_service.dart';
 import '../../services/sync_operation_admission.dart';
 import '../auth/auth_commit_fence.dart';
 import '../community_store.dart';
+import '../ownership/admission.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import 'client.dart';
 import 'run_identity.dart';
@@ -25,6 +29,570 @@ SqlV3State legacyAuthorizedSqlState({
   writeContext: writeContext,
   transactionCurrent: transactionCurrent,
 );
+
+/// Normal upload uses the original unit/ticket for its whole attempt, including
+/// raw HTTP. Independent uploads acquire personal_sync only for SQL. A collector
+/// participation joins its original lease for SQL only; HTTP stays detached.
+/// UPLOAD supplies the SAME SharingStatusService.isSharingActive tear-off used
+/// by its entry; this deny gate does not replace native/auth/scope authority.
+/// A write that followed a `fence()` renews the upload lease in its own
+/// transaction (S2′). Open only while that write runs.
+final class _LeaseRenewal {
+  _LeaseRenewal(this.renew);
+  final Future<bool> Function(Transaction tx) renew;
+  bool closed = false;
+}
+
+class NormalProductAuthority {
+  static final Object _renewalKey = Object();
+
+  /// Test only: how many [atomic] and [verifyRead] calls ran.
+  @visibleForTesting
+  static int debugAtomics = 0, debugVerifies = 0;
+
+  /// Runs [write] so that every [atomic] it starts first renews the upload
+  /// lease with [renew] inside the same write transaction; 0 rows refuses the
+  /// write with `context_mismatch` (what `fence()` threw before S2′).
+  static Future<T> renewingUploadLease<T>(
+    Future<bool> Function(Transaction tx) renew,
+    Future<T> Function() write,
+  ) async {
+    final mark = _LeaseRenewal(renew);
+    try {
+      return await runZoned(write, zoneValues: {_renewalKey: mark});
+    } finally {
+      mark.closed = true;
+    }
+  }
+
+  NormalProductAuthority._(
+    this.store,
+    this.fence,
+    this.ticket,
+    this._operation,
+    this._isSharingActive,
+    this._participation,
+  );
+  final CommunityStore store;
+  final AuthCommitFence fence;
+  final AuthTicket ticket;
+  final _NormalOperation _operation;
+  final Future<bool> Function() _isSharingActive;
+  final SyncSqlParticipation? _participation;
+  bool _ended = false;
+  bool _atomicPending = false;
+
+  static V3Failure _admissionBusy() {
+    const error = V3Failure('normal_admission_busy', retryable: true);
+    RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+    return error;
+  }
+
+  static Future<T> _participatingSql<T>(
+    SyncSqlParticipation participation,
+    Future<T> Function() sql,
+  ) async {
+    try {
+      return await participation.runSql(sql);
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sqlParticipation, error: error);
+      rethrow;
+    }
+  }
+
+  static Future<T> run<T>({
+    required CommunityStore store,
+    required String owner,
+    required Future<ExternalAuthSession?> Function() readSession,
+    required Future<bool> Function() isSharingActive,
+    required Future<T> Function(NormalProductAuthority) body,
+    SyncSqlParticipation? participation,
+  }) async {
+    AuthCommitFence.requireOutsideSql();
+    // A caller cannot inherit an ambient collector zone as authority. Only the
+    // original opaque SQL participant can join it, without retaining HTTP.
+    if (participation == null && SyncOperationAdmission.ownsCurrentSync) {
+      throw _admissionBusy();
+    }
+    final bool active;
+    try {
+      active = await isSharingActive();
+    } catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
+      rethrow;
+    }
+    if (!active) {
+      const error = V3Failure('sharing_not_allowed', retryable: false);
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
+      throw error;
+    }
+    Future<_NormalOperation> capture() => store.db.transaction((tx) async {
+      await participation?.requireInTx(tx);
+      final original = await _NormalOperation.capture(store, tx, owner);
+      await participation?.requireInTx(tx);
+      return original;
+    });
+    // Stale participant errors propagate. Never fall back to a new admission.
+    final _NormalOperation? acquiredOperation;
+    if (participation == null) {
+      try {
+        acquiredOperation = await SyncOperationAdmission.run<_NormalOperation?>(
+          capture,
+          null,
+          openStore: () async => store,
+        );
+      } catch (error) {
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+        rethrow;
+      }
+    } else {
+      acquiredOperation = await _participatingSql(participation, capture);
+    }
+    final operation = acquiredOperation;
+    if (operation == null) {
+      throw _admissionBusy();
+    }
+    void requireParticipant() {
+      if (participation != null && !participation.isLive) {
+        final error = StateError('sync_participation_ended');
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.sqlParticipation, error: error);
+        throw error;
+      }
+    }
+
+    Future<T> entered(AuthExecutionContext execution) async {
+      final fence = AuthCommitFence(store: store, dbUuid: operation.dbUuid);
+      final AuthTicket ticket;
+      try {
+        ticket = await fence.captureTicket(
+          readSession: readSession,
+          execution: execution,
+        );
+        await operation.requireCurrent(fence, ticket, store.db);
+      } catch (error) {
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+        rethrow;
+      }
+      requireParticipant();
+      final authority = NormalProductAuthority._(
+        store,
+        fence,
+        ticket,
+        operation,
+        isSharingActive,
+        participation,
+      );
+      try {
+        return await body(authority);
+      } finally {
+        authority._ended = true;
+      }
+    }
+
+    return SyncOperationAdmission.runDetached(() async {
+      requireParticipant();
+      // Detach only the sync-owner key. Keep the uploader's actual unit zone.
+      final existing = AuthExecutionContext.current;
+      if (existing != null) return entered(existing);
+      var enteredUnit = false;
+      try {
+        final provider = AuthCommitFenceBindings.businessUnits;
+        if (provider == null) {
+          throw const V3Failure('native_execution_unavailable', retryable: true);
+        }
+        return await provider.withUnit(operation.dbUuid, (execution) {
+          enteredUnit = true;
+          return entered(execution);
+        });
+      } catch (error) {
+        if (!enteredUnit) {
+          RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+        }
+        rethrow;
+      }
+    });
+  }
+
+  Future<T> atomic<T>(Future<T> Function(Transaction) action) async {
+    AuthCommitFence.requireOutsideSql();
+    if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
+    if (_atomicPending ||
+        (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
+      throw _admissionBusy();
+    }
+    _atomicPending = true;
+    debugAtomics++;
+    final renewal = Zone.current[_renewalKey] as _LeaseRenewal?;
+    try {
+      // Independent uploads fail busy and unwind the original native unit.
+      // A valid participant already names the live collector; it acquires,
+      // renews and releases no lease of its own.
+      if (_participation == null) {
+        if (SyncOperationAdmission.hasOwner) {
+          throw _admissionBusy();
+        }
+        final lease = await store.leaseRow('personal_sync');
+        if (lease != null &&
+            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
+          throw _admissionBusy();
+        }
+      }
+      await FenceFacts.window(
+        store.db,
+        () => _operation.requireCurrent(fence, ticket, store.db),
+      );
+      if (!await _isSharingActive()) {
+        throw const V3Failure('sharing_not_allowed', retryable: false);
+      }
+      Future<_Result<T>> write() async {
+        // Fresh live-zone fence for EACH DB segment; the original operation and
+        // ticket remain immutable across all HTTP and SQL segments.
+        final admission = SyncOperationAdmission.accountFence(
+          store,
+          fence,
+          ticket,
+        );
+        if (admission == null) {
+          throw const V3Failure(
+            'normal_admission_unavailable',
+            retryable: true,
+          );
+        }
+        Future<void> before(Transaction tx, AuthWriteContext context) async {
+          await _participation?.requireInTx(tx);
+          await _operation.requireCurrent(fence, ticket, tx);
+          await admission.requireInTx(tx, context);
+        }
+
+        var ownWriteChecked = false;
+        String? ownership;
+        Future<void> after(Transaction tx, AuthWriteContext context) async {
+          await _participation?.requireInTx(tx);
+          ownership = await _operation.requireCurrentAfterOwnWrite(
+            fence,
+            ticket,
+            tx,
+          );
+          ownWriteChecked = true;
+          await admission.requireInTx(tx, context);
+        }
+
+        final result = await fence.withAuthWrite<_Result<T>>(
+          ticket: ticket,
+          rules: AuthWriteRules(before: before, after: after),
+          action: (tx, _) async {
+            if (renewal != null &&
+                !renewal.closed &&
+                !await renewal.renew(tx)) {
+              throw const V3Failure('context_mismatch', retryable: false);
+            }
+            return _Result(await action(tx));
+          },
+        );
+        // Committed: this transaction's own ownership publication becomes the
+        // expected value. A rolled-back write never reaches this line.
+        if (ownWriteChecked) _operation.adoptCommittedOwnership(ownership);
+        return result;
+      }
+
+      final result = _participation == null
+          ? await SyncOperationAdmission.run<_Result<T>?>(
+              write,
+              null,
+              openStore: () async => store,
+            )
+          : await _participatingSql(_participation, write);
+      if (result == null) {
+        throw _admissionBusy();
+      }
+      return result.value;
+    } finally {
+      _atomicPending = false;
+    }
+  }
+
+  /// Read-only twin of [atomic] for "is this attempt still current" (S2′):
+  /// the same memory checks, the same `:151` pre-check, the same sharing
+  /// check, and in ONE read transaction the same start/before/after/end
+  /// judgements — without a native write permit, an exclusive transaction or
+  /// a personal_sync lease. Independent attempts have no admission owner here
+  /// (its one-shot owner's baselines are read just before the write and the
+  /// original-operation checks are stricter; proven by the differential test).
+  Future<T> verifyRead<T>(Future<T> Function(Transaction tx) read) async {
+    AuthCommitFence.requireOutsideSql();
+    if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
+    if (_atomicPending ||
+        (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
+      throw _admissionBusy();
+    }
+    _atomicPending = true;
+    debugVerifies++;
+    try {
+      if (_participation == null) {
+        if (SyncOperationAdmission.hasOwner) {
+          throw _admissionBusy();
+        }
+        final lease = await store.leaseRow('personal_sync');
+        if (lease != null &&
+            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
+          throw _admissionBusy();
+        }
+      }
+      await FenceFacts.window(
+        store.db,
+        () => _operation.requireCurrent(fence, ticket, store.db),
+      );
+      if (!await _isSharingActive()) {
+        throw const V3Failure('sharing_not_allowed', retryable: false);
+      }
+      Future<T> read0() {
+        final admission = _participation == null
+            ? null
+            : SyncOperationAdmission.accountFence(store, fence, ticket);
+        if (_participation != null && admission == null) {
+          throw const V3Failure(
+            'normal_admission_unavailable',
+            retryable: true,
+          );
+        }
+        return fence.withAuthRead<T>(
+          ticket: ticket,
+          before: (tx) async {
+            await _participation?.requireInTx(tx);
+            await _operation.requireCurrent(fence, ticket, tx);
+            await admission?.requireInRead(tx);
+          },
+          action: read,
+          after: (tx) async {
+            await _participation?.requireInTx(tx);
+            await _operation.requireCurrentAfterOwnWrite(fence, ticket, tx);
+            await admission?.requireInRead(tx);
+          },
+        );
+      }
+
+      return _participation == null
+          ? await read0()
+          : await _participatingSql(_participation, read0);
+    } finally {
+      _atomicPending = false;
+    }
+  }
+
+  Future<bool> currentInTx(DatabaseExecutor executor) async {
+    if (_ended || executor is! Transaction) return false;
+    final context = AuthWriteContext.current;
+    final admission = SyncOperationAdmission.accountFence(store, fence, ticket);
+    if (context == null || admission == null) return false;
+    await FenceFacts.window(executor, () async {
+      await _participation?.requireInTx(executor);
+      await _operation.requireCurrent(fence, ticket, executor);
+      await admission.requireInTx(executor, context);
+    });
+    return true;
+  }
+
+  /// [currentInTx] for a read-only fence transaction (S5): the same checks
+  /// without the write context. Independent attempts have no admission owner
+  /// outside a write (as in [verifyRead]).
+  Future<bool> currentInRead(DatabaseExecutor executor) async {
+    if (_ended || executor is! Transaction) return false;
+    final admission = _participation == null
+        ? null
+        : SyncOperationAdmission.accountFence(store, fence, ticket);
+    if (_participation != null && admission == null) return false;
+    await FenceFacts.window(executor, () async {
+      await _participation?.requireInTx(executor);
+      await _operation.requireCurrent(fence, ticket, executor);
+      await admission?.requireInRead(executor);
+    });
+    return true;
+  }
+
+  SqlV3State state(String scope) {
+    if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
+    return SqlV3State(
+      store.db,
+      scope,
+      authTicket: ticket,
+      writeExecutor: atomic,
+      transactionCurrent: currentInTx,
+    );
+  }
+
+  SqlV3State stateIn(Transaction tx, String scope) {
+    if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
+    final context = AuthWriteContext.current;
+    if (context == null) throw const AuthFenceWait('write_context_required');
+    return SqlV3State.inWrite(
+      tx,
+      scope,
+      ticket: ticket,
+      writeContext: context,
+      transactionCurrent: currentInTx,
+    );
+  }
+}
+
+/// Original attempt evidence, captured BEFORE its native admission and HTTP.
+/// No AuthTicket/Context is reconstructed and no later admission refreshes it.
+class _NormalOperation {
+  _NormalOperation(
+    this.dbUuid,
+    this.workGeneration,
+    this.accessRevision,
+    this.authStamp,
+    this.scope,
+    this._ownershipValue,
+  );
+  final String dbUuid, workGeneration, accessRevision, authStamp;
+  final AuthScopeSnapshot scope;
+
+  /// Expected sharing ownership control. Changes only to a value this same
+  /// operation wrote inside its own exclusive authority transaction, and only
+  /// after that transaction committed ([adoptCommittedOwnership]).
+  String? _ownershipValue;
+
+  static Future<String?> readSharingOwnership(
+    CommunityStore store,
+    String dbUuid,
+    String owner,
+    DatabaseExecutor executor,
+  ) async {
+    final value = await store.meta(ownershipUploadKey(dbUuid, owner), executor);
+    if (value == null) {
+      return null; // no additional local hold; never upload authority
+    }
+    final AccountUploadControl control;
+    try {
+      control = AccountUploadControl.parse(jsonDecode(value));
+    } on FormatException {
+      throw const AuthFenceWait('ownership_control_invalid');
+    }
+    if (control.blocked) {
+      throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
+    }
+    return value;
+  }
+
+  static Future<_NormalOperation> capture(
+    CommunityStore store,
+    Transaction tx,
+    String owner,
+  ) async {
+    await SyncOperationAdmission.checkOwnership(executor: tx);
+    final uuid = await store.meta('db_incarnation', tx);
+    if (uuid == null || uuid.isEmpty) {
+      throw const AuthFenceWait('db_incarnation_unavailable');
+    }
+    final fence = AuthCommitFence(store: store, dbUuid: uuid);
+    final auth = await fence.readAuthority(tx);
+    if (auth == null ||
+        auth.phase != AuthPhase.stable ||
+        auth.pendingOpId != null ||
+        auth.dbUuid != uuid ||
+        auth.ownerId != owner) {
+      throw const AuthFenceWait('original_operation_changed');
+    }
+    final scope = await AuthScopeSnapshot.read(tx);
+    final fingerprint = sha256
+        .convert(utf8.encode('sr-community-account|v1|$owner'))
+        .toString()
+        .substring(0, 32);
+    if (scope.context?['state'] != 'active' ||
+        scope.context?['contributor_fingerprint'] != fingerprint) {
+      throw const AuthFenceWait('scope_changed');
+    }
+    if (await store.meta('access_explicit_denial_v1', tx) != null) {
+      throw const AuthFenceWait('access_denial_changed');
+    }
+    return _NormalOperation(
+      uuid,
+      await store.meta('work_generation', tx) ?? '0',
+      await store.meta('access_denial_revision_v1', tx) ?? '0',
+      auth.stamp,
+      scope,
+      await readSharingOwnership(store, uuid, owner, tx),
+    );
+  }
+
+  Future<void> requireCurrent(
+    AuthCommitFence fence,
+    AuthTicket ticket,
+    DatabaseExecutor executor,
+  ) async {
+    await _requireOriginal(fence, ticket, executor);
+    if (await readSharingOwnership(
+          fence.store,
+          dbUuid,
+          ticket.ownerId,
+          executor,
+        ) !=
+        _ownershipValue) {
+      throw const AuthFenceWait('ownership_control_changed');
+    }
+    await _requireRevisions(fence, executor);
+  }
+
+  /// After-guard of ONE exclusive authority transaction whose before-guard
+  /// already matched [_ownershipValue] via [requireCurrent]. No other writer
+  /// can commit inside that transaction, so a different value here is this
+  /// operation's own publication (the ownership gate runs its SQL through
+  /// this writer). Blocked/invalid still throws in [readSharingOwnership].
+  /// Returns the value to adopt once the transaction has committed.
+  Future<String?> requireCurrentAfterOwnWrite(
+    AuthCommitFence fence,
+    AuthTicket ticket,
+    Transaction tx,
+  ) async {
+    await _requireOriginal(fence, ticket, tx);
+    final value = await readSharingOwnership(
+      fence.store,
+      dbUuid,
+      ticket.ownerId,
+      tx,
+    );
+    await _requireRevisions(fence, tx);
+    return value;
+  }
+
+  void adoptCommittedOwnership(String? value) => _ownershipValue = value;
+
+  Future<void> _requireOriginal(
+    AuthCommitFence fence,
+    AuthTicket ticket,
+    DatabaseExecutor executor,
+  ) async {
+    if (executor is Transaction) {
+      await fence.verifyExecutionDbInTx(executor, ticket.execution);
+    } else {
+      // S3: same judgement in place, no read transaction for it.
+      await fence.verifyExecutionDbOutsideTx(ticket.execution);
+    }
+    if (fence.dbUuid != dbUuid ||
+        (await fence.readAuthority(executor))?.stamp != authStamp ||
+        !await scope.matches(executor) ||
+        !await ticket.scope.matches(executor)) {
+      throw const AuthFenceWait('original_operation_changed');
+    }
+  }
+
+  Future<void> _requireRevisions(
+    AuthCommitFence fence,
+    DatabaseExecutor executor,
+  ) async {
+    if ((await fence.store.meta('work_generation', executor) ?? '0') !=
+        workGeneration) {
+      throw const AuthFenceWait('work_generation_changed');
+    }
+    if ((await fence.store.meta('access_denial_revision_v1', executor) ??
+                '0') !=
+            accessRevision ||
+        await fence.store.meta('access_explicit_denial_v1', executor) != null) {
+      throw const AuthFenceWait('access_denial_changed');
+    }
+  }
+}
 
 /// Q2 local commit authority. Historical Q1/Q4/resolution evidence is separate.
 /// This adapter owns no auth generation, session mirror, or physical auth fence.

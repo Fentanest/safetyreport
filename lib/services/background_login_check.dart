@@ -1,10 +1,16 @@
+import 'dart:async';
 import '../community/notify/user_action_notifier.dart';
 import 'native_work_scheduler.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import 'work_log.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
+import '../community/diagnostics/shared_diagnostics_dispatch.dart';
+import '../community/sharing/sharing_assembly.dart';
 import 'bundled_sqlite.dart';
 import 'worker_finish.dart';
+import 'owned_control_disposal.dart';
+export 'worker_finish.dart' show sendWorkerFinish, OwnedWorkerFinishState;
+import 'retired_community_work.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
@@ -12,8 +18,6 @@ import 'package:flutter/services.dart';
 import '../community/raw_backfill_runtime.dart';
 import '../community/soft_reset.dart';
 import '../community/cloud_availability.dart';
-import '../community/consent_catchup.dart';
-import '../community/community_wiring.dart';
 import 'sync_engine.dart';
 
 import 'dart:ui' show DartPluginRegistrant;
@@ -22,309 +26,129 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../community/community_store.dart';
-import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
+import '../community/gate/gate_state.dart'
+    show GateState, datasetKeyForOfficialId;
 import '../community/rebuild/community_rebuild.dart';
 import '../community/upload/community_schedule.dart';
 import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
-import '../community/campaign/slice/auth_product_adapters.dart'
-    show registerM1fAuthProduct, registerAuthProductConsumers;
-import '../community/campaign/slice/slice_wiring.dart';
-import '../community/campaign/slice/slice_runner.dart' show SliceStatus;
+import '../community/auth/auth_control_adapters.dart'
+    show registerM1fAuthProduct;
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
 import 'app_prefs_keys.dart';
 import 'app_version.dart';
 import 'local_db_service.dart';
+import 'legacy_task_completion.dart';
 import 'secure_storage_migration.dart';
 import 'standalone_auth_service.dart';
 
 /// WorkManager 백그라운드 isolate 진입점(main.dart 가 initialize 에 넘긴다).
+/// onTaskStopped: the platform tears the engine down when that handler completes, so it waits for the same
+/// owned disposal as the task's own return path (ENGINE-ORPHAN 6).
 @pragma('vm:entry-point')
 void backgroundTaskDispatcher() {
-  // Compatibility dispatcher for already persisted old Worker names.
-  Workmanager().executeTask((task, inputData) async {
-    DartPluginRegistrant.ensureInitialized();
-    registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-    registerAuthProductConsumers();
-    try {
-      final result = await dispatchFixedBackgroundTask(task);
-      return result != 'unknown_task' && result != 'bootstrap_failed';
-    } finally {
-      await finishWorkerAfterDbClose(() async {});
-    }
-  });
+  Workmanager().executeTask(
+    (task, inputData) => runLegacyBackgroundTask(task),
+    onTaskStopped: (task, _) async {
+      if (isRetiredCommunityWork(task)) return;
+      await stopLegacyTask(
+        disposalDone: () =>
+            legacyOwnedDisposalDone(broker: OwnershipBroker.engine),
+      );
+    },
+  );
+}
+
+/// Test seam: awaits the legacy task's owned disposal and reports whether it ACTUALLY completed
+/// (production: the CONTROL operation's `done`, which succeeds only on actual completion).
+@visibleForTesting
+Future<bool> Function({OwnershipBroker? broker}) legacyOwnedDisposalDone =
+    _legacyOwnedDisposalDone;
+Future<bool> _legacyOwnedDisposalDone({OwnershipBroker? broker}) async =>
+    (await beginOwnedControlDisposal(broker: broker).done).complete;
+
+/// Persisted product tasks are retired before auth registration, logs or DB I/O.
+/// The engine is handed back only after the original owned cleanup actually completed (true, false and
+/// exception paths alike); an unconfirmed cleanup is never returned as false/exception.
+Future<bool> runLegacyBackgroundTask(String task) async {
+  if (isRetiredCommunityWork(task)) return true;
+  DartPluginRegistrant.ensureInitialized();
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+  final broker = OwnershipBroker.engine;
+  return completeLegacyTask(
+    dispatch: () =>
+        broker.runOwnedSource(() => dispatchFixedBackgroundTask(task)),
+    disposalDone: () => legacyOwnedDisposalDone(broker: broker),
+    onDispatchError: (error) => RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'dispatch_exception',
+      error: error,
+    ),
+  );
 }
 
 const communityCampaignWakeTaskName = 'community-campaign-wake';
 
-/// Worker 완료의 **유일한** 직렬화 지점. `resourcesEnded:true` 리터럴은 여기에만 있다.
-/// [OwnedTerminal]이 가진 broker 발급 proof가 이 session의 것이고 아직 finish를 보내지 않았을 때만
-/// 보낸다. Observed/OwnedPending/NotAdmitted에는 finish를 보내지 않는다(r3는 false 보고를 받지 않는다).
-Future<void> sendWorkerFinish(
-  MethodChannel channel,
-  WorkerSession session,
-  DispatchResult result, {
-  Future<void> Function()? closeDatabase,
-}) async {
-  // Pending owns this dispatch but cannot invent a resourcesEnded proof.
-  // Observers do not close another dispatch's resources.
-  final broker = OwnershipBroker.engine;
-  if (result is OwnedPending) {
-    if (broker.ownsWorkerSession(session)) {
-      await finishWorkerAfterDbClose(() async {}, closeDatabase: closeDatabase);
-    }
-    return;
-  }
-  if (result is! OwnedTerminal ||
-      !broker.beginFinish(session, result.proof, result.outcome)) {
-    return;
-  }
-  await finishWorkerAfterDbClose(
-    () => _sendWorkerFinish(channel, session, result),
-    closeDatabase: closeDatabase,
-  );
-}
-
-Future<void> _sendWorkerFinish(
-  MethodChannel channel,
-  WorkerSession session,
-  OwnedTerminal result,
-) async {
-  final broker = OwnershipBroker.engine;
-  // 계약 r3: bootstrap 전용은 ready → handshake → finish. native가 Ready가 아니면 StorageWait로
-  // 거절하는 것은 예외로 온다 — 삼키고 두 번째 ready·업무 body 우회 없이 native의 retry에 맡긴다.
-  final diagnosticCall = RuntimeDiagnostics.nextCall();
-  RuntimeDiagnostics.emit(
-    RuntimeDiagEvent.channel,
-    RuntimeDiagStage.call,
-    channel: RuntimeDiagChannel.communityWork,
-    method: 'finish',
-    call: diagnosticCall,
-    handle: session.claimedHandle,
-    target: session.mode.name,
-  );
-  try {
-    await channel.invokeMethod<void>('finish', {
-      'outcome': result.outcome,
-      'resourcesEnded': true,
-    });
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.reply,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'finish',
-      call: diagnosticCall,
-      handle: session.claimedHandle,
-      target: session.mode.name,
-      code: result.outcome,
-    );
-    broker.acknowledgeFinish(session);
-  } on PlatformException catch (e) {
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'finish',
-      call: diagnosticCall,
-      handle: session.claimedHandle,
-      target: session.mode.name,
-      code: e.code,
-      error: e,
-    );
-    if (session.mode == WorkerMode.bootstrap && e.code == 'StorageWait') {
-      broker.acknowledgeFinish(session);
-    } else {
-      broker.deferFinish(session);
-    }
-  } catch (e) {
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'finish',
-      call: diagnosticCall,
-      handle: session.claimedHandle,
-      target: session.mode.name,
-      error: e,
-    );
-    broker.deferFinish(session);
-  }
-}
-
 Future<void> runFixedCommunityBackground() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
-  // Worker entry에서도 공통 인증 세대 서비스의 제품 binding을 등록한다(기본 off면 no-op).
-  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  registerAuthProductConsumers();
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
   final broker = OwnershipBroker.engine;
-  final pending = broker.pendingWorkerFinish;
-  if (pending != null) {
-    await sendWorkerFinish(
-      channel,
-      pending,
-      OwnedTerminal(pending.finishOutcome!, pending.finishProof!),
-    );
+  // Retries belong to sendWorkerFinish's original session progress listener.
+  // A new engine cannot inherit another isolate's pending memory packet.
+  Map<String, Object?> input;
+  try {
+    input = await readWorkerReady(channel);
+  } catch (_) {
+    // The sole encoder recorded the exact failed ready call. No finish proof.
     return;
   }
-  Map<String, Object?>? input;
-  final diagnosticCall = RuntimeDiagnostics.nextCall();
-  RuntimeDiagnostics.emit(
-    RuntimeDiagEvent.channel,
-    RuntimeDiagStage.call,
-    channel: RuntimeDiagChannel.communityWork,
-    method: 'ready',
-    call: diagnosticCall,
-  );
-  try {
-    input = await channel.invokeMapMethod<String, Object?>('ready');
-    RuntimeDiagnostics.workerReady(diagnosticCall, input);
-  } catch (e) {
-    RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'ready',
-      call: diagnosticCall,
-      code: e is PlatformException ? e.code : null,
-      error: e,
-    );
-    input = null;
-  }
-  // ready 실패: engine 정체성·mode를 알 수 없다. 종료 증거가 없으므로 finish를 보내지 않는다.
-  if (input == null) return;
   final task = input['task']?.toString() ?? 'unknown';
-  final control = input['campaignControl'];
-  final handle = control is Map ? control['handle']?.toString() : null;
-  final isBootstrap =
-      task == communityCampaignWakeTaskName &&
-      input['campaignBootstrap'] == true;
-  final isClaimed =
-      task == communityCampaignWakeTaskName &&
-      !isBootstrap &&
-      handle != null &&
-      handle.isNotEmpty;
-  final session = broker.bindWorkerSession(
-    isBootstrap
-        ? WorkerMode.bootstrap
-        : (isClaimed ? WorkerMode.claimed : WorkerMode.legacy),
-    claimedHandle: isClaimed ? handle : null,
-  );
+  // The updated native worker retires these before creating an engine. Keep
+  // this Dart compatibility entry equally inert if an old payload is injected.
+  if (isRetiredCommunityWork(task)) return;
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+  broker.observeWorkerReady(input);
+  final session = broker.bindWorkerSession(WorkerMode.legacy);
   // 같은 engine의 두 번째 호출은 관찰자다: 별도 finish를 보내지 않는다.
   if (session == null) return;
   DispatchResult result;
   try {
-    if (task == communityCampaignWakeTaskName) {
-      result = await dispatchCampaignWake(input, session: session);
-    } else {
-      // legacy 고정 작업: 기존 legacy 완료 경로(별도 typed branch). campaign handle/permit과 무관.
-      final outcome = await dispatchFixedBackgroundTask(task);
-      final proof = broker.completionProof(session);
-      result = proof == null
-          ? const OwnedPending('legacy_no_proof')
-          : OwnedTerminal(outcome, proof);
-    }
-  } catch (_) {
-    final proof = broker.completionProof(session);
-    result = proof == null
-        ? const OwnedPending('dispatch_exception')
-        : OwnedTerminal('bootstrap_failed', proof);
+    final outcome = await broker.runOwnedSource(
+      () => dispatchFixedBackgroundTask(task),
+    );
+    result = OwnedDispatchOutcome(outcome);
+  } catch (error) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      channel: RuntimeDiagChannel.communityWork,
+      method: 'finish',
+      code: 'dispatch_exception',
+      error: error,
+    );
+    result = const OwnedDispatchOutcome('bootstrap_failed');
   }
   await sendWorkerFinish(channel, session, result);
 }
 
-/// campaign wake / bootstrap 진입 (sol-m1c r1: `ready` 응답의 campaignBootstrap·campaignControl).
-/// - `campaignBootstrap:true`: body 권한 없는 전용 bootstrap engine. DB를 열어 검증하고 끝낸다.
-/// - `campaignControl.handle`: native가 engine 생성 전에 claim한 Reserved driver → slice를 그 handle로 실행.
-/// - 그 밖(옛 token·legacy 예약): engine body 없이 재평가만 요청한다.
-///
-/// 결과는 문자열이 아니라 [DispatchResult]다. 완료 proof는 소유 종료가 확인된 경우에만 붙는다.
+/// Compatibility tombstone for persisted campaign payloads. Never opens a
+/// store, binds a control owner, emits a work log or requests another wake.
 Future<DispatchResult> dispatchCampaignWake(
   Map<String, Object?> input, {
   Future<CommunityStore?> Function()? openStore,
   WorkerSession? session,
-}) async {
-  if (!CampaignSliceWiring.available) return const NotAdmitted('disabled');
-  final broker = OwnershipBroker.engine;
-  final control = input['campaignControl'];
-  final handle = control is Map ? control['handle']?.toString() : null;
-  final isBootstrap = input['campaignBootstrap'] == true;
-  final mode = isBootstrap
-      ? WorkerMode.bootstrap
-      : ((handle == null || handle.isEmpty)
-            ? WorkerMode.legacy
-            : WorkerMode.claimed);
-  // 직접 호출(시험·진입점 밖)이면 이 호출이 session의 유일한 dispatcher다.
-  final own = session == null;
-  final s = session ?? broker.bindWorkerSession(mode, claimedHandle: handle);
-  if (s == null) return const Observed('worker_session_active');
-  try {
-    // 업무 DB는 native 입력을 분류하고 권한(bootstrap capability 또는 driver 입장)을 얻은 **뒤**에만
-    // 열린다 (R2-P2-A). 여기서는 열지 않는다.
-    Future<CommunityStore?> opener() async {
-      await BundledSqlite.initialize();
-      return (openStore ?? openCommunityStoreForBackground)();
-    }
-
-    if (isBootstrap) {
-      final r = await CampaignSliceWiring.runBootstrapOnly(opener, session: s);
-      if (r == null) return const NotAdmitted('disabled');
-      final proof = r.completion;
-      if (proof == null) {
-        return r.reason == 'bootstrap_observed'
-            ? const Observed('bootstrap_observed')
-            : OwnedPending(r.reason);
-      }
-      if (r.reason == 'bootstrap_failed') {
-        return OwnedTerminal('bootstrap_failed', proof);
-      }
-      return OwnedTerminal(
-        r.status == SliceStatus.ran ? 'executed' : 'deferred',
-        proof,
-      );
-    }
-    if (handle == null || handle.isEmpty) {
-      // 옛 token/legacy 예약: 재평가 요청 RPC 하나뿐이고 소유한 자원이 없다.
-      await CampaignSliceWiring.requestEvaluationOnly();
-      final proof = broker.completionProof(s);
-      return proof == null
-          ? const OwnedPending('legacy_no_proof')
-          : OwnedTerminal('deferred', proof);
-    }
-    final r = await CampaignSliceWiring.runSliceLazy(
-      opener,
-      'wake',
-      claimedHandle: handle,
-      session: s,
-    );
-    if (r == null) return const NotAdmitted('disabled');
-    final proof = r.completion;
-    if (proof != null) {
-      return OwnedTerminal(
-        r.status == SliceStatus.ran ? 'executed' : 'deferred',
-        proof,
-      );
-    }
-    if (r.reason == 'cleanup_pending' || r.reason == 'slice_failed') {
-      return OwnedPending(r.reason);
-    }
-    return Observed(r.reason);
-  } finally {
-    if (own &&
-        s.finishPhase == WorkerFinishPhase.active &&
-        s.ownedOps.isEmpty) {
-      broker.releaseWorkerSession(s);
-    }
-  }
-}
+}) async => const NotAdmitted('feature_retired');
 
 Future<String> dispatchFixedBackgroundTask(String task) =>
-    task == diagnosticsTaskName
+    isRetiredCommunityWork(task)
+    ? Future.value('feature_retired')
+    : task == diagnosticsTaskName
     ? WorkLog.duringDelivery(() => _dispatchFixedBackgroundTask(task))
     : WorkLog.track(
         WorkCategory.schedule,
@@ -352,30 +176,67 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     BackgroundLoginCheck.taskName,
   };
   if (!known.contains(task)) return 'unknown_task';
-  try {
-    DartPluginRegistrant.ensureInitialized();
-    await BundledSqlite.initialize();
-    await AppVersion.load();
-    if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
-    if (task == diagnosticsTaskName) {
-      final result = await DiagnosticsDelivery.runForApp();
-      return result == 'waiting_auth' ? 'deferred' : result;
+  // 예외는 여기서 바꾸지 않고 그대로 올린다: [runLegacyBackgroundTask]가 원 오류를
+  // dispatch_exception으로 기록하고 실패로 보고한다(진단 작업과 같다, 삼키지 않는다).
+  DartPluginRegistrant.ensureInitialized();
+  await BundledSqlite.initialize();
+  await AppVersion.load();
+  if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
+  if (task == diagnosticsTaskName) {
+    // 연동을 선택하지 않은 폰은 진단 전송을 시작하지 않는다(206 요청 0).
+    // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
+    final bool mayQuery;
+    try {
+      mayQuery = await mayQuerySharingBackground();
+    } catch (_) {
+      return 'deferred';
     }
-    if (task == communityStatusTaskName) return await runCommunityStatusTask();
-    if (task == CommunityReset.retryTask) {
-      final store = await CommunityStore.open();
-      await CommunityReset.attempt(store, fromWorker: true);
-      return 'executed';
-    }
-    if (task == BackgroundLoginCheck.taskName) {
-      await BackgroundLoginCheck.run();
-      return 'executed';
-    }
-    return await runCommunityUploadTask(task) ? 'executed' : 'deferred';
-  } catch (_) {
-    return 'bootstrap_failed';
+    if (!mayQuery) return 'not_eligible';
+    // CONTROL dispatch에 설치된 공유 service를 넘긴다. worker isolate에
+    // 조립이 없으면 이번에는 보내지 않고 다음 기회에 본다(미배선은 미완료).
+    final sharing = SharingScope.service;
+    if (sharing == null) return 'deferred';
+    return await dispatchSharedDiagnostics(
+      sharing: sharing,
+      deliver: DiagnosticsDelivery.runForApp,
+    );
   }
+  if (task == communityStatusTaskName) return await runCommunityStatusTask();
+  if (task == CommunityReset.retryTask) {
+    final store = await CommunityStore.open();
+    // 철회 재시도도 공유 판정 문 뒤에 둔다(P2-4b). 진행 중인 철회는 표시가
+    // 남아 있어 문을 통과한다. 판정을 읽지 못하면 다음 기회에 다시 본다.
+    bool mayQuery = false;
+    try {
+      mayQuery = await mayQuerySharingBackground();
+    } catch (_) {
+      return 'deferred';
+    }
+    if (!mayQuery) {
+      bool hasPendingRevoke = false;
+      try {
+        hasPendingRevoke = await CommunityReset.pending(store) != null;
+      } catch (_) {
+        return 'deferred';
+      }
+      if (!hasPendingRevoke) return 'executed';
+    }
+    await CommunityReset.attempt(store, fromWorker: true);
+    return 'executed';
+  }
+  if (task == BackgroundLoginCheck.taskName) {
+    await BackgroundLoginCheck.run();
+    return 'executed';
+  }
+  return await (communityUploadTaskForTest ?? runCommunityUploadTask)(task)
+      ? 'executed'
+      : 'deferred';
 }
+
+/// 시험용: 디스패처가 부르는 공유 업로드 작업(기본 [runCommunityUploadTask]).
+/// 디스패처 전체(오류 기록·실패 보고)를 실제로 타는 시험이 작업 안의 예외를 만든다.
+@visibleForTesting
+Future<bool> Function(String task)? communityUploadTaskForTest;
 
 /// Status discovery persists independently of upload gates and never collects reports.
 Future<String> runCommunityStatusTask({
@@ -396,9 +257,27 @@ Future<String> runCommunityStatusTask({
     }
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return 'bootstrap_failed';
+    // 연동을 선택하지 않은 폰은 중앙 상태 확인을 시작하지 않는다(206 요청 0).
+    // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
+    final bool mayQuery;
+    try {
+      mayQuery =
+          await mayQuerySharingBackground(openStore: () async => store);
+    } catch (_) {
+      return 'deferred';
+    }
+    if (!mayQuery) {
+      return 'not_eligible';
+    }
     final gate =
         await (verifyGate?.call(store, prefs) ??
-            refreshGateHeadless(store, prefs: prefs));
+            refreshGateHeadless(
+              store,
+              prefs: prefs,
+              sharing:
+                  SharingScope.service ??
+                  backgroundPrecheckSharing(store: store),
+            ));
     await store.setMeta(
       'last_status_work_at',
       DateTime.now().toUtc().toIso8601String(),
@@ -440,144 +319,212 @@ Future<bool> runCommunityUploadTask(
   @visibleForTesting
   Future<bool> Function(CommunityStore store, {DateTime? now})? recoveryCheck,
 }) async {
+  // 예기치 못한 예외는 삼키지 않는다: 디스패처가 원 오류를 기록하고 실패로 보고한다
+  // (예전에는 false → 'deferred' → WorkManager 성공으로 보고돼 원인이 사라졌다).
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
+  if (mode != AppMode.standalone) return true;
+  if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return true;
+  // v10 이관 또는 v11 신규 설치 준비 표시 전에는 백그라운드가 보안 저장소를 열지 않는다.
+  if (!await SecureStorageMigration.isDone(prefs)) return true;
+  final store = await (openStore ?? openCommunityStoreForBackground)();
+  if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
+  // 공유를 선택하지 않은 폰은 주기·자정·복구·재개·원본 보충·철회 재시도를
+  // 시작하지 않는다(206 요청 0, P2-4b). 진단·상태 확인과 같은 문이다.
+  // 읽기 실패(unknown)는 재시도 쪽으로 닫는다(false 반환 → deferred).
+  final bool mayQuery;
   try {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
-    if (mode != AppMode.standalone) return true;
-    if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return true;
-    // v10 이관 또는 v11 신규 설치 준비 표시 전에는 백그라운드가 보안 저장소를 열지 않는다.
-    if (!await SecureStorageMigration.isDone(prefs)) return true;
-    final store = await (openStore ?? openCommunityStoreForBackground)();
-    if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
-    if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
-    // M1f: 업로드용 gate·잠금·pause의 조기 반환과 **분리**해 먼저 한 번 slice를 시도한다.
-    // 로컬 유닛(U-C.local·U-G: C0/C1/C5)은 이 입장만으로 실행되고, 네트워크 유닛(U-N·U-R·U-C.recv·
-    // U-M2)은 아래 지연 평가 gate를 통과해야만 실행된다 — 이미 있던 금지를 완화하지 않는다.
-    // 등록된 scope 활성 정책이 실제 상태를 판정한다.
-    if (CampaignSliceWiring.available) {
-      await CampaignSliceWiring.runSliceFromTrigger(
-        store,
-        'periodic',
-        verify: () async {
-          final g =
-              await (verifyGate?.call(store, prefs) ??
-                  refreshGateHeadless(store, prefs: prefs));
-          if (g != HeadlessGate.ok) return false;
-          if ((await UpdateRequirement.load(prefs)).locked) return false;
-          return await UploadPause.read(store) == null;
-        },
-        networkAllowed: () async {
-          final g =
-              await (verifyGate?.call(store, prefs) ??
-                  refreshGateHeadless(store, prefs: prefs));
-          if (g != HeadlessGate.ok) return false;
-          if ((await UpdateRequirement.load(prefs)).locked) return false;
-          return await UploadPause.read(store) == null;
-        },
+    mayQuery = await mayQuerySharingBackground(
+      openStore: () async => store,
+    );
+  } catch (_) {
+    return false;
+  }
+  if (!mayQuery) return true;
+  if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
+  // Inactive context must still get a bounded opportunity to recover.
+  final gate =
+      await (verifyGate?.call(store, prefs) ??
+          refreshGateHeadless(
+            store,
+            prefs: prefs,
+            sharing:
+                SharingScope.service ??
+                backgroundPrecheckSharing(store: store),
+          ));
+  final backgroundCache = CacheGateCheck(
+    store: store,
+    background: true,
+    now: () => now ?? DateTime.now(),
+  );
+  final cachedUpload =
+      gate == HeadlessGate.transient &&
+      await backgroundCache.allowStatusFailure();
+  if (gate != HeadlessGate.ok && !cachedUpload) {
+    if (gate == HeadlessGate.transient) {
+      // 과거(지난) nextAttemptAt 을 받아도 scheduleCloudRecovery 가 최소 지연을 둔다(결함 2:
+      // probe 진행 중 로컬 재실행 루프 방지). PC·모바일 공용 원칙 cloud-retry-brief 참조.
+      await scheduleCloudRecovery(
+        CloudAvailability.shared?.nextAttemptAt ??
+            (now ?? DateTime.now()).add(const Duration(minutes: 5)),
+        now: () => now ?? DateTime.now(),
       );
     }
-    // Inactive context must still get a bounded opportunity to recover.
-    final gate =
-        await (verifyGate?.call(store, prefs) ??
-            refreshGateHeadless(store, prefs: prefs));
-    final backgroundCache = CacheGateCheck(
-      store: store,
-      background: true,
-      now: () => now ?? DateTime.now(),
-    );
-    final cachedUpload =
-        gate == HeadlessGate.transient &&
-        await backgroundCache.allowStatusFailure();
-    if (gate != HeadlessGate.ok && !cachedUpload) {
-      if (gate == HeadlessGate.transient) {
-        // 과거(지난) nextAttemptAt 을 받아도 scheduleCloudRecovery 가 최소 지연을 둔다(결함 2:
-        // probe 진행 중 로컬 재실행 루프 방지). PC·모바일 공용 원칙 cloud-retry-brief 참조.
-        await scheduleCloudRecovery(
-          CloudAvailability.shared?.nextAttemptAt ??
-              (now ?? DateTime.now()).add(const Duration(minutes: 5)),
-          now: () => now ?? DateTime.now(),
-        );
-      }
-      return true;
-    }
-    // 필수 버전 잠금(6절): 업로드·1회 전송·진행 보고를 하지 않는다. status 는 위 게이트 확인에서 이미 다시 봤다.
-    if ((await UpdateRequirement.load(prefs)).locked) {
-      await BackfillProgress.report(store, background: true);
-      return true;
-    }
-    // 업로드 일시 중지(5절): 업로드 시도 0회. 재개 시각이 있으면 그 시각(+지터)에 한 번만 다시 깨운다.
-    final pause = await UploadPause.read(store);
-    if (pause != null) {
-      await UploadPause.scheduleResumeWake(pause, now: now);
+    return true;
+  }
+  // 필수 버전 잠금(6절): 업로드·1회 전송·진행 보고를 하지 않는다. status 는 위 게이트 확인에서 이미 다시 봤다.
+  if ((await UpdateRequirement.load(prefs)).locked) {
+    await BackfillProgress.report(store, background: true);
+    return true;
+  }
+  // 업로드 일시 중지(5절): 업로드 시도 0회. 재개 시각이 있으면 그 시각(+지터)에 한 번만 다시 깨운다.
+  final pause = await UploadPause.read(store);
+  if (pause != null) {
+    await UploadPause.scheduleResumeWake(pause, now: now);
+    // 원문 보충은 공유 작업이라 이 isolate의 공유 판정 서비스로만 돈다.
+    // 없으면(연동 안 함·판정 실패) 이번에는 하지 않는다 — 보충 표시는 남아 다음 예약이 다시 본다.
+    final backfillSharing = await _ensureBackgroundSharing(store, prefs);
+    if (backfillSharing != null) {
       await RawBackfillRuntime.run(
         store: store,
         verify: () async => true,
         background: true,
+        sharing: backfillSharing,
       );
-      return true;
     }
-    if (cachedUpload) {
-      // This fallback is ordinary upload only. It cannot start backfill,
-      // consent catch-up, campaign/challenge work or 851 reissue.
-      final runCached =
-          upload ?? ((String trigger) => uploadFromBackground(store, trigger));
-      await catchUp('os', store: store, runUpload: runCached, now: now);
-      if (await (recoveryCheck ?? recoveryDue)(store, now: now)) {
-        await runCached('recovery');
-      }
-      await backgroundCache.flush();
-      return true;
+    return true;
+  }
+  if (cachedUpload) {
+    // This fallback is ordinary upload only. It cannot start backfill,
+    // consent catch-up, campaign/challenge work or 851 reissue.
+    Future<UploadRunResult> runCached(String trigger) async {
+      if (upload != null) return upload(trigger);
+      final sharing = await _ensureBackgroundSharing(store, prefs);
+      if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
+      return uploadFromBackground(store, trigger, sharing: sharing);
     }
-    // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
-    // 동의 후 전체 수집(SyncEngine.start)이 그보다 먼저 돌지 않게 같은 판정을 여기서 건다(포그라운드와 같은 규칙).
-    SyncEngine.rebuildBlocks ??= () => headlessRebuildRequired(store, prefs);
-    final Future<UploadRunResult> Function(String) run =
-        upload ?? ((String trigger) => uploadFromBackground(store, trigger));
-    await catchUp('os', store: store, runUpload: run, now: now);
-    // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
-    // local state first (v2 ready? already done?) and never asks the server again just to find out.
+
+    await catchUp('os', store: store, runUpload: runCached, now: now);
+    if (await (recoveryCheck ??
+            ((s, {now}) async {
+              final sharing = await _ensureBackgroundSharing(store, prefs);
+              if (sharing == null) return false;
+              return recoveryDue(s, now: now, sharing: sharing);
+            }))(store, now: now)) {
+      await runCached('recovery');
+    }
+    await backgroundCache.flush();
+    return true;
+  }
+  // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
+  // 동의 후 전체 수집(SyncEngine.start)이 그보다 먼저 돌지 않게 같은 판정을 여기서 건다(포그라운드와 같은 규칙).
+  SyncEngine.rebuildBlocks ??= () => headlessRebuildRequired(store, prefs);
+  // 실제 전송용 공유 service를 설치한다. 없으면 이번 작업은 다음 기회에 한다.
+  // (주입된 upload는 시험용으로 그대로 쓴다.)
+  Future<UploadRunResult> run(String trigger) async {
+    if (upload != null) return upload(trigger);
+    final sharing = await _ensureBackgroundSharing(store, prefs);
+    if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
+    return uploadFromBackground(store, trigger, sharing: sharing);
+  }
+  await catchUp('os', store: store, runUpload: run, now: now);
+  // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
+  // local state first (v2 ready? already done?) and never asks the server again just to find out.
+  // 원문 보충은 공유 작업이라 이 isolate의 공유 판정 서비스로만 돈다(위와 같음).
+  final backfillSharing = await _ensureBackgroundSharing(store, prefs);
+  if (backfillSharing != null) {
     await RawBackfillRuntime.run(
       store: store,
       verify: () async => true,
       background: true,
+      sharing: backfillSharing,
     );
-    await ConsentCatchup(store).dispatch(
-      verify: () async =>
-          await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
-      manifest: () async => (await CommunityWiring.refreshManifest(store)).isOk,
-      collectAll: () async {
-        await StandaloneAuthService.reloadStatus();
-        final ctx = await store.activeContext();
-        if (ctx == null) return false;
-        final result = await SyncEngine.start(
-          fullSync: true,
-          preserveDataset: true,
-          catchupKey: ConsentCatchup.jobKey(ctx),
-          backgroundWorker: true,
-        );
-        return !result.failed && !result.busy && !result.cancelled;
-      },
-    );
-    // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
-    if ((task == communityPeriodicTaskName ||
-            task == communityRecoveryTaskName ||
-            task == uploadResumeTaskName) &&
-        await (recoveryCheck ?? recoveryDue)(store, now: now)) {
-      await run('recovery');
-    }
-    return true;
-  } catch (_) {
-    return false;
   }
+  // D206: 수집은 D206 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
+  // 재개)이 맡는다. 여기서 별도 전체 수집을 돌리면 같은 grant가 두 번
+  // 수집된다. 이어가기는 아래 'recovery' 트리거가 맡는다.
+  // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
+  if ((task == communityPeriodicTaskName ||
+          task == communityRecoveryTaskName ||
+          task == uploadResumeTaskName) &&
+      await (recoveryCheck ??
+              ((s, {now}) async {
+                final sharing = await _ensureBackgroundSharing(store, prefs);
+                if (sharing == null) return false;
+                return recoveryDue(s, now: now, sharing: sharing);
+              }))(store, now: now)) {
+    await run('recovery');
+  }
+  return true;
+}
+
+/// 백그라운드 실제 전송용 공유 service를 설치한다. 이미 있으면 그대로 쓴다.
+/// 미연동·판정 실패·서버 장애면 null — 호출자는 이번 작업을 다음 기회로 미룬다.
+/// (설치 2단계의 서버 판정은 로컬 사전 확인 뒤 [refreshGateHeadless] 본문이 한다.)
+Future<SharingStatusService?> _ensureBackgroundSharing(
+  CommunityStore store,
+  SharedPreferences prefs,
+) async {
+  final installed = SharingScope.service;
+  if (installed != null) return installed;
+  // 설치 함수는 판정 실패·서버 장애를 typed outcome(failed)으로 돌려준다. 그 밖의
+  // 예기치 못한 예외는 null(다음 기회)로 바꾸지 않고 위로 올린다.
+  final outcome = await installSharingScopeForBackground(
+    store: store,
+    requireFreshSharing: () => _backgroundGateState(store, prefs),
+  );
+  switch (outcome) {
+    case HeadlessSharingOutcome.installedActive:
+    case HeadlessSharingOutcome.installedInactive:
+      return SharingScope.service;
+    case HeadlessSharingOutcome.notSelected:
+    case HeadlessSharingOutcome.failed:
+      return null;
+  }
+}
+
+/// 설치 2단계에서 쓰는 headless 판정 → gate 모양. 서버를 물어도 될 때만
+/// 부른다(1단계 mayQuery를 통과했거나 선택 표시가 있다).
+Future<GateState> _backgroundGateState(
+  CommunityStore store,
+  SharedPreferences prefs,
+) async {
+  final headless = await refreshGateHeadless(
+    store,
+    prefs: prefs,
+    sharing: SharingScope.service ?? backgroundPrecheckSharing(store: store),
+  );
+  return switch (headless) {
+    HeadlessGate.ok => const GateState(state: 'ok', canEnter: true),
+    HeadlessGate.blocked => const GateState(
+      state: 'consent_required',
+      canEnter: false,
+    ),
+    HeadlessGate.needsForeground => const GateState(
+      state: 'verification_required',
+      canEnter: false,
+    ),
+    HeadlessGate.transient => const GateState(
+      state: 'cloud_unavailable',
+      canEnter: false,
+    ),
+  };
 }
 
 /// 백그라운드 isolate 용 초기화(신고 내역 다시 불러오기) 필요 판정 — main.dart `standaloneRebuild(...).required()` 와 같은
 /// 규칙을 ReportProvider 없이(아이디는 SharedPreferences 에서) 계산한다.
+///
+/// D217: 로컬 개인 확인·공유 상태·공유 대기 wake를 main.dart 공장과 같이 둔다.
+/// 백그라운드 isolate에는 전역 조립이 없을 수 있어 [sharing]이 없으면
+/// "미배선은 미완료"로 둔다(계약: missing wiring is not ready).
 Future<bool> headlessRebuildRequired(
   CommunityStore store,
   SharedPreferences prefs, {
   Future<PersonalDbFacts> Function()? personalDbFacts,
+  RebuildPersonalCheck? personalCheck,
+  SharingStatusService? sharing,
+  RebuildSharingWake? onSharingPending,
 }) {
   final id = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
   return CommunityRebuild(
@@ -586,9 +533,65 @@ Future<bool> headlessRebuildRequired(
     scopeGeneration: () => 0,
     sourceNamespace: () async => id.isEmpty ? '' : datasetKeyForOfficialId(id),
     gateFresh: () async => false,
+    personalCheck:
+        personalCheck ??
+        () => _headlessPersonalCheck(
+          id.isEmpty ? null : () => Future<String?>.value(id),
+        ),
+    sharing: sharing ?? SharingScope.service,
+    onSharingPending:
+        onSharingPending ??
+        (_) {
+          // 예약은 기다리지 않지만 실패는 버리지 않는다(P3-14): 원 오류를 진단에 남긴다.
+          // 공유 대기는 영속 기록이라 다음 주기 작업이 다시 깨운다.
+          unawaited(
+            Future<void>.sync(
+              () => const NativeWorkScheduler().registerOneOffTask(
+                'community-upload-wake-v3',
+                communityPeriodicTaskName,
+              ),
+            ).catchError((Object error) {
+              RuntimeDiagnostics.emit(
+                RuntimeDiagEvent.channel,
+                RuntimeDiagStage.error,
+                code: 'upload_wake_schedule_failed',
+                error: error,
+              );
+            }),
+          );
+        },
     personalDbPath: LocalDbService.getDbPath,
     personalDbFacts: personalDbFacts ?? LocalDbService.personalDbFacts,
   ).required();
+}
+
+/// D217 로컬 개인 확인(백그라운드 isolate 용). 서버 요청 0.
+Future<RebuildPersonalAccess> _headlessPersonalCheck(
+  Future<String?> Function()? officialAccountId,
+) async {
+  try {
+    final result = await checkPersonalAccess(
+      officialAccountId:
+          officialAccountId ??
+          () async {
+            final prefs = await SharedPreferences.getInstance();
+            final id = prefs.getString(AppPrefsKeys.standaloneUsername);
+            return (id == null || id.isEmpty) ? null : id;
+          },
+    );
+    return switch (result.status) {
+      PersonalAccessStatus.ok => RebuildPersonalAccess.ready,
+      PersonalAccessStatus.noOfficialAccount =>
+        RebuildPersonalAccess.loginRequired,
+      PersonalAccessStatus.ownerEmpty => RebuildPersonalAccess.ownerRequired,
+      PersonalAccessStatus.locked || PersonalAccessStatus.ownerQuarantined =>
+        RebuildPersonalAccess.locked,
+      PersonalAccessStatus.accountChangePending =>
+        RebuildPersonalAccess.scopeChanged,
+    };
+  } catch (_) {
+    return RebuildPersonalAccess.storageUnavailable;
+  }
 }
 
 /// Standalone 하루 1회 로그인 점검.

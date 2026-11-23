@@ -18,7 +18,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     root = await Directory.systemTemp.createTemp('c2-real-kill-');
     await databaseFactory.setDatabasesPath(root.path);
-    store = await CommunityStore.open(path: '${root.path}/community.db');
+    store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', path: '${root.path}/community.db');
   });
   tearDown(() async {
     DatabaseFiles.faultForTest = null;

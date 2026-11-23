@@ -28,7 +28,12 @@ const stagingB9RejectedEvent = 'staging-b9-rejected-schema-invalid';
 const stagingB9OtherDeadEvent = 'staging-b9-control-other-dead-letter';
 const stagingB9PendingEvent = 'staging-b9-control-pending';
 
-Future<void> seedStagingFixture() async {
+/// [openStore] opens the community store the app uses. The app passes [CommunityStore.open] (its creation
+/// scope root comes from the platform); a host test passes the same open with its explicit scope root — the
+/// root is never guessed on a host (CreationScopeRoots: rootUnavailable outside Android).
+Future<void> seedStagingFixture({
+  required Future<CommunityStore> Function() openStore,
+}) async {
   if (!isStagingBuild) throw StateError('staging_flavor_required');
   final prefs = await SharedPreferences.getInstance();
   await prefs.setString(AppPrefsKeys.appMode, 'standalone');
@@ -76,7 +81,7 @@ Future<void> seedStagingFixture() async {
           rawRows.length != reports.length)) {
     throw StateError('staging_fixture_incomplete');
   }
-  final store = await CommunityStore.open();
+  final store = await openStore();
   final dataset = await store.localDatasetId();
   final namespace = datasetKeyForOfficialId('staging-fixture');
   final scopeArgs = [communityRebuildRequiredVersion, dataset, namespace];

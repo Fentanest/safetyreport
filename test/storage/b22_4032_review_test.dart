@@ -16,6 +16,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
 import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
+import 'package:sqflite_common_ffi/src/sqflite_ffi_impl.dart'
+    show SqfliteFfiMethodCallHandler;
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -156,14 +158,19 @@ Future<void> _deadEngine(List<Object> a) async {
 SqfliteIsolate _helper(String owner) =>
     SqfliteIsolate(sendPort: OrphanDbRecovery.lookupHelper(owner)!);
 
+/// Until the owner's raw workers are no longer running. A helper ends only after its running workers closed
+/// themselves or exited (`srRawQuiesceAll`), so a helper that is gone means the same. Not a time budget: the
+/// old 100 polls x 100 ms crashed on `lookupHelper(owner)!` when the helper ended between two polls under load
+/// (same cause and fix as b22_raw_worker_test 146ad0dc). A worker that never ends fails by the test timeout.
 Future<void> _untilIdle(String owner) async {
-  for (var i = 0; i < 100; i++) {
+  while (true) {
+    final port = OrphanDbRecovery.lookupHelper(owner);
+    if (port == null) return;
     final s =
-        await _helper(owner).handle(const FfiMethodCall('srRawStats')) as Map;
+        await SqfliteIsolate(sendPort: port).handle(const FfiMethodCall('srRawStats')) as Map;
     if (s['running'] == 0) return;
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
-  fail('worker did not finish');
 }
 
 void main() {
@@ -368,42 +375,27 @@ void main() {
   test(
     'review stop arriving while spawn is pending still stops its worker',
     () async {
-      final owner = 'review-start-stop';
-      final d = await _engine(path, owner, start: false);
-      final h = _helper(owner);
-      final run = h
-          .handle(
-            FfiMethodCall('srRawStart', {
-              'workerId': d.workerId,
-              'path': path,
-              'entry': _slowRawEntry,
-              'args': [path, 60000],
-            }),
-          )
-          .catchError((_) => null);
-      Object? first;
+      final unexpectedEntry = File('${root.path}/unexpected-raw-entry');
+      final result = ReceivePort(), exit = ReceivePort();
       try {
-        first = await h
-            .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
-            .timeout(const Duration(seconds: 10));
-      } catch (e) {
-        first = '$e';
+        await Isolate.spawn(
+          _stopWhileSpawnIsPending,
+          (path, unexpectedEntry.path, result.sendPort),
+          onExit: exit.sendPort,
+        );
+        final reply = await result.first.timeout(const Duration(seconds: 10));
+        await exit.first.timeout(const Duration(seconds: 10));
+        expect((reply as Map)['error'], isNull);
+        expect(reply['accepted'], {'records': 1, 'running': 1});
+        expect(reply['stop'], 'exited');
+        expect(reply['start'], contains('sr_raw_exited'));
+        expect(reply['retired'], {'records': 0, 'running': 0});
+        expect(unexpectedEntry.existsSync(), isFalse);
+        expect(_fds(path), isEmpty);
+      } finally {
+        result.close();
+        exit.close();
       }
-      print(
-        'REVIEW startup stop first=$first stats=${await h.handle(const FfiMethodCall("srRawStats"))} fd=${_fds(path).length}',
-      );
-      // Cleanup also detects the difference between a lost stop and a genuinely blocked native call.
-      await h
-          .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
-          .timeout(const Duration(seconds: 10));
-      await run;
-      expect(
-        first,
-        'exited',
-        reason:
-            'a stop after start acceptance must not lose its kill while Isolate.spawn is awaited',
-      );
-      expect(_fds(path), isEmpty);
     },
   );
 
@@ -600,6 +592,58 @@ void main() {
       }
     },
   );
+}
+
+Future<void> _stopWhileSpawnIsPending(
+  (String, String, SendPort) args,
+) async {
+  final (path, unexpectedEntry, reply) = args;
+  try {
+    sqfliteFfiInit();
+    final worker = await const FfiMethodCall('srRawRegister').handleImpl() as Map;
+    final spec = {'workerId': worker['workerId']};
+    // Dispatch both through the real helper handler in one isolate turn.
+    // srRawStart runs up to its await of Isolate.spawn before stop runs.
+    final start = FfiMethodCall('srRawStart', {
+      ...spec,
+      'path': path,
+      'entry': _recordUnexpectedWorkerEntry,
+      'args': (path, unexpectedEntry),
+    }).handleImpl().then<String>(
+      (_) => 'returned',
+      onError: (Object error) => error.toString(),
+    );
+    final accepted = const FfiMethodCall('srRawStats').handleImpl();
+    final stop = FfiMethodCall('srRawStop', spec).handleImpl();
+    final acceptedValue = await accepted;
+    final stopped = await stop;
+    final started = await start;
+    await FfiMethodCall('srRawForget', spec).handleImpl();
+    final retired = await const FfiMethodCall('srRawStats').handleImpl();
+    Isolate.exit(reply, {
+      'accepted': acceptedValue,
+      'stop': stopped,
+      'start': started,
+      'retired': retired,
+    });
+  } catch (error, stack) {
+    Isolate.exit(reply, {'error': '$error\n$stack'});
+  }
+}
+
+Map<String, Object?> _recordUnexpectedWorkerEntry(Object? argument) {
+  final (path, marker) = argument as (String, String);
+  File(marker).writeAsStringSync('entered');
+  final db = sqlite.sqlite3.open(path, mode: sqlite.OpenMode.readOnly);
+  try {
+    final count = db.select('SELECT COUNT(*) AS n FROM sync_meta').single['n'];
+    return {
+      'rows': [{'n': count}],
+      'closed': true,
+    };
+  } finally {
+    db.close();
+  }
 }
 
 /// A live engine: its own helper (registered), three managed lookups, the same three unmanaged; closes and ends.

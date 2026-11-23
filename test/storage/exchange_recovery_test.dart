@@ -16,7 +16,7 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     root = await Directory.systemTemp.createTemp('sr_exchange_recovery_');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${root.path}/community.db'}.scope', 
       path: '${root.path}/community.db',
       factory: databaseFactoryFfi,
     );

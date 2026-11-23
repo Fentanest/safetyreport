@@ -19,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'raw_backfill_review_test.dart' show seed;
+import 'optlink_sharing_fake.dart';
 import 'uploader_test.dart' as u;
 
 void main() {
@@ -26,6 +27,7 @@ void main() {
   late Directory dbDir;
   late CommunityStore store;
   late Map<String, Object?> ctx;
+  late String localId;
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -63,6 +65,7 @@ void main() {
     await deleteDatabase(await LocalDbService.getDbPath());
     store = await u.openStore();
     ctx = (await store.activeContext())!;
+    localId = await store.localDatasetId();
     await markV2Ready();
     RawBackfillRuntimeBackend.totalCountForTest = null;
     StandaloneApiService.listForTest = null;
@@ -86,6 +89,17 @@ void main() {
     slice: slice,
     background: background,
     projectNamespaceOverride: u.kNs,
+    sharing: FakeBackfillSharing(
+      active: true,
+      mayQuery: true,
+      origin: originFor(
+        grant: ctx['consent_grant_id'] as String,
+        owner: 'owner-1',
+        contributor: ctx['contributor_fingerprint'] as String?,
+        dataset: ctx['dataset_key'] as String,
+        local: localId,
+      ),
+    ),
   );
 
   final failures = <String, Object Function()>{
@@ -131,7 +145,7 @@ void main() {
       'iPhone ${entry.key} while reading the rating is not remembered as "unavailable"',
       () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        await seed('R1');
+        await seed('R1', store);
         var asked = 0;
         RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
           asked++;
@@ -169,7 +183,7 @@ void main() {
     'Android: a failed rating lookup is still remembered as before',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      await seed('R1');
+      await seed('R1', store);
       var asked = 0;
       RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
         asked++;
@@ -186,7 +200,7 @@ void main() {
     'iOS runtime propagates pending before any unavailable marker or event',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      await seed('R1');
+      await seed('R1', store);
       final pending = OfficialIosIdentityPending();
       RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
           throw pending;
@@ -213,7 +227,7 @@ void main() {
     'iOS runtime item failure stores its kind and still permits the raw event',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      await seed('R1');
+      await seed('R1', store);
       const failure = OfficialIosTransportException('buffer_limit');
       RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
           throw failure;

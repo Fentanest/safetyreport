@@ -11,9 +11,14 @@ class CommunityUploadScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('신고 공유')),
-    body: const SingleChildScrollView(
-      padding: EdgeInsets.all(16),
-      child: Column(children: [AttestationIssueNotice(), CommunityUploadPanelHost()]),
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          const AttestationIssueNotice(),
+          CommunityUploadPanelHost(sharing: UploadPanelSharing.installed()),
+        ],
+      ),
     ),
   );
 }

@@ -1,10 +1,13 @@
 name: Play test build and upload (manual)
 
-# 2026-10-13 사용자 결정(재개정): 이 파일은 **alpha 전용 수동 실행**이다. push(main) 트리거를 없앴다 —
+# 2026-10-13 사용자 결정(재개정): 이 파일은 **테스트 트랙 전용 수동 실행**이다. push(main) 트리거를 없앴다 —
 # main 에 push 해도 이 워크플로는 아무것도 하지 않는다(정식 릴리즈는 `.github/workflows/production.yml`).
 # workflow_dispatch 로만 실행한다: verify → next-version-code(Play 최대 versionCode+1) →
-#   build-aab(AAB만, SKIP_APK_BUILD=1, artifact 1일) → play-upload(Play 비공개 테스트 alpha 트랙).
-#   기본은 기존 alpha. D14 추가 승인: profile=staging-internal만 격리 staging 빌드와 internal 트랙을 선택한다.
+#   build-aab(AAB만, SKIP_APK_BUILD=1, artifact 1일) → play-upload(Play 테스트 트랙).
+#   기본은 기존 alpha. alpha_to_internal을 켜면 같은 운영 서버용 빌드를 internal 트랙에 올린다.
+#   D14 추가 승인: profile=staging-internal은 격리 staging 빌드와 internal 트랙을 선택한다.
+#   D291 추가: profile=preview-internal은 출시와 같은 코드(운영 flavor·lib/main.dart·실제 안전신문고 로그인·운영 저장소 경로)에
+#   커뮤니티 서버만 staging 인 빌드를 internal 트랙에 올린다(허용 브랜치·versionName: tool/preview_internal_policy.json).
 #   태그·GitHub Release 는 이 파일에서 만들지 않는다
 #   (`production.yml` 이 정식 릴리즈에서 빌드·Play production 업로드·노트 확정·태그·Release 를 전부 한다).
 #   versionCode 는 VERSION 파일의 `+N` 이 아니라 **Play 에 이미 올라간 최대 versionCode + 1** 로 만든다
@@ -21,15 +24,31 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'alpha=기존 정식 서버, staging-internal=합성 자료/격리 로그인·내부 테스트'
+        description: 'alpha=기존 정식 서버, staging-internal=합성 자료/격리 로그인·내부 테스트, preview-internal=출시 코드+staging 서버·내부 테스트'
         type: choice
-        options: [alpha, staging-internal]
+        options: [alpha, staging-internal, preview-internal]
         default: alpha
         required: true
+      alpha_to_internal:
+        description: 'alpha만 선택 가능: 운영 서버용 빌드를 Play 내부 테스트 트랙에 올림'
+        type: boolean
+        default: false
+      unverified_test_build:
+        description: 'alpha 기기 시험용: 검증 생략 및 Play 릴리스 이름에 unverified 표시'
+        type: boolean
+        default: false
       reuse_run_id:
         description: '승인된 staging AAB 재사용: 원본 CI run ID (일반 빌드는 비움)'
         type: string
         default: ''
+      verified_run_id:
+        description: '같은 커밋에서 성공한 verify.yml 수동 실행 ID (선택)'
+        type: string
+        default: ''
+      verify_reuse_only:
+        description: 'verify 실행 재사용만 검증 (Play 작업 없음)'
+        type: boolean
+        default: false
       reuse_version_code:
         description: '원본 CI metadata의 versionCode (재사용 때만, 새 번호 지정 아님)'
         type: string
@@ -51,24 +70,67 @@ on:
 # 주의: GitHub concurrency 는 group 당 실행 1개 + 대기 1개만 둔다. 대기 중에 같은 group 실행을 또 넣으면 앞의 대기 실행은
 # 취소된다(versionCode 중복은 생기지 않는다) — 취소됐으면 다시 실행한다.
 concurrency:
-  group: mobile-play-version-code
+  group: ${{ inputs.verify_reuse_only && format('verify-reuse-check-{0}', github.run_id) || 'mobile-play-version-code' }}
   cancel-in-progress: false
 
 jobs:
+  reject-invalid-profile:
+    if: >-
+      (inputs.alpha_to_internal && inputs.profile != 'alpha') ||
+      (inputs.unverified_test_build && (inputs.profile != 'alpha' || inputs.reuse_run_id != '' ||
+        inputs.verified_run_id != '' || inputs.verify_reuse_only))
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Reject invalid Play test build inputs
+        env:
+          UNVERIFIED_TEST_BUILD: ${{ inputs.unverified_test_build }}
+        run: |
+          if [[ "$UNVERIFIED_TEST_BUILD" == true ]]; then
+            echo "::error::unverified_test_build requires profile=alpha and cannot be combined with reuse_run_id, verified_run_id, or verify_reuse_only."
+          else
+            echo "::error::alpha_to_internal requires profile=alpha."
+          fi
+          exit 1
+
   verify:
-    if: inputs.reuse_run_id == ''
+    if: inputs.reuse_run_id == '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !(inputs.alpha_to_internal && inputs.profile != 'alpha') && !inputs.unverified_test_build
     uses: ./.github/workflows/verify.yml
     with:
       staging_contracts: ${{ inputs.profile == 'staging-internal' }}
     permissions:
       contents: read
 
+  validate-verify-reuse:
+    if: (inputs.verified_run_id != '' || inputs.verify_reuse_only) && !(inputs.alpha_to_internal && inputs.profile != 'alpha') && !inputs.unverified_test_build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate the completed verify run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+          BUILD_PROFILE: ${{ inputs.profile }}
+        run: python3 tool/verify_run_reuse.py
+
   # ────────────────────────────────────────────────────────────────
-  # AAB 만 빌드한다(APK 없음). play-upload 가 alpha 트랙에 올린다. 태그·Release 없음.
+  # AAB 만 빌드한다(APK 없음). play-upload 가 지정된 테스트 트랙에 올린다. 태그·Release 없음.
   # ────────────────────────────────────────────────────────────────
   # Play 에 이미 있는 최대 versionCode(번들·APK 전부)를 읽어 +1 한다. 비밀값은 environment: play 의 이 job 에만 간다.
   next-version-code:
-    if: inputs.reuse_run_id == ''
+    needs: [verify, validate-verify-reuse]
+    if: >-
+      ${{ !cancelled() && !inputs.verify_reuse_only && inputs.reuse_run_id == '' &&
+          ((!inputs.unverified_test_build &&
+            (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success')) ||
+           (inputs.unverified_test_build && inputs.profile == 'alpha' && inputs.verified_run_id == '' &&
+            needs.verify.result == 'skipped' && needs.validate-verify-reuse.result == 'skipped')) }}
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -123,7 +185,14 @@ jobs:
         PY
 
   build-aab:
-    needs: [verify, next-version-code]
+    needs: [verify, validate-verify-reuse, next-version-code]
+    if: >-
+      ${{ !cancelled() && !inputs.verify_reuse_only && needs.next-version-code.result == 'success' &&
+          ((!inputs.unverified_test_build &&
+            (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success')) ||
+           (inputs.unverified_test_build && inputs.profile == 'alpha' &&
+            inputs.reuse_run_id == '' && inputs.verified_run_id == '' &&
+            needs.verify.result == 'skipped' && needs.validate-verify-reuse.result == 'skipped')) }}
     runs-on: [self-hosted, Linux, X64, 235]
     permissions:
       contents: read
@@ -148,7 +217,10 @@ jobs:
         BUILD_PROFILE: ${{ inputs.profile }}
       run: |
         BUILD_NAME=$(cut -d'+' -f1 VERSION | tr -d '[:space:]')
-        if [[ "$BUILD_PROFILE" == staging-internal ]]; then BUILD_NAME=2.7.0; fi
+        # staging-internal versionName: tool/staging_internal_policy.json (one definition with the upload branch).
+        if [[ "$BUILD_PROFILE" == staging-internal ]]; then BUILD_NAME=$(python3 tool/staging_internal_policy.py --version-name); fi
+        # preview-internal versionName: tool/preview_internal_policy.json (one definition with the upload branch).
+        if [[ "$BUILD_PROFILE" == preview-internal ]]; then BUILD_NAME=$(python3 tool/staging_internal_policy.py --profile preview-internal --version-name); fi
         if [ -z "$BUILD_NAME" ]; then
           echo "::error::VERSION 파일에서 버전 이름을 읽을 수 없습니다."
           exit 1
@@ -169,30 +241,45 @@ jobs:
       env:
         FLUTTER_BIN: ${{ vars.FLUTTER_BIN || 'flutter' }}
         CHECK_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        KAKAO_NATIVE_APP_KEY: ${{ vars.KAKAO_NATIVE_APP_KEY }}
       run: |
         source ./build_android_common.sh
         resolve_pinned_flutter "$PWD"
         python3 tool/test_recover_staging_internal.py
+        # The staging auth tests run on the real Kotlin control host built from this checkout (same as verify).
+        bash tool/build_native_control_hosts.sh v2
+        export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
         "$FLUTTER_BIN" test --flavor staging test/staging
         test ! -f android/key.properties
-        ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$CHECK_VERSION_CODE"
+        test -n "$KAKAO_NATIVE_APP_KEY"
+        ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name "$(python3 tool/staging_internal_policy.py --version-name)" --build-number "$CHECK_VERSION_CODE" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY"
         python3 tool/check_staging_artifacts.py --production build/app/outputs/flutter-apk/app-release.apk
         # Flutter packaging creates the ignored Gradle wrapper on a fresh checkout.
         SR_STAGING_BUILD=1 bash android/gradlew -p android :app:testStagingDebugUnitTest --tests '*StagingStorageContextTest'
 
+    # preview-internal: the upload and profile guards (offline) before building anything.
+    - name: Check preview internal profile guards
+      if: inputs.profile == 'preview-internal'
+      run: |
+        python3 tool/staging_internal_policy.py --profile preview-internal --check-ref "$GITHUB_REF"
+        python3 tool/test_recover_staging_internal.py
+        python3 tool/test_build_profiles.py
+
     - name: Build AAB with pinned Flutter CLI
       env:
-        COMMUNITY_SUPABASE_URL: ${{ inputs.profile == 'staging-internal' && 'https://v3-staging.worklazy.net' || vars.LOCAL_SUPABASE_URL }}
-        COMMUNITY_SUPABASE_PUBLISHABLE_KEY: ${{ inputs.profile == 'staging-internal' && vars.STAGING_SUPABASE_PUBLISHABLE_KEY || vars.LOCAL_SUPABASE_PUBLISHABLE_KEY }}
+        COMMUNITY_SUPABASE_URL: ${{ (inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && 'https://v3-staging.worklazy.net' || vars.LOCAL_SUPABASE_URL }}
+        COMMUNITY_SUPABASE_PUBLISHABLE_KEY: ${{ (inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && vars.STAGING_SUPABASE_PUBLISHABLE_KEY || vars.LOCAL_SUPABASE_PUBLISHABLE_KEY }}
         STAGING_PUBLIC_KEY: ${{ vars.STAGING_SUPABASE_PUBLISHABLE_KEY }}
-        ANDROID_BUILD_PROFILE: ${{ inputs.profile == 'staging-internal' && 'staging' || 'production' }}
+        SR_PRODUCTION_COMMUNITY_URL: ${{ inputs.profile == 'preview-internal' && vars.LOCAL_SUPABASE_URL || '' }}
+        ANDROID_BUILD_PROFILE: ${{ inputs.profile == 'staging-internal' && 'staging' || inputs.profile == 'preview-internal' && 'preview' || 'production' }}
         PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ vars.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
+        KAKAO_NATIVE_APP_KEY: ${{ vars.KAKAO_NATIVE_APP_KEY }}
         ANDROID_VERSION_NAME: ${{ steps.version.outputs.build_name }}
         FLUTTER_BIN: ${{ vars.FLUTTER_BIN || 'flutter' }}
         ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         SKIP_APK_BUILD: '1'
       run: |
-        if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then
+        if [[ "$ANDROID_BUILD_PROFILE" == staging || "$ANDROID_BUILD_PROFILE" == preview ]]; then
           export COMMUNITY_SUPABASE_PUBLISHABLE_KEY="$STAGING_PUBLIC_KEY"
           test -n "$COMMUNITY_SUPABASE_PUBLISHABLE_KEY"
         fi
@@ -226,6 +313,8 @@ jobs:
   # 새로(Play 최대+1) 만들어지므로, 같은 태그가 있어 건너뛰는 조건은 없다 — 매 실행이 올린다.
   play-upload:
     needs: build-aab
+    # The direct and reuse paths each skip one upstream verification job.
+    if: ${{ !cancelled() && !inputs.verify_reuse_only && needs.build-aab.result == 'success' }}
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -237,6 +326,19 @@ jobs:
       uses: actions/checkout@v6
       with:
         ref: ${{ github.sha }}
+
+    # staging-internal goes to the Play internal track only from a branch listed in tool/staging_internal_policy.json.
+    # Any other branch stops HERE with that sentence, before any upload step (no later "file missing" failure).
+    - name: Check staging internal upload branch
+      id: staging_policy
+      if: inputs.profile == 'staging-internal'
+      run: python3 tool/staging_internal_policy.py --check-ref "$GITHUB_REF"
+
+    # preview-internal: the same guard from its own policy file (tool/preview_internal_policy.json).
+    - name: Check preview internal upload branch
+      id: preview_policy
+      if: inputs.profile == 'preview-internal'
+      run: python3 tool/staging_internal_policy.py --profile preview-internal --check-ref "$GITHUB_REF"
 
     - name: Set up Node.js
       uses: actions/setup-node@v6
@@ -294,19 +396,24 @@ jobs:
     # 같은 versionCode 가 이미 Play 에 있으면 Google Play Developer API 가 그대로 오류를 내고,
     # 이 action 도 그 오류로 실패한다 — 메시지를 가리거나 삼키지 않는다(continue-on-error 없음).
     - name: Upload to selected test track
-      if: inputs.profile != 'staging-internal'
+      if: inputs.profile == 'alpha'
       uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
       with:
         serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         packageName: com.fentanest.mysafetyreport
         releaseFiles: ${{ steps.paths.outputs.aab }}
-        track: alpha
+        track: ${{ inputs.alpha_to_internal && 'internal' || 'alpha' }}
+        releaseName: >-
+          ${{ (inputs.alpha_to_internal || inputs.unverified_test_build) &&
+              format('{0} ({1}){2}{3}', needs.build-aab.outputs.build_name, needs.build-aab.outputs.version_code,
+                inputs.alpha_to_internal && ' prod-server' || '',
+                inputs.unverified_test_build && ' unverified' || '') || '' }}
         status: completed
         mappingFile: ${{ steps.paths.outputs.mapping }}
         whatsNewDirectory: whatsnew
 
     - name: Commit verified staging AAB to internal with guarded tracks
-      if: inputs.profile == 'staging-internal' && github.ref == 'refs/heads/feat/2.7.0'
+      if: inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       env:
         SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         GH_TOKEN: ${{ github.token }}
@@ -318,8 +425,21 @@ jobs:
         REVIEW_ARGS=()
         if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
         python3 tool/recover_staging_internal.py --directory artifacts/mapping --aab "${{ steps.paths.outputs.aab }}" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
+    - name: Commit verified preview AAB to internal with guarded tracks
+      if: inputs.profile == 'preview-internal' && steps.preview_policy.outcome == 'success'
+      env:
+        SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        GH_TOKEN: ${{ github.token }}
+        SOURCE_RUN: ${{ github.run_id }}
+        SOURCE_CODE: ${{ needs.build-aab.outputs.version_code }}
+        AUTOMATIC_INTERNAL_COMMIT: ${{ inputs.automatic_internal_commit }}
+      run: |
+        pip install --quiet google-auth requests
+        REVIEW_ARGS=()
+        if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
+        python3 tool/recover_staging_internal.py --profile preview-internal --directory artifacts/mapping --aab "${{ steps.paths.outputs.aab }}" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
     - name: Preserve internal track and lifecycle comparison
-      if: always() && inputs.profile == 'staging-internal'
+      if: always() && inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       uses: actions/upload-artifact@v7
       with:
         name: internal-${{ needs.build-aab.outputs.version_code }}-result
@@ -327,10 +447,27 @@ jobs:
         if-no-files-found: error
         retention-days: 1
     - name: Summarize internal recovery result
-      if: always() && inputs.profile == 'staging-internal'
+      if: always() && inputs.profile == 'staging-internal' && steps.staging_policy.outcome == 'success'
       run: |
         if [ -f internal-recovery-result.json ]; then
           echo "### internal recovery result" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat internal-recovery-result.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Preserve preview internal track and lifecycle comparison
+      if: always() && inputs.profile == 'preview-internal' && steps.preview_policy.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: internal-${{ needs.build-aab.outputs.version_code }}-result
+        path: internal-recovery-result.json
+        if-no-files-found: error
+        retention-days: 1
+    - name: Summarize preview internal result
+      if: always() && inputs.profile == 'preview-internal' && steps.preview_policy.outcome == 'success'
+      run: |
+        if [ -f internal-recovery-result.json ]; then
+          echo "### preview internal result" >> "$GITHUB_STEP_SUMMARY"
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           cat internal-recovery-result.json >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -341,7 +478,7 @@ jobs:
   # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
   cleanup-artifacts:
     needs: play-upload
-    if: needs.play-upload.result == 'success'
+    if: ${{ !cancelled() && needs.play-upload.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -362,7 +499,7 @@ jobs:
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
 
   recover-internal:
-    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && github.ref == 'refs/heads/feat/2.7.0'
+    if: (inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && inputs.reuse_run_id != '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !inputs.alpha_to_internal && !inputs.unverified_test_build
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -370,6 +507,12 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v6
+      # Same single policy as play-upload: listed branches only, and the versionName of the reused artifact.
+      - name: Check staging internal upload branch
+        id: staging_policy
+        run: |
+          python3 tool/staging_internal_policy.py --profile "${{ inputs.profile }}" --check-ref "$GITHUB_REF"
+          echo "version_name=$(python3 tool/staging_internal_policy.py --profile "${{ inputs.profile }}" --version-name)" >> "$GITHUB_OUTPUT"
       - name: Validate artifact selectors
         env:
           SOURCE_RUN: ${{ inputs.reuse_run_id }}
@@ -380,13 +523,13 @@ jobs:
         with:
           run-id: ${{ inputs.reuse_run_id }}
           github-token: ${{ github.token }}
-          pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-*-mapping
+          pattern: mysafetyreport-${{ steps.staging_policy.outputs.version_name }}+${{ inputs.reuse_version_code }}-*-mapping
           path: reuse-artifact
       - uses: actions/download-artifact@v5
         with:
           run-id: ${{ inputs.reuse_run_id }}
           github-token: ${{ github.token }}
-          pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-aab
+          pattern: mysafetyreport-${{ steps.staging_policy.outputs.version_name }}+${{ inputs.reuse_version_code }}-aab
           path: reuse-aab
       - name: Commit original signed AAB to internal without review submission
         env:
@@ -401,7 +544,9 @@ jobs:
           if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
           AAB_PATH=$(find reuse-aab -type f -name '*.aab' | head -n1)
           test -n "$AAB_PATH"
-          python3 tool/recover_staging_internal.py --directory reuse-artifact --aab "$AAB_PATH" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
+          PROFILE_ARGS=()
+          if [[ "${{ inputs.profile }}" == preview-internal ]]; then PROFILE_ARGS+=(--profile preview-internal --upload-mapping); fi
+          python3 tool/recover_staging_internal.py "${PROFILE_ARGS[@]}" --directory reuse-artifact --aab "$AAB_PATH" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
       - name: Preserve read-only API result
         if: always()
         uses: actions/upload-artifact@v7

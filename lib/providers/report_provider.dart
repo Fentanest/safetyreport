@@ -16,10 +16,15 @@ import '../models/app_theme_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
 import '../community/upload_hooks.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../community/rebuild/community_rebuild.dart' show CommunityRebuildGuard;
+import '../community/gate/community_account_client.dart';
 import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
+import '../community/community_wiring.dart';
+import '../community/auth/auth_commit_fence.dart';
 import '../services/db_optimize.dart';
 import '../services/db_failure.dart';
 import '../services/sync_operation_admission.dart';
@@ -1205,19 +1210,41 @@ class ReportProvider with ChangeNotifier {
           unawaited(PermissionService.startWsService());
         }
       }
-      // 업로드·자정 작업은 Standalone writer(데모 제외)만. Client·데모는 등록된 작업을 해제한다.
-      if (_appMode == AppMode.standalone && !_isStandaloneDemo) {
-        await CommunityUploadHooks.registerBackgroundJobsNow();
-        await CommunityUploadHooks.catchUpNow('gate-passed');
-        // fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만.
-        // Client 는 PC 서버가 올리므로 여기서 부르지 않는다.
-        unawaited(CommunityUploadHooks.resendFineEstimateNow());
-      } else {
-        await CommunityUploadHooks.cancelBackgroundJobsNow();
-      }
+      await startSharingWork();
     } catch (e) {
       _errorMessage = '앱을 시작하지 못했어요: $e';
       notifyListeners();
+    }
+  }
+
+  /// 공유 작업 시작: 업로드·자정 작업 예약, 따라잡기, 과태료 추정 재전송. 게이트 통과와 공유 카드의
+  /// 앱 안 회복(시작 때 공용 저장소를 열지 못했던 경우)이 같은 함수를 쓴다.
+  ///
+  /// 업로드·자정 작업은 공유가 실제로 동작할 때만 시작한다(선택 + 서버 허용).
+  /// 미선택·철회 뒤에는 예약하지 않는다. 개인 시작은 공유와 무관하게 돈다.
+  /// 공유 판정을 읽지 못하면(로컬 기록 읽기 실패) 개인 시작 오류로 바꾸지 않는다:
+  /// 모름은 비활성이 아니므로(D225) 예약을 켜지도 끄지도 않고 원 오류를 진단에 남긴다.
+  Future<void> startSharingWork() async {
+    final bool sharingActive;
+    try {
+      sharingActive = await SharingScope.isSharingActive();
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_status_unknown',
+        error: error,
+      );
+      return;
+    }
+    if (sharingActive) {
+      await CommunityUploadHooks.registerBackgroundJobsNow();
+      await CommunityUploadHooks.catchUpNow('gate-passed');
+      // fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만.
+      // Client 는 PC 서버가 올리므로 여기서 부르지 않는다.
+      unawaited(CommunityUploadHooks.resendFineEstimateNow());
+    } else {
+      await CommunityUploadHooks.cancelBackgroundJobsNow();
     }
   }
 
@@ -1264,7 +1291,10 @@ class ReportProvider with ChangeNotifier {
       await drainAndRefreshHook!();
       return;
     }
-    await StandaloneAutoSyncService.drainIfPending();
+    // 수집 판정은 이 isolate의 공유 판정 서비스(D235). 연동한 폰의 자동 수집도 공유 관측을 만든다.
+    await StandaloneAutoSyncService.drainIfPending(
+      sharing: await collectionCaptureJudge(),
+    );
     if (_appMode == AppMode.standalone) await refreshAll();
   }
 
@@ -1304,23 +1334,29 @@ class ReportProvider with ChangeNotifier {
         _appMode == AppMode.standalone && !_isStandaloneDemo;
     // 보류 starter 는 미리 등록한다 — 앱 재시작 뒤(정적 상태 초기화)에도 기동 경로에서
     // 영속 보류를 꺼내 시작할 수 있게(서버 maybe_start 의 재시작 복구와 같음).
-    DbOptimize.manualStarter ??= SyncEngine.runDeferredManual;
-    DbOptimize.drainStarter ??= StandaloneAutoSyncService.runDeferredDrain;
+    DbOptimize.manualStarter ??= () async =>
+        SyncEngine.runDeferredManual(sharing: await collectionCaptureJudge());
+    DbOptimize.drainStarter ??= () async =>
+        StandaloneAutoSyncService.runDeferredDrain(
+          sharing: await collectionCaptureJudge(),
+        );
     if (!_dbOptimizeWired) {
       _dbOptimizeWired = true;
       DbOptimize.addAfterFinishHook(() async {
         await refreshAll();
       });
     }
-    unawaited(
-      DbOptimize.maybeStart(
+    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    unawaited(() async {
+      await DbOptimize.maybeStart(
+        sharing: await collectionCaptureJudge(),
         isSyncing: () =>
             SyncEngine.isRunning || StandaloneAutoSyncService.isRunning,
         rebuildPending: () async => SyncEngine.rebuildBlocks != null
             ? await SyncEngine.rebuildBlocks!()
             : false,
-      ),
-    );
+      );
+    }());
   }
 
   Future<void> setConfig(String url, String key) async {
@@ -1412,11 +1448,36 @@ class ReportProvider with ChangeNotifier {
         targetUsername: candidate,
         allowCompletedRecovery: localReset,
         requestRestart: _accountRestartPending,
-        remoteResetRequired: () async =>
-            await officialAccountNeedsReset?.call(username) ?? false,
+        // 원격(서버 연결) 해제는 개인 변경과 분리한다. 206에 닿지 못해도 개인
+        // 계정 변경은 진행하고, 남는 서버 연결은 공유 설정 때 1:1 규칙으로 다룬다.
+        // 서버가 분명히 "해제 필요"라고 한 때만 여기서 해제한다.
+        remoteResetRequired: () async {
+          try {
+            return await officialAccountNeedsReset?.call(username) ?? false;
+          } on CommunityAccountError catch (e) {
+            if (e.serviceUnavailable) return false;
+            rethrow;
+          }
+        },
         checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,
+        // 공유 판정용 scopeReader: OWNER 공용 로컬 증거 + 엄격 세션 읽기.
+        // 조립 없이는 진입 게이트의 거절 문구로 닫는다(조용히 통과 금지).
+        // AuthFenceWait를 그대로 두지 않는 이유: 계정 변경 호출부는 거절을
+        // ForeignDatabaseException 문구로 보여 주기로 돼 있다.
+        scopeReader: (store) {
+          try {
+            return CommunityWiring.sharedScopeReaderFor(
+              store,
+              readLocal: LocalDbService.readLocalSharedEvidence,
+            );
+          } on AuthFenceWait {
+            throw ForeignDatabaseException(
+              '공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+            );
+          }
+        },
       );
       if (localReset) {
         await StandaloneAuthService.clearOtherAccountSession(username);
@@ -2082,7 +2143,11 @@ class ReportProvider with ChangeNotifier {
       await fetchWatchlistNumbers();
       // 업데이트 뒤 한 번 훑기: 촬영 시각을 아직 못 읽은 주정차 사진(6개월 이내). 대상이 없으면 바로 끝난다.
       if (!_isStandaloneDemo) {
-        unawaited(MaintenanceService.startPhotoBackfill());
+        unawaited(
+          MaintenanceService.startPhotoBackfill(
+            share: PhotoShareGate.of(SharingScope.service),
+          ),
+        );
       }
     } else {
       await Future.wait([

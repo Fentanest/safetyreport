@@ -2,6 +2,8 @@ import '../services/performance_trace.dart';
 
 import 'package:flutter/material.dart';
 import '../widgets/writer_reconnect_notice.dart';
+import '../widgets/kakao_unlink_notice.dart';
+import '../widgets/sharing_recovery_notice.dart';
 import '../utils/report_display_text.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -102,6 +104,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       body: Column(
         children: [
           const WriterReconnectNotice(),
+          const SharingRecoveryNotice(),
+          const KakaoUnlinkNotice(),
           Expanded(
             child: RefreshIndicator(
               onRefresh: provider.refreshSummaryAndRecentAnswers,

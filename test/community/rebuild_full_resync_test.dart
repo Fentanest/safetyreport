@@ -14,7 +14,7 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('full_resync_');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -26,6 +26,7 @@ void main() {
 
   CommunityRebuild rebuild({String account = namespace}) {
     final result = CommunityRebuild(
+      personalCheck: () async => RebuildPersonalAccess.ready,
       store: store,
       localDatasetId: store.localDatasetId,
       sourceNamespace: () async => account,
@@ -83,7 +84,7 @@ void main() {
             expect(await currentRows(), isEmpty);
             // 앱 재시작: 저장된 이력만으로 복구한다.
             await CommunityStore.closeForTest(store.path);
-            store = await CommunityStore.open(
+            store = await CommunityStore.open(scopeRoot: '${store.path}.scope', 
               path: store.path,
               factory: databaseFactoryFfi,
             );

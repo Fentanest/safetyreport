@@ -21,6 +21,56 @@ object PrivateFiles {
         check(isDirectory || mkdirs()) { "저장할 폴더를 만들지 못했어요." }
     }
 
+    /** Another holder (this process or another) has the exclusive lock now. Non-blocking: never waits. */
+    class HoldBusy : Exception("hold_busy")
+    /** The held path no longer names the locked file (deleted/replaced; dev/ino differ). */
+    class HoldChanged : Exception("hold_changed")
+
+    private class Hold(val key: String, val file: File, val raf: RandomAccessFile, val lock: java.nio.channels.FileLock, val dev: Long, val ino: Long)
+    private val holds = ConcurrentHashMap<String, Hold>()
+    private val heldPaths = ConcurrentHashMap.newKeySet<String>()
+
+    /** OWNER creation guard lock (file-write boundary): exclusive, process-wide by canonical path (a POSIX lock alone
+     * lets a second acquire in the same process succeed), non-blocking across processes. Returns the hold id. */
+    fun holdExclusive(context: Context, path: String): String {
+        val file = path(context, path)
+        val key = file.canonicalPath
+        if (!heldPaths.add(key)) throw HoldBusy()
+        var raf: RandomAccessFile? = null
+        try {
+            raf = RandomAccessFile(file, "rw")
+            val lock = raf.channel.tryLock() ?: throw HoldBusy()
+            val stat = android.system.Os.fstat(raf.fd)
+            val id = java.util.UUID.randomUUID().toString()
+            holds[id] = Hold(key, file, raf, lock, stat.st_dev, stat.st_ino)
+            return id
+        } catch (e: Throwable) {
+            try { raf?.close() } catch (_: Exception) {}
+            heldPaths.remove(key)
+            if (e is java.nio.channels.OverlappingFileLockException) throw HoldBusy()
+            throw e
+        }
+    }
+
+    /** Robolectric's Os.stat is a stub (0:0); host tests read the real dev/ino here. Never set in the product. */
+    @Volatile internal var pathIdentityForTest: ((File) -> LongArray)? = null
+    private fun pathIdentity(file: File): LongArray = pathIdentityForTest?.invoke(file)
+        ?: android.system.Os.stat(file.path).let { longArrayOf(it.st_dev, it.st_ino) }
+
+    /** Before every guarded transition: the path must still be the locked file (dev/ino of the held fd). */
+    fun verifyHold(id: String) {
+        val hold = holds[id] ?: throw IllegalStateException("hold_released")
+        val now = try { pathIdentity(hold.file) } catch (_: Exception) { throw HoldChanged() }
+        if (now[0] != hold.dev || now[1] != hold.ino || !hold.lock.isValid) throw HoldChanged()
+    }
+
+    fun releaseHold(id: String) {
+        val hold = holds.remove(id) ?: return
+        try { hold.lock.release() } finally {
+            try { hold.raf.close() } finally { heldPaths.remove(hold.key) }
+        }
+    }
+
     fun temp(context: Context, path: String, prefix: String): File {
         require(prefix.matches(Regex("[A-Za-z0-9_-]+")))
         val directory = ensureDirectory(context, path)
@@ -75,7 +125,7 @@ object PrivateFiles {
     fun write(context: Context, targetPath: String, bytes: ByteArray, recoverRawTmp: Boolean) {
         mutate(context, targetPath) { target ->
             if (recoverRawTmp) recoverLegacyRaw(target)
-            atomic(target) { output -> output.write(bytes) }
+            atomic(context, target) { output -> output.write(bytes) }
         }
     }
 
@@ -83,7 +133,7 @@ object PrivateFiles {
         mutate(context, targetPath) { target ->
             val input = StoragePaths.source(context, source)
             require(input != target)
-            atomic(target) { output -> input.inputStream().use { it.copyTo(output, 64 * 1024) } }
+            atomic(context, target) { output -> input.inputStream().use { it.copyTo(output, 64 * 1024) } }
         }
     }
 
@@ -102,7 +152,7 @@ object PrivateFiles {
         }
     }
     internal fun writeGenerated(context:Context,path:String,write:(java.io.OutputStream)->Unit) {
-        mutate(context,path) { target -> atomic(target,write) }
+        mutate(context,path) { target -> atomic(context,target,write) }
     }
     private fun mutate(context: Context, targetPath: String, action: (File) -> Unit) {
         val target = path(context, targetPath)
@@ -125,7 +175,8 @@ object PrivateFiles {
         if (valid) check(old.delete()) { "남은 임시 파일을 정리하지 못했어요." }
     }
 
-    private fun atomic(target: File, write: (FileOutputStream) -> Unit) {
+    private fun atomic(context: Context, target: File, write: (FileOutputStream) -> Unit) {
+        StartupPartCleanup.process.ensure(context)
         val pending = StoragePaths.within(target.parentFile!!, File(target.path + ".file-storage-part"))
         try {
             FileOutputStream(pending).use { output -> write(output); output.fd.sync() }

@@ -17,9 +17,12 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../support/capture_judge.dart';
 
 const _channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
@@ -83,14 +86,14 @@ void main() {
     PathProviderPlatform.instance = _TempPaths(dir.path);
     await LocalDbService.closeDb();
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
     SyncEngine.projectNamespaceForTest = 'fold209';
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async => null);
     originalHttp = HttpOverrides.current;
@@ -122,7 +125,6 @@ void main() {
         communityStore: store,
         retryFile: SyncEngine.retryFileForTest!,
         projectNamespace: 'fold209',
-        captureActive: true,
       );
 
   Future<List<String>> queue() async {
@@ -148,7 +150,7 @@ void main() {
     await StandalonePendingQueueStore.append([_old.number]);
     await StandalonePendingQueueStore.append([_mine.number]);
 
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       backgroundWorker: true,
       prefer: {_mine.number},
     );
@@ -174,7 +176,7 @@ void main() {
     };
     await StandalonePendingQueueStore.append([_old.number]);
     await StandalonePendingQueueStore.append([_mine.number]);
-    await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true);
+    await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, backgroundWorker: true);
     expect(fetched, [_old.id]);
     expect(await queue(), [_old.number, _mine.number]);
   });
@@ -192,7 +194,7 @@ void main() {
     final sub = SyncEngine.events.listen((e) => logs.add(e.message));
     addTearDown(sub.cancel);
     await StandalonePendingQueueStore.append([_mine.number]);
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       backgroundWorker: true,
       prefer: {_mine.number},
     );
@@ -252,7 +254,7 @@ void main() {
       throw const SocketException('cut off by the stop');
     };
     await StandalonePendingQueueStore.append([_mine.number]);
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       prefer: {_mine.number},
     );
     await entered.future.timeout(const Duration(seconds: 10));
@@ -284,10 +286,10 @@ void main() {
       return (result: d, envelope: {'result': d});
     };
     await StandalonePendingQueueStore.append([_old.number]);
-    final active = StandaloneAutoSyncService.drainIfPending();
+    final active = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
     await entered.future.timeout(const Duration(seconds: 10));
     await StandalonePendingQueueStore.append([_mine.number]);
-    final handed = StandaloneAutoSyncService.drainIfPending(
+    final handed = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, 
       prefer: {_mine.number},
     );
     final first = await StandaloneAutoSyncService.waitForOutcomes([

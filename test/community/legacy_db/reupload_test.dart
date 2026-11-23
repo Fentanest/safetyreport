@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -84,7 +85,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader() => CommunityUploader(
+  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
     gate: _Gate(),
     tokens: _Tokens(),
     appMode: () async => AppMode.standalone,
@@ -125,7 +126,7 @@ void main() {
 
   Future<void> reopen() async {
     await CommunityStore.closeForTest(path);
-    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
   }
 
   // Mixed release data is made by applying 2.6.x's historical initialization

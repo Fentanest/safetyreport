@@ -28,11 +28,13 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('fresh_session_reset_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
       factory: databaseFactoryFfi,
     );
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    // S1 세션으로 둔다(묵은 세션). 새 로그인은 시험 안에서 s2·현재 시각으로 둔다.
+    auth.connectedAt = '2026-10-21T01:00:00.000Z';
   });
   tearDown(() async {
     CommunityReset.pauseForegroundRetry();

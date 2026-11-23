@@ -159,8 +159,31 @@ class CheckedAtomicStateTest {
             } }
         }.get() } finally { worker.shutdownNow() }
     }
-    @Test @Config(sdk = [28,33]) fun facadeBindsStateToItsExistingLockAndRejectsDatabaseRoots() {
-        val app=RuntimeEnvironment.getApplication()
+    @Test @Config(sdk = [28,33]) fun checkedStateRejectsCreationScopeRecordFamily() {
+        // F8(c): the creation-scope record has its own fixed file transition
+        // (tmp write + fsync + rename), never CheckedAtomicState. Any record
+        // family path through checkedState is refused.
+        val app = RuntimeEnvironment.getApplication()
+        val directory = PrivateFiles.ensureDirectory(app, File(app.noBackupFilesDir, "creation-scope").path)
+        val lockFile = File(directory, "writer.lock")
+        RandomAccessFile(lockFile, "rw").use { handle ->
+            handle.channel.lock().use { lock ->
+                val held = NativeStorage.borrowStateLock(app, lockFile.path, handle, lock)
+                val record = CreationScopeRecord.fileFor(
+                    CreationScopeRecord.root(app),
+                    "/d/community.db",
+                )
+                try {
+                    NativeStorage.checkedState(app, record.path, held)
+                    fail(record.path)
+                } catch (e: IllegalArgumentException) {
+                    assertEquals("checked_state_scope", e.message)
+                }
+            }
+        }
+    }
+
+    @Test @Config(sdk = [28,33]) fun facadeBindsStateToItsExistingLockAndRejectsDatabaseRoots() {        val app=RuntimeEnvironment.getApplication()
         val directory=PrivateFiles.ensureDirectory(app,File(app.noBackupFilesDir,"community_attestation").path)
         val lockFile=File(directory,"runtime.lock")
         RandomAccessFile(lockFile,"rw").use { handle -> handle.channel.lock().use { lock ->

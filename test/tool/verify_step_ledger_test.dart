@@ -1,0 +1,319 @@
+// tool/verify_steps.sh is the step ledger of tool/verify_refactoring.sh. Reproduced 2026-11-17: the flutter tool
+// exits 0 when it gets SIGTERM while a test is still running ("Failing tests: ... (did not complete)", no final
+// `done` in the JSON reporter file), so `set -e` let verify continue and its last exit code hid the failure.
+// These cases run the real ledger in bash with fake steps: a fake `flutter` that, like the real one, exits 0 after
+// SIGTERM; a step killed by a signal; verify itself getting SIGTERM. Each must end verify non-zero, record FAIL for
+// that step, and print the later steps as NOT_RUN. Without the ledger (plain `"$flutter_cli" test` under set -e) the
+// first case exits 0 — the last case below shows that.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+late Directory _tmp;
+
+// Fake flutter: writes the JSON reporter file it is given, then either finishes normally or behaves like the real
+// tool on SIGTERM (partial JSON without `done`, exit 0).
+const _fakeFlutter = r'''#!/usr/bin/env bash
+json=""
+for a in "$@"; do case $a in json:*) json=${a#json:};; esac; done
+mode=${FAKE_FLUTTER_MODE:-pass}
+[[ -n "$json" ]] && echo '{"type":"testStart","test":{"id":1,"name":"t"}}' > "$json"
+if [[ $mode == stall-* ]]; then
+  # A suite with one started test, then a quiet tester process (a renamed sleep) for FAKE_STALL seconds.
+  echo '{"type":"suite","suite":{"id":7,"path":"test/fake/stuck_test.dart"}}' >> "$json"
+  echo '{"type":"testStart","test":{"id":2,"name":"stuck case","suiteID":7}}' >> "$json"
+  "$(dirname "$0")/flutter_tester" "${FAKE_STALL:-5}" &
+  wait $!
+  if [[ $mode == stall-then-fail ]]; then exit 3; fi
+  echo '{"type":"testDone","testID":2,"result":"success","skipped":false,"hidden":false}' >> "$json"
+fi
+if [[ $mode == sigterm-exit-0 ]]; then
+  trap 'echo "Failing tests: t (did not complete)"; exit 0' TERM
+  kill -TERM $$
+  sleep 1
+  exit 0
+fi
+[[ -n "$json" ]] && {
+  echo '{"type":"testDone","testID":1,"result":"success","skipped":false,"hidden":false}' >> "$json"
+  echo '{"type":"done","success":true}' >> "$json"
+}
+exit 0
+''';
+
+String _harness(String steps) => '''#!/usr/bin/env bash
+set -euo pipefail
+cd "${Directory.current.path}"
+source tool/verify_steps.sh
+flutter_cli="${_tmp.path}/flutter"
+verify_steps_declare first middle last
+cleanup() {
+  local code=\$? final=0
+  verify_steps_finish "\$code" || final=\$?
+  exit "\$final"
+}
+trap cleanup EXIT
+trap 'verify_steps_on_signal TERM 143' TERM
+$steps
+''';
+
+Future<ProcessResult> _run(String steps, {Map<String, String> env = const {}, bool termSelf = false}) async {
+  final script = File('${_tmp.path}/harness.sh')..writeAsStringSync(_harness(steps));
+  if (!termSelf) {
+    return Process.run('bash', [script.path], environment: env);
+  }
+  final process = await Process.start('bash', [script.path], environment: env);
+  final out = StringBuffer();
+  final err = StringBuffer();
+  final o = process.stdout.transform(const SystemEncoding().decoder).listen(out.write);
+  final e = process.stderr.transform(const SystemEncoding().decoder).listen(err.write);
+  await Future<void>.delayed(const Duration(milliseconds: 800));
+  process.kill(ProcessSignal.sigterm);
+  final code = await process.exitCode;
+  await o.cancel();
+  await e.cancel();
+  return ProcessResult(process.pid, code, out.toString(), err.toString());
+}
+
+// One run prints one step table. A watcher copy that kept verify's traps printed a second, false one when it
+// was stopped (the step result was unchanged, but the log then showed a FAIL row and exit 143).
+int _tables(Object? out) => '== verify step results'.allMatches(out as String).length;
+
+String _row(String out, String step) =>
+    out.split('\n').firstWhere((l) => l.startsWith('$step '), orElse: () => '');
+
+void main() {
+  setUp(() {
+    _tmp = Directory.systemTemp.createTempSync('verify-ledger-');
+    final flutter = File('${_tmp.path}/flutter')..writeAsStringSync(_fakeFlutter);
+    Process.runSync('chmod', ['+x', flutter.path]);
+    // A quiet process named flutter_tester (a script's process name is its file name; /bin/sleep can be a
+    // coreutils multi-call binary that refuses to run under another name).
+    final tester = File('${_tmp.path}/flutter_tester')..writeAsStringSync('#!/bin/bash\nsleep "\$1"\n');
+    Process.runSync('chmod', ['+x', tester.path]);
+  });
+  tearDown(() => _tmp.deleteSync(recursive: true));
+
+  test('a flutter run cut off by SIGTERM that exits 0 fails verify; later steps are NOT_RUN', () async {
+    final r = await _run(
+      'run_step first true\n'
+      'run_step middle flutter_test_checked "${_tmp.path}/r.json" --no-pub\n'
+      'run_step last true',
+      env: {'FAKE_FLUTTER_MODE': 'sigterm-exit-0'},
+    );
+    expect(r.exitCode, isNot(0), reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'first'), contains('PASS'));
+    expect(_row(r.stdout as String, 'middle'), contains('FAIL'));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+    expect(r.stdout, contains('== verify: FAIL'));
+    expect(r.stderr, contains('no final "done" event'));
+  });
+
+  test('a step whose command is piped through tee keeps its own failure (pipefail)', () async {
+    final r = await _run(
+      'teed() { (exit 4) | tee "${_tmp.path}/teed.log"; }\n'
+      'run_step first true\n'
+      'run_step middle teed\n'
+      'run_step last true',
+    );
+    expect(r.exitCode, 4, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('4')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
+  test('the table shows how long each step that ran took; NOT_RUN has no time', () async {
+    final r = await _run(
+      'run_step first sleep 1\n'
+      'run_step middle false\n'
+      'run_step last true',
+    );
+    expect(r.exitCode, 1);
+    expect(_row(r.stdout as String, 'first'), matches(RegExp(r'^first\s+PASS\s+[12]s\s+0')));
+    expect(_row(r.stdout as String, 'middle'), matches(RegExp(r'^middle\s+FAIL\s+\d+s\s+1')));
+    expect(_row(r.stdout as String, 'last'), matches(RegExp(r'^last\s+NOT_RUN\s+-')));
+  });
+
+  test('a step killed by a signal fails verify with the signal in the table', () async {
+    final r = await _run(
+      'run_step first true\n'
+      r"run_step middle bash -c 'kill -TERM $$'"
+      '\nrun_step last true',
+    );
+    expect(r.exitCode, 143);
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('143 (signal 15 TERM)')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
+  test('a failing command inside a multi-command step stops that step (set -e stays on inside run_step)', () async {
+    final r = await _run(
+      'two() { false; echo "after false"; }\n'
+      'run_step first two\n'
+      'run_step middle true\n'
+      'run_step last true',
+    );
+    expect(r.exitCode, 1);
+    expect(r.stdout, isNot(contains('after false')));
+    expect(_row(r.stdout as String, 'first'), contains('FAIL'));
+    expect(_row(r.stdout as String, 'middle'), contains('NOT_RUN'));
+  });
+
+  test('SIGTERM to verify itself marks the running step FAIL and exits non-zero', () async {
+    final r = await _run(
+      'run_step first true\n'
+      'run_step middle sleep 3\n'
+      'run_step last true',
+      termSelf: true,
+    );
+    expect(r.exitCode, 143, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('verify received TERM')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
+  test('all steps passing with a finished JSON result is the only PASS', () async {
+    final r = await _run(
+      'run_step first true\n'
+      'run_step middle flutter_test_checked "${_tmp.path}/r.json" --no-pub\n'
+      'run_step last true',
+    );
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
+  });
+
+  // Stall watcher (TEST-LOAD-5). Short limits for the test; verify uses 300 s / 5 s.
+  Map<String, String> stallEnv(String mode, {int stall = 5}) => {
+        'FAKE_FLUTTER_MODE': mode,
+        'FAKE_STALL': '$stall',
+        'VERIFY_STALL_SECONDS': '2',
+        'VERIFY_STALL_POLL': '1',
+        'VERIFY_STALL_DIR': '${_tmp.path}/stalls',
+      };
+  const watchedSteps = 'run_step first true\n'
+      'run_step_watched middle "\${_tmpPath}/r.json" flutter_test_checked "\${_tmpPath}/r.json" --no-pub\n'
+      'echo "jobs_after=\$(jobs -p | wc -l) watch_pid=[\${verify_watch_pid}]"\n'
+      'run_step last true';
+  String steps() => watchedSteps.replaceAll(r'${_tmpPath}', _tmp.path);
+  List<Directory> dumps() {
+    final root = Directory('${_tmp.path}/stalls');
+    return root.existsSync() ? root.listSync().whereType<Directory>().toList() : [];
+  }
+
+  test('a stalled flutter step is recorded (open test, tester ps/fd/threads) and its PASS stays PASS', () async {
+    final r = await _run(steps(), env: stallEnv('stall-then-pass'));
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('PASS'), contains('STALL_DUMPED(')));
+    expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
+    expect(r.stdout, contains('jobs_after=0 watch_pid=[]'), reason: 'the watcher is gone after the step');
+    final d = dumps();
+    expect(d, isNotEmpty);
+    final first = d.first.path;
+    expect(File('$first/open-tests.txt').readAsStringSync(), contains('test/fake/stuck_test.dart: stuck case'));
+    for (final f in ['load.txt', 'at.txt', 'last.txt', 'watched-file.txt']) {
+      expect(File('$first/$f').existsSync(), isTrue, reason: f);
+    }
+    final names = Directory(first).listSync().map((e) => e.uri.pathSegments.last).toList();
+    expect(names.where((n) => n.startsWith('ps-')), isNotEmpty, reason: '$names');
+    expect(names.where((n) => n.startsWith('fd-')), isNotEmpty, reason: '$names');
+    final threads = names.firstWhere((n) => n.startsWith('threads-'));
+    expect(File('$first/$threads').readAsStringSync(), contains('flutter_tester'));
+  });
+
+  test('a stalled step that fails keeps its exit code and FAIL; later steps stay NOT_RUN', () async {
+    final r = await _run(steps(), env: stallEnv('stall-then-fail'));
+    expect(r.exitCode, 3, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('3'), contains('STALL_DUMPED(')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
+  test('a long stall is recorded at most 3 times', () async {
+    final r = await _run(steps(), env: stallEnv('stall-then-pass', stall: 11));
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
+    expect(dumps(), hasLength(3));
+  });
+
+  test('a step that keeps writing is not recorded', () async {
+    final r = await _run(steps(), env: {...stallEnv('pass'), 'VERIFY_STALL_SECONDS': '1'});
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
+    expect(r.stdout, isNot(contains('STALL_DUMPED')));
+    expect(dumps(), isEmpty);
+  });
+
+  test('open-test listing skips id-less events and says how many it skipped', () {
+    final json = File('${_tmp.path}/open.json')
+      ..writeAsStringSync([
+        '{"type":"suite","suite":{"id":1,"path":"a_test.dart"}}',
+        '{"type":"testStart","test":{}}',
+        '{"type":"testStart","test":{"id":5,"name":"open one","suiteID":1}}',
+        '{"type":"testStart","test":{"id":6,"name":"finished","suiteID":1}}',
+        '{"type":"testDone","testID":6,"result":"success"}',
+        '{"type":"testDone"}',
+        '{"type":"testSta',
+      ].join('\n'));
+    final r = Process.runSync('python3', ['tool/verify_open_tests.py', json.path]);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    final lines = (r.stdout as String).trim().split('\n');
+    expect(lines.first, 'a_test.dart: open one');
+    expect(lines, isNot(contains(contains('finished'))));
+    expect(lines.last, '(skipped 1 unreadable line(s) and 2 event(s) without the id they need)');
+  });
+
+  test('without the ledger the same SIGTERM run reads as a pass (why the ledger exists)', () async {
+    final script = File('${_tmp.path}/plain.sh')
+      ..writeAsStringSync('set -euo pipefail\n"${_tmp.path}/flutter" test --no-pub --file-reporter json:${_tmp.path}/p.json\necho next-step-ran\n');
+    final r = await Process.run('bash', [script.path], environment: {'FAKE_FLUTTER_MODE': 'sigterm-exit-0'});
+    expect(r.exitCode, 0);
+    expect(r.stdout, contains('next-step-ran'));
+  });
+
+  test('verify runs every declared step through the ledger, in order, and judges every flutter test by JSON', () {
+    final verify = File('tool/verify_refactoring.sh').readAsStringSync();
+    expect(verify, contains('source tool/verify_steps.sh'));
+    expect(verify, contains("trap 'verify_steps_on_signal TERM 143' TERM"));
+    expect(verify, contains('verify_steps_finish "\$code" || final=\$?'));
+    // The declaration may continue over lines ending in a backslash.
+    final declLines = <String>[];
+    for (final line in verify.split('\n').skipWhile((l) => !l.startsWith('verify_steps_declare '))) {
+      declLines.add(line);
+      if (!line.trimRight().endsWith(r'\')) break;
+    }
+    final declared = declLines
+        .join(' ')
+        .replaceFirst('verify_steps_declare ', '')
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty && s != r'\')
+        .toList();
+    final run = RegExp(r'^run_step(?:_watched)? (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
+    expect(run, declared);
+    // The four flutter steps run under the stall watcher, watching their own JSON reporter file.
+    for (final w in [
+      r'run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test',
+      r'run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" flutter_test_checked "$verify_root/flutter-test-perf.json"',
+      r'run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations',
+      r'run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden',
+    ]) {
+      expect(verify, contains(w));
+    }
+    expect(verify, contains(r'flutter_test_checked "$verify_root/dart-host-integrations.json"'));
+    // D272: the control/attestation module's own Kotlin tests run in verify, after the hosts its golden case 38
+    // needs are built, watched through their plain console log.
+    final attestation = verify.indexOf(r'bash android/gradlew -p android -I "$PWD/tool/gradle_test_progress.init.gradle" \'
+        '\n    :community_attestation:testDebugUnitTest --console=plain 2>&1');
+    expect(attestation, isNonNegative);
+    // The watched log must follow test progress: the init script logs every test start/end and each golden case.
+    final init = File('tool/gradle_test_progress.init.gradle').readAsStringSync();
+    expect(init, contains('events TestLogEvent.STARTED, TestLogEvent.PASSED, TestLogEvent.SKIPPED, TestLogEvent.FAILED'));
+    expect(init, contains("event.message.startsWith('native case ')"));
+    expect(init, contains("event.message.startsWith('progress: ')"));
+    expect(verify.indexOf('run_step native-hosts '), lessThan(attestation));
+    expect(verify.substring(attestation), contains(r'| tee "$verify_root/gradle-attestation.log"'));
+    expect(verify, contains(r'run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation'));
+    // A bare flutter test call is allowed only where its JSON result is checked right after it (INT14).
+    final bare = RegExp(r'^\s*"\$flutter_cli" test ', multiLine: true).allMatches(verify).toList();
+    expect(bare, hasLength(1));
+    final afterInt14 = verify.substring(bare.single.start);
+    expect(afterInt14.indexOf('python3 tool/check_int14_golden_run.py'), lessThan(afterInt14.indexOf('run_step_watched int14-golden')));
+    expect(afterInt14, contains('|| int14_exit=\$?'));
+  });
+}

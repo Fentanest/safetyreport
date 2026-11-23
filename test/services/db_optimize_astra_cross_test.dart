@@ -11,12 +11,40 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'db_optimize_sol_r7_test.dart' show envelopeFor, reportFor, resetDb, seedReports;
+import '../support/capture_judge.dart';
+
+
+CommunityStore? testStore;
+
+Future<CommunityStore> openTestStore() async {
+  // 명시 주입용 시험 저장소: 매 호출에 scopeRoot를 넘긴다(전역 가변 정적 없음).
+  final dir = await Directory.systemTemp.createTemp('sr_dbopt_astra_community_');
+  final store = await CommunityStore.open(
+    scopeRoot: '${dir.path}/scope',
+    path: '${dir.path}/community.db',
+    factory: databaseFactoryFfi,
+  );
+  return store;
+}
+
+Future<void> closeTestStore(CommunityStore store) async {
+  final path = store.path;
+  try {
+    await store.db.close();
+  } catch (_) {}
+  await CommunityStore.closeForTest(path);
+  try {
+    await Directory(File(path).parent.path).delete(recursive: true);
+  } catch (_) {}
+}
+
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -39,6 +67,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await resetDb();
     DbOptimize.rawFileDirForTest = tempRawDir;
+    // 명시 주입: 최적화 흐름의 community 열기를 시험 저장소로 고정한다.
+    testStore = await openTestStore();
+    DbOptimize.openStoreForTest = () async => testStore;
     DbOptimize.requestInterval = Duration.zero;
     DbOptimize.waitInterval = const Duration(milliseconds: 1);
     DbOptimize.loginRetryInterval = const Duration(milliseconds: 1);
@@ -52,6 +83,9 @@ void main() {
   tearDown(() async {
     DbOptimize.requestStop();
     await resetDb();
+    final pendingStore = testStore;
+    testStore = null;
+    if (pendingStore != null) await closeTestStore(pendingStore);
   });
 
   Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
@@ -88,6 +122,7 @@ void main() {
     await DbOptimize.writeMeta(midPassMeta(a, {a: 1}));
     final fetched = <String>[];
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: (rid) async {
         fetched.add(rid);
         return fetchOk(rid);
@@ -107,6 +142,7 @@ void main() {
     await seedReports([reportFor(a), reportFor(b), reportFor(c)]);
     await DbOptimize.writeMeta(midPassMeta(a, {a: 1}));
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: (rid) async => rid == a ? fetchFail(rid) : fetchOk(rid),
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -125,6 +161,7 @@ void main() {
       processingAtHook = await DbOptimize.isProcessingPersisted();
     });
     final result = await DbOptimize.processAll(
+      sharing: personalOnlyInTest,
       fetchFn: fetchOk,
       isSyncing: () => false,
       rebuildPending: () async => false,
@@ -156,6 +193,7 @@ void main() {
       return fetchOk(rid);
     }
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: spy,
@@ -168,6 +206,7 @@ void main() {
     expect(DbOptimize.pendingRetryAt(meta), isNotNull);
 
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: spy,
@@ -217,24 +256,26 @@ void main() {
       DateTime.now().toUtc().add(const Duration(milliseconds: 300)),
     );
     final fetched = <String>[];
-    await DbOptimize.maybeStart(
+    final firstFetch = Completer<void>();
+    Future<void>? start() => DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
         fetched.add(rid);
+        if (!firstFetch.isCompleted) firstFetch.complete();
         return fetchOk(rid);
       },
       wait: true,
     );
+    await start();
     expect(fetched, isEmpty);
-    for (var i = 0; i < 100 && fetched.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // 타이머가 다시 판단해 가져올 때까지, 그리고 그 실행이 끝날 때까지 제품 신호로 기다린다
+    // (예전: 50ms x 100회 폴링 두 번 — 부하에서 5초 예산이 모자라면 떨어졌다).
+    await firstFetch.future;
     expect(fetched, [held]);
-    for (var i = 0; i < 100; i++) {
-      if ((await DbOptimize.readMeta())?['done'] == true) break;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // 진행 중인 실행이 있으면 maybeStart 는 그 실행에 합류한다(끝났으면 할 일 없음으로 끝난다).
+    await start();
     expect((await DbOptimize.readMeta())!['done'], isTrue);
   });
 
@@ -249,6 +290,7 @@ void main() {
     DbOptimize.startAllowed = () => allowed;
     final fetched = <String>[];
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
@@ -258,7 +300,7 @@ void main() {
       wait: true,
     );
     allowed = false;
-    await DbOptimize.notifySyncSucceeded();
+    await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
     await Future<void>.delayed(const Duration(milliseconds: 1200));
     expect(fetched, isEmpty);
     expect((await DbOptimize.readMeta())!['done'], isFalse);
@@ -278,6 +320,7 @@ void main() {
       return fetchOk(rid);
     }
     await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: spy,
@@ -287,10 +330,17 @@ void main() {
     // 실제 wake 경로는 기억한 확인 함수로 maybeStart(ignoreBackoff) 를 부른다 —
     // 시험은 fetch 주입점으로 같은 경로를 탄다.
     DbOptimize.fetchDetailForTest = (rid) async => spy(rid);
-    await DbOptimize.notifySyncSucceeded();
-    for (var i = 0; i < 100 && fetched.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
+    // wake 가 시작한 실행에 합류해 그 끝을 기다린다(예전: 50ms x 100회 = 5초 예산 폴링).
+    // wake 가 실행을 시작하지 않았으면 이 호출은 새 판단이 되고, 재시도 시각 전이라 가져오지 않는다 —
+    // 아래 값 단언에서 떨어진다.
+    await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+      fetchFn: spy,
+      wait: true,
+    );
     expect(fetched, [held]);
   });
 
@@ -301,6 +351,7 @@ void main() {
     DbOptimize.startAllowed = () => allowed;
     final fetched = <String>[];
     final started = DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {
@@ -332,6 +383,7 @@ void main() {
     });
     await lockHeld.future;
     final started = DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
       isSyncing: () => false,
       rebuildPending: () async => false,
       fetchFn: (rid) async {

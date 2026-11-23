@@ -18,12 +18,15 @@ import 'package:safetyreport/services/app_storage_scope.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/maintenance_service.dart'
+    show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/capture_judge.dart';
 
 class _Provider extends ReportProvider {
   @override
@@ -72,7 +75,7 @@ void main() {
     SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
     dir = await Directory.systemTemp.createTemp('sr-d134-');
     await databaseFactory.setDatabasesPath(dir.path);
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -80,7 +83,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.projectNamespaceForTest = 'd134-fixture';
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
-    SyncEngine.backfillForTest = () async => 0;
+    SyncEngine.backfillForTest = () async => const PhotoBackfillResult();
     SyncEngine.beginOperation();
     owner = null;
     events = [];
@@ -174,7 +177,7 @@ void main() {
     'normal completion, late log, and next automatic/manual sync remain healthy',
     (tester) async {
       await mount(tester);
-      final result = await tester.runAsync(() => SyncEngine.start());
+      final result = await tester.runAsync(() => SyncEngine.start(sharing: personalOnlyInTest));
       expect(result!.done, 1);
       expect(result.failed, isFalse);
       expect(result.cancelled, isFalse);
@@ -189,11 +192,11 @@ void main() {
       // The real next drain must fetch and ACK its queue, rather than stop early.
       await tester.runAsync(() async {
         await StandalonePendingQueueStore.append([_number]);
-        expect(await StandaloneAutoSyncService.drainIfPending(), isTrue);
+        expect(await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest), isTrue);
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
         expect(StandalonePendingQueueStore.read(prefs), isEmpty);
-        final next = await SyncEngine.start();
+        final next = await SyncEngine.start(sharing: personalOnlyInTest);
         expect(next.failed, isFalse, reason: next.errorMessage);
         expect(next.cancelled, isFalse);
       });
@@ -221,7 +224,7 @@ void main() {
             await resume.future;
             return fetch(id);
           };
-          running = SyncEngine.start();
+          running = SyncEngine.start(sharing: personalOnlyInTest);
           await Future.any([
             entered.future,
             running.then<void>(
@@ -270,7 +273,7 @@ void main() {
     await SyncEngine.acquireFgs('별점 확인');
     await tester.pump();
     expect(find.text('실행 중'), findsNothing);
-    final result = await tester.runAsync(() => SyncEngine.start());
+    final result = await tester.runAsync(() => SyncEngine.start(sharing: personalOnlyInTest));
     expect(result!.failed, isFalse);
     await settleIo(tester);
     expect(SyncEngine.runningListenable.value, isTrue);
@@ -293,7 +296,7 @@ void main() {
           await _stopped(owner!, reason);
           return fetch(id);
         };
-        final result = await tester.runAsync(() => SyncEngine.start());
+        final result = await tester.runAsync(() => SyncEngine.start(sharing: personalOnlyInTest));
         expect(result!.cancelled, isTrue);
         expect(result.failed, isTrue);
         await settleIo(tester);
@@ -304,7 +307,7 @@ void main() {
           hasLength(1),
         );
         StandaloneApiService.detailForTest = fetch;
-        final next = await tester.runAsync(() => SyncEngine.start());
+        final next = await tester.runAsync(() => SyncEngine.start(sharing: personalOnlyInTest));
         expect(next!.failed, isFalse, reason: next.errorMessage);
         expect(next.cancelled, isFalse);
         await settleIo(tester);

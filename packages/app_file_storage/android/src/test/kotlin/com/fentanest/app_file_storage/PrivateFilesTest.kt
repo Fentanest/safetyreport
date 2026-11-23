@@ -32,6 +32,16 @@ class PrivateFilesTest {
         assertFalse(File(target.path + ".tmp").exists())
     }
 
+    /** The checked rename of the atomic write: when it cannot replace the target the write fails, the target is
+     * untouched and the temporary is removed (callers such as the D256 counter rely on this). */
+    @Test fun aWriteWhoseRenameFailsIsAnErrorAndLeavesTheTargetAndNoTemporary() {
+        target.mkdirs(); File(target, "keep").writeText("keep") // a non-empty directory cannot be replaced by rename
+        try { PrivateFiles.write(app, target.path, "{}".toByteArray(), false); fail("write must fail") }
+        catch (e: IllegalStateException) { assertEquals("파일 저장을 마치지 못했어요.", e.message) }
+        assertEquals("keep", File(target, "keep").readText())
+        assertFalse(File(target.path + ".file-storage-part").exists())
+    }
+
     @Test fun legacyTmpRequiresCompleteFinalObjectBeforeDeletion() {
         for (old in listOf(null, "{broken", "[]", "{unquoted:1}", "{} trailing", "{}")) {
             target.delete()
@@ -91,5 +101,27 @@ class PrivateFilesTest {
         executor.shutdown()
         assertArrayEquals(bytes, target.readBytes())
         assertFalse(File(target.path + ".file-storage-part").exists())
+    }
+
+    @Test fun ensureDirectory_rejectsDatabasesDir() {
+        // P1 root-cause pin (community_store open parent mkdir): the
+        // private-files boundary only allows privateRoots, and the
+        // databases dir is outside them — so DB parent creation must go
+        // through a DB-side entry, never PrivateFiles. A private root
+        // stays allowed (control).
+        val dbRoot = app.getDatabasePath("community.db").parentFile!!
+        try {
+            PrivateFiles.ensureDirectory(app, dbRoot.path)
+            fail("databases dir must be refused by the private-files boundary")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("허용된 저장 위치가 아니에요.", e.message)
+        }
+        val allowed = File(app.noBackupFilesDir, "creation-scope-probe")
+        try {
+            PrivateFiles.ensureDirectory(app, allowed.path)
+            assertTrue(allowed.isDirectory)
+        } finally {
+            allowed.deleteRecursively()
+        }
     }
 }

@@ -1,5 +1,59 @@
 import 'dart:convert';
 
+import 'package:sqflite/sqflite.dart';
+
+import '../community_store.dart' show isoUtc;
+import '../v3/normal_observation.dart' show normalContributor;
+import '../v3/persistence.dart' show v3StateScope;
+
+/// The validated ACK and its confirmation time commit together, even if the
+/// upload slice later fails or has yet to write its run summary.
+Future<String?> readV3LastStorageConfirmation(
+  DatabaseExecutor db, {
+  required String? owner,
+  required String local,
+  required Map<String, Object?> context,
+}) async {
+  if (owner == null ||
+      normalContributor(owner) != context['contributor_fingerprint'] ||
+      (await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
+      )).isEmpty) {
+    return null;
+  }
+  final rows = await db.rawQuery(
+    r'''SELECT MAX(json_extract(record, '$.finalized_at_ms')) AS confirmed
+    FROM (
+      SELECT CASE WHEN json_valid(value) THEN value ELSE '{}' END AS record
+      FROM v3_client_state
+      WHERE scope=? AND key >= 'tracking:' AND key < 'tracking;'
+    )
+    WHERE json_extract(record, '$.purpose')='upload'
+      AND json_extract(record, '$.account_id')=?
+      AND json_extract(record, '$.dataset_key')=?
+      AND json_extract(record, '$.binding.consent_grant_id')=?
+      AND json_extract(record, '$.binding.connection_id')=?
+      AND json_extract(record, '$.binding.writer_epoch')=?
+      AND json_extract(record, '$.ack.results[0].durable')=1
+      AND json_extract(record, '$.ack.results[0].status')
+        IN ('stored','duplicate','attestation_promoted')
+      AND json_type(record, '$.finalized_at_ms')='integer'
+    ''',
+    [
+      v3StateScope(owner: owner, dataset: context['dataset_key'], local: local),
+      owner,
+      context['dataset_key'],
+      context['consent_grant_id'],
+      context['connection_id'],
+      context['writer_epoch'],
+    ],
+  );
+  final ms = rows.single['confirmed'] as int?;
+  return ms == null
+      ? null
+      : isoUtc(DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true));
+}
+
 /// v3 활성 문맥의 패널 수치: v3 저장소 한 곳에서 계산하고 legacy와 더하지 않는다.
 ///
 /// flavor 분기와 떨어진 순수 함수다. 호출자가 v3 활성 여부를 판단한다

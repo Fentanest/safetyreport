@@ -102,7 +102,7 @@ Future<void> _engine(List<Object> a) async {
   final me = a[2] as String, path = a[3] as String, storePath = a[4] as String;
   configureDarwinHostForTest();
   sqfliteFfiInit();
-  final store = await CommunityStore.open(
+  final store = await CommunityStore.open(scopeRoot: '$storePath.scope', 
     path: storePath,
     factory: databaseFactoryFfi,
   );
@@ -139,7 +139,7 @@ void main() {
       final storePath = '${root.path}/community.db';
       final seed = await databaseFactoryFfi.openDatabase(path);
       await seed.close();
-      final store = await CommunityStore.open(
+      final store = await CommunityStore.open(scopeRoot: '$storePath.scope', 
         path: storePath,
         factory: databaseFactoryFfi,
       );
@@ -231,7 +231,7 @@ void main() {
         reason: 'the same leases handed over again, never released in between',
       );
       expect(await File('$path.exchange.json').exists(), isFalse);
-      final check = await CommunityStore.open(
+      final check = await CommunityStore.open(scopeRoot: '$storePath.scope', 
         path: storePath,
         factory: databaseFactoryFfi,
       );

@@ -79,6 +79,12 @@ class ReportMapPoint {
   final List<ReportMapBreakdownItem> dispositionBreakdown;
   final List<ReportMapAgencyItem> agencyBreakdown;
   final List<ReportMapBreakdownItem> categoryBreakdown;
+  // 이 점(칸)에 묶인 신고들의 원좌표 범위. 묶음 점의 위치(lat·lng)는 평균이라 그 근처에 신고가
+  // 없을 수 있다. 지도 첫 화면은 이 범위에 맞춘다(S20-MAP-ENTRY). 구 응답에는 없어 null.
+  final double? minLat;
+  final double? maxLat;
+  final double? minLng;
+  final double? maxLng;
 
   const ReportMapPoint({
     this.isCluster = false,
@@ -92,9 +98,31 @@ class ReportMapPoint {
     required this.dispositionBreakdown,
     required this.agencyBreakdown,
     required this.categoryBreakdown,
+    this.minLat,
+    this.maxLat,
+    this.minLng,
+    this.maxLng,
   });
 
   bool get hasValidCoordinates => reportCoordinates(lat, lng) != null;
+
+  /// 이 점이 덮는 원좌표 범위(남·서·북·동). 범위가 없거나 올바르지 않으면 점 위치 하나.
+  ({double south, double west, double north, double east}) get extent {
+    final low = reportCoordinates(minLat, minLng);
+    final high = reportCoordinates(maxLat, maxLng);
+    if (low != null &&
+        high != null &&
+        low.latitude <= high.latitude &&
+        low.longitude <= high.longitude) {
+      return (
+        south: low.latitude,
+        west: low.longitude,
+        north: high.latitude,
+        east: high.longitude,
+      );
+    }
+    return (south: lat, west: lng, north: lat, east: lng);
+  }
 
   double get fineRate {
     for (final item in dispositionBreakdown) {
@@ -119,6 +147,10 @@ class ReportMapPoint {
       region: json['region']?.toString() ?? '',
       total: _toIntOrNull(json['total']) ?? 0,
       addressCount: _toIntOrNull(json['address_count']) ?? 0,
+      minLat: _toDoubleOrNull(json['min_lat']),
+      maxLat: _toDoubleOrNull(json['max_lat']),
+      minLng: _toDoubleOrNull(json['min_lng']),
+      maxLng: _toDoubleOrNull(json['max_lng']),
       statusBreakdown: statusList
           .whereType<Map>()
           .map(

@@ -1,0 +1,26 @@
+// Used by tool/verify_refactoring.sh (`gradlew -I tool/gradle_test_progress.init.gradle …`) for the Gradle test steps
+// it watches for stalls. With --console=plain Gradle prints nothing while tests run, so a healthy 14-minute run left
+// the watched log unchanged for minutes and the watcher could not tell it from a hang. This makes the log follow the
+// tests themselves: one line when each test starts and when it ends, and the native golden runner's per-case line
+// (its single @Test runs 28 cases for minutes), plus any test's own `progress: ` lines (long tests that run real child
+// processes print one per step, e.g. P2StartupObservationTest). Test behaviour, results and exit codes are unchanged.
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestOutputEvent
+import org.gradle.api.tasks.testing.TestOutputListener
+import org.gradle.api.tasks.testing.logging.TestLogEvent
+
+allprojects {
+    tasks.withType(Test).configureEach { Test task ->
+        task.testLogging {
+            events TestLogEvent.STARTED, TestLogEvent.PASSED, TestLogEvent.SKIPPED, TestLogEvent.FAILED
+        }
+        task.addTestOutputListener(new TestOutputListener() {
+            void onOutput(TestDescriptor descriptor, TestOutputEvent event) {
+                if (event.message.startsWith('native case ') || event.message.startsWith('native golden: ')
+                        || event.message.startsWith('progress: ')) {
+                    task.logger.lifecycle(event.message.trim())
+                }
+            }
+        })
+    }
+}

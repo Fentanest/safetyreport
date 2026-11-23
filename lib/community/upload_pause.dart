@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'community_store.dart';
+import 'diagnostics/runtime_diagnostics.dart';
 
 /// 재개 확인 1회 작업(WorkManager). `background_login_check.dart` 의 디스패처가 업로드 작업과 같은 경로로 처리한다.
 const String uploadResumeTaskName = 'community-upload-resume';
@@ -46,7 +47,7 @@ class UploadPause {
   /// 운영자 문구(평문). 화면에서 HTML 로 해석하지 않는다.
   final String? message;
 
-  /// 'status' | '503'
+  /// 'status' | '503' | [unreadableSource]
   final String source;
   final int savedAt;
 
@@ -84,17 +85,42 @@ class UploadPause {
   }
 
   /// 저장된 중지 판정(없으면 null). 깨진 값은 없는 것으로 본다(중지로 오인해 업로드를 영원히 막지 않는다).
+  /// 저장소를 읽지 못한 것은 값이 아니다: 중지 여부를 모르므로 보내기 쪽에는 중지로 돌려
+  /// 막고(`source: 'unreadable'`), 화면 배너는 마지막 실제 판독을 그대로 둔다(서버가 중지했다고
+  /// 보이지 않게). 둘 다 진단을 남긴다.
   static Future<UploadPause?> read(CommunityStore store) async {
-    UploadPause? value;
+    final String? text;
     try {
-      final text = await store.meta(metaKey);
-      value = text == null ? null : fromJson(jsonDecode(text));
-    } catch (_) {
-      value = null;
+      text = await store.meta(metaKey);
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.backgroundCheck,
+        RuntimeDiagStage.error,
+        code: 'upload_pause_unreadable',
+        error: error,
+      );
+      return UploadPause(paused: true, source: unreadableSource, savedAt: 0);
+    }
+    UploadPause? value;
+    if (text != null) {
+      try {
+        value = fromJson(jsonDecode(text));
+      } on FormatException catch (error) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.backgroundCheck,
+          RuntimeDiagStage.error,
+          code: 'upload_pause_malformed',
+          error: error,
+        );
+        value = null;
+      }
     }
     _publish(value);
     return value;
   }
+
+  /// [read]가 저장소를 읽지 못했을 때의 출처(서버 판정 아님).
+  static const unreadableSource = 'unreadable';
 
   static Future<bool> isPaused(CommunityStore store) async =>
       (await read(store)) != null;
@@ -112,7 +138,9 @@ class UploadPause {
   static int? _epoch(Object? iso) {
     if (iso is! String || iso.isEmpty) return null;
     final parsed = DateTime.tryParse(iso);
-    return parsed == null ? null : parsed.toUtc().millisecondsSinceEpoch ~/ 1000;
+    return parsed == null
+        ? null
+        : parsed.toUtc().millisecondsSinceEpoch ~/ 1000;
   }
 
   static String? _text(Object? value) =>
@@ -282,7 +310,10 @@ class UploadPause {
   static Future<void> Function(Duration delay)? scheduleForTest;
 
   /// 재개 확인 1회 작업(초기 지연 = 남은 시간 + 지터). 연장되면 새 시각으로 바꾼다(replace).
-  static Future<void> scheduleResumeWake(UploadPause pause, {DateTime? now}) async {
+  static Future<void> scheduleResumeWake(
+    UploadPause pause, {
+    DateTime? now,
+  }) async {
     final delay = pause.wakeDelay(now ?? DateTime.now());
     // 재개 시각이 이미 지났는데도 중지로 남아 있으면(서버가 판정을 못 줌) 곧바로 다시 깨우지 않는다 —
     // 평소 status 확인(주기 작업·앱 복귀)이 풀어 준다. 같은 자리에서 도는 재예약을 막는다.
@@ -306,7 +337,9 @@ class UploadPause {
   static Future<void> cancelResumeWake() async {
     if (scheduleForTest != null) return;
     try {
-      await const NativeWorkScheduler().cancelByUniqueName(uploadResumeUniqueName);
+      await const NativeWorkScheduler().cancelByUniqueName(
+        uploadResumeUniqueName,
+      );
     } catch (_) {}
   }
 }

@@ -15,11 +15,15 @@ import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/community_onboarding_screen.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/screens/client_retirement_screen.dart';
 import 'package:safetyreport/screens/cloud_unavailable_screen.dart';
+import 'package:safetyreport/services/app_exit.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/owned_control_disposal.dart';
+import 'package:safetyreport/widgets/sr_snack_bar.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -89,41 +93,43 @@ Widget _app(
     serverVersionCheck:
         serverVersionCheck ??
         (_, _) async => ServerConnectionResult.ok(normalizedUrl: 'http://test'),
+    localOwnerIdentity: _entryIdentity,
   ),
 );
 
-final class _WritablePublicFixture extends IOOverrides {
-  _WritablePublicFixture(this.root, {this.preparedDelay = Duration.zero});
-  final Directory root;
-  final Duration preparedDelay;
-  @override
-  Directory createDirectory(String path) {
-    final directory = path.startsWith('/storage/emulated/0/')
-        ? root
-        : super.createDirectory(path);
-    return path.endsWith('/prepared-imports') && preparedDelay > Duration.zero
-        ? _SlowDirectory(directory, preparedDelay)
-        : directory;
-  }
+/// 직접 주인 확인·기록을 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
+String? _entryOwner;
+
+/// 앱에 넘길 주인 확인자(앱 위젯 인자). 비우면 제품 확인자가 쓰인다.
+LocalOwnerIdentity? _entryIdentity;
+
+void _installOwnerSeams({String memberId = 'k1'}) {
+  _entryOwner = null;
+  _entryIdentity = FakeLocalOwnerIdentity(memberId: memberId);
+  SetupScreen.ownerCheckOverride = (m) async =>
+      _entryOwner == null ? 'empty' : (_entryOwner == m ? 'ok' : 'mismatch');
+  SetupScreen.ownerAdoptOverride = (m) async {
+    if (_entryOwner == null) {
+      _entryOwner = m;
+      return 'ok';
+    }
+    return _entryOwner == m ? 'ok' : 'mismatch';
+  };
+  addTearDown(() {
+    _entryIdentity = null;
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
+  });
 }
 
-/// Delay real host I/O, independently of WidgetTester's fake clock.
-class _SlowDirectory implements Directory {
-  _SlowDirectory(this.directory, this.delay);
-  final Directory directory;
-  final Duration delay;
+final class _WritablePublicFixture extends IOOverrides {
+  _WritablePublicFixture(this.root);
+  final Directory root;
   @override
-  String get path => directory.path;
-  @override
-  Directory get absolute => directory.absolute;
-  @override
-  Future<Directory> create({bool recursive = false}) async {
-    await Zone.root.run(() => Future<void>.delayed(delay));
-    return directory.create(recursive: recursive);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Directory createDirectory(String path) =>
+      path.startsWith('/storage/emulated/0/')
+      ? root
+      : super.createDirectory(path);
 }
 
 class _PrivatePaths extends PathProviderPlatform {
@@ -219,18 +225,21 @@ void main() {
   );
 
   testWidgets(
-    'pending import and live login wait for Kakao after demo credential check',
+    'pending import waits while first screen logs in and verifies owner',
     (tester) async {
       final provider = await _providerWith({
         AppPrefsKeys.pendingDbImport: 'copy:/synthetic/backup.db',
       });
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
+      SetupScreen.standaloneLoginOverride = (_, _) async {};
+      addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+      _installOwnerSeams();
       await tester.pumpWidget(_app(provider, gate));
       await tester.pumpAndSettle();
       // 모바일 일원화(2026-10-24): 첫 화면이 곧 로그인 화면이다.
       // Play 심사 자격을 게이트 전에 입력할 수 있어야 한다. 일반 자격은
-      // 로그인 API·대기 가져오기를 시작하기 전에 기존 온보딩으로 이동한다.
+      // 첫 버튼에서 실제 로그인과 주인 확인을 마친 뒤 권한 화면으로 이동한다.
       expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
       await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
       await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw');
@@ -240,7 +249,7 @@ void main() {
       );
       await tester.tap(find.text('로그인'));
       await tester.pumpAndSettle();
-      expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+      expect(find.byType(PermissionScreen), findsOneWidget);
       expect(find.widgetWithText(TextField, '아이디'), findsNothing);
       expect(
         (await SharedPreferences.getInstance()).getString(
@@ -252,11 +261,14 @@ void main() {
   );
 
   testWidgets(
-    'F01: fresh install opens login (no mode selection) before onboarding, zero permission calls',
+    'F01: fresh install opens login (no mode selection); login leads to permissions, not to an onboarding gate',
     (tester) async {
       final provider = await _providerWith({});
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
+      SetupScreen.standaloneLoginOverride = (_, _) async {};
+      addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+      _installOwnerSeams();
       await tester.pumpWidget(_app(provider, gate));
       await tester.pumpAndSettle();
       expect(find.byType(SetupScreen), findsOneWidget);
@@ -278,18 +290,8 @@ void main() {
       );
       await tester.tap(find.text('로그인'));
       await tester.pumpAndSettle();
-      expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-      expect(find.byType(PermissionScreen), findsNothing);
-      tester
-          .widget<IconButton>(
-            find.ancestor(
-              of: find.byTooltip('로그인으로 돌아가기'),
-              matching: find.byType(IconButton),
-            ),
-          )
-          .onPressed!();
-      await tester.pumpAndSettle();
-      expect(find.text('Demo 보기'), findsOneWidget);
+      expect(find.byType(PermissionScreen), findsOneWidget);
+      expect(find.byType(CommunityOnboardingScreen), findsNothing);
     },
   );
 
@@ -303,8 +305,13 @@ void main() {
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    // 개인 접근이 막히면 공유 동의 화면이 아니라 공식 로그인·주인 확인부터 다시 한다.
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(MainNavigationScreen), findsNothing);
+    expect(
+      tester.widget<SetupScreen>(find.byType(SetupScreen)).accountRecovery,
+      isTrue,
+    );
   });
 
   testWidgets('F12: legacy completion flags do not bypass gate', (
@@ -320,7 +327,8 @@ void main() {
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
+    expect(find.byType(MainNavigationScreen), findsNothing);
   });
 
   testWidgets('S-21: login entry precedes common permissions', (tester) async {
@@ -329,6 +337,7 @@ void main() {
     addTearDown(gate.dispose);
     SetupScreen.standaloneLoginOverride = (_, _) async {};
     addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+    _installOwnerSeams();
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     expect(find.byType(SetupScreen), findsOneWidget);
@@ -383,7 +392,7 @@ void main() {
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
       expect(find.textContaining('이제 끝났어요'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '확인'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsNothing);
       expect(find.byType(PermissionScreen), findsNothing);
       expect(find.byType(MainNavigationScreen), findsNothing);
       expect(permCalls, isNot(contains('startWsService')));
@@ -419,7 +428,7 @@ void main() {
   });
 
   testWidgets(
-    'Later: explains DB restore, clears Client config, opens login and leaves the post-login hint',
+    'D178 old Client transitions to login without DB download or hint',
     (tester) async {
       final provider = await clientProvider();
       final gate = StubGate(enter: false);
@@ -432,17 +441,13 @@ void main() {
             .hitTestable()
             .evaluate()
             .isNotEmpty,
-        reason: 'Client 전환 화면의 확인 버튼',
+        reason: 'direct-login transition',
       );
-      await tester.tap(find.widgetWithText(OutlinedButton, '나중에 하기'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('DB 복원으로 가져와 주세요'), findsOneWidget);
-      await tester.tap(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.widgetWithText(FilledButton, '확인'),
-        ),
-      );
+      expect(find.byType(ClientRetirementScreen), findsOneWidget);
+      expect(find.byType(CommunityOnboardingScreen), findsNothing);
+      expect(find.text('나중에 하기'), findsNothing);
+      expect(find.textContaining('자료를 받아 이 앱에서'), findsNothing);
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
       await tester.pumpAndSettle();
       expect(provider.isConfigured, isFalse);
       expect(provider.baseUrl, isEmpty);
@@ -450,113 +455,13 @@ void main() {
       expect(find.byType(ClientRetirementScreen), findsNothing);
       expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isTrue);
+      expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isNull);
       expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
     },
   );
 
   testWidgets(
-    'Confirm with an unreachable PC shows retry and keeps the Client config',
-    (tester) async {
-      final provider = await clientProvider();
-      final gate = StubGate(enter: true);
-      addTearDown(gate.dispose);
-      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-          ServerConnectionResult.networkError(
-            normalizedUrl: url,
-            message: '서버에 연결하지 못했어요.',
-          );
-      addTearDown(() => ClientRetirementScreen.connectionCheckOverride = null);
-      await tester.pumpWidget(_app(provider, gate));
-      await pumpUntil(
-        tester,
-        () => find
-            .widgetWithText(FilledButton, '확인')
-            .hitTestable()
-            .evaluate()
-            .isNotEmpty,
-        reason: 'Client 전환 화면의 확인 버튼',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await pumpUntil(
-        tester,
-        () => find.text('다시 시도').evaluate().isNotEmpty,
-        reason: 'Client 전환 실패 안내',
-      );
-      expect(find.widgetWithText(FilledButton, '다시 시도'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
-      expect(provider.isConfigured, isTrue);
-      expect(provider.baseUrl, 'http://pc-server');
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
-    },
-  );
-
-  Future<void> confirmDownloadFlow(WidgetTester tester) async {
-    final provider = await clientProvider();
-    final gate = StubGate(enter: true);
-    addTearDown(gate.dispose);
-    final saved = <String>[];
-    ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-        ServerConnectionResult.ok(normalizedUrl: url);
-    ClientRetirementScreen.downloadOverride = (path) async => saved.add(path);
-    ClientRetirementScreen.detectKindOverride = (_) async => 'server';
-    final preflighted = <String>[];
-    ClientRetirementScreen.preflightOverride = (path) async =>
-        preflighted.add(path);
-    addTearDown(() {
-      ClientRetirementScreen.connectionCheckOverride = null;
-      ClientRetirementScreen.downloadOverride = null;
-      ClientRetirementScreen.detectKindOverride = null;
-      ClientRetirementScreen.preflightOverride = null;
-    });
-    await tester.pumpWidget(_app(provider, gate));
-    await pumpUntil(
-      tester,
-      () => find
-          .widgetWithText(FilledButton, '확인')
-          .hitTestable()
-          .evaluate()
-          .isNotEmpty,
-      reason: 'Client 전환 화면의 확인 버튼',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    await pumpUntil(
-      tester,
-      () => find.byType(ClientRetirementScreen).evaluate().isEmpty,
-      reason: 'Client 전환 완료',
-    );
-    expect(saved, hasLength(1));
-    expect(preflighted, saved, reason: '설정을 지우기 전에 가져오기 사전 검사를 끝낸다');
-    final prefs = await SharedPreferences.getInstance();
-    // 변환·탑재는 로그인 직후 기존 대기 작업 경로에서 한다.
-    expect(
-      prefs.getString(AppPrefsKeys.pendingDbImport),
-      'convert:${saved.single}',
-    );
-    expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isFalse);
-    expect(provider.isConfigured, isFalse);
-    expect(find.byType(ClientRetirementScreen), findsNothing);
-    expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
-  }
-
-  testWidgets(
-    'Confirm downloads the PC DB, keeps conversion for after login and opens login',
-    confirmDownloadFlow,
-  );
-  testWidgets(
-    'Confirm waits for real slow preparation I/O before checking the handoff',
-    (tester) async {
-      IOOverrides.global = _WritablePublicFixture(
-        writableExports,
-        preparedDelay: const Duration(milliseconds: 500),
-      );
-      await confirmDownloadFlow(tester);
-    },
-  );
-
-  testWidgets(
-    'a failure after queuing the import clears the queued import with the deleted file',
+    'D178 failed configuration reset is visible and preserves settings',
     (tester) async {
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.appMode: 'server',
@@ -565,19 +470,8 @@ void main() {
       });
       final provider = _FailingResetProvider();
       await provider.init();
-      final gate = StubGate(enter: true);
+      final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
-      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-          ServerConnectionResult.ok(normalizedUrl: url);
-      ClientRetirementScreen.downloadOverride = (_) async {};
-      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
-      ClientRetirementScreen.preflightOverride = (_) async {};
-      addTearDown(() {
-        ClientRetirementScreen.connectionCheckOverride = null;
-        ClientRetirementScreen.downloadOverride = null;
-        ClientRetirementScreen.detectKindOverride = null;
-        ClientRetirementScreen.preflightOverride = null;
-      });
       await tester.pumpWidget(_app(provider, gate));
       await pumpUntil(
         tester,
@@ -586,132 +480,16 @@ void main() {
             .hitTestable()
             .evaluate()
             .isNotEmpty,
-        reason: 'Client 전환 화면의 확인 버튼',
+        reason: 'transition',
       );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await pumpUntil(
-        tester,
-        () => find.text('다시 시도').evaluate().isNotEmpty,
-        reason: 'Client 전환 실패 안내',
-      );
+      await tester.pumpAndSettle();
       expect(find.textContaining('설정 저장 실패'), findsOneWidget);
-      expect(
-        (await SharedPreferences.getInstance()).getString(
-          AppPrefsKeys.pendingDbImport,
-        ),
-        isNull,
-        reason: '지운 파일을 가리키는 대기 작업을 남기지 않는다',
-      );
-    },
-  );
-
-  testWidgets('Confirm refuses a downloaded file that is not a PC DB', (
-    tester,
-  ) async {
-    final provider = await clientProvider();
-    final gate = StubGate(enter: true);
-    addTearDown(gate.dispose);
-    ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-        ServerConnectionResult.ok(normalizedUrl: url);
-    ClientRetirementScreen.downloadOverride = (_) async {};
-    ClientRetirementScreen.detectKindOverride = (_) async => 'unknown';
-    addTearDown(() {
-      ClientRetirementScreen.connectionCheckOverride = null;
-      ClientRetirementScreen.downloadOverride = null;
-      ClientRetirementScreen.detectKindOverride = null;
-    });
-    await tester.pumpWidget(_app(provider, gate));
-    await pumpUntil(
-      tester,
-      () => find
-          .widgetWithText(FilledButton, '확인')
-          .hitTestable()
-          .evaluate()
-          .isNotEmpty,
-      reason: 'Client 전환 화면의 확인 버튼',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    await pumpUntil(
-      tester,
-      () => find.text('다시 시도').evaluate().isNotEmpty,
-      reason: 'Client 전환 실패 안내',
-    );
-    expect(find.textContaining('신고 자료 파일이 아니에요'), findsOneWidget);
-    expect(provider.isConfigured, isTrue);
-    expect(
-      (await SharedPreferences.getInstance()).getString(
-        AppPrefsKeys.pendingDbImport,
-      ),
-      isNull,
-    );
-  });
-
-  testWidgets(
-    'Confirm keeps the Client config when the import preflight fails',
-    (tester) async {
-      final provider = await clientProvider();
-      final gate = StubGate(enter: true);
-      addTearDown(gate.dispose);
-      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-          ServerConnectionResult.ok(normalizedUrl: url);
-      ClientRetirementScreen.downloadOverride = (_) async {};
-      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
-      ClientRetirementScreen.preflightOverride = (_) async =>
-          throw Exception('더 새 버전 서버 DB(스키마 99)는 가져올 수 없습니다');
-      addTearDown(() {
-        ClientRetirementScreen.connectionCheckOverride = null;
-        ClientRetirementScreen.downloadOverride = null;
-        ClientRetirementScreen.detectKindOverride = null;
-        ClientRetirementScreen.preflightOverride = null;
-      });
-      await tester.pumpWidget(_app(provider, gate));
-      await pumpUntil(
-        tester,
-        () => find
-            .widgetWithText(FilledButton, '확인')
-            .hitTestable()
-            .evaluate()
-            .isNotEmpty,
-        reason: 'Client 전환 화면의 확인 버튼',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await pumpUntil(
-        tester,
-        () => find.text('다시 시도').evaluate().isNotEmpty,
-        reason: 'Client 전환 실패 안내',
-      );
-      expect(find.textContaining('스키마 99'), findsOneWidget);
+      expect(find.text('다시 시도'), findsOneWidget);
       expect(provider.isConfigured, isTrue);
       expect(provider.baseUrl, 'http://pc-server');
-      expect(
-        (await SharedPreferences.getInstance()).getString(
-          AppPrefsKeys.pendingDbImport,
-        ),
-        isNull,
-      );
     },
   );
-
-  testWidgets('conversion notice comes before the Kakao consent gate', (
-    tester,
-  ) async {
-    final provider = await clientProvider();
-    final gate = StubGate(enter: false);
-    addTearDown(gate.dispose);
-    await tester.pumpWidget(_app(provider, gate));
-    await pumpUntil(
-      tester,
-      () => find
-          .widgetWithText(FilledButton, '확인')
-          .hitTestable()
-          .evaluate()
-          .isNotEmpty,
-      reason: 'Client 전환 화면의 확인 버튼',
-    );
-    expect(find.byType(ClientRetirementScreen), findsOneWidget);
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
-    expect(find.byType(MainNavigationScreen), findsNothing);
-  });
 
   /// MainNavigationScreen 은 유지 애니메이션 때문에 고정 pump 로 진행한다.
   Future<void> pumpMain(WidgetTester tester) async {
@@ -782,6 +560,42 @@ void main() {
     });
   }
 
+  testWidgets('exit cleanup keeps the app notice host mounted', (tester) async {
+    final provider = await _providerWith({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'demo',
+      AppPrefsKeys.standaloneDemoMode: true,
+    });
+    final gate = StubGate(enter: false);
+    addTearDown(gate.dispose);
+    final originalDisposal = AppExit.ownedControlDisposal;
+    final finished = Completer<bool>();
+    AppExit.ownedControlDisposal = (onStage) {
+      onStage(OwnedControlDisposalStage.waitingNative);
+      return finished.future;
+    };
+    addTearDown(() {
+      AppExit.ownedControlDisposal = originalDisposal;
+      AppExit.debugResetCleanup();
+    });
+    await tester.pumpWidget(_app(provider, gate));
+    await pumpMain(tester);
+    final host = find.byType(SrSnackHost);
+    final initialState = tester.state(host);
+
+    final cleanup = AppExit.waitOwnedControlBeforeExit();
+    await tester.pump();
+    expect(find.text(AppExit.cleaningText), findsOneWidget);
+    expect(tester.state(host), same(initialState));
+
+    await tester.tap(find.text(AppExit.continueLabel));
+    await tester.pump();
+    finished.complete(true);
+    expect(await cleanup, isFalse);
+    expect(find.text(AppExit.cleaningText), findsNothing);
+    expect(tester.state(host), same(initialState));
+  });
+
   testWidgets('F06: navigation allowed again after gate passes', (
     tester,
   ) async {
@@ -789,6 +603,8 @@ void main() {
       AppPrefsKeys.appMode: 'standalone',
       AppPrefsKeys.standaloneUsername: 'user1',
     });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.pcRestoreHintPending, true);
     final gate = StubGate(enter: true);
     addTearDown(gate.dispose);
     await tester.pumpWidget(
@@ -802,6 +618,8 @@ void main() {
       ),
     );
     await pumpMain(tester);
+    expect(prefs.containsKey(AppPrefsKeys.pcRestoreHintPending), isFalse);
+    expect(find.text('이전 서버 DB 복원'), findsNothing);
     expect(
       communityNavAllowed(tester.element(find.byType(NavigationBar))),
       isTrue,

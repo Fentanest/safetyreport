@@ -1,0 +1,1557 @@
+// optlink-4.9 CREATION-SCOPE §5 D228/D244/D246 OWNER intake reader (D).
+//
+// `OwnerLegacyIntake`(legacy_adoption.dart:35)를 실제 저장소에서 엄격 판독한다.
+// 계약 `contracts/campaign-control-v2/INTAKE-COVERAGE.md`(정본 표) +
+// `intake-source-coverage.json` creationScope49(서브소스 열거·neutral 규칙) +
+// `CREATION-SCOPE.md` §5.0(D250 값 규칙)·§5.2(D246)·(Q3)(초기 스냅숏 고정).
+// - 각 키는 present/absent/unreadable/malformed 중 하나다. 읽기 실패를
+//   absent로 낮추지 않는다(집계: malformed > unreadable > present > absent).
+// - 읽기만 한다. CommunityStore.open·마이그레이션·보수·기본값 0.
+//   DB는 `openAppDatabase(readOnly)`로만 연다(F6 격리 fence 자동 적용).
+// - 중립 판정은 계약 intakeValueRules 그대로다: D250 3종(게이트 neutral 상태·
+//   denial pair·context neutral 행) + S2 2종(pending_login·consumed_callback
+//   present-valid). 그 밖의 값·모르는 값·읽기 실패는 흔적(trace)/거절이다.
+//   D252 consentedNotLinked 값(secure 세션·consent 기록·setup_progress·
+//   processing identity·loginResidue 일체)은 never-bound intake에서 NOT_RUN이므로
+//   present면 흔적이다(CREATION-SCOPE R8-4b).
+// - 이 판독은 "자기 입양 변경 전 원 상태" 스냅숏이다(Q3). 호출자(게이트웨이)는
+//   `ensureDbIncarnation` 민팅·record·영수증 등 어떤 입양 변경보다 먼저 이
+//   `read`를 불러야 한다. recorder 쪽은 이 스냅숏을 다시 읽지 않고(판정
+//   `LegacyAdoptionAccepted`만 받음) 트랜잭션 안에서 incarnation 유무/일치만
+//   단언하므로, 순서가 어긋나면 fail-closed로 거절된다.
+//
+// 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `OwnerLegacyIntakeSource`
+// 포트를 구현한다(통합 병합 때 `implements`를 붙였다): `Future<OwnerLegacyIntake> read(String logicalStore)`.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
+
+import '../../../services/app_prefs_keys.dart';
+import '../../../services/app_storage_scope.dart';
+import '../../../services/community_auth_service.dart';
+import '../../../services/control_bootstrap_inspection.dart'
+    show
+        knownCommunityTablesForIntake,
+        knownCommunityMetaKeysForIntake,
+        knownCommunityMetaPrefixesForIntake,
+        knownSecureKeysForIntake,
+        knownSecurePrefixesForIntake;
+import '../../../services/file_storage.dart';
+import '../../../services/local_db_service.dart';
+import '../../../services/local_owner/direct_kakao_owner.dart';
+import '../../../services/sqlite_connection.dart';
+import '../../capture/capture_retry_store.dart';
+import 'control_recovery_types.dart';
+import 'control_v2_codec.dart';
+import 'legacy_adoption.dart';
+import 'legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
+
+/// 서브소스 판독 실패의 파일-내부 구분: 표 소실은 malformed, 그 밖은 unreadable.
+/// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).
+
+/// `OwnerLegacyIntakeSource` 포트(통합 902f9bfd)의 OWNER 구현.
+final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
+  const OwnerLegacyIntakeReader({
+    this.personalDbPath,
+    this.documentsDir,
+    this.accountRecoveryRoot,
+    this.androidOwnerForTest,
+  });
+
+  /// 시험용 명시 경로(인자 주입). 없으면 제품 경로를 쓴다.
+  final String? personalDbPath;
+  final String? documentsDir;
+  final Directory? accountRecoveryRoot;
+  @visibleForTesting
+  final Future<bool> Function()? androidOwnerForTest;
+
+  /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
+  @override
+  Future<OwnerLegacyIntake> read(String logicalStore) async {
+    // prefs를 먼저 읽는다: meta.access denial pair가 community meta와
+    // prefs revision을 함께 보기 때문이다(순서를 코드로 고정 — 호출 순서에
+    // 기대지 않음).
+    final prefsResult = await _readPrefs();
+    final community = await _readCommunity(
+      logicalStore,
+      prefsResult: prefsResult,
+    );
+    final personal = await _readPersonal();
+    final secure = await _readSecure();
+    final files = await _readFiles();
+
+    RecoveryIntakeReadStatus combine(List<RecoveryIntakeReadStatus> parts) {
+      if (parts.contains(RecoveryIntakeReadStatus.malformed)) {
+        return RecoveryIntakeReadStatus.malformed;
+      }
+      if (parts.contains(RecoveryIntakeReadStatus.unreadable)) {
+        return RecoveryIntakeReadStatus.unreadable;
+      }
+      if (parts.contains(RecoveryIntakeReadStatus.present)) {
+        return RecoveryIntakeReadStatus.present;
+      }
+      return RecoveryIntakeReadStatus.absent;
+    }
+
+    final reads = <String, RecoveryIntakeReadStatus>{
+      'canonicalUuid': community.uuid,
+      'personalAccountChangePhase': combine([
+        personal.phase,
+        personal.restart,
+      ]),
+      'personalAccountChangePending': combine([
+        personal.pending,
+        community.sharedChange,
+      ]),
+      'sharedJournal': combine([
+        ...community.journalTables,
+        community.captureProcessing,
+        files.captureRetry,
+      ]),
+      'sharedReceipt': combine([
+        ...community.receiptTables,
+        community.metaReceipts,
+      ]),
+      'sharedContext': combine([community.context, secure.connection]),
+      'sharedAuthAuthority': combine([
+        community.authority,
+        community.preparation,
+      ]),
+      'sharedAccessEvidence': combine([
+        ...secure.accessEvidence,
+        prefsResult.sharedAccess,
+        community.metaAccess,
+        community.metaProgress,
+      ]),
+      'exchangeHistory': combine([
+        files.exchange,
+        community.datasetExchange,
+        personal.datasetExchange,
+      ]),
+      'recoveryHistory': combine([
+        community.leases,
+        ...community.recoveryTables,
+        community.unclassified,
+        secure.unknownSecure,
+      ]),
+    };
+    bool? sameAndroidOwner;
+    if (androidOwnerForTest != null || Platform.isAndroid) {
+      try {
+        sameAndroidOwner = await (androidOwnerForTest ?? _checkAndroidOwner)();
+      } catch (_) {
+        reads['personalAccountChangePending'] = RecoveryIntakeReadStatus.unreadable;
+      }
+    }
+    return OwnerLegacyIntake(
+      reads: reads,
+      sameAndroidOwner: sameAndroidOwner,
+      incarnation: community.uuid == RecoveryIntakeReadStatus.present
+          ? community.incarnation
+          : null,
+    );
+  }
+
+  static Future<bool> _checkAndroidOwner() async {
+    await LocalDbService.requireAccountChangeComplete();
+    final member = await DirectKakaoOwner.instance.currentKakaoId();
+    return await LocalDbService.checkOwner(member) == 'ok';
+  }
+
+  // -- community.db ---------------------------------------------------------
+
+  Future<_Community> _readCommunity(
+    String logicalStore, {
+    required _Prefs prefsResult,
+  }) async {
+    try {
+      if (!await File(logicalStore).exists()) {
+        return const _Community.unreadable();
+      }
+    } catch (_) {
+      return const _Community.unreadable();
+    }
+    late final Database db;
+    try {
+      db = await openAppDatabase(
+        logicalStore,
+        readOnly: true,
+        singleInstance: false,
+      );
+    } catch (_) {
+      return const _Community.unreadable();
+    }
+    try {
+      return await _readCommunityDb(
+        db,
+        prefsResult: prefsResult,
+      );
+    } finally {
+      await db.close().catchError((_) {});
+    }
+  }
+
+  Future<_Community> _readCommunityDb(
+    Database db, {
+    required _Prefs prefsResult,
+  }) async {
+    // 메타 전체를 한 번에 읽고 나서 분류한다(열거 후 필터 — 계약 aggregation).
+    // P3: 문자열이 아닌 키·값 행은 조용히 버리지 않는다. 값 이상은 그 키의
+    // malformed, 키 이상은 분류 불가 잔여(unclassified)다.
+    Map<String, String> meta = const {};
+    final badMetaValues = <String>{};
+    var badMetaKeys = false;
+    List<String> tables = const [];
+    try {
+      final rows = await db.rawQuery('SELECT key, value FROM meta');
+      final m = <String, String>{};
+      for (final r in rows) {
+        final k = r['key'];
+        final v = r['value'];
+        if (k is! String) {
+          badMetaKeys = true;
+          continue;
+        }
+        if (v is! String) {
+          badMetaValues.add(k);
+          continue;
+        }
+        m[k] = v;
+      }
+      meta = m;
+      final trows = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+      );
+      tables = [for (final r in trows) r['name'] as String];
+    } catch (_) {
+      // meta 표 자체가 없거나 읽히지 않으면 community 판독 전체가 불가하다.
+      return const _Community.unreadable();
+    }
+
+    // canonicalUuid: meta.db_incarnation.
+    RecoveryIntakeReadStatus uuid = RecoveryIntakeReadStatus.absent;
+    String? incarnation;
+    final rawIncarnation = meta['db_incarnation'];
+    if (badMetaValues.contains('db_incarnation')) {
+      uuid = RecoveryIntakeReadStatus.malformed;
+    } else if (rawIncarnation != null) {
+      if (rawIncarnation.isEmpty) {
+        uuid = RecoveryIntakeReadStatus.malformed;
+      } else {
+        try {
+          ControlV2Contract.instance.validate('uuid', rawIncarnation);
+          uuid = RecoveryIntakeReadStatus.present;
+          incarnation = rawIncarnation;
+        } catch (_) {
+          uuid = RecoveryIntakeReadStatus.malformed;
+        }
+      }
+    }
+
+    // SQL 행 존재 검사. base표 소실은 malformed, lazy표 부재는 absent.
+    Future<RecoveryIntakeReadStatus> rows(String table, {required bool base}) async {
+      try {
+        final hit = await db.rawQuery('SELECT 1 FROM $table LIMIT 1');
+        return hit.isEmpty
+            ? RecoveryIntakeReadStatus.absent
+            : RecoveryIntakeReadStatus.present;
+      } catch (e) {
+        return classifyIntakeTableReadError(e, base: base);
+      }
+    }
+
+    const baseJournal = [
+      'source_journal',
+      'outbox',
+      'report_latest',
+      'report_latest_staging',
+      'detail_status',
+      'upload_runs',
+      'schedule_runs',
+      'rebuild_jobs',
+      'rebuild_items',
+      'upload_control',
+    ];
+    final journalTables = <RecoveryIntakeReadStatus>[];
+    for (final t in baseJournal) {
+      journalTables.add(await rows(t, base: true));
+    }
+    const lazyJournal = [
+      'raw_backfill_items',
+      'raw_backfill_supplements',
+      'raw_body_blobs',
+      'v3_source_queue',
+      'v3_source_cursor',
+      'legacy_outbox_disposition',
+      'legacy_outbox_handoff',
+      'legacy_outbox_handoff_items',
+      'legacy_outbox_deferred_scan',
+      'legacy_outbox_scan',
+    ];
+    for (final t in lazyJournal) {
+      journalTables.add(await rows(t, base: false));
+    }
+    journalTables.add(await _v3KeyGroup(db, _v3BatchPrefixes));
+
+    final receiptTables = <RecoveryIntakeReadStatus>[
+      await rows('legacy_outbox_history', base: false),
+      await rows('legacy_outbox_resolution', base: false),
+      await _v3KeyGroup(db, _v3AckPrefixes),
+    ];
+
+    // meta 키군: 정확한 키 + 접두사. 행 있음 → 값 비어 있으면 malformed.
+    RecoveryIntakeReadStatus metaHit(
+      String key, {
+      bool emptyMalformed = true,
+    }) {
+      if (badMetaValues.contains(key)) {
+        return RecoveryIntakeReadStatus.malformed;
+      }
+      if (!meta.containsKey(key)) return RecoveryIntakeReadStatus.absent;
+      final v = meta[key]!;
+      if (v.isEmpty && emptyMalformed) {
+        return RecoveryIntakeReadStatus.malformed;
+      }
+      return RecoveryIntakeReadStatus.present;
+    }
+
+    RecoveryIntakeReadStatus metaPrefixHit(String prefix) {
+      for (final k in badMetaValues) {
+        if (k.startsWith(prefix)) return RecoveryIntakeReadStatus.malformed;
+      }
+      var saw = false;
+      for (final e in meta.entries) {
+        if (!e.key.startsWith(prefix)) continue;
+        saw = true;
+        if (e.value.isEmpty) return RecoveryIntakeReadStatus.malformed;
+      }
+      return saw
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent;
+    }
+
+    RecoveryIntakeReadStatus aggregateHits(
+      List<RecoveryIntakeReadStatus> parts,
+    ) {
+      if (parts.contains(RecoveryIntakeReadStatus.malformed)) {
+        return RecoveryIntakeReadStatus.malformed;
+      }
+      if (parts.contains(RecoveryIntakeReadStatus.unreadable)) {
+        return RecoveryIntakeReadStatus.unreadable;
+      }
+      if (parts.contains(RecoveryIntakeReadStatus.present)) {
+        return RecoveryIntakeReadStatus.present;
+      }
+      return RecoveryIntakeReadStatus.absent;
+    }
+
+    // sql.context: 행 0 = Q1 trace. 중립은 id=1 단일 비활성+신원 전부 NULL+
+    // 이유 ∈ {mode_unselected, demo_mode, gate:kakao_required}만.
+    final context = await _readContext(db);
+
+    // meta.shared_change.
+    RecoveryIntakeReadStatus sharedChange;
+    if (badMetaValues.contains('official_account_change_shared_scope_v1')) {
+      sharedChange = RecoveryIntakeReadStatus.malformed;
+    } else if (!meta.containsKey('official_account_change_shared_scope_v1')) {
+      sharedChange = RecoveryIntakeReadStatus.absent;
+    } else {
+      final raw = meta['official_account_change_shared_scope_v1']!;
+      if (raw.isEmpty) {
+        sharedChange = RecoveryIntakeReadStatus.malformed;
+      } else {
+        try {
+          sharedChange = jsonDecode(raw) is Map
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.malformed;
+        } catch (_) {
+          sharedChange = RecoveryIntakeReadStatus.malformed;
+        }
+      }
+    }
+
+    // meta.access 6키 + D252 ownership_upload trio(NOT_RUN → present면 흔적).
+    // prefs revision은 호출자가 함께 넘긴다(읽기 순서 의존 0).
+    // 비문자열 값 키 집합도 함께 받아 그 키는 malformed로 올린다(P3).
+    final metaAccess = _combineMetaAccess(
+      meta,
+      prefsResult,
+      badMetaValues,
+    );
+
+    // meta.progress 4키.
+    final metaProgress = aggregateHits([
+      metaHit('progress_report.last'),
+      metaHit('progress_report.maintenance'),
+      metaHit('progress_report.result'),
+      metaHit('client_notice'),
+    ]);
+
+    // meta.capture_processing 키군(ingest_status 포함 — never-bound NOT_RUN).
+    final captureProcessing = aggregateHits([
+      for (final k in _captureProcessingKeys) metaHit(k),
+      for (final p in _captureProcessingPrefixes) metaPrefixHit(p),
+    ]);
+
+    // meta.receipts: raw_receipt:*, deletion_pending:*.
+    final metaReceipts = aggregateHits([
+      metaPrefixHit('raw_receipt:'),
+      metaPrefixHit('deletion_pending:'),
+    ]);
+
+    // meta.dataset_exchange: dataset_history/next_revision(+community-meta
+    // pc_import_current:* — 같은 계열이므로 dataset 교환으로 본다).
+    RecoveryIntakeReadStatus historyPart =
+        badMetaValues.contains('dataset_history')
+            ? RecoveryIntakeReadStatus.malformed
+            : _datasetHistory(meta['dataset_history']);
+    RecoveryIntakeReadStatus revisionPart =
+        badMetaValues.contains('next_revision')
+            ? RecoveryIntakeReadStatus.malformed
+            : _nextRevision(meta['next_revision']);
+    final datasetExchange = aggregateHits([
+      historyPart,
+      revisionPart,
+      metaPrefixHit('pc_import_current:'),
+    ]);
+
+    // sql.shared_leases.
+    final leases = await _readLeases(db);
+
+    // sql.retired_campaign(lazy 5표).
+    final recoveryTables = <RecoveryIntakeReadStatus>[];
+    for (final t in [
+      'campaign_runs',
+      'campaign_attempts',
+      'campaign_attempt_items',
+      'campaign_attempt_source',
+      'campaign_reconcile_rec',
+    ]) {
+      recoveryTables.add(await rows(t, base: false));
+    }
+    recoveryTables.add(await _v3Remaining(db));
+
+    // inventory.unclassified: 알려지지 않은 표·meta 키는 reject.
+    // secure 잔여는 _readSecure에서 함께 본다.
+    final unknownTables = [
+      for (final t in tables)
+        if (t != 'android_metadata' &&
+            !knownCommunityTablesForIntake.contains(t))
+          t,
+    ];
+    final unknownMeta = [
+      for (final k in meta.keys)
+        if (!knownCommunityMetaKeysForIntake.contains(k) &&
+            !knownCommunityMetaPrefixesForIntake.any(k.startsWith) &&
+            !k.startsWith('ownership_upload:'))
+          k,
+    ];
+    final unclassified = (unknownTables.isNotEmpty ||
+            unknownMeta.isNotEmpty ||
+            badMetaKeys)
+        ? RecoveryIntakeReadStatus.malformed
+        : RecoveryIntakeReadStatus.absent;
+
+    // sql.auth_authority / auth_transition_preparation: 표 없으면 virgin absent.
+    RecoveryIntakeReadStatus authority = RecoveryIntakeReadStatus.absent;
+    RecoveryIntakeReadStatus preparation = RecoveryIntakeReadStatus.absent;
+    try {
+      final arows = await db.rawQuery('SELECT 1 FROM auth_authority LIMIT 1');
+      authority = arows.isEmpty
+          ? RecoveryIntakeReadStatus.absent
+          : RecoveryIntakeReadStatus.present;
+    } catch (e) {
+      authority = classifyIntakeTableReadError(e, base: false);
+    }
+    try {
+      final prows =
+          await db.rawQuery('SELECT 1 FROM auth_transition_preparation LIMIT 1');
+      preparation = prows.isEmpty
+          ? RecoveryIntakeReadStatus.absent
+          : RecoveryIntakeReadStatus.present;
+    } catch (e) {
+      preparation = classifyIntakeTableReadError(e, base: false);
+    }
+
+    return _Community(
+      uuid: uuid,
+      incarnation: incarnation,
+      journalTables: journalTables,
+      receiptTables: receiptTables,
+      captureProcessing: captureProcessing,
+      metaReceipts: metaReceipts,
+      context: context,
+      sharedChange: sharedChange,
+      authority: authority,
+      preparation: preparation,
+      metaAccess: metaAccess,
+      metaProgress: metaProgress,
+      datasetExchange: datasetExchange,
+      leases: leases,
+      recoveryTables: recoveryTables,
+      unclassified: unclassified,
+    );
+  }
+
+  Future<RecoveryIntakeReadStatus> _readContext(Database db) async {
+    List<Map<String, Object?>> rows;
+    try {
+      rows = await db.rawQuery('SELECT * FROM context');
+    } catch (e) {
+      // base표 소실은 required-loss → malformed, 그 밖은 unreadable.
+      return classifyIntakeTableReadError(e, base: true);
+    }
+    // Q1: 행 자체가 없으면 철회 신호 → 흔적. virgin absent가 아니다.
+    if (rows.isEmpty) return RecoveryIntakeReadStatus.present;
+    if (rows.length != 1) return RecoveryIntakeReadStatus.present;
+    final row = rows.single;
+    if (!row.containsKey('id') ||
+        !row.containsKey('state') ||
+        !row.containsKey('inactive_reason')) {
+      return RecoveryIntakeReadStatus.unreadable;
+    }
+    if (row['id'] != 1 || row['state'] != 'inactive') {
+      return RecoveryIntakeReadStatus.present;
+    }
+    const identity = [
+      'contributor_fingerprint',
+      'connection_id',
+      'writer_epoch',
+      'dataset_key',
+      'consent_grant_id',
+      'policy_version',
+      'consent_text_sha256',
+      'source_app',
+      'source_mode',
+      'verified_at',
+    ];
+    for (final c in identity) {
+      // v2.7.5 스키마에 없는 컬럼은 NULL과 같다(값이 있을 수 없으므로).
+      if (row.containsKey(c) && row[c] != null) {
+        return RecoveryIntakeReadStatus.present;
+      }
+    }
+    const neutralReasons = {
+      'mode_unselected',
+      'demo_mode',
+      'gate:kakao_required',
+    };
+    return neutralReasons.contains(row['inactive_reason'])
+        ? RecoveryIntakeReadStatus.absent
+        : RecoveryIntakeReadStatus.present;
+  }
+
+  RecoveryIntakeReadStatus _combineMetaAccess(
+    Map<String, String> meta,
+    _Prefs prefs,
+    Set<String> badMetaValues,
+  ) {
+    final parts = <RecoveryIntakeReadStatus>[];
+    final denial = meta['access_explicit_denial_v1'];
+    final mrevRaw = meta['access_denial_revision_v1'];
+    int? asInt(String v) => int.tryParse(v);
+    // prefs 전체 읽기 실패는 revision 서브소스 실패다(없음으로 내리지 않음).
+    final prefsFailed =
+        prefs.sharedAccess == RecoveryIntakeReadStatus.unreadable;
+
+    // P3: 비문자열 값 키는 그 키의 malformed다.
+    for (final k in [
+      'access_explicit_denial_v1',
+      'access_denial_revision_v1',
+      'revoke_pending',
+      'work_generation',
+      'source_generation',
+      'sharing_capture_origin_v1',
+    ]) {
+      if (badMetaValues.contains(k)) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+      }
+    }
+    for (final k in badMetaValues) {
+      if (k.startsWith('ownership_upload:')) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+        break;
+      }
+    }
+
+    // P1: 아래 4키(revoke·세대 2·귀속 원점)는 denial 유무와 무관하게 항상
+    // 실제로 읽는다. 중립 pair가 있어도 건너뛰지 않는다(건너뛰면 흔적 승인).
+    parts.add(meta.containsKey('revoke_pending')
+        ? (meta['revoke_pending']!.isEmpty
+            ? RecoveryIntakeReadStatus.malformed
+            : RecoveryIntakeReadStatus.present)
+        : RecoveryIntakeReadStatus.absent);
+    for (final k in ['work_generation', 'source_generation']) {
+      parts.add(_generationPart(meta[k], zeroNeutral: true, absentOk: true));
+    }
+    parts.add(meta.containsKey('sharing_capture_origin_v1')
+        ? (meta['sharing_capture_origin_v1']!.isEmpty
+            ? RecoveryIntakeReadStatus.malformed
+            : RecoveryIntakeReadStatus.present)
+        : RecoveryIntakeReadStatus.absent);
+
+    if (denial == null) {
+      // denial 없음: revision 단독 서브소스
+      // (없음·0=absent, 양수·UUID=present, 음수·파손=malformed).
+      parts.add(_generationPart(mrevRaw, zeroNeutral: true, absentOk: true));
+      if (prefsFailed) {
+        parts.add(RecoveryIntakeReadStatus.unreadable);
+      } else if (prefs.revisionBad) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+      } else if (prefs.revision == null) {
+        // UUID 모양 revision: 단독으로도 흔적.
+        parts.add(RecoveryIntakeReadStatus.present);
+      } else if (prefs.revision != 0) {
+        parts.add(
+          prefs.revision! > 0
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.malformed,
+        );
+      }
+    } else {
+      // denial 있음: D250 pair가 맞아야 중립, 아니면 흔적. prefs를 읽지
+      // 못했으면 pair를 증명할 수 없으므로 unreadable, 파손된 값은 malformed다.
+      if (prefsFailed) {
+        parts.add(RecoveryIntakeReadStatus.unreadable);
+      } else if (prefs.revisionBad) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+      } else {
+        final mrev = mrevRaw == null ? null : asInt(mrevRaw);
+        final neutral = denial == 'kakao_required' &&
+            mrev != null &&
+            mrev >= 1 &&
+            prefs.revision == mrev;
+        parts.add(
+          neutral ? RecoveryIntakeReadStatus.absent : RecoveryIntakeReadStatus.present,
+        );
+        if (mrevRaw != null && mrev == null) {
+          parts.add(
+            _isUuidShape(mrevRaw)
+                ? RecoveryIntakeReadStatus.present
+                : RecoveryIntakeReadStatus.malformed,
+          );
+        }
+      }
+      if (denial.isEmpty) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+      }
+    }
+    // D252 ownership_upload trio: never-bound NOT_RUN → 있으면 흔적.
+    for (final k in meta.keys) {
+      if (k.startsWith('ownership_upload:')) {
+        parts.add(RecoveryIntakeReadStatus.present);
+        break;
+      }
+    }
+    if (parts.contains(RecoveryIntakeReadStatus.malformed)) {
+      return RecoveryIntakeReadStatus.malformed;
+    }
+    if (parts.contains(RecoveryIntakeReadStatus.unreadable)) {
+      return RecoveryIntakeReadStatus.unreadable;
+    }
+    if (parts.contains(RecoveryIntakeReadStatus.present)) {
+      return RecoveryIntakeReadStatus.present;
+    }
+    return RecoveryIntakeReadStatus.absent;
+  }
+
+  RecoveryIntakeReadStatus _generationPart(
+    String? raw, {
+    required bool zeroNeutral,
+    required bool absentOk,
+  }) {
+    if (raw == null) {
+      return absentOk
+          ? RecoveryIntakeReadStatus.absent
+          : RecoveryIntakeReadStatus.malformed;
+    }
+    if (zeroNeutral && raw == '0') return RecoveryIntakeReadStatus.absent;
+    final n = int.tryParse(raw);
+    if (n == null) {
+      return _isUuidShape(raw)
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.malformed;
+    }
+    return n > 0
+        ? RecoveryIntakeReadStatus.present
+        : RecoveryIntakeReadStatus.absent;
+  }
+
+  RecoveryIntakeReadStatus _datasetHistory(String? raw) {
+    if (raw == null || raw == '[]') return RecoveryIntakeReadStatus.absent;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is List && decoded.isNotEmpty
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.malformed;
+    } catch (_) {
+      return RecoveryIntakeReadStatus.malformed;
+    }
+  }
+
+  RecoveryIntakeReadStatus _nextRevision(String? raw) {
+    if (raw == null || raw == '1') return RecoveryIntakeReadStatus.absent;
+    final n = raw.isEmpty ? null : int.tryParse(raw);
+    if (n == null) return RecoveryIntakeReadStatus.malformed;
+    return n > 1
+        ? RecoveryIntakeReadStatus.present
+        : RecoveryIntakeReadStatus.absent;
+  }
+
+  Future<RecoveryIntakeReadStatus> _readLeases(Database db) async {
+    List<Map<String, Object?>> rows;
+    try {
+      rows = await db.rawQuery('SELECT name FROM leases');
+    } catch (e) {
+      return classifyIntakeTableReadError(e, base: true);
+    }
+    if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
+    var shared = 0;
+    for (final r in rows) {
+      final name = r['name'];
+      if (name is! String) return RecoveryIntakeReadStatus.malformed;
+      if (_isSharedLease(name)) {
+        shared++;
+      } else if (!_isPersonalLease(name)) {
+        return RecoveryIntakeReadStatus.malformed;
+      }
+    }
+    return shared > 0
+        ? RecoveryIntakeReadStatus.present
+        : RecoveryIntakeReadStatus.absent;
+  }
+
+  Future<RecoveryIntakeReadStatus> _v3KeyGroup(
+    Database db,
+    List<String> prefixes,
+  ) async {
+    try {
+      final where = prefixes.map((p) => "key LIKE '$p%'").join(' OR ');
+      final hit = await db.rawQuery('SELECT 1 FROM v3_client_state WHERE $where LIMIT 1');
+      return hit.isEmpty
+          ? RecoveryIntakeReadStatus.absent
+          : RecoveryIntakeReadStatus.present;
+    } catch (e) {
+      return classifyIntakeTableReadError(e, base: false);
+    }
+  }
+
+  Future<RecoveryIntakeReadStatus> _v3Remaining(Database db) async {
+    const excluded = [
+      ..._v3BatchPrefixes,
+      ..._v3AckPrefixes,
+    ];
+    try {
+      final where = excluded.map((p) => "key NOT LIKE '$p%'").join(' AND ');
+      final hit = await db.rawQuery(
+        'SELECT 1 FROM v3_client_state WHERE $where LIMIT 1',
+      );
+      return hit.isEmpty
+          ? RecoveryIntakeReadStatus.absent
+          : RecoveryIntakeReadStatus.present;
+    } catch (e) {
+      return classifyIntakeTableReadError(e, base: false);
+    }
+  }
+
+  // -- personal DB ----------------------------------------------------------
+
+  Future<_Personal> _readPersonal() async {
+    final path = personalDbPath ?? await LocalDbService.getDbPath();
+    try {
+      if (!await File(path).exists()) return const _Personal.unreadable();
+    } catch (_) {
+      return const _Personal.unreadable();
+    }
+    late final Database db;
+    try {
+      db = await openAppDatabase(path, readOnly: true, singleInstance: false);
+    } catch (_) {
+      return const _Personal.unreadable();
+    }
+    try {
+      Future<RecoveryIntakeReadStatus> item(
+        String key, {
+        required RecoveryIntakeReadStatus Function(String value) onValue,
+      }) async {
+        List<Map<String, Object?>> rows;
+        try {
+          rows = await db.query(
+            'sync_meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: [key],
+          );
+        } catch (e) {
+          return classifyIntakeTableReadError(e, base: true);
+        }
+        if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
+        final v = rows.single['value'];
+        if (v is! String) return RecoveryIntakeReadStatus.unreadable;
+        if (v.isEmpty) return RecoveryIntakeReadStatus.malformed;
+        return onValue(v);
+      }
+
+      final phase = await item(
+        'official_account_change_phase_v1',
+        onValue: (v) {
+          try {
+            final decoded = jsonDecode(v);
+            if (decoded is! Map) return RecoveryIntakeReadStatus.malformed;
+            final stage = decoded['stage'];
+            return stage is String && stage.isNotEmpty
+                ? RecoveryIntakeReadStatus.present
+                : RecoveryIntakeReadStatus.malformed;
+          } catch (_) {
+            return RecoveryIntakeReadStatus.malformed;
+          }
+        },
+      );
+      RecoveryIntakeReadStatus restart;
+      try {
+        final rrows = await db.query(
+          'sync_meta',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['official_account_restart_required'],
+        );
+        if (rrows.isEmpty) {
+          restart = RecoveryIntakeReadStatus.absent;
+        } else {
+          final v = rrows.single['value'];
+          if (v is! String) {
+            restart = RecoveryIntakeReadStatus.unreadable;
+          } else if (v == 'true') {
+            restart = RecoveryIntakeReadStatus.present;
+          } else if (v == 'false') {
+            restart = RecoveryIntakeReadStatus.absent;
+          } else {
+            restart = RecoveryIntakeReadStatus.malformed;
+          }
+        }
+      } catch (e) {
+        restart = classifyIntakeTableReadError(e, base: true);
+      }
+      final pending = await item(
+        'official_account_change_pending',
+        onValue: (_) => RecoveryIntakeReadStatus.present,
+      );
+
+      RecoveryIntakeReadStatus datasetExchange;
+      try {
+        final pc = await db.rawQuery(
+          "SELECT value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
+        );
+        final legacy = await db.query(
+          'sync_meta',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['legacy_reset'],
+        );
+        final parts = <RecoveryIntakeReadStatus>[];
+        if (pc.isEmpty) {
+          parts.add(RecoveryIntakeReadStatus.absent);
+        } else {
+          var bad = false;
+          for (final r in pc) {
+            final v = r['value'];
+            if (v is! String || v.isEmpty) bad = true;
+          }
+          parts.add(
+            bad ? RecoveryIntakeReadStatus.malformed : RecoveryIntakeReadStatus.present,
+          );
+        }
+        if (legacy.isEmpty) {
+          parts.add(RecoveryIntakeReadStatus.absent);
+        } else {
+          final raw = legacy.single['value'];
+          if (raw is! String || raw.isEmpty) {
+            parts.add(RecoveryIntakeReadStatus.malformed);
+          } else {
+            try {
+              jsonDecode(raw);
+              parts.add(RecoveryIntakeReadStatus.present);
+            } catch (_) {
+              parts.add(RecoveryIntakeReadStatus.malformed);
+            }
+          }
+        }
+        datasetExchange = parts.contains(RecoveryIntakeReadStatus.malformed)
+            ? RecoveryIntakeReadStatus.malformed
+            : parts.contains(RecoveryIntakeReadStatus.present)
+                ? RecoveryIntakeReadStatus.present
+                : RecoveryIntakeReadStatus.absent;
+      } catch (e) {
+        datasetExchange = classifyIntakeTableReadError(e, base: true);
+      }
+      return _Personal(
+        phase: phase,
+        restart: restart,
+        pending: pending,
+        datasetExchange: datasetExchange,
+      );
+    } finally {
+      await db.close().catchError((_) {});
+    }
+  }
+
+  // -- secure storage -------------------------------------------------------
+
+  Future<_Secure> _readSecure() async {
+    Map<String, String> all;
+    try {
+      const storage = FlutterSecureStorage(
+        aOptions: appSecureStorageOptions,
+        iOptions: appIosSecureStorageOptions,
+      );
+      all = await storage.readAll();
+    } catch (_) {
+      return const _Secure.unreadable();
+    }
+    RecoveryIntakeReadStatus single(String key) {
+      if (!all.containsKey(key)) return RecoveryIntakeReadStatus.absent;
+      return all[key]!.isEmpty
+          ? RecoveryIntakeReadStatus.malformed
+          : RecoveryIntakeReadStatus.present;
+    }
+
+    final evidence = <RecoveryIntakeReadStatus>[];
+    // secure.session: 어떤 모양도 never-bound에선 흔적.
+    evidence.add(single(CommunityAuthService.sessionKey));
+    // S2 중립: pending_login·consumed_callback present-valid.
+    for (final k in [
+      AppPrefsKeys.communityPendingLogin,
+      AppPrefsKeys.communityConsumedCallback,
+    ]) {
+      if (!all.containsKey(k)) {
+        evidence.add(RecoveryIntakeReadStatus.absent);
+      } else if (all[k]!.isEmpty) {
+        evidence.add(RecoveryIntakeReadStatus.malformed);
+      } else {
+        evidence.add(RecoveryIntakeReadStatus.absent);
+      }
+    }
+    // consent_history: 전 계정, 어떤 값이든 흔적.
+    var consentSeen = false;
+    var consentBad = false;
+    for (final e in all.entries) {
+      if (!e.key.startsWith('community_consent_history_v1:')) continue;
+      if (e.value.isEmpty) {
+        consentBad = true;
+        continue;
+      }
+      try {
+        if (jsonDecode(e.value) is! Map) consentBad = true;
+      } catch (_) {
+        consentBad = true;
+      }
+      consentSeen = true;
+    }
+    evidence.add(
+      consentBad
+          ? RecoveryIntakeReadStatus.malformed
+          : consentSeen
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.absent,
+    );
+    // attestation_pending·upload_session: {scope,value} 원 슬롯.
+    for (final k in [
+      'community_v3_attestation_pending',
+      'community_v3_upload_session',
+    ]) {
+      if (!all.containsKey(k)) {
+        evidence.add(RecoveryIntakeReadStatus.absent);
+      } else if (all[k]!.isEmpty) {
+        evidence.add(RecoveryIntakeReadStatus.malformed);
+      } else {
+        evidence.add(
+          _isScopeValueSlot(all[k]!)
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.malformed,
+        );
+      }
+    }
+    // session_wait_*·session_rejected_*: {scope,value} 필수 슬롯.
+    for (final prefix in [
+      'community_v3_session_wait_',
+      'community_v3_session_rejected_',
+    ]) {
+      var count = 0;
+      var bad = false;
+      for (final e in all.entries) {
+        if (!e.key.startsWith(prefix)) continue;
+        if (e.value.isEmpty || !_isScopeValueSlot(e.value)) {
+          bad = true;
+        } else {
+          count++;
+        }
+      }
+      evidence.add(
+        bad
+            ? RecoveryIntakeReadStatus.malformed
+            : count > 0
+                ? RecoveryIntakeReadStatus.present
+                : RecoveryIntakeReadStatus.absent,
+      );
+    }
+    // secure 잔여(community_*): 모름은 reject → malformed.
+    var unknownSecure = 0;
+    for (final k in all.keys) {
+      if (!k.startsWith('community_')) continue;
+      if (knownSecureKeysForIntake.contains(k)) continue;
+      if (knownSecurePrefixesForIntake.any(k.startsWith)) continue;
+      unknownSecure++;
+    }
+    return _Secure(
+      accessEvidence: evidence,
+      connection: single('community_connection_v1'),
+      unknownSecure: unknownSecure > 0
+          ? RecoveryIntakeReadStatus.malformed
+          : RecoveryIntakeReadStatus.absent,
+    );
+  }
+
+  // -- prefs ----------------------------------------------------------------
+
+  Future<_Prefs> _readPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      return _classifyPrefs(prefs);
+    } catch (_) {
+      return const _Prefs.unreadable();
+    }
+  }
+
+  _Prefs _classifyPrefs(SharedPreferences prefs) {
+    final parts = <RecoveryIntakeReadStatus>[];
+
+    bool validJsonObject(Object? raw) {
+      if (raw is! String || raw.isEmpty) return false;
+      try {
+        return jsonDecode(raw) is Map;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // D250 gate cache: 정확히 4키 + neutral 상태/값만 중립.
+    final gateRaw = prefs.get('community_gate_cache_v1');
+    if (gateRaw == null) {
+      parts.add(RecoveryIntakeReadStatus.absent);
+    } else if (gateRaw is! String) {
+      parts.add(RecoveryIntakeReadStatus.malformed);
+    } else {
+      try {
+        final decoded = jsonDecode(gateRaw);
+        if (decoded is! Map ||
+            decoded.keys.length != 4 ||
+            !{'state', 'owner', 'last_success_at', 'verified_at'}
+                .every(decoded.containsKey)) {
+          parts.add(RecoveryIntakeReadStatus.present);
+        } else {
+          final neutral = {'mode_unselected', 'kakao_required', 'demo_mode'}
+                  .contains(decoded['state']) &&
+              decoded['owner'] == null &&
+              decoded['last_success_at'] == null &&
+              decoded['verified_at'] is int;
+          parts.add(
+            neutral
+                ? RecoveryIntakeReadStatus.absent
+                : RecoveryIntakeReadStatus.present,
+          );
+        }
+      } catch (_) {
+        parts.add(RecoveryIntakeReadStatus.malformed);
+      }
+    }
+
+    // processing identity: 있으면 흔적(D252 NOT_RUN).
+    final procRaw = prefs.get('community_processing_identity_v1');
+    if (procRaw == null) {
+      parts.add(RecoveryIntakeReadStatus.absent);
+    } else {
+      parts.add(
+        validJsonObject(procRaw)
+            ? RecoveryIntakeReadStatus.present
+            : RecoveryIntakeReadStatus.malformed,
+      );
+    }
+
+    // access revision: D250 pair 재료. 단독 판정은 pair 쪽에서 합친다(여기서는
+    // 값만 둔다 — pair가 맞으면 중립, 아니면 흔적/실패).
+    final revRaw = prefs.get('community_access_revision_v1');
+    int? revision;
+    var revisionBad = false;
+    if (revRaw == null || revRaw == '0' || revRaw == 0) {
+      revision = 0;
+    } else if (revRaw is int) {
+      revision = revRaw;
+    } else if (revRaw is String && revRaw.isNotEmpty) {
+      final n = int.tryParse(revRaw);
+      if (n != null) {
+        revision = n;
+      } else if (!_isUuidShape(revRaw)) {
+        // UUID 모양은 pair 불일치 흔적으로 둔다(값 없음). 그 밖은 파손.
+        revisionBad = true;
+      }
+    } else {
+      revisionBad = true;
+    }
+
+    // server consent lock / client account lock / quarantine tombstone.
+    final lock = prefs.get('community_server_consent_lock');
+    if (lock == null || lock == 0) {
+      parts.add(RecoveryIntakeReadStatus.absent);
+    } else if (lock is int && lock > 0) {
+      parts.add(RecoveryIntakeReadStatus.present);
+    } else {
+      parts.add(RecoveryIntakeReadStatus.malformed);
+    }
+    final clientLock = prefs.get('community_client_account_lock_v1');
+    if (clientLock == null) {
+      parts.add(RecoveryIntakeReadStatus.absent);
+    } else {
+      parts.add(
+        validJsonObject(clientLock)
+            ? RecoveryIntakeReadStatus.present
+            : RecoveryIntakeReadStatus.malformed,
+      );
+    }
+    final quarantined = prefs.get(AppPrefsKeys.communityOwnerQuarantined);
+    if (quarantined == null || quarantined == false) {
+      parts.add(RecoveryIntakeReadStatus.absent);
+    } else if (quarantined == true) {
+      parts.add(RecoveryIntakeReadStatus.present);
+    } else {
+      parts.add(RecoveryIntakeReadStatus.malformed);
+    }
+
+    // D249 확장: 기록 자체가 흔적.
+    final consentLock = prefs.get(AppPrefsKeys.sharingHadValidConsent);
+    if (consentLock == null || consentLock == false) {
+      parts.add(RecoveryIntakeReadStatus.absent);
+    } else if (consentLock == true) {
+      parts.add(RecoveryIntakeReadStatus.present);
+    } else {
+      parts.add(RecoveryIntakeReadStatus.malformed);
+    }
+    // setup_progress 기록은 그 자체가 흔적이다(D252 NOT_RUN).
+    // 리터럴 키 — prefs 인벤토리 정적 해석용(계약 locator와 같은 집합).
+    for (final present in [
+      prefs.containsKey('setup_progress.last'),
+      prefs.containsKey('setup_progress.done'),
+      prefs.containsKey('setup_progress.rejected'),
+    ]) {
+      parts.add(
+        present
+            ? RecoveryIntakeReadStatus.present
+            : RecoveryIntakeReadStatus.absent,
+      );
+    }
+    // D249 확장 prefix군. 각 prefix는 리터럴로 둔다
+    // (prefs 인벤토리 정적 해석용 — 계약 locator와 같은 집합).
+    // getKeys() 호출마다 startsWith 리터럴 하나씩만 잡히므로 루프를 펼친다.
+    var sawAttestation = false;
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('attestation_issue_v3:')) {
+        sawAttestation = true;
+        break;
+      }
+    }
+    parts.add(
+      sawAttestation
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent,
+    );
+    var sawCorr = false;
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('v3_corr:')) {
+        sawCorr = true;
+        break;
+      }
+    }
+    parts.add(
+      sawCorr ? RecoveryIntakeReadStatus.present : RecoveryIntakeReadStatus.absent,
+    );
+    // diagnostics_*는 owner 세그먼트가 unbound면 개인 진단이라 중립.
+    var sawDiagnostics = false;
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('diagnostics_last_attempt:') &&
+          k.substring('diagnostics_last_attempt:'.length).split(':').first !=
+              'unbound') {
+        sawDiagnostics = true;
+        break;
+      }
+    }
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('diagnostics_retry:') &&
+          k.substring('diagnostics_retry:'.length).split(':').first !=
+              'unbound') {
+        sawDiagnostics = true;
+        break;
+      }
+    }
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('diagnostics_quota:') &&
+          k.substring('diagnostics_quota:'.length).split(':').first !=
+              'unbound') {
+        sawDiagnostics = true;
+        break;
+      }
+    }
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('diagnostics_health_pending:') &&
+          k
+                  .substring('diagnostics_health_pending:'.length)
+                  .split(':')
+                  .first !=
+              'unbound') {
+        sawDiagnostics = true;
+        break;
+      }
+    }
+    for (final k in prefs.getKeys()) {
+      if (k.startsWith('diagnostics_health_override:') &&
+          k
+                  .substring('diagnostics_health_override:'.length)
+                  .split(':')
+                  .first !=
+              'unbound') {
+        sawDiagnostics = true;
+        break;
+      }
+    }
+    parts.add(
+      sawDiagnostics
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent,
+    );
+
+    final status = parts.contains(RecoveryIntakeReadStatus.malformed)
+        ? RecoveryIntakeReadStatus.malformed
+        : parts.contains(RecoveryIntakeReadStatus.unreadable)
+            ? RecoveryIntakeReadStatus.unreadable
+            : parts.contains(RecoveryIntakeReadStatus.present)
+                ? RecoveryIntakeReadStatus.present
+                : RecoveryIntakeReadStatus.absent;
+    return _Prefs(
+      status,
+      revision: revision,
+      revisionBad: revisionBad,
+    );
+  }
+
+  // -- files ----------------------------------------------------------------
+
+  Future<_Files> _readFiles() async {
+    RecoveryIntakeReadStatus exchange;
+    try {
+      final personalPath = personalDbPath ?? await LocalDbService.getDbPath();
+      final sep = Platform.pathSeparator;
+      final parent = Directory(personalPath).parent;
+      final base = personalPath.split(sep).last;
+      var count = 0;
+      try {
+        await for (final e in parent.list(followLinks: false)) {
+          final name = e.path.split(sep).last;
+          if (name == '$base.exchange.json' ||
+              name == '$base.exchange.json.tmp' ||
+              name.startsWith('$base.exchange-good-') ||
+              name.startsWith('$base.exchange-recovery')) {
+            count++;
+          }
+        }
+      } catch (_) {
+        throw const FileSystemException('교환 기록을 읽지 못했어요.');
+      }
+      try {
+        final root = accountRecoveryRoot ?? await AccountRecoveryFiles.root();
+        if (await root.exists()) {
+          await for (final e in root.list(
+            followLinks: false,
+            recursive: true,
+          )) {
+            if (e is File) count++;
+          }
+        }
+      } catch (_) {
+        throw const FileSystemException('교환 기록을 읽지 못했어요.');
+      }
+      exchange = count > 0
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent;
+    } catch (_) {
+      exchange = RecoveryIntakeReadStatus.unreadable;
+    }
+
+    RecoveryIntakeReadStatus captureRetry;
+    try {
+      final docs = documentsDir ??
+          (await getApplicationDocumentsDirectory()).path;
+      final legacy = File(p.join(docs, 'community_capture_retry.json'));
+      var count = 0;
+      var bad = false;
+      try {
+        if (await legacy.exists()) {
+          try {
+            final decoded = jsonDecode(await legacy.readAsString());
+            if (decoded is! List) {
+              bad = true;
+            } else if (decoded.isNotEmpty) {
+              count++;
+            }
+          } catch (_) {
+            bad = true;
+          }
+        }
+      } catch (_) {
+        throw const FileSystemException('재시도 의도를 읽지 못했어요.');
+      }
+      try {
+        final events = Directory('${legacy.path}.events-v1');
+        if (await events.exists()) {
+          await for (final e in events.list(followLinks: false)) {
+            if (e is File && e.path.endsWith('.json')) count++;
+          }
+        }
+      } catch (_) {
+        throw const FileSystemException('재시도 의도를 읽지 못했어요.');
+      }
+      if (!bad && count > 0) {
+        // Preserve the presence of the original files even if an ACK has
+        // retired every pending ID. The existing reader validates their bytes.
+        await CaptureRetryStore.captureRetryIds(legacy);
+      }
+      captureRetry = bad
+          ? RecoveryIntakeReadStatus.malformed
+          : count > 0
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.absent;
+    } on FormatException {
+      captureRetry = RecoveryIntakeReadStatus.malformed;
+    } catch (_) {
+      captureRetry = RecoveryIntakeReadStatus.unreadable;
+    }
+    return _Files(exchange: exchange, captureRetry: captureRetry);
+  }
+}
+
+// -- 내부 결과 묶음 ------------------------------------------------------------
+
+final class _Community {
+  const _Community({
+    required this.uuid,
+    required this.incarnation,
+    required this.journalTables,
+    required this.receiptTables,
+    required this.captureProcessing,
+    required this.metaReceipts,
+    required this.context,
+    required this.sharedChange,
+    required this.authority,
+    required this.preparation,
+    required this.metaAccess,
+    required this.metaProgress,
+    required this.datasetExchange,
+    required this.leases,
+    required this.recoveryTables,
+    required this.unclassified,
+  });
+
+  const _Community.unreadable()
+      : uuid = RecoveryIntakeReadStatus.unreadable,
+        incarnation = null,
+        journalTables = const [RecoveryIntakeReadStatus.unreadable],
+        receiptTables = const [RecoveryIntakeReadStatus.unreadable],
+        captureProcessing = RecoveryIntakeReadStatus.unreadable,
+        metaReceipts = RecoveryIntakeReadStatus.unreadable,
+        context = RecoveryIntakeReadStatus.unreadable,
+        sharedChange = RecoveryIntakeReadStatus.unreadable,
+        authority = RecoveryIntakeReadStatus.unreadable,
+        preparation = RecoveryIntakeReadStatus.unreadable,
+        metaAccess = RecoveryIntakeReadStatus.unreadable,
+        metaProgress = RecoveryIntakeReadStatus.unreadable,
+        datasetExchange = RecoveryIntakeReadStatus.unreadable,
+        leases = RecoveryIntakeReadStatus.unreadable,
+        recoveryTables = const [RecoveryIntakeReadStatus.unreadable],
+        unclassified = RecoveryIntakeReadStatus.unreadable;
+
+  final RecoveryIntakeReadStatus uuid;
+  final String? incarnation;
+  final List<RecoveryIntakeReadStatus> journalTables;
+  final List<RecoveryIntakeReadStatus> receiptTables;
+  final RecoveryIntakeReadStatus captureProcessing;
+  final RecoveryIntakeReadStatus metaReceipts;
+  final RecoveryIntakeReadStatus context;
+  final RecoveryIntakeReadStatus sharedChange;
+  final RecoveryIntakeReadStatus authority;
+  final RecoveryIntakeReadStatus preparation;
+  final RecoveryIntakeReadStatus metaAccess;
+  final RecoveryIntakeReadStatus metaProgress;
+  final RecoveryIntakeReadStatus datasetExchange;
+  final RecoveryIntakeReadStatus leases;
+  final List<RecoveryIntakeReadStatus> recoveryTables;
+  final RecoveryIntakeReadStatus unclassified;
+}
+
+final class _Personal {
+  const _Personal({
+    required this.phase,
+    required this.restart,
+    required this.pending,
+    required this.datasetExchange,
+  });
+  const _Personal.unreadable()
+      : phase = RecoveryIntakeReadStatus.unreadable,
+        restart = RecoveryIntakeReadStatus.unreadable,
+        pending = RecoveryIntakeReadStatus.unreadable,
+        datasetExchange = RecoveryIntakeReadStatus.unreadable;
+  final RecoveryIntakeReadStatus phase;
+  final RecoveryIntakeReadStatus restart;
+  final RecoveryIntakeReadStatus pending;
+  final RecoveryIntakeReadStatus datasetExchange;
+}
+
+final class _Secure {
+  const _Secure({
+    required this.accessEvidence,
+    required this.connection,
+    required this.unknownSecure,
+  });
+  const _Secure.unreadable()
+      : accessEvidence = const [RecoveryIntakeReadStatus.unreadable],
+        connection = RecoveryIntakeReadStatus.unreadable,
+        unknownSecure = RecoveryIntakeReadStatus.unreadable;
+  final List<RecoveryIntakeReadStatus> accessEvidence;
+  final RecoveryIntakeReadStatus connection;
+  final RecoveryIntakeReadStatus unknownSecure;
+}
+
+final class _Prefs {
+  const _Prefs(
+    this.sharedAccess, {
+    this.revision,
+    this.revisionBad = false,
+  });
+  const _Prefs.unreadable()
+      : sharedAccess = RecoveryIntakeReadStatus.unreadable,
+        revision = null,
+        revisionBad = false;
+  final RecoveryIntakeReadStatus sharedAccess;
+
+  /// access_denial_revision pair용. null=없음.
+  final int? revision;
+
+  /// 파손된 revision 값(단독 malformed; pair에선 불일치).
+  final bool revisionBad;
+}
+
+final class _Files {
+  const _Files({required this.exchange, required this.captureRetry});
+  final RecoveryIntakeReadStatus exchange;
+  final RecoveryIntakeReadStatus captureRetry;
+}
+
+// -- 계약 상수 ----------------------------------------------------------------
+
+/// v3_client_state batch/head군(→ sharedJournal, quarantined 서명체 포함).
+const _v3BatchPrefixes = [
+  'batch:',
+  'qbatch:',
+  'superseded:',
+  'renewal:',
+  'head:',
+  'quarantined:',
+];
+
+/// v3_client_state ACK/receipt군(→ sharedReceipt).
+const _v3AckPrefixes = [
+  'ack:',
+  'qack:',
+  'late_ack:',
+  'receipt:',
+  'receipt_due:',
+  'tracking:',
+  'completion_ref:',
+];
+
+/// meta.capture_processing 정확한 키.
+const _captureProcessingKeys = [
+  'raw_backfill',
+  'raw_backfill_retry',
+  'raw_login_manual',
+  'raw_login_pauses',
+  'offline_capture',
+  'ingest_status',
+  'raw_contract_scope',
+  'writer_reconnect_pending_v1',
+  'manifest_scope',
+];
+
+/// meta.capture_processing 접두사.
+const _captureProcessingPrefixes = [
+  'consent_catchup:',
+  'ccm:',
+  'v3_status:',
+  'fine_estimate_resend_',
+  'rebuild_',
+];
+
+bool _isNoSuchTable(Object e) =>
+    e.toString().contains('no such table');
+
+/// 서브소스 표 읽기 실패의 분류(계약 aggregation).
+/// - 표 소실: base표면 required-loss → malformed, lazy표면 never-created → absent.
+/// - 그 밖 읽기 실패: unreadable(절대 absent로 낮추지 않는다 — P2-1b).
+/// 분류 자체는 순수 함수 시험이, 호출 지점 10곳(rows()·auth_authority·
+/// auth_transition_preparation·context·leases·_v3KeyGroup·_v3Remaining·개인
+/// sync_meta item·restart·dataset 교환)은 실제 DB 읽기 실패 재현 시험
+/// (스키마 어긋남·실행 중 오류를 내는 view)이 지점마다 지킨다.
+@visibleForTesting
+RecoveryIntakeReadStatus classifyIntakeTableReadError(
+  Object error, {
+  required bool base,
+}) {
+  if (_isNoSuchTable(error)) {
+    return base
+        ? RecoveryIntakeReadStatus.malformed
+        : RecoveryIntakeReadStatus.absent;
+  }
+  return RecoveryIntakeReadStatus.unreadable;
+}
+
+bool _isUuidShape(String v) {
+  try {
+    ControlV2Contract.instance.validate('uuid', v);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+bool _isScopeValueSlot(String raw) {
+  try {
+    final decoded = jsonDecode(raw);
+    return decoded is Map &&
+        decoded['scope'] is String &&
+        decoded.containsKey('value');
+  } catch (_) {
+    return false;
+  }
+}
+
+/// leases 역할 분류(계약 sql.shared_leases 행).
+bool _isPersonalLease(String name) =>
+    name == 'personal_sync' || name == 'rebuild';
+bool _isSharedLease(String name) =>
+    name == 'consent-catchup' ||
+    name.startsWith('consent-history:') ||
+    name == 'upload' ||
+    name.startsWith('campaign:');

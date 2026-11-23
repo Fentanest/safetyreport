@@ -145,18 +145,33 @@ void main() {
     expect(rc.codeName(null), '');
   });
 
-  // 서버 레포가 옆에 있을 때만(작업 worktree 는 이름이 달라 건너뛴다)
-  final serverCopies = [
-    File('../safetyreport/contracts/report-categories.json'),
-  ];
-  final available = serverCopies.where((file) => file.existsSync()).toList();
-  test('server contract sha256 matches', () {
-    for (final server in available) {
+  // 서버 쪽 분류표 정본은 커뮤니티 파서 워커 레포다(지도가 받은 원본을 이 표로 5분류한다).
+  // 예전 비교 대상 '../safetyreport'는 2026-10-25 레포 이름 변경 뒤 이 모바일 레포 자신을 가리켰다.
+  // 파서 레포가 옆에 있을 때만 비교하고, 그 레포가 고정해 둔 MANIFEST.sha256 값과도 맞춘다.
+  final parserRoot = Directory('../safetyreport-community-parser');
+  final parserCopy = File(
+    '${parserRoot.path}/contracts/report-categories.json',
+  );
+  final parserManifest = File('${parserRoot.path}/MANIFEST.sha256');
+  final available = parserCopy.existsSync() && parserManifest.existsSync();
+  test(
+    'server contract sha256 matches',
+    () {
+      final mine = sha256.convert(contractFile.readAsBytesSync()).toString();
       expect(
-        sha256.convert(contractFile.readAsBytesSync()).toString(),
-        sha256.convert(server.readAsBytesSync()).toString(),
-        reason: server.path,
+        sha256.convert(parserCopy.readAsBytesSync()).toString(),
+        mine,
+        reason: parserCopy.path,
       );
-    }
-  }, skip: available.isEmpty ? '서버 레포 없음' : false);
+      final pinned = parserManifest
+          .readAsLinesSync()
+          .map((line) => line.trim().split(RegExp(r'\s+')))
+          .where((cols) => cols.length >= 2)
+          .where((cols) => cols[1] == 'contracts/report-categories.json')
+          .map((cols) => cols.first)
+          .toList();
+      expect(pinned, [mine], reason: parserManifest.path);
+    },
+    skip: available ? false : '분류표 서버 정본(파서 레포) 없음',
+  );
 }

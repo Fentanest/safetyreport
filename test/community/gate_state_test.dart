@@ -28,7 +28,7 @@ void main() {
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('gate_state_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(path: dbPath, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
     auth = StubAuthService();
     auth.setPhase(CommunityAccountPhase.connected);
     server = FakeAccountServer();
@@ -184,6 +184,26 @@ void main() {
     expect(registered(), isFalse);
     failing = false;
     expect((await gate.refreshNow()).canEnter, isTrue);
+  });
+
+  test('refresh keeps a passed gate and logs a non-DB failure by checkpoint', () async {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    var fail = false;
+    final gate = makeGate(
+      officialAccountId: () async {
+        if (fail) throw const FormatException('private-account-canary@example.invalid');
+        return 'User@Example.com';
+      },
+    );
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    fail = true;
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    final diag = lines.singleWhere((line) => line.contains('"step":"gate_refresh"'));
+    expect(diag, contains('"last_completed":"consent"'));
+    expect(diag, contains('"error_type":"FormatException"'));
+    expect(diag, isNot(contains('private-account-canary')));
   });
 
   test('a busy personal DB says so (not a server problem), logs who holds it, and one retry recovers', () async {

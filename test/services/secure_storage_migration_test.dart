@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/screens/secure_storage_recovery_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -37,6 +38,21 @@ void main() {
   tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  // MainActivity's secure-storage channel: a ready read clears the noBackup escape counter (D256).
+  const nativeChannel = MethodChannel(
+    'com.fentanest.mysafetyreport/secure_storage',
+  );
+  setUp(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(nativeChannel, (call) async {
+          if (call.method == 'clearSecureStorageUnreadableStarts') return true;
+          throw MissingPluginException(call.method);
+        }),
+  );
+  tearDown(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(nativeChannel, null),
+  );
 
   test(
     'v10 marker preserves credentials and marker without a migration or native probe',
@@ -224,6 +240,7 @@ void main() {
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'clearSecureStorageUnreadableStarts') return true;
           expect(call.method, 'resetSecureStorageForReauthentication');
           FlutterSecureStorage.setMockInitialValues({});
           return true;
@@ -337,4 +354,102 @@ void main() {
       expect(await BackgroundLoginCheck.run(), isFalse);
     },
   );
+
+  group('reset without session transitions (unlinked phone, local-only)', () {
+    setUp(() {
+      AuthCommitFenceBindings.sessionTransitions = null;
+    });
+    tearDown(() {
+      installAuthProtocolAdapter();
+    });
+
+    test('v9 read failure waits instead of wiping or marking', () async {
+      await expectLater(
+        SecureStorageMigration.resetForReauthentication(
+          storage: _Probe(fail: true),
+          isAndroid: false,
+        ),
+        throwsA(isA<AuthStorageWait>()),
+      );
+      expect(await SecureStorageMigration.isDone(), isFalse);
+    });
+
+    test('new empty storage only marks v11', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await SecureStorageMigration.resetForReauthentication(isAndroid: false);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AppPrefsKeys.secureStorageV11Initialized), isTrue);
+      expect(await SecureStorageMigration.isDone(), isTrue);
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+    });
+
+    test('remaining community session refuses without wiping', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        AppPrefsKeys.communitySession: 'synthetic-session',
+        AppPrefsKeys.standalonePassword: 'synthetic-password',
+      });
+      await expectLater(
+        SecureStorageMigration.resetForReauthentication(isAndroid: false),
+        throwsA(
+          isA<AuthFenceWait>().having(
+            (e) => e.code,
+            'code',
+            'secure_reset_session_remaining',
+          ),
+        ),
+      );
+      expect(
+        await const FlutterSecureStorage().read(
+          key: AppPrefsKeys.communitySession,
+        ),
+        'synthetic-session',
+      );
+      expect(await SecureStorageMigration.isDone(), isFalse);
+    });
+
+    test('local-only reset clears credentials, keeps app settings', () async {
+      SharedPreferences.setMockInitialValues({
+        'themeMode': 'dark',
+        'standaloneToken': 'fixture',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        AppPrefsKeys.standalonePassword: 'synthetic-password',
+      });
+      await SecureStorageMigration.resetForReauthentication(
+        isAndroid: true,
+        clearAndroidStorage: () async {
+          FlutterSecureStorage.setMockInitialValues({});
+          return true;
+        },
+      );
+      expect(await const FlutterSecureStorage().readAll(), isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AppPrefsKeys.secureStorageV11Initialized), isTrue);
+      expect(prefs.getString('themeMode'), 'dark');
+      expect(prefs.getString('standaloneToken'), 'fixture');
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+    });
+
+    test('clear failure leaves no ready marker', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        AppPrefsKeys.standalonePassword: 'synthetic-password',
+      });
+      await expectLater(
+        SecureStorageMigration.resetForReauthentication(
+          isAndroid: true,
+          clearAndroidStorage: () async => false,
+        ),
+        throwsStateError,
+      );
+      expect(await SecureStorageMigration.isDone(), isFalse);
+      await expectLater(
+        SecureStorageMigration.resetForReauthentication(
+          isAndroid: true,
+          clearAndroidStorage: () async => true,
+        ),
+        throwsStateError,
+      );
+      expect(await SecureStorageMigration.isDone(), isFalse);
+    });
+  });
 }

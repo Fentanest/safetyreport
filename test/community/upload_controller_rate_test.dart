@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'sharing_fixture.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'package:safetyreport/community/manifest_result.dart';
 // D124 (U2 S20): the upload controller must not re-run at once when the next-due time computed from state is
 // already past after a run that could not act on it (observed ~143 runs/min on the device).
 // ignore_for_file: depend_on_referenced_packages
@@ -29,6 +34,54 @@ class _Fake implements CommunityUploader {
 void main() {
   final base = DateTime.utc(2026, 11, 5, 0, 0);
 
+  test('reports each blocked pump phase before upload with bounded repetition', () {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    fakeAsync((fa) {
+      final uploader = _Fake('sent', () => base, () {});
+      final errors = <Object>[];
+      final controller = CommunityUploadController(onFailure: (e, _) => errors.add(e));
+      controller.start(() async => uploader, sharing: AllowedSharing(allowed: false));
+      fa.flushMicrotasks();
+      for (var i = 0; i < 4; i++) {
+        controller.wake();
+        fa.flushMicrotasks();
+      }
+      controller.stop();
+
+      const jobError = AuthFenceWait('sharing_job_admission_busy');
+      controller.start(
+        () async => uploader,
+        sharing: AllowedSharing(),
+        recoverSharingJobs: () async => throw jobError,
+      );
+      fa.flushMicrotasks();
+      controller.stop();
+      expect(errors, [jobError]);
+
+      controller.start(
+        () async => uploader,
+        sharing: AllowedSharing(),
+        prepareSharing: () async => const ManifestResult(
+          ManifestStatus.invalidResponse,
+          serverCode: 'private-token-canary',
+        ),
+      );
+      fa.flushMicrotasks();
+      controller.stop();
+      expect(uploader.runs, 0);
+    });
+    final stalls = lines.map((line) => jsonDecode(line.substring('SR_U2 '.length)) as Map)
+        .where((row) => row['event'] == 'uploadStall');
+    expect(stalls.map((row) => (row['phase'], row['code'])), [
+      ('sharingActive', 'sharing_not_allowed'),
+      ('jobRecovery', 'sharing_job_admission_busy'),
+      ('manifest', 'manifest_invalid_response'),
+    ]);
+    expect(lines.join('\n'), isNot(contains('private-token-canary')));
+  });
+
   test(
     'superseded stops the timer even with overdue pending rows; explicit recovery wakes it',
     () {
@@ -37,7 +90,7 @@ void main() {
         final controller = CommunityUploadController(
           now: () => base.add(fa.elapsed),
         );
-        controller.start(() async => uploader);
+        controller.start(() async => uploader, sharing:AllowedSharing());
         fa.flushMicrotasks();
         expect(controller.scheduledAt, isNull);
         fa.elapse(const Duration(days: 1));
@@ -60,7 +113,7 @@ void main() {
         if (uploader.runs > 400) controller.stop(); // the pre-fix loop would spin forever
       });
       controller = CommunityUploadController(now: now);
-      controller.start(() async => uploader);
+      controller.start(() async => uploader, sharing:AllowedSharing());
       fa.elapse(const Duration(hours: 1));
       controller.stop();
       expect(uploader.runs, lessThan(20), reason: 'was ~143/min on the device');
@@ -82,7 +135,7 @@ void main() {
         if (uploader.runs > 400) controller.stop();
       });
       controller = CommunityUploadController(now: now);
-      controller.start(() async => uploader);
+      controller.start(() async => uploader, sharing:AllowedSharing());
       fa.elapse(const Duration(hours: 3));
       controller.stop();
       expect(gaps.first, const Duration(seconds: 30));
@@ -105,7 +158,7 @@ void main() {
         if (uploader.runs > 400) controller.stop();
       });
       controller = CommunityUploadController(now: now);
-      controller.start(() async => uploader);
+      controller.start(() async => uploader, sharing:AllowedSharing());
       fa.elapse(const Duration(hours: 1));
       controller.stop();
       expect(uploader.runs, inInclusiveRange(40, 60), reason: '30 s after a past due, then exactly the 2 minutes asked');

@@ -1,0 +1,532 @@
+{
+  "formatVersion": 1,
+  "fixtureOnly": "synthetic P-256 test public key and signed bodies; never a runtime fallback",
+  "keyDomain": "canonical-jwk-sha256",
+  "publicKeyJwk": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+    "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+  },
+  "canonicalJwk": "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM\",\"y\":\"c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ\"}",
+  "canonicalJwkSha256": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+  "spkiSha256": "11086649cd3e5d1892200a4200b165bbea5c9f9b47ca83792d4f9a1ef0dc8921",
+  "signingBytesUtf8": "{\"body\":{\"contract\":\"community-ingest-v3\",\"events\":[{\"event_id\":\"00000000-0000-4000-8000-000000000105\",\"raw\":{\"sha256\":\"892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068\",\"size\":32},\"source_report_id\":\"synthetic-source\",\"source_revision\":1}],\"key_id\":\"00000000-0000-4000-8000-000000000103\",\"protocol\":3,\"purpose\":\"upload\",\"request_id\":\"00000000-0000-4000-8000-000000000101\",\"run_id\":\"00000000-0000-4000-8000-000000000104\",\"sequence\":12,\"session_id\":\"00000000-0000-4000-8000-000000000102\"},\"canonical\":\"community-canonical-v3\",\"method\":\"POST\",\"route\":\"/community-ingest-v3\"}",
+  "cases": [
+    {
+      "name": "server_uuid_is_not_fingerprint_valid_signature",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": true,
+      "signatureValid": true
+    },
+    {
+      "name": "different_existing_public_key",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "PtETt4g7TFkGODedsMIc2hZ0LtAlUEi_QzOR03S8IdE",
+          "y": "kJkgmszEyKIkyEOvpPTGigkNBNpemIna4vju_OgqN0A"
+        },
+        "existingKeyId": "832422354be5e0a7fa8386f283165f9bebf273fbefecede5ac8549de44e90c6c",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": false
+    },
+    {
+      "name": "server_uuid_changed_without_resigning",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000106",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": false
+    },
+    {
+      "name": "raw_body_changed_but_original_raw_digest_kept",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "tampered",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": true
+    },
+    {
+      "name": "spki_fingerprint_used_instead_of_jwk",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "11086649cd3e5d1892200a4200b165bbea5c9f9b47ca83792d4f9a1ef0dc8921",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": true
+    },
+    {
+      "name": "missing_existing_key",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": null,
+        "existingKeyId": null,
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false
+    },
+    {
+      "name": "counter_missing",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": null,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": true
+    },
+    {
+      "name": "counter_below_frozen",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 11,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": true
+    },
+    {
+      "name": "wrong_session_scope_hash",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": true
+    },
+    {
+      "name": "wrong_request_digest",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "eligible": false,
+      "signatureValid": true
+    },
+    {
+      "name": "invalid_signature_length",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": false
+    },
+    {
+      "name": "padded_signature_not_canonical",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "bu2utCf8PqhRlZWAJ4jBQ_1_4EdbSKLXlmxQf_zPhJ6jbGoD8w1MlQAiT8Zm4VEZUveKfcma6XACEfHkHVJdvw=="
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": false
+    },
+    {
+      "name": "zero_r_signature",
+      "input": {
+        "body": {
+          "protocol": 3,
+          "contract": "community-ingest-v3",
+          "request_id": "00000000-0000-4000-8000-000000000101",
+          "purpose": "upload",
+          "session_id": "00000000-0000-4000-8000-000000000102",
+          "key_id": "00000000-0000-4000-8000-000000000103",
+          "sequence": 12,
+          "run_id": "00000000-0000-4000-8000-000000000104",
+          "events": [
+            {
+              "event_id": "00000000-0000-4000-8000-000000000105",
+              "source_report_id": "synthetic-source",
+              "source_revision": 1,
+              "raw": {
+                "body": "<fixture>서명 시험</fixture>",
+                "size": 32,
+                "sha256": "892f70341e0e2a8144bf0588f5e8fafdb27e03e9923fd39c2b2d8e4d72724068"
+              }
+            }
+          ],
+          "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+        },
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "jlM7b6C_e0YluzBmfAH7YH75-LioD-9bMAYocDGHsqM",
+          "y": "c-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ"
+        },
+        "existingKeyId": "71c82c71648e58d7bbcdf10b0884474dd6fb264572fc4a36be0dfbd42e6ba656",
+        "sessionScopeHash": "e5d2817d22981e531a1c0868d52ac1e715b51feeedd38f805e9ef4d730d58585",
+        "currentSequence": 18,
+        "requestDigest": "596a25f73370bd4cfa96bcf0bd6ce43ec2a29c1d7e85bf790fad70255734a535"
+      },
+      "eligible": false,
+      "signatureValid": false
+    }
+  ],
+  "eligibilityScope": "key-binding/domain predicate only; full original upload structural/scope/source validation is separately mandatory"
+}

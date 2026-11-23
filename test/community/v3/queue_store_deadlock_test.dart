@@ -29,7 +29,7 @@ void main() {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('v3-deadlock-');
     path = '${dir.path}/community.db';
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '$path.scope', 
         path: path, factory: databaseFactoryFfi);
     await store.setMeta('local_dataset_id', 'local-1');
     await store.setContext(ctx());

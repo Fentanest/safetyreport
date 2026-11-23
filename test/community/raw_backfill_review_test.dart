@@ -15,6 +15,8 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'optlink_sharing_fake.dart';
 import '../../scripts/check_raw_backfill.dart' as offline;
 import 'uploader_test.dart' as u;
 
@@ -64,7 +66,7 @@ Report reportFor(String id) => Report(
   attachedPhotos: '',
 );
 
-Future<void> seed(String id, {String survey = '참여 완료'}) async {
+Future<void> seed(String id, CommunityStore store, {String survey = '참여 완료'}) async {
   await LocalDbService.upsertReport(reportFor(id), 'traffic', '자동차·교통위반-신호위반');
   final d = await LocalDbService.db;
   await d.update(
@@ -82,6 +84,35 @@ Future<void> seed(String id, {String survey = '참여 완료'}) async {
     'fetched_at': '2026-10-17T12:00:00.000Z',
     'source': 'crawl',
   }, conflictAlgorithm: ConflictAlgorithm.replace);
+  // 같은 grant의 기존 관측 근거(채택·보충·receipt 복구용). fixture가 고정하는
+  // 현재 grant와 같다 — 새 grant 이식 검증은 optlink_backfill_scope_test가 한다.
+  final ctx = (await store.activeContext())!;
+  final maxRevision =
+      await store.db.rawQuery('SELECT MAX(source_revision) AS m FROM source_journal');
+  final revision = ((maxRevision.single['m'] as int?) ?? 0) + 1;
+  await store.db.insert('source_journal', {
+    'event_id': 'seed-$id',
+    'project_namespace': 'ns-test',
+    'local_dataset_id': await store.localDatasetId(),
+    'dataset_key': ctx['dataset_key'],
+    'source_report_id': id,
+    'report_number': 'SPP-2512-$id',
+    'source_revision': revision,
+    'event_type': 'completed_observation',
+    'captured_at': '2026-10-01T00:00:00.000Z',
+    'capture_trigger': 'realtime',
+    'schema_version': 1,
+    'parser_version': 'mobile-parser-5',
+    'payload_json': '{}',
+    'payload_sha256': 'seed',
+    'eligible': 1,
+    'contributor_fingerprint': ctx['contributor_fingerprint'],
+    'connection_id': '11111111-1111-4111-8111-111111111111',
+    'writer_epoch': 1,
+    'consent_grant_id': ctx['consent_grant_id'],
+    'personal_save_state': 'saved',
+  });
+  await store.setMeta('next_revision', '${revision + 1}');
 }
 
 void main() {
@@ -89,6 +120,7 @@ void main() {
   late Directory dbDir;
   late CommunityStore store;
   late Map<String, Object?> ctx;
+  late String localId;
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -106,6 +138,7 @@ void main() {
     await deleteDatabase(await LocalDbService.getDbPath());
     store = await u.openStore();
     ctx = (await store.activeContext())!;
+    localId = await store.localDatasetId();
     await store.setMeta(
       'ingest_status',
       jsonEncode({
@@ -134,13 +167,36 @@ void main() {
     () => true,
     projectNamespaceOverride: u.kNs,
     slice: const Duration(minutes: 5),
+    sharing: FakeBackfillSharing(
+      active: true,
+      mayQuery: true,
+      origin: originFor(
+        grant: ctx['consent_grant_id'] as String,
+        owner: 'owner-1',
+        contributor: ctx['contributor_fingerprint'] as String?,
+        dataset: ctx['dataset_key'] as String,
+        local: localId,
+      ),
+    ),
+  );
+
+  FakeBackfillSharing sharingForTest() => FakeBackfillSharing(
+    active: true,
+    mayQuery: true,
+    origin: originFor(
+      grant: ctx['consent_grant_id'] as String,
+      owner: 'owner-1',
+      contributor: ctx['contributor_fingerprint'] as String?,
+      dataset: ctx['dataset_key'] as String,
+      local: localId,
+    ),
   );
 
   group('supplements never block the raw event', () {
     test(
       'a failed rating lookup leaves the value empty, is remembered, and the event is still issued',
       () async {
-        await seed('R1');
+        await seed('R1', store);
         var asked = 0;
         RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
           asked++;
@@ -171,7 +227,7 @@ void main() {
     );
 
     test('a lookup that finds nothing is remembered as "none"', () async {
-      await seed('R2');
+      await seed('R2', store);
       var asked = 0;
       RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
         asked++;
@@ -192,7 +248,7 @@ void main() {
     });
 
     test('a found rating fills once and refreshes caches', () async {
-      await seed('R3');
+      await seed('R3', store);
       RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
           (score: 4, cause: '친절', confirmed: true, exists: true);
       final b = backend();
@@ -209,7 +265,7 @@ void main() {
     test(
       'changed raw bytes do not adopt an older event from this run',
       () async {
-        await seed('changed');
+        await seed('changed', store);
         final b = backend();
         await b.scope();
         final first = await b.enqueue('changed', 'same-run');
@@ -232,7 +288,7 @@ void main() {
     );
 
     test('stored raw status wins over stale personal status', () async {
-      await seed('stale');
+      await seed('stale', store);
       await (await LocalDbService.db).update(
         'reports',
         {'처리상태': '진행'},
@@ -250,13 +306,19 @@ void main() {
     test(
       'an event issued by the detail save is adopted, never duplicated',
       () async {
-        await seed('R4');
+        await seed('R4', store);
         final b = backend();
         await b.scope();
         // What step B's ordinary detail save does: one raw event labelled plain `raw_backfill`.
         final row = (await LocalDbService.readReparseBase('R4'))!;
         final first = await b.enqueue('R4', 'run-a');
         expect(first, isNotNull);
+        // fixture의 근거 stub은 채택 대상이 아니다 — 지우고 B단계 표시만 남긴다.
+        await store.db.delete(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: ['seed-R4'],
+        );
         await store.db.update(
           'source_journal',
           {'capture_trigger': 'raw_backfill'},
@@ -285,8 +347,8 @@ void main() {
     test(
       'a user-deleted report is excluded from the denominator, not held',
       () async {
-        await seed('R5');
-        await seed('R6');
+        await seed('R5', store);
+        await seed('R6', store);
         final b = backend();
         await b.scope();
         final event = await b.enqueue('R5', 'run-x');
@@ -361,6 +423,38 @@ void main() {
       // 2만 건 대량 삽입 시험: 크기 상한을 보는 시험이지 시간 예산 시험이 아니다(고부하 호스트에서 기본 30초를 넘는다).
       timeout: const Timeout(Duration(minutes: 3)),
     );
+  });
+
+  group('bounded writes stay batched', () {
+    test('filling and uploading slices never issue per-item puts', () async {
+      final ids = [
+        for (var i = 0; i < 2500; i++) 'W${i.toString().padLeft(6, '0')}',
+      ];
+      final fake = _Bulk(ids);
+      var saved = <String, dynamic>{};
+      final counting = _CountingItems(MemoryBackfillItems());
+      final runner = RawBackfill(
+        load: () async => saved.isEmpty ? null : saved,
+        save: (m, s) async => saved = m,
+        backend: fake,
+        items: counting,
+      );
+      Map<String, dynamic>? m = await runner.run(budget: 1000);
+      var guard = 0;
+      while (m!['state'] != 'uploading' && guard++ < 10) {
+        m = await runner.run(budget: 1000);
+      }
+      expect(m['state'], 'uploading');
+      expect(fake.enqueued.length, 2500);
+      expect(counting.putCalls, 0, reason: '슬라이스 쓰기는 bulk로만');
+      expect(counting.putAllCalls, greaterThan(0));
+      // filling 2500건. 답이 그대로(pending)인 영수증은 쓸 것도 없어 제외된다.
+      expect(counting.putAllRows, 2500);
+      fake.stored = true;
+      await runner.run(budget: 1000);
+      expect(counting.putCalls, 0, reason: 'receipt 단계도 bulk로만');
+      expect(counting.putAllRows, 3500);
+    });
   });
 
   group('retry keeps the phase', () {
@@ -531,6 +625,7 @@ void main() {
             verified++;
             return true;
           },
+          sharing: sharingForTest(),
         );
         expect(marker!['state'], 'done');
         expect(verified, 0);
@@ -543,6 +638,7 @@ void main() {
             verified++;
             return true;
           },
+          sharing: sharingForTest(),
         );
       },
     );
@@ -593,6 +689,58 @@ void main() {
       },
     );
   });
+}
+
+/// Counts per-item vs bulk writes: filling/uploading slices must use bulk only.
+class _CountingItems implements BackfillItems {
+  _CountingItems(this.inner);
+  final MemoryBackfillItems inner;
+  var putCalls = 0;
+  var putAllCalls = 0;
+  var putAllRows = 0;
+  @override
+  Future<void> reset(String run, Map<String, Map<String, dynamic>> items) =>
+      inner.reset(run, items);
+  @override
+  Future<void> loadLegacy(String run, Map<String, dynamic> items) =>
+      inner.loadLegacy(run, items);
+  @override
+  Future<void> retry(String run) => inner.retry(run);
+  @override
+  Future<int> releaseDueHolds(String run, int now) =>
+      inner.releaseDueHolds(run, now);
+  @override
+  Future<List<(int, String, Map<String, dynamic>)>> page(
+    String run,
+    int cursor,
+    int limit,
+  ) => inner.page(run, cursor, limit);
+  @override
+  Future<List<(String, Map<String, dynamic>)>> queued(String run, int limit) =>
+      inner.queued(run, limit);
+  @override
+  Future<void> put(String run, String id, Map<String, dynamic> item) async {
+    putCalls++;
+    await inner.put(run, id, item);
+  }
+
+  @override
+  Future<void> putAll(
+    String run,
+    Map<String, Map<String, dynamic>> items,
+  ) async {
+    putAllCalls++;
+    putAllRows += items.length;
+    await inner.putAll(run, items);
+  }
+
+  @override
+  Future<int> size(String run) => inner.size(run);
+  @override
+  Future<Map<String, int>> summary(String run) => inner.summary(run);
+  @override
+  Future<Map<String, int>> failureCounts(String run) =>
+      inner.failureCounts(run);
 }
 
 /// Wraps the real adapter but supplies the inventory (the list request is the only thing replaced).

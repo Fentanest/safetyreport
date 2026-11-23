@@ -12,6 +12,8 @@ import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/app_exit.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/owned_control_disposal.dart'
+    show OwnedControlDisposalStage;
 
 import '../community/fake_account.dart';
 
@@ -31,6 +33,12 @@ void main() {
   late List<String> calls;
   setUp(() {
     calls = [];
+    // Default for the existing B단계 cases: owned control cleanup completes at once (control never used).
+    AppExit.ownedControlDisposal = (onStage) async {
+      calls.add('control');
+      onStage(OwnedControlDisposalStage.complete);
+      return true;
+    };
     AppExit.closeDatabase = () async => calls.add('close');
     AppExit.backgroundWork = () => false;
     AppExit.pop = () async => calls.add('pop');
@@ -42,7 +50,7 @@ void main() {
 
   test('closes the DB (real ACK) before leaving', () async {
     await AppExit.closeThenPop();
-    expect(calls, ['close', 'pop']);
+    expect(calls, ['control', 'close', 'pop']);
   });
 
   test('a close that does not finish within the limit does not keep the app from leaving', () {
@@ -51,10 +59,10 @@ void main() {
       var done = false;
       AppExit.closeThenPop().then((_) => done = true);
       async.elapse(AppExit.limit - const Duration(milliseconds: 1));
-      expect(calls, isEmpty);
+      expect(calls, ['control']); // control cleanup done; the DB close is still pending
       async.elapse(const Duration(milliseconds: 2));
       async.flushMicrotasks();
-      expect(calls, ['pop']);
+      expect(calls, ['control', 'pop']);
       expect(done, isTrue);
     });
   });
@@ -62,12 +70,12 @@ void main() {
   test('a failing close still leaves; background work skips the close', () async {
     AppExit.closeDatabase = () async => throw StateError('x');
     await AppExit.closeThenPop();
-    expect(calls, ['pop']);
+    expect(calls, ['control', 'pop']);
     calls.clear();
     AppExit.closeDatabase = () async => calls.add('close');
     AppExit.backgroundWork = () => true;
     await AppExit.closeThenPop();
-    expect(calls, ['pop']);
+    expect(calls, ['control', 'pop']);
   });
 
   group('first screen (꼭 필요한 설정)', () {
@@ -94,14 +102,14 @@ void main() {
       await open(t);
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
-      expect(calls, ['close', 'pop']);
+      expect(calls, ['control', 'close', 'pop']);
     });
 
     testWidgets('the X (앱 종료) closes the DB before the app leaves', (t) async {
       await open(t);
       await t.tap(find.byIcon(Icons.close));
       await t.pumpAndSettle();
-      expect(calls, ['close', 'pop']);
+      expect(calls, ['control', 'close', 'pop']);
     });
   });
 }

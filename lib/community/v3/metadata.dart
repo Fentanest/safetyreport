@@ -1,3 +1,4 @@
+import 'wire.dart';
 import 'dart:convert';
 import 'persistence.dart';
 import 'client.dart' show V3Failure;
@@ -170,3 +171,59 @@ String? ownershipSavedReceiptText(Map note) => ownershipReceiptText(
         }
       : {'not_public_reason': note['code']},
 );
+
+/// One validator for an ACK-less original request's discovered terminal
+/// receipt. It is a historical server-receipt fact, not a new ACK/binding or
+/// proof that the server still retains raw data today.
+Map<String, Object?>? validatedRecoveredReceipt(
+  Map<String, Object?> body,
+  Map<String, Object?>? recovered,
+  String id,
+) {
+  final events = body['events'], receipt = recovered?['receipt'];
+  if (body['protocol'] != 3 ||
+      body['contract'] != 'community-ingest-v3' ||
+      body['purpose'] != 'upload' ||
+      body['request_id'] is! String ||
+      body['account_id'] is! String ||
+      body['dataset_key'] is! String ||
+      events is! List ||
+      events.length != 1 ||
+      events.single is! Map ||
+      recovered == null ||
+      receipt is! Map) {
+    return null;
+  }
+  final event = events.single as Map,
+      content = receipt['content'],
+      raw = event['raw'];
+  final saved = recovered['event'];
+  if (event['event_id'] != id ||
+      event['source_report_id'] is! String ||
+      raw is! Map ||
+      saved is! Map ||
+      recovered['request_id'] != body['request_id'] ||
+      recovered['request_digest'] != v3HashForRequest(body) ||
+      recovered['account_id'] != body['account_id'] ||
+      recovered['dataset_key'] != body['dataset_key'] ||
+      v3Hash(recovered['binding']) != v3Hash(compactV3Binding(body)) ||
+      saved['event_id'] != id ||
+      saved['source_report_id'] != event['source_report_id'] ||
+      saved['source_revision'] != event['source_revision'] ||
+      saved['raw_sha256'] != raw['sha256'] ||
+      saved['supplement_sha256'] != event['supplement_sha256'] ||
+      receipt['_validated'] != true ||
+      receipt['attested'] != true ||
+      !['published', 'not_public'].contains(receipt['state']) ||
+      receipt['event_id'] != id ||
+      receipt['receipt_id'] is! String ||
+      content is! Map ||
+      content['source_report_key'] !=
+          v3SourceKey(event['source_report_id'] as String) ||
+      content['raw_sha256'] != raw['sha256'] ||
+      content['supplement_sha256'] != event['supplement_sha256'] ||
+      content['content_revision'] != event['source_revision']) {
+    return null;
+  }
+  return receipt.cast<String, Object?>();
+}

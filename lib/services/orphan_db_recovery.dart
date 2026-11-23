@@ -13,7 +13,8 @@ import 'dart:math' as math;
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart'
     show DatabaseFactory, SqfliteFfiIsolatePortServer;
 // The helper protocol client of the pinned sqflite_common_ffi (2.4.3).
@@ -450,6 +451,19 @@ abstract class ReceiptLeaseSource implements OrphanLeaseSource {
   });
 }
 
+/// ENGINE-ORPHAN 3.4: a source that releases a detached owner's bootstrap/recovery body records on helper
+/// body-scope evidence (quiescent settle or observed helper exit). Kept apart from [ReceiptLeaseSource]
+/// so open-reservation receipts can never release them.
+abstract class ScopeReceiptSource {
+  Future<int> finishScopes(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    String hostId,
+    List<int> closedScopes,
+  );
+}
+
 /// B2-3: a source that can hand a dead owner's exchange over (after its borrowed handles are proven
 /// closed) instead of releasing it. Optional: without it a dead exchange stays held.
 abstract class ExchangeAdoptingSource {
@@ -470,8 +484,27 @@ abstract class HostReferenceSource {
 }
 
 class _NativeOrphanLeaseSource
-    implements ReceiptLeaseSource, ExchangeAdoptingSource, HostReferenceSource {
+    implements
+        ReceiptLeaseSource,
+        ExchangeAdoptingSource,
+        HostReferenceSource,
+        ScopeReceiptSource {
   const _NativeOrphanLeaseSource();
+  @override
+  Future<int> finishScopes(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    String hostId,
+    List<int> closedScopes,
+  ) => DatabaseStorage.reclaimFinish(
+    claimId: claim.id,
+    owner: owner,
+    path: family,
+    hostId: hostId,
+    closedIds: const [],
+    closedScopes: closedScopes,
+  );
   @override
   Future<Map<String, Object?>> referencedHosts() =>
       DatabaseStorage.referencedHosts();
@@ -850,6 +883,23 @@ class OrphanDbRecovery {
       final reservations = row['reservations'] ?? const [];
       final exchange = row['exchange'] == true;
       final drainOnly = row['drainOnly'] == true;
+      // ENGINE-ORPHAN 3.3/3.4: a bootstrap/recovery body record ends only on its helper body scope's
+      // quiescence or the helper's observed exit; its open reservation's disposition is never evidence.
+      final scopes = row['scopes'] ?? const [];
+      if (owner is String && scopes is List && scopes.isNotEmpty) {
+        final scopeSource = source is ScopeReceiptSource
+            ? source as ScopeReceiptSource
+            : null;
+        if (scopeSource != null) {
+          releasedTokens += await _settleScopes(
+            scopeSource,
+            claim,
+            owner,
+            family,
+            scopes,
+          );
+        }
+      }
       if (owner is! String ||
           handles is! List ||
           workers is! List ||
@@ -1259,6 +1309,142 @@ class OrphanDbRecovery {
     return h.attempt.future;
   }
 
+  /// ENGINE-ORPHAN 3.4: per helper host, a bootstrap/recovery body scope is released only when (a) the
+  /// helper's exit was observed (no SQL of any scope can still run; its handles closed with it), or (b) the
+  /// owner's live helper — the same host — sealed the scope and reported it `quiescent` (P11
+  /// `srSettleScope`; it rolls back only the scope's own uncommitted transaction). `busy`/`unknown`, a
+  /// silent helper or another host release nothing; the same claim tries again on the next event.
+  static Future<int> _settleScopes(
+    ScopeReceiptSource receipts,
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    List scopes,
+  ) async {
+    final byHost = <String, List<int>>{};
+    for (final e in scopes) {
+      if (e is Map && e['host'] is String && e['id'] is int) {
+        byHost.putIfAbsent(e['host'] as String, () => []).add(e['id'] as int);
+      }
+    }
+    var released = 0;
+    for (final MapEntry(key: host, value: rids) in byHost.entries) {
+      var closed = const <int>[];
+      try {
+        final record = await HelperExitObserver.record(host);
+        if (record['exited'] == true) {
+          closed = rids;
+        } else {
+          final port = lookupHelper(owner);
+          final helper = port == null ? null : SqfliteIsolate(sendPort: port);
+          if (helper != null && await helper.ping(timeout: step)) {
+            final me =
+                await helper.handle(const FfiMethodCall('srHost')).timeout(step)
+                    as Map;
+            if (me['hostId'] == host) {
+              final settled =
+                  await helper
+                          .handle(
+                            FfiMethodCall('srSettleScope', {'scopes': rids}),
+                          )
+                          .timeout(closeStep)
+                      as Map;
+              if (settled['hostId'] == host) {
+                final st = settled['status'] as Map;
+                closed = [
+                  for (final r in rids)
+                    if (st['$r'] == 'quiescent') r,
+                ];
+                final busy = [
+                  for (final r in rids)
+                    if (st['$r'] == 'busy') r,
+                ];
+                if (busy.isNotEmpty) {
+                  _rerunWhenFamilyIdle(helper, host, owner, family, busy.first);
+                }
+              }
+            }
+          }
+        }
+        if (closed.isNotEmpty) {
+          released += await receipts.finishScopes(
+            claim,
+            owner,
+            family,
+            host,
+            closed,
+          );
+        }
+      } catch (error) {
+        // No evidence (timeout, lost reply, refused): nothing is released and the same claim retries later.
+        // The failure is still recorded by its closed kind (review P3-1) — never its message, path or ids.
+        final kind = ScopeSettleFailure.of(error);
+        scopeSettleFailures[kind] = (scopeSettleFailures[kind] ?? 0) + 1;
+        debugPrint('SR_RECLAIM scope_settle_failed (${kind.name})');
+      }
+    }
+    return released;
+  }
+
+  /// owner|family → the token of the ONE pending idle wait (review round-2 P3-B: a nested reclaim may register
+  /// its own wait; the outer one only ever removes its own token).
+  static final Map<String, Object> _idleReruns = {};
+
+  /// The re-run after an idle event (test seam; production is [reclaim]).
+  @visibleForTesting
+  static Future<bool> Function(String family) rerunReclaim = reclaim;
+
+  /// Review P3-3: a scope that is `busy` only because of other work on its family is settled again when that
+  /// work ends — the helper wakes us (event, no polling, no time limit) and the same family reclaim runs once
+  /// more, so the bootstrap waiting on this record is woken by the release, not by a later app start.
+  static void _rerunWhenFamilyIdle(
+    SqfliteIsolate helper,
+    String host,
+    String owner,
+    String family,
+    int scope,
+  ) {
+    final key = '$owner|$family';
+    if (_idleReruns.containsKey(key)) return;
+    final token = Object();
+    _idleReruns[key] = token;
+    void release() {
+      if (identical(_idleReruns[key], token)) _idleReruns.remove(key);
+    }
+
+    unawaited(() async {
+      try {
+        final r =
+            await helper.handle(
+                  FfiMethodCall('srWhenScopeFamilyIdle', {'scope': scope}),
+                )
+                as Map;
+        if (r['hostId'] == host && r['idle'] == 'idle') {
+          release(); // before the re-run, so its own busy result may wait again
+          await rerunReclaim(family);
+        }
+      } catch (error) {
+        final kind = ScopeSettleFailure.of(error);
+        scopeSettleFailures[kind] = (scopeSettleFailures[kind] ?? 0) + 1;
+        debugPrint('SR_RECLAIM idle_wait_failed (${kind.name})');
+      } finally {
+        release();
+      }
+    }());
+  }
+
+  @visibleForTesting
+  static Future<int> debugSettleScopes(
+    ScopeReceiptSource receipts,
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    List scopes,
+  ) => _settleScopes(receipts, claim, owner, family, scopes);
+
+  /// Per-process count of helper scope-settle attempts that produced no evidence, by closed kind.
+  static final Map<ScopeSettleFailure, int> scopeSettleFailures = {};
+
   /// For each host whose exit [HelperExitObserver] recorded, every handle and open reservation listed for
   /// it closed with it (the exiting isolate's native finalizers finalize its statements and close its
   /// handles; a reserved open can no longer happen). A raw worker is separate isolate: it is returned only
@@ -1357,4 +1543,19 @@ class _HeldRecovery {
 
   /// The scope is open and its body waits for [retry] (else: the scope must be run again).
   bool waitingInside = false;
+}
+
+/// Why a helper scope-settle attempt produced no evidence (closed set; diagnostics only, never a release).
+enum ScopeSettleFailure {
+  timeout,
+  nativeRefused,
+  helperProtocol,
+  other;
+
+  static ScopeSettleFailure of(Object error) => switch (error) {
+    TimeoutException() => timeout,
+    PlatformException() => nativeRefused,
+    TypeError() || FormatException() || StateError() => helperProtocol,
+    _ => other,
+  };
 }

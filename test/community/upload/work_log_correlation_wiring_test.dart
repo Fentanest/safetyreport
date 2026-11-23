@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // M4c: uploader → work_log begin 배선과 서버 W3 `/logs/join` matched 조건.
 //
 // 결정표·불변식은 .team/status/sonnet-m1f.md 의 "M4c 배선·통합" 절(MW1~MW6).
@@ -14,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/v3/run_identity.dart';
@@ -149,7 +151,7 @@ void main() {
       return null;
     });
     dir = await Directory.systemTemp.createTemp('m4c-wiring-');
-    store = await CommunityStore.open(
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await store.setContext(ctx());
     await store.setMeta('local_dataset_id', 'local-1');
@@ -169,7 +171,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityUploader uploader({_Gate? gate}) => CommunityUploader(
+  CommunityUploader uploader({_Gate? gate}) => CommunityUploader(sharing: AllowedSharing(),
         gate: gate ?? _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,
@@ -192,6 +194,24 @@ void main() {
 
   Future<String> keyedId() =>
       resolveUploadRunId(store: store, context: ctx(), owner: 'owner-1');
+
+  test('expired in-unit sharing check yields for a fresh normal upload', () async {
+    var runs = 0;
+    CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async {
+      if (++runs == 1) throw const AuthFreshSharingRequired();
+      return sentOutcome();
+    };
+    final delivery = uploader();
+    final yielded = await delivery.requestCommunityUpload('realtime');
+    expect((yielded.result, yielded.errorCode), (
+      'more_pending',
+      'fresh_status_required',
+    ));
+    expect(await store.leaseRow('upload'), isNull);
+    expect(finishes.last['result_code'], 'deferred');
+    expect((await delivery.requestCommunityUpload('recovery')).result, 'sent');
+    expect(runs, 2);
+  });
 
   test('MW2·MW3 normal v3 run: preflight→checkpoint, keyed begin before runtime',
       () async {
