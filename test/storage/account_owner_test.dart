@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -298,6 +299,7 @@ void main() {
     }
 
     test('no ticket (verify never called) refuses even with matching owner', () async {
+      FlutterSecureStorage.setMockInitialValues({});
       await DirectKakaoOwner.instance.forgetForTest();
       final path = await appBackup('no_ticket', 1);
       await expectLater(

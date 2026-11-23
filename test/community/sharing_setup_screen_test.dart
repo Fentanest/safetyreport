@@ -3,6 +3,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +24,10 @@ import 'package:safetyreport/services/server_error_message.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+
+import '../support/kakao_owner.dart';
 import 'fake_account.dart';
 
 class _FakeGate extends CommunityGate {
@@ -125,7 +132,9 @@ void main() {
     auth = _SessionAuth()..setPhase(CommunityAccountPhase.disconnected);
     server = FakeAccountServer(status: () => statusJson());
     dir = await Directory.systemTemp.createTemp('sharing-setup-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
+    await databaseFactory.setDatabasesPath(dir.path);
+    store = await CommunityStore.open(
+      scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
@@ -164,6 +173,8 @@ void main() {
     Future<String?> Function()? dbOwner,
     String? officialUsername,
     bool useAccountClient = true,
+    CommunityAuthService? authOverride,
+    DirectKakaoOwner? localOwner,
   }) {
     return MultiProvider(
       providers: [
@@ -173,7 +184,8 @@ void main() {
       child: MaterialApp(
         home: SharingSetupScreen(
           gate: gate,
-          auth: auth,
+          auth: authOverride ?? auth,
+          localOwner: localOwner,
           accountClient: useAccountClient ? server.accountClient() : null,
           store: store,
           proofBuilder: (_) async => 'test-proof',
@@ -203,8 +215,8 @@ void main() {
 
   test('owner link decisions', () {
     expect(decideOwnerLink('123', '123'), OwnerLinkDecision.proceed);
-    expect(decideOwnerLink('123', null), OwnerLinkDecision.adopt);
-    expect(decideOwnerLink('123', ''), OwnerLinkDecision.adopt);
+    expect(decideOwnerLink('123', null), OwnerLinkDecision.unverified);
+    expect(decideOwnerLink('123', ''), OwnerLinkDecision.unverified);
     expect(decideOwnerLink('999', '123'), OwnerLinkDecision.mismatch);
     expect(decideOwnerLink(null, '123'), OwnerLinkDecision.unknown);
     expect(decideOwnerLink('', '123'), OwnerLinkDecision.unknown);
@@ -215,11 +227,8 @@ void main() {
   ) async {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
-    expect(find.text('카카오로 로그인하고 계속하기'), findsOneWidget);
-    expect(
-      find.text('공유하지 않아도 앱을 계속 쓸 수 있어요.'),
-      findsOneWidget,
-    );
+    expect(find.text('공유 설정 계속하기'), findsOneWidget);
+    expect(find.text('공유하지 않아도 앱을 계속 쓸 수 있어요.'), findsOneWidget);
     expect(server.requests, isEmpty);
   });
 
@@ -237,10 +246,93 @@ void main() {
       );
       await tester.pumpWidget(app());
       await _settle(tester);
-      expect(find.text('카카오로 로그인하고 계속하기'), findsOneWidget);
+      expect(find.text('공유 설정 계속하기'), findsOneWidget);
       expect(auth.state.value.phase, CommunityAccountPhase.confirmRequired);
       expect(auth.state.value.candidate, isNotNull);
       expect(server.requests, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'accepted owner enters sharing consent with zero further login screens',
+    (tester) async {
+      server.client.close();
+      server = FakeAccountServer(
+        status: () => statusJson(consentState: 'revoked'),
+      );
+      final originalOwner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(memberId: 12345),
+        nativeAppKey: 'test-key',
+      );
+      final candidate = await originalOwner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      ) as LocalOwnerVerified;
+      expect(
+        await originalOwner.accept(candidate, current: () async => true),
+        isTrue,
+      );
+
+      final backend = FakeDirectKakaoBackend();
+      final restartedOwner = DirectKakaoOwner(
+        backend: backend,
+        nativeAppKey: 'test-key',
+      );
+      var browserStarts = 0;
+      var exchanges = 0;
+      final realAuth = CommunityAuthService(
+        config: testAuthConfig(),
+        client: MockClient((request) async {
+          if (request.url.path == '/auth/v1/token' &&
+              request.url.queryParameters['grant_type'] == 'id_token') {
+            exchanges++;
+            return http.Response(
+              jsonEncode({
+                'access_token': 'sharing-fixture',
+                'refresh_token': 'refresh-fixture',
+                'expires_in': 3600,
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/auth/v1/user') {
+            return http.Response(
+              jsonEncode({
+                'id': 'fixture-user',
+                'identities': [
+                  {
+                    'provider': 'kakao',
+                    'identity_data': {'sub': '12345'},
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/auth/v1/logout') {
+            return http.Response('', 204);
+          }
+          fail('unexpected shared auth route');
+        }),
+        launcher: (_) async {
+          browserStarts++;
+          return false;
+        },
+      );
+      await tester.pumpWidget(
+        app(authOverride: realAuth, localOwner: restartedOwner),
+      );
+      await tester.pumpAndSettle();
+      expect(exchanges, 0);
+      await tester.tap(find.byKey(const Key('sharingSetupLogin')));
+      await _settle(tester);
+      expect(exchanges, 1);
+      expect(browserStarts, 0);
+      expect(backend.attempts.length, 0);
+      expect(find.text('카카오계정 직접 입력'), findsNothing);
+      expect(find.text('카카오톡으로 로그인'), findsNothing);
+      expect(find.text('다시 로그인'), findsNothing);
+      expect(find.byKey(const Key('sharingSetupConsent')), findsOneWidget);
     },
   );
 
@@ -446,19 +538,23 @@ void main() {
     await tester.pumpWidget(Container());
   });
 
-  testWidgets('already sharing with an unreadable progress does not show consent again (P3-10)', (
-    tester,
-  ) async {
-    auth.setPhase(CommunityAccountPhase.connected);
-    gate.enter = true;
-    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
-    await tester.pumpWidget(
-      app(progressFor: (_) => throw StateError('progress unavailable')),
-    );
-    await _settle(tester);
-    expect(find.byKey(const Key('sharingSetupProgressUnavailable')), findsOneWidget);
-    expect(find.text('최종 동의하고 공유 시작'), findsNothing);
-    expect(find.text('카카오로 로그인하고 계속하기'), findsNothing);
-    await tester.pumpWidget(Container());
-  });
+  testWidgets(
+    'already sharing with an unreadable progress does not show consent again (P3-10)',
+    (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      await tester.pumpWidget(
+        app(progressFor: (_) => throw StateError('progress unavailable')),
+      );
+      await _settle(tester);
+      expect(
+        find.byKey(const Key('sharingSetupProgressUnavailable')),
+        findsOneWidget,
+      );
+      expect(find.text('최종 동의하고 공유 시작'), findsNothing);
+      expect(find.text('공유 설정 계속하기'), findsNothing);
+      await tester.pumpWidget(Container());
+    },
+  );
 }

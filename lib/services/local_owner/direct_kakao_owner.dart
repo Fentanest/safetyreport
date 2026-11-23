@@ -1,44 +1,38 @@
-/// 206을 거치지 않는 폰 DB 주인 확인의 실제 구현.
-///
-/// 공식 `kakao_flutter_sdk_user`만 쓴다(자체 OAuth·WebView·토큰 서버 없음).
-/// 순서: 카카오톡 로그인 → 안 되면 카카오계정 로그인 → `UserApi.me()`의 id를
-/// 숫자 문자열로 쓴다. 주인 확인에는 id만 쓰고 프로필·이메일을 새로
-/// 요청하지 않는다. `logout()`·`unlink()`를 부르지 않는다(공유 웹훅 유발).
-///
-/// 206·`CommunityAuthService`를 import하지도 호출하지도 않는다.
-/// 키는 빌드 변수 `KAKAO_NATIVE_APP_KEY`(`--dart-define`)로만 받고,
-/// 없으면 [LocalOwnerFailureKind.notConfigured]로 명확히 실패한다.
-/// 번호·토큰·키는 로그·예외 문구·보고에 남기지 않는다(고정 문구만 쓴다).
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
-import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart'
-    as kakao;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart' as kakao;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app_prefs_keys.dart';
+import '../app_storage_scope.dart';
+import '../standalone_auth_service.dart';
 import 'local_owner_identity.dart';
 
 /// SDK 호출 뒷면. 시험에서는 가짜를 끼운다.
 abstract class DirectKakaoBackend {
   Future<void> ensureInitialized(String nativeAppKey);
   Future<bool> isKakaoTalkInstalled();
-  Future<void> loginWithTalk();
-  Future<void> loginWithAccount();
-
-  /// `UserApi.me()`의 회원번호. 프로필·이메일을 추가로 요청하지 않는다.
-  Future<int> myMemberId();
+  Future<kakao.OAuthToken> login(KakaoLoginMethod method, String nonce);
+  Future<LocalOwnerAccount> account(
+    kakao.OAuthToken token,
+    KakaoLoginMethod method,
+  );
 }
 
 /// 실제 카카오 SDK 뒷면.
 final class KakaoSdkBackend implements DirectKakaoBackend {
   bool _ready = false;
   Future<void>? _starting;
+  static final _tokens = _MemoryKakaoTokens();
 
   @override
   Future<void> ensureInitialized(String nativeAppKey) async {
@@ -48,10 +42,14 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
       await starting;
       return;
     }
-    final job = kakao.KakaoSdk.init(nativeAppKey: nativeAppKey);
+    final job = kakao.KakaoSdk.init(
+      nativeAppKey: nativeAppKey,
+      loggingEnabled: false,
+    );
     _starting = job;
     try {
       await job;
+      kakao.TokenManagerProvider.instance.manager = _tokens;
       _ready = true;
     } finally {
       _starting = null;
@@ -62,21 +60,193 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
   Future<bool> isKakaoTalkInstalled() => kakao.isKakaoTalkInstalled();
 
   @override
-  Future<void> loginWithTalk() async {
-    await kakao.UserApi.instance.loginWithKakaoTalk();
+  Future<kakao.OAuthToken> login(KakaoLoginMethod method, String nonce) async {
+    try {
+      return await switch (method) {
+        KakaoLoginMethod.talk => kakao.UserApi.instance.loginWithKakaoTalk(
+          nonce: nonce,
+        ),
+        KakaoLoginMethod.account =>
+          kakao.UserApi.instance.loginWithKakaoAccount(
+            prompts: const [kakao.Prompt.login],
+            nonce: nonce,
+          ),
+      };
+    } finally {
+      await _tokens.clear();
+    }
   }
 
   @override
-  Future<void> loginWithAccount() async {
-    await kakao.UserApi.instance.loginWithKakaoAccount();
-  }
-
-  @override
-  Future<int> myMemberId() async {
-    final user = await kakao.UserApi.instance.me();
-    return user.id;
+  Future<LocalOwnerAccount> account(
+    kakao.OAuthToken token,
+    KakaoLoginMethod method,
+  ) async {
+    final user = await kakao.UserApi(
+      client: _KakaoSessionClient(token.accessToken),
+    ).me(properties: const ['kakao_account.profile', 'kakao_account.email']);
+    final account = user.kakaoAccount;
+    final nickname = account?.profileNicknameNeedsAgreement == true
+        ? null
+        : account?.profile?.nickname
+              ?.replaceAll(
+                RegExp(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'),
+                '',
+              )
+              .trim();
+    final email =
+        account?.emailNeedsAgreement == true ||
+            account?.isEmailValid == false ||
+            account?.isEmailVerified == false
+        ? null
+        : account?.email;
+    final safeEmail =
+        email != null &&
+            RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+%-]*@[^\s@]+\.[^\s@]+$')
+                .hasMatch(email)
+        ? '${email.indexOf('@') > 1 ? email[0] : ''}**@***'
+        : null;
+    return LocalOwnerAccount(
+      memberId: '${user.id}',
+      method: method,
+      nickname: nickname == null || nickname.isEmpty
+          ? null
+          : String.fromCharCodes(nickname.runes.take(40)),
+      maskedEmail: safeEmail,
+    );
   }
 }
+
+/// SDK login always writes to its manager. Keep that unaccepted token only
+/// in memory until the login call returns.
+final class _MemoryKakaoTokens implements kakao.TokenManager {
+  kakao.OAuthToken? _token;
+
+  @override
+  Future<void> setToken(kakao.OAuthToken token) async {
+    _token = token;
+  }
+
+  @override
+  Future<kakao.OAuthToken?> getToken() async => _token;
+
+  @override
+  Future<void> clear() async {
+    _token = null;
+  }
+}
+
+/// Pin me() to the token returned by this login, bypassing the SDK interceptor
+/// that reads the mutable token slot and may implicitly refresh it.
+final class _KakaoSessionClient extends kakao.KakaoDioHttpClient {
+  _KakaoSessionClient(this._accessToken);
+
+  final String _accessToken;
+
+  @override
+  Future<kakao.KakaoResponse> get(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+    Map<String, dynamic>? headers,
+  }) => super.get(
+    'https://${kakao.KakaoSdk.hosts.kapi}$path',
+    queryParameters: queryParameters,
+    headers: {
+      ...?headers,
+      'KA': kakao.KakaoSdk.platformInfo.kaHeader,
+      'Authorization': 'Bearer $_accessToken',
+    },
+  );
+}
+
+/// Credentials from the exact login the user confirmed. They are never read
+/// from the SDK's mutable token slot. GoTrue verifies the ID token.
+final class KakaoOwnerCredential {
+  const KakaoOwnerCredential._(
+    this.memberId,
+    this.idToken,
+    this.accessToken,
+    this.nonce,
+    this.expiresAt,
+  );
+
+  final String memberId;
+  final String? idToken;
+  final String accessToken;
+  final String nonce;
+  final DateTime expiresAt;
+
+  bool get hasExchangeTokens =>
+      (idToken?.isNotEmpty ?? false) &&
+      accessToken.isNotEmpty &&
+      nonce.isNotEmpty &&
+      expiresAt.millisecondsSinceEpoch > 0;
+
+  String _encode() => jsonEncode({
+    'member': memberId,
+    'id_token': idToken,
+    'access_token': accessToken,
+    'nonce': nonce,
+    'expires_at': expiresAt.millisecondsSinceEpoch,
+  });
+
+  static KakaoOwnerCredential? _decode(String? value) {
+    if (value == null) return null;
+    final Object? data;
+    try {
+      data = jsonDecode(value);
+    } on FormatException {
+      throw const FormatException('local_owner_credential');
+    }
+    if (data
+        case {
+          'member': final String member,
+          'id_token': final String? token,
+          'access_token': final String access,
+          'nonce': final String nonce,
+          'expires_at': final int expiry,
+        }
+        when RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(member) &&
+            expiry >= 0 &&
+            expiry <= 8640000000000000) {
+      return KakaoOwnerCredential._(
+        member,
+        token,
+        access,
+        nonce,
+        DateTime.fromMillisecondsSinceEpoch(expiry),
+      );
+    }
+    throw const FormatException('local_owner_credential');
+  }
+}
+
+/// One directly authenticated account. This value has no publication authority.
+final class KakaoOwnerCandidate {
+  KakaoOwnerCandidate._(this.account, this.credential, this._isCurrent);
+
+  final LocalOwnerAccount account;
+  final KakaoOwnerCredential credential;
+  final Future<bool> Function() _isCurrent;
+
+  Future<bool> isCurrent() => _isCurrent();
+}
+
+final class _ConfirmedOwner extends LocalOwnerVerified {
+  _ConfirmedOwner(this.issuer, this.candidate)
+    : super(candidate.account.memberId);
+
+  final DirectKakaoOwner issuer;
+  final KakaoOwnerCandidate candidate;
+}
+
+typedef _OwnerSettings = ({
+  int generation,
+  int officialGeneration,
+  String epoch,
+  String? username,
+  String? member,
+});
 
 /// 실제 티켓. 구현 쪽만 들고 있고, 외부는 opaque 취급한다.
 /// 같은 라이브러리라 private 필드에 닿는다.
@@ -104,23 +274,34 @@ final class _DirectTicket extends ImportOwnerTicket {
 
 /// 206을 거치지 않는 폰 DB 주인 확인자.
 ///
-/// 확인한 번호는 메모리와 SharedPreferences에 함께 둔다(재시작 뒤에도
-/// 가져오기·복원의 주인 대조가 206 없이 되게). 재설치하면 prefs가 지워져
-/// null(→ 거절)이 된다. DB 주인 표식(`sync_meta`) 자체는 건드리지 않는다.
+/// 수락한 번호와 자격은 하나의 보호 저장 값에 둔다. 구판에서 확인한 번호는
+/// 자격 없이 계속 읽는다. DB 주인 표식(`sync_meta`)은 호출자가 관리한다.
 ///
 /// 가져오기·복원 티켓은 프로세스 안의 단일 슬롯에만 둔다(prefs에 남기지
 /// 않는다). 재시작·백그라운드 경과·새 확인·개정 변경이면 무효가 된다.
 final class DirectKakaoOwner implements LocalOwnerIdentity {
-  DirectKakaoOwner({DirectKakaoBackend? backend, String? nativeAppKey, int Function()? nowMs})
-      : _backend = backend ?? KakaoSdkBackend(),
-        _nativeAppKey = nativeAppKey ?? _envNativeAppKey,
-        _nowMs = nowMs ?? _uptimeMs;
+  DirectKakaoOwner({
+    DirectKakaoBackend? backend,
+    String? nativeAppKey,
+    int Function()? nowMs,
+    FlutterSecureStorage? storage,
+  }) : _backend = backend ?? KakaoSdkBackend(),
+       _nativeAppKey = nativeAppKey ?? _envNativeAppKey,
+       _nowMs = nowMs ?? _uptimeMs,
+       _storage =
+           storage ??
+           const FlutterSecureStorage(
+             aOptions: appSecureStorageOptions,
+             iOptions: appIosSecureStorageOptions,
+           );
 
   static const _envNativeAppKey = String.fromEnvironment(
     'KAKAO_NATIVE_APP_KEY',
   );
 
   static const prefsMemberIdKey = 'local_owner_kakao_member_id_v1';
+
+  static const _acceptedKey = 'local_owner_kakao_accepted_v1';
 
   static final DirectKakaoOwner instance = DirectKakaoOwner();
 
@@ -143,172 +324,267 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
 
   final DirectKakaoBackend _backend;
   final String _nativeAppKey;
-  String? _memberId;
+  final FlutterSecureStorage _storage;
+  static int _attempt = 0;
+  static Future<void>? _sdkFlight;
+  static bool _accepting = false;
 
-  Future<String?> _storedId() async {
-    final memory = _memberId;
-    if (memory != null && memory.isNotEmpty) return memory;
+  Future<_OwnerSettings> _settings() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(prefsMemberIdKey);
-    if (stored == null || stored.isEmpty) return null;
-    _memberId = stored;
-    return stored;
+    await prefs.reload();
+    return (
+      generation: prefs.getInt('native_config_generation') ?? 0,
+      officialGeneration: StandaloneAuthService.credentialGeneration,
+      epoch: prefs.getString(AppPrefsKeys.officialSessionEpoch) ?? '',
+      username: prefs.getString(AppPrefsKeys.standaloneUsername),
+      member: await currentKakaoId(),
+    );
   }
 
-  Future<void> _storeId(String memberId) async {
-    _memberId = memberId;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(prefsMemberIdKey, memberId);
+  static String _randomNonce() {
+    final random = Random.secure();
+    return List.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
   }
 
-  /// null이면 사용자 취소. 나머지는 [LocalOwnerFailure] throw(Error는 전파).
-  Future<String?> _directMemberIdOrNull() async {
+  @override
+  Future<LocalOwnerResult> verify({
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
+  }) async {
+    try {
+      while (current()) {
+        final candidate = await authenticateCandidate(
+          chooseMethod: interaction.chooseMethod,
+          current: current,
+          databaseScope: databaseScope,
+        );
+        if (candidate == null) break;
+        switch (await interaction.confirm(candidate.account)) {
+          case LocalOwnerConfirmation.cancel:
+            return const LocalOwnerCancelled();
+          case LocalOwnerConfirmation.chooseAgain:
+            if (!await candidate.isCurrent()) {
+              return const LocalOwnerFailure(
+                LocalOwnerFailureKind.scopeChanged,
+              );
+            }
+            continue;
+          case LocalOwnerConfirmation.accept:
+            if (!await candidate.isCurrent()) {
+              return const LocalOwnerFailure(
+                LocalOwnerFailureKind.scopeChanged,
+              );
+            }
+            return _ConfirmedOwner(this, candidate);
+        }
+      }
+      return const LocalOwnerCancelled();
+    } on LocalOwnerFailure catch (error) {
+      return error;
+    }
+  }
+
+  /// Authenticate for one screen without publishing any local owner or session.
+  /// A caller can inspect this account before asking for confirmation.
+  Future<KakaoOwnerCandidate?> authenticateCandidate({
+    required Future<KakaoLoginMethod?> Function(bool talkAvailable)
+    chooseMethod,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
+  }) async {
     if (_nativeAppKey.isEmpty) {
       throw const LocalOwnerFailure(
         LocalOwnerFailureKind.notConfigured,
         'kakao_key_missing',
       );
     }
+    const stale = LocalOwnerFailure(LocalOwnerFailureKind.scopeChanged);
+    if (_accepting || !current()) throw stale;
+    final attempt = ++_attempt;
+    bool live() => current() && attempt == _attempt;
+
+    final scope = await _settings();
+    final database = await databaseScope?.call();
+    Future<bool> scopeCurrent() async =>
+        live() &&
+        await _settings() == scope &&
+        await databaseScope?.call() == database &&
+        live();
+
     try {
       await _backend.ensureInitialized(_nativeAppKey);
-    } on Exception catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_init_failed',
-      );
-    }
-    try {
-      if (await _backend.isKakaoTalkInstalled()) {
-        await _backend.loginWithTalk();
-      } else {
-        await _backend.loginWithAccount();
+      final talkAvailable = await _backend.isKakaoTalkInstalled();
+      if (!live()) throw stale;
+      final method = await chooseMethod(talkAvailable);
+      if (!live()) throw stale;
+      if (method == null) return null;
+      if (method == KakaoLoginMethod.talk && !talkAvailable) {
+        throw const LocalOwnerFailure(LocalOwnerFailureKind.unavailable);
       }
-    } on PlatformException catch (e) {
-      if (_isCancel(e)) return null;
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_login_failed',
+      final previous = _sdkFlight;
+      if (previous != null) await previous;
+      if (!await scopeCurrent()) throw stale;
+
+      final rawNonce = _randomNonce();
+      final nonce = crypto.sha256.convert(utf8.encode(rawNonce)).toString();
+      final done = Completer<void>();
+      _sdkFlight = done.future;
+      final kakao.OAuthToken token;
+      final LocalOwnerAccount account;
+      try {
+        token = await _backend.login(method, nonce);
+        if (!live()) throw stale;
+        account = await _backend.account(token, method);
+      } finally {
+        _sdkFlight = null;
+        done.complete();
+      }
+      if (!RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(account.memberId)) {
+        throw const LocalOwnerFailure(
+          LocalOwnerFailureKind.unknown,
+          'kakao_me_failed',
+        );
+      }
+      if (!await scopeCurrent()) throw stale;
+      return KakaoOwnerCandidate._(
+        account,
+        KakaoOwnerCredential._(
+          account.memberId,
+          token.idToken,
+          token.accessToken,
+          rawNonce,
+          _oidcExpiry(token),
+        ),
+        scopeCurrent,
       );
-    } on SocketException catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.network,
-        'kakao_network_failed',
-      );
-    } on TimeoutException catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.network,
-        'kakao_network_failed',
-      );
-    } on HttpException catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.network,
-        'kakao_network_failed',
-      );
-    } on Exception catch (_) {
-      // 프로그램 오류(Error 계열)는 일부러 잡지 않는다. 진단에 드러나게 둔다.
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_login_failed',
-      );
+    } on Exception catch (error) {
+      if (!live()) throw stale;
+      final failure = _classify(error);
+      if (failure != null) throw failure;
+      return null;
     }
-    final int id;
-    try {
-      id = await _backend.myMemberId();
-    } on SocketException catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.network,
-        'kakao_network_failed',
-      );
-    } on TimeoutException catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.network,
-        'kakao_network_failed',
-      );
-    } on HttpException catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.network,
-        'kakao_network_failed',
-      );
-    } on Exception catch (_) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_me_failed',
-      );
-    }
-    if (id <= 0) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_me_failed',
-      );
-    }
-    _verifySeq++;
-    return '$id';
   }
 
-  @override
-  Future<LocalOwnerResult> verify() async {
-    final before = await _storedId();
-    final String? memberId;
+  // exp is only a local expiry hint. Signature and claims are verified by GoTrue.
+  static DateTime _oidcExpiry(kakao.OAuthToken token) {
+    final expired = DateTime.fromMillisecondsSinceEpoch(0);
+    final parts = token.idToken?.split('.');
+    if (parts == null || parts.length != 3) return expired;
     try {
-      memberId = await _directMemberIdOrNull();
-    } on LocalOwnerFailure catch (e) {
-      return e;
-    }
-    if (memberId == null) return const LocalOwnerCancelled();
-    // 확인 중에 다른 확인이 저장됐으면(동시 실행) 내 결과를 덮어쓰지 않고 버린다.
-    if (await _storedId() != before) {
-      return const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_owner_changed',
+      final claims = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
       );
+      final exp = claims is Map ? claims['exp'] : null;
+      if (exp is! int || exp < 0 || exp > 8640000000000) return expired;
+      final expiry = DateTime.fromMillisecondsSinceEpoch(exp * 1000);
+      return expiry.isBefore(token.expiresAt) ? expiry : token.expiresAt;
+    } on FormatException {
+      return expired;
     }
-    await _storeId(memberId);
-    return LocalOwnerVerified(memberId);
+  }
+
+  static LocalOwnerFailure? _classify(Exception error) => switch (error) {
+    PlatformException(code: 'CANCELED') ||
+    kakao.KakaoAuthException(error: kakao.AuthErrorCause.accessDenied) ||
+    kakao.KakaoClientException(
+      reason: kakao.ClientErrorCause.cancelled,
+    ) => null,
+    SocketException() ||
+    TimeoutException() ||
+    HttpException() => const LocalOwnerFailure(LocalOwnerFailureKind.network),
+    kakao.KakaoAuthException(
+      error: kakao.AuthErrorCause.invalidClient ||
+          kakao.AuthErrorCause.misconfigured,
+    ) =>
+      const LocalOwnerFailure(LocalOwnerFailureKind.notConfigured),
+    kakao.KakaoClientException(reason: kakao.ClientErrorCause.notSupported) =>
+      const LocalOwnerFailure(LocalOwnerFailureKind.unavailable),
+    _ => const LocalOwnerFailure(
+      LocalOwnerFailureKind.unknown,
+      'kakao_check_failed',
+    ),
+  };
+
+  @override
+  Future<bool> accept(
+    LocalOwnerVerified result, {
+    required Future<bool> Function() current,
+  }) async {
+    if (_accepting ||
+        result is! _ConfirmedOwner ||
+        !identical(result.issuer, this)) {
+      return false;
+    }
+    final candidate = result.candidate;
+    _accepting = true;
+    try {
+      if (!await candidate.isCurrent() ||
+          !await current() ||
+          !await candidate.isCurrent()) {
+        return false;
+      }
+      await _storage.write(
+        key: _acceptedKey,
+        value: candidate.credential._encode(),
+      );
+      _attempt++;
+      _verifySeq++;
+      _slot = null;
+      return true;
+    } finally {
+      _accepting = false;
+    }
+  }
+
+  Future<KakaoOwnerCredential?> acceptedCredential(String memberId) async {
+    final accepted = KakaoOwnerCredential._decode(
+      await _storage.read(key: _acceptedKey),
+    );
+    return accepted?.memberId == memberId ? accepted : null;
   }
 
   @override
   Future<ImportOwnerTicket?> verifyForImport({
     required ImportPurpose purpose,
     required String sourcePath,
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
   }) async {
-    final before = await _storedId();
-    final String? memberId;
-    try {
-      memberId = await _directMemberIdOrNull();
-    } on LocalOwnerFailure {
-      rethrow;
-    }
-    if (memberId == null) return null;
-    // 확인 중에 다른 확인이 저장됐으면(동시 실행) 진행하지 않는다.
-    if (await _storedId() != before) {
-      throw const LocalOwnerFailure(
-        LocalOwnerFailureKind.unknown,
-        'kakao_owner_changed',
-      );
-    }
-    await _storeId(memberId);
+    final result = await verify(
+      interaction: interaction,
+      current: current,
+      databaseScope: databaseScope,
+    );
+    if (result is LocalOwnerCancelled) return null;
+    if (result is LocalOwnerFailure) throw result;
+    final candidate = result as _ConfirmedOwner;
+
     final String digest;
     try {
       digest = await _sha256HexOf(File(sourcePath));
-    } on Exception catch (_) {
+    } on Exception {
       throw const LocalOwnerFailure(
         LocalOwnerFailureKind.unknown,
         'import_source_missing',
       );
     }
     final prefs = await SharedPreferences.getInstance();
-    final random = Random.secure();
-    final nonce = crypto.sha256
-        .convert(List<int>.generate(32, (_) => random.nextInt(256)))
-        .toString();
+    await prefs.reload();
+    final configuration = prefs.getInt('native_config_generation') ?? 0;
+    if (!await candidate.candidate.isCurrent()) return null;
     _slot = _DirectTicket(
-      nonce: nonce,
-      memberId: memberId,
-      verificationRev: _verifySeq,
+      nonce: _randomNonce(),
+      memberId: candidate.memberId,
+      verificationRev: _attempt,
       purpose: purpose,
       sourcePath: sourcePath,
       sourceDigest: digest,
-      configRevision: prefs.getInt('native_config_generation') ?? 0,
+      configRevision: configuration,
       issuedElapsedMs: _nowMs(),
     );
     return _slot;
@@ -344,7 +620,6 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       );
     }
     final prefs = await SharedPreferences.getInstance();
-    final generation = prefs.getInt('native_config_generation') ?? 0;
     late final String entryDigest;
     try {
       entryDigest = await _sha256HexOf(File(entryPath));
@@ -356,6 +631,8 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       // 실제 가져올 스테이징이 없으면 진행하지 않는다.
       throw const ImportTicketRejected(ImportTicketFailure.sourceMismatch);
     }
+    await prefs.reload();
+    final generation = prefs.getInt('native_config_generation') ?? 0;
     // ---- 원자 구간: 여기부터 슬롯 소모까지 await 없음 ----
     // 외부가 만든 가짜 티켓은 여기서 걸러진다(슬롯의 nonce와 대조 불가).
     final presented = ticket is _DirectTicket ? ticket : null;
@@ -366,11 +643,6 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
           ? ImportTicketFailure.noTicket
           : ImportTicketFailure.staleTicket;
     } else if (slot.nonce != presented.nonce) {
-      // 확인 순번(rev)과 겹쳐 보이지만 남긴다. rev는 "어느 확인"이고 nonce는
-      // "어느 티켓 객체"다. 지금은 민팅할 때마다 둘이 함께 바뀌어
-      // (_directMemberIdOrNull 성공 시 _verifySeq++ + 같은 호출에서 새 nonce)
-      // public API로는 rev는 같고 nonce만 다른 티켓을 만들 수 없지만, 한쪽
-      // 의미가 바뀌어도 다른 한쪽이 옛·위조 티켓을 거절하게 둔다.
       reject = ImportTicketFailure.staleTicket;
     } else if (slot.purpose != purpose) {
       reject = ImportTicketFailure.purposeMismatch;
@@ -404,22 +676,21 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   }
 
   @override
-  Future<String?> currentKakaoId() => _storedId();
-
-  /// 확인된 주인을 잊는다(시험·복구용). DB 주인 표식은 건드리지 않는다.
-  /// 진행 중 티켓 슬롯도 함께 비운다.
-  @visibleForTesting
-  Future<void> forgetForTest() async {
-    _memberId = null;
-    _slot = null;
+  Future<String?> currentKakaoId() async {
+    final accepted = KakaoOwnerCredential._decode(
+      await _storage.read(key: _acceptedKey),
+    );
+    if (accepted != null) return accepted.memberId;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(prefsMemberIdKey);
+    return prefs.getString(prefsMemberIdKey);
   }
 
-  static bool _isCancel(PlatformException e) {
-    if (e.code.toUpperCase().contains('CANCEL')) return true;
-    final message = e.message ?? '';
-    if (message.toUpperCase().contains('CANCEL')) return true;
-    return false;
+  @visibleForTesting
+  Future<void> forgetForTest() async {
+    _slot = null;
+    _attempt++;
+    await _storage.delete(key: _acceptedKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(prefsMemberIdKey);
   }
 }

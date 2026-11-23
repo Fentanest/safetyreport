@@ -14,6 +14,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart'
+    show FlutterSecureStorage;
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -78,7 +80,17 @@ class _ImportOwner implements LocalOwnerIdentity {
   bool cancelImport = false;
 
   @override
-  Future<LocalOwnerResult> verify() => _real.verify();
+  Future<LocalOwnerResult> verify({
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
+  }) => _real.verify(interaction: acceptTestOwner, current: current);
+
+  @override
+  Future<bool> accept(
+    LocalOwnerVerified result, {
+    required Future<bool> Function() current,
+  }) => _real.accept(result, current: current);
 
   @override
   Future<String?> currentKakaoId() => _real.currentKakaoId();
@@ -87,6 +99,9 @@ class _ImportOwner implements LocalOwnerIdentity {
   Future<ImportOwnerTicket?> verifyForImport({
     required ImportPurpose purpose,
     required String sourcePath,
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
   }) async {
     importVerifies++;
     if (cancelImport) {
@@ -98,6 +113,8 @@ class _ImportOwner implements LocalOwnerIdentity {
       );
       return cancelling.verifyForImport(
         purpose: purpose,
+        interaction: acceptTestOwner,
+        current: current,
         sourcePath: sourcePath,
       );
     }
@@ -106,7 +123,12 @@ class _ImportOwner implements LocalOwnerIdentity {
               ? ImportPurpose.backupRestore
               : ImportPurpose.serverImport)
         : purpose;
-    return _real.verifyForImport(purpose: minted, sourcePath: sourcePath);
+    return _real.verifyForImport(
+      purpose: minted,
+      sourcePath: sourcePath,
+      interaction: acceptTestOwner,
+      current: current,
+    );
   }
 }
 
@@ -158,6 +180,7 @@ void main() {
   });
 
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     events = [];
     _seen.clear();
     // 실제 앱 백업 파일(주인 = 지금 로그인한 시험 계정, 신고 1건).

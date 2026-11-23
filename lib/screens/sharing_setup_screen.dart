@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
@@ -22,21 +23,27 @@ import '../community/sharing/sharing_assembly.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
 import '../community/v3/client.dart' show V3Failure;
 import '../providers/report_provider.dart';
+import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
+import '../services/local_owner/direct_kakao_owner.dart';
+import '../services/local_owner/local_owner_identity.dart';
+import '../services/local_owner/owner_failure_report.dart';
+import '../services/standalone_auth_service.dart';
 import '../services/local_db_service.dart';
 import '../services/server_error_message.dart' show serverErrorMessage;
 import '../services/support_links.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
+import '../widgets/local_owner_confirmation.dart';
 
-/// 직접 확인(OWNER 갈래) 대신 206 후보 세션의 카카오 번호를 폰 DB 주인과 대조한다.
+/// 공유 후보의 카카오 번호와 이미 확인한 폰 DB 주인을 대조한다.
 enum OwnerLinkDecision {
   /// 주인이 같다. 후보를 확정해도 된다.
   proceed,
 
-  /// 폰 DB 주인이 비었다. 후보 번호를 기록해도 된다.
-  adopt,
+  /// 폰 DB 주인이 비었다. 앱에서 직접 주인 확인이 필요하다.
+  unverified,
 
   /// 다른 주인의 DB다. 후보 세션만 닫고 올바른 계정을 안내한다.
   mismatch,
@@ -49,7 +56,7 @@ OwnerLinkDecision decideOwnerLink(String? candidateKakaoId, String? dbOwner) {
   if (candidateKakaoId == null || candidateKakaoId.isEmpty) {
     return OwnerLinkDecision.unknown;
   }
-  if (dbOwner == null || dbOwner.isEmpty) return OwnerLinkDecision.adopt;
+  if (dbOwner == null || dbOwner.isEmpty) return OwnerLinkDecision.unverified;
   if (candidateKakaoId == dbOwner) return OwnerLinkDecision.proceed;
   return OwnerLinkDecision.mismatch;
 }
@@ -68,6 +75,7 @@ class SharingSetupScreen extends StatefulWidget {
     this.localDatasetId,
     this.officialUsername,
     this.recordConsent,
+    this.localOwner,
   });
 
   static Future<void> open(BuildContext context, {WidgetBuilder? builder}) =>
@@ -77,6 +85,7 @@ class SharingSetupScreen extends StatefulWidget {
 
   final CommunityGate? gate;
   final CommunityAuthService? auth;
+  final DirectKakaoOwner? localOwner;
   final CommunityAccountClient? accountClient;
   final CommunityStore? store;
 
@@ -111,11 +120,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
   bool _consentChecked = false;
   bool _busy = false;
+  bool _ownerReauthRequired = false;
   String? _error;
 
   /// 서버가 이 로그인을 받지 않았다(401, 403 kakao_required). 동의 단계의 안내가
   /// "다시 로그인해 주세요"이므로 그 자리에 로그인 버튼을 보인다.
   bool _loginRefused = false;
+  String? _rejectedPolicyToken;
 
   /// 서버는 동의 저장을 받았지만 이 휴대폰의 동의 기록을 남기지 못했다(P3-1).
   /// 조용히 삼키지 않고 화면에 알린다. 다음 확인 때 게이트가 다시 남긴다.
@@ -226,26 +237,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       switch (decideOwnerLink(candidate.kakaoId, owner)) {
         case OwnerLinkDecision.proceed:
           await _showCandidateConsent(candidate);
-        case OwnerLinkDecision.adopt:
-          final adopted = await LocalDbService.adoptOwnerIfEmpty(
-            candidate.kakaoId!,
-            checkScope: () {
-              if (!mounted || flow != _flowId ||
-                  !identical(_sharingCandidate, candidate)) {
-                throw StateError('sharing_scope_changed');
-              }
-            },
-          );
-          if (!mounted || flow != _flowId) return;
-          if (adopted == 'ok') {
-            await _showCandidateConsent(candidate);
-          } else {
-            await _auth.cancelSharingSetupLogin(_loginScreen);
-            if (mounted) {
-              setState(
-                () => _error = '자료 주인을 기록하지 못했어요. 다시 시도해 주세요.',
-              );
-            }
+        case OwnerLinkDecision.unverified:
+          await _auth.cancelSharingSetupLogin(_loginScreen);
+          if (mounted && flow == _flowId) {
+            setState(() => _error = '이 휴대폰 자료의 주인을 먼저 확인해 주세요.');
           }
         case OwnerLinkDecision.mismatch:
           await _auth.cancelSharingSetupLogin(_loginScreen);
@@ -295,8 +290,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     await _loadPolicy();
   }
 
-  Future<void> _startLogin({bool switchAccount = false}) async {
+  Future<void> _startLogin() async {
     if (_busy) return;
+    final reauthenticate = _ownerReauthRequired;
+    final rejected = _rejectedPolicyToken;
     setState(() {
       _busy = true;
       _error = null;
@@ -310,23 +307,87 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         await _auth.cancelSharingSetupLogin(_loginScreen);
       }
       if (!mounted) return;
-      final outcome = await _auth.startSharingSetupLogin(
-        switchAccount: switchAccount,
+      final official = _official;
+      final activeGeneration = StandaloneAuthService.credentialGeneration;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final configGeneration = prefs.getInt('native_config_generation') ?? 0;
+      final epoch = prefs.getString(AppPrefsKeys.officialSessionEpoch);
+      Future<Object?> databaseScope() async => widget.dbOwner != null
+          ? null
+          : LocalDbService.ownerConfirmationScope();
+      final database = await databaseScope();
+      final dbOwner = widget.dbOwner ?? LocalDbService.dbOwner;
+      final member = await dbOwner();
+      if (!mounted) return;
+      if (member == null || member.isEmpty) {
+        setState(() => _error = '이 휴대폰 자료의 주인을 먼저 확인해 주세요.');
+        return;
+      }
+      Future<bool> sameScope() async {
+        await prefs.reload();
+        return mounted &&
+            official == _official &&
+            activeGeneration == StandaloneAuthService.credentialGeneration &&
+            (prefs.getInt('native_config_generation') ?? 0) ==
+                configGeneration &&
+            prefs.getString(AppPrefsKeys.officialSessionEpoch) == epoch &&
+            await databaseScope() == database &&
+            await dbOwner() == member &&
+            mounted;
+      }
+
+      final owner = widget.localOwner ?? DirectKakaoOwner.instance;
+      if (reauthenticate) {
+        final result = await owner.verify(
+          interaction: localOwnerInteraction(context),
+          current: _loginScreen,
+          databaseScope: databaseScope,
+        );
+        if (!mounted) return;
+        switch (result) {
+          case LocalOwnerCancelled():
+            setState(() => _error = '카카오 로그인을 취소했어요.');
+            return;
+          case LocalOwnerFailure(:final kind):
+            setState(() => _error = reportOwnerFailure(kind));
+            return;
+          case LocalOwnerVerified(:final memberId):
+            if (memberId != member) {
+              setState(() => _error = '방금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.');
+              return;
+            }
+            if (!await owner.accept(result, current: sameScope)) return;
+        }
+        if (!mounted) return;
+        setState(() => _ownerReauthRequired = false);
+      }
+
+      final outcome = await _auth.prepareSharingOwnerLogin(
+        memberId: member,
         current: _loginScreen,
+        scopeCurrent: sameScope,
+        localOwner: owner,
+        rejectedAccessToken: rejected,
       );
       if (!mounted) return;
       switch (outcome) {
-        case CommunityStartOutcome.launched:
-          break; // 브라우저에서 돌아오면 상태 알림이 이어서 진행한다.
-        case CommunityStartOutcome.unconfigured:
-          setState(() => _error = '공유 서버 설정이 없어요. 앱을 업데이트한 뒤 다시 시도해 주세요.');
-        case CommunityStartOutcome.launchFailed:
-          setState(() => _error = '브라우저를 열지 못했어요. 다시 시도해 주세요.');
-        case CommunityStartOutcome.coolingDown:
-          setState(() => _error = '서버 연결이 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.');
+        case SharingOwnerLogin.reused:
+        case SharingOwnerLogin.candidate:
+          break; // Existing auth state listener continues with consent.
+        case SharingOwnerLogin.reauthRequired:
+          setState(() => _ownerReauthRequired = true);
+        case SharingOwnerLogin.unavailable:
+          setState(() => _error = '공유 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        case SharingOwnerLogin.rejected:
+          setState(
+            () => _error = '공유에 필요한 카카오 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+          );
+        case SharingOwnerLogin.stale:
+          break;
       }
     } catch (_) {
-      if (mounted) setState(() => _error = '카카오 로그인을 시작하지 못했어요. 다시 시도해 주세요.');
+      if (mounted) setState(() => _error = '공유 준비를 마치지 못했어요. 다시 시도해 주세요.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -339,10 +400,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _policyLoading = true;
       _policyError = null;
       _loginRefused = false;
+      _rejectedPolicyToken = null;
     });
     final candidate = _checkedCandidate;
+    String? token;
     try {
-      final token = candidate == null
+      token = candidate == null
           ? await _auth.getAccessToken()
           : await _candidateCurrent(candidate)
               ? _auth.sharingCandidateToken(candidate)
@@ -372,6 +435,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() {
           _policyError = e.message;
           _loginRefused = _refusesLogin(e);
+          _rejectedPolicyToken = _loginRefused ? token : null;
         });
       }
     } catch (_) {
@@ -787,6 +851,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                   ),
                 ),
               ],
+              if (_ownerReauthRequired) ...[
+                const SizedBox(height: 16),
+                const Text('로그인한 지 오래되었거나 연결이 끊겼어요. 자료 주인 계정으로 다시 로그인해 주세요.'),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -825,7 +893,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         FilledButton(
           key: const Key('sharingSetupLogin'),
           onPressed: _busy ? null : () => _startLogin(),
-          child: Text(_busy ? '확인 중...' : '카카오로 로그인하고 계속하기'),
+          child: Text(
+            _busy
+                ? '자료 주인 계정으로 공유를 준비하고 있어요.'
+                : _ownerReauthRequired
+                ? '다시 로그인'
+                : '공유 설정 계속하기',
+          ),
         ),
         const SizedBox(height: 8),
         const Text(
@@ -893,12 +967,18 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             child: const Text('동의 문서 다시 불러오기'),
           ),
         ],
-        if (_loginRefused) ...[
+        if (_loginRefused || _ownerReauthRequired) ...[
           const SizedBox(height: 8),
           FilledButton(
             key: const Key('sharingSetupConsentLogin'),
             onPressed: _busy ? null : () => _startLogin(),
-            child: Text(_busy ? '확인 중...' : '카카오로 로그인하고 계속하기'),
+            child: Text(
+              _busy
+                  ? '자료 주인 계정으로 공유를 준비하고 있어요.'
+                  : _ownerReauthRequired
+                  ? '다시 로그인'
+                  : '공유 설정 계속하기',
+            ),
           ),
         ],
         const SizedBox(height: 12),

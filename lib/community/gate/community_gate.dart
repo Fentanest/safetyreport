@@ -2476,7 +2476,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         // 다른 계정의 자료가 남아 있으면 writer 연결도 만들지 않는다(PC services/community_gate.py _check_owner 와 같은 규칙).
         final owner = await _checkOwner();
         _assertCurrent(authGen, checkedMode);
-        if (owner != 'ok' && owner != 'empty') {
+        if (owner != 'ok') {
           await _blockDataOwner(owner);
           return _state;
         }
@@ -2496,7 +2496,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           return _state;
         }
         lastCompleted = GateRefreshCheckpoint.owner;
-        // 연결만 일시 실패하면 자료는 계속 쓴다. 빈 주인의 기록은 연결 성공까지 기다린다.
+        // 연결만 일시 실패하면 자료는 계속 쓴다.
         final blocked = await _ensureWriterConnection(
           status,
           token,
@@ -2507,13 +2507,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         lastCompleted = GateRefreshCheckpoint.writer;
         if (blocked == null) {
           _assertCurrent(authGen, checkedMode);
-          if (owner == 'empty') {
-            final adopted = await _adoptOwner(authGen, checkedMode);
-            _assertCurrent(authGen, checkedMode);
-            if (adopted != 'ok') {
-              await _blockDataOwner(adopted);
-              return _state;
-            }
+          final currentOwner = await _checkOwner();
+          _assertCurrent(authGen, checkedMode);
+          if (currentOwner != 'ok') {
+            await _blockDataOwner(currentOwner);
+            return _state;
           }
           if (accessAttempt != null &&
               !await evidence!.attemptCurrent(accessAttempt)) {
@@ -2968,23 +2966,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       _ownerError = 'local_db_unavailable';
       RuntimeDiagnostics.localDb('gate_owner', e);
-      return 'unknown';
-    }
-  }
-
-  Future<String> _adoptOwner(int generation, String mode) async {
-    try {
-      final kakaoId = await _auth.currentKakaoId();
-      _assertCurrent(generation, mode);
-      return await LocalDbService.adoptOwnerIfEmpty(
-        kakaoId,
-        checkScope: () => _assertCurrent(generation, mode),
-      );
-    } on _GateScopeChanged {
-      rethrow;
-    } catch (e) {
-      _ownerError = 'local_db_unavailable';
-      RuntimeDiagnostics.localDb('gate_adopt', e);
       return 'unknown';
     }
   }

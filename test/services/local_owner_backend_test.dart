@@ -3,11 +3,14 @@
 // 플랫폼 채널(pigeon)과 HTTP(kauth/kapi → 로컬 HTTP 서버) 경계만 시험용으로
 // 받는다. 206·Supabase·정부 서버를 쓰지 않는다. 번호·토큰·키는 로그에 적지
 // 않는다(서버는 고정값, 단언은 모양·도달만 본다).
+import '../support/kakao_owner.dart';
+
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -177,6 +180,7 @@ class _RewriteClient implements HttpClient {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   const talkChannel =
       'dev.flutter.pigeon.kakao_flutter_sdk_common.CommonHostApi.isKakaoTalkAvailable';
@@ -191,6 +195,8 @@ void main() {
   late int port;
   late HttpClient realClient;
   final hits = <String>[];
+  bool? directPromptPassed;
+  bool? directNoncePassed;
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
@@ -252,9 +258,15 @@ void main() {
       return const StandardMessageCodec().encodeMessage(
           ['kakaoTESTKEY://oauth?code=test-code-talk']);
     });
-    messenger.setMockMessageHandler(accountLoginChannel, (_) async {
-      return const StandardMessageCodec().encodeMessage(
-          ['kakaoTESTKEY://oauth?code=test-code-account']);
+    messenger.setMockMessageHandler(accountLoginChannel, (message) async {
+      final args = const StandardMessageCodec().decodeMessage(message) as List;
+      final params = Uri.parse(args.first as String).queryParameters;
+      directPromptPassed = params['prompt'] == 'login';
+      directNoncePassed = RegExp(r'^[0-9a-f]{64}$')
+          .hasMatch(params['nonce'] ?? '');
+      return const StandardMessageCodec().encodeMessage([
+        'kakaoTESTKEY://oauth?code=test-code-account',
+      ]);
     });
   }
 
@@ -268,6 +280,8 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     hits.clear();
+    directPromptPassed = null;
+    directNoncePassed = null;
   });
 
   group('KakaoSdkBackend (real)', () {
@@ -284,7 +298,9 @@ void main() {
         backend: KakaoSdkBackend(),
         nativeAppKey: 'test-key',
       );
-      final result = await withKakao(() => owner.verify());
+      final result = await withKakao(
+        () => owner.verify(interaction: acceptTestOwner, current: () => true),
+      );
       expect(result, isA<LocalOwnerVerified>());
       expect((result as LocalOwnerVerified).memberId, '910001');
       expect(
@@ -297,18 +313,36 @@ void main() {
         isTrue,
         reason: 'me HTTP must be attempted: $hits',
       );
+      expect(await owner.currentKakaoId(), isNull);
+      expect(await owner.accept(result, current: () async => true), isTrue);
       expect(await owner.currentKakaoId(), '910001');
     });
 
-    test('verify via account when talk is unavailable', () async {
-      mockPigeon(talkInstalled: false);
-      final owner = DirectKakaoOwner(
-        backend: KakaoSdkBackend(),
-        nativeAppKey: 'test-key',
-      );
-      final result = await withKakao(() => owner.verify());
-      expect(result, isA<LocalOwnerVerified>());
-      expect((result as LocalOwnerVerified).memberId, '910001');
-    });
+    test(
+      'direct account choice forces login even when Talk is installed',
+      () async {
+        mockPigeon(talkInstalled: true);
+        final owner = DirectKakaoOwner(
+          backend: KakaoSdkBackend(),
+          nativeAppKey: 'test-key',
+        );
+        final result = await withKakao(
+          () => owner.verify(
+            interaction: (
+              chooseMethod: (talkAvailable) async {
+                expect(talkAvailable, isTrue);
+                return KakaoLoginMethod.account;
+              },
+              confirm: acceptTestOwner.confirm,
+            ),
+            current: () => true,
+          ),
+        );
+        expect(result, isA<LocalOwnerVerified>());
+        expect(directPromptPassed, isTrue);
+        expect(directNoncePassed, isTrue);
+        expect((result as LocalOwnerVerified).memberId, '910001');
+      },
+    );
   });
 }

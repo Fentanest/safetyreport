@@ -17,6 +17,7 @@ import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
 import '../widgets/official_account_reset_dialog.dart';
+import '../widgets/local_owner_confirmation.dart';
 import '../services/pending_db_import_action.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/pending_standalone_credentials.dart';
@@ -362,6 +363,9 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 새 로그인 후보가 기존 설정과 섞이지 않게, 이어지는 주인 확인·설정 적용은
   /// 기존 credentialGeneration·계정 변경 보호 구간(`prepareStandaloneAccount`) 안에서
   /// 확정·취소한다. 실패한 후보의 토큰은 남기지 않는다.
+  int? _officialLoginGeneration;
+  String? _officialLoginUsername;
+
   Future<void> _doOfficialLogin(String username, String password) async {
     final loginOverride = SetupScreen.standaloneLoginOverride;
     // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
@@ -382,6 +386,8 @@ class _SetupScreenState extends State<SetupScreen> {
       );
       rethrow;
     }
+    _officialLoginGeneration = StandaloneAuthService.credentialGeneration;
+    _officialLoginUsername = username;
     unawaited(_reportSetupStage('official_login_ok'));
   }
 
@@ -445,33 +451,80 @@ class _SetupScreenState extends State<SetupScreen> {
       _ownerError = null;
     });
     try {
-      final result = await identity.verify();
-      if (!mounted || _usernameController.text.trim() != attempted) return null;
+      final route = ModalRoute.of(context);
+      bool current() =>
+          mounted &&
+          route?.isActive != false &&
+          _usernameController.text.trim() == attempted &&
+          _officialLoginUsername == attempted &&
+          _officialLoginGeneration ==
+              StandaloneAuthService.credentialGeneration;
+
+      final generation = _officialLoginGeneration;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final config = prefs.getInt('native_config_generation') ?? 0;
+      OwnerConfirmationDb? database;
+      Future<OwnerConfirmationDb?> readDatabase() async {
+        if (SetupScreen.ownerCheckOverride != null) return null;
+        final scope = await LocalDbService.ownerConfirmationScope();
+        database ??= scope;
+        return scope;
+      }
+
+      if (!mounted || !current()) return null;
+      final result = await identity.verify(
+        interaction: localOwnerInteraction(context),
+        current: current,
+        databaseScope: readDatabase,
+      );
+      if (!current()) return null;
       switch (result) {
         case LocalOwnerVerified(:final memberId):
-          final verdict =
-              await (SetupScreen.ownerCheckOverride?.call(memberId) ??
-                  LocalDbService.checkOwner(memberId));
-          if (!mounted || _usernameController.text.trim() != attempted) {
-            return null;
-          }
-          if (verdict == 'ok') return memberId;
-          if (verdict == 'empty') {
-            // 공식 로그인을 마친 뒤라 빈 주인만 기록한다(서버 연결 성공 뒤 기록 규칙).
-            final adopted =
-                await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
-                    LocalDbService.adoptOwnerIfEmpty(memberId));
-            if (!mounted || _usernameController.text.trim() != attempted) {
-              return null;
-            }
-            if (adopted == 'ok') return memberId;
+          var verdict = 'unknown';
+          final accepted = await identity.accept(
+            result,
+            current: () async {
+              await prefs.reload();
+              if (!current() ||
+                  generation != _officialLoginGeneration ||
+                  (prefs.getInt('native_config_generation') ?? 0) != config ||
+                  await readDatabase() != database ||
+                  !current()) {
+                return false;
+              }
+              verdict =
+                  await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+                      LocalDbService.checkOwner(memberId));
+              if (!current() ||
+                  await readDatabase() != database ||
+                  !current()) {
+                return false;
+              }
+              if (verdict == 'empty') {
+                verdict =
+                    await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
+                        LocalDbService.adoptOwnerIfEmpty(
+                          memberId,
+                          expectedDatabase: database,
+                          checkScope: () {
+                            if (!current() ||
+                                (prefs.getInt('native_config_generation') ??
+                                        0) !=
+                                    config) {
+                              throw StateError('owner_scope_changed');
+                            }
+                          },
+                        ));
+              }
+              return verdict == 'ok' && current();
+            },
+          );
+          if (accepted) return memberId;
+          if (!current()) return null;
+          if (verdict == 'mismatch' || verdict == 'quarantined') {
             await StandaloneAuthService.clearToken();
-            if (mounted) {
-              setState(() => _ownerError = _ownerRecordMessage(adopted));
-            }
-            return null;
           }
-          await StandaloneAuthService.clearToken();
           if (mounted) {
             setState(() => _ownerError = _ownerRecordMessage(verdict));
           }
@@ -505,6 +558,12 @@ class _SetupScreenState extends State<SetupScreen> {
     if (_loading || _verifyingOwner) return;
     final username = _usernameController.text.trim();
     if (username.isEmpty) return;
+    if (_officialLoginUsername != username ||
+        _officialLoginGeneration !=
+            StandaloneAuthService.credentialGeneration) {
+      await _loginStandalone();
+      return;
+    }
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -605,6 +664,9 @@ class _SetupScreenState extends State<SetupScreen> {
             // D178: 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 앞에서 거절).
             purpose: ImportPurpose.backupRestore,
             sourcePath: action.path,
+            interaction: localOwnerInteraction(context),
+            current: () => mounted,
+            databaseScope: LocalDbService.ownerConfirmationScope,
           );
           if (ticket == null) ownerUnconfirmed = true;
           return ticket;

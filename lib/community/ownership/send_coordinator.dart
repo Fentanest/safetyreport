@@ -286,6 +286,7 @@ abstract final class RoutePolicy {
     'community-account/contributions-delete': EgressKind.accountControl,
     // AuthPreparation (Supabase auth): exact path + query, anonymous allowed.
     'auth/v1/token?grant_type=pkce': EgressKind.authPrep,
+    'auth/v1/token?grant_type=id_token': EgressKind.authPrep,
     'auth/v1/token?grant_type=refresh_token': EgressKind.authPrep,
     'auth/v1/user': EgressKind.authPrep,
     'auth/v1/logout?scope=local': EgressKind.authPrep,

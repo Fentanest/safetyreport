@@ -2,6 +2,13 @@ import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
+import '../support/kakao_owner.dart';
+
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +38,7 @@ class _FakeAuth {
   String? metadataProviderId;
   DateTime Function() now;
   http.Response Function(http.Request req)? pkceOverride;
+  http.Response Function(http.Request req)? oidcOverride;
   http.Response Function(http.Request req)? refreshOverride;
   Completer<void>? refreshGate;
   Completer<void>? userEntered;
@@ -74,6 +82,7 @@ class _FakeAuth {
           if (pkceOverride != null) return pkceOverride!(req);
           return _tokens();
         }
+        if (grant == 'id_token') return oidcOverride?.call(req) ?? _tokens();
         if (grant == 'refresh_token') {
           if (refreshGate != null) await refreshGate!.future;
           if (throwOnRefresh) throw http.ClientException('offline');
@@ -207,6 +216,172 @@ void main() {
     fake = _FakeAuth(() => now);
     launched = [];
     svc = build();
+  });
+
+  group('sharing setup with accepted Kakao credentials', () {
+    late FakeDirectKakaoBackend backend;
+    late DirectKakaoOwner owner;
+    bool screen() => true;
+    var scope = true;
+    Future<SharingOwnerLogin> prepare() => svc.prepareSharingOwnerLogin(
+      memberId: testKakaoId,
+      current: screen,
+      scopeCurrent: () async => scope,
+      localOwner: owner,
+    );
+
+    Future<void> authenticate() async {
+      final candidate = await owner.verify(
+        interaction: acceptTestOwner,
+        current: screen,
+      ) as LocalOwnerVerified;
+      expect(await owner.accept(candidate, current: () async => scope), isTrue);
+    }
+
+    setUp(() {
+      backend = FakeDirectKakaoBackend();
+      owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+      fake.kakaoId = testKakaoId;
+      scope = true;
+    });
+
+    test(
+      'restart exchanges the original issuing tokens without opening any login',
+      () async {
+        await authenticate();
+        expect(fake.requests, isEmpty);
+        final originalNonceHash = backend.attempts.single.$2;
+        backend = FakeDirectKakaoBackend();
+        owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+        fake.oidcOverride = (request) {
+          final body = jsonDecode(request.body) as Map;
+          expect(body['provider'] == 'kakao', isTrue);
+          final nonce = body['nonce'] as String;
+          expect(
+            sha256.convert(utf8.encode(nonce)).toString() == originalNonceHash,
+            isTrue,
+          );
+          final issued = fixtureKakaoToken(originalNonceHash);
+          expect(body['id_token'] == issued.idToken, isTrue);
+          expect(body['access_token'] == issued.accessToken, isTrue);
+          return fake._tokens();
+        };
+        expect(await prepare(), SharingOwnerLogin.candidate);
+        expect(backend.attempts.length, 0);
+        expect(launched.length, 0);
+        expect(fake.count('/auth/v1/token', 'id_token'), 1);
+        expect(fake.count('/auth/v1/user'), 1);
+        final candidate = svc.sharingSetupCandidate(screen)!;
+        expect(svc.state.value.generalCandidate, isNull);
+        expect(stored(), isNull);
+        expect(
+          await svc.confirmSharingCandidate(
+            candidate,
+            owner: screen,
+            current: screen,
+          ),
+          isTrue,
+        );
+        expect(stored()?['kakao_id'], testKakaoId);
+      },
+    );
+
+    test(
+      'an existing same-owner session refreshes before using Kakao credentials',
+      () async {
+        await authenticate();
+        seedSession(
+          kakaoId: testKakaoId,
+          expiresAt: now.subtract(const Duration(minutes: 1)),
+        );
+        expect(await prepare(), SharingOwnerLogin.reused);
+        expect(fake.count('/auth/v1/token', 'id_token'), 0);
+        expect(fake.count('/auth/v1/token', 'refresh_token'), 1);
+        expect(backend.attempts.length, 1);
+        expect(launched.length, 0);
+      },
+    );
+
+    test(
+      'definitive refresh refusal uses the accepted Kakao credential next',
+      () async {
+        await authenticate();
+        seedSession(
+          kakaoId: testKakaoId,
+          expiresAt: now.subtract(const Duration(minutes: 1)),
+        );
+        fake.refreshOverride = (_) =>
+            http.Response('{"error_code":"refresh_token_not_found"}', 400);
+        expect(await prepare(), SharingOwnerLogin.candidate);
+        expect(fake.count('/auth/v1/token', 'refresh_token'), 1);
+        expect(fake.count('/auth/v1/token', 'id_token'), 1);
+        expect(backend.attempts.length, 1);
+        expect(launched.length, 0);
+      },
+    );
+
+    test('Kakao expiry and server outage have different outcomes', () async {
+      await authenticate();
+      fake.oidcOverride = (_) => http.Response('{}', 503);
+      expect(await prepare(), SharingOwnerLogin.unavailable);
+      expect(fake.count('/auth/v1/token', 'id_token'), 1);
+      now = DateTime.utc(2100);
+      expect(await prepare(), SharingOwnerLogin.reauthRequired);
+      expect(fake.count('/auth/v1/token', 'id_token'), 1);
+      expect(backend.attempts.length, 1);
+      expect(stored(), isNull);
+    });
+
+    for (final error in ['unacceptable_aud', 'invalid_nonce']) {
+      test(
+        'the server rejecting $error cannot create a candidate or request another login',
+        () async {
+          await authenticate();
+          seedSession(
+            kakaoId: '929929',
+            expiresAt: now.add(const Duration(hours: 1)),
+          );
+          final before = stored();
+          fake.oidcOverride = (_) =>
+              http.Response(jsonEncode({'error_code': error}), 400);
+          expect(await prepare(), SharingOwnerLogin.rejected);
+          expect(fake.count('/auth/v1/user'), 0);
+          expect(fake.count('/auth/v1/logout'), 0);
+          expect(stored(), before);
+          expect(launched.length, 0);
+        },
+      );
+    }
+
+    test(
+      'a different verified Kakao identity closes only its candidate session',
+      () async {
+        await authenticate();
+        seedSession(
+          kakaoId: '929929',
+          expiresAt: now.add(const Duration(hours: 1)),
+        );
+        final before = stored();
+        fake.kakaoId = '929929';
+        expect(await prepare(), SharingOwnerLogin.rejected);
+        expect(fake.count('/auth/v1/logout'), 1);
+        expect(stored(), before);
+        expect(svc.sharingSetupCandidate(screen), isNull);
+      },
+    );
+
+    test('a scope change during user verification discards only the pending session', () async {
+      await authenticate();
+      fake.userEntered = Completer<void>();
+      fake.userRelease = Completer<void>();
+      final attempt = prepare();
+      await fake.userEntered!.future;
+      scope = false;
+      fake.userRelease!.complete();
+      expect(await attempt, SharingOwnerLogin.stale);
+      expect(fake.count('/auth/v1/logout'), 1);
+      expect(stored(), isNull);
+    });
   });
 
   group('sharing setup OAuth ownership', () {

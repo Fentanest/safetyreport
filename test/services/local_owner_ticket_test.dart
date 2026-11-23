@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,6 +26,7 @@ class _ForgedTicket implements ImportOwnerTicket {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   late Directory dir;
 
   setUpAll(() async {
@@ -58,6 +60,8 @@ void main() {
         nativeAppKey: 'test-key',
       );
       final ticket = await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: path,
       );
@@ -72,6 +76,8 @@ void main() {
       );
       expect(
         await owner.verifyForImport(
+          interaction: acceptTestOwner,
+          current: () => true,
           purpose: ImportPurpose.serverImport,
           sourcePath: 'x',
         ),
@@ -88,6 +94,8 @@ void main() {
         nativeAppKey: 'test-key',
       );
       final ticket = await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: path,
       );
@@ -131,6 +139,8 @@ void main() {
         nativeAppKey: 'test-key',
       );
       final ticket = (await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: path,
       ))!;
@@ -163,10 +173,14 @@ void main() {
         nativeAppKey: 'test-key',
       );
       final stale = (await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: p1,
       ))!;
       final fresh = (await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: p2,
       ))!;
@@ -263,6 +277,8 @@ void main() {
         nowMs: () => nowMs,
       );
       final t = (await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: path,
       ))!;
@@ -320,7 +336,10 @@ void main() {
         backend: FakeDirectKakaoBackend(),
         nativeAppKey: 'test-key',
       );
-      expect(await owner.verify(), isA<LocalOwnerVerified>());
+      expect(
+        await owner.verify(interaction: acceptTestOwner, current: () => true),
+        isA<LocalOwnerVerified>(),
+      );
       await DirectKakaoOwner.instance.claimImportTicket(
         ticket: t,
         purpose: ImportPurpose.serverImport,

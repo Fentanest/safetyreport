@@ -2,15 +2,19 @@
 //
 // 206·정부 서버를 쓰지 않는다. SDK 뒷면은 가짜, 저장은 SharedPreferences
 // mock 이다. 번호·토큰·키 원문을 로그·산출물에 적지 않는다(고정 문구만 단언).
+import '../support/kakao_owner.dart';
+
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart' as kakao;
 
 class _FakeBackend implements DirectKakaoBackend {
   _FakeBackend({
@@ -42,27 +46,23 @@ class _FakeBackend implements DirectKakaoBackend {
   }
 
   @override
-  Future<void> loginWithTalk() async {
-    calls.add('talk');
+  Future<kakao.OAuthToken> login(KakaoLoginMethod method, String nonce) async {
+    calls.add(method.name);
     await onLogin?.call();
     final e = loginError;
     if (e != null) throw e;
+    return fixtureKakaoToken(nonce);
   }
 
   @override
-  Future<void> loginWithAccount() async {
-    calls.add('account');
-    await onLogin?.call();
-    final e = loginError;
-    if (e != null) throw e;
-  }
-
-  @override
-  Future<int> myMemberId() async {
+  Future<LocalOwnerAccount> account(
+    kakao.OAuthToken token,
+    KakaoLoginMethod method,
+  ) async {
     calls.add('me');
     final e = meError;
     if (e != null) throw e;
-    return memberId;
+    return LocalOwnerAccount(memberId: '$memberId', method: method);
   }
 }
 
@@ -75,33 +75,45 @@ class _NoHttp {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
   });
 
   group('DirectKakaoOwner.verify', () {
-    test('talk installed → talk login → verified numeric id, persisted', () async {
-      final owner = DirectKakaoOwner(
-        backend: _FakeBackend(),
-        nativeAppKey: 'test-key',
-      );
-      final result = await owner.verify();
-      expect(result, isA<LocalOwnerVerified>());
-      expect((result as LocalOwnerVerified).memberId, '910001');
-      expect(await owner.currentKakaoId(), '910001');
-      // 재시작(새 인스턴스) 뒤에도 저장된 주인으로 이어진다.
-      final reopened = DirectKakaoOwner(
-        backend: _FakeBackend(),
-        nativeAppKey: 'test-key',
-      );
-      expect(await reopened.currentKakaoId(), '910001');
-    });
+    test(
+      'talk installed → talk login → verified numeric id, persisted',
+      () async {
+        final owner = DirectKakaoOwner(
+          backend: _FakeBackend(),
+          nativeAppKey: 'test-key',
+        );
+        final result = await owner.verify(
+          interaction: acceptTestOwner,
+          current: () => true,
+        );
+        expect(result, isA<LocalOwnerVerified>());
+        expect((result as LocalOwnerVerified).memberId, '910001');
+        expect(await owner.currentKakaoId(), isNull);
+        expect(await owner.accept(result, current: () async => true), isTrue);
+        expect(await owner.currentKakaoId(), '910001');
+        // 재시작(새 인스턴스) 뒤에도 저장된 주인으로 이어진다.
+        final reopened = DirectKakaoOwner(
+          backend: _FakeBackend(),
+          nativeAppKey: 'test-key',
+        );
+        expect(await reopened.currentKakaoId(), '910001');
+      },
+    );
 
-    test('no talk → account login fallback', () async {
+    test('no talk → only direct account choice', () async {
       final backend = _FakeBackend(installed: false);
       final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'k');
-      final result = await owner.verify();
+      final result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
       expect(result, isA<LocalOwnerVerified>());
       expect(backend.calls, ['installed', 'account', 'me']);
     });
@@ -113,14 +125,20 @@ void main() {
         ),
         nativeAppKey: 'k',
       );
-      expect(await owner.verify(), isA<LocalOwnerCancelled>());
+      expect(
+        await owner.verify(interaction: acceptTestOwner, current: () => true),
+        isA<LocalOwnerCancelled>(),
+      );
       expect(await owner.currentKakaoId(), isNull);
     });
 
     test('empty key → notConfigured without touching SDK', () async {
       final backend = _FakeBackend();
       final owner = DirectKakaoOwner(backend: backend, nativeAppKey: '');
-      final result = await owner.verify();
+      final result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
       expect(result, isA<LocalOwnerFailure>());
       expect(
         (result as LocalOwnerFailure).kind,
@@ -134,7 +152,10 @@ void main() {
         backend: _FakeBackend(memberId: 0),
         nativeAppKey: 'k',
       );
-      final result = await owner.verify();
+      final result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
       expect(result, isA<LocalOwnerFailure>());
       expect(await owner.currentKakaoId(), isNull);
     });
@@ -144,7 +165,10 @@ void main() {
         backend: _FakeBackend(meError: StateError('code defect')),
         nativeAppKey: 'k',
       );
-      await expectLater(owner.verify(), throwsStateError);
+      await expectLater(
+        owner.verify(interaction: acceptTestOwner, current: () => true),
+        throwsStateError,
+      );
       expect(await owner.currentKakaoId(), isNull);
     });
 
@@ -159,7 +183,10 @@ void main() {
           backend: _FakeBackend(meError: error),
           nativeAppKey: 'k',
         );
-        final result = await owner.verify();
+        final result = await owner.verify(
+          interaction: acceptTestOwner,
+          current: () => true,
+        );
         expect(result, isA<LocalOwnerFailure>());
         expect(
           (result as LocalOwnerFailure).kind,
@@ -176,11 +203,120 @@ void main() {
         },
       );
       final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'k');
-      final result = await owner.verify();
+      final result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
       expect(result, isA<LocalOwnerFailure>());
       // 동시 실행의 새 확인을 덮어쓰지 않는다.
       expect(await owner.currentKakaoId(), '910002');
     });
+
+    test('late A cannot become the candidate of a newer B attempt', () async {
+      final started = Completer<void>();
+      final delayed = Completer<void>();
+      final a = DirectKakaoOwner(
+        backend: _FakeBackend(
+          onLogin: () {
+            started.complete();
+            return delayed.future;
+          },
+        ),
+        nativeAppKey: 'test-key',
+      );
+      final b = DirectKakaoOwner(
+        backend: _FakeBackend(memberId: 910002),
+        nativeAppKey: 'test-key',
+      );
+      final first = a.verify(interaction: acceptTestOwner, current: () => true);
+      await started.future;
+      final second = b.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
+      delayed.complete();
+      expect(
+        await first,
+        isA<LocalOwnerFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          LocalOwnerFailureKind.scopeChanged,
+        ),
+      );
+      final accepted = await second as LocalOwnerVerified;
+      expect(await b.currentKakaoId(), isNull);
+      expect(await b.accept(accepted, current: () async => true), isTrue);
+      expect(await b.currentKakaoId(), '910002');
+    });
+
+    test(
+      'an import failure keeps the previously accepted credential',
+      () async {
+        final backend = FakeDirectKakaoBackend();
+        final owner = DirectKakaoOwner(
+          backend: backend,
+          nativeAppKey: 'test-key',
+        );
+        final verified = await owner.verify(
+          interaction: acceptTestOwner,
+          current: () => true,
+        ) as LocalOwnerVerified;
+        expect(await owner.accept(verified, current: () async => true), isTrue);
+        final old = await owner.acceptedCredential(testKakaoId);
+        backend.memberId++;
+        await expectLater(
+          owner.verifyForImport(
+            interaction: acceptTestOwner,
+            current: () => true,
+            purpose: ImportPurpose.backupRestore,
+            sourcePath: '/nonexistent/source.db',
+          ),
+          throwsA(isA<LocalOwnerFailure>()),
+        );
+        final current = await owner.acceptedCredential(testKakaoId);
+        expect(current != null && current.nonce == old?.nonce, isTrue);
+        expect(await owner.acceptedCredential('${backend.memberId}'), isNull);
+      },
+    );
+
+    test(
+      'SDK cancellation and build/auth configuration failures stay distinct',
+      () async {
+        for (final error in [
+          kakao.KakaoAuthException(kakao.AuthErrorCause.accessDenied, null),
+          kakao.KakaoClientException(kakao.ClientErrorCause.cancelled, ''),
+        ]) {
+          final owner = DirectKakaoOwner(
+            backend: _FakeBackend(loginError: error),
+            nativeAppKey: 'test-key',
+          );
+          expect(
+            await owner.verify(
+              interaction: acceptTestOwner,
+              current: () => true,
+            ),
+            isA<LocalOwnerCancelled>(),
+          );
+        }
+        final owner = DirectKakaoOwner(
+          backend: _FakeBackend(
+            loginError: kakao.KakaoAuthException(
+              kakao.AuthErrorCause.invalidClient,
+              null,
+            ),
+          ),
+          nativeAppKey: 'test-key',
+        );
+        expect(
+          await owner.verify(interaction: acceptTestOwner, current: () => true),
+          isA<LocalOwnerFailure>().having(
+            (e) => e.kind,
+            'kind',
+            LocalOwnerFailureKind.notConfigured,
+          ),
+        );
+      },
+    );
 
     test('failure carries no id/token/key text', () async {
       final owner = DirectKakaoOwner(
@@ -189,7 +325,10 @@ void main() {
         ),
         nativeAppKey: 'k',
       );
-      final result = await owner.verify();
+      final result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
       expect(result, isA<LocalOwnerFailure>());
       final message = (result as LocalOwnerFailure).message;
       expect(message, isNot(contains('kakao123')));
@@ -208,6 +347,8 @@ void main() {
         nativeAppKey: 'test-key',
       );
       final ticket = await owner.verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
         purpose: ImportPurpose.serverImport,
         sourcePath: path,
       );
@@ -225,6 +366,8 @@ void main() {
       );
       expect(
         await owner.verifyForImport(
+          interaction: acceptTestOwner,
+          current: () => true,
           purpose: ImportPurpose.serverImport,
           sourcePath: 'test-source.db',
         ),
@@ -233,23 +376,31 @@ void main() {
     });
 
     test('missing source fails instead of minting', () async {
+      SharedPreferences.setMockInitialValues({
+        DirectKakaoOwner.prefsMemberIdKey: '910002',
+      });
       final owner = DirectKakaoOwner(
         backend: _FakeBackend(),
         nativeAppKey: 'test-key',
       );
       await expectLater(
         owner.verifyForImport(
+          interaction: acceptTestOwner,
+          current: () => true,
           purpose: ImportPurpose.serverImport,
           sourcePath: '/nonexistent/source.db',
         ),
         throwsA(isA<LocalOwnerFailure>()),
       );
+      expect(await owner.currentKakaoId(), '910002');
     });
 
     test('fake identity refuses to mint (real issuer only)', () async {
       final fake = FakeLocalOwnerIdentity(memberId: '910001');
       await expectLater(
         fake.verifyForImport(
+          interaction: acceptTestOwner,
+          current: () => true,
           purpose: ImportPurpose.serverImport,
           sourcePath: 'x',
         ),
@@ -271,15 +422,24 @@ void main() {
   group('FakeLocalOwnerIdentity', () {
     test('preset id verifies; empty fails; answer overrides', () async {
       final fake = FakeLocalOwnerIdentity();
-      expect(await fake.verify(), isA<LocalOwnerFailure>());
+      expect(
+        await fake.verify(interaction: acceptTestOwner, current: () => true),
+        isA<LocalOwnerFailure>(),
+      );
       expect(await fake.currentKakaoId(), isNull);
       fake.setMemberId('910001');
       expect(
-        (await fake.verify() as LocalOwnerVerified).memberId,
+        (await fake.verify(
+          interaction: acceptTestOwner,
+          current: () => true,
+        ) as LocalOwnerVerified).memberId,
         '910001',
       );
       fake.answer(const LocalOwnerCancelled());
-      expect(await fake.verify(), isA<LocalOwnerCancelled>());
+      expect(
+        await fake.verify(interaction: acceptTestOwner, current: () => true),
+        isA<LocalOwnerCancelled>(),
+      );
     });
   });
 

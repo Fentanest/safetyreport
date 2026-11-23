@@ -15,6 +15,7 @@ class AppPrefsKeys {
   static const baseUrl = 'baseUrl';
   static const apiKey = 'apiKey';
   static const standaloneUsername = 'standaloneUsername';
+  static const officialSessionEpoch = 'official_session_epoch';
   static const standalonePhoneNumber = 'standalonePhoneNumber';
   static const standaloneDemoMode = 'standaloneDemoMode';
 

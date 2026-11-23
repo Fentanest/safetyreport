@@ -158,6 +158,12 @@ class ReparseConflict implements Exception {
   String toString() => reason;
 }
 
+typedef OwnerConfirmationDb = ({
+  String path,
+  String identity,
+  Database connection,
+});
+
 class LocalDbService {
   static Database? _db;
   static Future<Database>? _initFuture;
@@ -895,6 +901,17 @@ class LocalDbService {
     }
   }
 
+  static Future<OwnerConfirmationDb> ownerConfirmationScope() async {
+    final connection = await db;
+    final path = await getDbPath();
+    if (connection.path != path) throw StateError('owner_db_changed');
+    return (
+      path: path,
+      identity: await DatabaseFiles.identity(File(path)),
+      connection: connection,
+    );
+  }
+
   static Future<String?> dbOwner() => getMeta(kakaoMemberMetaKey);
 
   /// DB 를 열 수 없어도 세션은 닫을 수 있다. 다음 로그인에서 주인 없는 자료를 자동 인수하지 못하도록
@@ -921,15 +938,30 @@ class LocalDbService {
     return owner == kakaoId ? 'ok' : 'mismatch';
   }
 
-  /// 서버 연결 성공 뒤에만 호출한다. 기존 주인과 보호 표시를 다시 확인하고 빈 주인만 기록한다.
+  /// 사용자가 직접 로그인한 계정을 주인으로 확인한 뒤 호출한다.
+  /// 기존 주인과 보호 표시를 다시 확인하고 빈 주인만 기록한다.
   /// [checkScope]가 중단을 알리면 쓰기 전 또는 commit 전에 예외로 되돌린다.
   static Future<String> adoptOwnerIfEmpty(
     String? kakaoId, {
     void Function()? checkScope,
+    OwnerConfirmationDb? expectedDatabase,
   }) async {
     if (kakaoId == null || kakaoId.isEmpty) return 'unknown';
     final d = await db;
     final prefs = await SharedPreferences.getInstance();
+    Future<void> requireScope() async {
+      if (expectedDatabase != null &&
+          (!identical(d, expectedDatabase.connection) ||
+              await DatabaseFiles.identity(File(expectedDatabase.path)) !=
+                  expectedDatabase.identity ||
+              !identical(_db, d) ||
+              _closeRequested)) {
+        throw StateError('owner_db_changed');
+      }
+      await prefs.reload();
+      checkScope?.call();
+    }
+
     return d.transaction((tx) async {
       final rows = await tx.query(
         'sync_meta',
@@ -937,7 +969,7 @@ class LocalDbService {
         where: 'key = ?',
         whereArgs: [kakaoMemberMetaKey],
       );
-      checkScope?.call();
+      await requireScope();
       final owner = rows.isEmpty ? null : rows.single['value'] as String?;
       if (owner != null && owner.isNotEmpty) {
         return owner == kakaoId ? 'ok' : 'mismatch';
@@ -949,7 +981,7 @@ class LocalDbService {
         'key': kakaoMemberMetaKey,
         'value': kakaoId,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
-      checkScope?.call();
+      await requireScope();
       return 'ok';
     });
   }

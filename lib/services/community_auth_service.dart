@@ -24,6 +24,7 @@ import 'app_prefs_keys.dart';
 import 'community_auth_config.dart';
 import 'community_auth_link.dart';
 import 'community_auth_pkce.dart';
+import 'local_owner/direct_kakao_owner.dart';
 
 /// Standalone 커뮤니티 계정 화면 상태.
 enum CommunityAccountPhase {
@@ -120,6 +121,15 @@ enum CommunityLinkOutcome {
 }
 
 enum CommunityStartOutcome { launched, unconfigured, launchFailed, coolingDown }
+
+enum SharingOwnerLogin {
+  reused,
+  candidate,
+  reauthRequired,
+  unavailable,
+  rejected,
+  stale,
+}
 
 enum CommunityTokenStatus {
   ok,
@@ -884,6 +894,139 @@ class CommunityAuthService implements SharedScopeSessionReader {
     bool switchAccount = false,
   }) => _startLogin(switchAccount: switchAccount, current: current);
 
+  /// Called by the sharing screen after the user has opted to prepare sharing.
+  /// It never launches Kakao UI and does not replace a settled session.
+  Future<SharingOwnerLogin> prepareSharingOwnerLogin({
+    required String memberId,
+    required bool Function() current,
+    required Future<bool> Function() scopeCurrent,
+    required DirectKakaoOwner localOwner,
+    String? rejectedAccessToken,
+  }) async {
+    if (!config.isConfigured) return SharingOwnerLogin.rejected;
+    if (!current() || _sharingLogin != null || _interactiveLogin) {
+      return SharingOwnerLogin.stale;
+    }
+    final attemptId = CommunityPkce.randomToken(16, _random);
+    var revision = _accountIdentityRevision;
+    _sharingLogin = (attemptId: attemptId, owner: current);
+    bool active() =>
+        revision == _accountIdentityRevision &&
+        _sharingAttemptCurrent(attemptId);
+    var offered = false;
+    try {
+      if (!await scopeCurrent() || !active()) return SharingOwnerLogin.stale;
+      var existing = await _readSession();
+      if (existing != null &&
+          existing.isActive &&
+          !_hasForeignIssuer(existing) &&
+          (existing.kakaoId == null || existing.kakaoId == memberId)) {
+        if (!active()) return SharingOwnerLogin.stale;
+        final token = await getAccessTokenResult(rejected: rejectedAccessToken);
+        if (!await scopeCurrent() || !_sharingAttemptCurrent(attemptId)) {
+          return SharingOwnerLogin.stale;
+        }
+        if (token.status == CommunityTokenStatus.ok) {
+          if (!active()) return SharingOwnerLogin.stale;
+          var refreshed = await _readSession();
+          if (!_sameLogin(existing, refreshed) ||
+              refreshed?.accessToken != token.accessToken) {
+            return SharingOwnerLogin.stale;
+          }
+          if (refreshed?.kakaoId == null) {
+            await currentKakaoId();
+            refreshed = await _readSession();
+          }
+          if (!await scopeCurrent() ||
+              !active() ||
+              !_sameLogin(existing, refreshed) ||
+              refreshed?.accessToken != token.accessToken) {
+            return SharingOwnerLogin.stale;
+          }
+          if (refreshed?.kakaoId == memberId) {
+            _emitBaseSession(refreshed);
+            return SharingOwnerLogin.reused;
+          }
+        }
+        if (token.status == CommunityTokenStatus.temporarilyUnavailable) {
+          return SharingOwnerLogin.unavailable;
+        }
+        final retired = await _readSession();
+        if (!active()) {
+          // Only the expected same-session refresh retirement lets this
+          // attempt continue directly with the accepted Kakao credentials.
+          if (token.status != CommunityTokenStatus.reauthRequired ||
+              _accountIdentityRevision != revision + 1 ||
+              retired == null ||
+              !retired.reauthRequired ||
+              !_sameLogin(existing, retired)) {
+            return SharingOwnerLogin.stale;
+          }
+          revision++;
+        }
+        existing = retired;
+      }
+
+      final ownerRevision = DirectKakaoOwner.lastVerifySeq;
+      bool exchangeCurrent() =>
+          active() && DirectKakaoOwner.lastVerifySeq == ownerRevision;
+      final credential = await localOwner.acceptedCredential(memberId);
+      if (!await scopeCurrent() || !exchangeCurrent()) {
+        return SharingOwnerLogin.stale;
+      }
+      if (credential == null) return SharingOwnerLogin.reauthRequired;
+      if (!credential.hasExchangeTokens) return SharingOwnerLogin.rejected;
+      if (!credential.expiresAt.isAfter(_now())) {
+        return SharingOwnerLogin.reauthRequired;
+      }
+      final response = await _post(
+        config.authUri('token', {'grant_type': 'id_token'}),
+        {
+          'provider': 'kakao',
+          'id_token': credential.idToken,
+          'access_token': credential.accessToken,
+          'nonce': credential.nonce,
+        },
+      );
+      if (response.statusCode != 200) {
+        if (!exchangeCurrent()) return SharingOwnerLogin.stale;
+        return response.statusCode == 429 || response.statusCode >= 500
+            ? SharingOwnerLogin.unavailable
+            : SharingOwnerLogin.rejected;
+      }
+      final tokens = _Tokens.parse(_body(response), _now());
+      if (_isSameGoTrueSession(tokens, existing)) {
+        return SharingOwnerLogin.rejected;
+      }
+      final outcome = await _offerVerifiedTokens(
+        tokens,
+        existing,
+        current: exchangeCurrent,
+        sharingAttempt: attemptId,
+        expectedKakaoId: memberId,
+        scopeCurrent: scopeCurrent,
+      );
+      offered = outcome == CommunityLinkOutcome.confirmRequired;
+      return switch (outcome) {
+        CommunityLinkOutcome.confirmRequired => SharingOwnerLogin.candidate,
+        CommunityLinkOutcome.ignoredNoPending => SharingOwnerLogin.stale,
+        _ => SharingOwnerLogin.rejected,
+      };
+    } on AuthFenceWait {
+      return SharingOwnerLogin.unavailable;
+    } on CommunityKakaoIdUnavailable {
+      return SharingOwnerLogin.unavailable;
+    } on http.ClientException {
+      return SharingOwnerLogin.unavailable;
+    } on TimeoutException {
+      return SharingOwnerLogin.unavailable;
+    } on FormatException {
+      return SharingOwnerLogin.rejected;
+    } finally {
+      if (!offered) _forgetSharingAttempt(attemptId);
+    }
+  }
+
   Future<CommunityStartOutcome> _startLogin({
     required bool switchAccount,
     bool Function()? current,
@@ -1145,20 +1288,42 @@ class CommunityAuthService implements SharedScopeSessionReader {
     _StoredSession? existing, {
     bool Function()? current,
     String? sharingAttempt,
+    String? expectedKakaoId,
+    Future<bool> Function()? scopeCurrent,
   }) async {
     if (_hasForeignAccessIssuer(tokens.access)) {
-      await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
+      if (expectedKakaoId == null) {
+        await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
+      }
       return CommunityLinkOutcome.failed;
     }
     final _User user;
     try {
+      if (current?.call() == false) {
+        await _logoutLocal(tokens.access);
+        return CommunityLinkOutcome.ignoredNoPending;
+      }
       final res = await _get(config.authUri('user'), bearer: tokens.access);
-      if (res.statusCode != 200) throw const FormatException('user');
-      user = _User.parse(_body(res));
-    } catch (_) {
+      if (res.statusCode != 200) {
+        if (expectedKakaoId != null &&
+            (res.statusCode == 429 || res.statusCode >= 500)) {
+          throw const CommunityKakaoIdUnavailable();
+        }
+        throw const FormatException('user');
+      }
+      user = _User.parse(_body(res), expectedKakaoId: expectedKakaoId);
+      if (await scopeCurrent?.call() == false || current?.call() == false) {
+        await _logoutLocal(tokens.access);
+        return CommunityLinkOutcome.ignoredNoPending;
+      }
+    } catch (error) {
       await _logoutLocal(tokens.access);
       if (current?.call() == false) {
         return CommunityLinkOutcome.ignoredNoPending;
+      }
+      if (expectedKakaoId != null) {
+        if (error is FormatException) return CommunityLinkOutcome.failed;
+        rethrow;
       }
       await _emitBase(notice: '계정 정보를 확인하지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
@@ -1428,24 +1593,43 @@ class CommunityAuthService implements SharedScopeSessionReader {
     );
   }
 
-  /// Stable across JWT refreshes; never uses/logs the bearer itself as a key.
-  Future<String?> uploadAttestationSessionIdentity() async {
-    final s = await _readSession();
-    if (s == null || s.loginInstance == null || !s.isActive) return null;
+  static String? _jwtSessionId(String bearer) {
     try {
-      final parts = s.accessToken.split('.');
+      final parts = bearer.split('.');
       if (parts.length != 3) return null;
       final payload = jsonDecode(
         utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
       );
       final session = payload is Map ? payload['session_id'] : null;
-      if (session is! String || session.isEmpty) return null;
-      return sha256
-          .convert(utf8.encode('${s.loginInstance}|$session'))
-          .toString();
+      return session is String && session.isNotEmpty ? session : null;
     } on FormatException {
       return null;
     }
+  }
+
+  static bool _sameLogin(_StoredSession first, _StoredSession? second) =>
+      second != null &&
+      first.userId == second.userId &&
+      first.loginInstance == second.loginInstance;
+
+  static bool _isSameGoTrueSession(_Tokens tokens, _StoredSession? settled) {
+    if (settled == null) return false;
+    final newSession = _jwtSessionId(tokens.access);
+    return tokens.access == settled.accessToken ||
+        tokens.refresh == settled.refreshToken ||
+        (newSession != null &&
+            newSession == _jwtSessionId(settled.accessToken));
+  }
+
+  /// Stable across JWT refreshes; never uses/logs the bearer itself as a key.
+  Future<String?> uploadAttestationSessionIdentity() async {
+    final s = await _readSession();
+    if (s == null || s.loginInstance == null || !s.isActive) return null;
+    final session = _jwtSessionId(s.accessToken);
+    if (session == null) return null;
+    return sha256
+        .convert(utf8.encode('${s.loginInstance}|$session'))
+        .toString();
   }
 
   /// 이 세션을 만든(로그인 확정) 시각. 철회 요청 뒤 새로 로그인한 세션을 구별하는 데 쓴다(PC `connected_at` 과 같은 뜻). 없으면 null.
@@ -2225,22 +2409,28 @@ class _Tokens {
 
 /// GoTrue /auth/v1/user 의 카카오 identity 에서 카카오 회원번호(숫자 문자열). 사용자가 스스로 고칠 수 있는 user_metadata 는
 /// 쓰지 않는다 — 서버가 관리하는 identities[provider=kakao] 만(identity_data.provider_id → sub → id). PC kakao_member_id 와 같은 규칙.
-String? kakaoMemberId(Map<String, dynamic> user) {
+String? kakaoMemberId(Map<String, dynamic> user, {bool requireUnique = false}) {
   final identities = user['identities'];
   if (identities is! List) return null;
   final digits = RegExp(r'^[0-9]{1,20}$');
+  String? member;
+  var seen = false;
   for (final identity in identities) {
     if (identity is! Map || identity['provider'] != 'kakao') continue;
+    if (requireUnique && seen) return null;
+    seen = true;
     final data = identity['identity_data'] is Map
         ? identity['identity_data'] as Map
         : const {};
     for (final value in [data['provider_id'], data['sub'], identity['id']]) {
       if ((value is String || value is int) && digits.hasMatch('$value')) {
-        return '$value';
+        if (!requireUnique) return '$value';
+        if (member != null && member != '$value') return null;
+        member = '$value';
       }
     }
   }
-  return null;
+  return member;
 }
 
 class _User {
@@ -2250,10 +2440,15 @@ class _User {
   final String? kakaoId;
   const _User(this.id, this.displayName, this.hasEmail, this.kakaoId);
 
-  static _User parse(String body) {
+  static _User parse(String body, {String? expectedKakaoId}) {
     final j = jsonDecode(body) as Map<String, dynamic>;
     final id = j['id'] as String? ?? '';
     if (id.isEmpty) throw const FormatException('user id');
+    final member = kakaoMemberId(j, requireUnique: expectedKakaoId != null);
+    if (expectedKakaoId != null &&
+        (member != expectedKakaoId || j['is_anonymous'] == true)) {
+      throw const FormatException('kakao identity');
+    }
     final meta = j['user_metadata'];
     String name = '';
     if (meta is Map) {
@@ -2280,7 +2475,7 @@ class _User {
       id,
       name.isEmpty ? '카카오 사용자' : name,
       email is String && email.isNotEmpty,
-      kakaoMemberId(j),
+      member,
     );
   }
 }

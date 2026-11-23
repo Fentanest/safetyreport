@@ -145,7 +145,7 @@ class StandaloneAuthService {
   static Timer? _keepAliveTimer;
   static const sessionStorageKey = 'official_session_v1';
   static const nativeSessionStorageKey = 'official_app_session_v1';
-  static const _sessionEpochKey = 'official_session_epoch';
+  static const _sessionEpochKey = AppPrefsKeys.officialSessionEpoch;
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
   static HttpClient _newClient() {
@@ -175,6 +175,7 @@ class StandaloneAuthService {
   /// RSA 공개키 조회 → 비밀번호 암호화(hex) → OAuth2 토큰 발급
   /// [saveCredentials] true이면 재로그인용 비밀번호를 secure storage에 저장
   static int _credentialGeneration = 0;
+  static int get credentialGeneration => _credentialGeneration;
   static final _activeClients = <HttpClient>{};
   static Future<void>? _credentialWrites;
   static Future<T> _writeCredentials<T>(Future<T> Function() body) {

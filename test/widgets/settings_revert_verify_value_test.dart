@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart'
+    show FlutterSecureStorage;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:file_picker/file_picker.dart';
@@ -144,6 +146,7 @@ DirectKakaoOwner _owner(FakeDirectKakaoBackend backend) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   late Directory dir;
   useTestKakaoAccount();
 
@@ -215,10 +218,25 @@ void main() {
     return provider;
   }
 
+  Future<void> chooseAndAcceptKakao(WidgetTester tester) async {
+    for (final label in ['카카오톡으로 로그인', '이 계정을 자료 주인으로 사용']) {
+      final action = label == '카카오톡으로 로그인'
+          ? find.widgetWithText(TextButton, label)
+          : find.widgetWithText(FilledButton, label);
+      final visible = action.hitTestable();
+      if (visible.evaluate().isNotEmpty) {
+        await tester.tap(visible);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+    }
+  }
+
   Future<void> confirmDialog(WidgetTester tester) async {
     _seen.clear();
     await tester.tap(find.widgetWithText(FilledButton, '되돌리기'));
     for (var i = 0; i < 40; i++) {
+      await chooseAndAcceptKakao(tester);
       _collectTexts(tester);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -325,7 +343,10 @@ void main() {
     }
     _seen.clear();
     await tester.tap(find.widgetWithText(FilledButton, '복원 시작'));
-    for (var i = 0; i < 60; i++) {
+    await tester.pump(const Duration(milliseconds: 300));
+    final restoredControl = find.text('DB 복원 (업로드)');
+    for (var i = 0; i < 600 && restoredControl.evaluate().isEmpty; i++) {
+      await chooseAndAcceptKakao(tester);
       _collectTexts(tester);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -333,6 +354,8 @@ void main() {
       // 실제 I/O와 함께 가짜 시간도 보낸다(화면 작업의 타이머가 깨어나게).
       await tester.pump(const Duration(milliseconds: 100));
     }
+    expect(restoredControl, findsOneWidget, reason: 'Seen: $_seen');
+    await tester.pump(const Duration(milliseconds: 300));
   }
 
   testWidgets('restore: cancelled verify imports nothing', (tester) async {
@@ -392,8 +415,10 @@ void main() {
     await tapRestore(tester);
     expect(await _reportName(tester), 'B');
     // 두 번째 시도: 확인이 성공하면 새 티켓으로 한 번 들어간다.
+    expect(backend.attempts.length, 1);
     backend.loginError = null;
     await tapRestore(tester);
+    expect(backend.attempts.length, 2);
     await waitRefreshes(provider, tester);
     expect(provider.refreshes, greaterThan(0));
     expect(await _reportName(tester), 'C', reason: '성공이면 가져오기 1회');
