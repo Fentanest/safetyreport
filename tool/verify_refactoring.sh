@@ -115,20 +115,23 @@ for relative in gradlew gradle/wrapper/gradle-wrapper.jar; do
 done
 # Native control hosts for the host-backed Dart tests (real Kotlin, built from THIS checkout; each host refuses a
 # stale source). They need the same JDK, local.properties and Gradle wrapper as the Gradle step below.
-# The host export uses a smaller Gradle heap. Let that JVM exit before the app
-# checks create their own daemon so the two heaps do not stay resident.
-run_step native-hosts env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false" \
-  bash tool/build_native_control_hosts.sh all
+host_build=(bash tool/build_native_control_hosts.sh all)
+if [[ -n "$verify_lane" ]]; then
+  # Release the host export's smaller Gradle JVM before the lane's other checks.
+  host_build=(env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false" "${host_build[@]}")
+fi
+run_step native-hosts "${host_build[@]}"
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
 export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host"
-# Cap suite workers at the 8-core runner's default to leave room for native
-# checks. Wall-clock perf assertions run separately after the lanes join.
-test_args=(--concurrency=4)
+test_args=()
+if [[ -n "$verify_lane" || "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
+  test_args+=(--concurrency=4)
+fi
 excluded_tags=(perf)
 if [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
   test_args+=("--exclude-tags=${excluded_tags[0]}")
 else
-  excluded_tags+=(v3-external)
+  excluded_tags=(v3-external "${excluded_tags[@]}")
   test_args+=("--exclude-tags=${excluded_tags[0]} || ${excluded_tags[1]}")
 fi
 # Every flutter test run is judged from its JSON result as well as its exit code (flutter_test_checked).
@@ -155,9 +158,9 @@ step_flutter_perf() {
 }
 # Checks that used to run only by hand. Each fails the verification on its own exit status.
 # - SharedPreferences key inventory: every key the code reads/writes is classified (D248/D249 Q2 gate).
-if [[ "$verify_lane" != 234 ]]; then
+run_prefs_inventory() {
   run_step prefs-inventory python3 tool/prefs_key_inventory.py --check
-fi
+}
 # - Real Kotlin host scripts (actual Android channel / JDBC hosts built above), one at a time.
 step_host_scripts() {
 for host_test in test/native/android_campaign_host/test_*.py; do
@@ -165,25 +168,21 @@ for host_test in test/native/android_campaign_host/test_*.py; do
   python3 "$host_test"
 done
 }
-flutter_lane() {
+run_flutter_suite() {
   run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test
 }
-native_lane() {
+run_flutter_perf() {
+  run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" step_flutter_perf
+}
+run_host_scripts() {
   run_step host-scripts step_host_scripts
 }
-if [[ -n "$verify_lane" ]]; then
-  flutter_lane
-else
-  run_parallel_lanes "$verify_root/lanes" flutter_lane native_lane
-fi
-# Keep the build/lint peak separate from Flutter. Finish Gradle compilation
-# before the next round of host processes reads the classpath.
 # These are unit/lint tasks. Verification never packages or signs the app.
-if [[ "$verify_lane" != 234 ]]; then
+run_gradle_build_checks() {
   run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
     -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
   run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:testDebugUnitTest
-fi
+}
 # - End-to-end Dart integrations over the real hosts (not *_test.dart, so the run above does not pick them up).
 step_dart_host_integrations() {
 ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" flutter_test_checked "$verify_root/dart-host-integrations.json" --no-pub --concurrency=1 \
@@ -241,29 +240,53 @@ step_gradle_attestation() {
     python3 tool/verify_shards.py gradle-check "$verify_lane" "$discovery"
   fi
 }
-dart_host_lane() {
-  # Keep the main Flutter shard clear of competing native child processes.
-  if [[ "$verify_lane" == 235 ]]; then
-    native_lane
-  fi
+run_dart_host_integrations() {
   run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations
 }
-gradle_lane() {
+run_int14_golden() {
+  run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden
+}
+run_gradle_attestation() {
   run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation
+}
+run_kakao_key_gate() {
   # The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
   # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
-  if [[ "$verify_lane" != 234 ]]; then
-    run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
-  fi
+  run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
 }
-# The serial Dart integration runner has a smaller memory footprint than the
-# full Flutter suite during the attestation JVM tests.
-if [[ "$verify_lane" == 234 ]]; then
-  gradle_lane
-else
-  run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
-fi
-run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden
-if [[ "$verify_lane" != 235 ]]; then
-  run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" step_flutter_perf
-fi
+dart_host_lane() {
+  run_host_scripts
+  run_dart_host_integrations
+}
+gradle_lane() {
+  run_gradle_attestation
+  run_kakao_key_gate
+}
+
+case "$verify_lane" in
+  '')
+    # The production caller uses the original sequential schedule.
+    run_flutter_suite
+    run_flutter_perf
+    run_prefs_inventory
+    run_host_scripts
+    run_dart_host_integrations
+    run_int14_golden
+    run_gradle_build_checks
+    run_gradle_attestation
+    run_kakao_key_gate
+    ;;
+  235)
+    run_prefs_inventory
+    run_flutter_suite
+    run_gradle_build_checks
+    run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
+    run_int14_golden
+    ;;
+  234)
+    run_flutter_suite
+    run_gradle_attestation
+    run_int14_golden
+    run_flutter_perf
+    ;;
+esac

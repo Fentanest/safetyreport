@@ -360,6 +360,77 @@ run_step last true
     expect(r.stdout, contains('next-step-ran'));
   });
 
+  test('the default entry point runs the original serial schedule', () async {
+    final root = Directory('${_tmp.path}/verify-default');
+    File fixture(String path, String text) => File('${root.path}/$path')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+
+    fixture('tool/verify_refactoring.sh',
+        File('tool/verify_refactoring.sh').readAsStringSync());
+    fixture('tool/flutter-version', '0.0.0\n');
+    fixture('tool/verify_java_runtime.py', '');
+    fixture('android/local.properties', 'sdk.dir=/fixture\n');
+    fixture('android/gradlew', '');
+    fixture('android/gradle/wrapper/gradle-wrapper.jar', '');
+    final flutter = fixture('sdk/bin/flutter', '''#!/bin/bash
+echo '{"frameworkVersion":"0.0.0"}'
+''');
+    await Process.run('chmod', ['+x', flutter.path]);
+    fixture('tool/verify_steps.sh', r'''
+verify_steps_declare() { :; }
+verify_steps_finish() { return "$1"; }
+run_step() {
+  printf 'step %s\n' "$1"
+  if [[ "$1" == native-hosts ]]; then
+    shift
+    printf 'host-arg %s\n' "$@"
+  fi
+}
+run_step_watched() {
+  run_step "$1"
+  if [[ "$1" == flutter-test ]]; then
+    shift 2
+    "$@"
+  fi
+}
+flutter_test_checked() {
+  shift
+  printf 'flutter-arg %s\n' "$@"
+}
+run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
+''');
+    const expected = [
+      'pub-get', 'analyze', 'native-hosts', 'flutter-test',
+      'flutter-test-perf', 'prefs-inventory', 'host-scripts',
+      'dart-host-integrations', 'int14-golden', 'gradle-app',
+      'gradle-file-storage', 'gradle-attestation', 'kakao-key-gate',
+    ];
+    for (final staging in [false, true]) {
+      final result = await Process.run(
+        'bash', ['tool/verify_refactoring.sh'],
+        workingDirectory: root.path,
+        environment: {
+          'FLUTTER_BIN': flutter.absolute.path,
+          'JAVA_HOME': '/fixture-jdk',
+          'VERIFY_LANE': '',
+          'VERIFY_REUSE_PROOF': '',
+          'VERIFY_STAGING_CONTRACTS': '$staging',
+        },
+      );
+      expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+      Iterable<String> lines(String prefix) => (result.stdout as String)
+          .split('\n')
+          .where((line) => line.startsWith(prefix))
+          .map((line) => line.substring(prefix.length));
+      expect(lines('step '), expected);
+      expect(lines('host-arg '), ['bash', 'tool/build_native_control_hosts.sh', 'all']);
+      expect(lines('flutter-arg '), staging
+          ? ['--no-pub', '--concurrency=4', '--exclude-tags=perf']
+          : ['--no-pub', '--exclude-tags=v3-external || perf']);
+    }
+  });
+
   test('verify routes each declared step through the ledger and judges every Flutter run by JSON', () {
     final verify = File('tool/verify_refactoring.sh').readAsStringSync();
     expect(verify, contains('source tool/verify_steps.sh'));
@@ -379,19 +450,10 @@ run_step last true
         .toList();
     final run = RegExp(r'^[ \t]*run_step(?:_watched)? (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
     expect(run, unorderedEquals(declared));
-    final mainJoin = verify.indexOf(r'run_parallel_lanes "$verify_root/lanes" flutter_lane native_lane');
-    final integrationJoin = verify.indexOf(
-      r'run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane',
+    expect(
+      verify,
+      contains(r'run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane'),
     );
-    expect(mainJoin, isNonNegative);
-    for (final gradle in ['gradle-app', 'gradle-file-storage']) {
-      final build = verify.indexOf('run_step $gradle ');
-      expect(build, greaterThan(mainJoin));
-      expect(build, lessThan(integrationJoin));
-    }
-    for (final exclusive in ['int14-golden', 'flutter-test-perf']) {
-      expect(verify.indexOf('run_step_watched $exclusive '), greaterThan(integrationJoin));
-    }
     // The four flutter steps run under the stall watcher, watching their own JSON reporter file.
     for (final w in [
       r'run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test',

@@ -420,10 +420,11 @@ void main() {
         await tester.runAsync(() async {
           consent.onPressed!();
         });
+        // The collector can report before the fixture's post-start DB read.
         await until(
           tester,
           () =>
-              sent.isNotEmpty ||
+              (started.isNotEmpty && sent.isNotEmpty) ||
               find
                   .textContaining('공유 시작을 마치지 못했어요. 다시 시도해 주세요.')
                   .evaluate()
