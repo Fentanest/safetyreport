@@ -37,30 +37,6 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../widgets/local_owner_confirmation.dart';
 
-/// 공유 후보의 카카오 번호와 이미 확인한 폰 DB 주인을 대조한다.
-enum OwnerLinkDecision {
-  /// 주인이 같다. 후보를 확정해도 된다.
-  proceed,
-
-  /// 폰 DB 주인이 비었다. 앱에서 직접 주인 확인이 필요하다.
-  unverified,
-
-  /// 다른 주인의 DB다. 후보 세션만 닫고 올바른 계정을 안내한다.
-  mismatch,
-
-  /// 번호를 알 수 없다. 다시 시도한다.
-  unknown,
-}
-
-OwnerLinkDecision decideOwnerLink(String? candidateKakaoId, String? dbOwner) {
-  if (candidateKakaoId == null || candidateKakaoId.isEmpty) {
-    return OwnerLinkDecision.unknown;
-  }
-  if (dbOwner == null || dbOwner.isEmpty) return OwnerLinkDecision.unverified;
-  if (candidateKakaoId == dbOwner) return OwnerLinkDecision.proceed;
-  return OwnerLinkDecision.mismatch;
-}
-
 class SharingSetupScreen extends StatefulWidget {
   const SharingSetupScreen({
     super.key,
@@ -113,6 +89,15 @@ class SharingSetupScreen extends StatefulWidget {
   State<SharingSetupScreen> createState() => _SharingSetupScreenState();
 }
 
+typedef _SharingLocalScope = ({
+  String official,
+  String? epoch,
+  int configuration,
+  int credentials,
+  OwnerConfirmationDb? database,
+  String? member,
+});
+
 class _SharingSetupScreenState extends State<SharingSetupScreen> {
   CommunityAuthService get _auth =>
       widget.auth ?? CommunityAuthService.instance;
@@ -148,129 +133,124 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   late final _loginScreen = _isLoginScreenMounted;
   CommunityCandidate? get _sharingCandidate =>
       _auth.sharingSetupCandidate(_loginScreen);
-  String? _candidateOfficial;
-  String? _candidateDbPath;
+  bool _entryStarted = false;
+  bool _ownerVerificationNeeded = false;
+  bool _retryBinding = false;
+  bool _retryRecoveryLogin = false;
+  DateTime? _bindingRetryAt;
+  _SharingLocalScope? _approvedScope;
+  ({String owner, String loginEpoch})? _approvedSession;
+  CommunityBindingCheck? _bindingConflict;
+  OwnerChangeAttempt? _ownerChange;
+  Object? _bindingAttemptMarker;
+  static const _bindingChanged = '로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.';
+  static const _localOwnerMismatch = '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.';
 
   @override
   void initState() {
     super.initState();
     _auth.state.addListener(_onAuthChanged);
-    final phase = _auth.state.value.phase;
-    // 이미 공유 중이면 진행 화면부터 보인다.
-    if (_sharingCandidate case final candidate?) {
-      _checkCandidate(candidate);
-    } else if (phase == CommunityAccountPhase.connected) {
-      _afterLogin();
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onAuthChanged();
+    });
   }
 
   @override
   void dispose() {
     _progressTimer?.cancel();
     _auth.state.removeListener(_onAuthChanged);
+    unawaited(_auth.cancelSharingRecovery(_loginScreen));
     unawaited(_auth.cancelSharingSetupLogin(_loginScreen));
     super.dispose();
   }
 
   void _onAuthChanged() {
     final phase = _auth.state.value.phase;
-    final candidate = _sharingCandidate;
-    if (candidate != null && !identical(candidate, _checkedCandidate)) {
-      unawaited(_checkCandidate(candidate));
-    } else if (phase == CommunityAccountPhase.connected && !_starting) {
-      unawaited(_afterLogin());
+    if (_approvedScope != null && _checkedCandidate == null &&
+        (phase == CommunityAccountPhase.reauthRequired ||
+            phase == CommunityAccountPhase.disconnected)) {
+      setState(() {
+        _approvedScope = null;
+        _existingConsent = null;
+        _policy = null;
+        _ownerReauthRequired = true;
+      });
+    }
+    if (_entryStarted || _busy || _starting) return;
+    if (phase == CommunityAccountPhase.connected ||
+        phase == CommunityAccountPhase.reauthRequired) {
+      unawaited(_startLogin(interactive: false));
     }
   }
-
-  bool get _kakaoOk =>
-      _checkedCandidate != null ||
-      _auth.state.value.phase == CommunityAccountPhase.connected;
 
   String get _official =>
       widget.officialUsername ?? context.read<ReportProvider>().standaloneUsername;
 
-  Future<bool> _candidateCurrent(CommunityCandidate candidate) async {
-    if (!mounted || _checkedCandidate != candidate ||
-        !identical(_sharingCandidate, candidate) ||
-        _candidateOfficial != _official) {
-      return false;
-    }
-    final path = await LocalDbService.getDbPath();
-    final owner = await (widget.dbOwner ?? LocalDbService.dbOwner)();
-    return mounted && _checkedCandidate == candidate &&
-        _candidateOfficial == _official && _candidateDbPath == path &&
-        owner == candidate.kakaoId &&
-        identical(_sharingCandidate, candidate);
-  }
-
-  Future<void> _showCandidateConsent(CommunityCandidate candidate) async {
+  Future<_SharingLocalScope> _readLocalScope() async {
     final official = _official;
-    final path = await LocalDbService.getDbPath();
-    if (!mounted || !identical(_sharingCandidate, candidate)) return;
-    setState(() {
-      _checkedCandidate = candidate;
-      _candidateOfficial = official;
-      _candidateDbPath = path;
-      _policy = null;
-      _existingConsent = null;
-      _consentChecked = false;
-    });
-    await _loadPolicy();
-  }
-
-  /// 206 후보 세션의 카카오 번호가 폰 DB 주인과 같은지 본다.
-  /// 다르면 후보 세션만 닫고 올바른 계정을 안내한다(주인 기록은 바꾸지 않는다).
-  Future<void> _checkCandidate(CommunityCandidate candidate) async {
-    final flow = ++_flowId;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final owner =
-          await (widget.dbOwner ?? LocalDbService.dbOwner)();
-      if (!mounted ||
-          flow != _flowId ||
-          !identical(_sharingCandidate, candidate)) {
-        return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final epoch = prefs.getString(AppPrefsKeys.officialSessionEpoch);
+    if (widget.officialUsername == null) {
+      final session = await StandaloneAuthService.storedSession();
+      if (session == null || !session.ready ||
+          session.username != official || session.epoch != (epoch ?? '')) {
+        throw const CommunityAccountError(
+          code: 'official_account_required',
+          message: '안전신문고에 다시 로그인해 주세요.',
+        );
       }
-      switch (decideOwnerLink(candidate.kakaoId, owner)) {
-        case OwnerLinkDecision.proceed:
-          await _showCandidateConsent(candidate);
-        case OwnerLinkDecision.unverified:
-          await _auth.cancelSharingSetupLogin(_loginScreen);
-          if (mounted && flow == _flowId) {
-            setState(() => _error = '이 휴대폰 자료의 주인을 먼저 확인해 주세요.');
-          }
-        case OwnerLinkDecision.mismatch:
-          await _auth.cancelSharingSetupLogin(_loginScreen);
-          if (mounted && flow == _flowId) {
-            setState(
-              () => _error =
-                  '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요. '
-                  '자료의 주인 계정으로 로그인해 주세요. '
-                  '주인 기록은 바꾸지 않았어요.',
-            );
-          }
-        case OwnerLinkDecision.unknown:
-          await _auth.cancelSharingSetupLogin(_loginScreen);
-          if (mounted && flow == _flowId) {
-            setState(() => _error = '카카오 계정 정보를 읽지 못했어요. 다시 시도해 주세요.');
-          }
-      }
-    } catch (_) {
-      if (mounted && flow == _flowId) {
-        setState(() => _error = '카카오 계정을 확인하지 못했어요. 다시 시도해 주세요.');
-      }
-    } finally {
-      if (mounted && flow == _flowId) setState(() => _busy = false);
     }
+    if (official.trim().isEmpty) {
+      throw const CommunityAccountError(
+        code: 'official_account_required',
+        message: '안전신문고에 다시 로그인해 주세요.',
+      );
+    }
+    if (prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true) {
+      throw const CommunityAccountError(
+        code: 'data_owner_quarantined',
+        message: '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 백업에서 복원하거나 문의하기로 알려 주세요.',
+      );
+    }
+    final database = widget.dbOwner == null
+        ? await LocalDbService.ownerConfirmationScope()
+        : null;
+    final member = await (widget.dbOwner ?? LocalDbService.dbOwner)();
+    return (
+      official: official,
+      epoch: epoch,
+      configuration: prefs.getInt('native_config_generation') ?? 0,
+      credentials: StandaloneAuthService.credentialGeneration,
+      database: database,
+      member: member == null || member.isEmpty ? null : member,
+    );
   }
 
-  /// 서버가 이 로그인의 토큰을 받지 않았다(401, 예: 카카오 연결을 끊어 계정이
-  /// 지워지는 중). 게이트 확인이 그 토큰을 세션에 돌려준다(진짜 갱신 → 새 토큰,
-  /// 또는 다시 로그인 상태). 다시 로그인 상태가 되면 이 화면은 로그인 단계를
-  /// 보인다. 이것이 없으면 토큰이 만료될 때까지 동의 단계에 머물렀다.
+  Future<bool> _localScopeCurrent(_SharingLocalScope scope) async {
+    if (!mounted) return false;
+    final snapshot = await _readLocalScope();
+    return mounted && snapshot == scope;
+  }
+
+  Future<bool> _bindingCurrent() async {
+    final scope = _approvedScope;
+    if (scope == null || !await _localScopeCurrent(scope)) return false;
+    final candidate = _checkedCandidate;
+    if (candidate != null) {
+      return identical(_sharingCandidate, candidate) &&
+          candidate.kakaoId == scope.member;
+    }
+    return await _auth.workLogIdentity() == _approvedSession &&
+        _approvedSession != null && mounted;
+  }
+
+  Future<bool> _candidateCurrent(CommunityCandidate candidate) async =>
+      identical(candidate, _checkedCandidate) &&
+      identical(candidate, _sharingCandidate) &&
+      candidate.kakaoId == _approvedScope?.member &&
+      await _bindingCurrent();
+
   static bool _refusesLogin(CommunityAccountError e) =>
       e.isAuth || e.code == 'kakao_required';
 
@@ -279,117 +259,341 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     await _gate.refreshNow(silent: true);
   }
 
-  /// 로그인 뒤: 동의문을 불러온다(버튼을 누른 뒤이므로 접속해도 된다).
-  Future<void> _afterLogin() async {
+  DirectKakaoOwner get _localOwner => widget.localOwner ?? DirectKakaoOwner.instance;
+  CommunityAccountClient get _client => widget.accountClient ?? _gate.accountClient;
+
+  bool get _bindingWaiting => _bindingRetryAt?.isAfter(DateTime.now()) ?? false;
+
+  void _showBindingError(CommunityAccountError error) {
     if (!mounted) return;
-    // 이미 공유 중이면 진행 화면부터.
-    if (_gate.canEnter) {
-      await _enterProgress();
+    if (error.httpStatus == 429 || error.code == 'rate_limited') {
+      final advertised = error.retryAfterSeconds;
+      final seconds = advertised != null && advertised.isFinite && advertised > 0
+          ? advertised.ceil()
+          : 60;
+      _bindingRetryAt = DateTime.now().add(Duration(seconds: seconds));
+      setState(() => _error = '계정을 여러 번 확인했어요. 잠시 뒤 다시 확인해 주세요.');
       return;
     }
-    await _loadPolicy();
+    setState(() => _error = error.message == '' ? '연결 정보를 확인하지 못했어요. 다시 시도해 주세요.' : error.message);
   }
 
-  Future<void> _startLogin() async {
-    if (_busy) return;
-    final reauthenticate = _ownerReauthRequired;
+  Future<bool> _confirmLocalOwner(_SharingLocalScope scope, int flow) async {
+    if (!mounted || flow != _flowId) return false;
+    final result = await _localOwner.verify(
+      interaction: localOwnerInteraction(context),
+      current: () => mounted && flow == _flowId,
+      databaseScope: () async => (await _readLocalScope()).database,
+    );
+    if (!mounted || flow != _flowId) return false;
+    switch (result) {
+      case LocalOwnerCancelled():
+        setState(() => _error = '카카오 로그인을 취소했어요.');
+        return false;
+      case LocalOwnerFailure(:final kind):
+        setState(() => _error = reportOwnerFailure(kind));
+        return false;
+      case LocalOwnerVerified(:final memberId):
+        if (scope.member != null && memberId != scope.member) {
+          setState(() => _error = _localOwnerMismatch);
+          return false;
+        }
+        final accepted = await _localOwner.accept(
+          result,
+          current: () => _localScopeCurrent(scope),
+          recordOwner: scope.member != null ? null : () async {
+            if (!await _localScopeCurrent(scope) || flow != _flowId) return false;
+            return await LocalDbService.adoptOwnerIfEmpty(
+              memberId,
+              expectedDatabase: scope.database,
+              checkScope: () {
+                if (!mounted || flow != _flowId ||
+                    scope.credentials != StandaloneAuthService.credentialGeneration ||
+                    scope.official != _official) {
+                  throw const AuthFenceWait('sharing_scope_changed');
+                }
+              },
+            ) == 'ok';
+          },
+        );
+        return accepted;
+    }
+  }
+
+  Future<void> _startLogin({bool interactive = true}) async {
+    if (_busy || _starting) return;
+    if (_bindingWaiting) {
+      setState(() => _error = '계정을 여러 번 확인했어요. 잠시 뒤 다시 확인해 주세요.');
+      return;
+    }
+    final flow = ++_flowId;
+    _entryStarted = true;
+    final reauthenticate = interactive && _ownerReauthRequired;
     final rejected = _rejectedPolicyToken;
+    _bindingAttemptMarker = null;
     setState(() {
       _busy = true;
       _error = null;
+      _bindingConflict = null;
+      _ownerChange = null;
+      _retryBinding = false;
+      _retryRecoveryLogin = false;
+      _approvedScope = null;
+      _checkedCandidate = null;
       _policy = null;
       _existingConsent = null;
       _consentChecked = false;
+      _loginRefused = false;
     });
     try {
-      if (_checkedCandidate != null) {
-        _checkedCandidate = null;
-        await _auth.cancelSharingSetupLogin(_loginScreen);
+      await _auth.cancelSharingSetupLogin(_loginScreen);
+      if (!mounted || flow != _flowId) return;
+      var scope = await _readLocalScope();
+      if (!mounted || flow != _flowId) return;
+      _ownerVerificationNeeded = scope.member == null;
+      if (scope.member == null && !interactive) return;
+      if (scope.member == null || reauthenticate) {
+        if (!await _confirmLocalOwner(scope, flow)) return;
+        if (!mounted || flow != _flowId) return;
+        scope = await _readLocalScope();
       }
-      if (!mounted) return;
-      final official = _official;
-      final activeGeneration = StandaloneAuthService.credentialGeneration;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.reload();
-      final configGeneration = prefs.getInt('native_config_generation') ?? 0;
-      final epoch = prefs.getString(AppPrefsKeys.officialSessionEpoch);
-      Future<Object?> databaseScope() async => widget.dbOwner != null
-          ? null
-          : LocalDbService.ownerConfirmationScope();
-      final database = await databaseScope();
-      final dbOwner = widget.dbOwner ?? LocalDbService.dbOwner;
-      final member = await dbOwner();
-      if (!mounted) return;
-      if (member == null || member.isEmpty) {
-        setState(() => _error = '이 휴대폰 자료의 주인을 먼저 확인해 주세요.');
-        return;
-      }
-      Future<bool> sameScope() async {
-        await prefs.reload();
-        return mounted &&
-            official == _official &&
-            activeGeneration == StandaloneAuthService.credentialGeneration &&
-            (prefs.getInt('native_config_generation') ?? 0) ==
-                configGeneration &&
-            prefs.getString(AppPrefsKeys.officialSessionEpoch) == epoch &&
-            await databaseScope() == database &&
-            await dbOwner() == member &&
-            mounted;
-      }
-
-      final owner = widget.localOwner ?? DirectKakaoOwner.instance;
-      if (reauthenticate) {
-        final result = await owner.verify(
-          interaction: localOwnerInteraction(context),
-          current: _loginScreen,
-          databaseScope: databaseScope,
-        );
-        if (!mounted) return;
-        switch (result) {
-          case LocalOwnerCancelled():
-            setState(() => _error = '카카오 로그인을 취소했어요.');
-            return;
-          case LocalOwnerFailure(:final kind):
-            setState(() => _error = reportOwnerFailure(kind));
-            return;
-          case LocalOwnerVerified(:final memberId):
-            if (memberId != member) {
-              setState(() => _error = '방금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.');
-              return;
-            }
-            if (!await owner.accept(result, current: sameScope)) return;
-        }
-        if (!mounted) return;
-        setState(() => _ownerReauthRequired = false);
-      }
-
+      final member = scope.member;
+      if (member == null || !mounted || flow != _flowId) return;
+      _ownerReauthRequired = false;
+      _ownerVerificationNeeded = false;
       final outcome = await _auth.prepareSharingOwnerLogin(
         memberId: member,
         current: _loginScreen,
-        scopeCurrent: sameScope,
-        localOwner: owner,
+        scopeCurrent: () => _localScopeCurrent(scope),
+        localOwner: _localOwner,
         rejectedAccessToken: rejected,
       );
-      if (!mounted) return;
+      if (!mounted || flow != _flowId) return;
       switch (outcome) {
         case SharingOwnerLogin.reused:
         case SharingOwnerLogin.candidate:
-          break; // Existing auth state listener continues with consent.
+          await _checkBinding(scope, flow: flow, candidate: _sharingCandidate);
         case SharingOwnerLogin.reauthRequired:
           setState(() => _ownerReauthRequired = true);
         case SharingOwnerLogin.unavailable:
           setState(() => _error = '공유 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        case SharingOwnerLogin.wrongOwner:
+          setState(() => _error = _localOwnerMismatch);
         case SharingOwnerLogin.rejected:
-          setState(
-            () => _error = '공유에 필요한 카카오 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
-          );
+          setState(() => _error = '카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
         case SharingOwnerLogin.stale:
           break;
       }
+    } on CommunityAccountError catch (error) {
+      _showBindingError(error);
+    } on OwnerChangeRejected catch (error) {
+      if (mounted) setState(() => _error = error.toString());
     } catch (_) {
       if (mounted) setState(() => _error = '공유 준비를 마치지 못했어요. 다시 시도해 주세요.');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && flow == _flowId) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _checkBinding(
+    _SharingLocalScope scope, {
+    required int flow,
+    CommunityCandidate? candidate,
+    bool afterConflict = false,
+  }) async {
+    final session = candidate == null ? await _auth.workLogIdentity() : null;
+    final token = candidate == null
+        ? await _auth.getAccessToken()
+        : _auth.sharingCandidateToken(candidate);
+    Future<bool> current() async {
+      if (!mounted || flow != _flowId || !await _localScopeCurrent(scope)) {
+        return false;
+      }
+      return candidate == null
+          ? session != null && session == await _auth.workLogIdentity()
+          : identical(_sharingCandidate, candidate) && candidate.kakaoId == scope.member;
+    }
+    if (token == null || !await current()) {
+      throw const AuthFenceWait('sharing_scope_changed');
+    }
+    final key = datasetKeyForOfficialId(scope.official);
+    final CommunityBindingCheck binding;
+    try {
+      binding = await _client.bindingCheck(accessToken: token, datasetKey: key);
+    } on CommunityAccountError catch (error) {
+      if (error.isAuth && candidate == null && await current()) {
+        _rejectedPolicyToken = token;
+        await _recheckRejectedLogin();
+        if (mounted && _auth.state.value.phase == CommunityAccountPhase.reauthRequired) {
+          setState(() => _ownerReauthRequired = true);
+        }
+      }
+      rethrow;
+    }
+    if (!await current()) return;
+    switch (binding.state) {
+      case CommunityBindingState.mine:
+      case CommunityBindingState.unbound:
+        if (afterConflict) {
+          setState(() => _error = _bindingChanged);
+          return;
+        }
+        _approveBinding(scope, candidate, session);
+        if (binding.state == CommunityBindingState.mine &&
+            candidate == null && _gate.canEnter &&
+            _gate.writerConnectionBlockCode == null && !_gate.writerSuperseded) {
+          await _enterProgress();
+        } else {
+          await _loadPolicy();
+        }
+      case CommunityBindingState.other:
+        final marker = Object();
+        _bindingAttemptMarker = marker;
+        setState(() {
+          _bindingConflict = binding;
+          _retryBinding = false;
+        });
+        _ownerChange = await LocalOwnerChange.capture(
+          datasetKey: key,
+          authenticatedMember: scope.member!,
+          conflict: binding.raw,
+          current: () => mounted && identical(_bindingAttemptMarker, marker),
+          owner: _localOwner,
+          scopeRoot: widget.store?.creationScopeRoot,
+        );
+        if (mounted && flow == _flowId) setState(() {});
+      case CommunityBindingState.accountBoundElsewhere:
+        setState(() => _error = officialAccountErrorMessage('official_account_mismatch'));
+      default:
+        throw const AuthFenceWait('binding_check_invalid');
+    }
+  }
+
+  void _approveBinding(
+    _SharingLocalScope scope,
+    CommunityCandidate? candidate,
+    ({String owner, String loginEpoch})? session,
+  ) {
+    setState(() {
+      _approvedScope = scope;
+      _approvedSession = session;
+      _checkedCandidate = candidate;
+      _bindingConflict = null;
+      _ownerChange = null;
+      _error = null;
+    });
+  }
+
+  Future<void> _startOwnerRecovery() async {
+    final attempt = _ownerChange;
+    final conflict = _bindingConflict;
+    if (_busy || _starting || attempt == null || conflict == null) return;
+    if (_bindingWaiting) {
+      setState(() => _error = '계정을 여러 번 확인했어요. 잠시 뒤 다시 확인해 주세요.');
+      return;
+    }
+    final flow = ++_flowId;
+    final marker = _bindingAttemptMarker;
+    bool current() => mounted && flow == _flowId && identical(_bindingAttemptMarker, marker);
+    setState(() {
+      _busy = true;
+      _error = null;
+      _retryRecoveryLogin = true;
+    });
+    try {
+      final direct = await _localOwner.authenticateCandidate(
+        chooseMethod: localOwnerInteraction(context).chooseMethod,
+        current: current,
+        databaseScope: () async => (await _readLocalScope()).database,
+      );
+      if (!current()) return;
+      if (direct == null) {
+        setState(() => _error = '카카오 로그인을 취소했어요.');
+        return;
+      }
+      final recovery = await _auth.prepareSharingRecovery(
+        direct: direct,
+        screen: _loginScreen,
+        current: current,
+      );
+      if (!current()) return;
+      if (recovery == null) {
+        setState(() => _error = '카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+        return;
+      }
+      final review = await LocalOwnerChange.review(
+        attempt,
+        candidate: direct,
+        session: OwnerChangeSession(
+          kakaoMember: recovery.kakaoMember,
+          isCurrent: () => current() && _auth.isSharingRecoveryCurrent(recovery),
+          recheck: ({required datasetKey, required expectedBindingRevision}) async =>
+              (await _auth.recheckSharingRecovery(
+                candidate: recovery,
+                client: _client,
+                datasetKey: datasetKey,
+                expectedBindingRevision: expectedBindingRevision,
+              )).raw,
+        ),
+      );
+      if (!mounted || !current()) return;
+      final name = review.account.nickname ??
+          review.account.maskedEmail ??
+          '앱 회원번호 ${review.account.memberId}';
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          content: Text(
+            '이 폰 자료의 주인을 $name 계정으로 바꿉니다. 신고와 메모는 그대로 남아요. 변경 전 백업은 이전 주인 계정으로만 복원할 수 있어요.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('취소')),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('자료 주인 변경'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !current()) return;
+      await LocalOwnerChange.commit(review);
+      if (!current()) return;
+      final scope = await _readLocalScope();
+      final candidate = await _auth.promoteSharingRecovery(
+        candidate: recovery,
+        localOwner: _localOwner,
+        committedOwnerCurrent: () async => current() &&
+            scope.member == recovery.kakaoMember && await _localScopeCurrent(scope),
+      );
+      if (!current()) return;
+      if (candidate == null) {
+        setState(() {
+          _bindingConflict = null;
+          _ownerChange = null;
+          _error = '공유 준비를 마치지 못했어요. 다시 시도해 주세요.';
+        });
+        return;
+      }
+      _approveBinding(scope, candidate, null);
+      await _loadPolicy();
+    } on OwnerChangeRejected catch (error) {
+      if (current()) {
+        setState(() {
+          _error = error.toString();
+          _retryBinding = error.failure == OwnerChangeFailure.bindingChanged;
+        });
+      }
+    } on LocalOwnerFailure catch (error) {
+      if (current()) setState(() => _error = reportOwnerFailure(error.kind));
+    } on SharingKakaoIdentityMismatch {
+      if (current()) setState(() => _error = _localOwnerMismatch);
+    } on CommunityAccountError catch (error) {
+      if (current()) _showBindingError(error);
+    } catch (_) {
+      if (current()) setState(() => _error = '자료 주인 변경을 확인하지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      await _auth.cancelSharingRecovery(_loginScreen);
+      if (mounted && flow == _flowId) setState(() => _busy = false);
     }
   }
 
@@ -405,28 +609,26 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final candidate = _checkedCandidate;
     String? token;
     try {
+      if (!await _bindingCurrent()) return;
       token = candidate == null
           ? await _auth.getAccessToken()
-          : await _candidateCurrent(candidate)
-              ? _auth.sharingCandidateToken(candidate)
-              : null;
+          : _auth.sharingCandidateToken(candidate);
       if (token == null || token.isEmpty) {
         throw const CommunityAccountError(
           code: 'kakao_required',
           message: '먼저 카카오 인증을 완료해 주세요.',
         );
       }
-      if (candidate != null) {
-        final status = await client.status(accessToken: token);
-        if (!await _candidateCurrent(candidate)) return;
-        if (_hasVerifiedConsent(status)) {
-          setState(() => _existingConsent = status);
-          return;
-        }
-        setState(() => _existingConsent = null);
+      if (!await _bindingCurrent()) return;
+      final status = await client.status(accessToken: token);
+      if (!await _bindingCurrent()) return;
+      if (_hasVerifiedConsent(status)) {
+        setState(() => _existingConsent = status);
+        return;
       }
+      setState(() => _existingConsent = null);
       final policy = await client.policy(accessToken: token);
-      if (mounted && (candidate == null || await _candidateCurrent(candidate))) {
+      if (await _bindingCurrent()) {
         setState(() => _policy = policy);
       }
     } on CommunityAccountError catch (e) {
@@ -505,6 +707,57 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
+  bool _registrationConflict(CommunityGate gate) =>
+      const {'official_account_taken', 'official_account_mismatch'}.contains(gate.state.state) ||
+      const {'official_account_taken', 'official_account_mismatch'}.contains(gate.writerConnectionBlockCode);
+
+  Future<void> _readBindingAfterRegistrationConflict(int flow) async {
+    final scope = _approvedScope;
+    if (scope == null || !mounted || flow != _flowId) return;
+    setState(() {
+      _approvedScope = null;
+      _checkedCandidate = null;
+      _existingConsent = null;
+      _policy = null;
+      _retryBinding = true;
+    });
+    if (!_bindingWaiting) {
+      await _checkBinding(scope, flow: flow, afterConflict: true);
+    }
+  }
+
+  Future<bool> _confirmWriterTransfer(CommunityGate gate, int flow) async {
+    final generation = gate.generation;
+    if (!await _bindingCurrent() || !mounted || flow != _flowId) return false;
+    final selected = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        content: const Text('다른 기기에서 공유하고 있어요. 이 휴대폰에서 이어서 공유할까요?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('취소')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('이 기기로 전환'),
+          ),
+        ],
+      ),
+    );
+    if (selected != true || generation != gate.generation ||
+        !await _bindingCurrent() || !mounted || flow != _flowId) {
+      return false;
+    }
+    final taken = await gate.requestTakeover();
+    if (!mounted || flow != _flowId) return false;
+    if (!taken) {
+      if (_registrationConflict(gate)) {
+        await _readBindingAfterRegistrationConflict(flow);
+      } else {
+        setState(() => _error = gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+      }
+    }
+    return taken;
+  }
+
   /// 최종 동의: 기기 확인 → 동의 저장 → 서버 확인 → 공유 시작.
   Future<void> _saveConsentAndStart() async {
     final gate = _gate;
@@ -519,6 +772,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final candidate = _checkedCandidate;
     var stage = 'share_start_session';
     try {
+      if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
       final token = candidate == null
           ? await _auth.getAccessToken()
           : await _candidateCurrent(candidate)
@@ -570,6 +824,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
           );
         }
+        if (!await _bindingCurrent() || flow != _flowId) return;
         stage = 'share_start_consent';
         await client.consent(
           proofId: proof,
@@ -597,13 +852,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               owner: _loginScreen,
               current: () => mounted && flow == _flowId &&
                   _checkedCandidate == candidate &&
-                  _candidateOfficial == _official,
+                  _approvedScope?.official == _official,
             )) {
           throw const AuthFenceWait('sharing_scope_changed');
         }
         if (!mounted || flow != _flowId) return;
+        _approvedSession = await _auth.workLogIdentity();
         _checkedCandidate = null;
       }
+      if (!await _bindingCurrent() || flow != _flowId) return;
       // 이 휴대폰의 동의 기록을 남긴다. 실패해도 삼키지 않고 표시한다(P3-1).
       // 다음 확인 때 게이트가 다시 남긴다.
       var recordOk = true;
@@ -618,12 +875,28 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
-      gate.claimForThisDevice();
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
       await gate.refreshAfterChange();
       if (!mounted || flow != _flowId) return;
       if (mounted) {
         setState(() => _localRecordFailed = gate.consentRecordOutstanding);
+      }
+      if (_registrationConflict(gate)) {
+        await _readBindingAfterRegistrationConflict(flow);
+        return;
+      }
+      final confirmedConsent = gate.lastStatus;
+      if (confirmedConsent != null && _hasVerifiedConsent(confirmedConsent)) {
+        setState(() => _existingConsent = confirmedConsent);
+      }
+      if (gate.writerConflict != null || gate.writerSuperseded) {
+        if (!await _confirmWriterTransfer(gate, flow)) return;
+      }
+      if (!await _bindingCurrent() || flow != _flowId) return;
+      if (!gate.canEnter || gate.writerConnectionDelayed ||
+          gate.writerConnectionBlockCode != null || gate.writerSuperseded) {
+        setState(() => _error = gate.notice ?? _startFailed);
+        return;
       }
       final grantId = gate.lastStatus?.consentGrantId;
       if (grantId == null || grantId.isEmpty) {
@@ -690,6 +963,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       });
       _startProgressPoll();
     } on CommunityAccountError catch (error) {
+      if (stage == 'share_start_gate' && _registrationConflict(gate)) {
+        try {
+          await _readBindingAfterRegistrationConflict(flow);
+        } on CommunityAccountError catch (recheckError) {
+          _showBindingError(recheckError);
+        }
+        return;
+      }
       if (error.isAuth && candidate == null) await _recheckRejectedLogin();
       if (mounted && flow == _flowId) _loginRefused = _refusesLogin(error);
       _showStartFailure(
@@ -832,9 +1113,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                   key: const Key('sharingSetupProgressUnavailable'),
                   style: Theme.of(context).textTheme.bodyMedium,
                 )
-              else if (_sharingCandidate != null && _checkedCandidate == null)
-                _buildOwnerCheck()
-              else if (!_kakaoOk)
+              else if (_bindingConflict != null)
+                _buildBindingConflict()
+              else if (_approvedScope == null)
                 _buildIntro()
               else if (_existingConsent != null)
                 _buildExistingConsent()
@@ -896,6 +1177,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           child: Text(
             _busy
                 ? '자료 주인 계정으로 공유를 준비하고 있어요.'
+                : _retryBinding
+                ? '연결 정보 확인'
+                : _ownerVerificationNeeded
+                ? '로그인 방법 선택'
                 : _ownerReauthRequired
                 ? '다시 로그인'
                 : '공유 설정 계속하기',
@@ -911,26 +1196,27 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     );
   }
 
-  Widget _buildOwnerCheck() {
-    final candidate = _sharingCandidate;
+  Widget _buildBindingConflict() {
+    final conflict = _bindingConflict!;
+    final recheck = _retryBinding || _ownerChange == null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_busy)
-          const Center(child: CircularProgressIndicator())
-        else ...[
-          const Text(
-            '로그인한 카카오 계정이 이 휴대폰 자료의 주인과 같은지 확인하고 있어요.',
-            style: TextStyle(fontSize: 14, height: 1.6),
-          ),
-          if (candidate?.displayName != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              '로그인한 계정: ${candidate!.displayName}',
-              style: const TextStyle(fontSize: 13, height: 1.5),
-            ),
-          ],
-        ],
+        const Text('이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.'),
+        if (conflict.maskedNickname case final nickname?) Text('닉네임 $nickname'),
+        if (conflict.maskedEmail case final email?) Text('이메일 $email'),
+        const SizedBox(height: 16),
+        FilledButton(
+          key: const Key('sharingBindingRecovery'),
+          onPressed: _busy ? null : recheck ? _startLogin : _startOwnerRecovery,
+          child: Text(recheck
+              ? '연결 정보 확인'
+              : _retryRecoveryLogin ? '다시 로그인' : '연결한 계정으로 로그인'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('나중에'),
+        ),
       ],
     );
   }

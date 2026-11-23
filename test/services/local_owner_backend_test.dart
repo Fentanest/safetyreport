@@ -35,6 +35,10 @@ class _PigeonTestCodec extends StandardMessageCodec {
   const _PigeonTestCodec();
 
   @override
+  Object? readValueOfType(int type, ReadBuffer buffer) =>
+      type == 129 ? readValue(buffer) : super.readValueOfType(type, buffer);
+
+  @override
   void writeValue(WriteBuffer buffer, Object? value) {
     if (value is _PlatformDataFields) {
       buffer.putUint8(129);
@@ -195,6 +199,7 @@ void main() {
   late int port;
   late HttpClient realClient;
   final hits = <String>[];
+  bool? talkNoncePassed;
   bool? directPromptPassed;
   bool? directNoncePassed;
 
@@ -254,7 +259,10 @@ void main() {
     messenger.setMockMessageHandler(talkChannel, (_) async {
       return const StandardMessageCodec().encodeMessage([talkInstalled]);
     });
-    messenger.setMockMessageHandler(talkLoginChannel, (_) async {
+    messenger.setMockMessageHandler(talkLoginChannel, (message) async {
+      final arguments = const _PigeonTestCodec().decodeMessage(message) as List;
+      final nonce = arguments[4];
+      talkNoncePassed = nonce is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(nonce);
       return const StandardMessageCodec().encodeMessage(
           ['kakaoTESTKEY://oauth?code=test-code-talk']);
     });
@@ -280,6 +288,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     hits.clear();
+    talkNoncePassed = null;
     directPromptPassed = null;
     directNoncePassed = null;
   });
@@ -302,6 +311,7 @@ void main() {
         () => owner.verify(interaction: acceptTestOwner, current: () => true),
       );
       expect(result, isA<LocalOwnerVerified>());
+      expect(talkNoncePassed, isTrue);
       expect((result as LocalOwnerVerified).memberId, '910001');
       expect(
         hits.any((h) => h == 'POST /oauth/token'),

@@ -453,6 +453,9 @@ void main() {
           unlinkAsks.add(req);
           return unlinkAnswer;
         }
+        if (req.url.path.endsWith('/binding-check')) {
+          return http.Response('{"protocol":1,"state":"mine"}', 200);
+        }
         final bearer = (req.headers['Authorization'] ?? '').replaceFirst(
           'Bearer ',
           '',
@@ -569,11 +572,6 @@ void main() {
         final race = auth.state.value.candidate!;
         expect(race.kakaoId, isNull);
         expect(race.isDifferentAccount, isFalse, reason: 'same old user id');
-        // 지도 탭 공유 화면은 회원번호를 모르면 이 로그인을 닫는다.
-        expect(
-          decideOwnerLink(race.kakaoId, _member),
-          OwnerLinkDecision.unknown,
-        );
         // 전역 확인 창으로 확정된 경우를 따라간다.
         expect(await auth.confirmCandidate(), isTrue);
         final blocked = await settle(gate, (s) => s.state == 'kakao_required');
@@ -776,6 +774,7 @@ void main() {
               accountClient: client,
               store: store,
               dbOwner: () async => _member,
+              officialUsername: 'official-fixture',
             ),
           ),
         );

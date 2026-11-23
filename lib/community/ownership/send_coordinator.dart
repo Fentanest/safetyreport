@@ -275,6 +275,7 @@ abstract final class RoutePolicy {
     'community-ingest-v3/ownership-status': EgressKind.readControl,
     'community-ingest-v3/ownership-support-summary': EgressKind.readControl,
     'community-account/status': EgressKind.readControl,
+    'community-account/binding-check': EgressKind.readControl,
     'community-ingest': EgressKind.v2Raw,
     'community-ingest/manifest': EgressKind.readControl,
     'community-account/policy': EgressKind.accountControl,

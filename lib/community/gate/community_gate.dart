@@ -17,6 +17,7 @@ import '../upload_pause.dart';
 import '../ownership/upload_gate.dart';
 import '../ownership/support_export.dart';
 import 'gate_policy.dart';
+import '../../services/standalone_auth_service.dart';
 import '../../services/app_prefs_keys.dart';
 import '../../services/community_server_link_service.dart';
 import 'dart:async';
@@ -135,6 +136,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _observedAppMode = this.appMode;
     WidgetsBinding.instance.addObserver(this);
     _authPhase = _auth.state.value.phase;
+    _settledAuthPhase = _authPhase;
+    _settledSessionStamp = _auth.state.value.settledSessionStamp;
     _auth.state.addListener(_onAuthChanged);
     CloudAvailability.shared?.addListener(_cloudChanged);
     ClientServerConsent.changed.addListener(_clientRefused);
@@ -309,6 +312,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   late String _observedAppMode;
 
   late CommunityAccountPhase _authPhase;
+  late CommunityAccountPhase _settledAuthPhase;
+  String? _settledSessionStamp;
 
   /// 이 기기에서 카카오 로그인·공유 동의를 방금 마쳤다(2026-09-28): 업로드 연결이 다른 기기에 있으면 이 기기로 가져온다.
   /// 앱 시작·주기 확인만으로는 세우지 않는다(기기끼리 서로 뺏지 않게). PC `community_gate._claim_requested` 와 같은 규칙.
@@ -409,18 +414,26 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   void _onAuthChanged() {
     final currentStore = _storeSlot;
     if (_disposed) return;
-    final phase = _auth.state.value.phase;
+    final authState = _auth.state.value;
+    final phase = authState.phase;
     final was = _authPhase;
     _authPhase = phase;
-    if (phase == was) return;
     // 로그인 진행 중 단계(브라우저 대기·교환·계정 확인)는 기존 세션이 그대로라 건드리지 않는다(설정의 "계정 변경" 중 튕기지 않게).
     final settled =
         phase == CommunityAccountPhase.connected ||
         phase == CommunityAccountPhase.disconnected ||
         phase == CommunityAccountPhase.reauthRequired;
     if (!settled) return;
+    final stamp = authState.settledSessionStamp;
+    final sameSession = phase == _settledAuthPhase &&
+        (_settledSessionStamp == null || stamp == null || stamp == _settledSessionStamp);
+    _settledAuthPhase = phase;
+    _settledSessionStamp = stamp;
+    if (sameSession) return;
+    if (authState.claimDeviceOnConnect == false) _claimRequested = false;
     // 이 기기에서 카카오 로그인을 직접 마쳤다(브라우저·교환·계정 확인 단계를 거쳐 연결됨) — 앱 시작 때 세션 복원과 구분한다.
     if (phase == CommunityAccountPhase.connected &&
+        authState.claimDeviceOnConnect != false &&
         (was == CommunityAccountPhase.awaitingBrowser ||
             was == CommunityAccountPhase.exchanging ||
             was == CommunityAccountPhase.confirmRequired)) {
@@ -433,7 +446,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _changingOfficialAccount = false;
     _hardLocalBlock = null;
     _authGen++;
-    invalidate(phase == CommunityAccountPhase.connected ? 'login' : 'logout');
+    _invalidate(
+      phase == CommunityAccountPhase.connected ? 'login' : 'logout',
+      sharingOnly: isStandalone,
+    );
     // A login while a withdrawal is pending finishes it (the session may have been lost meanwhile).
     if (phase == CommunityAccountPhase.connected && currentStore != null) {
       final store = currentStore;
@@ -512,13 +528,21 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 개인 접근을 로컬 판정으로 갱신한다(네트워크 0). 실패하면 허용하지 않는다.
   Future<bool> refreshPersonal() async {
+    final mode = appMode;
+    final generation = _datasetGeneration?.call();
+    final credentials = StandaloneAuthService.credentialGeneration;
+    bool current() => !_disposed && appMode == mode &&
+        _datasetGeneration?.call() == generation &&
+        StandaloneAuthService.credentialGeneration == credentials;
     try {
       final result = await checkPersonalAccess(
         officialAccountId: () async => _officialAccountId?.call(),
       );
+      if (!current()) return false;
       _personalAllowed = result.allowed;
       _personalStatus = result.status;
     } catch (_) {
+      if (!current()) return false;
       _personalAllowed = false;
     }
     _notifyIfChanged();
@@ -1534,9 +1558,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
-  void invalidate(String reason) {
+  void invalidate(String reason) => _invalidate(reason);
+
+  void _invalidate(String reason, {bool sharingOnly = false}) {
     StatusReadCache.shared.invalidate();
-    _personalAllowed = false;
+    if (!sharingOnly) _personalAllowed = false;
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
       _invalidated = true;
       _setWriterSuperseded(true);

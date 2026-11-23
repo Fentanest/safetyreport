@@ -1,5 +1,6 @@
 import 'package:safetyreport/services/community_server_link_service.dart';
 // 게이트·온보딩 테스트 공용 가짜: 카카오 세션, community-account HTTP, secure storage.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -10,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 
 CommunityAuthConfig testAuthConfig() => CommunityAuthConfig.validate(
@@ -71,6 +73,27 @@ class StubAuthService extends CommunityAuthService {
 
   @override
   Future<String?> getAccessToken() async => tokenResult;
+
+  @override
+  Future<SharingOwnerLogin> prepareSharingOwnerLogin({
+    required String memberId,
+    required bool Function() current,
+    required Future<bool> Function() scopeCurrent,
+    required DirectKakaoOwner localOwner,
+    String? rejectedAccessToken,
+  }) async {
+    if (!current() || !await scopeCurrent()) return SharingOwnerLogin.stale;
+    if (state.value.phase != CommunityAccountPhase.connected) {
+      return SharingOwnerLogin.reauthRequired;
+    }
+    return kakaoId == memberId ? SharingOwnerLogin.reused : SharingOwnerLogin.wrongOwner;
+  }
+
+  @override
+  Future<({String owner, String loginEpoch})?> workLogIdentity() async {
+    if (state.value.phase != CommunityAccountPhase.connected) return null;
+    return (owner: await sessionUserId() ?? 'fixture-user', loginEpoch: 'fixture-epoch');
+  }
 
   /// 로그인한 카카오 회원번호(게이트의 자료 주인 확인·로그아웃 판단용).
   String? kakaoId = '910001';
@@ -146,6 +169,8 @@ class FakeAccountServer {
   /// consent 실패 주입 (F04). 예: {'code':'policy_mismatch',...} → 409.
   Map<String, Object?>? consentThrows;
 
+  FutureOr<http.Response> Function(http.Request)? onBindingCheck;
+
   final requests = <http.Request>[];
   int statusCalls = 0;
   int statusFailures = 0;
@@ -172,6 +197,11 @@ class FakeAccountServer {
   late final MockClient client = MockClient((req) async {
     requests.add(req);
     final path = req.url.path;
+    if (path.endsWith('/binding-check')) {
+      final override = onBindingCheck;
+      if (override != null) return override(req);
+      return http.Response('{"protocol":1,"state":"mine"}', 200);
+    }
     if (path.endsWith('/status')) {
       statusCalls++;
       if (statusFailures > 0) {

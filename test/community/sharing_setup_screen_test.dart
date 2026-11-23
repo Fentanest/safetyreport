@@ -59,6 +59,7 @@ class _FakeGate extends CommunityGate {
   @override
   Future<bool> refreshAfterChange() async {
     refreshCalls++;
+    enter = decision?.canEnter ?? true;
     cannedStatus ??= CommunityAccountStatus.parse(statusJson());
     return true;
   }
@@ -129,8 +130,8 @@ void main() {
     SharingScope.resetForTest();
     SharingStarter.resetForTest();
     SharingScope.install(SharingStatusService());
-    auth = _SessionAuth()..setPhase(CommunityAccountPhase.disconnected);
-    server = FakeAccountServer(status: () => statusJson());
+    auth = _SessionAuth()..kakaoId = '12345'..setPhase(CommunityAccountPhase.disconnected);
+    server = FakeAccountServer(status: () => statusJson(consentState: 'none'));
     dir = await Directory.systemTemp.createTemp('sharing-setup-');
     await databaseFactory.setDatabasesPath(dir.path);
     store = await CommunityStore.open(
@@ -169,6 +170,7 @@ void main() {
     bool useProgressReader = true,
     bool nullStarter = false,
     Object? starterError,
+    GateState? decisionAtStarter,
     ShareUploadProgress Function(ShareUploadScope)? progressFor,
     Future<String?> Function()? dbOwner,
     String? officialUsername,
@@ -194,7 +196,10 @@ void main() {
               ? (scope, {required reason}) async => null
               : useStarter
               ? (scope, {required reason}) async {
-                  if (starterError != null) throw starterError;
+                  if (starterError != null) {
+                    gate.decision = decisionAtStarter;
+                    throw starterError;
+                  }
                   starts.add((scope, reason));
                   return _progress(scope);
                 }
@@ -212,15 +217,6 @@ void main() {
       ),
     );
   }
-
-  test('owner link decisions', () {
-    expect(decideOwnerLink('123', '123'), OwnerLinkDecision.proceed);
-    expect(decideOwnerLink('123', null), OwnerLinkDecision.unverified);
-    expect(decideOwnerLink('123', ''), OwnerLinkDecision.unverified);
-    expect(decideOwnerLink('999', '123'), OwnerLinkDecision.mismatch);
-    expect(decideOwnerLink(null, '123'), OwnerLinkDecision.unknown);
-    expect(decideOwnerLink('', '123'), OwnerLinkDecision.unknown);
-  });
 
   testWidgets('disconnected start shows intro and makes no 206 calls', (
     tester,
@@ -453,8 +449,7 @@ void main() {
       tester,
     ) async {
       auth.setPhase(CommunityAccountPhase.connected);
-      gate.decision = decision;
-      await tester.pumpWidget(app(starterError: error));
+      await tester.pumpWidget(app(starterError: error, decisionAtStarter: decision));
       await _settle(tester);
       await tester.tap(find.byType(CheckboxListTile));
       await _settle(tester);
