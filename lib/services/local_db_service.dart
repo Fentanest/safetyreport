@@ -276,6 +276,7 @@ class LocalDbService {
   static Future<T> _withFileExclusive<T>(
     Future<T> Function() body, {
     bool refuseIfBusy = false,
+    bool recoverOwnerChange = true,
   }) async {
     if (refuseIfBusy && (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
       throw const OwnerChangeRejected(OwnerChangeFailure.busy);
@@ -293,7 +294,7 @@ class LocalDbService {
         path,
         () => runZoned(() async {
           try {
-            await LocalOwnerChange._recover(path);
+            if (recoverOwnerChange) await LocalOwnerChange._recover(path);
             return await body();
           } finally {
             await closeDb();

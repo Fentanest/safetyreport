@@ -467,6 +467,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         } catch (_) {}
       }());
     }
+    // The sharing screen checks the binding and drives the fresh check after
+    // consent. Let it finish before attempting an ordinary writer registration.
+    if (isStandalone && authState.claimDeviceOnConnect == false) return;
     // 진행 중인 확인이 있으면(이전 세션) 그것이 끝난 뒤 새 세션으로 다시 확인한다 — refreshNow 는 진행 중이면 같은 결과를 돌려준다.
     final pending = _inFlight;
     if (pending != null) {

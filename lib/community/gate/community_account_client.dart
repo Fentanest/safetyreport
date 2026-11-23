@@ -6,6 +6,7 @@ import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
 import 'dart:async';
 import 'dart:io' show IOException;
+import 'dart:math' show max;
 import '../cloud_availability.dart' show retryAfter;
 import '../v3/client.dart' show V3Failure;
 import '../ownership/egress_http.dart';
@@ -444,6 +445,8 @@ class CommunityAccountClient {
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),
         res.headers,
+        bindingRateLimited:
+            route == 'community-account/binding-check' && res.statusCode == 429,
       );
     } on TimeoutException {
       throw const CommunityAccountError(
@@ -468,11 +471,21 @@ class CommunityAccountClient {
   /// 응답 분류는 서버·auth 와 같은 규칙(client-rules §2, [classifyAccountResponse]).
   Map<String, Object?> _decode(
     int statusCode,
-    String body, [
-    Map<String, String> headers = const {},
-  ]) {
+    String body,
+    Map<String, String> headers, {
+    required bool bindingRateLimited,
+  }) {
     final result = classifyAccountResponse(statusCode, body, headers);
     if (result.success) return result.data!;
+    double? headerWait;
+    if (bindingRateLimited) {
+      for (final entry in headers.entries) {
+        if (entry.key.toLowerCase() == 'retry-after') {
+          headerWait = retryAfter(entry.value, DateTime.now());
+          break;
+        }
+      }
+    }
     throw CommunityAccountError(
       code: result.code!,
       message: statusCode == 401 && result.code == 'server_error'
@@ -481,7 +494,9 @@ class CommunityAccountClient {
       httpStatus: statusCode,
       extra: result.extra,
       transient: result.transient,
-      retryAfterSeconds: result.retryAfterSeconds,
+      retryAfterSeconds: headerWait == null
+          ? result.retryAfterSeconds
+          : max(headerWait, result.retryAfterSeconds ?? 0),
     );
   }
 }

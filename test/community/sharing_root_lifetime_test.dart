@@ -169,15 +169,17 @@ void main() {
             CommunityLinkOutcome.confirmRequired,
           );
           expect(await auth.sessionKakaoId(), isNull);
-          if (resumeFirst)
+          if (resumeFirst) {
             gate.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          }
           if (commit) {
             expect(await auth.confirmCandidate(), isTrue);
           } else {
             await auth.cancelCandidate();
           }
-          if (!resumeFirst)
+          if (!resumeFirst) {
             gate.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          }
         });
         await _advance(tester);
         expect(candidateLogouts, commit ? 0 : 1);

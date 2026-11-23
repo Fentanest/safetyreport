@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/report/setup_progress_reporter.dart';
+import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
@@ -94,6 +95,9 @@ class _SetupScreenState extends State<SetupScreen> {
       AppMode.server => _Step.serverConfig,
       AppMode.standalone || null => _Step.standaloneConfig,
     };
+    if (widget.accountRecovery && _step == _Step.standaloneConfig) {
+      unawaited(_loadInterruptedOwnerChange());
+    }
     final carried = widget.credentials;
     if (widget.onModeSelected == null &&
         widget.initialMode == AppMode.standalone &&
@@ -148,6 +152,92 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 로그인 뒤 대기 DB 가져오기 중(버튼 문구용).
   bool _importing = false;
   String? _errorMessage;
+
+  InterruptedOwnerChange? _interruptedOwnerChange;
+  bool _interruptedOfficialReady = false;
+  String? _interruptedError;
+
+  Future<InterruptedOwnerChange?> _readInterruptedOwnerChange() async {
+    if (!widget.accountRecovery || SetupScreen.ownerCheckOverride != null) return null;
+    return LocalOwnerChange.interruptedChange();
+  }
+
+  Future<void> _loadInterruptedOwnerChange() async {
+    try {
+      final change = await _readInterruptedOwnerChange();
+      if (!mounted || change == null) return;
+      final ready = await LocalOwnerChange.canConfirmInterruptedOwner(change);
+      if (!mounted || _loading) return;
+      setState(() {
+        _interruptedOwnerChange = change;
+        _interruptedOfficialReady = ready;
+        _errorMessage = null;
+      });
+    } catch (_) {
+      // The login action repeats the real recovery read and surfaces a
+      // failure before it applies any settings.
+    }
+  }
+
+  Future<void> _resumeOwnerChange(InterruptedOwnerChange change) async {
+    if (!mounted) return;
+    final identity = _ownerIdentity;
+    if (identity is! DirectKakaoOwner) {
+      setState(() => _interruptedError = '자료 주인을 확인하지 못했어요. 다시 시도해 주세요.');
+      return;
+    }
+    final route = ModalRoute.of(context);
+    bool current() => mounted && identical(_interruptedOwnerChange, change) &&
+        route?.isActive != false;
+    try {
+      final result = await identity.verify(
+        interaction: localOwnerInteraction(context),
+        current: current,
+      );
+      if (!current()) return;
+      switch (result) {
+        case LocalOwnerVerified():
+          await LocalOwnerChange.resumeInterruptedChange(
+            change: change,
+            localOwner: identity,
+            confirmation: result,
+            screenCurrent: current,
+          );
+          if (!mounted || !current()) return;
+          final gate = context.read<CommunityGate?>();
+          setState(() {
+            _interruptedOwnerChange = null;
+            _interruptedError = null;
+          });
+          await gate?.refreshNow();
+        case LocalOwnerCancelled():
+          setState(() => _interruptedError = '카카오 로그인을 취소했어요.');
+        case LocalOwnerFailure(:final kind):
+          setState(() => _interruptedError = reportOwnerFailure(kind));
+      }
+    } on OwnerChangeRejected catch (error) {
+      if (!current()) return;
+      setState(() => _interruptedError = error.failure == OwnerChangeFailure.wrongAccount
+          ? '변경할 때 확인한 카카오 계정과 달라요. 자료 주인 계정으로 다시 로그인해 주세요.'
+          : error.toString());
+    } catch (_) {
+      if (current()) setState(() => _interruptedError = '자료 주인 변경을 마치지 못했어요. 다시 확인해 주세요.');
+    }
+  }
+
+  Future<void> _startInterruptedOwnerConfirmation() async {
+    final change = _interruptedOwnerChange;
+    if (_loading || change == null) return;
+    setState(() {
+      _loading = true;
+      _interruptedError = null;
+    });
+    try {
+      await _resumeOwnerChange(change);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
   bool _isPlayReviewDemoLogin(
     String username,
@@ -289,7 +379,8 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     // 새 설치에서도 심사용 demo/demo 입력은 카카오 없이 판별한다.
     // 실제 로그인·DB 가져오기는 기존 게이트와 권한 안내를 통과한 뒤 실행한다.
-    if (username.isEmpty || password.isEmpty || phoneNumber.isEmpty) {
+    if (username.isEmpty || password.isEmpty ||
+        (phoneNumber.isEmpty && _interruptedOwnerChange == null)) {
       setState(() => _errorMessage = '아이디, 비밀번호, 휴대폰번호를 모두 입력해주세요.');
       return;
     }
@@ -319,6 +410,28 @@ class _SetupScreenState extends State<SetupScreen> {
       _errorMessage = null;
     });
     try {
+      final interrupted = await _readInterruptedOwnerChange();
+      if (!mounted) return;
+      if (interrupted != null) {
+        if (!interrupted.matchesOfficial(username)) {
+          setState(() {
+            _interruptedOwnerChange = interrupted;
+            _interruptedError = '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인해 주세요.';
+          });
+          return;
+        }
+        await LocalOwnerChange.requireInterruptedOwnerConfirmation(interrupted);
+        if (!mounted) return;
+        await _doOfficialLogin(username, password);
+        if (!mounted) return;
+        setState(() {
+          _interruptedOwnerChange = interrupted;
+          _interruptedOfficialReady = true;
+          _interruptedError = null;
+        });
+        await _resumeOwnerChange(interrupted);
+        return;
+      }
       await _doOfficialLogin(username, password);
       if (!mounted) return;
       await _proceedAfterOfficialLogin(username, password, rawPhone);
@@ -950,6 +1063,30 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
+  Widget _buildInterruptedOwnerChange() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Text('자료 주인 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
+      const SizedBox(height: 8),
+      Text(_interruptedOfficialReady
+          ? '변경을 마치려면 자료 주인 카카오 계정을 확인해 주세요.'
+          : '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인한 뒤 자료 주인 계정을 확인해 주세요.'),
+      if (_interruptedError case final message?) ...[
+        const SizedBox(height: 8),
+        Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      ],
+      if (_interruptedOfficialReady) ...[
+        const SizedBox(height: 12),
+        FilledButton(
+          key: const Key('resumeInterruptedOwnerChange'),
+          onPressed: _loading ? null : _startInterruptedOwnerConfirmation,
+          child: Text(_interruptedError == null ? '자료 주인 확인' : '로그인 방법 선택'),
+        ),
+      ],
+      const SizedBox(height: 20),
+    ],
+  );
+
   Widget _buildStandaloneConfig() {
     return SingleChildScrollView(
       key: const ValueKey('standaloneConfig'),
@@ -1004,7 +1141,9 @@ class _SetupScreenState extends State<SetupScreen> {
             style: TextStyle(color: context.sr.textSecondary, height: 1.5),
           ),
           const SizedBox(height: 28),
-          if (widget.accountRecovery)
+          if (_interruptedOwnerChange != null)
+            _buildInterruptedOwnerChange()
+          else if (widget.accountRecovery)
             CommunityCandidateConfirmation(
               service: CommunityAuthService.instance,
             ),

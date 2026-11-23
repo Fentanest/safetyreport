@@ -351,6 +351,23 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     }
   }
 
+  /// Accept only an explicit confirmation issued by this direct login owner.
+  /// The committed DB recovery validates the physical marker under its lease.
+  Future<bool> withRecoveryConfirmation(
+    LocalOwnerVerified result,
+    Future<void> Function() action,
+  ) async {
+    if (result is! _ConfirmedOwner ||
+        !identical(result.issuer, this) ||
+        !await result.candidate.isCurrent()) {
+      return false;
+    }
+    return withChangeCandidate(result.candidate, () async {
+      await action();
+      return true;
+    });
+  }
+
   Future<void> prepareOwnerChange(
     String operation,
     KakaoOwnerCandidate candidate,

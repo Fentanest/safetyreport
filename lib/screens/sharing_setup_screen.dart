@@ -137,6 +137,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   bool _ownerVerificationNeeded = false;
   bool _retryBinding = false;
   bool _retryRecoveryLogin = false;
+  bool _retryLoginMethod = false;
   DateTime? _bindingRetryAt;
   _SharingLocalScope? _approvedScope;
   ({String owner, String loginEpoch})? _approvedSession;
@@ -264,6 +265,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
   bool get _bindingWaiting => _bindingRetryAt?.isAfter(DateTime.now()) ?? false;
 
+  void _showOwnerLoginFailure(String message) {
+    setState(() {
+      _error = message;
+      _retryLoginMethod = true;
+    });
+  }
+
   void _showBindingError(CommunityAccountError error) {
     if (!mounted) return;
     if (error.httpStatus == 429 || error.code == 'rate_limited') {
@@ -288,10 +296,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     if (!mounted || flow != _flowId) return false;
     switch (result) {
       case LocalOwnerCancelled():
-        setState(() => _error = '카카오 로그인을 취소했어요.');
+        _showOwnerLoginFailure('카카오 로그인을 취소했어요.');
         return false;
       case LocalOwnerFailure(:final kind):
-        setState(() => _error = reportOwnerFailure(kind));
+        _showOwnerLoginFailure(reportOwnerFailure(kind));
         return false;
       case LocalOwnerVerified(:final memberId):
         if (scope.member != null && memberId != scope.member) {
@@ -338,6 +346,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _ownerChange = null;
       _retryBinding = false;
       _retryRecoveryLogin = false;
+      _retryLoginMethod = false;
       _approvedScope = null;
       _checkedCandidate = null;
       _policy = null;
@@ -380,7 +389,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         case SharingOwnerLogin.wrongOwner:
           setState(() => _error = _localOwnerMismatch);
         case SharingOwnerLogin.rejected:
-          setState(() => _error = '카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+          setState(() => _ownerReauthRequired = true);
+          _showOwnerLoginFailure('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
         case SharingOwnerLogin.stale:
           break;
       }
@@ -499,6 +509,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _busy = true;
       _error = null;
       _retryRecoveryLogin = true;
+      _retryLoginMethod = false;
     });
     try {
       final direct = await _localOwner.authenticateCandidate(
@@ -508,7 +519,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       );
       if (!current()) return;
       if (direct == null) {
-        setState(() => _error = '카카오 로그인을 취소했어요.');
+        _showOwnerLoginFailure('카카오 로그인을 취소했어요.');
         return;
       }
       final recovery = await _auth.prepareSharingRecovery(
@@ -518,7 +529,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       );
       if (!current()) return;
       if (recovery == null) {
-        setState(() => _error = '카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+        _showOwnerLoginFailure('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
         return;
       }
       final review = await LocalOwnerChange.review(
@@ -584,7 +595,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         });
       }
     } on LocalOwnerFailure catch (error) {
-      if (current()) setState(() => _error = reportOwnerFailure(error.kind));
+      if (current()) _showOwnerLoginFailure(reportOwnerFailure(error.kind));
     } on SharingKakaoIdentityMismatch {
       if (current()) setState(() => _error = _localOwnerMismatch);
     } on CommunityAccountError catch (error) {
@@ -663,7 +674,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       const SizedBox(height: 12),
       FilledButton(
         key: const Key('sharingRecoveryConfirm'),
-        onPressed: _starting ? null : _saveConsentAndStart,
+        onPressed: _busy || _starting ? null : _saveConsentAndStart,
         child: Text(_starting ? '시작하는 중...' : '확인'),
       ),
     ],
@@ -742,8 +753,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         ],
       ),
     );
-    if (selected != true || generation != gate.generation ||
-        !await _bindingCurrent() || !mounted || flow != _flowId) {
+    if (selected != true || !await _bindingCurrent() ||
+        generation != gate.generation || !mounted || flow != _flowId) {
       return false;
     }
     final taken = await gate.requestTakeover();
@@ -1179,7 +1190,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                 ? '자료 주인 계정으로 공유를 준비하고 있어요.'
                 : _retryBinding
                 ? '연결 정보 확인'
-                : _ownerVerificationNeeded
+                : _ownerVerificationNeeded || _retryLoginMethod
                 ? '로그인 방법 선택'
                 : _ownerReauthRequired
                 ? '다시 로그인'
@@ -1211,6 +1222,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           onPressed: _busy ? null : recheck ? _startLogin : _startOwnerRecovery,
           child: Text(recheck
               ? '연결 정보 확인'
+              : _retryLoginMethod ? '로그인 방법 선택'
               : _retryRecoveryLogin ? '다시 로그인' : '연결한 계정으로 로그인'),
         ),
         TextButton(
@@ -1270,7 +1282,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 12),
         CheckboxListTile(
           value: _consentChecked,
-          onChanged: _starting
+          onChanged: _busy || _starting
               ? null
               : (v) => setState(() => _consentChecked = v ?? false),
           title: const Text(
@@ -1283,7 +1295,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 12),
         FilledButton(
           key: const Key('sharingSetupConsent'),
-          onPressed: (_consentChecked && !_starting && _policy != null)
+          onPressed: (_consentChecked && !_busy && !_starting && _policy != null)
               ? _saveConsentAndStart
               : null,
           child: Text(_starting ? '공유를 시작하는 중...' : '최종 동의하고 공유 시작'),

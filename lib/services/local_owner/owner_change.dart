@@ -102,6 +102,16 @@ final class OwnerChangeReview {
   LocalOwnerAccount get account => _candidate.account;
 }
 
+/// Opaque recovery evidence whose current file and marker must be rechecked.
+final class InterruptedOwnerChange {
+  const InterruptedOwnerChange._(this._path, this._record);
+  final String _path;
+  final _OwnerChangeRecord _record;
+
+  bool matchesOfficial(String username) =>
+      datasetKeyForOfficialId(username) == _record.official.datasetKey;
+}
+
 enum OwnerChangeCheckpoint {
   journal,
   credentialPrepared,
@@ -584,6 +594,205 @@ abstract final class LocalOwnerChange {
     }
   }
 
+  static Future<_OwnerChangeRecord> _readRecord(String path) async =>
+      _OwnerChangeRecord.parse(
+        jsonDecode(utf8.decode(await DatabaseFiles.readBytes(_journal(path)))),
+      );
+
+  static Future<bool> _hasCommittedOwner(
+    DatabaseExecutor db,
+    _OwnerChangeRecord record,
+  ) async {
+    final member = await _OfficialAccountChange._readMeta(
+      db,
+      LocalDbService.kakaoMemberMetaKey,
+    );
+    final marker = await _OfficialAccountChange._readMeta(db, _marker);
+    return member == record.to &&
+        (marker == record.operation || (marker == null && record.settled));
+  }
+
+  static Future<void> _requireRecoveryData(
+    String path,
+    _OwnerChangeRecord record,
+  ) async {
+    final communityPath = join(dirname(path), communityStoreFileName);
+    final currentPath = await LocalDbService.getDbPath();
+    if ((await DatabaseStorage.resolve(currentPath)).path !=
+            (await DatabaseStorage.resolve(path)).path ||
+        await DatabaseFiles.identity(File(path)) != record.identity ||
+        await DatabaseFiles.identity(File(communityPath)) !=
+            record.communityIdentity) {
+      _reject(OwnerChangeFailure.scopeChanged);
+    }
+    final community = await openAppDatabase(
+      communityPath,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      final rows = await community.query(
+        'meta',
+        columns: ['key', 'value'],
+        where: 'key IN (?,?,?)',
+        whereArgs: ['local_dataset_id', 'db_incarnation', 'work_generation'],
+      );
+      final values = {
+        for (final row in rows) row['key']: row['value'] as String?,
+      };
+      final scope = (
+        dataset: values['local_dataset_id'],
+        incarnation: values['db_incarnation'],
+        generation: values['work_generation'],
+      );
+      if (scope != record.community) _reject(OwnerChangeFailure.scopeChanged);
+    } finally {
+      await community.close();
+    }
+  }
+
+  /// A recovery screen can inspect the committed marker without publishing a
+  /// DB handle or guessing the owner when the official session scope has moved.
+  static Future<InterruptedOwnerChange?> interruptedChange() async {
+    final path = await LocalDbService.getDbPath();
+    if (!await _journal(path).exists() || !await File(path).exists()) {
+      return null;
+    }
+    if (await _hasExchange(path)) return null;
+    return DatabaseStorage.readActivity(path, () async {
+      if (!await _journal(path).exists()) return null;
+      final record = await _readRecord(path);
+      final db = await openAppDatabase(
+        path,
+        readOnly: true,
+        singleInstance: false,
+      );
+      try {
+        if (!await _hasCommittedOwner(db, record)) return null;
+      } finally {
+        await db.close();
+      }
+      await _requireRecoveryData(path, record);
+      if (!record.needsConfirmation && await _recoveryOfficialMatches(record)) {
+        return null;
+      }
+      return InterruptedOwnerChange._(path, record);
+    });
+  }
+
+  static Future<bool> _recoveryOfficialMatches(
+    _OwnerChangeRecord record,
+  ) async {
+    try {
+      return await _official(recovery: true) == record.official;
+    } on OwnerChangeRejected {
+      return false;
+    }
+  }
+
+  static Future<T> _withInterruptedFile<T>(
+    InterruptedOwnerChange change,
+    Future<T> Function(Database db, _OwnerChangeRecord record) action,
+  ) async {
+    try {
+      return await LocalDbService._withFileExclusive(
+        () async {
+          final path = change._path;
+          if (await _hasExchange(path)) _reject(OwnerChangeFailure.busy);
+          await DatabaseStorage.requireClosedExchange(path);
+          final record = await _readRecord(path);
+          if (!record.sameCheckpoint(change._record)) {
+            _reject(OwnerChangeFailure.scopeChanged);
+          }
+          await _requireRecoveryData(path, record);
+          final db = await openAppDatabase(path, singleInstance: false);
+          try {
+            if (!await _hasCommittedOwner(db, record)) {
+              _reject(OwnerChangeFailure.scopeChanged);
+            }
+            return await action(db, record);
+          } finally {
+            await db.close();
+          }
+        },
+        refuseIfBusy: true,
+        recoverOwnerChange: false,
+      );
+    } on DatabaseStorageBusy {
+      _reject(OwnerChangeFailure.busy);
+    }
+  }
+
+  /// Keep the committed marker protected through a separate official login.
+  static Future<void> requireInterruptedOwnerConfirmation(
+    InterruptedOwnerChange change,
+  ) => _withInterruptedFile(
+    change,
+    (_, record) => _markConfirmationNeeded(change._path, record),
+  );
+
+  static Future<void> _markConfirmationNeeded(
+    String path,
+    _OwnerChangeRecord record,
+  ) async {
+    if (record.needsConfirmation) return;
+    final waiting = record.withOfficial(
+      record.official,
+      needsConfirmation: true,
+    );
+    await DatabaseFiles.writeJournal(
+      _journal(path),
+      waiting.toJson(settled: waiting.settled),
+    );
+  }
+
+  static Future<bool> canConfirmInterruptedOwner(
+    InterruptedOwnerChange change,
+  ) async {
+    try {
+      final actual = await _official();
+      return actual.datasetKey == change._record.official.datasetKey;
+    } on OwnerChangeRejected {
+      return false;
+    }
+  }
+
+  /// Resume an already committed owner after an explicit fresh direct
+  /// confirmation and, if needed, login to the original official account.
+  static Future<void> resumeInterruptedChange({
+    required InterruptedOwnerChange change,
+    required DirectKakaoOwner localOwner,
+    required LocalOwnerVerified confirmation,
+    required bool Function() screenCurrent,
+  }) async {
+    if (confirmation.memberId != change._record.to) {
+      _reject(OwnerChangeFailure.wrongAccount);
+    }
+    _requireIdle();
+    if (!screenCurrent()) _reject(OwnerChangeFailure.scopeChanged);
+    final official = await _official();
+    if (official.datasetKey != change._record.official.datasetKey) {
+      _reject(OwnerChangeFailure.scopeChanged);
+    }
+    final accepted = await localOwner.withRecoveryConfirmation(
+      confirmation,
+      () => _withInterruptedFile(change, (db, record) async {
+        if (await _official() != official || !screenCurrent()) {
+          _reject(OwnerChangeFailure.scopeChanged);
+        }
+        await db.execute('PRAGMA synchronous=FULL');
+        final rebased = record.withOfficial(official);
+        await DatabaseFiles.writeJournal(
+          _journal(change._path),
+          rebased.toJson(settled: rebased.settled),
+        );
+        await _finish(change._path, db, rebased, localOwner);
+      }),
+    );
+    if (!accepted) _reject(OwnerChangeFailure.scopeChanged);
+    LocalDbService.invalidateCaches();
+  }
+
   /// Called under the existing physical file exchange lease before ordinary
   /// UI, worker, export or restore access. Recovery reads no server.
   static Future<void> _recover(String path) async {
@@ -601,32 +810,13 @@ abstract final class LocalOwnerChange {
         await DatabaseFiles.remove(_temporary(path));
         return;
       }
-      final record = _OwnerChangeRecord.parse(
-        jsonDecode(utf8.decode(await DatabaseFiles.readBytes(journal))),
-      );
-      final communityPath = join(dirname(path), communityStoreFileName);
-      if (await LocalDbService.getDbPath() != path ||
-          await _official(recovery: true) != record.official ||
-          await DatabaseFiles.identity(File(path)) != record.identity ||
-          await DatabaseFiles.identity(File(communityPath)) !=
-              record.communityIdentity) {
+      final record = await _readRecord(path);
+      await _requireRecoveryData(path, record);
+      if (record.needsConfirmation || !await _recoveryOfficialMatches(record)) {
+        if (await _hasCommittedOwner(db, record)) {
+          await _markConfirmationNeeded(path, record);
+        }
         _reject(OwnerChangeFailure.scopeChanged);
-      }
-      final community = await openAppDatabase(
-        communityPath,
-        readOnly: true,
-        singleInstance: false,
-      );
-      try {
-        final store = CommunityStore.attached(community);
-        final scope = (
-          dataset: await store.meta('local_dataset_id'),
-          incarnation: await store.meta('db_incarnation'),
-          generation: await store.meta('work_generation'),
-        );
-        if (scope != record.community) _reject(OwnerChangeFailure.scopeChanged);
-      } finally {
-        await community.close();
       }
 
       final local = DirectKakaoOwner.instance;
@@ -751,15 +941,39 @@ final class _OwnerChangeRecord {
     this.communityIdentity,
     this.community, {
     this.settled = false,
+    this.needsConfirmation = false,
   });
   final String operation, identity, from, to, reference, communityIdentity;
   final _OfficialOwnerScope official;
   final _AcceptedOwnerScope accepted;
   final _CommunityOwnerScope community;
-  final bool settled;
+  final bool settled, needsConfirmation;
+
+  bool sameCheckpoint(_OwnerChangeRecord other) => mapEquals(
+    toJson(settled: settled)..remove('needs_confirmation'),
+    other.toJson(settled: other.settled)..remove('needs_confirmation'),
+  );
+
+  _OwnerChangeRecord withOfficial(
+    _OfficialOwnerScope value, {
+    bool needsConfirmation = false,
+  }) => _OwnerChangeRecord(
+    operation,
+    value,
+    identity,
+    from,
+    to,
+    accepted,
+    reference,
+    communityIdentity,
+    community,
+    settled: settled,
+    needsConfirmation: needsConfirmation,
+  );
 
   Map<String, Object?> toJson({bool settled = false}) => {
     'version': 1,
+    if (needsConfirmation) 'needs_confirmation': true,
     'settled': settled,
     'operation': operation,
     'official': official.datasetKey,
@@ -779,6 +993,11 @@ final class _OwnerChangeRecord {
   };
 
   static _OwnerChangeRecord parse(Object? value) {
+    final waiting = value is Map ? value['needs_confirmation'] : null;
+    if (waiting != null && waiting is! bool) {
+      LocalOwnerChange._reject(OwnerChangeFailure.unavailable);
+    }
+
     if (value
         case {
           'version': 1,
@@ -820,6 +1039,7 @@ final class _OwnerChangeRecord {
         communityFile,
         (dataset: dataset, incarnation: incarnation, generation: generation),
         settled: settled,
+        needsConfirmation: waiting == true,
       );
     }
     LocalOwnerChange._reject(OwnerChangeFailure.unavailable);

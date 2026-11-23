@@ -330,8 +330,43 @@ void main() {
     expect(await local.currentKakaoId(), _a);
     expect(File('$personalPath.owner-change.json').existsSync(), isTrue);
     await prefs.setInt('native_config_generation', 7);
+    await expectLater(
+      LocalDbService.dbOwner(),
+      rejects(OwnerChangeFailure.scopeChanged),
+    );
+    final change = (await LocalOwnerChange.interruptedChange())!;
+    final journal = File('$personalPath.owner-change.json');
+    final prior = await journal.readAsString();
+    final wrong = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(),
+      nativeAppKey: 'fixture-key',
+    );
+    final confirmedA =
+        await wrong.verify(interaction: acceptTestOwner, current: () => true)
+            as LocalOwnerVerified;
+    await expectLater(
+      LocalOwnerChange.resumeInterruptedChange(
+        change: change,
+        localOwner: wrong,
+        confirmation: confirmedA,
+        screenCurrent: () => true,
+      ),
+      rejects(OwnerChangeFailure.wrongAccount),
+    );
+    expect(await local.currentKakaoId(), _a);
+    expect(await journal.readAsString(), prior);
+    final confirmedB =
+        await local.verify(interaction: acceptTestOwner, current: () => true)
+            as LocalOwnerVerified;
+    await LocalOwnerChange.resumeInterruptedChange(
+      change: change,
+      localOwner: local,
+      confirmation: confirmedB,
+      screenCurrent: () => true,
+    );
     expect(await LocalDbService.dbOwner(), _b);
     expect(await local.currentKakaoId(), _b);
+    expect(await LocalOwnerChange.interruptedChange(), isNull);
   });
 
   test(
@@ -725,8 +760,10 @@ void main() {
           'demo mode',
           OwnerChangeFailure.scopeChanged,
           () async {
-            await LocalDbService.exportBackup('${dir.path}/${LocalDbService.demoDbFileName}');
-        final prefs = await SharedPreferences.getInstance();
+            await LocalDbService.exportBackup(
+              '${dir.path}/${LocalDbService.demoDbFileName}',
+            );
+            final prefs = await SharedPreferences.getInstance();
             await prefs.setBool(AppPrefsKeys.standaloneDemoMode, true);
           },
         ),

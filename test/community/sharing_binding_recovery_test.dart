@@ -3,15 +3,17 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
+import 'package:safetyreport/screens/setup_screen.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -47,8 +49,12 @@ Future<void> _until(WidgetTester tester, Finder finder) async {
     await tester.pump(const Duration(milliseconds: 60));
   }
   expect(
-    finder, findsOneWidget,
-    reason: tester.widgetList<Text>(find.byType(Text)).map((text) => text.data).join(' / '),
+    finder,
+    findsOneWidget,
+    reason: tester
+        .widgetList<Text>(find.byType(Text))
+        .map((text) => text.data)
+        .join(' / '),
   );
 }
 
@@ -56,7 +62,28 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   await _until(tester, finder);
   await tester.ensureVisible(finder);
   await tester.pump(const Duration(milliseconds: 350));
-  await tester.tap(finder);
+  bool enabled() {
+    if (finder.hitTestable().evaluate().isEmpty) return false;
+    final widget = tester.widget(finder);
+    if (widget is CheckboxListTile) return widget.onChanged != null;
+    if (widget is ButtonStyleButton) return widget.onPressed != null;
+    final parent = find.ancestor(
+      of: finder,
+      matching: find.byWidgetPredicate((widget) => widget is ButtonStyleButton),
+    );
+    return parent.evaluate().isEmpty ||
+        tester.widget<ButtonStyleButton>(parent.first).onPressed != null;
+  }
+
+  final elapsed = Stopwatch()..start();
+  while (!enabled() && elapsed.elapsed < const Duration(seconds: 10)) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  expect(enabled(), true, reason: 'button is ready for a real tap');
+  await tester.tap(finder.hitTestable());
   await tester.pump();
 }
 
@@ -120,17 +147,23 @@ void main() {
     retired = [];
     starts = [];
 
-    Map<String, Object?> status() => statusJson(
-      fingerprint: sha256
-          .convert(
-            utf8.encode('sr-community-account|v1|fixture-${backend.memberId}'),
+    Map<String, Object?> status() =>
+        statusJson(
+            fingerprint: sha256
+                .convert(
+                  utf8.encode(
+                    'sr-community-account|v1|fixture-${backend.memberId}',
+                  ),
+                )
+                .toString()
+                .substring(0, 32),
+            consentState: useExistingConsent || server.count('/consent') > 0
+                ? 'active'
+                : 'none',
           )
-          .toString()
-          .substring(0, 32),
-      consentState: useExistingConsent || server.count('/consent') > 0
-          ? 'active'
-          : 'none',
-    );
+          ..['connection'] = server.registerTakeovers.contains(true)
+              ? {'status': 'active', 'bound_to_current_session': true}
+              : null;
 
     server = FakeAccountServer(status: status);
     server.onBindingCheck = (request) {
@@ -154,8 +187,9 @@ void main() {
       }
       expect(body.length, 2);
       if (malformed) return _json({'protocol': 1});
-      if (bearer?.endsWith(_b) == true)
+      if (bearer?.endsWith(_b) == true) {
         return _json({'protocol': 1, 'state': 'mine'});
+      }
       return _json({
         'protocol': 1,
         'state': 'other',
@@ -327,6 +361,38 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('a late registration collision rereads the binding and keeps B', (
+    tester,
+  ) async {
+    useExistingConsent = true;
+    server.registerThrows = {'code': 'official_account_taken'};
+    final initialCheck = server.onBindingCheck!;
+    server.onBindingCheck = (request) {
+      if (server.count('/connections') != 0) {
+        expect(request.headers['authorization'], endsWith(_b));
+        expect((jsonDecode(request.body) as Map).length, 2);
+        return _json({'protocol': 1, 'state': 'account_bound_elsewhere'});
+      }
+      return initialCheck(request);
+    };
+    await begin(tester);
+    await chooseB(tester);
+    await _tap(tester, find.text('자료 주인 변경'));
+    await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
+    await _until(
+      tester,
+      find.text('연결된 안전신문고 계정과 달라요. 연결해 둔 계정으로 로그인하거나 계정 변경을 마쳐 주세요.'),
+    );
+    expect(find.text('연결 정보 확인'), findsOneWidget);
+    expect(server.count('/binding-check'), 4);
+    expect(server.registerTakeovers, [false]);
+    expect(server.count('/consent'), 0);
+    expect(starts, isEmpty);
+    expect(await tester.runAsync(LocalDbService.dbOwner), _b);
+    expect(await local.currentKakaoId(), _b);
+    await unmount(tester);
+  });
+
   testWidgets(
     'wrong bound account is distinct from a local identity mismatch',
     (tester) async {
@@ -435,6 +501,121 @@ void main() {
   });
 
   testWidgets(
+    'interrupted change asks for the original official login and a matching Kakao confirmation',
+    (tester) async {
+      LocalOwnerChange.afterCheckpoint = (point) async {
+        if (point != OwnerChangeCheckpoint.sqlCommitted) return;
+        await const FlutterSecureStorage().delete(
+          key: StandaloneAuthService.sessionStorageKey,
+        );
+        throw const FileSystemException('fixture interrupted');
+      };
+      addTearDown(() => LocalOwnerChange.afterCheckpoint = null);
+      await begin(tester);
+      await chooseB(tester);
+      await _tap(tester, find.text('자료 주인 변경'));
+      await _until(tester, find.text('자료 주인 변경을 확인하지 못했어요. 다시 시도해 주세요.'));
+      await unmount(tester);
+      LocalOwnerChange.afterCheckpoint = null;
+
+      await tester.runAsync(() async {
+        await expectLater(
+          LocalDbService.dbOwner(),
+          throwsA(isA<OwnerChangeRejected>()),
+        );
+      });
+      expect(await local.currentKakaoId(), _a);
+
+      var officialLogins = 0;
+      SetupScreen.standaloneLoginOverride = (username, _) async {
+        officialLogins++;
+        expect(username, _official);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          AppPrefsKeys.officialSessionEpoch,
+          'new-fixture-epoch',
+        );
+        await const FlutterSecureStorage().write(
+          key: StandaloneAuthService.sessionStorageKey,
+          value: const OfficialSession(
+            token: 'fixture-token',
+            username: _official,
+            epoch: 'new-fixture-epoch',
+            cookies: {'JSESSIONID': 'fixture-value'},
+          ).encode(),
+        );
+      };
+      addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SetupScreen(
+            initialMode: AppMode.standalone,
+            accountRecovery: true,
+            localOwnerIdentity: local,
+          ),
+        ),
+      );
+      await _until(
+        tester,
+        find.text('자료 주인 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, '아이디'),
+        'another-fixture',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, '비밀번호'),
+        'fixture-password',
+      );
+      await _tap(tester, find.widgetWithText(FilledButton, '로그인'));
+      await _until(tester, find.text('이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인해 주세요.'));
+      expect(officialLogins, 0);
+
+      backend.memberId = int.parse(_a);
+      await tester.enterText(find.widgetWithText(TextField, '아이디'), _official);
+      await _tap(tester, find.widgetWithText(FilledButton, '로그인'));
+      await _tap(tester, find.text('카카오계정 직접 입력'));
+      await _tap(tester, find.text('이 계정을 자료 주인으로 사용'));
+      await _until(
+        tester,
+        find.text('변경할 때 확인한 카카오 계정과 달라요. 자료 주인 계정으로 다시 로그인해 주세요.'),
+      );
+      expect(officialLogins, 1);
+      expect(await local.currentKakaoId(), _a);
+      expect(
+        await tester.runAsync(LocalOwnerChange.interruptedChange),
+        isNotNull,
+      );
+
+      backend.memberId = int.parse(_b);
+      await _tap(tester, find.byKey(const Key('resumeInterruptedOwnerChange')));
+      await _tap(tester, find.text('카카오계정 직접 입력'));
+      await _tap(tester, find.text('이 계정을 자료 주인으로 사용'));
+      final elapsed = Stopwatch()..start();
+      while (find
+              .byKey(const Key('resumeInterruptedOwnerChange'))
+              .evaluate()
+              .isNotEmpty &&
+          elapsed.elapsed < const Duration(seconds: 10)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      expect(
+        find.byKey(const Key('resumeInterruptedOwnerChange')),
+        findsNothing,
+      );
+      expect(officialLogins, 1);
+      expect(await tester.runAsync(LocalDbService.dbOwner), _b);
+      expect(await local.currentKakaoId(), _b);
+      expect(server.count('/consent'), 0);
+      expect(server.count('/connections'), 0);
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
     '429 with Retry-After bars a second binding request on the same screen',
     (tester) async {
       server.onBindingCheck = (_) => http.Response(
@@ -449,6 +630,110 @@ void main() {
       expect(server.count('/policy'), 0);
       expect(server.count('/connections'), 0);
       await unmount(tester);
+    },
+  );
+
+  test(
+    'binding check decodes the seven v1 outcomes in their proper phase',
+    () async {
+      final states = {
+        'mine': CommunityBindingState.mine,
+        'unbound': CommunityBindingState.unbound,
+        'other': CommunityBindingState.other,
+        'account_bound_elsewhere': CommunityBindingState.accountBoundElsewhere,
+        'confirmed': CommunityBindingState.confirmed,
+        'wrong_account': CommunityBindingState.wrongAccount,
+        'binding_changed': CommunityBindingState.bindingChanged,
+      };
+      for (final (index, entry) in states.entries.indexed) {
+        final rechecking = index >= 4;
+        final body = <String, Object?>{
+          'protocol': 1,
+          'state': entry.key,
+          if (entry.value == CommunityBindingState.other) ...{
+            'binding_revision': _revision,
+            'hint': {'nickname_masked': null, 'email_masked': null},
+          },
+        };
+        server.onBindingCheck = (request) {
+          expect(request.method, 'POST');
+          expect(request.headers['authorization'], 'Bearer fixture-token');
+          expect(jsonDecode(request.body), {
+            'protocol': 1,
+            'dataset_key': datasetKeyForOfficialId(_official),
+            if (rechecking) 'expected_binding_revision': _revision,
+          });
+          return _json(body);
+        };
+        final response = await server.accountClient().bindingCheck(
+          accessToken: 'fixture-token',
+          datasetKey: datasetKeyForOfficialId(_official),
+          expectedBindingRevision: rechecking ? _revision : null,
+        );
+        expect(response.state, entry.value);
+        expect(response.raw, body);
+      }
+    },
+  );
+
+  test(
+    'binding check rejects 404 and invalid masks and respects a dated Retry-After',
+    () async {
+      Future<CommunityBindingCheck> read() =>
+          server.accountClient().bindingCheck(
+            accessToken: 'fixture-token',
+            datasetKey: datasetKeyForOfficialId(_official),
+          );
+
+      server.onBindingCheck = (_) =>
+          http.Response('{"protocol":1,"state":"unbound"}', 404);
+      await expectLater(
+        read(),
+        throwsA(
+          isA<CommunityAccountError>().having(
+            (e) => e.httpStatus,
+            'status',
+            404,
+          ),
+        ),
+      );
+
+      server.onBindingCheck = (_) => _json({
+        'protocol': 1,
+        'state': 'other',
+        'binding_revision': _revision,
+        'hint': {'nickname_masked': null, 'email_masked': 'full@example.test'},
+      });
+      await expectLater(
+        read(),
+        throwsA(
+          isA<CommunityAccountError>().having(
+            (e) => e.code,
+            'code',
+            'binding_check_invalid',
+          ),
+        ),
+      );
+
+      server.onBindingCheck = (_) => http.Response(
+        '{"error":{"code":"rate_limited","retryAfterSeconds":2}}',
+        429,
+        headers: {
+          'Retry-After': HttpDate.format(
+            DateTime.now().add(const Duration(minutes: 2)),
+          ),
+        },
+      );
+      await expectLater(
+        read(),
+        throwsA(
+          isA<CommunityAccountError>().having(
+            (e) => e.retryAfterSeconds,
+            'wait',
+            greaterThan(60),
+          ),
+        ),
+      );
     },
   );
 }
