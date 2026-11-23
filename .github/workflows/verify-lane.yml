@@ -1,0 +1,65 @@
+name: Verify mobile contracts lane
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      staging_contracts:
+        type: boolean
+        default: false
+    outputs:
+      receipt:
+        description: 'Result for this lane and its test coverage'
+        value: ${{ jobs.lane.outputs.receipt }}
+
+permissions:
+  contents: read
+
+jobs:
+  lane:
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.runner }}"]
+    outputs:
+      receipt: ${{ steps.receipt.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch verify fixture tags
+        run: bash tool/verify_fixture_tags.sh
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+      - name: Verify job JDK 21
+        run: python3 tool/verify_java_runtime.py --ci
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        if: inputs.staging_contracts == true
+        with:
+          python-version: '3.12'
+      - name: Install contract schema validator
+        if: inputs.staging_contracts == true
+        run: python -m pip install jsonschema==4.25.1
+      - name: Release gate - first bind through creation activation
+        run: python3 tool/release_gate_first_bind.py
+      - name: Verify JDK selection regressions
+        run: python3 test/tool/test_verify_java_runtime.py -v
+      - name: Execute verification lane
+        env:
+          FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}
+          VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts && 'true' || 'false' }}
+          VERIFY_LANE: ${{ inputs.runner }}
+          VERIFY_LANE_RESULT: ${{ runner.temp }}/verify-lane-receipt.b64
+        run: bash tool/verify_refactoring.sh
+      - name: Return lane receipt
+        id: receipt
+        if: ${{ always() }}
+        env:
+          VERIFY_LANE_RESULT: ${{ runner.temp }}/verify-lane-receipt.b64
+        run: |
+          if [[ -s "$VERIFY_LANE_RESULT" ]]; then
+            printf 'receipt=%s\n' "$(< "$VERIFY_LANE_RESULT")" >> "$GITHUB_OUTPUT"
+          fi

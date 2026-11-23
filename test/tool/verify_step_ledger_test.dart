@@ -407,7 +407,7 @@ run_step last true
     // D272: the control/attestation module's own Kotlin tests run in verify, after the hosts its golden case 38
     // needs are built, watched through their plain console log.
     final attestation = verify.indexOf(r'bash android/gradlew -p android -I "$PWD/tool/gradle_test_progress.init.gradle" \'
-        '\n    :community_attestation:testDebugUnitTest --console=plain 2>&1');
+        '\n    :community_attestation:testDebugUnitTest --console=plain "\${filters[@]}" 2>&1');
     expect(attestation, isNonNegative);
     // The watched log must follow test progress: the init script logs every test start/end and each golden case.
     final init = File('tool/gradle_test_progress.init.gradle').readAsStringSync();
@@ -415,7 +415,7 @@ run_step last true
     expect(init, contains("event.message.startsWith('native case ')"));
     expect(init, contains("event.message.startsWith('progress: ')"));
     expect(verify.indexOf('run_step native-hosts '), lessThan(attestation));
-    expect(verify.substring(attestation), contains(r'| tee "$verify_root/gradle-attestation.log"'));
+    expect(verify.substring(attestation), contains(r'tee -a "$verify_root/gradle-attestation.log"'));
     expect(verify, contains(r'run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation'));
     // A bare flutter test call is allowed only where its JSON result is checked right after it (INT14).
     final bare = RegExp(r'^\s*"\$flutter_cli" test ', multiLine: true).allMatches(verify).toList();

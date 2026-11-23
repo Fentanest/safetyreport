@@ -9,9 +9,17 @@ on:
         description: 'Run staging contracts for a staging-internal build'
         type: boolean
         default: false
+      distributed_verify:
+        description: 'Run verification on both prepared mobile runners'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       staging_contracts:
+        type: boolean
+        default: false
+      distributed_verify:
+        description: 'Run verification on both prepared mobile runners'
         type: boolean
         default: false
 
@@ -19,9 +27,22 @@ permissions:
   contents: read
 
 jobs:
+  verify-235:
+    if: inputs.distributed_verify && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    uses: ./.github/workflows/verify-lane.yml
+    with:
+      runner: '235'
+      staging_contracts: ${{ inputs.staging_contracts }}
+  verify-234:
+    if: inputs.distributed_verify && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    uses: ./.github/workflows/verify-lane.yml
+    with:
+      runner: '234'
+      staging_contracts: ${{ inputs.staging_contracts }}
   verify:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, 235]
+    needs: [verify-235, verify-234]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, "${{ inputs.distributed_verify && '234' || '235' }}"]
     env:
       PUBLISH_REUSE_PROOF: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/verify.yml@', github.repository)) }}
     steps:
@@ -59,12 +80,22 @@ jobs:
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}
           VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts && 'true' || 'false' }}
+          DISTRIBUTED_VERIFY: ${{ inputs.distributed_verify && 'true' || 'false' }}
+          VERIFY_LANE_235: ${{ needs.verify-235.outputs.receipt }}
+          VERIFY_LANE_234: ${{ needs.verify-234.outputs.receipt }}
+          VERIFY_LANE_235_RESULT: ${{ needs.verify-235.result }}
+          VERIFY_LANE_234_RESULT: ${{ needs.verify-234.result }}
         run: |
           printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"
           if [[ "$PUBLISH_REUSE_PROOF" == true ]]; then
             export VERIFY_REUSE_PROOF="$RUNNER_TEMP/verify-proof.tsv"
           fi
-          bash tool/verify_refactoring.sh
+          if [[ "$DISTRIBUTED_VERIFY" == true ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            python3 tool/verify_shards.py merge
+          else
+            bash tool/verify_refactoring.sh
+          fi
       - name: Publish verify reuse proof
         if: env.PUBLISH_REUSE_PROOF == 'true'
         uses: actions/upload-artifact@v7

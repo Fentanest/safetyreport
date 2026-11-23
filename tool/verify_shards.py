@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Check same-run verification lanes and assemble the existing 13-row proof."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+from check_int14_golden_run import EXPECTED_NOT_RUN
+from verify_run_reuse import STEPS
+
+RUNNERS = ('235', '234')
+SHARED_STEPS = {
+    'pub-get', 'native-hosts', 'flutter-test', 'int14-golden', 'gradle-attestation',
+}
+RUNNER_STEPS = {
+    '235': {
+        'analyze', 'prefs-inventory', 'host-scripts', 'dart-host-integrations', 'gradle-app',
+        'gradle-file-storage', 'kakao-key-gate',
+    },
+    '234': {'flutter-test-perf'},
+}
+INT14_FIRST_CASES = r'case(?:12|13)\b'
+P2_CLASS = 'com.fentanest.community_attestation.P2StartupObservationTest'
+GRADLE_XML = Path('build/community_attestation/test-results/testDebugUnitTest')
+
+
+def step_names(lane):
+    return [name for name in STEPS if name in SHARED_STEPS | RUNNER_STEPS[lane]]
+
+
+def flutter_files(lane, root=Path('test')):
+    files = sorted(path.as_posix() for path in root.rglob('*_test.dart') if path.is_file())
+    return files[RUNNERS.index(lane)::len(RUNNERS)]
+
+
+def int14_pattern(lane):
+    if lane == '235':
+        return f'^{INT14_FIRST_CASES}'
+    return f'^(?!{INT14_FIRST_CASES})'
+
+
+def digest(values):
+    encoded = json.dumps(sorted(values), separators=(',', ':')).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def gradle_tests(directory):
+    outcomes = {}
+    for report in directory.glob('TEST-*.xml'):
+        for element in ET.parse(report).getroot().findall('testcase'):
+            identity = (element.attrib['classname'], element.attrib['name'])
+            if identity in outcomes:
+                raise ValueError(f'duplicate Gradle test: {identity}')
+            if element.find('failure') is not None or element.find('error') is not None:
+                raise ValueError(f'Gradle XML reported a failed test: {identity}')
+            outcomes[identity] = element.find('skipped') is not None
+    if not outcomes:
+        raise ValueError(f'no Gradle tests in {directory}')
+    return outcomes
+
+
+def gradle_selection(lane, discovered):
+    return {test for test in discovered if (test[0] == P2_CLASS) == (lane == '234')}
+
+
+def gradle_coverage(lane, discovery_dir, results_dir=GRADLE_XML):
+    discovered = gradle_tests(discovery_dir)
+    if not all(discovered.values()):
+        raise ValueError('Gradle discovery must be the output of --test-dry-run')
+    selected = gradle_selection(lane, discovered)
+    results = gradle_tests(results_dir)
+    if all(results.values()):
+        raise ValueError(f'Gradle lane {lane}: no selected test actually passed')
+    executed = set(results)
+    if selected != executed:
+        raise ValueError(
+            f'Gradle lane {lane}: missing {sorted(selected - executed)}, '
+            f'unexpected {sorted(executed - selected)}'
+        )
+    return {
+        'discovery': digest(discovered),
+        'total': len(discovered),
+        'selected': len(selected),
+    }
+
+
+def int14_cases(lane, path):
+    started, finished = {}, set()
+    cases = {}
+    complete = False
+    for line in path.open():
+        event = json.loads(line)
+        if event['type'] == 'testStart':
+            started[event['test']['id']] = event['test']['name']
+        elif event['type'] == 'testDone':
+            test_id = event['testID']
+            if test_id not in started or test_id in finished or event['result'] != 'success':
+                raise ValueError('INT14 failed or has inconsistent test events')
+            finished.add(test_id)
+            if event['hidden']:
+                continue
+            name = started[test_id]
+            if not re.search(int14_pattern(lane), name) or name in cases:
+                raise ValueError(f'INT14 unexpected or duplicate case: {name}')
+            cases[name] = event['skipped']
+        elif event['type'] == 'done':
+            complete = event['success'] is True
+    if not complete or set(started) != finished or not cases or all(cases.values()):
+        raise ValueError(f'INT14 lane {lane} has no complete successful result')
+    return cases
+
+
+def run_identity():
+    return [
+        os.environ[key] for key in (
+            'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA',
+            'VERIFY_STAGING_CONTRACTS',
+        )
+    ]
+
+
+def report_identity(lane, run_dir, exit_code):
+    steps = [line.split('\t') for line in (run_dir / 'lane-steps.tsv').read_text().splitlines()]
+    if [row[0] for row in steps] != step_names(lane):
+        raise ValueError(f'lane {lane} ledger does not match the verification plan')
+    result = {
+        'format': 'verify-shard-v1',
+        'lane': lane,
+        'run': run_identity(),
+        'steps': steps,
+    }
+    if exit_code == 0:
+        if steps != [[name, 'PASS', '0'] for name in step_names(lane)]:
+            raise ValueError(f'lane {lane} ledger is incomplete or failed')
+        result.update({
+            'flutter': digest(flutter_files(lane)),
+            'int14': int14_cases(lane, run_dir / 'int14.json'),
+            'gradle': gradle_coverage(lane, run_dir / 'gradle-discovery'),
+        })
+    return result
+
+
+def failed_rows(receipts, identity):
+    rows = {}
+    for lane in RUNNERS:
+        receipt = receipts.get(lane)
+        if (receipt is None or receipt['format'] != 'verify-shard-v1' or
+                receipt['lane'] != lane or receipt['run'] != identity or
+                [row[0] for row in receipt['steps']] != step_names(lane)):
+            rows[lane] = {}
+        else:
+            rows[lane] = {name: (status, code) for name, status, code in receipt['steps']}
+    for name in STEPS:
+        states = [rows[lane].get(name, ('NOT_RUN', '-')) for lane in RUNNERS
+                  if name in step_names(lane)]
+        failure = next((code for status, code in states if status == 'FAIL'), None)
+        if failure is not None:
+            yield f'{name}\tFAIL\t{failure}'
+        elif states and all(state == ('PASS', '0') for state in states):
+            yield f'{name}\tPASS\t0'
+        else:
+            yield f'{name}\tNOT_RUN\t-'
+
+
+def merge(receipts, identity):
+    int14 = {}
+    gradle = []
+    coverage = set()
+    for lane in RUNNERS:
+        result = receipts[lane]
+        expected_steps = [[name, 'PASS', '0'] for name in step_names(lane)]
+        if (result['format'] != 'verify-shard-v1' or result['lane'] != lane or
+                result['run'] != identity or result['steps'] != expected_steps):
+            raise ValueError(f'wrong run or incomplete ledger for lane {lane}')
+        if result['flutter'] != digest(flutter_files(lane)):
+            raise ValueError(f'Flutter suite receipt does not match lane {lane}')
+        for case, skipped in result['int14'].items():
+            if type(skipped) is not bool or not re.search(int14_pattern(lane), case) or case in int14:
+                raise ValueError(f'INT14 unexpected or duplicate case: {case}')
+            int14[case] = skipped
+        gradle.append(result['gradle'])
+        coverage.update(name for name, _, _ in expected_steps)
+
+    skips = [re.match(r'^case(\d+)\b', name) for name, skipped in int14.items() if skipped]
+    if None in skips or {int(match[1]) for match in skips} != set(EXPECTED_NOT_RUN):
+        raise ValueError('INT14 combined skips differ from the existing verify contract')
+    if not any(not skipped for skipped in int14.values()):
+        raise ValueError('no INT14 case passed')
+    first, second = gradle
+    if (first['discovery'] != second['discovery'] or first['total'] != second['total'] or
+            min(first['selected'], second['selected']) <= 0 or
+            first['selected'] + second['selected'] != first['total']):
+        raise ValueError('Gradle discovery or combined shard counts do not match')
+    if coverage != set(STEPS):
+        raise ValueError('combined verify ledger is incomplete')
+    return '\n'.join(['\t'.join(('verify-reuse-v1', *identity)),
+                      *(f'{name}\tPASS\t0' for name in STEPS)]) + '\n'
+
+
+def print_paths(paths):
+    if not paths:
+        raise ValueError('shard selected no paths')
+    sys.stdout.buffer.write(b'\0'.join(os.fsencode(path) for path in paths) + b'\0')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    for operation in ('steps', 'flutter-files', 'int14-pattern', 'int14-check', 'gradle-filters', 'gradle-check', 'receipt'):
+        command = commands.add_parser(operation)
+        command.add_argument('lane', choices=RUNNERS)
+        if operation in ('int14-check', 'gradle-filters', 'gradle-check', 'receipt'):
+            command.add_argument('directory', type=Path)
+        if operation == 'receipt':
+            command.add_argument('exit_code', type=int)
+    commands.add_parser('merge')
+    args = parser.parse_args()
+    if args.operation == 'steps':
+        print('\n'.join(step_names(args.lane)))
+    elif args.operation == 'flutter-files':
+        print_paths(flutter_files(args.lane))
+    elif args.operation == 'int14-pattern':
+        print(int14_pattern(args.lane))
+    elif args.operation == 'int14-check':
+        int14_cases(args.lane, args.directory)
+    elif args.operation == 'gradle-check':
+        gradle_coverage(args.lane, args.directory)
+    elif args.operation == 'gradle-filters':
+        selected = gradle_selection(args.lane, gradle_tests(args.directory))
+        print_paths(sorted({class_name for class_name, _ in selected}))
+    elif args.operation == 'receipt':
+        receipt = report_identity(args.lane, args.directory, args.exit_code)
+        print(base64.b64encode(json.dumps(receipt, sort_keys=True).encode()).decode())
+    else:
+        receipts = {
+            lane: json.loads(base64.b64decode(encoded, validate=True))
+            for lane in RUNNERS if (encoded := os.environ.get(f'VERIFY_LANE_{lane}'))
+        }
+        identity = run_identity()
+        if any(os.environ.get(f'VERIFY_LANE_{lane}_RESULT') != 'success' for lane in RUNNERS):
+            print('== verify step results (NOT_RUN is not a pass)')
+            print('\n'.join(failed_rows(receipts, identity)))
+            raise ValueError('both verification jobs must finish successfully')
+        proof = merge(receipts, identity)
+        if os.environ.get('VERIFY_REUSE_PROOF'):
+            Path(os.environ['VERIFY_REUSE_PROOF']).write_text(proof)
+        print('\n'.join(proof.splitlines()[1:]))
+        print(f'== verify: PASS (all {len(STEPS)} steps ran and passed)')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (KeyError, TypeError, ValueError, OSError, ET.ParseError) as error:
+        sys.exit(f'verify shards: {error}')

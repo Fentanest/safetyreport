@@ -41,6 +41,8 @@ declare -A verify_lane_jobs=()
 
 verify_steps_declare() {
   verify_step_names=("$@")
+  verify_step_result=()
+  verify_step_code=()
   local name
   for name in "$@"; do
     verify_step_result[$name]=NOT_RUN
@@ -289,6 +291,13 @@ verify_steps_on_signal() {
   exit "$code"
 }
 
+verify_steps_proof_rows() {
+  local name
+  for name in "${verify_step_names[@]}"; do
+    printf '%s\t%s\t%s\n' "$name" "${verify_step_result[$name]}" "${verify_step_code[$name]}" || return 1
+  done
+}
+
 verify_steps_finish() {
   local code=$1 name all_pass=true
   verify_cancel_lanes "$code"
@@ -312,13 +321,14 @@ verify_steps_finish() {
         printf 'verify-reuse-v1\t%s\t%s\t%s\t%s\t%s\n' \
           "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" \
           "$VERIFY_STAGING_CONTRACTS" || return 1
-        for name in "${verify_step_names[@]}"; do
-          printf '%s\t%s\t%s\n' "$name" "${verify_step_result[$name]}" \
-            "${verify_step_code[$name]}" || return 1
-        done
+        verify_steps_proof_rows || return 1
       } > "$VERIFY_REUSE_PROOF" || return 1
     fi
-    echo "== verify: PASS (all ${#verify_step_names[@]} steps ran and passed)"
+    if [[ -n "${verify_lane:-}" ]]; then
+      echo "== verify lane $verify_lane: PASS (all ${#verify_step_names[@]} lane steps ran and passed)"
+    else
+      echo "== verify: PASS (all ${#verify_step_names[@]} steps ran and passed)"
+    fi
     return 0
   fi
   echo "== verify: FAIL (exit $code)"

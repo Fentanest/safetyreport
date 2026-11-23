@@ -8,6 +8,20 @@ export TZ=Asia/Seoul
 source tool/verify_steps.sh
 verify_steps_declare pub-get analyze native-hosts flutter-test flutter-test-perf prefs-inventory host-scripts \
   dart-host-integrations int14-golden gradle-app gradle-file-storage gradle-attestation kakao-key-gate
+verify_lane=${VERIFY_LANE:-}
+if [[ -n "$verify_lane" ]]; then
+  if [[ -z "${VERIFY_LANE_RESULT:-}" || -n "${VERIFY_REUSE_PROOF:-}" ]]; then
+    echo 'Verification lanes require VERIFY_LANE_RESULT and cannot publish a reuse proof.' >&2
+    exit 2
+  fi
+  if [[ "$(git rev-parse HEAD)" != "${GITHUB_SHA:-}" ]]; then
+    echo 'Verification lane checkout does not match GITHUB_SHA.' >&2
+    exit 2
+  fi
+  declared_steps=$(python3 tool/verify_shards.py steps "$verify_lane")
+  mapfile -t lane_steps <<< "$declared_steps"
+  verify_steps_declare "${lane_steps[@]}"
+fi
 # SDK 36 Robolectric tests need Java 21+, independently of the JVM 17 bytecode target.
 # Respect an explicit JAVA_HOME: fail rather than silently replacing an incompatible JDK.
 if [[ -z "${JAVA_HOME:-}" ]]; then
@@ -33,6 +47,12 @@ created_wrappers=()
 cleanup() {
   local code=$? final=0
   verify_steps_finish "$code" || final=$?
+  if [[ -n "$verify_lane" ]]; then
+    local receipt_code=0
+    verify_steps_proof_rows > "$verify_root/lane-steps.tsv" &&
+      python3 tool/verify_shards.py receipt "$verify_lane" "$verify_root" "$final" > "$VERIFY_LANE_RESULT" || receipt_code=$?
+    if (( final == 0 )); then final=$receipt_code; fi
+  fi
   if [[ -n "$verification_props_hash" && -f android/local.properties && "$(sha256sum android/local.properties | cut -d' ' -f1)" == "$verification_props_hash" ]]; then
     if [[ "$original_props" == true ]]; then cp "$verify_root/local.properties" android/local.properties; else rm -- android/local.properties; fi
   fi
@@ -63,7 +83,9 @@ if int(sys.argv[2]) not in (0, 1):
     raise SystemExit('Analyzer process failed')
 PY
 }
-run_step analyze step_analyze
+if [[ "$verify_lane" != 234 ]]; then
+  run_step analyze step_analyze
+fi
 # Gradle's settings read flutter.sdk from an ignored local file. Temporarily
 # point it at the same pinned SDK used above, and restore the original bytes.
 flutter_sdk=$(dirname "$(dirname "$(readlink -f "$flutter_cli")")")
@@ -109,7 +131,15 @@ else
 fi
 # Every flutter test run is judged from its JSON result as well as its exit code (flutter_test_checked).
 step_flutter_test() {
-  flutter_test_checked "$verify_root/flutter-test.json" --no-pub "${test_args[@]}"
+  if [[ -z "$verify_lane" ]]; then
+    flutter_test_checked "$verify_root/flutter-test.json" --no-pub "${test_args[@]}"
+    return
+  fi
+  local suites="$verify_root/flutter-files"
+  local paths=()
+  python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
+  mapfile -d '' -t paths < "$suites"
+  flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$suites" --no-pub "${test_args[@]}" "${paths[@]}"
 }
 step_flutter_perf() {
   local suites="$verify_root/perf-files"
@@ -121,7 +151,9 @@ step_flutter_perf() {
 }
 # Checks that used to run only by hand. Each fails the verification on its own exit status.
 # - SharedPreferences key inventory: every key the code reads/writes is classified (D248/D249 Q2 gate).
-run_step prefs-inventory python3 tool/prefs_key_inventory.py --check
+if [[ "$verify_lane" != 234 ]]; then
+  run_step prefs-inventory python3 tool/prefs_key_inventory.py --check
+fi
 # - Real Kotlin host scripts (actual Android channel / JDBC hosts built above), one at a time.
 step_host_scripts() {
 for host_test in test/native/android_campaign_host/test_*.py; do
@@ -135,13 +167,19 @@ flutter_lane() {
 native_lane() {
   run_step host-scripts step_host_scripts
 }
-run_parallel_lanes "$verify_root/lanes" flutter_lane native_lane
+if [[ -n "$verify_lane" ]]; then
+  flutter_lane
+else
+  run_parallel_lanes "$verify_root/lanes" flutter_lane native_lane
+fi
 # Keep the build/lint peak separate from Flutter. Finish Gradle compilation
 # before the next round of host processes reads the classpath.
 # These are unit/lint tasks. Verification never packages or signs the app.
-run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
-  -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
-run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:testDebugUnitTest
+if [[ "$verify_lane" != 234 ]]; then
+  run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
+    -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
+  run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:testDebugUnitTest
+fi
 # - End-to-end Dart integrations over the real hosts (not *_test.dart, so the run above does not pick them up).
 step_dart_host_integrations() {
 ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" flutter_test_checked "$verify_root/dart-host-integrations.json" --no-pub --concurrency=1 \
@@ -156,12 +194,21 @@ ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" flutter_test_checked "$verify
 #   as NOT_RUN and never counted as pass, and any skip outside the known list (e.g. host missing) fails verify.
 #   The exit code is kept but not trusted alone (a SIGTERM'd flutter exits 0); the JSON check decides as well.
 step_int14_golden() {
-int14_exit=0
-"$flutter_cli" test --no-pub --concurrency=1 --dart-define=INT14_SOAK_CYCLES=200 \
-  --file-reporter "json:$verify_root/int14.json" \
-  test/native/android_campaign_host/dart_optlink_control_integration.dart || int14_exit=$?
-python3 tool/check_int14_golden_run.py "$verify_root/int14.json"
-return "$int14_exit"
+  local int14_exit=0 selection=()
+  if [[ -n "$verify_lane" ]]; then
+    local pattern
+    pattern=$(python3 tool/verify_shards.py int14-pattern "$verify_lane")
+    selection=(--name "$pattern")
+  fi
+  "$flutter_cli" test --no-pub --concurrency=1 --dart-define=INT14_SOAK_CYCLES=200 \
+    --file-reporter "json:$verify_root/int14.json" "${selection[@]}" \
+    test/native/android_campaign_host/dart_optlink_control_integration.dart || int14_exit=$?
+  if [[ -z "$verify_lane" ]]; then
+    python3 tool/check_int14_golden_run.py "$verify_root/int14.json"
+  else
+    python3 tool/verify_shards.py int14-check "$verify_lane" "$verify_root/int14.json"
+  fi
+  return "$int14_exit"
 }
 # The control/attestation plugin's own Kotlin tests (Robolectric, incl. the native golden runner; case 38 uses the
 # hosts built above). D272 required this module in verify. The golden runner lists the D221 cases that D324 moved to
@@ -170,20 +217,49 @@ return "$int14_exit"
 # while tests run, so tool/gradle_test_progress.init.gradle adds a line per test start/end and per golden case: the
 # log then grows with test progress and a quiet log really means no test moved.
 step_gradle_attestation() {
+  local filters=()
+  if [[ -n "$verify_lane" ]]; then
+    local class_name classes=()
+    local discovery="$verify_root/gradle-discovery"
+    bash android/gradlew -p android :community_attestation:testDebugUnitTest \
+      --test-dry-run --rerun --console=plain 2>&1 | tee "$verify_root/gradle-attestation.log"
+    mkdir -- "$discovery"
+    cp -- build/community_attestation/test-results/testDebugUnitTest/TEST-*.xml "$discovery/"
+    python3 tool/verify_shards.py gradle-filters "$verify_lane" "$discovery" > "$verify_root/gradle-filters"
+    mapfile -d '' -t classes < "$verify_root/gradle-filters"
+    filters=(--no-test-dry-run --rerun)
+    for class_name in "${classes[@]}"; do filters+=(--tests "$class_name"); done
+  fi
   bash android/gradlew -p android -I "$PWD/tool/gradle_test_progress.init.gradle" \
-    :community_attestation:testDebugUnitTest --console=plain 2>&1 | tee "$verify_root/gradle-attestation.log"
+    :community_attestation:testDebugUnitTest --console=plain "${filters[@]}" 2>&1 |
+    tee -a "$verify_root/gradle-attestation.log"
+  if [[ -n "$verify_lane" ]]; then
+    python3 tool/verify_shards.py gradle-check "$verify_lane" "$discovery"
+  fi
 }
 dart_host_lane() {
+  # Keep the main Flutter shard clear of competing native child processes.
+  if [[ "$verify_lane" == 235 ]]; then
+    native_lane
+  fi
   run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations
 }
 gradle_lane() {
   run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation
   # The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
   # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
-  run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
+  if [[ "$verify_lane" != 234 ]]; then
+    run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
+  fi
 }
 # The serial Dart integration runner has a smaller memory footprint than the
 # full Flutter suite during the attestation JVM tests.
-run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
+if [[ "$verify_lane" == 234 ]]; then
+  gradle_lane
+else
+  run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
+fi
 run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden
-run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" step_flutter_perf
+if [[ "$verify_lane" != 235 ]]; then
+  run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" step_flutter_perf
+fi
