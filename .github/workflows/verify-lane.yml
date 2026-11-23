@@ -32,12 +32,13 @@ jobs:
           java-version: '21'
           overwrite-settings: false
       - name: Verify job JDK 21
-        run: python3 tool/verify_java_runtime.py --ci
+        shell: bash
+        run: |
+          python3 tool/verify_java_runtime.py --ci
       - uses: actions/setup-node@v6
         with:
           node-version: 22
       - uses: actions/setup-python@v6
-        if: inputs.staging_contracts == true
         with:
           python-version: '3.12'
       - name: Install contract schema validator

@@ -93,6 +93,29 @@ void main() {
     );
   });
 
+  test('default and distributed verification use the same tool setup and preflight', () {
+    List<String> preflight(String path, String job, String verificationStep) =>
+        _steps(File(path).readAsStringSync(), job)
+            .takeWhile((step) => !step.contains(verificationStep))
+            .map((step) => step
+                .split('\n')
+                .where((line) => !line.trimLeft().startsWith('#'))
+                .join('\n')
+                .trim())
+            .toList();
+
+    final defaultSteps = preflight(
+      '.github/workflows/verify.yml', 'verify', 'Verify with pinned SDK and fixtures',
+    );
+    final laneSteps = preflight(
+      '.github/workflows/verify-lane.yml', 'lane', 'Execute verification lane',
+    );
+    expect(laneSteps, defaultSteps);
+    final python = laneSteps.singleWhere((step) => step.contains('actions/setup-python@'));
+    expect(python, contains("python-version: '3.12'"));
+    expect(RegExp(r'^\s*if:', multiLine: true).hasMatch(python), isFalse);
+  });
+
   test('the gate passes on this tree (first bind only through creation activation)', () async {
     final result = await Process.run('python3', ['tool/release_gate_first_bind.py']);
     expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');

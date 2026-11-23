@@ -1,5 +1,6 @@
 import copy
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -89,6 +90,32 @@ class VerifyShardsTest(unittest.TestCase):
             (root / 'new_test.dart').touch()
             found = [p for lane in shards.RUNNERS for p in shards.flutter_files(lane, root)]
             self.assertEqual(sorted(found), sorted(map(str, root.glob('*_test.dart'))))
+
+    def test_checkout_partition_covers_default_suites_and_restore_host_stage(self):
+        test_root = ROOT / 'test'
+        expected = {
+            (Path(directory) / name).relative_to(ROOT).as_posix()
+            for directory, _, files in os.walk(test_root, followlinks=False)
+            for name in files
+            if name.endswith('_test.dart') and (Path(directory) / name).is_file()
+        }
+        left, right = (
+            {Path(path).relative_to(ROOT).as_posix()
+             for path in shards.flutter_files(lane, test_root)}
+            for lane in shards.RUNNERS
+        )
+        self.assertFalse(left & right)
+        self.assertEqual(left | right, expected)
+        self.assertLessEqual({
+            'test/integration_support/restore_gate_data_host_test.dart',
+            'test/integration_support/restore_gate_protocol_host_test.dart',
+            'test/services/official_ios_identity_fixture_test.dart',
+        }, expected)
+        stages = [set(shards.step_names(lane)) for lane in shards.RUNNERS]
+        self.assertEqual(stages[0] | stages[1], set(reuse.STEPS))
+        self.assertEqual(stages[0] & stages[1], shards.SHARED_STEPS)
+        self.assertIn('host-scripts', stages[0])
+        self.assertNotIn('host-scripts', stages[1])
 
     def test_gradle_actual_partition_must_match_dry_run_discovery(self):
         with tempfile.TemporaryDirectory() as raw:
