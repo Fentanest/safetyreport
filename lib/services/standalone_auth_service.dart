@@ -1,8 +1,12 @@
+import 'official_ios_failure.dart';
 import 'app_platform_capabilities.dart';
 import '../community/notify/user_action_notifier.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
+import 'official_portal_auth_transport.dart';
+import 'safepeople_client_identity.dart';
+import 'official_ios_transport.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -148,18 +152,23 @@ class StandaloneAuthService {
   static const _sessionEpochKey = 'official_session_epoch';
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
-  static HttpClient _newClient() {
+  static OfficialPortalAuthTransport _newClient() {
     if (isIosApp) {
-      throw const AuthTemporarilyUnavailableException(
-        '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.',
-      );
+      SafepeopleClientIdentity.requireSupported();
+      return IosOfficialPortalAuthTransport();
     }
-    return (httpClientFactoryForTest?.call() ?? HttpClient())
-      ..connectionTimeout = const Duration(seconds: 15);
+    return IoOfficialPortalAuthTransport(
+      (httpClientFactoryForTest?.call() ?? HttpClient())
+        ..connectionTimeout = const Duration(seconds: 15),
+    );
   }
 
   // 서버가 Referer·X-Requested-With·User-Agent 없으면 연결을 차단함 (errno 104)
-  static const _commonHeaders = {
+  static Map<String, String> get _commonHeaders => {
+    ..._androidCommonHeaders,
+    if (isIosApp) 'User-Agent': SafepeopleClientIdentity.portalUserAgent,
+  };
+  static const _androidCommonHeaders = {
     'User-Agent':
         'Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 '
         '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
@@ -175,7 +184,8 @@ class StandaloneAuthService {
   /// RSA 공개키 조회 → 비밀번호 암호화(hex) → OAuth2 토큰 발급
   /// [saveCredentials] true이면 재로그인용 비밀번호를 secure storage에 저장
   static int _credentialGeneration = 0;
-  static final _activeClients = <HttpClient>{};
+  static int get operationGeneration => _credentialGeneration;
+  static final _activeClients = <OfficialPortalAuthTransport>{};
   static Future<void>? _credentialWrites;
   static Future<T> _writeCredentials<T>(Future<T> Function() body) {
     final previous = _credentialWrites;
@@ -203,7 +213,14 @@ class StandaloneAuthService {
     }
   }
 
+  static Future<void> _iosDrain = Future<void>.value();
   static void invalidateOperations() {
+    if (isIosApp) {
+      _iosDrain = OfficialIosTransport.cancelAll();
+      // 다음 로그인·범위 확인이 이 Future를 기다리며 오류를 그대로 받는다. 기다리는 쪽이 아직
+      // 없을 때 처리되지 않은 오류가 되지 않게 관찰만 해 둔다(오류를 지우지 않는다).
+      unawaited(_iosDrain.then<void>((_) {}, onError: (Object _) {}));
+    }
     _credentialGeneration++;
     _reloginInFlight = null;
     for (final client in _activeClients.toList()) {
@@ -221,6 +238,7 @@ class StandaloneAuthService {
     if (saveCredentials) invalidateOperations();
     final generation = _credentialGeneration;
     void checkCurrent() {
+      if (isIosApp) SafepeopleClientIdentity.requireSupported();
       if (generation != _credentialGeneration) {
         throw const AuthTemporarilyUnavailableException(
           '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
@@ -231,34 +249,33 @@ class StandaloneAuthService {
     final sessionPrefs = await SharedPreferences.getInstance();
     await sessionPrefs.reload();
     final sessionEpoch = sessionPrefs.getString(_sessionEpochKey) ?? '';
+    if (isIosApp) await _iosDrain;
     var client = _newClient();
     _activeClients.add(client);
+    Object? primary;
 
     try {
       // ── Step 1: RSA 키 조회 (최대 3회 재시도) ──
-      late HttpClientResponse keyRes;
+      late OfficialPortalAuthResponse keyRes;
       late String keyBody;
       for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
         checkCurrent();
         final owned = client;
         final deadline = Timer(
           const Duration(seconds: 30),
-          () => owned.close(force: true),
+          () => owned.close(force: true, timeout: true),
         );
         try {
-          final req = await client.getUrl(
+          keyRes = await client.get(
             Uri.parse('$_base/api/v1/common/rsa/getPublicKey'),
+            _commonHeaders,
           );
-          req.followRedirects = false;
-          _commonHeaders.forEach((k, v) => req.headers.set(k, v));
-          keyRes = await req.close().timeout(const Duration(seconds: 15));
-          keyBody = await _boundedAuthBody(
-            keyRes,
-          ).timeout(const Duration(seconds: 15));
+          keyBody = keyRes.body;
           break;
         } catch (e) {
           checkCurrent();
-          client.close(force: true);
+          if (isOfficialIosFailure(e)) rethrow;
+          await client.closeAndWait();
           _activeClients.remove(client);
           client = _newClient();
           _activeClients.add(client);
@@ -315,9 +332,8 @@ class StandaloneAuthService {
           'password': encryptedPw,
         },
       ).query;
-      final bodyBytes = utf8.encode(body);
 
-      late HttpClientResponse tokenRes;
+      late OfficialPortalAuthResponse tokenRes;
       late String tokenBody;
       var tokenSuccess = false;
       for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
@@ -325,35 +341,22 @@ class StandaloneAuthService {
         final owned = client;
         final deadline = Timer(
           const Duration(seconds: 30),
-          () => owned.close(force: true),
+          () => owned.close(force: true, timeout: true),
         );
         try {
-          final tokenReq = await client.postUrl(
+          tokenRes = await client.post(
             Uri.parse('$_base/oauth/token'),
+            _commonHeaders,
+            body,
+            cookies.entries.map((entry) => Cookie(entry.key, entry.value)),
           );
-          tokenReq.followRedirects = false;
-          _commonHeaders.forEach((k, v) => tokenReq.headers.set(k, v));
-          tokenReq.headers.contentType = ContentType(
-            'application',
-            'x-www-form-urlencoded',
-            charset: 'utf-8',
-          );
-          for (final entry in cookies.entries) {
-            tokenReq.cookies.add(Cookie(entry.key, entry.value));
-          }
-          tokenReq.headers.contentLength = bodyBytes.length;
-          tokenReq.write(body);
-          tokenRes = await tokenReq.close().timeout(
-            const Duration(seconds: 15),
-          );
-          tokenBody = await _boundedAuthBody(
-            tokenRes,
-          ).timeout(const Duration(seconds: 15));
+          tokenBody = tokenRes.body;
           tokenSuccess = true;
           break;
         } catch (e) {
           checkCurrent();
-          client.close(force: true);
+          if (isOfficialIosFailure(e)) rethrow;
+          await client.closeAndWait();
           _activeClients.remove(client);
           client = _newClient();
           _activeClients.add(client);
@@ -460,29 +463,26 @@ class StandaloneAuthService {
       }
 
       return token;
-    } on LoginRejectedException {
+    } on LoginRejectedException catch (error) {
+      primary = error;
       rethrow;
-    } on AuthTemporarilyUnavailableException {
+    } on AuthTemporarilyUnavailableException catch (error) {
+      primary = error;
       rethrow;
-    } catch (_) {
+    } catch (e) {
+      primary = e;
+      // 아이폰의 공식 연결 실패(전송 오류·지원 대기)는 종류와 정해진 안내를 잃지 않게 그대로 올린다.
+      if (isOfficialIosFailure(e)) rethrow;
       throw const AuthTemporarilyUnavailableException(
         '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
       );
     } finally {
       _activeClients.remove(client);
-      client.close(force: true);
+      await awaitOfficialIosCleanup(
+        () => client.closeAndWait(),
+        primary: primary,
+      );
     }
-  }
-
-  static Future<String> _boundedAuthBody(HttpClientResponse response) async {
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response) {
-      if (bytes.length + chunk.length > 1024 * 1024) {
-        throw const FormatException('인증 응답이 너무 큽니다.');
-      }
-      bytes.add(chunk);
-    }
-    return utf8.decode(bytes.takeBytes());
   }
 
   static const _accessCookie = 'safepeople.accessToken';
@@ -544,29 +544,20 @@ class StandaloneAuthService {
     _activeClients.add(client);
     final deadline = Timer(
       const Duration(seconds: 30),
-      () => client.close(force: true),
+      () => client.close(force: true, timeout: true),
     );
+    Object? primary;
     try {
       const body = 'client_id=web&grant_type=refresh_token';
-      final req = await client.postUrl(Uri.parse('$_base/oauth/token'));
-      req.followRedirects = false;
-      _commonHeaders.forEach((k, v) => req.headers.set(k, v));
-      req.headers.contentType = ContentType(
-        'application',
-        'x-www-form-urlencoded',
-        charset: 'utf-8',
+      final res = await client.post(
+        Uri.parse('$_base/oauth/token'),
+        _commonHeaders,
+        body,
+        session.cookies.entries
+            .where((entry) => session!.cookieLive(entry.key))
+            .map((entry) => Cookie(entry.key, entry.value)),
       );
-      for (final entry in session.cookies.entries) {
-        if (session.cookieLive(entry.key)) {
-          req.cookies.add(Cookie(entry.key, entry.value));
-        }
-      }
-      req.headers.contentLength = body.length;
-      req.write(body);
-      final res = await req.close().timeout(const Duration(seconds: 15));
-      final text = await _boundedAuthBody(
-        res,
-      ).timeout(const Duration(seconds: 15));
+      final text = res.body;
       if (res.statusCode != 200) {
         debugPrint('[auth] portal_refresh_rejected status=${res.statusCode}');
         return null;
@@ -585,6 +576,7 @@ class StandaloneAuthService {
       if (token == null || cookies['JSESSIONID']?.isNotEmpty != true) {
         return null;
       }
+      if (isIosApp) SafepeopleClientIdentity.requireSupported();
       await saveToken(
         token,
         expiresAt: issued.expiresAt,
@@ -601,12 +593,17 @@ class StandaloneAuthService {
       );
       return token;
     } catch (e) {
+      primary = e;
+      if (isOfficialIosFailure(e)) rethrow;
       debugPrint('[auth] portal_refresh_failed ${e.runtimeType}');
       return null;
     } finally {
       deadline.cancel();
       _activeClients.remove(client);
-      client.close(force: true);
+      await awaitOfficialIosCleanup(
+        () => client.closeAndWait(),
+        primary: primary,
+      );
     }
   }
 
@@ -757,7 +754,11 @@ class StandaloneAuthService {
           await (passwordReaderOverride?.call() ??
               _secureStorage.read(key: _securePasswordKey));
     } catch (_) {
-      return null;
+      // Android는 이전처럼 저장 정보 없음으로 본다. iOS는 읽기 실패를 없음으로 덮지 않는다.
+      if (!isIosApp) return null;
+      throw const AuthTemporarilyUnavailableException(
+        '저장한 로그인 정보를 읽지 못해 조회를 멈췄어요. 다시 시도해 주세요.',
+      );
     }
     if (username.isEmpty || password == null || password.isEmpty) return null;
     final scope = OfficialCredentialScope(
@@ -771,6 +772,10 @@ class StandaloneAuthService {
   }
 
   static Future<void> checkNativeScope(OfficialCredentialScope scope) async {
+    if (isIosApp) {
+      await _iosDrain;
+      SafepeopleClientIdentity.requireSupported();
+    }
     _checkGeneration(scope.generation);
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -786,14 +791,21 @@ class StandaloneAuthService {
   static Future<OfficialSession?> readNativeSession(
     OfficialCredentialScope scope,
   ) async {
+    final raw = await _secureStorage.read(key: nativeSessionStorageKey);
     final session = OfficialSession.decode(
-      await _secureStorage.read(key: nativeSessionStorageKey),
+      raw,
       allCookies: true,
+      strictMember: isIosApp,
     );
     await checkNativeScope(scope);
-    return session?.username == scope.username && session?.epoch == scope.epoch
-        ? session
-        : null;
+    final matches =
+        session != null &&
+        session.username == scope.username &&
+        session.epoch == scope.epoch;
+    if (matches) return session;
+    // 손상·다른 계정 세션: iOS는 오류로 멈추고, Android는 이전처럼 세션 없음(새 로그인)이다.
+    if (raw != null && isIosApp) throw const OfficialMemberInfoException();
+    return null;
   }
 
   static Future<void> saveNativeSession(
@@ -835,6 +847,8 @@ class StandaloneAuthService {
         epoch: current.epoch,
         expiresAt: current.expiresAt,
         allCookies: true,
+        memberPhone: current.memberPhone,
+        memberPhoneChecked: current.memberPhoneChecked,
         cookies: merged.cookies,
         cookieExpiry: merged.expiry,
       ).encode(),
@@ -905,12 +919,27 @@ class StandaloneAuthService {
     Duration interval = const Duration(minutes: 55),
   }) {
     if (_keepAliveTimer?.isActive ?? false) return;
-    () async {
-      await refreshSessionIfNeeded();
-    }();
-    _keepAliveTimer = Timer.periodic(interval, (_) async {
-      await refreshSessionIfNeeded(force: true);
-    });
+    unawaited(_keepAliveTick());
+    _keepAliveTimer = Timer.periodic(
+      interval,
+      (_) => unawaited(_keepAliveTick(force: true)),
+    );
+  }
+
+  /// 갱신 한 번. 아이폰의 공식 연결 실패(전송 오류·지원 대기)는 받는 곳이 없는 Future에서 사라지지 않게
+  /// 마지막 로그인 결과(설정의 계정 상태)에 정해진 안내로 남긴다. 그 밖의 오류는 이전과 같이 그대로 올린다.
+  static Future<void> _keepAliveTick({bool force = false}) async {
+    try {
+      await refreshSessionIfNeeded(force: force);
+    } catch (e) {
+      if (!isOfficialIosFailure(e)) rethrow;
+      await _recordResult(
+        ReloginResult(
+          ReloginOutcome.transient,
+          message: officialFailureMessage(e, fallback: ''),
+        ),
+      );
+    }
   }
 
   static void stopKeepAlive() {
@@ -1030,6 +1059,7 @@ class StandaloneAuthService {
           httpStatus: e.httpStatus,
         );
       } catch (e) {
+        if (isOfficialIosFailure(e)) rethrow;
         lastError = e;
         if (attempt < 2) await Future.delayed(transientRetryDelay);
       }

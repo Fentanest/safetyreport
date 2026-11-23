@@ -163,6 +163,9 @@ run_prefs_inventory() {
 }
 # - Real Kotlin host scripts (actual Android channel / JDBC hosts built above), one at a time.
 step_host_scripts() {
+# Restore gate host safety checks use fake adb/manifest tools.
+python3 --version
+python3 -m unittest discover -s integration_test/support/tests
 for host_test in test/native/android_campaign_host/test_*.py; do
   echo "== $host_test"
   python3 "$host_test"

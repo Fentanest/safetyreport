@@ -290,6 +290,7 @@ class SafetyReportApp extends StatefulWidget {
 
 class _SafetyReportAppState extends State<SafetyReportApp>
     with WidgetsBindingObserver {
+  final _snackOwner = SrSnackOwner();
   late final CommunityGate _gate;
 
   /// 첫 Standalone 로그인 입력값(메모리 전용). 게이트·권한 뒤 자동 로그인에 한 번 쓰고 비운다.
@@ -485,6 +486,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
 
   @override
   void dispose() {
+    _snackOwner.dispose();
     _credentialsExpiry?.cancel();
     _pendingCredentials.clear();
     WidgetsBinding.instance.removeObserver(this);
@@ -508,15 +510,18 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      // ENGINE-ORPHAN 6: "정리 중" notice while the app closes itself (AppExit.cleanup).
-      builder: (context, child) => AppExitCleanupOverlay(
-        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-            ? (child ?? const SizedBox.shrink())
-            : ClientNoticeHost(
-                child: CommunityAuthPrompt(
-                  child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => SrSnackHost(
+        owner: _snackOwner,
+        // Keep the app's notice binding while the exit overlay opens or closes.
+        child: AppExitCleanupOverlay(
+          child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+              ? (child ?? const SizedBox.shrink())
+              : ClientNoticeHost(
+                  child: CommunityAuthPrompt(
+                    child: child ?? const SizedBox.shrink(),
+                  ),
                 ),
-              ),
+        ),
       ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
@@ -574,7 +579,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       _pendingCredentials.clear();
     }
     if (provider.isStandaloneDemo) return const MainNavigationScreen();
-    // 모바일 일원화: 업데이트 뒤 처음 실행한 기존 Client 사용자 → Standalone 전환 안내(PC DB 받아 변환 / 나중에 하기).
+    // 모바일 일원화: 업데이트 뒤 처음 실행한 기존 Client 사용자 → Standalone 전환 안내.
     if (provider.isConfigured && provider.appMode == AppMode.server) {
       return const ClientRetirementScreen();
     }
@@ -1528,7 +1533,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       DateTime.now().difference(_payloadNavAt!) < const Duration(seconds: 5);
 
   /// 지금 떠 있는 하단 알림(SnackBar)과 그것이 가리키는 변경. 그 변경을 어느 경로로든 읽으면 닫는다.
-  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _noticeSnack;
+  SrSnackHandle? _noticeSnack;
   Map<String, dynamic>? _noticeSnackPayload;
   NotificationHistoryProvider? _historyListened;
 
@@ -1549,39 +1554,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       _historyListened = history..addListener(_onHistoryChanged);
       history.load();
       _checkPendingChanges();
-      unawaited(_maybeShowPcRestoreHint());
+      unawaited(_clearRetiredPcRestoreHint());
       unawaited(_maybeShowAnnouncements());
     });
     unawaited(ReviewPromptService.recordAppOpen());
   }
 
-  /// 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게 첫 로그인 뒤 한 번만 알린다.
-  /// 보통은 로그인 화면이 Standalone 을 켜기 전에 이미 띄우고 표시를 지운다(SetupScreen). 이것은 그 경로를 거치지 않은
-  /// 경우(예: 로그인 중 앱 종료 뒤 다른 경로로 설정 완료)를 위한 예비 경로다.
-  Future<void> _maybeShowPcRestoreHint() async {
+  /// Clear the obsolete marker left by a previous version.
+  Future<void> _clearRetiredPcRestoreHint() async {
     final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(AppPrefsKeys.pcRestoreHintPending) != true) return;
-    if (!mounted) return;
-    final p = context.read<ReportProvider>();
-    if (p.isStandaloneDemo || p.appMode != AppMode.standalone) return;
-    await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('이전 서버 DB 복원'),
-        content: const Text(
-          '이전에 쓰던 서버의 DB를 가져올 예정이면 동기화하기 전에 먼저 가져와 주세요.\n'
-          '서버에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 누르면 돼요.',
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('확인'),
-          ),
-        ],
-      ),
-    );
+    if (prefs.containsKey(AppPrefsKeys.pcRestoreHintPending)) {
+      await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
+    }
   }
 
   /// 앱 공지(9절): 메인 화면 진입·복귀 때. 게이트를 못 지났거나(둘러보기만 가능) 잠금 중이면 부르지 않는다.
@@ -1846,9 +1830,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       }
     }
     final messenger = ScaffoldMessenger.of(context);
-    messenger.clearSnackBars();
     _noticeSnackPayload = payload;
-    final controller = messenger.showSnackBar(
+    final controller = showSrSnackBarOn(
+      messenger,
       SnackBar(
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1873,6 +1857,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           },
         ),
       ),
+      infoReplacementKey: 'native-notification',
     );
     _noticeSnack = controller;
     unawaited(

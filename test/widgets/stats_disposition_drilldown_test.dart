@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,27 +17,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 300 && finder.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-  }
+  await pumpUntil(
+    tester,
+    () => finder.evaluate().isNotEmpty,
+    reason: 'statistics content loaded',
+  );
   expect(finder, findsWidgets);
 }
 
 Future<void> _waitIdle(WidgetTester tester) async {
-  for (var i = 0; i < 300; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-    if (find.byType(CircularProgressIndicator).evaluate().isEmpty &&
-        find.byType(LinearProgressIndicator).evaluate().isEmpty) {
-      return;
-    }
-  }
-  fail('조회가 끝나지 않았습니다');
+  await pumpUntil(
+    tester,
+    () =>
+        find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    reason: 'statistics query finished',
+  );
 }
 
 void main() {
@@ -61,12 +57,7 @@ void main() {
         var closed = false;
         final closing = LocalDbService.closeDb().then((_) => closed = true);
         // 조회가 가짜 시간 영역에서 예약됐을 수 있어 종료 중에도 두 시간 영역을 진행한다.
-        for (var i = 0; i < 300 && !closed; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump(const Duration(milliseconds: 20));
-        }
+        await pumpUntil(tester, () => closed, reason: 'database closed');
         expect(closed, isTrue, reason: '시험 DB가 닫혀야 한다');
         await closing;
         dir.deleteSync(recursive: true);

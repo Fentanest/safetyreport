@@ -1,7 +1,11 @@
+import 'official_ios_gate_policy.dart';
+export 'official_ios_gate_policy.dart' show officialIosFixtureAvailable;
 // 공식 안전신문고 앱(kr.go.safepeople 3.2.9)과 같은 요청 식별정보.
 // 근거: docs/architecture/official-app-request-identity-and-session.md (정적 분석), 2026-10-24 사용자 결정.
 // 공식 앱이 업데이트되면 이 파일의 값만 바꾼다.
 import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'official_ios_transport.dart';
 import 'app_platform_capabilities.dart';
 import 'server_error_message.dart';
 
@@ -18,6 +22,67 @@ class OfficialIosIdentityPending implements Exception, UserFacingError {
 
 class SafepeopleClientIdentity {
   SafepeopleClientIdentity._();
+
+  // A compile-time test build AND a successful explicit preparation are required.
+  // No release build can open either government host through this boundary.
+  // Profile source: official iPhone capture, 2026-11-12. Independent of our app version.
+  static const iosUaVersion = '2.1.5.5';
+  static const iosAppVersion = '2.5.4';
+  static const iosProfileSource = 'official iPhone capture 2026-11-12';
+  static const _fixtureBuild = bool.fromEnvironment('SR_OFFICIAL_IOS_TEST');
+  static Map<String, String>? _ios;
+  static Future<void>? _preparing;
+  static int _iosGeneration = 0;
+  static int get iosConnectionGeneration => _iosGeneration;
+  static Future<void> prepareIosFixture() {
+    if (kReleaseMode || !_fixtureBuild) throw OfficialIosIdentityPending();
+    // A successful profile is stable for this engine lifetime. Only revoke
+    // begins a new preparation; failed preparations never leave an old UA fallback.
+    if (_ios != null) return Future<void>.value();
+    final generation = _iosGeneration;
+    return _preparing ??= () async {
+      try {
+        final p = await OfficialIosTransport.prepare();
+        for (final key in [
+          'portalUA',
+          'cfNetwork',
+          'darwin',
+          'systemVersion',
+          'deviceID',
+        ]) {
+          if (p[key]?.isNotEmpty != true) {
+            throw const OfficialIosTransportException('profile_unavailable');
+          }
+        }
+        if (p['deviceModel'] != 'iPhone' ||
+            !RegExp(
+              r'^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$',
+            ).hasMatch(p['deviceID']!)) {
+          throw const OfficialIosTransportException('profile_unavailable');
+        }
+        if (generation != _iosGeneration) {
+          throw const OfficialIosTransportException('cancelled');
+        }
+        _ios = p;
+      } finally {
+        _preparing = null;
+      }
+    }();
+  }
+
+  static Future<void> revokeIosFixture() async {
+    _iosGeneration++;
+    _ios = null;
+    await OfficialIosTransport.cancelAll();
+  }
+
+  static String get portalUserAgent {
+    requireSupported();
+    return _ios!['portalUA']!;
+  }
+
+  static String get _iosUserAgent =>
+      'MobileClient/$iosUaVersion CFNetwork/${_ios!['cfNetwork']} Darwin/${_ios!['darwin']}';
 
   /// 일반 JSON API 경로의 UA(Manifest `<server>TECH_REAL</server>` → HttpProtocolParams.setUserAgent).
   static const userAgent = 'TECH_REAL';
@@ -54,6 +119,16 @@ class SafepeopleClientIdentity {
   /// 표준 Content-Type이 text/plain이 된다. Referer는 보내지 않는다. 쿠키가 없으면 Cookie 헤더를 뺀다.
   static Map<String, String> jsonHeaders(String cookieHeader) {
     requireSupported();
+    if (isIosApp) {
+      return {
+        'User-Agent': _iosUserAgent,
+        'Accept': 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Language': 'ko-KR,ko;q=0.9',
+        if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+      };
+    }
     return {
       'User-Agent': userAgent,
       'content_type': 'application/json; charset=utf-8',
@@ -67,6 +142,15 @@ class SafepeopleClientIdentity {
   /// 첨부·사진 GET 헤더(같은 앱용 세션 쿠키와 UA).
   static Map<String, String> fileHeaders(String cookieHeader) {
     requireSupported();
+    if (isIosApp) {
+      return {
+        'User-Agent': _iosUserAgent,
+        'Accept': '*/*',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Language': 'ko-KR,ko;q=0.9',
+        if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+      };
+    }
     return {
       'User-Agent': userAgent,
       'Accept-Encoding': 'gzip',
@@ -77,15 +161,35 @@ class SafepeopleClientIdentity {
   /// Until the official iOS request identity is approved, do not send an
   /// anonymous request or substitute Android identity. Applies to every path.
   static void requireSupported() {
-    if (isIosApp) {
+    if (isIosApp &&
+        !officialIosFixtureAvailable(
+          release: kReleaseMode,
+          fixtureBuild: _fixtureBuild,
+          prepared: _ios != null,
+        )) {
       throw OfficialIosIdentityPending();
     }
   }
 
   static void requireSupportedUri(Uri uri) {
-    if (uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '') ==
-        'm.safetyreport.go.kr') {
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+    if (host == 'm.safetyreport.go.kr' ||
+        (isIosApp &&
+            (host == 'www.safetyreport.go.kr' ||
+                host == 'safetyreport.go.kr'))) {
       requireSupported();
+      if (isIosApp &&
+          (uri.scheme != 'https' ||
+              uri.host != host ||
+              uri.port != 443 ||
+              uri.userInfo.isNotEmpty)) {
+        throw const OfficialIosTransportException('invalid_request');
+      }
+      // 공식 아이폰 앱이 접속한 정부 호스트는 m·www·stream-ext뿐이다(2026-11-12 캡처).
+      // 기본 호스트는 확인된 적이 없으므로 아이폰에서는 어느 경로로도(전송·일반 이미지 IO) 보내지 않는다.
+      if (isIosApp && host == 'safetyreport.go.kr') {
+        throw const OfficialIosTransportException('unsupported_host');
+      }
     }
   }
 
@@ -123,6 +227,23 @@ class SafepeopleClientIdentity {
   /// JSON `head`. 공식 `HttpDefaultNetworkManager.setRequestHeader()`와 같은 키·값.
   static Future<Map<String, String>> head() async {
     requireSupported();
+    if (isIosApp) {
+      return {
+        'appid': appId,
+        'system_name': 'iOS',
+        'app_name': 'MobileClient',
+        'system_version': _ios!['systemVersion']!,
+        'app_version': iosAppVersion,
+        'screen_id': '',
+        'service_id': 'smartOffice',
+        'phone_no': '',
+        'action': 'defensiveCode',
+        'callback_function': '',
+        'device_md': 'iPhone',
+        'callback_request_data_flag': '',
+        'device_id': _ios!['deviceID']!,
+      };
+    }
     final d = await device();
     return {
       'app_version': appVersion,

@@ -72,7 +72,12 @@ void main() {
     dir = Directory.systemTemp.createTempSync('sr_settings_revert_');
     await databaseFactory.setDatabasesPath(dir.path);
     PackageInfo.setMockInitialValues(
-      appName: 'safetyreport', packageName: 'x', version: '1.0.0', buildNumber: '1', buildSignature: '');
+      appName: 'safetyreport',
+      packageName: 'x',
+      version: '1.0.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
   });
   tearDownAll(() async {
     await LocalDbService.closeDb();

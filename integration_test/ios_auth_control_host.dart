@@ -1,3 +1,5 @@
+import 'package:safetyreport/services/official_portal_auth_transport.dart';
+import 'package:safetyreport/services/official_ios_transport.dart';
 // XCTest and external boundary harness only. Not imported by the product app.
 import 'dart:async';
 import 'dart:convert';
@@ -107,6 +109,38 @@ void iosAuthEngineMain() async {
           '22222222-2222-4222-8222-222222222222',
         );
         return true;
+      case 'connectionUnavailable':
+        try {
+          await OfficialIosTransport.prepare();
+          return 'unexpected_connection';
+        } on OfficialIosTransportException catch (error) {
+          return error.code;
+        }
+      case 'deleteAllCredentials':
+        const storage = FlutterSecureStorage(
+          iOptions: appIosSecureStorageOptions,
+        );
+        await storage.deleteAll();
+        return true;
+      case 'portalCookieFixture':
+        final transport = IosOfficialPortalAuthTransport();
+        try {
+          final reply = await transport.get(
+            Uri.parse('https://127.0.0.1:18443/cookies'),
+            {'User-Agent': 'WKWebView-fixture', 'Cookie': 'WMONID=selected'},
+          );
+          return {
+            'names': reply.cookies.map((c) => c.name).toList(),
+            'access_fresh': reply.cookies.any(
+              (c) => c.name == 'safepeople.accessToken' && c.value == 'fresh',
+            ),
+            'refresh_deleted': reply.cookies.any(
+              (c) => c.name == 'safepeople.refreshToken' && c.maxAge == 0,
+            ),
+          };
+        } finally {
+          await transport.closeAndWait();
+        }
       case 'keychain':
         await verifyIosKeychainLifecycle();
         return true;

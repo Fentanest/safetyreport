@@ -1,3 +1,5 @@
+import '../services/app_platform_capabilities.dart' show isIosApp;
+import '../services/official_ios_failure.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -5,9 +7,19 @@ import 'backfill_errors.dart';
 import 'backfill_failure.dart';
 
 class BackfillPaused implements Exception {
-  BackfillPaused(this.reason, {this.retrySeconds = 300});
+  BackfillPaused(
+    this.reason, {
+    this.retrySeconds = 300,
+    this.notice,
+    this.officialFailureKind,
+  });
   final String reason;
   final int retrySeconds;
+
+  /// 아이폰의 공식 연결 실패가 정해 준 안내. 이 기기의 진행 상태(marker)에만 남고 서버 보고에는
+  /// 싣지 않는다(서버가 아는 `reason` 코드는 그대로).
+  final String? notice;
+  final String? officialFailureKind;
 }
 
 class BackfillCancelled implements Exception {}
@@ -565,6 +577,29 @@ class RawBackfill {
             } on BackfillCancelled {
               rethrow;
             } catch (e) {
+              if (isOfficialIosItemFailure(e)) {
+                // 이 기기의 진행 카드가 원인을 표시한다. 서버 report whitelist는 그대로다.
+                marker['notice'] = officialFailureMessage(e, fallback: '');
+                marker['official_failure_kind'] = officialIosFailureKind(e);
+                item.addAll({
+                  'error': 'raw_unavailable',
+                  'official_failure_kind': officialIosFailureKind(e),
+                  'notice': officialFailureMessage(e, fallback: ''),
+                });
+                holdItem(item, _whole);
+                marker['cursor'] = index + 1;
+                dirty[id] = item;
+                continue;
+              }
+              if (stopsOfficialIosRun(e)) {
+                // 아이폰의 공식 연결 실패: 이 신고의 시도 횟수·보류에 넣지 않고 그 자리에서 쉰다(커서 그대로).
+                marker['cursor'] = index;
+                throw BackfillPaused(
+                  'network',
+                  notice: officialFailureMessage(e, fallback: ''),
+                  officialFailureKind: officialIosFailureKind(e),
+                );
+              }
               final transient = transientBackfillReason(e);
               if (transient != null) {
                 if (notReportTransientReasons.contains(transient)) {
@@ -729,6 +764,17 @@ class RawBackfill {
         'reason': e.reason,
         'next_attempt_at': seconds + retry,
       });
+      if (e.notice != null) {
+        marker['notice'] = e.notice;
+        if (isIosApp) {
+          marker['official_failure_kind'] = e.officialFailureKind;
+        }
+      } else {
+        marker.remove('notice');
+        if (isIosApp) {
+          marker.remove('official_failure_kind');
+        }
+      }
       if (newQueued > 0) await b.wakeUpload();
       await publish();
       return marker;

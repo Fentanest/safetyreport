@@ -37,7 +37,7 @@ class AppPrefsKeys {
   static const nativeAgencyLearnedCodes = 'nativeAgencyLearnedCodesV1';
 
   /// 모바일 일원화: 기존 Client 사용자가 전환 안내에서 '나중에 하기'를 고르면 true. 첫 로그인 뒤
-  /// "PC DB를 복원할 예정이면 동기화 전에 복원하세요" 안내를 한 번 띄우고 지운다.
+  /// 이전 버전에서 저장한 복원 안내 키. 앱 진입 시 정리한다.
   static const pcRestoreHintPending = 'pcRestoreHintPending';
   static const standaloneToken = 'standaloneToken';
   static const standaloneTokenExpiresAt = 'standaloneTokenExpiresAt';

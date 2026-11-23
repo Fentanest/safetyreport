@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'work_log.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -195,7 +196,14 @@ class RatingService {
     final results = <RatingBatchItem>[];
     await SyncEngine.acquireFgs('별점 주는 중...');
     try {
-      if (lookup == null) await StandaloneApiService.warmUpSatisfaction();
+      if (lookup == null) {
+        try {
+          await StandaloneApiService.warmUpSatisfaction();
+        } catch (error) {
+          if (!isOfficialIosItemFailure(error)) rethrow;
+          SyncEngine.emitOfficialFailure(error);
+        }
+      }
       for (final report in reports) {
         final reportNumber = report.reportNumber;
         var posted = false;
@@ -208,7 +216,10 @@ class RatingService {
             if (!site.confirmed) throw Exception('만족도 조사 상태를 확인하지 못했어요');
             if (!site.exists) {
               // 서버와 같음: 대상이 없으면 제출하지 않고 실패(재시도 의미 없음)
-              outcome = _failureItem(report, '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.');
+              outcome = _failureItem(
+                report,
+                '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.',
+              );
               break;
             }
             if (site.score != null && site.score! > 0) {
@@ -233,6 +244,15 @@ class RatingService {
             }
             throw Exception('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요');
           } catch (e) {
+            if (stopsOfficialIosRun(e)) rethrow;
+            if (isOfficialIosItemFailure(e)) {
+              SyncEngine.emitOfficialFailure(e);
+              outcome = _failureItem(
+                report,
+                officialFailureMessage(e, fallback: ''),
+              );
+              break;
+            }
             lastError = e;
           }
         }
@@ -281,10 +301,11 @@ class RatingService {
     List<Report> reports,
     int score,
     String cause, {
-    required Future<({int? score, String cause, bool confirmed, bool exists})>
-    Function(String spp)
+    Future<({int? score, String cause, bool confirmed, bool exists})> Function(
+      String spp,
+    )?
     lookup,
-    required Future<void> Function(String spp, int score, String cause) post,
+    Future<void> Function(String spp, int score, String cause)? post,
   }) => _submitStandalone(
     reports,
     score,

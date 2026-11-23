@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'dart:async';
@@ -9,6 +10,8 @@ import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_prefs_keys.dart';
 import 'official_session.dart';
+import 'official_ios_transport.dart';
+import 'app_platform_capabilities.dart';
 import 'native_video_tokens.dart';
 import 'safepeople_adapter.dart';
 import 'safepeople_client_identity.dart';
@@ -23,6 +26,18 @@ class NativeUnavailable implements Exception {
   final String cause;
   @override
   String toString() => cause.isEmpty ? code : '$code($cause)';
+}
+
+/// 같은 mySingoDetail도 목록 상세와 영상 토큰 재조회는 번호 정책이 다르다.
+enum _NativeReadPurpose {
+  memberDetail('api/singo/mySingoDetail', true),
+  vehicle('api/singo/selectVhclSafeReport', false),
+  supplement('api/singo/selectMySafeReportSplmnt', false),
+  videoToken('api/singo/mySingoDetail', false);
+
+  const _NativeReadPurpose(this.path, this.usesMemberPhone);
+  final String path;
+  final bool usesMemberPhone;
 }
 
 /// Authenticated read-only app protocol. It never sends write/submit/SMS calls.
@@ -75,7 +90,7 @@ class SafepeopleApiService {
     _loginFuture = null;
     _loginScope = null;
     sendTimeout = const Duration(seconds: 10);
-    _dropSharedClient();
+    unawaited(_dropSharedClient());
     SafepeopleClientIdentity.resetForTest();
   }
 
@@ -132,15 +147,18 @@ class SafepeopleApiService {
   @visibleForTesting
   static Duration sendTimeout = const Duration(seconds: 10);
 
-  static http.Client _sharedClient() => _client ??= IOClient(
-    HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
-      ..idleTimeout = const Duration(seconds: 15),
-  );
+  static http.Client _sharedClient() => _client ??= isIosApp
+      ? OfficialIosClient()
+      : IOClient(
+          HttpClient()
+            ..connectionTimeout = const Duration(seconds: 5)
+            ..idleTimeout = const Duration(seconds: 15),
+        );
 
-  static void _dropSharedClient() {
-    _client?.close();
+  static Future<void> _dropSharedClient({bool timeout = false}) async {
+    final old = _client;
     _client = null;
+    if (old != null) await closeOfficialClient(old, timeout: timeout);
   }
 
   /// 앱용 요청 하나가 지나가는 관문: 앞 요청이 끝나고 [requestInterval]이 지나야 다음 요청을 보낸다.
@@ -187,6 +205,23 @@ class SafepeopleApiService {
           () async {
             final testClient = httpClientFactoryForTest?.call();
             final client = testClient ?? _sharedClient();
+            Timer? activeStop;
+            Future<void>? stopping;
+            Object? primary;
+            if (isIosApp && stop != null) {
+              activeStop = Timer.periodic(const Duration(milliseconds: 100), (
+                timer,
+              ) {
+                if (stop()) {
+                  timer.cancel();
+                  if (identical(_client, client)) _client = null;
+                  stopping = closeOfficialClient(client);
+                  unawaited(
+                    stopping!.then<void>((_) {}, onError: (Object _) {}),
+                  );
+                }
+              });
+            }
             try {
               final request = http.Request('POST', Uri.parse('$_base/$path'))
                 ..followRedirects = false
@@ -203,25 +238,59 @@ class SafepeopleApiService {
                 await client.send(request).timeout(sendTimeout),
               ).timeout(const Duration(seconds: 20));
             } on SocketException catch (e) {
-              _dropSharedClient();
+              primary = e;
+              await awaitOfficialIosCleanup(
+                _dropSharedClient,
+                primary: primary,
+              );
               throw NativeUnavailable(
                 'native_network',
                 'SocketException:${e.osError?.errorCode ?? '-'}',
               );
             } on TimeoutException {
-              _dropSharedClient();
+              if (isIosApp) {
+                primary = const OfficialIosTransportException('timeout');
+                await awaitOfficialIosCleanup(
+                  () => _dropSharedClient(timeout: true),
+                  primary: primary,
+                );
+              } else {
+                await _dropSharedClient(timeout: true);
+              }
+              if (isIosApp) {
+                throw const OfficialIosTransportException('timeout');
+              }
               throw const NativeUnavailable(
                 'native_network',
                 'TimeoutException',
               );
             } on http.ClientException catch (e) {
-              _dropSharedClient();
+              primary = e;
+              await awaitOfficialIosCleanup(
+                _dropSharedClient,
+                primary: primary,
+              );
               throw NativeUnavailable(
                 'native_network',
                 e.runtimeType.toString(),
               );
+            } catch (error) {
+              primary = error;
+              rethrow;
             } finally {
-              testClient?.close();
+              activeStop?.cancel();
+              if (stopping != null) {
+                await awaitOfficialIosCleanup(
+                  () => stopping!,
+                  primary: primary,
+                );
+              }
+              if (testClient != null) {
+                await awaitOfficialIosCleanup(
+                  () => closeOfficialClient(testClient),
+                  primary: primary,
+                );
+              }
             }
           },
           scope: scope,
@@ -347,11 +416,16 @@ class SafepeopleApiService {
   static Future<OfficialSession> _session(
     OfficialCredentialScope scope, {
     bool refresh = false,
+    bool requireMemberPhone = false,
     bool Function()? stop,
   }) async {
     // 강제 재로그인(401)이어도 저장된 쿠키는 그대로 보내고 이어 쓴다 — 바꾸는 것은 토큰뿐이다.
     final old = await StandaloneAuthService.readNativeSession(scope);
-    if (!refresh && _usable(old)) return old!;
+    if (!refresh &&
+        _usable(old) &&
+        (!requireMemberPhone || old!.memberPhoneChecked)) {
+      return old!;
+    }
     final key =
         '${scope.username}\u0000${scope.epoch}\u0000${scope.generation}';
     if (_loginFuture != null && _loginScope == key) return _loginFuture!;
@@ -400,6 +474,11 @@ class SafepeopleApiService {
             epoch: scope.epoch,
             expiresAt: expiry,
             allCookies: true,
+            memberPhone: OfficialSession.phoneFromLogin(
+              response.body,
+              scope.username,
+            ),
+            memberPhoneChecked: true,
             cookies: merged.cookies,
             cookieExpiry: merged.expiry,
           );
@@ -413,7 +492,7 @@ class SafepeopleApiService {
   }
 
   static Future<Map<String, dynamic>> _read(
-    String path,
+    _NativeReadPurpose purpose,
     Map<String, dynamic> data,
     OfficialCredentialScope scope, {
     bool Function()? stop,
@@ -421,11 +500,32 @@ class SafepeopleApiService {
     bool stopOnRateLimit = false,
   }) async {
     for (var attempt = 0; attempt < 2; attempt++) {
-      final session = await _session(scope, refresh: attempt == 1, stop: stop);
+      final session = await _session(
+        scope,
+        refresh: attempt == 1,
+        requireMemberPhone: purpose.usesMemberPhone,
+        stop: stop,
+      );
+      final path = purpose.path;
+      // 재인증에서도 이번 시도의 세션으로 본문을 다시 만든다.
+      // 번호를 알 수 없을 때: Android는 이전처럼 빈 값, iPhone은 값을 지어내지 않고 보내지 않는다.
+      if (purpose.usesMemberPhone && session.memberPhone == null && isIosApp) {
+        throw const OfficialMemberInfoException();
+      }
+      final requestData = {
+        ...data,
+        'cPhoneNumber': purpose.usesMemberPhone
+            ? (session.memberPhone ?? '')
+            : '',
+      };
       try {
         final response = await _post(
           path,
-          SafepeopleClientIdentity.body(path, data, accessToken: session.token),
+          SafepeopleClientIdentity.body(
+            path,
+            requestData,
+            accessToken: session.token,
+          ),
           scope,
           session: session,
           stop: stop,
@@ -504,6 +604,13 @@ class SafepeopleApiService {
         } on SocketException {
           throw const OfficialNetworkException();
         } on TimeoutException {
+          if (isIosApp) {
+            await awaitOfficialIosCleanup(
+              () => closeOfficialClient(client, timeout: true),
+              primary: const OfficialIosTransportException('timeout'),
+            );
+            throw const OfficialIosTransportException('timeout');
+          }
           throw const OfficialNetworkException();
         } on http.ClientException {
           throw const OfficialNetworkException();
@@ -517,6 +624,9 @@ class SafepeopleApiService {
           session,
           setCookie,
         );
+      }
+      if (isIosApp && [401, 403, 429].contains(response.statusCode)) {
+        await response.stream.listen(null).cancel();
       }
       if (response.statusCode == 429) {
         _nextAt = _now().add(_retryDelay(response, 10));
@@ -539,35 +649,68 @@ class SafepeopleApiService {
     try {
       if (isNativeFileUri(uri)) {
         final scope = await StandaloneAuthService.nativeCredentials();
+        if (isIosApp && scope == null) throw const TokenExpiredException();
         final session = scope == null
             ? null
+            : isIosApp
+            ? await _session(scope)
             : await StandaloneAuthService.readNativeSession(scope);
         return SafepeopleClientIdentity.fileHeaders(
           session?.cookieHeader ?? '',
         );
       }
       if (uri.scheme == 'https' && uri.host == 'www.safetyreport.go.kr') {
-        final cookie = await StandaloneAuthService.portalCookieHeader();
-        return cookie.isEmpty ? null : {'Cookie': cookie};
+        final cookie = isIosApp
+            ? (await StandaloneAuthService.ensureValidSession()).cookieHeader
+            : await StandaloneAuthService.portalCookieHeader();
+        return isIosApp
+            ? {
+                'User-Agent': SafepeopleClientIdentity.portalUserAgent,
+                if (cookie.isNotEmpty) 'Cookie': cookie,
+              }
+            : (cookie.isEmpty ? null : {'Cookie': cookie});
       }
-    } catch (_) {}
+    } on OfficialMemberInfoException {
+      rethrow;
+    } catch (_) {
+      if (isIosApp) rethrow;
+    }
     return null;
   }
 
   /// Native file links use the native cookie session, never the portal token.
   static Future<http.Response> fetchAttachment(Uri uri) async {
-    final client = httpClientFactoryForTest?.call() ?? http.Client();
+    final client =
+        httpClientFactoryForTest?.call() ??
+        (isIosApp
+            ? OfficialIosClient(limit: 0x7fffffffffffffff)
+            : http.Client());
+    Object? primary;
     try {
       final streamed = await openAttachment(uri, client);
       return await http.Response.fromStream(
         streamed,
       ).timeout(const Duration(seconds: 20));
     } on TimeoutException {
+      if (isIosApp) {
+        primary = const OfficialIosTransportException('timeout');
+        await awaitOfficialIosCleanup(
+          () => closeOfficialClient(client, timeout: true),
+          primary: primary,
+        );
+        throw const OfficialIosTransportException('timeout');
+      }
       throw const OfficialNetworkException();
     } on http.ClientException {
       throw const OfficialNetworkException();
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      client.close();
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
   }
 
@@ -731,7 +874,7 @@ class SafepeopleApiService {
     void Function(String)? notice,
   }) async {
     final detail = await _read(
-      'api/singo/mySingoDetail',
+      _NativeReadPurpose.memberDetail,
       {'cNo': id, 'sttemntNo': '', 'cPhoneNumber': ''},
       scope,
       stop: stop,
@@ -759,7 +902,7 @@ class SafepeopleApiService {
       searched[name] = code;
     }
     final vehicle = await _read(
-      'api/singo/selectVhclSafeReport',
+      _NativeReadPurpose.vehicle,
       {'cNo': id, 'cPhoneNumber': ''},
       scope,
       stop: stop,
@@ -769,7 +912,7 @@ class SafepeopleApiService {
     final history = detail['splmntList'];
     if (history is List && history.isNotEmpty) {
       final response = await _read(
-        'api/singo/selectMySafeReportSplmnt',
+        _NativeReadPurpose.supplement,
         {'cNo': id, 'cPhoneNumber': ''},
         scope,
         stop: stop,
@@ -834,7 +977,7 @@ class SafepeopleVideoSession {
     _loading = true;
     try {
       final detail = await SafepeopleApiService._read(
-        'api/singo/mySingoDetail',
+        _NativeReadPurpose.videoToken,
         {'cNo': reportId, 'sttemntNo': '', 'cPhoneNumber': ''},
         scope,
         stop: () => _disposed,

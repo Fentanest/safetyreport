@@ -13,9 +13,9 @@
 | 에이전트 | `provider`(provider/model) | `modeId` | `thinkingOptionId` | 이 프로젝트의 역할 |
 |---|---|---|---|---|
 | Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
-| Sol | `codex/gpt-6.1-sol` | `full-access` | `high` | 구현 병렬(계약·데이터·보안·CI·통합), 정식 검수 기본(Muse·Sonnet·그 밖 구현분) |
+| Sol | `codex/gpt-6.2-sol` | `full-access` | `high` | 구현 병렬(계약·데이터·보안·CI·통합), 정식 검수 기본(Muse·Sonnet·그 밖 구현분) |
 | Sonnet | `claude/claude-sonnet-5-5` | `bypassPermissions` | (기본) | Sol 구현분 정식 검수, Claude 작업자 |
-| Astra | `codex/gpt-6-astra` | `full-access` | `high` | 계획 검토, 같은 오류 3회 수정 실패 시 해결, Claude 사용량이 다했을 때 대리 총괄 |
+| Astra | `codex/gpt-6.2-astra` | `full-access` | `high` | 계획 검토, 같은 오류 3회 수정 실패 시 해결, Claude 사용량이 다했을 때 대리 총괄 |
 | Gemini | `antigravity/gemini-4-argon-high` | `full-access` | (없음) | 웹 검색·조사. 한도 초과가 확인되면 `antigravity/gemini-3.8-flash-high`로 다시 부른다 |
 | Terra | `codex/gpt-6.1-terra` | `full-access` | `high` | Gemini 두 모델이 모두 한도 초과일 때만 조사 대체 |
 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 총괄이 따로 맡길 때만: Claude 작업자 구현·기기 시험·디자인 |
@@ -145,8 +145,23 @@ base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경�
 입력 파일/이미지 경로, 반환 형식, 증거 요구(파일:줄, 명령+종료코드, "실행 증거" 절), 타임아웃, 재시도 정책(원인 보정 후 1회, 이후 BLOCKED).
 템플릿: 핸드오프 패키지 `templates/task-packet.example.json` 형식을 따른다.
 
+### Muse 작업서 (2026-11-16 사용자 결정)
+총괄이 작업서를 쓸 때:
+- 작업서 하나에 덩어리 하나를 넣는다. 지켜야 할 규칙은 "문서 몇 절"로 가리키지 않고 문장으로 풀어 적는다. 끝 조건은 3~5줄로 적는다.
+- 여러 규칙이 맞물리는 설계·안전 경로는 Muse에게 주지 않는다.
+
+모든 Muse 작업서에 아래 문단을 붙인다(시험을 늘리라는 요구가 아니다 — 보고하는 방식과 멈추는 기준이다).
+1. 검사 명령은 작업서에 적힌 것을 그대로 쓴다. 다른 방법으로 돌렸으면 그 사실을 보고에 적는다.
+2. 실패는 사실만 적는다. 실패한 시험은 이름과 오류 첫 줄을 적는다. 원인을 확인하지 못했으면 "원인 미확정"이라고 쓴다. 환경·부하·기존 실패라고 판단하려면 같은 명령을 시작 커밋에서 돌린 결과를 함께 적는다.
+3. 규칙이 부딪히거나 작업서와 코드가 다르면 고르지 말고 멈춰서 묻는다.
+4. 남기는 것이 있으면 완료가 아니다. 고치지 않고 두는 부분·손대지 못한 부분은 "남긴 것"에 사유와 함께 적는다. 미루는 판단은 총괄이 한다.
+5. 시험은 필요한 만큼만. 바꾼 동작을 지키는 시험이 하나는 있어야 하고, 그 시험은 제품이 실제로 부르는 경로를 거친다. 기존 시험의 기대값을 바꿨으면 무엇을 왜 바꿨는지 한 줄씩 적는다.
+6. 돌려 놓은 명령은 끝까지 직접 확인하고, 커밋과 보고 마지막 줄까지 쓴 뒤에 멈춘다.
+7. 작업서의 소유 파일 밖을 고쳐야 하면 먼저 알린다.
+
 ## 5. 완료 판정
 - exit code 0 만으로 완료로 보지 않는다. `status`, 응답의 "실행 증거", 권한 거부 문구, 사후 파일 검사, diff 범위를 함께 본다.
+- 구현자의 실행 수치는 참고만 한다. 검수자가 작업서의 검사 명령을 직접 한 번 돌린다(2026-11-16).
 - Gemini 결론은 Opus 가 코드/이미지/테스트로 재확인한 뒤 수용·반박하고 `docs/reviews/` 에 남긴다.
 - 동시성: 같은 파일·디바이스·실행 앱을 두 에이전트가 동시에 만지지 않는다. `main.dart`/테마/Provider/pubspec/Manifest/Gradle 은 작업서에 담당자 1명.
 
@@ -161,7 +176,7 @@ base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경�
 
 | 도구 | 출처 / 버전 | 설치 위치·범위 | 권한 | 검증 |
 |---|---|---|---|---|
-| Flutter 공식 Claude 플러그인 `dart-flutter@dart-flutter` | github `flutter/agent-plugins`, 1.0.5, marketplace commit `e89522a8` (2026-09-17) | `~/.claude/plugins/cache/dart-flutter/...`, **scope local**(`.claude/settings.local.json`, 전역 gitignore 대상) | 스킬 25개 + manifest 의 `dart-mcp-server` (`dart mcp-server`) | 설치·enabled 확인. `claude plugin details` 는 MCP 0개로 표시(manifest 에는 있음) → **이 세션에서 스킬/MCP 로드 NOT_RUN, 새 세션에서 확인 필요** |
+| Flutter 공식 Claude 플러그인 `dart-flutter@dart-flutter` (**2026-11-13부터 꺼 둠** — Dart MCP 서버가 띄우는 분석 서버가 메모리 부족을 일으킴. 다시 켜지 않는다) | github `flutter/agent-plugins`, 1.0.5, marketplace commit `e89522a8` (2026-09-17) | `~/.claude/plugins/cache/dart-flutter/...`, **scope local**(`.claude/settings.local.json`, 전역 gitignore 대상) | 스킬 25개 + manifest 의 `dart-mcp-server` (`dart mcp-server`) | 설치·enabled 확인. `claude plugin details` 는 MCP 0개로 표시(manifest 에는 있음) → **이 세션에서 스킬/MCP 로드 NOT_RUN, 새 세션에서 확인 필요** |
 | Dart 공식 skills | 위 플러그인에 포함(`dart-*` 14개 + primary-constructors) | 동일 | — | 별도 `npx skills add dart-lang/skills` 는 하지 않음(중복) |
 | Dart MCP (agy) | Dart SDK 3.11.4 내장 `dart mcp-server` | 프로젝트 `.agents/mcp_config.json` (`"dart": {"command":"dart","args":["mcp-server"]}`) | agy 에서 MCP 도구는 기본 Ask → headless 에서는 soft-deny | agy 가 25개 도구 노출 확인(서버 기동·핸드셰이크 PASS). **실제 도구 호출 NOT_RUN** |
 | 프로젝트 스킬 3종 (`sr-flutter-visual-qa`, `sr-statistics-semantics`, `sr-ui-contract-audit`) | 핸드오프 패키지 초안, sha256 은 패키지 manifest 와 동일 | 원문 `.agents/skills/<name>/SKILL.md`, Claude 용 `.claude/skills/<name>` → 심볼릭 링크 | 절차 문서, 권한 부여 없음 | agy `-p "/skills"`(`--add-dir`) 에서 3종 인식 PASS. **Claude 인식은 새 세션에서 확인 필요** |

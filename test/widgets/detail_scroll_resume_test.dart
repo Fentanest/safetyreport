@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -31,18 +32,14 @@ class _ResumeObserver with WidgetsBindingObserver {
 }
 
 Future<void> _ready(WidgetTester tester) async {
-  for (var i = 0; i < 300; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 16));
-    if (!LocalDbService.hasBackgroundWork &&
+  await pumpUntil(
+    tester,
+    () =>
+        !LocalDbService.hasBackgroundWork &&
         find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-        find.byType(CustomScrollView).evaluate().isNotEmpty) {
-      return;
-    }
-  }
-  fail('page did not finish');
+        find.byType(CustomScrollView).evaluate().isNotEmpty,
+    reason: 'page finished',
+  );
 }
 
 Future<ReportProvider> _fixture(WidgetTester tester) async {
@@ -73,12 +70,11 @@ Future<ReportProvider> _fixture(WidgetTester tester) async {
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox());
     // 실패 경로에서도 fake clock 안의 prefetch를 끝낸 뒤 실제 SQLite를 닫는다.
-    for (var i = 0; i < 300 && LocalDbService.hasBackgroundWork; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump();
-    }
+    await pumpUntil(
+      tester,
+      () => !LocalDbService.hasBackgroundWork,
+      reason: 'background reads finished',
+    );
     expect(LocalDbService.hasBackgroundWork, isFalse);
     p.dispose();
     await tester.runAsync(() async {
@@ -178,16 +174,11 @@ void main() {
         await tester.tap(
           find.descendant(of: anchor, matching: find.byType(TextButton)),
         );
-        for (
-          var i = 0;
-          i < 100 && find.byType(ReportDetailSheet).evaluate().isEmpty;
-          i++
-        ) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump(const Duration(milliseconds: 20));
-        }
+        await pumpUntil(
+          tester,
+          () => find.byType(ReportDetailSheet).evaluate().isNotEmpty,
+          reason: 'detail sheet opened',
+        );
         expect(find.byType(ReportDetailSheet), findsOneWidget);
         final revision = p.dataRevision;
         await tester.runAsync(() async {
@@ -324,12 +315,11 @@ void main() {
       );
       final panel = find.byType(DuplicateManagementPanel);
       final list = find.descendant(of: panel, matching: find.byType(ListView));
-      for (var i = 0; i < 200 && list.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
+      await pumpUntil(
+        tester,
+        () => list.evaluate().isNotEmpty,
+        reason: 'duplicate list loaded',
+      );
       expect(list, findsOneWidget);
       await tester.drag(list, const Offset(0, -400));
       await tester.pumpAndSettle();

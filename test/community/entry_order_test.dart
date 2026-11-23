@@ -1,4 +1,6 @@
+import '../support/pump_until.dart';
 // 진입 순서·게이트 가드 — F01·F05·F06·F12·F18, S-21 순서.
+import 'dart:async';
 import 'dart:io';
 
 // ignore: depend_on_referenced_packages
@@ -18,7 +20,10 @@ import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/screens/client_retirement_screen.dart';
 import 'package:safetyreport/screens/cloud_unavailable_screen.dart';
+import 'package:safetyreport/services/app_exit.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/owned_control_disposal.dart';
+import 'package:safetyreport/widgets/sr_snack_bar.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -125,26 +130,6 @@ final class _WritablePublicFixture extends IOOverrides {
       path.startsWith('/storage/emulated/0/')
       ? root
       : super.createDirectory(path);
-}
-
-/// pump advances fake timers, not the host filesystem. Wait for the actual
-/// observable outcome, with a real-time bound that still fails broken flows.
-Future<void> _pumpUntil(
-  WidgetTester tester,
-  bool Function() ready, {
-  required String reason,
-}) async {
-  final realTime = Stopwatch()..start();
-  while (true) {
-    if (realTime.elapsed >= const Duration(seconds: 10)) {
-      fail('Timed out waiting for $reason (${realTime.elapsedMilliseconds}ms)');
-    }
-    if (ready()) return;
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-  }
 }
 
 class _PrivatePaths extends PathProviderPlatform {
@@ -395,7 +380,7 @@ void main() {
           },
         ),
       );
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -449,7 +434,7 @@ void main() {
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
       await tester.pumpWidget(_app(provider, gate));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -488,7 +473,7 @@ void main() {
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
       await tester.pumpWidget(_app(provider, gate));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -575,6 +560,42 @@ void main() {
     });
   }
 
+  testWidgets('exit cleanup keeps the app notice host mounted', (tester) async {
+    final provider = await _providerWith({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'demo',
+      AppPrefsKeys.standaloneDemoMode: true,
+    });
+    final gate = StubGate(enter: false);
+    addTearDown(gate.dispose);
+    final originalDisposal = AppExit.ownedControlDisposal;
+    final finished = Completer<bool>();
+    AppExit.ownedControlDisposal = (onStage) {
+      onStage(OwnedControlDisposalStage.waitingNative);
+      return finished.future;
+    };
+    addTearDown(() {
+      AppExit.ownedControlDisposal = originalDisposal;
+      AppExit.debugResetCleanup();
+    });
+    await tester.pumpWidget(_app(provider, gate));
+    await pumpMain(tester);
+    final host = find.byType(SrSnackHost);
+    final initialState = tester.state(host);
+
+    final cleanup = AppExit.waitOwnedControlBeforeExit();
+    await tester.pump();
+    expect(find.text(AppExit.cleaningText), findsOneWidget);
+    expect(tester.state(host), same(initialState));
+
+    await tester.tap(find.text(AppExit.continueLabel));
+    await tester.pump();
+    finished.complete(true);
+    expect(await cleanup, isFalse);
+    expect(find.text(AppExit.cleaningText), findsNothing);
+    expect(tester.state(host), same(initialState));
+  });
+
   testWidgets('F06: navigation allowed again after gate passes', (
     tester,
   ) async {
@@ -582,6 +603,8 @@ void main() {
       AppPrefsKeys.appMode: 'standalone',
       AppPrefsKeys.standaloneUsername: 'user1',
     });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.pcRestoreHintPending, true);
     final gate = StubGate(enter: true);
     addTearDown(gate.dispose);
     await tester.pumpWidget(
@@ -595,6 +618,8 @@ void main() {
       ),
     );
     await pumpMain(tester);
+    expect(prefs.containsKey(AppPrefsKeys.pcRestoreHintPending), isFalse);
+    expect(find.text('이전 서버 DB 복원'), findsNothing);
     expect(
       communityNavAllowed(tester.element(find.byType(NavigationBar))),
       isTrue,

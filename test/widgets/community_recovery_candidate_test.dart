@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -223,15 +224,17 @@ void main() {
       expect(gate.state.state, 'official_account_taken');
       await tester.ensureVisible(find.text('이 계정으로 연결'));
       await tester.runAsync(() => tester.tap(find.text('이 계정으로 연결')));
-      await tester.runAsync(() async {
-        for (var i = 0; i < 5; i++) {
-          await Future<void>.delayed(Duration.zero);
-        }
-        await gate.refreshNow();
-      });
-      for (var i = 0; i < 5; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await pumpUntil(
+        tester,
+        () async => await LocalDbService.dbOwner() == '10002',
+        reason: 'account replacement persisted',
+      );
+      await tester.runAsync(() => gate.refreshNow());
+      await pumpUntil(
+        tester,
+        () => find.byType(DashboardScreen).evaluate().isNotEmpty,
+        reason: 'recovered dashboard displayed',
+      );
       expect(await tester.runAsync(LocalDbService.dbOwner), '10002');
       expect(gate.canEnter, isTrue);
       expect(find.byType(DashboardScreen), findsOneWidget);

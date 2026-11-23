@@ -1,3 +1,4 @@
+import 'package:safetyreport/theme/sr_colors.dart' show srSnackError;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -394,7 +395,7 @@ void main() {
       await show(
         tester,
         onSnackBar: (snackBar) {
-          if (snackBar.content case Text(data: failedText)) {
+          if (snackBar.backgroundColor == srSnackError) {
             completeExternalOpen();
           }
         },

@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // Review fixes (mobile-review 3, 6, 15): v2 -> v1 fallback, 503 for a disabled v2, update notices.
 import 'dart:convert';
 import 'dart:io';
@@ -388,8 +389,10 @@ void main() {
           whereArgs: [v1],
         );
         expect(row.single['state'], 'retry_wait', reason: '영구 blocked 가 아니다');
-      final wait = DateTime.parse(row.single['next_retry_at'] as String).difference(DateTime.now().toUtc());
-      expect(wait.inMinutes, inInclusiveRange(55, 61), reason: '1시간 retry_wait');
+        final wait = DateTime.parse(
+          row.single['next_retry_at'] as String,
+        ).difference(DateTime.now().toUtc());
+        expect(wait.inMinutes, inInclusiveRange(55, 61), reason: '1시간 retry_wait');
         expect(gate.invalidated, isEmpty, reason: '게이트를 잠그지 않는다');
         expect(await store.meta('client_upgrade_required'), isNotNull);
 
@@ -447,15 +450,6 @@ void main() {
     testWidgets(
       'info/warning is a banner, required is a dialog, and a seen notice is not repeated',
       (tester) async {
-        Future<void> settle() async {
-          for (var i = 0; i < 6; i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 80)),
-            );
-            await tester.pump();
-          }
-        }
-
         await tester.runAsync(
           () => ClientNotice.save(store, notice(level: 'warning')),
         );
@@ -467,11 +461,20 @@ void main() {
             home: const Scaffold(body: Text('신고내역')),
           ),
         );
-        await settle();
+        await pumpUntil(
+          tester,
+          () => find.text('합성 안내').evaluate().isNotEmpty,
+          reason: 'warning banner displayed',
+        );
         expect(find.text('합성 안내'), findsOneWidget);
         expect(find.byType(AlertDialog), findsNothing, reason: 'warning 은 배너');
         await tester.tap(find.byIcon(Icons.close));
-        await settle();
+        await pumpUntil(
+          tester,
+          () => ClientNotice.shownRecently(store, notice(level: 'warning')),
+          reason: 'banner dismissal persisted',
+        );
+        await tester.pumpAndSettle();
         expect(find.text('합성 안내'), findsNothing);
 
         // Required: a dialog, once.
@@ -481,17 +484,35 @@ void main() {
             notice(level: 'required', message: '필수 안내'),
           ),
         );
-        await settle();
+        await pumpUntil(
+          tester,
+          () => find.byType(AlertDialog).evaluate().isNotEmpty,
+          reason: 'required notice displayed',
+        );
         expect(find.byType(AlertDialog), findsOneWidget);
         expect(find.text('필수 안내'), findsOneWidget);
         await tester.tap(find.text('확인'));
-        await settle();
+        await pumpUntil(
+          tester,
+          () => ClientNotice.shownRecently(
+            store,
+            notice(level: 'required', message: '필수 안내'),
+          ),
+          reason: 'required notice acknowledgement persisted',
+        );
+        await tester.pumpAndSettle();
         // Same notice again within a day: not shown.
         await tester.runAsync(() async {
           ClientNotice.current.value = null;
           await ClientNotice.load(store);
         });
-        await settle();
+        // Observe the full original absence window; do not stop at an empty frame.
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 80)),
+          );
+          await tester.pump();
+        }
         expect(find.byType(AlertDialog), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
       },

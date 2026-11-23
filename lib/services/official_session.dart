@@ -1,6 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'server_error_message.dart';
+
+/// 회원 정보 손상·불일치는 네트워크 장애나 번호 결측으로 낮추지 않는다.
+class OfficialMemberInfoException implements Exception, UserFacingError {
+  const OfficialMemberInfoException();
+  @override
+  String get userMessage => '안전신문고 계정 정보를 확인하지 못해 조회를 멈췄어요. 다시 로그인해 주세요.';
+  @override
+  int? get httpStatus => null;
+  @override
+  String toString() => userMessage;
+}
+
 /// 공식 사이트 토큰과 서버 세션을 한 저장 단위로 묶는다. 로그에 출력하지 않는다.
 ///
 /// 포털 세션은 [cookieNames]을 다룬다. 2026-10-30 실측부터 포털 `/oauth/token` 이
@@ -16,13 +29,40 @@ class OfficialSession {
     this.expiresAt,
     this.allCookies = false,
     this.cookieExpiry = const {},
-  });
+    this.memberPhone,
+    bool? memberPhoneChecked,
+  }) : memberPhoneChecked = memberPhoneChecked ?? (memberPhone != null);
   final String token;
   final String username;
   final String epoch;
   final int? expiresAt;
   final Map<String, String> cookies;
   final bool allCookies;
+
+  /// 앱용 암호화 세션에만 저장. null=미수집, ''=로그인에서 결측 확인.
+  /// 포털 세션·설정 번호와 공유하지 않는다.
+  final String? memberPhone;
+
+  /// 로그인 응답을 이 세션에 대해 확인했는지. 확인했는데 번호를 알 수 없으면
+  /// [memberPhone]은 null이고 이 값만 true다 — 번호를 쓰는 요청마다 다시 로그인하지 않게 한다.
+  final bool memberPhoneChecked;
+
+  static bool _validPhone(String value) =>
+      value.isEmpty || RegExp(r'^\+?[0-9]{7,15}$').hasMatch(value);
+
+  /// 계정은 대소문자·공백까지 정확히 일치해야 번호를 채택한다. 값을 보정하지 않는다.
+  /// 응답 모양이 다르거나 계정이 다르거나 번호 형식이 맞지 않으면 null(번호를 알 수 없음)이다 —
+  /// 로그인 실패가 아니다. 번호가 정말 없으면 ''.
+  static String? phoneFromLogin(Map<String, dynamic> body, String username) {
+    final rows = body['loginList'];
+    if (rows is! List || rows.length != 1 || rows.single is! Map) return null;
+    final member = rows.single as Map;
+    if (member['cId'] != username) return null;
+    final phone = member['cPhone2'];
+    if (phone == null) return '';
+    if (phone is! String || !_validPhone(phone)) return null;
+    return phone;
+  }
 
   /// 쿠키별 만료 시각(epoch ms). `Max-Age`/`Expires`가 없던 쿠키(세션 쿠키)는 없다.
   /// 만료된 쿠키는 보내지 않는다. Path·Domain 은 보존하지 않는다(한 주소에만 보내므로).
@@ -154,18 +194,39 @@ class OfficialSession {
     'epoch': epoch,
     'expires_at': expiresAt,
     'cookies': cookies,
+    if (allCookies && memberPhone != null) 'member_phone': memberPhone,
+    if (allCookies && memberPhoneChecked) 'member_checked': true,
     if (cookieExpiry.isNotEmpty) 'cookie_expiry': cookieExpiry,
   });
-  static OfficialSession? decode(String? raw, {bool allCookies = false}) {
+  static OfficialSession? decode(
+    String? raw, {
+    bool allCookies = false,
+    bool strictMember = true,
+  }) {
     try {
       final m = jsonDecode(raw!) as Map;
       final cookies = (m['cookies'] as Map).cast<String, String>();
+      var corrupt = false;
+      var phone = allCookies ? m['member_phone'] : null;
+      if (allCookies &&
+          m.containsKey('member_phone') &&
+          (phone is! String || !_validPhone(phone))) {
+        // 손상된 번호는 iOS에서만 오류다. Android는 번호 저장 전과 같게 번호만 모르는 것으로 본다.
+        if (strictMember) throw const OfficialMemberInfoException();
+        phone = null;
+        corrupt = true;
+      }
       return OfficialSession(
         token: m['token'] as String,
         username: m['username'] as String,
         epoch: m['epoch'] as String,
         expiresAt: m['expires_at'] as int?,
         allCookies: allCookies,
+        memberPhone: phone as String?,
+        memberPhoneChecked:
+            allCookies &&
+            !corrupt &&
+            (m['member_checked'] == true || phone != null),
         cookieExpiry: m['cookie_expiry'] is Map
             ? {
                 for (final e in (m['cookie_expiry'] as Map).entries)
@@ -180,6 +241,8 @@ class OfficialSession {
                   if (cookies[name] != null) name: cookies[name]!,
               },
       );
+    } on OfficialMemberInfoException {
+      rethrow;
     } catch (_) {
       return null;
     }

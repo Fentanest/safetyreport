@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // SQ-P06: 페이지 목록은 카드·선택 동작에 쓰는 열만 읽고(신고내용·처리내용·첨부 URL 제외),
 // 상세 시트를 열면 그 한 건을 다시 읽어 예전과 같은 내용을 보인다.
 import 'dart:io';
@@ -186,12 +187,11 @@ void main() {
       ),
     );
     Future<void> waitFor(Finder finder) async {
-      for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump(const Duration(milliseconds: 20));
-      }
+      await pumpUntil(
+        tester,
+        () => finder.evaluate().isNotEmpty && !LocalDbService.hasBackgroundWork,
+        reason: 'compact detail loaded',
+      );
       expect(finder, findsWidgets);
     }
 

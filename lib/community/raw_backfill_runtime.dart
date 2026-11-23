@@ -1,3 +1,4 @@
+import '../services/official_ios_failure.dart';
 import '../services/safepeople_adapter.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
@@ -757,6 +758,14 @@ class RawBackfillRuntimeBackend
       };
     } catch (e) {
       if (e is BackfillCancelled || e is BackfillPaused) rethrow;
+      if (isOfficialIosFailure(e)) {
+        // 목록 실패로 낮추지 않고 이유(정해진 안내)와 함께 멈춘다.
+        throw BackfillPaused(
+          'network',
+          notice: officialFailureMessage(e, fallback: ''),
+          officialFailureKind: officialIosFailureKind(e),
+        );
+      }
       // The first request (total count) is inside this guard too: a failure is retried with the
       // pause back-off, and a login problem pauses as "official login required".
       if (DbOptimize.classifyFetchError(e) == 'auth') {
@@ -958,8 +967,8 @@ class RawBackfillRuntimeBackend
       };
     }
 
-    // C: supplements. Whatever happens here is recorded as a marker and NEVER blocks the raw event:
-    // a value that cannot be had stays empty and the raw body is still sent.
+    // C: run-level 실패는 현재 신고에서 중단한다. item-level만 종류를 기록하고 계속한다.
+    // 앞서 저장한 원본·성공한 부가 값은 그대로 두며, 실패한 값을 unavailable로 낮추지 않는다.
     if (row['만족도조사여부'] == '참여 완료' &&
         (row['별점'] == null || (row['별점사유'] ?? '') == '') &&
         await _marker('rating', id) == null) {
@@ -998,6 +1007,11 @@ class RawBackfillRuntimeBackend
       } catch (e) {
         if (e is BackfillCancelled) rethrow;
         if (e is BackfillPaused && e.reason == 'sync_busy') rethrow;
+        if (stopsOfficialIosRun(e)) rethrow;
+        if (isOfficialIosItemFailure(e)) {
+          SyncEngine.emitOfficialFailure(e);
+          outcome = 'failure:${officialIosFailureKind(e)}';
+        }
         unfilled++;
       }
       await _mark('rating', id, outcome);
@@ -1044,6 +1058,11 @@ class RawBackfillRuntimeBackend
         } catch (e) {
           if (e is BackfillCancelled) rethrow;
           if (e is BackfillPaused && e.reason == 'sync_busy') rethrow;
+          if (stopsOfficialIosRun(e)) rethrow;
+          if (isOfficialIosItemFailure(e)) {
+            SyncEngine.emitOfficialFailure(e);
+            outcome = 'failure:${officialIosFailureKind(e)}';
+          }
           unfilled++;
         }
       }

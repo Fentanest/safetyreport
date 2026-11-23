@@ -13,6 +13,7 @@ import '../community/sharing/sharing_assembly.dart'
     show mayQuerySharingBackground;
 import '../community/sharing/sharing_status.dart';
 import 'db_optimize_state.dart';
+import 'official_ios_failure.dart';
 import 'local_db_service.dart';
 import 'photo_capture_time.dart';
 import 'attachment_policy.dart';
@@ -31,6 +32,7 @@ class MaintenanceJob {
     this.stage = '',
     this.log = const [],
     this.finishedAt = '',
+    this.officialFailure,
   });
 
   final String key;
@@ -49,6 +51,7 @@ class MaintenanceJob {
   /// 단계 로그(최근 최대 50줄, 시각+문구, 서버와 같음). 탭하면 로그 시트로 보인다.
   final List<String> log;
   final String finishedAt;
+  final Object? officialFailure;
 
   bool get active => state == 'running' || state == 'paused';
 
@@ -234,7 +237,21 @@ class MaintenanceService {
             syncing ?? () => _syncing,
             share: share,
           ),
-        ).catchError((Object _) {
+        ).catchError((Object error) {
+          if (stopsOfficialIosRun(error)) {
+            final job = photoJob.value!;
+            photoJob.value = MaintenanceJob(
+              key: job.key,
+              label: job.label,
+              state: 'error',
+              total: job.total,
+              done: job.done,
+              current: job.current,
+              message: officialFailureMessage(error, fallback: ''),
+              officialFailure: error,
+            );
+            return;
+          }
           photoJob.value = null; // DB 를 닫는 중(백업·복원) 등 — 다음 새로고침 때 다시
         });
     _running = future;
@@ -396,7 +413,9 @@ class MaintenanceService {
       )) {
         return _PhotoFillOutcome.personalFailed;
       }
-    } catch (_) {
+    } catch (e) {
+      if (stopsOfficialIosRun(e)) rethrow;
+      if (isOfficialIosItemFailure(e)) SyncEngine.emitOfficialFailure(e);
       return _PhotoFillOutcome.personalFailed;
     }
     // 개인 저장은 확정됐다. 이제 공유 쪽만 본다.
@@ -502,7 +521,9 @@ class MaintenanceService {
     try {
       if (!await LocalDbService.needsPhotoCapture(id)) return null;
       return await collectPhotoCapture(attachedPhotos, fetch: fetch);
-    } catch (_) {
+    } catch (e) {
+      if (stopsOfficialIosRun(e)) rethrow;
+      if (isOfficialIosItemFailure(e)) SyncEngine.emitOfficialFailure(e);
       return null;
     }
   }
@@ -516,25 +537,44 @@ class MaintenanceService {
   }) async {
     var filled = 0, personalFailed = 0, shareFailed = 0;
     var withoutService = 0, undetermined = 0;
-    for (final row in await LocalDbService.pendingPhotoRows(limit: limit)) {
+    var processed = 0;
+    final rows = await LocalDbService.pendingPhotoRows(limit: limit);
+    for (final row in rows) {
       if (LocalDbService.closeRequested) break;
-      switch (await _fillOne(row.id, row.photos, fetch, share: share)) {
-        case _PhotoFillOutcome.personalFailed:
-          personalFailed++;
-        case _PhotoFillOutcome.sharedFailed:
-          filled++;
-          shareFailed++;
-        case _PhotoFillOutcome.sharedPendingWithoutService:
-          filled++;
-          withoutService++;
-        case _PhotoFillOutcome.sharedPendingUndetermined:
-          filled++;
-          undetermined++;
-        case _PhotoFillOutcome.sharedOk:
-        case _PhotoFillOutcome.sharedPending:
-        case _PhotoFillOutcome.sharedSkipped:
-          filled++;
+      try {
+        switch (await _fillOne(row.id, row.photos, fetch, share: share)) {
+          case _PhotoFillOutcome.personalFailed:
+            personalFailed++;
+          case _PhotoFillOutcome.sharedFailed:
+            filled++;
+            shareFailed++;
+          case _PhotoFillOutcome.sharedPendingWithoutService:
+            filled++;
+            withoutService++;
+          case _PhotoFillOutcome.sharedPendingUndetermined:
+            filled++;
+            undetermined++;
+          case _PhotoFillOutcome.sharedOk:
+          case _PhotoFillOutcome.sharedPending:
+          case _PhotoFillOutcome.sharedSkipped:
+            filled++;
+        }
+      } catch (error) {
+        if (stopsOfficialIosRun(error)) {
+          photoJob.value = MaintenanceJob(
+            key: photoJobKey,
+            label: photoJobLabel,
+            state: 'error',
+            total: rows.length,
+            done: processed,
+            current: row.reportNumber.isEmpty ? row.id : row.reportNumber,
+            message: officialFailureMessage(error, fallback: ''),
+            officialFailure: error,
+          );
+        }
+        rethrow;
       }
+      processed++;
     }
     return PhotoBackfillResult(
       filled: filled,

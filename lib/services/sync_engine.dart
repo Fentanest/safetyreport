@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import '../community/sharing/sharing_assembly.dart'
     show CaptureDatasetMoveResult, SharingScope, moveLocalCaptureDataset;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -72,9 +73,11 @@ class SyncEvent {
   final String message;
   final int current;
   final int total;
+  final Object? officialFailure;
   SyncEvent({
     required this.type,
     this.message = '',
+    this.officialFailure,
     this.current = 0,
     this.total = 0,
   });
@@ -109,6 +112,7 @@ class SyncRunResult {
     this.rebuildRunId,
     this.failed = false,
     this.errorMessage,
+    this.officialFailure,
     this.listComplete = false,
     this.cancelled = false,
     this.busy = false,
@@ -170,6 +174,7 @@ class SyncRunResult {
   final bool busy;
   final SyncAdmissionReason? admissionReason;
   final String? errorMessage;
+  final Object? officialFailure;
 
   /// 표시용 실제 응답 코드. 동기화 판정에는 사용하지 않는다.
   final Set<int> httpStatuses;
@@ -333,6 +338,15 @@ class SyncEngine {
   /// CrawlScreen 이 SyncEngine.events 를 구독하므로 동일 채널로 표시됨.
   static void emitLog(String msg) => _log(msg);
 
+  /// 로컬 로그의 안내와 오류 종류를 함께 보존한다. 서버 payload에는 싣지 않는다.
+  static void emitOfficialFailure(Object error) => _emit(
+    SyncEvent(
+      type: SyncEventType.log,
+      message: officialFailureMessage(error, fallback: ''),
+      officialFailure: error,
+    ),
+  );
+
   static DateTime? _workerDeadline;
 
   /// 공식 사이트 429 기다림을 동기화 중지·로그에 잇는다(목록·상세·큐 처리 공통).
@@ -356,6 +370,13 @@ class SyncEngine {
   static String? projectNamespaceForTest;
   @visibleForTesting
   static Future<PhotoBackfillResult> Function()? backfillForTest;
+
+  /// 목록 동기화와 대기 목록 확인이 같은 촬영 시각 보충 경계를 사용한다.
+  static Future<PhotoBackfillResult> backfillMissingPhotos() =>
+      (backfillForTest ??
+          () => MaintenanceService.backfillMissing(
+            share: PhotoShareGate.of(SharingScope.service),
+          ))();
 
   /// 중앙 manifest 신선도 확보 (T5 가 refreshServerCompleted 로 연결).
   /// null 이면 scope 검사를 건너뛴다(연결 전 — REQUESTS.md).
@@ -726,7 +747,14 @@ class SyncEngine {
         statuses: errorStatuses,
       );
       ReviewPromptService.markSessionError();
-      _emit(SyncEvent(type: SyncEventType.error, message: message));
+      final officialFailure = isOfficialIosFailure(e) ? e : null;
+      _emit(
+        SyncEvent(
+          type: SyncEventType.error,
+          message: message,
+          officialFailure: officialFailure,
+        ),
+      );
       return SyncRunResult(
         done: 0,
         errors: 0,
@@ -734,6 +762,7 @@ class SyncEngine {
         started: true,
         failed: true,
         errorMessage: message,
+        officialFailure: officialFailure,
         httpStatuses: Set.unmodifiable(errorStatuses),
         cancelled: _stopping,
       );
@@ -800,6 +829,7 @@ class SyncEngine {
     } on AuthTemporarilyUnavailableException {
       rethrow; // 네트워크·점검 — '토큰 만료'로 보이지 않게 그대로 전달
     } catch (e) {
+      if (isOfficialIosFailure(e)) rethrow;
       final status = errorHttpStatus(e);
       if (status != null) errorStatuses.add(status);
       throw Exception(
@@ -940,6 +970,8 @@ class SyncEngine {
         } on AuthTemporarilyUnavailableException {
           rethrow;
         } catch (e) {
+          if (stopsOfficialIosRun(e)) rethrow;
+          if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
           listPageErrors++;
           _log(
             '[오류] ${userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
@@ -1183,6 +1215,8 @@ class SyncEngine {
             _log('휴대폰 저장소에 계속 저장하지 못해 동기화를 멈췄어요: $e');
             rethrow;
           } catch (e) {
+            if (stopsOfficialIosRun(e)) rethrow;
+            if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
             if (_stopping) {
               rethrow; // Cancellation is not a failed detail attempt.
             }
@@ -1243,11 +1277,7 @@ class SyncEngine {
         // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음).
         // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다(이번 실행이 개인만 돌아도
         // 사진 갱신의 공유 여부는 서비스 판정이 정한다).
-        final photo =
-            await (backfillForTest ??
-                () => MaintenanceService.backfillMissing(
-                  share: PhotoShareGate.of(SharingScope.service),
-                ))();
+        final photo = await backfillMissingPhotos();
         MaintenanceService.backfillLogLines(photo).forEach(_log);
       }
 
@@ -1745,7 +1775,13 @@ class SyncEngine {
     // v2 보조 필드(rawFields)에만 쓴다.
     final dtoReport = report;
     // 별점이 있는 신고 한정으로 사유 추가 fetch (인증 불필요 별도 API)
-    final augmented = await _augmentRatingCause(report);
+    var augmented = (report: report, lookup: RatingLookup.failed);
+    try {
+      augmented = await _augmentRatingCause(report);
+    } catch (error) {
+      if (!isOfficialIosItemFailure(error)) rethrow;
+      emitOfficialFailure(error);
+    }
     checkCancel();
     report = augmented.report;
 

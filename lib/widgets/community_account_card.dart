@@ -164,7 +164,16 @@ class _CommunityAuthPromptState extends State<CommunityAuthPrompt> {
       if (notice != null) {
         final messenger = communityAuthMessengerKey.currentState;
         if (messenger != null) {
-          showSrSnackOn(messenger, notice, hideCurrent: true);
+          showSrSnackOn(
+            messenger,
+            notice,
+            infoReplacementKey: 'community-auth-notice',
+            isInfoRelevant: () =>
+                mounted &&
+                _svc.state.value.noticeSerial == st.noticeSerial &&
+                _svc.state.value.phase == st.phase &&
+                _svc.state.value.notice == notice,
+          );
         }
       }
     }

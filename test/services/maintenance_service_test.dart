@@ -1,3 +1,7 @@
+import 'package:flutter/foundation.dart';
+import 'package:safetyreport/services/official_ios_transport.dart';
+import 'package:safetyreport/services/safepeople_client_identity.dart';
+import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
 // 업데이트 뒤 한 번 훑기(주정차 사진 촬영 시각) — 서버 tests/test_maintenance_service.py 와 같은 규칙.
 import 'dart:io';
@@ -96,6 +100,7 @@ void main() {
     };
   });
   tearDown(() async {
+    debugDefaultTargetPlatformOverride = null;
     MaintenanceService.refreshSharedEstimateForTest = null;
     await _resetDb();
   });
@@ -134,6 +139,91 @@ void main() {
       '자동차·교통위반-신호위반',
     );
   }
+
+  for (final failure in <Object>[
+    const OfficialIosTransportException('interrupted'),
+    OfficialIosIdentityPending(),
+    const OfficialIosTransportException('future_unknown_code'),
+    const OfficialIosTransportException('invalid_request'),
+    const OfficialIosTransportException('body_limit'),
+  ]) {
+    test(
+      failure is OfficialIosIdentityPending
+          ? 'iOS photo job preserves support pending and current row'
+          : 'iOS photo job stops at the current row for $failure',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        await seed();
+        final calls = <String>[];
+        await MaintenanceService.startPhotoBackfill(
+          fetch: (url) async {
+            calls.add(url);
+            throw failure;
+          },
+          interval: Duration.zero,
+          syncing: () => false,
+          wait: true,
+          share: const PhotoShareWithoutService(),
+        );
+        expect(calls, ['https://x/c.jpg']);
+        final job = MaintenanceService.photoJob.value!;
+        expect(job.state, 'error');
+        expect(job.done, 0);
+        expect(job.current, 'SPP-2609-2');
+        expect(job.officialFailure, same(failure));
+        expect((await _row('2'))['사진_촬영수'], isNull);
+        await expectLater(
+          MaintenanceService.backfillMissing(
+            fetch: (_) async => throw failure,
+            share: const PhotoShareWithoutService(),
+          ),
+          throwsA(same(failure)),
+        );
+        await expectLater(
+          MaintenanceService.prefetchForSave(
+            '2',
+            'parking',
+            '불법주정차신고-기타 불법주정차',
+            'https://x/c.jpg',
+            fetch: (_) async => throw failure,
+          ),
+          throwsA(same(failure)),
+        );
+      },
+    );
+  }
+  test(
+    'iOS item failure keeps its kind and continues to the next photo row',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      await seed();
+      const failure = OfficialIosTransportException('unsupported_host');
+      final failures = <Object?>[];
+      final sub = SyncEngine.events.listen(
+        (e) => failures.add(e.officialFailure),
+      );
+      final calls = <String>[];
+      await MaintenanceService.startPhotoBackfill(
+        fetch: (url) async {
+          calls.add(url);
+          throw failure;
+        },
+        interval: Duration.zero,
+        syncing: () => false,
+        wait: true,
+        share: const PhotoShareWithoutService(),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+      expect(calls, ['https://x/c.jpg', 'https://x/a.jpg']);
+      expect(failures.whereType<OfficialIosTransportException>(), [
+        same(failure),
+        same(failure),
+      ]);
+      expect(MaintenanceService.photoJob.value!.state, 'completed');
+      expect((await _row('2'))['사진_촬영수'], isNull);
+    },
+  );
 
   test(
     'pendingPhotoRows picks recent parking reports with photos not yet read',

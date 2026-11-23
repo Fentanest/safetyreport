@@ -188,7 +188,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _enterDemo() async {
-    // PC 버전 DB 가져오기가 남아 있으면 Demo 로 들어가기 전에 묻는다 — Demo 는 대기 작업을 버리고 필요 없어진 앱 사본을 정리한다.
+    // 대기 중인 백업 가져오기가 있으면 Demo 로 들어가기 전에 묻는다 — Demo 는 대기 작업을 버리고 필요 없어진 앱 사본을 정리한다.
     if (await PendingDbImportAction.read() != null) {
       if (!mounted) return;
       final proceed = await showDialog<bool>(

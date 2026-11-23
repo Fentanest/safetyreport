@@ -29,6 +29,7 @@ import '../services/server_contract.dart';
 import '../services/standalone_auth_service.dart';
 import '../services/review_prompt_service.dart';
 import '../services/support_links.dart';
+import '../services/support_device_info.dart';
 import 'permission_screen.dart';
 
 import 'package:file_picker/file_picker.dart';
@@ -104,8 +105,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // 앱 버전
   String _appVersion = '';
   String _appBuildNumber = '';
-  String _deviceModel = '';
-  String _androidRelease = '';
+  late final Future<SupportDeviceInfo> _deviceInfo;
 
   // 서버 버전
   String? _serverVersion;
@@ -133,7 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         });
       }
     });
-    _loadDeviceModel();
+    _deviceInfo = SupportDeviceInfo.read();
     if (widget.openReloginOnStart && provider.appMode == AppMode.standalone) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showReloginDialog();
@@ -874,9 +874,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _restoreDb() async {
     if (isStagingBuild) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('시험 환경에서는 합성 자료만 사용합니다.')));
+        showSrSnack(context, '시험 환경에서는 합성 자료만 사용합니다.');
       }
       return;
     }
@@ -1077,25 +1075,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  String get _osLabel => Platform.isAndroid
-      ? (_androidRelease.isEmpty
-            ? 'Android ${Platform.operatingSystemVersion}'
-            : 'Android $_androidRelease')
-      : Platform.operatingSystem;
-
-  /// 버그 제보 양식의 기기 모델명·OS 버전. 사용자가 붙인 기기 이름은 쓰지 않는다(공개 게시판).
-  Future<void> _loadDeviceModel() async {
-    if (!Platform.isAndroid) return;
-    try {
-      final info = await const MethodChannel(
-        'com.fentanest.mysafetyreport/permissions',
-      ).invokeMapMethod<String, Object?>('getDeviceModel');
-      if (!mounted || info == null) return;
-      setState(() {
-        _deviceModel = (info['model'] as String? ?? '').trim();
-        _androidRelease = (info['release'] as String? ?? '').trim();
-      });
-    } catch (_) {}
+  Future<void> _openBugReport() async {
+    final device = await _deviceInfo;
+    if (!mounted) return;
+    await _openSupportLink(
+      SupportLinks.bugReport(
+        appVersion: _appVersion,
+        buildNumber: _appBuildNumber,
+        modeLabel: '',
+        platformLabel: device.platform,
+        osLabel: device.osLabel,
+        deviceModel: device.model,
+      ),
+    );
   }
 
   /// 도움·문의 카드 링크(버그 제보·기능 요청·사용 가이드). 양쪽 모드 공통.
@@ -1223,21 +1215,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // 버그 제보 위치를 사용자가 자주 찾지 못해(2026-09-24 제보) 설정 맨 위(연결 방식 카드 바로 아래)에 둔다.
             // 버그 제보는 이 카드 한 곳에만 있다(SQ-U17: 앱 정보 카드의 중복 버튼 제거).
             _SupportCard(
-              onBugReport: () => _openSupportLink(
-                SupportLinks.bugReport(
-                  appVersion: _appVersion,
-                  buildNumber: _appBuildNumber,
-                  modeLabel: '',
-                  osLabel: _osLabel,
-                  deviceModel: _deviceModel,
-                ),
-              ),
+              onBugReport: _openBugReport,
               onFeatureRequest: () => _openSupportLink(
                 SupportLinks.featureRequest(
                   appVersion: _appVersion,
                   buildNumber: _appBuildNumber,
                   modeLabel: '',
-                  osLabel: _osLabel,
+                  osLabel: '',
                 ),
               ),
               onGuide: () =>
@@ -2091,7 +2075,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       label: '빌드 번호',
                       value: _appBuildNumber.isEmpty ? '...' : _appBuildNumber,
                     ),
-                    const _InfoRow(label: '플랫폼', value: 'Android / iOS'),
+                    _InfoRow(
+                      label: '플랫폼',
+                      value: SupportDeviceInfo.platformLabel(),
+                    ),
                     const _InfoRow(label: '공식 출처', value: '안전신문고'),
                     const SizedBox(height: 6),
                     SelectableText(

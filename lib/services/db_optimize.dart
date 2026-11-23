@@ -1,3 +1,5 @@
+import 'app_platform_capabilities.dart';
+import 'sync_engine.dart';
 import '../community/upload_hooks.dart';
 import '../community/sharing/sharing_status.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -30,6 +32,7 @@ import '../community/capture/raw_capture_source.dart';
 // 취소 수단 없음. 앱 종료 뒤에는 메타 커서부터 이어서 한다. 크롤(수동 동기화·알림 동기화)과는
 // `blocksSync` 로 순서를 맞춘다(실제로 처리하는 동안의 시작 요청만 대기열 뒤에 붙는다).
 // 크롤링 상태 UI(크롤 창의 진행/중지 버튼, 크롤 run 상태)에는 넣지 않는다.
+import 'official_ios_failure.dart';
 import 'safepeople_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -721,6 +724,15 @@ class DbOptimize {
         }
         return (envelope: null, outcome: outcome, note: lastNote);
       } catch (e) {
+        if (stopsOfficialIosRun(e)) rethrow;
+        if (isOfficialIosItemFailure(e)) {
+          SyncEngine.emitOfficialFailure(e);
+          return (
+            envelope: null,
+            outcome: 'official_item:${officialIosFailureKind(e)}',
+            note: officialFailureMessage(e, fallback: ''),
+          );
+        }
         final outcome = classifyFetchError(e);
         lastNote = _fetchFailureNote(e, outcome);
         if (outcome == 'auth') {
@@ -1338,6 +1350,21 @@ class DbOptimize {
           "${fetched.note.isEmpty ? '' : ': ${_reparseNoteKorean(fetched.note)}'})",
         );
         return 'auth';
+      }
+      if (isIosApp && fetched.outcome.startsWith('official_item:')) {
+        final failures = Map<String, dynamic>.from(
+          stats['official_failures'] as Map? ?? {},
+        );
+        failures[reportId] = {
+          'kind': fetched.outcome.substring('official_item:'.length),
+          'notice': fetched.note,
+        };
+        stats['official_failures'] = failures;
+        run['official_failures'] = failures;
+        tally(skipped: 'official_item_failure');
+        DbOptimizeState.appendLog('$reportId: ${fetched.note}');
+        recordResolved(reportId);
+        return 'resolved';
       }
       if (fetched.outcome == 'permanent') {
         tally(skipped: 'not_found');
@@ -2374,9 +2401,12 @@ class DbOptimize {
               );
             });
           } catch (e) {
+            if (isOfficialIosFailure(e)) SyncEngine.emitOfficialFailure(e);
             // 로그를 먼저 남기고 상태를 바꾼다 — 표시줄이 error 스냅샷에 로그를 함께 싣게.
             // 화면·영속 글은 쉬운 말로, 원 종류는 진단으로만 남긴다(D123).
-            const stopped = '오류로 멈췄어요. 다음에 다시 시도해요.';
+            final stopped = isOfficialIosFailure(e)
+          ? officialFailureMessage(e, fallback: '')
+          : '오류로 멈췄어요. 다음에 다시 시도해요.';
             DbOptimizeState.appendLog(stopped);
             _emitReparseDiag('failed', e);
             DbOptimizeState.update(

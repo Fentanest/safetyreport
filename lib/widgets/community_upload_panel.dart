@@ -1,3 +1,4 @@
+import '../services/app_platform_capabilities.dart';
 import '../community/sharing/sharing_status.dart';
 import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -722,6 +723,7 @@ String rawBackfillProgress(
 }) {
   final stats = marker['stats'] as Map? ?? {};
   final holds = stats['holds'] as int? ?? 0;
+  final notice = marker['notice'];
   switch (marker['state']) {
     case 'listing':
       return '공유할 신고를 확인하고 있어요';
@@ -730,6 +732,9 @@ String rawBackfillProgress(
       return '신고 내용 보내는 중 ${stats['sent'] ?? 0}/${stats['available'] ?? 0}건';
     case 'waiting_optimize':
       return '휴대폰의 자료 정리가 끝나면 이어서 보내요';
+    case 'holds' || 'paused' || 'failed'
+        when isIosApp && notice is String && notice.isNotEmpty:
+      return notice;
     case 'holds' || 'paused' || 'failed' when holds > 0:
       return '신고 내용 $holds건을 보내지 못했어요';
     case 'paused' when marker['reason'] == 'sync_busy':

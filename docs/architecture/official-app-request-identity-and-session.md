@@ -494,3 +494,99 @@ Cookie: <저장된 쿠키 문자열; 존재 시>
 
 공식 앱 디컴파일 폴더는 현재 미추적 로컬 자료다. 해당 폴더가 없는 checkout에서는 문서의 소스 링크를 열 수 없다.
 코드 분석 결과를 네트워크 실측이나 서버 권한 계약의 확정으로 대체하지 않는다.
+
+
+## 2026-11-12 코드 대조 정정 — 회원 전화번호 정책 (D159·D163)
+
+앱용 세션은 로그인 응답 `loginList`의 단일 회원 `cId`가 현재 자격과 정확히 일치할 때만 `cPhone2`를 읽는다. 암호화 앱용 세션의 `member_phone` 없음은 미수집, 빈 문자열은 최근 로그인에서 결측 확인, 그 밖은 확인한 번호다. 허용 문법은 선택적 선두 `+`와 ASCII 숫자 7~15자리이며 값 변환 없이 보존한다. null/키 없음/빈 문자열만 결측이며 다른 타입·잘못된 문법·회원 모양 손상·계정 불일치는 사용자에게 알리고 무전송으로 멈춘다. `cPhone`·설정 번호·이전 계정 번호로 대신하지 않는다.
+
+| 요청 목적 | 전화번호 |
+|---|---|
+| 동기화·다시 불러오기 회원 상세 | 그 시도의 세션 `cPhone2`; 미수집 옛 세션만 정식 로그인 한 번 |
+| 차량 전용·조건부 보완 전용 | 빈 문자열 |
+| 영상 토큰 새 조회 | 빈 문자열 (동일 mySingoDetail이어도 별도 목적) |
+| 로그인·기관검색·첨부 | 번호 추가 없음 |
+| 포털 별점 | 기존 설정 번호 정책 유지, 이번 변경 없음 |
+
+401 재인증은 새 세션으로 body를 다시 만들며 쿠키 갱신은 번호 상태를 보존한다. 번호는 앱용 암호화 세션 외 DB/raw/백업/커뮤니티/로그에 추가하지 않는다. 로그아웃·계정 변경은 기존 세대 fence와 세션 삭제를 따른다. Android의 승인된 차이는 회원 상세 번호 한 가지이며 UA/head/UNKNOWN/간격/쿠키/토큰/전송·재시도는 유지한다. iOS 제품 연결은 여전히 지원 대기이며 이 절은 연결 개방 기록이 아니다.
+
+## iPhone 공식 프로필과 시험 전송 경계 (2026-11-12)
+
+출처는 `.team/reports/ios-official-capture-20261112/README.md`와 가린 캡처 `flows.jsonl`이다. 공식 앱 UI 버전 `head.app_version=2.5.4`와 Morpheus 전송 UA 버전 `MobileClient/2.1.5.5`는 서로 독립이며 우리 앱 버전으로 계산하지 않는다. Android의 3.2.9/TECH_REAL/UNKNOWN은 유지한다. iOS `head`는 MobileClient/iOS/iPhone, 빈 screen_id·phone_no·callback_function·callback_request_data_flag, 기존 appid/service_id/action을 쓴다. system_version은 UIDevice, CFNetwork는 시스템 Bundle, Darwin은 uname에서 읽으며 읽기 실패를 추정 숫자로 대체하지 않는다. 공식 iPad `device_md`는 미확인으로 네이티브 프로필과 전송 모두 지원 대기다.
+
+UUID는 별도 Keychain service `com.fentanest.mysafetyreport.official-device` / account `device-id-v1` / generic password이며 `AfterFirstUnlockThisDeviceOnly`, synchronizable=false이다. 정확한 item-not-found에서만 새 대문자 UUID를 저장하고 duplicate-item은 승자 재읽기, 읽기 오류·형식 손상·잠금은 오류로 멈춘다. 로그아웃·계정 교체·일반 자격 deleteAll 범위와 분리하며 안전신문고 요청 이외에는 전달하지 않는다. 실기기 재부팅/재설치/다른 기기 백업 복원 수명은 별도 검증 대상이다.
+
+포털 UA는 main engine의 비영속 WKWebView에서 외부 URL 로드 없이 navigator.userAgent로 얻는다. 동시 준비를 합치고 실패 Future를 영구 캐시하지 않는다. 시스템 Safari 버전을 조립하거나 Android UA/이전 UA로 대신하지 않는다. 현재는 백그라운드 예약이나 headless engine 연결을 지원하지 않는다.
+
+배포 기본값은 계속 닫혀 있다. Dart는 `SR_OFFICIAL_IOS_TEST=true`인 시험 빌드·release=false·준비 성공의 결합을 요구하고, 네이티브는 DEBUG가 아닌 제품에서 전송/준비 명령을 거절한다. Debug Swift 조건은 Debug xcconfig에만 있다. 시험 플래그는 제품의 연결 개방 결정이 아니다. m 및 www의 공용 진입(복원 첨부·사진 시각·별점·전국 현황)도 같은 미준비 가드를 쓴다. 외부 지도 이미지는 별도이며 안전신문고 자격을 붙이지 않는다. 준비 후에도 공식 호스트의 HTTP·다른 포트·userinfo·끝점 별칭은 무전송으로 거절해 일반 이미지 IO 경로로 빠지지 않게 한다. 사진은 헤더 준비 뒤 화면 생존과 계정/프로필 세대를 다시 확인한다.
+
+URLSession은 ephemeral, 자동 쿠키·자격 저장소·캐시·리다이렉트를 끈다. 인증서 검증과 ATS는 시스템 기본 그대로이며 HTTPS만 허용한다. Cookie는 선택한 세션에서만 명시한다. JSON과 파일의 Content-Type/Accept는 분리하고 사진·파일 GET에 Range를 추가하지 않는다.
+
+Dart 타이머가 시간 제한을 소유한다. native timeout은86400초로 Dart의10초~5분(영상 전체) 타이머보다 충분히 크게 두며, OS timedOut과 Dart timeout은 같은 typed 오류로 분류한다. 취소/엔진 불가/백그라운드 중단/TLS/미분류 오류는 네트워크 재전송으로 낮추지 않는다. 요청별 task registry의 didCompleteWithError 이후에만 cancel-and-wait ACK를 돌려준다. 본문 단일 구독 취소·클라이언트 종료·계정 교체는 이 ACK를 기다리고 늦은 계정 응답 저장은 기존 generation/scope fence가 거절한다.
+
+URLSession이 해제한 본문을 전달한다. compressed 응답은 wire Content-Length를 decoded contentLength로 쓰지 않으며 null을 전달한다. 비압축은 알려진 길이를 유지하고 단절/불일치를 거절한다. JSON은 해제 후8MiB, 인증은1MiB, 네이티브 대기 버퍼는256KiB 상한이다. 첨부 캐시는 원래 누적 파일 크기 상한이 없는 스트리밍 경로로, 큐 상한과 파일 길이·해시 검사를 유지한다. suspend 뒤 추가 callback도 큐 상한에 포함하고 초과하면 취소 후 완료를 기다린다.
+
+공식 업데이트 때에는 UA·head 버전 각각, 시스템 CFNetwork 취득, 헤더 이름/값, loginList 계정/번호 모양, WMONID 출처·다중 Set-Cookie, JWT/Capability 표식, 상세·차량·보완·영상 재조회 목적별 본문을 재확인한다. 새 프로필 필드를 DB/raw/v3에 추가하지 않는다. 과거 파일403의 단일 원인은 아직 미확정이며 이번 로컬 시험으로 원인이 해소됐다고 판정하지 않는다.
+
+### iOS 영상 미리보기 수명
+
+공식 캡처는 앱 URLSession UA로 약47MB 파일 전체를 한 번 GET하며 Range가 없다. 로컬 AVURLAsset 시험에서는 다른 호스트로 redirect될 때 Cookie 전달을 관측했다. 총괄 승인에 따라 iOS는 같은 네이티브 어댑터로 파일을 먼저 받고 `VideoPlayerController.file`로 재생한다. Android의 네트워크 플레이어 분기는 유지한다. 사진 미리보기·촬영 시각·첨부 캐시도 iOS 공식 호스트에서는 같은 어댑터를 쓰며 네트워크 AVPlayer로 전달하지 않는다.
+
+다운로드는 진행 표시·취소와 cancel-and-wait를 제공한다. 기존 토큰 재조회 흐름과 빈 전화번호 정책을 재사용한다. 상한100MiB는 공식 서버 제한이 아니라 앱 미리보기 정책으로, 캡처 파일의 두 배 이상이며 기존 첨부 캐시 예산300MiB보다 작다. 길이 없는 응답도 누적 크기를 검사한다. 헤더·본문 idle20초/전체5분을 Dart가 관리한다.
+
+파일은 PrivateFiles가 보호하는 앱 임시 영역의 무작위 `ios_video_` 폴더에 두고 백업에서 제외한다. 주소·토큰을 이름이나 메타데이터로 쓰지 않는다. 재생 종료·화면 이탈·계정/프로필 변경에 삭제하고, 다음 시작의 CacheHygiene은 활성 lease가 없는 잔여 폴더를 지운다. 공간 부족·큰 파일·재생 불가 형식은 쉬운 안내를 제공한다. 공식 앱에서 소리만 나왔던 실제 파일의 코덱 확인은 실기기 NOT_RUN이다.
+
+### iPhone 본문 길이 상한: 경로별 현황 (2026-11-13 검수 반영)
+
+네이티브 어댑터는 클라이언트마다 `limit`(해제 뒤 바이트)을 받는다. 어느 경로에 상한이 있고 어디에 없는지는 다음과 같다.
+
+| 경로 | 상한 | 받은 자료를 어디에 두나 |
+|---|---|---|
+| 앱용 JSON(`safepeople_api_service.dart` 앱용 클라이언트), 전국 현황(`sunwi_service.dart`) | 8MiB(기본값) | 메모리, 상한 안 |
+| 포털 로그인·갱신(`official_portal_auth_transport.dart`) | 1MiB | 메모리, 상한 안 |
+| 사진 촬영 시각(`photo_capture_time.dart`) | 앞부분만 읽고 끊음 | 상한 안 |
+| 영상 미리보기(`ios_video_download.dart`) | 100MiB, 5분·20초 | 앱 전용 임시 파일 |
+| 첨부 캐시(`attachment_cache.dart`) | **없음**(기존 캐시 총량 정책만) | 파일로 이어 씀 — 메모리에 쌓지 않음 |
+| 포털 GET 전반·공식 사진 재조회(`standalone_api_service.dart`의 `_client`) | **없음** | **메모리에 전부** 쌓음(`http.Response`) |
+| 앱용 첨부 한 번에 받기(`safepeople_api_service.dart`의 `fetchAttachment`) | **없음** | **메모리에 전부** 쌓음 |
+| 상세 화면 사진(`report_detail_sheet.dart`) | **없음** | **메모리에 전부** 쌓음(`MemoryImage`) |
+
+상한이 없는 경로는 Android가 이전부터 `http.Client`로 같은 방식(상한 없음, 메모리에 전부)이었으므로 이번 변경이 새로 만든 계약은 아니다. 다만 메모리에 전부 쌓는 세 경로는 매우 큰 응답에서 앱이 메모리를 많이 쓸 수 있는 결함으로 본다. 상한을 어디에 둘지(사진 상한 등)는 제품 결정이라 이 변경에 넣지 않았고 총괄에게 올렸다.
+
+### 취소 세대 (2026-11-13)
+
+`OfficialIosTransport.cancelAll()`은 세대 번호를 올린다. `OfficialIosClient.send`는 시작할 때의 세대를 기억하고, 비동기 준비(본문 읽기·이벤트 채널 준비)를 마친 뒤 등록 직전에 세대가 바뀌었으면 `cancelled`로 거절한다. 취소 호출 때 아직 등록되지 않은 요청이 취소 뒤에 네이티브로 나가던 경합이 재현되어(시험: 취소 직후 시작 중인 `send`가 `start`까지 감) 고쳤다. 취소 뒤에 새로 시작한 요청은 새 작업이라 정상으로 나간다.
+
+### 아이폰이 요청을 보내는 호스트 (2026-11-13 결정)
+
+공식 아이폰 앱 캡처(2026-11-12, `flows.jsonl`)에서 공식 앱이 접속한 정부 호스트는 `m.safetyreport.go.kr`(58건)·`www.safetyreport.go.kr`(53건)·`stream-ext.safetyreport.go.kr`(10건)뿐이고 기본 호스트 `safetyreport.go.kr`는 0건이다. 그래서 아이폰에서는 기본 호스트 주소로 **어떤 경로로도 요청하지 않는다**: `requireSupportedUri`가 전송 전에 `unsupported_host`로 거절하고(네이티브 전송도, 일반 이미지 입출력도 시작하지 않음), 화면에는 "이 파일은 아이폰에서 아직 불러올 수 없어요."를 보인다. 주소를 www로 바꿔 보내지 않는다. 준비 전·release에서는 지금처럼 그 앞의 미준비 가드가 먼저 막는다.
+
+Android는 바꾸지 않았다. 기본 호스트 첫 요청은 헤더 없이 나가고, 401/403이면 포털 세션의 Authorization·Cookie를 붙여 한 번 다시 요청한다. 아이폰에서 이 재시도를 구현하지 않은 이유는 공식 아이폰 앱이 보낸다고 확인된 요청이 아니기 때문이다.
+
+실계정 E2E 전에 확인할 것: **실제 자료에 기본 호스트 주소가 있는가(건수만 센다), 있다면 공식 아이폰 앱이 그 자료를 어떻게 여는가.** 있다고 확인되면 그때 아이폰 지원 방식을 다시 정한다.
+
+### 승인된 Android 차이에 딸린 로그인 한 번 (2026-11-13)
+
+번호를 수집하기 전에 저장된 Android 옛 세션에는 `member_checked`가 없다. 목록에서 여는 상세(`mySingoDetail`)는 번호가 필요한 요청이라 `_session`이 이 세션을 재사용하지 못하고(`safepeople_api_service.dart:392`, `!requireMemberPhone || old.memberPhoneChecked`) 로그인을 한 번 더 한다. 이 로그인은 응답을 확인했다는 표시(`memberPhoneChecked`, 번호가 없어도 true)를 저장하므로 **사용자당 업데이트 직후 첫 목록 상세에서 한 번뿐**이고, 번호를 확인하지 못하는 계정(로그인 응답에 회원 목록이 없는 원래 모양 등)에서도 상세를 열 때마다 반복되지 않는다. 차량·보완·영상 토큰 재조회·첨부는 번호가 필요하지 않아 이 로그인을 일으키지 않는다. 시험: `safepeople_api_service_test.dart`의 "legacy Android session: one extra login…", "original login response shape…". 위 "Android의 승인된 차이"에 이 로그인 한 번이 포함된다.
+
+### 아이폰 공식 연결 실패의 전달 계약 (2026-11-13, 3회 규칙 설계)
+
+아이폰의 공식 연결 실패는 두 종류다: 전송 오류(`OfficialIosTransportException`, 종류 코드 있음)와 지원 대기(`OfficialIosIdentityPending`). 같은 유형의 누락(전송 경계 → 외부 열기 → 사진 인증 재조회)이 세 번 지적된 원인은, 소비처마다 사람이 기억으로 점검했고 서비스의 넓은 catch가 T만 알아 P를 놓쳤으며 마지막 표시 경계가 제각각이었던 것이다.
+
+- **판정과 표시는 한 곳:** `lib/services/official_ios_failure.dart`의 `isOfficialIosFailure`(아이폰 조건 안에서만 참)와 `officialFailureMessage`(정해진 `userMessage`, URL·토큰·원문 없음). 중간 서비스는 T/P를 그대로 올리고, 반복 작업의 소유 경계가 아래 분류에 따라 중단 또는 항목 실패로 기록한다. 화면·결과·상태·로그는 안전한 안내를 쓴다. 새 코드는 명시 분류 전까지 실행 중단이다.
+- **사진:** 처음 준비와 401/403 뒤 인증 재조회가 `_setFailure` 한 함수를 지난다. 원래의 401/403으로 덮거나 자동 재시도하지 않는다. 원본 열기도 같은 정해진 안내(지난 "unsupported_host만" 제한은 총괄 결정으로 이 계약으로 통일).
+- **로그인:** 포털 로그인의 바깥 catch가 안쪽에서 다시 던진 전송 오류를 일반 인증 예외로 바꾸던 것을 고쳤다. keepalive(앱 시작·55분 주기)는 받는 곳이 없는 Future 대신 `_keepAliveTick`이 아이폰 실패를 마지막 로그인 결과(계정 상태)에 안내로 남긴다. 그 밖의 오류는 이전처럼 올린다.
+- **실행 중단(run-level):** cancelled/interrupted/engine_unavailable/timeout/network/tls/locked/identity_storage/profile_unavailable/ipad_pending/not_enabled/protocol_error/unclassified/invalid_request/body_limit와 지원 대기 P, 미지의 새 code. 다음 항목 진행·완료 표시·신고별 실패 횟수 증가 없이 종류·안내·현재 재개 위치를 보존한다. 확실하지 않으면 멈춘다.
+- **항목 실패(item-level):** unsupported_host/buffer_limit만 해당한다. buffer_limit은 요청별 미소비 버퍼 상한이다. 총괄의 초기 item 후보 중 invalid_request는 native의 중복 task ID도 포함하고, body_limit은 헤더 없는 본문도 포함하므로(프로토콜/실행 상태 여부 불확실) 이 둘은 run-level로 보수적으로 올린다. 영상도 native body_limit을 크기가 확정된 영상 오류로 바꾸지 않고 원래 종류를 올린다. 실제 Dart 길이/누적 바이트 검사에서 확인한 크기 초과는 기존 영상 크기 안내를 유지한다. 그 파일·부가 값·신고의 실패 종류와 안내를 남기고 다음 항목은 진행한다. 보강에서는 부가 값 없이 저장하는 기존 순서를 따른다. 전체 목록 건수처럼 진행에 필요한 정보 자체를 얻지 못하면 계속할 근거가 없으므로 중단한다.
+- **저장 순서:** 보강 → 공유 capture → 개인 DB 저장 → personal-save 확인을 유지한다. 실행 중단 보강 실패에서는 현재 미저장 상세 응답은 저장하지 않고 현재 신고에서 멈춘다(부분 원본·unavailable 표시·공유 event 없음). 이미 저장한 신고·부가 값은 그대로다. 다음 실행이 현재 상세를 1회 다시 받는 비용은 받아들인다. 중간 보관이나 원본 우선 저장은 하지 않는다. Android 순서·best-effort는 그대로다.
+- **대기 목록 확인:** 원래 오류 객체·결과 안내(`SingleSyncOutcome.notice`)와 작업 로그를 보존한다. run-level은 큐를 그대로 두고 중단, item-level은 해당 신고를 큐에 남기고 다음 신고를 확인한다.
+- **원본 1회 전송(backfill):** 신고별 시도 횟수·보류에 넣지 않고 서버가 아는 기존 사유 코드(`network`)로 멈추며 정해진 안내는 이 기기의 진행 상태에만 남긴다(서버 보고 형식 불변). 별점·촬영 시각의 run-level은 unavailable 표시 없이 현재 신고에서 멈춘다. item-level은 로컬 부가 marker에 failure:<kind>와 작업 안내를 남기고 원본 전송을 계속한다. 진행 카드의 notice는 로컬용이며 서버 보고 whitelist에는 넣지 않는다.
+- **재고 검사(`test/tool/official_failure_inventory_test.dart`):** 수집과 의미 판정을 분리한다. lib 전체 AST의 공식 호출/처리 helper 및 2단계 선언 도달, 변수의 send/get/post/prepare/inventory/enqueue/receipt/closeAndWait/cancelAndWait 보수적 상위집합에서 명시 타입 catch·finally도 수집한다. formatter/rethrow가 있어도 본문을 제외하지 않는다. 보존 함수 본문도 별도 고정하며, 모든 판정은 클래스와 중첩 함수 문맥·종류·순번·전체 try/정리/handler 본문 hash가 있는 JSON 검토 목록에 남긴다. 같은 본문의 별개 catch를 합치지 않는다. 검증 시험은 실제 test/testWidgets AST 선언과 파일·전체 이름을 대조하며 주석/호출문 부분 문자열은 인정하지 않는다.
+- **인스턴스·콜백 대조:** `tool/ios_ident/official_instance_inventory.dart`는 analyzer resolved AST로 공식 client/portal/video 및 일반 http.Client/BaseClient 수신 메서드를 수집한다. 미관찰 Future 후보는 await/return/저장/중첩/버림으로 나누어 원본 owner까지 대조한다. 구문/타입 재고는 임의 dynamic·외부 패키지 내부 효과를 증명하는 전체 호출 그래프가 아니므로 새 경계는 별도 의미 검토가 필요하다.
+- **정리 owner:** 이미 실패한 iOS 작업의 정리 완료는 기다리되 cleanup 실패가 primary를 덮지 않는다. cleanup 오류는 FlutterError의 별도 owner로 보고한다. 성공 뒤 정리 실패는 성공으로 낮추지 않는다. 영상 무효화의 안내 실패와 실제 취소는 독립적으로 처리한다. 포털 동기 close도 cached 종료 Future를 즉시 관찰하고 최종 closeAndWait 호출자에게 원래 오류를 남긴다.
+- **반복 보강:** 목록 동기화와 대기 목록 확인의 촬영 시각 보충은 같은 경계를 쓴다. 마무리 보강의 run 실패도 현재 미완료 행/종류/안내를 남기고 실행 완료로 표시하지 않는다. 별점 준비 조회의 item 실패는 그 단계의 종류/안내를 남기고 실제 신고 조회는 계속한다. 지역 현황의 item 실패는 해당 지역의 종류/안내를 결과에 남기고 같은 지역을 자동 재시도하지 않는다. run 실패는 이미 시작한 병렬 batch의 종료까지 소유하며 새 batch/재시도는 시작하지 않는다.
+- **한계:** Android의 같은 best-effort·로그인 정책과 전체 API의 결과 타입 전환은 범위 밖이다. 실계정 도달 빈도·기기별 Foundation 동작은 합성 시험으로 확인한 것으로 쓰지 않는다.
+
+실계정 E2E 전 확인: 미지 code/protocol_error 같은 불확실한 실패는 같은 신고에서 매번 멈출 수 있다. 사용자는 그때마다 같은 안전한 안내를 보게 되며, 원인을 확인하기 전 다음 항목 진행으로 자동 완화하지 않는다.
+
+- iOS 영상 대기열은 다운로드 owner의 실제 종료/취소 ACK까지 기다린다. 대기열 자체의 30초 해제로 다음 요청을 앞당기지 않는다. 헤더/본문 및 5분 전송 제한은 다운로드 owner가 계속 책임진다. Android의 기존 30초 대기열 동작은 유지한다.

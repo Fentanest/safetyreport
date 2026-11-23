@@ -1,2 +1,4 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"
+// Native fixtures are compiled only into Debug; Release keeps the connection closed.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEBUG

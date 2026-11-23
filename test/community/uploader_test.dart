@@ -1,4 +1,5 @@
 import 'sharing_fixture.dart';
+import 'temp_store_cleanup.dart';
 import 'dart:async';
 // uploader 테스트: 가짜 HTTP·게이트·토큰 (네트워크 없음).
 //
@@ -6,7 +7,6 @@ import 'dart:async';
 // 무효화, 429 Retry-After, 5xx 백오프, 같은 신고 한 요청 하나, context 불일치
 // 차단(C04), Client 모드 전송 금지, projection_status 저장.
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -46,36 +46,30 @@ class FakeTokens implements CommunityTokenSource {
       ); // 강제 갱신은 새 토큰
 }
 
-Future<CommunityStore> openStore() async {
-  sqfliteFfiInit();
-  final dir = await Directory.systemTemp.createTemp('sr_t6_up_');
-  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
-    path: '${dir.path}/community.db',
-    factory: databaseFactoryFfi,
-  );
-  await store.setContext({
-    'contributor_fingerprint': 'fp1',
-    'connection_id': '11111111-1111-4111-8111-111111111111',
-    'writer_epoch': 3,
-    'dataset_key': 'ds1',
-    'consent_grant_id': '22222222-2222-4222-8222-222222222222',
-    'policy_version': '2026-09-28.1',
-    'consent_text_sha256': 'abc',
-    'source_app': 'safetyreport-mobile',
-    'source_mode': 'standalone',
-  });
-  // 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
-  return store;
-}
+// 폴더를 만든 바로 다음에 정리를 등록한다. 정리는 DB를 닫고 캐시에서 뺀 뒤 폴더를
+// 지운다. 초기화가 실패하면 그 자리에서 정리하고 원래 오류를 다시 던진다
+// (temp_store_cleanup.dart).
+Future<CommunityStore> openStore({DatabaseFactory? factory}) =>
+    openTempCommunityStore(
+      prefix: 'sr_t6_up_',
+      factory: factory,
+      context: {
+        'contributor_fingerprint': 'fp1',
+        'connection_id': '11111111-1111-4111-8111-111111111111',
+        'writer_epoch': 3,
+        'dataset_key': 'ds1',
+        'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+        'policy_version': '2026-09-28.1',
+        'consent_text_sha256': 'abc',
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      },
+    );
+// 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
 
-Future<void> closeStore(CommunityStore store) async {
-  final path = store.path;
-  await store.db.close();
-  await CommunityStore.closeForTest(path);
-  try {
-    await Directory(File(path).parent.path).delete(recursive: true);
-  } catch (_) {}
-}
+/// DB를 닫고 캐시에서 뺀 뒤 폴더를 지운다. 닫지 못하면 폴더를 남기고 오류를 낸다.
+Future<void> closeStore(CommunityStore store) =>
+    TempStoreDirectory.closeStore(store);
 
 Map<String, Object?> adapter(String progress) => {
   'processing_status': '수용',
@@ -899,6 +893,7 @@ void main() {
       'confirmed marker whose apply failed keeps blocking; concurrent applies lose nothing',
       () async {
         final store = await openStore();
+        addTearDown(() => closeStore(store));
         await capture(
           adapter('처리완료'),
           scope: await UploadScope.read(projectNamespace: kNs, store: store),
@@ -928,4 +923,6 @@ void main() {
       },
     );
   });
+
+  cleanupFailureTests(open: (factory) => openStore(factory: factory));
 }

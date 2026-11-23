@@ -1,9 +1,16 @@
+import 'dart:io';
+import '../services/ios_video_download.dart';
+import '../services/standalone_auth_service.dart';
+import '../services/server_error_message.dart';
+import '../services/official_ios_transport.dart';
+import '../services/app_platform_capabilities.dart';
 import '../services/safepeople_client_identity.dart';
 import '../services/law_values.dart';
 import '../utils/report_display_text.dart';
 import '../services/attachment_policy.dart';
 import '../services/attachment_cache.dart';
 import 'dart:async';
+import '../services/official_ios_failure.dart';
 import 'package:flutter/foundation.dart'
     show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
@@ -116,7 +123,7 @@ void _showReportDetailSheetNow(BuildContext context, Report report) {
       );
     } catch (_) {}
   }
-  ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+  hideSrSnackInfo(context);
   var isDemo = false;
   try {
     isDemo = context.read<ReportProvider>().isStandaloneDemo;
@@ -141,12 +148,22 @@ class ReportDetailSheet extends StatefulWidget {
 
   /// 첨부 동영상 컨트롤러 생성(테스트에서 가짜로 바꿔 끼운다).
   @visibleForTesting
+  static void runVideoOwnerForTest(Future<void> Function() task) =>
+      _VideoLoadQueue.run(task);
+
+  @visibleForTesting
   static VideoPlayerController Function(Uri url) videoControllerFactory =
       VideoPlayerController.networkUrl;
   @visibleForTesting
   static VideoPlayerController Function(Uri url, Map<String, String> headers)
   videoWithHeadersControllerFactory = (url, headers) =>
       VideoPlayerController.networkUrl(url, httpHeaders: headers);
+
+  @visibleForTesting
+  static VideoPlayerController Function(File file) videoFileControllerFactory =
+      VideoPlayerController.file;
+  @visibleForTesting
+  static http.Client Function()? iosVideoClientFactoryForTest;
 
   @visibleForTesting
   static http.Client Function()? externalClientFactoryForTest;
@@ -763,7 +780,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
       );
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        hideSrSnackInfo(context);
       }
 
       _externalVideoFailed = false;
@@ -778,12 +795,14 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
     } catch (error) {
       if (isVideo) _externalVideoFailed = true;
       if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        hideSrSnackInfo(context);
         // 네트워크 예외에는 일시적인 영상 자격 주소가 포함될 수 있다.
         showSrSnack(
           context,
-          error is OfficialIosIdentityPending
-              ? error.message
+          // 아이폰의 공식 연결 실패는 종류별로 정해진 안내를 그대로 보인다(주소·토큰이 섞일 수 있는
+          // 오류 원문은 쓰지 않는다). Android와 그 밖의 오류는 기존 문구다.
+          isOfficialIosFailure(error)
+              ? officialFailureMessage(error, fallback: '')
               : '파일을 열지 못했습니다. 다시 시도해 주세요.',
           kind: SrSnackKind.error,
         );
@@ -1440,6 +1459,7 @@ class _RetryableImageState extends State<_RetryableImage> {
   String? _supportWait;
   bool _authRetried = false;
   Uint8List? _officialBytes;
+  OfficialIosClient? _iosImageClient;
 
   @override
   void initState() {
@@ -1449,24 +1469,102 @@ class _RetryableImageState extends State<_RetryableImage> {
 
   Future<void> _prepareHeaders() async {
     _supportWait = null;
+    final generation = StandaloneAuthService.operationGeneration;
+    final connectionGeneration =
+        SafepeopleClientIdentity.iosConnectionGeneration;
     try {
       _headers = await _mediaHeaders(context, widget.url);
+      final uri = Uri.parse(widget.url);
+      if (isIosApp &&
+          [
+            'm.safetyreport.go.kr',
+            'www.safetyreport.go.kr',
+          ].contains(uri.host)) {
+        if (!mounted) return;
+        final scope = await StandaloneAuthService.nativeCredentials();
+        if (!mounted) return;
+        if (generation != StandaloneAuthService.operationGeneration ||
+            connectionGeneration !=
+                SafepeopleClientIdentity.iosConnectionGeneration) {
+          throw const OfficialIosTransportException('cancelled');
+        }
+        if (scope != null) await StandaloneAuthService.checkNativeScope(scope);
+        if (!mounted) return;
+        final client = OfficialIosClient(limit: 0x7fffffffffffffff);
+        _iosImageClient = client;
+        Object? primary;
+        try {
+          final response = SafepeopleApiService.isNativeFileUri(uri)
+              ? await SafepeopleApiService.openAttachment(uri, client)
+              : await client
+                    .send(
+                      http.Request('GET', uri)
+                        ..followRedirects = false
+                        ..headers.addAll(_headers ?? {}),
+                    )
+                    .timeout(const Duration(seconds: 20));
+          if (response.statusCode != 200) {
+            throw NetworkImageLoadException(
+              statusCode: response.statusCode,
+              uri: uri,
+            );
+          }
+          final bytes = await response.stream.toBytes().timeout(
+            const Duration(seconds: 20),
+          );
+          if (scope != null) {
+            await StandaloneAuthService.checkNativeScope(scope);
+          }
+          SafepeopleClientIdentity.requireSupportedUri(uri);
+          if (!mounted) return;
+          _officialBytes = bytes;
+        } on TimeoutException {
+          primary = const OfficialIosTransportException('timeout');
+          await awaitOfficialIosCleanup(
+            () => client.closeAndWait(timeout: true),
+            primary: primary,
+          );
+          throw const OfficialIosTransportException('timeout');
+        } catch (error) {
+          primary = error;
+          rethrow;
+        } finally {
+          try {
+            await awaitOfficialIosCleanup(
+              () => client.closeAndWait(),
+              primary: primary,
+            );
+          } finally {
+            _iosImageClient = null;
+          }
+        }
+      }
       _authRetried = false; // 첫 요청은 저장 쿠키로, 401/403 이면 세션을 새로 받아 한 번 더 읽는다.
       if (mounted) setState(() => _headersReady = true);
     } catch (error) {
-      if (mounted) {
-        setState(() {
-          if (error is OfficialIosIdentityPending) _supportWait = error.message;
-          _failed = true;
-          _headersReady = true;
-        });
-      }
+      _setFailure(error);
     }
+  }
+
+  /// 사진을 끝내 못 불러온 상태로 바꾼다. 준비·인증 재조회 두 경로가 같은 곳을 지나
+  /// 아이폰의 정해진 안내(`_supportWait`)가 어느 경로에서도 사라지지 않는다.
+  void _setFailure(Object error) {
+    if (!mounted) return;
+    setState(() {
+      if (error is OfficialIosIdentityPending) _supportWait = error.message;
+      if (isIosApp && error is UserFacingError) {
+        _supportWait = error.userMessage;
+      }
+      _failed = true;
+      _retrying = false;
+      _headersReady = true;
+    });
   }
 
   @override
   void dispose() {
     _retryTimer?.cancel();
+    _iosImageClient?.close();
     super.dispose();
   }
 
@@ -1493,7 +1591,13 @@ class _RetryableImageState extends State<_RetryableImage> {
           });
           return;
         }
-      } catch (_) {}
+      } catch (error) {
+        // 아이폰의 공식 연결 실패는 원래의 401/403으로 덮지 않고 그 안내를 보이며 멈춘다(재시도 없음).
+        if (isOfficialIosFailure(error)) {
+          _setFailure(error);
+          return;
+        }
+      }
       if (!mounted) return;
       _retrying = false;
     }
@@ -1666,6 +1770,148 @@ class _VideoPlayerState extends State<_VideoPlayer>
 
   late VideoPlayerController _ctrl;
   bool _ctrlCreated = false;
+  IosVideoDownload? _iosDownload;
+  int _iosReceived = 0;
+  int? _iosTotal;
+  bool _iosFinishing = false;
+  Route<void>? _iosFullscreen;
+  Future<void>? _iosControllerClose;
+
+  /// 아이폰 영상 정리(컨트롤러 닫기 → 받기 취소 기다리기). 호출하는 곳의 Future를 받는 곳이 없어도
+  /// 정리 실패가 처리되지 않은 오류로 사라지지 않고, 1차 오류의 안내를 덮지도 않는다.
+  Future<void> _iosCleanup({bool download = true}) async {
+    for (final step in [
+      _closeIosController,
+      if (download) () async => _iosDownload?.cancelAndWait(),
+    ]) {
+      try {
+        await step();
+      } catch (cleanupError, stack) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: cleanupError,
+            stack: stack,
+            library: 'report_detail_sheet',
+            context: ErrorDescription('while cleaning up an iPhone video'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _closeIosController() async {
+    if (_iosControllerClose != null) return _iosControllerClose;
+    final fullscreen = _iosFullscreen;
+    if (fullscreen?.isActive == true) {
+      fullscreen!.navigator?.removeRoute(fullscreen);
+    }
+    _iosFullscreen = null;
+    if (_ctrlCreated) {
+      _ctrlCreated = false;
+      _ctrl.removeListener(_iosPlaybackChanged);
+      _iosControllerClose = _ctrl.dispose();
+      await _iosControllerClose;
+    }
+  }
+
+  void _iosPlaybackChanged() {
+    if (_iosFinishing || !_ctrlCreated) return;
+    if (_ctrl.value.hasError) {
+      _iosFinishing = true;
+      scheduleMicrotask(() async {
+        await _iosCleanup();
+        if (!mounted) return;
+        setState(() {
+          _error = true;
+          _supportWait = '이 동영상 형식은 재생할 수 없어요.';
+          _initialized = false;
+        });
+      });
+      return;
+    }
+    if (_ctrl.value.isCompleted) {
+      _iosFinishing = true;
+      scheduleMicrotask(() async {
+        await _iosCleanup();
+        if (!mounted) return;
+        setState(() {
+          _requested = false;
+          _initialized = false;
+          _readyToAttach = false;
+          _textureAttached = false;
+          _iosFinishing = false;
+        });
+        updateKeepAlive();
+      });
+    }
+  }
+
+  Future<void> _loadIosVideo({required bool refresh}) async {
+    SafepeopleClientIdentity.requireSupported();
+    final provider = context.read<ReportProvider?>();
+    final epoch = provider?.datasetEpoch;
+    final generation = StandaloneAuthService.operationGeneration;
+    final connectionGeneration =
+        SafepeopleClientIdentity.iosConnectionGeneration;
+    final scope = await StandaloneAuthService.nativeCredentials();
+    await _iosDownload?.cancelAndWait();
+    _iosControllerClose = null;
+    _iosReceived = 0;
+    _iosTotal = null;
+    final download = _iosDownload = IosVideoDownload(
+      root: await getTemporaryDirectory(),
+      resolve: () => widget.resolveUri(refresh: refresh),
+      headers: (uri) => _mediaHeaders(context, uri.toString()),
+      isCancelled: () =>
+          !mounted ||
+          (provider != null && provider.datasetEpoch != epoch) ||
+          StandaloneAuthService.operationGeneration != generation ||
+          SafepeopleClientIdentity.iosConnectionGeneration !=
+              connectionGeneration,
+      ensureCurrent: () async {
+        SafepeopleClientIdentity.requireSupported();
+        if (scope != null) await StandaloneAuthService.checkNativeScope(scope);
+      },
+      clientFactory: ReportDetailSheet.iosVideoClientFactoryForTest,
+      onProgress: (received, total) {
+        if (mounted) {
+          setState(() {
+            _iosReceived = received;
+            _iosTotal = total;
+          });
+        }
+      },
+      onInvalidated: (error) async {
+        await _iosCleanup(download: false);
+        if (mounted) {
+          setState(() {
+            _error = true;
+            _initialized = false;
+            _supportWait = userErrorMessage(
+              error,
+              fallback: '계정이나 화면이 바뀌어 동영상 받기를 멈췄어요.',
+            );
+          });
+        }
+      },
+    );
+    final file = await download.load();
+    if (!mounted) {
+      await download.cancelAndWait();
+      return;
+    }
+    _ctrl = ReportDetailSheet.videoFileControllerFactory(file);
+  }
+
+  Future<void> _cancelIosVideo() async {
+    await _iosCleanup();
+    if (mounted) {
+      setState(() {
+        _error = true;
+        _supportWait = '동영상 받기를 취소했어요.';
+      });
+    }
+  }
 
   // 자동으로 불러오되, 멈춤을 일으키던 세 가지를 피한다(2026-09-24 제보: 로딩이 끝나면 스크롤이 멈춤).
   //  1) 스크롤 중에는 시작하지 않는다 — 화면에 보이고 스크롤이 멈췄을 때 시작.
@@ -1757,29 +2003,53 @@ class _VideoPlayerState extends State<_VideoPlayer>
         // 요청 당시 멈춰 있었더라도 대기열/헤더 조회 사이에 다시 스크롤할 수 있다.
         if (!_manualLoad && !await _waitForIdle()) return;
         if (!mounted) return;
-        final uri = await widget.resolveUri(refresh: refresh);
-        if (!mounted) return;
-        final headers = await _mediaHeaders(context, uri.toString());
-        if (!_manualLoad && !await _waitForIdle()) return;
-        if (!mounted) return;
-        _ctrl = headers == null
-            ? ReportDetailSheet.videoControllerFactory(uri)
-            : ReportDetailSheet.videoWithHeadersControllerFactory(uri, headers);
+        if (isIosApp) {
+          await _loadIosVideo(refresh: refresh);
+          if (!mounted) return;
+        } else {
+          final uri = await widget.resolveUri(refresh: refresh);
+          if (!mounted) return;
+          final headers = await _mediaHeaders(context, uri.toString());
+          if (!_manualLoad && !await _waitForIdle()) return;
+          if (!mounted) return;
+          _ctrl = headers == null
+              ? ReportDetailSheet.videoControllerFactory(uri)
+              : ReportDetailSheet.videoWithHeadersControllerFactory(
+                  uri,
+                  headers,
+                );
+        }
         _ctrlCreated = true;
         await _ctrl.initialize();
+        if (isIosApp) {
+          if (_ctrl.value.size.isEmpty) {
+            throw const IosVideoException('unsupported');
+          }
+          _ctrl.addListener(_iosPlaybackChanged);
+        }
         if (!mounted) return;
         _readyToAttach = true;
         if (await _waitForIdle() && mounted && !_initialized) {
           setState(() => _initialized = true);
         }
       } catch (error) {
+        // 안내를 먼저 보인다: 정리(컨트롤러 닫기·받기 취소 기다리기)가 실패해도 1차 오류의 안내를 잃지 않는다.
         if (mounted) {
           setState(() {
+            if (isIosApp) {
+              _supportWait = userErrorMessage(
+                error,
+                fallback: '이 동영상 형식은 재생할 수 없어요.',
+              );
+            }
             if (error is OfficialIosIdentityPending) {
               _supportWait = error.message;
             }
             _error = true;
           });
+        }
+        if (isIosApp) {
+          await _iosCleanup();
         }
       }
     });
@@ -1808,7 +2078,12 @@ class _VideoPlayerState extends State<_VideoPlayer>
     _idleWaiter?.complete(false);
     _idleWaiter = null;
     _scrolling?.removeListener(_onScrollChanged);
-    if (_ctrlCreated) _ctrl.dispose();
+    if (isIosApp) {
+      // 화면이 닫혀도 정리 실패는 _iosCleanup 이 따로 보고한다(오류를 버리는 근거가 아니다).
+      unawaited(_iosCleanup());
+    } else {
+      if (_ctrlCreated) _ctrl.dispose();
+    }
     super.dispose();
   }
 
@@ -1862,6 +2137,10 @@ class _VideoPlayerState extends State<_VideoPlayer>
                     _ctrlCreated = false;
                   }
                   setState(() {
+                    if (isIosApp) {
+                      _supportWait = null;
+                      _iosFinishing = false;
+                    }
                     _error = false;
                     _initialized = false;
                     _readyToAttach = false;
@@ -1914,6 +2193,38 @@ class _VideoPlayerState extends State<_VideoPlayer>
     // idle 콜백 뒤 실제 프레임을 그리기 전에 드래그가 재개된 경우도 막는다.
     // 한 번 연결해 재생 중인 텍스처는 그대로 유지한다.
     if (!_initialized || (!_textureAttached && (_scrolling?.value ?? false))) {
+      if (isIosApp) {
+        final total = _iosTotal;
+        return _frame(
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(
+                  color: Colors.white,
+                  value: total != null && total > 0
+                      ? (_iosReceived / total).clamp(0.0, 1.0)
+                      : null,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  total != null && total > 0
+                      ? '동영상 받는 중… ${(_iosReceived * 100 / total).floor()}%'
+                      : '동영상 받는 중…',
+                  style: const TextStyle(color: Colors.white),
+                ),
+                TextButton(
+                  onPressed: _cancelIosVideo,
+                  child: const Text(
+                    '취소',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
       return _frame(
         const Center(child: CircularProgressIndicator(color: Colors.white)),
       );
@@ -2079,6 +2390,19 @@ class _VideoPlayerState extends State<_VideoPlayer>
   }
 
   void _openFullscreen() {
+    if (isIosApp) {
+      final route = MaterialPageRoute<void>(
+        builder: (_) => _FullscreenVideoPage(controller: _ctrl),
+      );
+      _iosFullscreen = route;
+      unawaited(
+        Navigator.push(context, route).then((_) {
+          if (identical(_iosFullscreen, route)) _iosFullscreen = null;
+        }),
+      );
+      return;
+    }
+
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -2256,6 +2580,24 @@ class _VideoLoadQueue {
   static void reset() => _tail = Future.value();
 
   static void run(Future<void> Function() task) {
+    if (isIosApp) {
+      // The request owner must finish cancellation/close ACK before the next
+      // iPhone task starts. Transfer deadlines belong to that owner.
+      _tail = _tail.then((_) => task()).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'report_detail_sheet',
+            context: ErrorDescription('while finishing an iPhone video task'),
+          ),
+        );
+      });
+      return;
+    }
     _tail = _tail
         .then((_) => task())
         // 응답 없는 동영상 하나가 뒤 순서를 영영 막지 않게 한다(불러오기 자체는 계속된다).

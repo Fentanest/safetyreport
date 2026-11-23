@@ -7,6 +7,7 @@ import 'package:safetyreport/community/report/progress_reporter.dart';
 import 'package:safetyreport/community/report/report_env.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../temp_store_cleanup.dart';
 import 'report_test_support.dart';
 
 void main() {
@@ -17,6 +18,8 @@ void main() {
     net.install();
   });
   tearDown(ReportEnv.reset);
+
+  cleanupFailureTests(open: (factory) => openReportStore(factory: factory));
 
   Future<void> send(
     dynamic store,

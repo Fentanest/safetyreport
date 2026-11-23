@@ -551,7 +551,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             );
       final saved = await _saveDownloadedFile(payload);
       if (!mounted || saved == null) return false;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      hideSrSnackInfo(context);
       showSrSnack(
         context,
         '저장됨: ${saved.filename}',
@@ -560,7 +560,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       return true;
     } catch (e) {
       if (!mounted) return false;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      hideSrSnackInfo(context);
       showSrSnack(context, '파일을 받지 못했어요: $e', kind: SrSnackKind.error);
       return false;
     }

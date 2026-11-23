@@ -1,4 +1,7 @@
+import 'official_ios_failure.dart';
 import 'safepeople_client_identity.dart';
+import 'official_ios_transport.dart';
+import 'app_platform_capabilities.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
@@ -77,11 +80,16 @@ class StandaloneApiService {
   @visibleForTesting
   static http.Client Function()? httpClientFactoryForTest;
   static http.Client _client() =>
-      httpClientFactoryForTest?.call() ?? http.Client();
+      httpClientFactoryForTest?.call() ??
+      (isIosApp ? OfficialIosClient(limit: 0x7fffffffffffffff) : http.Client());
 
   static const _base = 'https://www.safetyreport.go.kr';
 
-  static const _commonHeaders = {
+  static Map<String, String> get _commonHeaders => {
+    ..._androidCommonHeaders,
+    if (isIosApp) 'User-Agent': SafepeopleClientIdentity.portalUserAgent,
+  };
+  static const _androidCommonHeaders = {
     'User-Agent':
         'Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 '
         '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
@@ -180,18 +188,39 @@ class StandaloneApiService {
   ) async {
     SafepeopleClientIdentity.requireSupportedUri(uri);
     final client = _client();
+    Object? primary;
     try {
+      final http.Response response;
       if (headers.containsKey('Authorization')) {
         final request = http.Request('GET', uri)
           ..followRedirects = false
           ..headers.addAll(headers);
-        return await http.Response.fromStream(
+        response = await http.Response.fromStream(
           await client.send(request).timeout(timeout),
         ).timeout(timeout);
+      } else {
+        response = await client.get(uri, headers: headers).timeout(timeout);
       }
-      return await client.get(uri, headers: headers).timeout(timeout);
+      SafepeopleClientIdentity.requireSupportedUri(uri);
+      return response;
+    } on TimeoutException {
+      if (isIosApp) {
+        primary = const OfficialIosTransportException('timeout');
+        await awaitOfficialIosCleanup(
+          () => closeOfficialClient(client, timeout: true),
+          primary: primary,
+        );
+        throw const OfficialIosTransportException('timeout');
+      }
+      rethrow;
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      client.close();
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
   }
 
@@ -234,6 +263,7 @@ class StandaloneApiService {
     requireProductionSource();
     SafepeopleClientIdentity.requireSupportedUri(uri);
     final client = _client();
+    Object? primary;
     try {
       return await client
           .post(
@@ -248,8 +278,24 @@ class StandaloneApiService {
             body: body,
           )
           .timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      if (isIosApp) {
+        primary = const OfficialIosTransportException('timeout');
+        await awaitOfficialIosCleanup(
+          () => closeOfficialClient(client, timeout: true),
+          primary: primary,
+        );
+        throw const OfficialIosTransportException('timeout');
+      }
+      rethrow;
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      client.close();
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
   }
 
@@ -267,6 +313,7 @@ class StandaloneApiService {
 
   /// 공개 사진이 인증을 요구할 때도 목록과 같은 세션 갱신·쿠키 규칙을 사용한다.
   static Future<http.Response> fetchOfficialAttachment(Uri uri) async {
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     if (!isOfficialUri(uri)) throw ArgumentError('공식 사이트 주소가 아닙니다.');
     if (uri.host == 'm.safetyreport.go.kr') {
       return SafepeopleApiService.fetchAttachment(uri);
@@ -537,7 +584,8 @@ class StandaloneApiService {
         res = await _pacedGet(uri, headers);
       } on OfficialRateLimitedException {
         rethrow; // 중지·마감으로 기다림이 끊긴 것 — 네트워크 오류로 바꾸지 않는다.
-      } catch (_) {
+      } catch (error) {
+        if (isOfficialIosFailure(error)) rethrow;
         debugPrint('[official_api] status=none retry=1 format=none');
         throw const OfficialNetworkException();
       }
@@ -839,7 +887,8 @@ class StandaloneApiService {
         confirmed: true,
         exists: true,
       );
-    } catch (_) {
+    } catch (error) {
+      if (isOfficialIosFailure(error)) rethrow;
       return (score: null, cause: '', confirmed: false, exists: false);
     }
   }
@@ -847,7 +896,9 @@ class StandaloneApiService {
   static Future<void> warmUpSatisfaction() async {
     try {
       await _getPublicWithRetry(Uri.parse(_base));
-    } catch (_) {}
+    } catch (error) {
+      if (isOfficialIosFailure(error)) rethrow;
+    }
   }
 
   static Future<({int? score, String cause, bool confirmed, bool exists})>

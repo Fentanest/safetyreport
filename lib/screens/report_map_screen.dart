@@ -1334,8 +1334,13 @@ class _ReportMapScreenState extends State<ReportMapScreen>
       ok = false;
     }
     if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('브라우저를 열지 못했습니다. 다시 시도해 주세요.')),
+      showSrSnackBarOn(
+        ScaffoldMessenger.of(context),
+        const SnackBar(
+          content: Text('브라우저를 열지 못했습니다. 다시 시도해 주세요.'),
+          persist: false,
+        ),
+        kind: SrSnackKind.error,
       );
     }
   }

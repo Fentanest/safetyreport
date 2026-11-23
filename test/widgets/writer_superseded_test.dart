@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import '../community/sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -72,7 +73,7 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
     dir = await Directory.systemTemp.createTemp('d133-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfiNoIsolate,
     );
@@ -168,7 +169,7 @@ void main() {
       await store.db.execute('DROP TABLE previous_runs');
       await store.setMeta('schema_version', '4');
       await CommunityStore.closeForTest(store.path);
-      store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+      store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfiNoIsolate,
       );
@@ -324,13 +325,11 @@ void main() {
         await tester.tap(find.text('다시 연결'));
         // Dialog completion starts in the widget clock; SQLite finishes in the
         // real event loop. Advance both clocks until the actual operation ends.
-        for (var i = 0; i < 100; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          if (server.registerTakeovers.isNotEmpty && !gate.takingOver) break;
-        }
+        await pumpUntil(
+          tester,
+          () => server.registerTakeovers.isNotEmpty && !gate.takingOver,
+          reason: 'writer takeover completed',
+        );
         await tester.pumpAndSettle();
         expect(server.registerTakeovers, [true]);
         expect(
@@ -346,12 +345,11 @@ void main() {
         UserActionNotifier.setWriterSuperseded(
           false,
         ).then((_) => notificationsDrained = true);
-        for (var i = 0; i < 100 && !notificationsDrained; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-        }
+        await pumpUntil(
+          tester,
+          () => notificationsDrained,
+          reason: 'notifications drained',
+        );
         expect(notificationsDrained, isTrue);
       }
     },

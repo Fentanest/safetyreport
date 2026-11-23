@@ -65,7 +65,6 @@ jobs:
         with:
           node-version: 22
       - uses: actions/setup-python@v6
-        if: inputs.staging_contracts == true
         with:
           python-version: '3.12'
       - name: Install contract schema validator

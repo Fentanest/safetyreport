@@ -27,21 +27,20 @@
 - 구조 변경, 설계 의도, 운영상 주의점은 `docs/architecture/`에 남긴다.
 
 ## 도구
-- Flutter 공식 플러그인 `dart-flutter@dart-flutter` 1.0.5 (local scope, Flutter/Dart 스킬 25개 + Dart MCP 선언). 설치·검증 기록은 `docs/agent-dispatch-runbook.md`.
+- Flutter 공식 플러그인 `dart-flutter@dart-flutter` 1.0.5 — **2026-11-13부터 꺼 두었다(사용자 결정).** 이 플러그인의 Dart MCP 서버가 Claude 세션마다 분석 서버(`dart language-server`)를 띄우고, 그것이 10~17GB까지 커진 채 작업자가 끝난 뒤에도 남아 PC 메모리를 바닥냈다. 다시 켜지 않는다(`.claude/settings.local.json`의 `enabledPlugins`). 설치 기록은 `docs/agent-dispatch-runbook.md`.
 - 프로젝트 전용 스킬 원문은 `.agents/skills/`, Claude용 연결은 `.claude/skills/`(심볼릭 링크).
 
 ## 에이전트 배정 (safetyreport 계열 정본의 사본)
 
-> 정본은 `~/projects/safetyreport/AGENTS.md`의 이 절이다. 각 레포 AGENTS.md의 같은 절은 사본이다. 고칠 때는 정본을 먼저 고친 뒤 사본을 모두 같은 글로 맞춘다(2026-10-31 사용자 결정). 검수자 배정·계획·3회 규칙은 2026-11-02 사용자 결정(D39)이다. 작업자를 띄우는 곳은 2026-11-10 사용자 결정(D138)으로 Herdr World에서 **Paseo**로 바꿨다.
+> 정본은 `~/projects/safetyreport/AGENTS.md`의 이 절이다. 각 레포 AGENTS.md의 같은 절은 사본이다. 고칠 때는 정본을 먼저 고친 뒤 사본을 모두 같은 글로 맞춘다(2026-10-31 사용자 결정). 검수자 배정·계획·3회 규칙은 2026-11-02 사용자 결정(D39)이다. 작업자를 띄우는 곳은 2026-11-10 사용자 결정(D138)으로 Herdr World에서 **Paseo**로 바꿨다. 2026-11-20~21에 Hermes를 총괄로 두었다가 2026-11-21 사용자 지시로 Claude 총괄로 되돌렸다. 대리 총괄(Astra) 규정은 2026-11-21 사용자 결정(D338)으로 없앴고, Sol·Astra는 2026-11-20 사용자 결정(D335)으로 6.2를 쓴다.
 
 | 역할 | 에이전트 | `create_agent`의 `provider` | `modeId` | `thinkingOptionId` |
 |---|---|---|---|---|
 | 총괄·지휘·최종 판정 | Claude | 사용자가 Paseo 앱에서 직접 띄운다 | | |
-| 대리 총괄: Claude 사용량이 다해 총괄이 없을 때 | Astra | `codex/gpt-6-astra` | `full-access` | `high` |
 | **구현 1순위** | Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) |
-| 구현 병렬, 계약·데이터·보안·CI·통합 | Sol | `codex/gpt-6.1-sol` | `full-access` | `high` |
-| **계획**: `!계획!`·`!계획만!` 요청 때의 계획 기술검토·반박, 그리고 **같은 오류를 3회 고쳐도 안 될 때의 해결** | Astra | `codex/gpt-6-astra` | `full-access` | `high` |
-| **검수 (기본)**: 고정 커밋 정식 검수. Muse 구현과 Sonnet 구현을 검수한다 | Sol | `codex/gpt-6.1-sol` | `full-access` | `high` |
+| 구현 병렬, 계약·데이터·보안·CI·통합 | Sol | `codex/gpt-6.2-sol` | `full-access` | `high` |
+| **계획**: `!계획!`·`!계획만!` 요청 때의 계획 기술검토·반박, 그리고 **같은 오류를 3회 고쳐도 안 될 때의 해결** | Astra | `codex/gpt-6.2-astra` | `full-access` | `high` |
+| **검수 (기본)**: 고정 커밋 정식 검수. Muse 구현과 Sonnet 구현을 검수한다 | Sol | `codex/gpt-6.2-sol` | `full-access` | `high` |
 | **검수**: Sol이 구현한 것을 검수한다(대척점 모델) | Sonnet | `claude/claude-sonnet-5-5` | `bypassPermissions` | (기본) |
 | **웹 검색·조사·리서치** | Gemini | `antigravity/gemini-4-argon-high` | `full-access` | (없음) |
 | 조사: Gemini argon이 한도에 걸렸을 때 | Gemini | `antigravity/gemini-3.8-flash-high` | `full-access` | (없음) |
@@ -62,6 +61,7 @@
 ### 작업 규칙
 - **계획 게이트:** 계획을 확정하고 기술 검토(반박·보완)를 받은 뒤에 구현·배포를 시작한다. 사용자가 `!계획!` 또는 `!계획만!`이라고 하면 그 계획 작업의 Codex 세션은 **Astra**를 쓴다
 - 구현은 Muse에게 먼저 배정하고, 서로 독립된 일은 Sol이 병렬로 맡는다. 같은 파일을 동시에 고치지 않는다(별도 worktree, 소유자 기록)
+- **Muse 작업서(2026-11-16 사용자 결정):** Muse에게 주는 작업서에는 모바일 레포 `docs/agent-dispatch-runbook.md` §4 "Muse 작업서"의 공통 문단을 붙인다. 작업서 하나에 덩어리 하나를 넣고, 지킬 규칙은 문장으로 풀어 적는다. 여러 규칙이 맞물리는 설계·안전 경로는 Muse에게 주지 않는다
 - **검수자 배정(구현자와 대척점 모델):** 검수는 고정 커밋 + 별도 검수 worktree에서 한다. 모델의 종료 메시지나 빈 출력만으로 완료 처리하지 않는다. 같은 모델이라도 구현과 검수는 별도 에이전트다
   - Muse(OpenCode)가 구현 → **Sol** 검수
   - Sol이 구현 → **Sonnet** 검수
@@ -70,13 +70,15 @@
 - 에이전트 제목은 `<에이전트>-<작업>`으로 단다(예: `muse-<작업>`, `sol-review-<작업>`, `sonnet-review-<작업>`, `astra-plan-<작업>`). 구현 세션과 검수 세션을 제목으로 구분한다
 - **3회 규칙:** 같은 오류(같은 검수 지적·같은 실패 유형)를 3회 고쳐도 해결되지 않으면 **Astra**를 불러 원인·설계를 다시 본다. 회차는 총괄이 ledger에 센다. 작업자가 일하다 끊긴 것(Paseo 상태 `closed`)은 실행기 이상이지 실패 회차가 아니다
 - 조사(Gemini, 한도 시 3.8 Flash, 그다음 Terra) 결론은 총괄이 코드·이미지·시험으로 다시 확인한 뒤에 받아들인다
+- **임시 파일은 쓰고 나면 지운다(2026-11-17 사용자 지시):** 이 PC의 `/tmp`는 램디스크가 아니라 디스크다. 남겨 두면 그대로 디스크를 채운다(2026-11-17 `/tmp` 1.45TB). 총괄·구현자·검수자·조사자 모두 `/tmp`와 작업 공간에 만든 임시 작업트리·빌드 산출물·시험용 폴더·컨테이너·볼륨을 **그 일이 끝나면 바로 지운다.** 보고에는 지운 것과 일부러 남긴 것(사유)을 적는다. 남이 만든 것과 쓰는 중인 것은 지우지 않는다. 총괄은 결과를 회수할 때 남은 것이 없는지 확인하고, 모든 작업서에 이 규칙을 적는다
 - **GitHub Actions artifact 보관 1일(2026-11-02 사용자 지시, 모든 safetyreport 레포):** 별도 브랜치·개별 빌드·수동 실행 워크플로를 포함해 `actions/upload-artifact`는 항상 `retention-days: 1`로 둔다. artifact 용량은 계정의 모든 레포가 함께 쓴다. 워크플로를 새로 만들거나 고칠 때도 같다
 - **하위 에이전트 완료 감시·알람 필수(2026-11-02 사용자 지시):** 총괄은 작업자를 발주·재발주·재개할 때마다 그 자리에서 완료 알림을 켜고(`notifyOnFinish`) 백그라운드 감시도 함께 건다. 감시는 보고 파일 생성·갱신, 질문·권한 요청 대기, 작동 중이던 작업자의 멈춤(`idle`·`closed`·`error`), 한도·용량 오류, 예상 시간 초과를 모두 잡는다. 알림을 처리하면 곧바로 감시를 다시 걸고, 감시 기준 시각(MARK)은 실제로 처리를 마친 보고까지만 올린다. 자세한 명령은 모바일 레포 `docs/agent-dispatch-runbook.md` "완료 감시·알람" 절
 - 모델 문자열이 바뀌면 이 표와 사본, 모바일 레포·map 레포의 `docs/agent-dispatch-runbook.md`를 함께 고친다. Paseo 모델 목록에 없는 모델을 써야 하면 사용자에게 요청한다(`~/.paseo/config.json`은 전역 설정이라 작업자가 고치지 않는다)
 
 ### 팀 정본(`~/projects/safetyreport/.team/`) 갱신 규칙
-- **누가:** 총괄(Claude), 총괄이 없을 때는 대리 총괄(Astra)
-- **언제 (그때마다 즉시):** 발주, 회수, 검수 판정, 출고, 사용자 결정이 생기면 `ledger.md`와 `decisions.md`를 바로 고친다. 발주 기록에는 Paseo `agentId`를 적는다
+- **누가:** `ledger.md`·`HANDOFF.md`는 총괄(Claude). `decisions.md`(사용자 결정 기록)와 결정 요약(`reports/decisions-digest-*.md`)은 **결정 담당 세션**(Hermes, Sol 6.2 — Paseo 제목 `hermes-sol-decisions`)이 고친다(2026-11-21 사용자 결정 D345·D349)
+- **언제 (그때마다 즉시):** 총괄은 발주, 회수, 검수 판정, 출고가 생기면 `ledger.md`를 바로 고친다. 발주 기록에는 Paseo `agentId`를 적는다
+- **사용자 결정:** 총괄은 사용자 결정이 필요한 질문을 결정 담당에게 보내고, 결정 담당이 사용자에게 묻는다. 사용자의 답(결정 담당 세션에 직접 말한 결정 포함)은 결정 담당이 `decisions.md`에 원문과 번호로 적고 총괄에게 `[결정 D번호]`로 알린다. 총괄은 지난 결정을 기억으로 쓰지 않고 결정 담당에게 조회한다(컨텍스트 압축 뒤에도 같다)
 - **인계·세션 종료·재시작 전:** `HANDOFF.md` 맨 위의 현황을 지금 상태로 바꿔 쓴다
 - 구현·검수·조사 담당자는 `.team`을 직접 고치지 않는다. 보고서(자기 `status/<이름>.md`, 검수 결과 파일, 보고 메시지)로만 알린다
-- 이 갱신은 총괄이 규정을 지켜서 하는 것이고, 시스템이 자동으로 해 주지 않는다. 사용량이 갑자기 끊기면 마지막 갱신이 빠질 수 있으므로, 재시작하기 전에 사용자가 "팀 정본 갱신해"라고 말하면 그 자리에서 갱신한다
+- 이 갱신은 총괄과 결정 담당이 규정을 지켜서 하는 것이고, 시스템이 자동으로 해 주지 않는다. 사용량이 갑자기 끊기면 마지막 갱신이 빠질 수 있으므로, 재시작하기 전에 사용자가 "팀 정본 갱신해"라고 말하면 그 자리에서 갱신한다

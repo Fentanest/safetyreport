@@ -1,5 +1,5 @@
+import 'official_ios_failure.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
-import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/sharing/sharing_status.dart';
 import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -45,12 +45,16 @@ enum SingleSyncFailure { storage, login, connection, notFound, other }
 class SingleSyncOutcome {
   const SingleSyncOutcome.done({required this.changed})
     : httpStatus = null,
+      officialFailure = null,
+      notice = null,
       failure = null,
       reached = true,
       stopped = false;
   const SingleSyncOutcome.failed(
     SingleSyncFailure this.failure, {
     this.httpStatus,
+    this.notice,
+    this.officialFailure,
   }) : changed = false,
        reached = true,
        stopped = false;
@@ -58,6 +62,8 @@ class SingleSyncOutcome {
   /// 이번 확인이 끝날 때까지 이 신고의 차례가 오지 않았다(대기 목록에는 남아 있다).
   const SingleSyncOutcome.notReached()
     : httpStatus = null,
+      officialFailure = null,
+      notice = null,
       changed = false,
       failure = null,
       reached = false,
@@ -66,11 +72,18 @@ class SingleSyncOutcome {
   /// 사용자가 동기화를 멈췄거나(알림의 중지 포함) 실행 시간이 끝나 확인하지 않았다. 항목 실패가 아니다.
   const SingleSyncOutcome.stopped()
     : httpStatus = null,
+      officialFailure = null,
+      notice = null,
       changed = false,
       failure = null,
       reached = false,
       stopped = true;
   final int? httpStatus;
+
+  /// 아이폰의 공식 연결 실패가 정해 준 안내(종류 있는 오류의 `userMessage`). 있으면 결과 안내가
+  /// 일반 사유 대신 이것을 보인다. URL·토큰·원문은 담지 않는다.
+  final String? notice;
+  final Object? officialFailure;
   final bool changed;
   final SingleSyncFailure? failure;
   final bool reached;
@@ -127,7 +140,7 @@ class SingleSyncSummary {
     if (failed.isNotEmpty) {
       return SingleSyncSummary(
         httpStatusMessage(
-          '신고를 확인하지 못했어요: ${_reason(failed.first.failure!)}. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
+          '신고를 확인하지 못했어요: ${failed.first.notice ?? _reason(failed.first.failure!)}. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
           null,
           statuses: failed.map((r) => r.httpStatus).whereType<int>(),
         ),
@@ -386,6 +399,10 @@ class StandaloneAutoSyncService {
       SyncEngine.emitLog(e.toString());
       return false;
     } catch (error) {
+      if (isOfficialIosFailure(error)) {
+        SyncEngine.emitOfficialFailure(error);
+        return false;
+      }
       // Closed labels only: exception text can contain account IDs, paths or
       // SQL. The original type family and known cause remain diagnosable.
       RuntimeDiagnostics.emit(
@@ -502,6 +519,7 @@ class StandaloneAutoSyncService {
     final checkedYears = <String>{};
     bool fgsAcquired = false;
     bool preflightDone = false;
+    Object? primary;
     try {
       final prefs = await SharedPreferences.getInstance();
 
@@ -619,9 +637,22 @@ class StandaloneAutoSyncService {
               break;
             }
           } catch (e) {
-            SyncEngine.emitLog(
-              userErrorMessage(e, fallback: '새 신고 확인에 실패했어요. 잠시 뒤 다시 시도해 주세요.'),
+            final notice = officialFailureMessage(
+              e,
+              fallback: '새 신고 확인에 실패했어요. 잠시 뒤 다시 시도해 주세요.',
             );
+            if (isOfficialIosFailure(e)) {
+              // 아이폰의 공식 연결 실패: 어떤 이유로 멈췄는지 결과 안내에 남기고 큐는 그대로 둔다.
+              _record(
+                spp,
+                SingleSyncOutcome.failed(
+                  SingleSyncFailure.connection,
+                  notice: notice,
+                  officialFailure: e,
+                ),
+              );
+            }
+            SyncEngine.emitLog(notice);
             break;
           }
         }
@@ -698,10 +729,7 @@ class StandaloneAutoSyncService {
           didAnyWork &&
           !didIncremental &&
           !LocalDbService.closeRequested) {
-        // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다.
-        final photo = await MaintenanceService.backfillMissing(
-          share: PhotoShareGate.of(SharingScope.service),
-        );
+        final photo = await SyncEngine.backfillMissingPhotos();
         MaintenanceService.backfillLogLines(photo).forEach(SyncEngine.emitLog);
       }
 
@@ -711,8 +739,13 @@ class StandaloneAutoSyncService {
       if (_singleFetchChanges.isNotEmpty) {
         await SyncEngine.emitChanges(_singleFetchChanges);
       }
+    } catch (error) {
+      primary = error;
+      if (stopsOfficialIosRun(error)) completedAll = false;
+      rethrow;
     } finally {
       _lastRunStopped =
+          (primary != null && stopsOfficialIosRun(primary)) ||
           SyncEngine.stopRequested ||
           (backgroundWorker && DateTime.now().isAfter(deadline));
       _running.value = false;
@@ -723,7 +756,9 @@ class StandaloneAutoSyncService {
           completedAll ? '개별 동기화를 마쳤어요' : '개별 동기화를 잠시 미뤘어요 (대기 목록은 그대로)',
         );
       }
-      if (fgsAcquired) await SyncEngine.releaseFgs();
+      if (fgsAcquired) {
+        await awaitOfficialIosCleanup(SyncEngine.releaseFgs, primary: primary);
+      }
     }
     // 소유권을 잡고 실제 작업을 시작한 뒤에만 true — 보류 표시는 이때 지운다.
     return true;
@@ -902,6 +937,23 @@ class StandaloneAutoSyncService {
       );
       return _FetchResult.networkError;
     } catch (e) {
+      if (isOfficialIosFailure(e)) {
+        // 아이폰의 공식 연결 실패는 항목 실패로 낮추지 않는다. 이 신고의 결과 안내에 이유를 남기고
+        // 다음 신고로 넘어가지 않는다(대기 목록은 그대로).
+        final notice = officialFailureMessage(e, fallback: '');
+        SyncEngine.emitLog(notice);
+        _record(
+          reportNumber,
+          SingleSyncOutcome.failed(
+            SingleSyncFailure.connection,
+            notice: notice,
+            officialFailure: e,
+          ),
+        );
+        return stopsOfficialIosRun(e)
+            ? _FetchResult.networkError
+            : _FetchResult.itemFailure;
+      }
       // 401·419는 즉시 로그인 안내. 포털 403은 항목 실패로 남기고 연속 상한에서 판단한다.
       if (e is OfficialApiException && e.requiresImmediateLogin) {
         SyncEngine.emitLog(
