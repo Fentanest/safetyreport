@@ -563,7 +563,7 @@ void main() {
       exchangeMember = '54321';
       await tester.pumpWidget(app());
       await openAndPrepare(tester);
-      final warning = find.textContaining('공유에 필요한 카카오 계정을 확인하지 못했어요.');
+      final warning = find.text('지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.');
 
       await until(tester, () => warning.evaluate().isNotEmpty);
       await waitUntilSignedOut(tester, 1);
@@ -571,6 +571,9 @@ void main() {
       expect(find.byType(CommunityConfirmDialog), findsNothing);
       expect(tester.takeException(), isNull);
       expect(server.count('/status'), 0);
+      expect(server.count('/binding-check'), 0);
+      expect(server.count('/consent'), 0);
+      expect(server.count('/connections'), 0);
       expect(await storage.read(key: CommunityAuthService.sessionKey), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
