@@ -1,6 +1,8 @@
 package com.fentanest.app_file_storage
 
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -22,7 +24,11 @@ class CoordinatorProcess {
     }
 }
 class DatabaseCoordinatorTest {
-    private fun lock() = File(Files.createTempDirectory("db-coordinator-").toFile(), "personal.db.file-storage-connection.lock")
+    private lateinit var tmpRoot: File
+    // 시험이 중간에 실패해도 @After가 폴더를 지운다.
+    @Before fun setUpTmp() { tmpRoot = Files.createTempDirectory("db-coordinator-").toFile() }
+    @After fun tearDownTmp() { tmpRoot.deleteRecursively() }
+    private fun lock() = File(File(tmpRoot, "db-coordinator"), "personal.db.file-storage-connection.lock").also { it.parentFile!!.mkdirs() }
     private fun c(file: File) = DatabaseCoordinator(file, ::jvmIdentity)
     private fun busy(body: () -> Unit) { try { body(); fail("must stop without waiting") } catch (_: DatabaseCoordinator.Busy) {} }
     @Test fun connectionRegistrySharesOneOsRangeAndDrainDoesNotWaitOnItself() {

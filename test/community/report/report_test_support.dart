@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -45,22 +46,62 @@ class FakeNet {
 Future<CommunityStore> openReportStore({bool withContext = true}) async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_report_');
-  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
-    path: '${dir.path}/community.db',
-    factory: databaseFactoryFfi,
-  );
-  if (withContext) {
-    await store.setContext({
-      'contributor_fingerprint': 'fp1',
-      'connection_id': testConnectionId,
-      'writer_epoch': 1,
-      'dataset_key': 'ds1',
-      'consent_grant_id': '22222222-2222-4222-8222-222222222222',
-      'policy_version': '2026-10-21.1',
-      'consent_text_sha256': 'abc',
-      'source_app': 'safetyreport-mobile',
-      'source_mode': 'standalone',
-    });
+  CommunityStore? store;
+  var disposed = false;
+  // 만든 자리에서 바로 등록한다: 시험이 중간에 실패해도 DB를 닫고 폴더를 지운다.
+  Future<void> dispose() async {
+    if (disposed) return;
+    disposed = true;
+    Object? firstError;
+    StackTrace? firstStack;
+
+    try {
+      final s = store;
+      if (s != null) {
+        await s.db.close();
+        await CommunityStore.closeForTest(s.path);
+      }
+    } catch (e, s) {
+      firstError = e;
+      firstStack = s;
+    }
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (e, s) {
+      firstError ??= e;
+      firstStack ??= s;
+    }
+    // 닫기가 실패해도 삭제는 시도했고, 원래 오류를 그대로 다시 던진다.
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStack!);
+    }
+  }
+
+  addTearDown(dispose);
+  try {
+    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    if (withContext) {
+      await store.setContext({
+        'contributor_fingerprint': 'fp1',
+        'connection_id': testConnectionId,
+        'writer_epoch': 1,
+        'dataset_key': 'ds1',
+        'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+        'policy_version': '2026-10-21.1',
+        'consent_text_sha256': 'abc',
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      });
+    }
+  } catch (_) {
+    // 열기·맥락 심기가 실패해도 폴더가 남지 않게 best-effort로 치운 뒤 원래 오류를 던진다.
+    try {
+      await dispose();
+    } catch (_) {}
+    rethrow;
   }
   return store;
 }

@@ -17,8 +17,22 @@ void main() {
     await f.open();
   });
   tearDown(() async {
-    await CommunityStore.closeForTest(f.store.path);
-    await f.dir.delete(recursive: true);
+    // 닫기가 실패해도 폴더 삭제까지 닿게 하고 원래 오류를 다시 던진다.
+    Object? firstError;
+    StackTrace? firstStack;
+    try {
+      await CommunityStore.closeForTest(f.store.path);
+    } catch (e, s) {
+      firstError = e;
+      firstStack = s;
+    }
+    try {
+      if (await f.dir.exists()) await f.dir.delete(recursive: true);
+    } catch (e, s) {
+      firstError ??= e;
+      firstStack ??= s;
+    }
+    if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
   });
 
   test(

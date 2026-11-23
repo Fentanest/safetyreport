@@ -139,12 +139,16 @@ class FenceFixture {
   );
   String? latch;
   int latchAcquire = 0, latchRelease = 0, effects = 0;
+  bool _closed = false;
 
   /// Test hook: wrap the store's factory (e.g. a statement observer).
   DatabaseFactory? factory;
   Future<void> open({bool seed = true}) async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('auth-fence-');
+    // 만든 자리에서 바로 등록한다: tearDown이 닫기에 닿기 전에 던져도 폴더는 지워진다.
+    // close()는 _closed로 한 번만 실행된다.
+    addTearDown(close);
     store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: factory ?? databaseFactoryFfi,
@@ -228,13 +232,48 @@ class FenceFixture {
   }
 
   Future<void> close() async {
-    expect(native.open, 0);
-    expect(protection.open, 0);
-    expect(latch, isNull);
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
-    await CommunityStore.closeForTest(store.db.path);
-    await dir.delete(recursive: true);
+    if (_closed) return;
+    _closed = true;
+    // open()이 store를 만들기 전에 실패했으면 닫을 DB가 없다.
+    String? dbPath;
+    try {
+      dbPath = store.db.path;
+    } catch (_) {
+      dbPath = null;
+    }
+    Object? firstError;
+    StackTrace? firstStack;
+
+    // 검증·닫기 중 어디에서 오류가 나도 폴더 삭제까지 닿게 try/finally 구조로 묶고,
+    // 원래 오류를 삼키지 않고 삭제를 시도한 뒤 그대로 다시 던진다.
+    try {
+      expect(native.open, 0);
+      expect(protection.open, 0);
+      expect(latch, isNull);
+    } catch (e, s) {
+      firstError = e;
+      firstStack = s;
+    }
+    try {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    } catch (e, s) {
+      firstError ??= e;
+      firstStack ??= s;
+    }
+    try {
+      if (dbPath != null) await CommunityStore.closeForTest(dbPath);
+    } catch (e, s) {
+      firstError ??= e;
+      firstStack ??= s;
+    }
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (e, s) {
+      firstError ??= e;
+      firstStack ??= s;
+    }
+    if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
   }
 }
 

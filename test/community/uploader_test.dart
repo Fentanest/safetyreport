@@ -49,32 +49,53 @@ class FakeTokens implements CommunityTokenSource {
 Future<CommunityStore> openStore() async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_t6_up_');
-  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
-    path: '${dir.path}/community.db',
-    factory: databaseFactoryFfi,
-  );
-  await store.setContext({
-    'contributor_fingerprint': 'fp1',
-    'connection_id': '11111111-1111-4111-8111-111111111111',
-    'writer_epoch': 3,
-    'dataset_key': 'ds1',
-    'consent_grant_id': '22222222-2222-4222-8222-222222222222',
-    'policy_version': '2026-09-28.1',
-    'consent_text_sha256': 'abc',
-    'source_app': 'safetyreport-mobile',
-    'source_mode': 'standalone',
-  });
-  // 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
-  return store;
+  try {
+    final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    await store.setContext({
+      'contributor_fingerprint': 'fp1',
+      'connection_id': '11111111-1111-4111-8111-111111111111',
+      'writer_epoch': 3,
+      'dataset_key': 'ds1',
+      'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+      'policy_version': '2026-09-28.1',
+      'consent_text_sha256': 'abc',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    // 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
+    return store;
+  } catch (_) {
+    // 열기·맥락 심기가 실패해도 폴더가 남지 않게 best-effort로 치운 뒤 원래 오류를 던진다.
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
+    rethrow;
+  }
 }
 
 Future<void> closeStore(CommunityStore store) async {
   final path = store.path;
-  await store.db.close();
-  await CommunityStore.closeForTest(path);
+  Object? firstError;
+  StackTrace? firstStack;
+  // 닫기가 실패해도 폴더 삭제는 시도하고, 원래 오류를 그대로 다시 던진다.
   try {
-    await Directory(File(path).parent.path).delete(recursive: true);
-  } catch (_) {}
+    await store.db.close();
+    await CommunityStore.closeForTest(path);
+  } catch (e, s) {
+    firstError = e;
+    firstStack = s;
+  }
+  try {
+    final parent = Directory(File(path).parent.path);
+    if (await parent.exists()) await parent.delete(recursive: true);
+  } catch (e, s) {
+    firstError ??= e;
+    firstStack ??= s;
+  }
+  if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
 }
 
 Map<String, Object?> adapter(String progress) => {
@@ -899,6 +920,7 @@ void main() {
       'confirmed marker whose apply failed keeps blocking; concurrent applies lose nothing',
       () async {
         final store = await openStore();
+        addTearDown(() => closeStore(store));
         await capture(
           adapter('처리완료'),
           scope: await UploadScope.read(projectNamespace: kNs, store: store),
