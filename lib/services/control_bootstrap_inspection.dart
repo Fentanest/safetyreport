@@ -1142,16 +1142,19 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           personalOwner = ownerItem.state == BootstrapItemState.present
               ? const BootstrapItem(BootstrapItemState.present)
               : ownerItem;
-          personalPending = await syncMetaItem(
-            LocalDbService.officialChangePendingKey,
-          );
-          // 계약 4.3 personal.pending: positive는 nonempty, neutral은 absent
-          // only. 빈 문자열은 malformed다.
-          if (personalPending.state == BootstrapItemState.present) {
-            personalPending = (personalPending.value as String).isEmpty
-                ? _malformed
-                : const BootstrapItem(BootstrapItemState.present);
+          // Both account changes and a committed local owner awaiting recovery
+          // block intake. Report presence without exposing the operation ID.
+          Future<BootstrapItem> pendingItem(String key) async {
+            final item = await syncMetaItem(key);
+            if (item.state != BootstrapItemState.present) return item;
+            return (item.value as String).isEmpty ? _malformed : _present;
           }
+          personalPending = _combineEvidence({
+            'official': await pendingItem(
+              LocalDbService.officialChangePendingKey,
+            ),
+            'owner': await pendingItem(LocalDbService.localOwnerChangeCommitKey),
+          });
           final restartItem = await syncMetaItem(
             LocalDbService.officialRestartKey,
           );

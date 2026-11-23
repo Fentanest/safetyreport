@@ -1,6 +1,7 @@
 package com.fentanest.app_file_storage
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.util.UUID
 
 /** Wait for the pinned secure-storage adapter's encrypted writes to reach disk. */
@@ -16,21 +17,21 @@ object OwnerCredentialDurability {
         // queued apply() failed to write its values to disk.
         val data = namespace ?: "FlutterSecureStorage"
         val wrappedKey = if (namespace == null) "FlutterSecureKeyStorage" else "FlutterSecureKeyStorage:$namespace"
-        val names = buildList {
-            add(wrappedKey)
-            add("FlutterSecureStorageConfiguration:$data")
-            add(data)
-            if (includeOwnerPreferences) add("FlutterSharedPreferences")
+        for (name in listOf(wrappedKey, "FlutterSecureStorageConfiguration:$data", data)) {
+            commitPendingWrites(context.getSharedPreferences(name, Context.MODE_PRIVATE))
         }
-        for (name in names) {
-            val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-            val commit = preferences.edit()
-            commit.putString(pendingKey, UUID.randomUUID().toString())
-            check(commit.commit()) { "owner_credential_commit_failed" }
+        if (includeOwnerPreferences) {
+            commitPendingWrites(context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE))
+        }
+    }
 
-            val cleanup = preferences.edit()
-            cleanup.remove(pendingKey)
-            check(cleanup.commit()) { "owner_credential_cleanup_failed" }
-        }
+    private fun commitPendingWrites(preferences: SharedPreferences) {
+        val commit = preferences.edit()
+        commit.putString(pendingKey, UUID.randomUUID().toString())
+        check(commit.commit()) { "owner_credential_commit_failed" }
+
+        val cleanup = preferences.edit()
+        cleanup.remove(pendingKey)
+        check(cleanup.commit()) { "owner_credential_cleanup_failed" }
     }
 }

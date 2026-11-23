@@ -589,6 +589,7 @@ class LocalDbService {
   // ── 신고 자료의 주인 = 로그인한 카카오 계정 (2026-09-27 사용자 결정, PC services/account_data.py 와 같은 규칙) ──
   /// 이 DB 의 주인 카카오 회원번호(카카오가 준 숫자 ID 원문). 서버 DB `mysafety_sync_meta` 와 같은 키 — 교환 때 그대로 옮겨진다.
   static const kakaoMemberMetaKey = 'kakao_member_id';
+  static const localOwnerChangeCommitKey = 'local_owner_change_commit_v1';
 
   static const officialRestartKey = 'official_account_restart_required';
   static const officialChangePendingKey = 'official_account_change_pending';

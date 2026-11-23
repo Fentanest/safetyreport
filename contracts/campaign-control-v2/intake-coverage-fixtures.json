@@ -64,7 +64,7 @@
     },
     {
       "sourceId": "personal.pending",
-      "artifactLocator": "personal.sync_meta:official_account_change_pending",
+      "artifactLocator": "personal.sync_meta:official_account_change_pending; personal.sync_meta:local_owner_change_commit_v1",
       "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
       "singleton": {
         "variant": "positive_bound_or_obligation_artifact",
@@ -1032,7 +1032,7 @@
     },
     {
       "sourceId": "file.exchange",
-      "artifactLocator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts",
+      "artifactLocator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*,.owner-change.json/.tmp;owner account-change referenced recovery artifacts",
       "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
       "singleton": {
         "variant": "positive_bound_or_obligation_artifact",

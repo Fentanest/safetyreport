@@ -127,7 +127,7 @@ enum OwnerChangeCheckpoint {
 
 /// Local-only persistence for the server-confirmed binding recovery flow.
 abstract final class LocalOwnerChange {
-  static const _marker = 'local_owner_change_commit_v1';
+  static const _marker = LocalDbService.localOwnerChangeCommitKey;
   static const _storage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
     iOptions: appIosSecureStorageOptions,
