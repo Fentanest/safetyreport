@@ -1,4 +1,5 @@
 import 'sharing_fixture.dart';
+import 'temp_store_cleanup.dart';
 import 'dart:async';
 // uploader 테스트: 가짜 HTTP·게이트·토큰 (네트워크 없음).
 //
@@ -8,7 +9,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,83 +47,30 @@ class FakeTokens implements CommunityTokenSource {
       ); // 강제 갱신은 새 토큰
 }
 
-Future<CommunityStore> openStore({DatabaseFactory? factory}) async {
-  sqfliteFfiInit();
-  final dir = await Directory.systemTemp.createTemp('sr_t6_up_');
-  CommunityStore? store;
-  var disposed = false;
-  // 폴더를 만든 바로 다음 줄에서 등록한다: 초기화 실패 때도 DB·캐시를 닫고 폴더를 지운다.
-  Future<void> dispose() async {
-    if (disposed) return;
-    disposed = true;
-    await _closeAndDelete(store, dir);
-  }
-
-  addTearDown(dispose);
-  try {
-    final opened = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
-      path: '${dir.path}/community.db',
-      factory: factory ?? databaseFactoryFfi,
+// 폴더를 만든 바로 다음에 정리를 등록한다. 정리는 DB를 닫고 캐시에서 뺀 뒤 폴더를
+// 지운다. 초기화가 실패하면 그 자리에서 정리하고 원래 오류를 다시 던진다
+// (temp_store_cleanup.dart).
+Future<CommunityStore> openStore({DatabaseFactory? factory}) =>
+    openTempCommunityStore(
+      prefix: 'sr_t6_up_',
+      factory: factory,
+      context: {
+        'contributor_fingerprint': 'fp1',
+        'connection_id': '11111111-1111-4111-8111-111111111111',
+        'writer_epoch': 3,
+        'dataset_key': 'ds1',
+        'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+        'policy_version': '2026-09-28.1',
+        'consent_text_sha256': 'abc',
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      },
     );
-    store = opened;
-    await opened.setContext({
-      'contributor_fingerprint': 'fp1',
-      'connection_id': '11111111-1111-4111-8111-111111111111',
-      'writer_epoch': 3,
-      'dataset_key': 'ds1',
-      'consent_grant_id': '22222222-2222-4222-8222-222222222222',
-      'policy_version': '2026-09-28.1',
-      'consent_text_sha256': 'abc',
-      'source_app': 'safetyreport-mobile',
-      'source_mode': 'standalone',
-    });
-    // 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
-    return opened;
-  } catch (e, st) {
-    // 초기화 실패: 지금 바로 치운다. 정리 오류가 나도 삼키지 않고 초기화 오류와 합쳐서 보고한다.
-    try {
-      await dispose();
-    } catch (ce) {
-      Error.throwWithStackTrace(
-        StateError('$e; cleanup also failed: $ce'),
-        st,
-      );
-    }
-    rethrow;
-  }
-}
+// 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
 
-// 닫기가 실패해도 폴더 삭제는 시도하고, 오류는 버리지 않고 다시 던진다.
-// 둘 다 실패하면 먼저 난 오류를 던지되 나중 오류를 메시지에 덧붙인다.
-Future<void> _closeAndDelete(CommunityStore? store, Directory dir) async {
-  Object? firstError;
-  StackTrace? firstStack;
-  try {
-    if (store != null) {
-      await store.db.close();
-      await CommunityStore.closeForTest(store.path);
-    }
-  } catch (e, st) {
-    firstError = e;
-    firstStack = st;
-  }
-  try {
-    if (await dir.exists()) await dir.delete(recursive: true);
-  } catch (e, st) {
-    if (firstError == null) {
-      firstError = e;
-      firstStack = st;
-    } else {
-      firstError = StateError('$firstError; cleanup also failed: $e');
-    }
-  }
-  if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
-}
-
-Future<void> closeStore(CommunityStore store) async {
-  final path = store.path;
-  await _closeAndDelete(store, Directory(File(path).parent.path));
-}
+/// DB를 닫고 캐시에서 뺀 뒤 폴더를 지운다. 닫지 못하면 폴더를 남기고 오류를 낸다.
+Future<void> closeStore(CommunityStore store) =>
+    closeAndDeleteTempStore(store, Directory(File(store.path).parent.path));
 
 Map<String, Object?> adapter(String progress) => {
   'processing_status': '수용',
@@ -978,41 +925,8 @@ void main() {
     );
   });
 
-  group('openStore init failure', () {
-    test('초기화 실패 때도 폴더가 남지 않고 원래 오류가 보고된다', () async {
-      Future<List<String>> tmpNames() async => [
-        for (final e in await Directory.systemTemp.list().toList())
-          if (e.path.split(Platform.pathSeparator).last.startsWith('sr_t6_up_'))
-            e.path,
-      ];
-      final before = await tmpNames();
-      // 열기를 실패시키는 가짜 factory: DB·캐시를 열기 전에 던진다.
-      await expectLater(
-        openStore(factory: FailingOpenFactory()),
-        throwsA(isA<StateError>()),
-      );
-      expect(await tmpNames(), before);
-    });
-  });
-}
-
-/// 열기를 실패시키는 시험용 factory. 다른 동작은 쓰지 않는다.
-class FailingOpenFactory implements DatabaseFactory {
-  @override
-  Future<Database> openDatabase(String path, {OpenDatabaseOptions? options}) =>
-      throw StateError('injected open failure');
-  @override
-  Future<String> getDatabasesPath() => throw UnimplementedError();
-  @override
-  Future<void> setDatabasesPath(String path) => throw UnimplementedError();
-  @override
-  Future<void> deleteDatabase(String path) => throw UnimplementedError();
-  @override
-  Future<bool> databaseExists(String path) => throw UnimplementedError();
-  @override
-  Future<void> writeDatabaseBytes(String path, Uint8List bytes) =>
-      throw UnimplementedError();
-  @override
-  Future<Uint8List> readDatabaseBytes(String path) =>
-      throw UnimplementedError();
+  cleanupFailureTests(
+    prefix: 'sr_t6_up_',
+    open: (factory) => openStore(factory: factory),
+  );
 }

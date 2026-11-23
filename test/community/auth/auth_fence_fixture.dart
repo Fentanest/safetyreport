@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../temp_store_cleanup.dart';
 
 class WritePort implements AuthNativeWritePort {
   WritePort({this.process = 'process-1', this.uuid = 'db-1'});
@@ -140,19 +143,40 @@ class FenceFixture {
   String? latch;
   int latchAcquire = 0, latchRelease = 0, effects = 0;
   bool _closed = false;
+  bool _dirCreated = false;
+  bool _storeOpened = false;
 
   /// Test hook: wrap the store's factory (e.g. a statement observer).
   DatabaseFactory? factory;
+
+  /// 정리는 시험 파일의 tearDown이 [close]로 한다. 원래 순서(호스트 종료 등 파일
+  /// 정리 → fixture 검증·DB 닫기 → 폴더 삭제)를 지키려고 여기서 `addTearDown`으로
+  /// 등록하지 않는다(나중에 등록한 정리가 먼저 돌아 순서가 뒤집힌다). 파일 정리가
+  /// 던져도 닫기·삭제까지 가게 하려면 [closeFenceAfter]를 쓴다. 이 함수가 중간에
+  /// 실패하면 그 자리에서 닫고 지운 뒤 원래 오류를 다시 던진다.
   Future<void> open({bool seed = true}) async {
     sqfliteFfiInit();
     dir = await Directory.systemTemp.createTemp('auth-fence-');
-    // 만든 자리에서 바로 등록한다: tearDown이 닫기에 닿기 전에 던져도 폴더는 지워진다.
-    // close()는 _closed로 한 번만 실행된다.
-    addTearDown(close);
+    _dirCreated = true;
+    try {
+      await _open(seed: seed);
+    } catch (e, s) {
+      _closed = true;
+      await closeAndDeleteTempStore(
+        _storeOpened ? store : null,
+        dir,
+        cause: CleanupFailure(e, s),
+      );
+      rethrow;
+    }
+  }
+
+  Future<void> _open({required bool seed}) async {
     store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
       factory: factory ?? databaseFactoryFfi,
     );
+    _storeOpened = true;
     fence = AuthCommitFence(store: store, dbUuid: 'db-1');
     await store.setMeta('db_incarnation', 'db-1');
     await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY,v TEXT)');
@@ -231,50 +255,57 @@ class FenceFixture {
     );
   }
 
+  /// 검증 → 잠금 채널 해제 → DB 닫기(캐시에서도 뺀다) → 폴더 삭제. 한 번만 돈다.
+  /// 앞 단계가 실패해도 뒤 단계까지 하고, 오류는 원래 객체·스택 그대로 모두 낸다.
+  /// 닫지 못한 DB가 남으면 폴더를 지우지 않고 그 사실을 오류에 담는다.
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    // open()이 store를 만들기 전에 실패했으면 닫을 DB가 없다.
-    String? dbPath;
-    try {
-      dbPath = store.db.path;
-    } catch (_) {
-      dbPath = null;
-    }
-    Object? firstError;
-    StackTrace? firstStack;
-
-    // 검증·닫기 중 어디에서 오류가 나도 폴더 삭제까지 닿게 try/finally 구조로 묶고,
-    // 원래 오류를 삼키지 않고 삭제를 시도한 뒤 그대로 다시 던진다.
+    final failures = <CleanupFailure>[];
     try {
       expect(native.open, 0);
       expect(protection.open, 0);
       expect(latch, isNull);
     } catch (e, s) {
-      firstError = e;
-      firstStack = s;
+      failures.add(CleanupFailure(e, s));
     }
     try {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
     } catch (e, s) {
-      firstError ??= e;
-      firstStack ??= s;
+      failures.add(CleanupFailure(e, s));
     }
-    try {
-      if (dbPath != null) await CommunityStore.closeForTest(dbPath);
-    } catch (e, s) {
-      firstError ??= e;
-      firstStack ??= s;
+    if (_dirCreated) {
+      try {
+        await closeAndDeleteTempStore(_storeOpened ? store : null, dir);
+      } catch (e, s) {
+        failures.add(CleanupFailure(e, s));
+      }
     }
-    try {
-      if (await dir.exists()) await dir.delete(recursive: true);
-    } catch (e, s) {
-      firstError ??= e;
-      firstStack ??= s;
-    }
-    if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
+    throwCleanupFailures(_dirCreated ? dir.path : 'auth-fence', failures);
   }
+}
+
+/// 시험 파일의 tearDown에서 쓴다. [before](호스트 종료·바인딩 해제처럼 원래
+/// `fixture.close()` 앞에 있던 정리)를 먼저 하고, 그것이 던져도 fixture의 검증·
+/// DB 닫기·폴더 삭제를 이어서 한다. 순서는 원래와 같고 오류는 모두 낸다.
+/// [fixture]는 tearDown 때 읽는다(setUp이 fixture를 만들기 전에 실패한 경우).
+Future<void> closeFenceAfter(
+  FenceFixture Function() fixture,
+  FutureOr<void> Function() before,
+) async {
+  final failures = <CleanupFailure>[];
+  try {
+    await before();
+  } catch (e, s) {
+    failures.add(CleanupFailure(e, s));
+  }
+  try {
+    await fixture().close();
+  } catch (e, s) {
+    failures.add(CleanupFailure(e, s));
+  }
+  throwCleanupFailures('fence fixture tearDown', failures);
 }
 
 Matcher waitCode(String code) =>

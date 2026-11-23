@@ -97,16 +97,19 @@ void main() {
     await auth.load();
   }
 
-  tearDown(() async {
-    auth.state.dispose();
-    AuthCommitFenceBindings.productBootstrap = null;
-    AuthCommitFenceBindings.sessionTransitions = null;
-    AuthCommitFenceBindings.businessUnits = null;
-    LocalDbService.currentKakaoId = realKakao;
-    LocalDbService.accountChangeIdentity = realIdentity;
-    await LocalDbService.closeDb();
-    await f.close();
-  });
+  // 원래 순서(아래 정리 → fixture 검증·DB 닫기 → 폴더 삭제)를 지키고, 아래 정리가
+  // 던져도 fixture를 닫고 폴더를 지운다.
+  tearDown(
+    () => closeFenceAfter(() => f, () async {
+      auth.state.dispose();
+      AuthCommitFenceBindings.productBootstrap = null;
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthCommitFenceBindings.businessUnits = null;
+      LocalDbService.currentKakaoId = realKakao;
+      LocalDbService.accountChangeIdentity = realIdentity;
+      await LocalDbService.closeDb();
+    }),
+  );
 
   Future<bool> relogin() => LocalDbService.prepareOfficialAccountChange(
     resetRequired: false,

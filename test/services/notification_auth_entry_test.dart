@@ -69,16 +69,19 @@ void main() {
           return null;
         });
   });
-  tearDown(() async {
-    AuthCommitFenceBindings.productBootstrap = null;
-    AuthCommitFenceBindings.businessUnits = null;
-    AuthCommitFenceBindings.sessionTransitions = null;
-    AuthControlWiring.invoker = null;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null);
-    await control.dispose();
-    await f.close();
-  });
+  // 원래 순서(아래 정리 → fixture 검증·DB 닫기 → 폴더 삭제)를 지키고, 아래 정리가
+  // 던져도 fixture를 닫고 폴더를 지운다.
+  tearDown(
+    () => closeFenceAfter(() => f, () async {
+      AuthCommitFenceBindings.productBootstrap = null;
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthControlWiring.invoker = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      await control.dispose();
+    }),
+  );
   CommunityAuthService service(String mode) {
     final foreign =
         'x.${base64Url.encode(utf8.encode('{"iss":"https://other.test/auth/v1"}'))}.x';

@@ -263,11 +263,14 @@ void main() {
     units = _Units(f.native);
     AuthCommitFenceBindings.businessUnits = units;
   });
-  tearDown(() async {
-    AuthCommitFenceBindings.businessUnits = null;
-    await LocalDbService.closeDb();
-    await f.close();
-  });
+  // 원래 순서(아래 정리 → fixture 검증·DB 닫기 → 폴더 삭제)를 지키고, 아래 정리가
+  // 던져도 fixture를 닫고 폴더를 지운다.
+  tearDown(
+    () => closeFenceAfter(() => f, () async {
+      AuthCommitFenceBindings.businessUnits = null;
+      await LocalDbService.closeDb();
+    }),
+  );
   test(
     'product authority issues no naked/external callback grant; real tx shares one permit',
     () async {

@@ -4,9 +4,9 @@
 // integration. Product files untouched.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
-import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 
+import '../temp_store_cleanup.dart';
 import 'auth_fence_fixture.dart';
 
 void main() {
@@ -16,24 +16,8 @@ void main() {
     f = FenceFixture();
     await f.open();
   });
-  tearDown(() async {
-    // 닫기가 실패해도 폴더 삭제까지 닿게 하고 원래 오류를 다시 던진다.
-    Object? firstError;
-    StackTrace? firstStack;
-    try {
-      await CommunityStore.closeForTest(f.store.path);
-    } catch (e, s) {
-      firstError = e;
-      firstStack = s;
-    }
-    try {
-      if (await f.dir.exists()) await f.dir.delete(recursive: true);
-    } catch (e, s) {
-      firstError ??= e;
-      firstStack ??= s;
-    }
-    if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
-  });
+  // DB를 닫고 캐시에서 뺀 뒤 폴더를 지운다. 닫지 못하면 폴더를 남기고 오류를 낸다.
+  tearDown(() => closeAndDeleteTempStore(f.store, f.dir));
 
   test(
     'retained in-write view refuses after the writer terminated; action 0',

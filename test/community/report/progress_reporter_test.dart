@@ -1,14 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:safetyreport/community/report/progress_reporter.dart';
 import 'package:safetyreport/community/report/report_env.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../temp_store_cleanup.dart';
 import 'report_test_support.dart';
 
 void main() {
@@ -20,20 +19,10 @@ void main() {
   });
   tearDown(ReportEnv.reset);
 
-  test('초기화 실패 때도 폴더가 남지 않고 원래 오류가 보고된다', () async {
-    Future<List<String>> tmpNames() async => [
-      for (final e in await Directory.systemTemp.list().toList())
-        if (e.path.split(Platform.pathSeparator).last.startsWith('sr_report_'))
-          e.path,
-    ];
-    final before = await tmpNames();
-    // 열기를 실패시키는 가짜 factory: DB·캐시를 열기 전에 던진다.
-    await expectLater(
-      openReportStore(factory: FailingOpenFactory()),
-      throwsA(isA<StateError>()),
-    );
-    expect(await tmpNames(), before);
-  });
+  cleanupFailureTests(
+    prefix: 'sr_report_',
+    open: (factory) => openReportStore(factory: factory),
+  );
 
   Future<void> send(
     dynamic store,
@@ -288,25 +277,4 @@ void main() {
       expect(rebuild(bad), isNull);
     });
   });
-}
-
-/// 열기를 실패시키는 시험용 factory. 다른 동작은 쓰지 않는다.
-class FailingOpenFactory implements DatabaseFactory {
-  @override
-  Future<Database> openDatabase(String path, {OpenDatabaseOptions? options}) =>
-      throw StateError('injected open failure');
-  @override
-  Future<String> getDatabasesPath() => throw UnimplementedError();
-  @override
-  Future<void> setDatabasesPath(String path) => throw UnimplementedError();
-  @override
-  Future<void> deleteDatabase(String path) => throw UnimplementedError();
-  @override
-  Future<bool> databaseExists(String path) => throw UnimplementedError();
-  @override
-  Future<void> writeDatabaseBytes(String path, Uint8List bytes) =>
-      throw UnimplementedError();
-  @override
-  Future<Uint8List> readDatabaseBytes(String path) =>
-      throw UnimplementedError();
 }

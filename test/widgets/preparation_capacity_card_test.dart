@@ -77,15 +77,18 @@ void main() {
       ),
     );
   });
-  tearDown(() async {
-    auth.state.dispose();
-    AuthCommitFenceBindings.productBootstrap = null;
-    AuthCommitFenceBindings.sessionTransitions = null;
-    AuthCommitFenceBindings.businessUnits = null;
-    AuthControlWiring.invoker = null;
-    await control.dispose();
-    await f.close();
-  });
+  // 원래 순서(아래 정리 → fixture 검증·DB 닫기 → 폴더 삭제)를 지키고, 아래 정리가
+  // 던져도 fixture를 닫고 폴더를 지운다.
+  tearDown(
+    () => closeFenceAfter(() => f, () async {
+      auth.state.dispose();
+      AuthCommitFenceBindings.productBootstrap = null;
+      AuthCommitFenceBindings.sessionTransitions = null;
+      AuthCommitFenceBindings.businessUnits = null;
+      AuthControlWiring.invoker = null;
+      await control.dispose();
+    }),
+  );
   // FLOW D219 (63dc9131) reduced the settings card to guidance + revoke, so
   // its "연결 준비 중" label and recheck button are retired UI. The live
   // requirement the card exercised stays here by value on the service the

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -7,6 +5,8 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/report/report_env.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../temp_store_cleanup.dart';
 
 const testConnectionId = '11111111-1111-4111-8111-111111111111';
 
@@ -43,83 +43,29 @@ class FakeNet {
   void advance(Duration d) => clock = clock.add(d);
 }
 
+// 폴더를 만든 바로 다음에 정리를 등록한다. 정리는 DB를 닫고 캐시에서 뺀 뒤 폴더를
+// 지운다. 초기화가 실패하면 그 자리에서 정리하고 원래 오류를 다시 던진다
+// (temp_store_cleanup.dart).
 Future<CommunityStore> openReportStore({
   bool withContext = true,
   DatabaseFactory? factory,
-}) async {
-  sqfliteFfiInit();
-  final dir = await Directory.systemTemp.createTemp('sr_report_');
-  CommunityStore? store;
-  var disposed = false;
-  // 만든 자리에서 바로 등록한다: 초기화 실패 때도 DB·캐시를 닫고 폴더를 지운다.
-  // 닫기가 실패해도 캐시 정리와 폴더 삭제는 시도하고, 오류는 버리지 않고 끝에 다시 던진다.
-  Future<void> dispose() async {
-    if (disposed) return;
-    disposed = true;
-    await _closeAndDelete(store, dir);
-  }
-
-  addTearDown(dispose);
-  try {
-    final opened = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
-      path: '${dir.path}/community.db',
-      factory: factory ?? databaseFactoryFfi,
-    );
-    store = opened;
-    if (withContext) {
-      await opened.setContext({
-        'contributor_fingerprint': 'fp1',
-        'connection_id': testConnectionId,
-        'writer_epoch': 1,
-        'dataset_key': 'ds1',
-        'consent_grant_id': '22222222-2222-4222-8222-222222222222',
-        'policy_version': '2026-10-21.1',
-        'consent_text_sha256': 'abc',
-        'source_app': 'safetyreport-mobile',
-        'source_mode': 'standalone',
-      });
-    }
-    return opened;
-  } catch (e, st) {
-    // 초기화 실패: 지금 바로 치운다. 정리 오류가 나도 삼키지 않고 초기화 오류와 합쳐서 보고한다.
-    try {
-      await dispose();
-    } catch (ce) {
-      Error.throwWithStackTrace(
-        StateError('$e; cleanup also failed: $ce'),
-        st,
-      );
-    }
-    rethrow;
-  }
-}
-
-// 닫기가 실패해도 폴더 삭제는 시도하고, 오류는 버리지 않고 다시 던진다.
-// 둘 다 실패하면 먼저 난 오류를 던지되 나중 오류를 메시지에 덧붙인다.
-Future<void> _closeAndDelete(CommunityStore? store, Directory dir) async {
-  Object? firstError;
-  StackTrace? firstStack;
-  try {
-    if (store != null) {
-      await store.db.close();
-      await CommunityStore.closeForTest(store.path);
-    }
-  } catch (e, st) {
-    firstError = e;
-    firstStack = st;
-  }
-  try {
-    if (await dir.exists()) await dir.delete(recursive: true);
-  } catch (e, st) {
-    if (firstError == null) {
-      firstError = e;
-      firstStack = st;
-    } else {
-      firstError = StateError('$firstError; cleanup also failed: $e');
-    }
-  }
-  if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
-}
+}) => openTempCommunityStore(
+  prefix: 'sr_report_',
+  factory: factory,
+  context: withContext
+      ? {
+          'contributor_fingerprint': 'fp1',
+          'connection_id': testConnectionId,
+          'writer_epoch': 1,
+          'dataset_key': 'ds1',
+          'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+          'policy_version': '2026-10-21.1',
+          'consent_text_sha256': 'abc',
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        }
+      : null,
+);
 
 Map<String, Object?> bf({
   String state = 'filling',
