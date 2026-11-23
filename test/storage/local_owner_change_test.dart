@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -559,6 +561,223 @@ void main() {
       expect(await LocalDbService.dbOwner(), _a);
     },
   );
+
+  Future<void> insertObligation(
+    String table, {
+    Map<String, Object?> extra = const {},
+  }) async {
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS "$table" (fixture TEXT NOT NULL)',
+    );
+    final schema = await store.db.rawQuery('PRAGMA table_info("$table")');
+    final values = <String, Object?>{
+      for (final spec in schema)
+        if (spec['notnull'] == 1 && spec['dflt_value'] == null)
+          spec['name'] as String: (spec['type'] as String).contains('INT')
+              ? 1
+              : 'fixture',
+      ...extra,
+    };
+    // Isolate an outbox row from its parent source_journal row in this
+    // deliberately inconsistent fixture so each guard is needed on its own.
+    if (table == 'outbox') await store.db.execute('PRAGMA foreign_keys = OFF');
+    try {
+      await store.db.insert(table, values);
+    } finally {
+      if (table == 'outbox') await store.db.execute('PRAGMA foreign_keys = ON');
+    }
+  }
+
+  Future<void> seedSecureEvidence(String key, Object value) =>
+      const FlutterSecureStorage().write(key: key, value: jsonEncode(value));
+
+  final admissionCases =
+      <(String, OwnerChangeFailure, Future<void> Function())>[
+        for (final table in [
+          'outbox',
+          'source_journal',
+          'server_completed',
+          'schedule_runs',
+          'v3_source_cursor',
+          'v3_source_queue',
+          'v3_client_state',
+          'legacy_outbox_handoff',
+          'legacy_outbox_handoff_items',
+          'legacy_outbox_history',
+          'legacy_outbox_disposition',
+          'legacy_outbox_resolution',
+          'auth_transition_preparation',
+        ])
+          (
+            table,
+            OwnerChangeFailure.sharingHistory,
+            () => insertObligation(
+              table,
+              extra: switch (table) {
+                'outbox' => const {'state': 'pending'},
+                'schedule_runs' => const {'state': 'due'},
+                _ => const {},
+              },
+            ),
+          ),
+        (
+          'context.state',
+          OwnerChangeFailure.sharingHistory,
+          () async {
+            await store.db.insert('context', {'id': 1, 'state': 'active'});
+          },
+        ),
+        for (final field in [
+          'dataset_key',
+          'connection_id',
+          'consent_grant_id',
+          'writer_epoch',
+          'contributor_fingerprint',
+        ])
+          (
+            'context.$field',
+            OwnerChangeFailure.sharingHistory,
+            () async {
+              await store.db.insert('context', {
+                'id': 1,
+                'state': 'inactive',
+                field: field == 'writer_epoch' ? 1 : 'fixture',
+              });
+            },
+          ),
+        (
+          'sharing_capture_origin_v1',
+          OwnerChangeFailure.sharingHistory,
+          () => store.setMeta(
+            'sharing_capture_origin_v1',
+            '{"grant_id":"fixture"}',
+          ),
+        ),
+        (
+          'share_full_sync:v1:',
+          OwnerChangeFailure.sharingHistory,
+          () => store.setMeta('share_full_sync:v1:fixture', '{}'),
+        ),
+        (
+          'upload_runs',
+          OwnerChangeFailure.busy,
+          () => insertObligation(
+            'upload_runs',
+            extra: const {'result': 'running'},
+          ),
+        ),
+        (
+          'rebuild_jobs',
+          OwnerChangeFailure.busy,
+          () => insertObligation(
+            'rebuild_jobs',
+            extra: const {'state': 'running'},
+          ),
+        ),
+        (
+          'another lease',
+          OwnerChangeFailure.busy,
+          () async {
+            expect(
+              await store.acquireLease(
+                'fixture-lease',
+                'fixture-holder',
+                const Duration(minutes: 1),
+              ),
+              isTrue,
+            );
+          },
+        ),
+        (
+          'community_connection_v1',
+          OwnerChangeFailure.sharingHistory,
+          () => seedSecureEvidence('community_connection_v1', {
+            'connection_id': 'fixture',
+          }),
+        ),
+        (
+          'consent withdrawal history',
+          OwnerChangeFailure.sharingHistory,
+          () => seedSecureEvidence(
+            'community_consent_history_v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            {'local_revoke': true, 'transitions': []},
+          ),
+        ),
+        (
+          'session history',
+          OwnerChangeFailure.sharingHistory,
+          () => seedSecureEvidence(
+            'community_consent_history_v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            {
+              'last_g1': {'member': _a, 'dataset': 'fixture'},
+              'transitions': [],
+            },
+          ),
+        ),
+        (
+          'session binding',
+          OwnerChangeFailure.sharingHistory,
+          () => seedSecureEvidence('community_v3_upload_session', {
+            'connection_id': 'fixture',
+          }),
+        ),
+        (
+          'demo mode',
+          OwnerChangeFailure.scopeChanged,
+          () async {
+            await LocalDbService.exportBackup('${dir.path}/${LocalDbService.demoDbFileName}');
+        final prefs = await SharedPreferences.getInstance();
+            await prefs.setBool(AppPrefsKeys.standaloneDemoMode, true);
+          },
+        ),
+        for (final activity in ['background writer', 'native writer'])
+          (
+            activity,
+            OwnerChangeFailure.busy,
+            () async {
+              final release = Completer<void>();
+              final Future<void> work = activity == 'background writer'
+                  ? LocalDbService.runBackgroundWork(() => release.future)
+                  : OwnershipBroker.engine.runIdentitySource(
+                      () => release.future,
+                    );
+              addTearDown(() async {
+                release.complete();
+                await work;
+              });
+            },
+          ),
+      ];
+
+  for (final (name, reason, install) in admissionCases) {
+    test('owner admission denies $name', () async {
+      final a = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(),
+        nativeAppKey: 'fixture-key',
+      );
+      final confirmed =
+          await a.verify(interaction: acceptTestOwner, current: () => true)
+              as LocalOwnerVerified;
+      expect(await a.accept(confirmed, current: () async => true), isTrue);
+      final reference = (await a.acceptedCredential(_a))!.reference;
+      final before = await _snapshot(await LocalDbService.db);
+      await install();
+      final communityBefore = await _snapshot(store.db);
+      await expectLater(capture(), rejects(reason));
+      // Even if the demo selector changed, read the same personal file.
+      expect(await fileOwner(personalPath), _a);
+      final db = await openAppDatabaseForTest(personalPath);
+      try {
+        expect(await _snapshot(db), before);
+      } finally {
+        await db.close();
+      }
+      expect(await _snapshot(store.db), communityBefore);
+      expect((await a.acceptedCredential(_a))!.reference == reference, isTrue);
+      expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+      expect(bindingReads, 0);
+    });
+  }
 
   test(
     'backup recovers the committed marker before copying the data',

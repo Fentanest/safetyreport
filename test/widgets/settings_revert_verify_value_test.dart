@@ -334,21 +334,19 @@ void main() {
     await tester.pump();
     await tester.ensureVisible(find.text('DB 복원 (업로드)'));
     await tester.tap(find.text('DB 복원 (업로드)'));
-    for (var i = 0; i < 20; i++) {
+    final button = find.widgetWithText(FilledButton, '복원 시작');
+    for (var i = 0; i < 600 && button.evaluate().isEmpty; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      // 실제 I/O와 함께 가짜 시간도 보낸다(화면 작업의 타이머가 깨어나게).
       await tester.pump(const Duration(milliseconds: 100));
     }
+    // Wait for the dialog's route animation, then exercise the onscreen
+    // control exactly once. Its callback alone does not test hit delivery.
+    await tester.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
     _seen.clear();
-    // Exercise the enabled confirmation callback without making this storage
-    // test depend on the timing of the dialog's entrance animation.
-    final button = find.widgetWithText(FilledButton, '복원 시작');
-    expect(button, findsOneWidget);
-    final confirm = tester.widget<FilledButton>(button).onPressed;
-    expect(confirm, isNotNull);
-    confirm!();
+    await tester.tap(button.hitTestable());
     await tester.pump(const Duration(milliseconds: 300));
     final restoredControl = find.text('DB 복원 (업로드)');
     for (var i = 0; i < 600 && restoredControl.evaluate().isEmpty; i++) {
