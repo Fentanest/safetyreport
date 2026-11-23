@@ -808,10 +808,7 @@ void main() {
       final old = (await f.fence.readAuthority())!;
       final path = f.store.path;
       await CommunityStore.closeForTest(path);
-      f.store = await CommunityStore.open(scopeRoot: '$path.scope', 
-        path: path,
-        factory: databaseFactoryFfi,
-      );
+      await f.reopenStore(databaseFactoryFfi);
       f.fence = AuthCommitFence(store: f.store, dbUuid: 'db-1');
       f.controller = AuthTransitionController(
         fence: f.fence,

@@ -1,11 +1,12 @@
-import 'dart:io';
-
+import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/report/report_env.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../temp_store_cleanup.dart';
 
 const testConnectionId = '11111111-1111-4111-8111-111111111111';
 
@@ -42,28 +43,29 @@ class FakeNet {
   void advance(Duration d) => clock = clock.add(d);
 }
 
-Future<CommunityStore> openReportStore({bool withContext = true}) async {
-  sqfliteFfiInit();
-  final dir = await Directory.systemTemp.createTemp('sr_report_');
-  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
-    path: '${dir.path}/community.db',
-    factory: databaseFactoryFfi,
-  );
-  if (withContext) {
-    await store.setContext({
-      'contributor_fingerprint': 'fp1',
-      'connection_id': testConnectionId,
-      'writer_epoch': 1,
-      'dataset_key': 'ds1',
-      'consent_grant_id': '22222222-2222-4222-8222-222222222222',
-      'policy_version': '2026-10-21.1',
-      'consent_text_sha256': 'abc',
-      'source_app': 'safetyreport-mobile',
-      'source_mode': 'standalone',
-    });
-  }
-  return store;
-}
+// 폴더를 만든 바로 다음에 정리를 등록한다. 정리는 DB를 닫고 캐시에서 뺀 뒤 폴더를
+// 지운다. 초기화가 실패하면 그 자리에서 정리하고 원래 오류를 다시 던진다
+// (temp_store_cleanup.dart).
+Future<CommunityStore> openReportStore({
+  bool withContext = true,
+  DatabaseFactory? factory,
+}) => openTempCommunityStore(
+  prefix: 'sr_report_',
+  factory: factory,
+  context: withContext
+      ? {
+          'contributor_fingerprint': 'fp1',
+          'connection_id': testConnectionId,
+          'writer_epoch': 1,
+          'dataset_key': 'ds1',
+          'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+          'policy_version': '2026-10-21.1',
+          'consent_text_sha256': 'abc',
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        }
+      : null,
+);
 
 Map<String, Object?> bf({
   String state = 'filling',

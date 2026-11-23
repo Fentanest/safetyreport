@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../../support/fixture_teardown.dart';
+import '../temp_store_cleanup.dart';
 
 class WritePort implements AuthNativeWritePort {
   WritePort({this.process = 'process-1', this.uuid = 'db-1'});
@@ -126,7 +130,8 @@ class ProtectionPort implements AuthTransitionProtectionPort {
 }
 
 class FenceFixture {
-  late Directory dir;
+  late TempStoreDirectory _temp;
+  Directory get dir => _temp.dir;
   late CommunityStore store;
   late AuthCommitFence fence;
   final native = WritePort();
@@ -139,16 +144,35 @@ class FenceFixture {
   );
   String? latch;
   int latchAcquire = 0, latchRelease = 0, effects = 0;
+  bool _closed = false;
+  bool _dirCreated = false;
 
   /// Test hook: wrap the store's factory (e.g. a statement observer).
   DatabaseFactory? factory;
+
   Future<void> open({bool seed = true}) async {
     sqfliteFfiInit();
-    dir = await Directory.systemTemp.createTemp('auth-fence-');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
-      path: '${dir.path}/community.db',
-      factory: factory ?? databaseFactoryFfi,
+    _temp = TempStoreDirectory(
+      await Directory.systemTemp.createTemp('auth-fence-'),
     );
+    _dirCreated = true;
+    registerFixtureClose(close);
+    try {
+      await _open(seed: seed);
+    } catch (e, s) {
+      unregisterFixtureClose(close);
+      _closed = true;
+      await _temp.close(cause: CleanupFailure(e, s));
+      rethrow;
+    }
+  }
+
+  Future<void> reopenStore(DatabaseFactory backend) async {
+    store = await _temp.open(backend);
+  }
+
+  Future<void> _open({required bool seed}) async {
+    store = await _temp.open(factory ?? databaseFactoryFfi);
     fence = AuthCommitFence(store: store, dbUuid: 'db-1');
     await store.setMeta('db_incarnation', 'db-1');
     await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY,v TEXT)');
@@ -227,15 +251,58 @@ class FenceFixture {
     );
   }
 
+  /// 검증 → 잠금 채널 해제 → DB 닫기(캐시에서도 뺀다) → 폴더 삭제. 한 번만 돈다.
+  /// 앞 단계가 실패해도 뒤 단계까지 하고, 오류는 원래 객체·스택 그대로 모두 낸다.
+  /// 닫지 못한 DB가 남으면 폴더를 지우지 않고 그 사실을 오류에 담는다.
   Future<void> close() async {
-    expect(native.open, 0);
-    expect(protection.open, 0);
-    expect(latch, isNull);
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
-    await CommunityStore.closeForTest(store.db.path);
-    await dir.delete(recursive: true);
+    if (_closed) return;
+    unregisterFixtureClose(close);
+    _closed = true;
+    final failures = <CleanupFailure>[];
+    try {
+      expect(native.open, 0);
+      expect(protection.open, 0);
+      expect(latch, isNull);
+    } catch (e, s) {
+      failures.add(CleanupFailure(e, s));
+    }
+    try {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    } catch (e, s) {
+      failures.add(CleanupFailure(e, s));
+    }
+    if (_dirCreated) {
+      try {
+        await _temp.close();
+      } catch (e, s) {
+        failures.add(CleanupFailure(e, s));
+      }
+    }
+    throwCleanupFailures(_dirCreated ? dir.path : 'auth-fence', failures);
   }
+}
+
+/// 시험 파일의 tearDown에서 쓴다. [before](호스트 종료·바인딩 해제처럼 원래
+/// `fixture.close()` 앞에 있던 정리)를 먼저 하고, 그것이 던져도 fixture의 검증·
+/// DB 닫기·폴더 삭제를 이어서 한다. 순서는 원래와 같고 오류는 모두 낸다.
+/// [fixture]는 tearDown 때 읽는다(setUp이 fixture를 만들기 전에 실패한 경우).
+Future<void> closeFenceAfter(
+  FenceFixture Function() fixture,
+  FutureOr<void> Function() before,
+) async {
+  final failures = <CleanupFailure>[];
+  try {
+    await before();
+  } catch (e, s) {
+    failures.add(CleanupFailure(e, s));
+  }
+  try {
+    await fixture().close();
+  } catch (e, s) {
+    failures.add(CleanupFailure(e, s));
+  }
+  throwCleanupFailures('fence fixture tearDown', failures);
 }
 
 Matcher waitCode(String code) =>
