@@ -32,7 +32,13 @@ class P2StartupObservationTest {
         val out=File(root,".agent-runs/startup-v275").also {it.mkdirs()};val source=File(out,"source").also {it.mkdirs()}
         val prefix="packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/"
         val sources=listOf("CampaignLedger.kt","CampaignInput.kt","CampaignControl.kt","CampaignDelivery.kt").map {name ->
-            val p=ProcessBuilder("git","show","v2.7.5:$prefix$name").directory(root).start();val bytes=p.inputStream.readBytes();check(p.waitFor()==0)
+            val ref = "refs/tags/v2.7.5:$prefix$name"
+            val process = ProcessBuilder("git", "show", ref).directory(root).start()
+            val bytes = process.inputStream.readBytes()
+            val gitError = process.errorStream.bufferedReader().use { it.readText().trim() }
+            check(process.waitFor() == 0) {
+                "Required legacy source $ref is unavailable. Fetch Git tag v2.7.5 before running P2StartupObservationTest. $gitError"
+            }
             File(source,name).also {it.writeBytes(bytes)}
         }
         val hashes=JSONObject().apply {sources.forEach {put(it.name,sha(it))}}
@@ -41,7 +47,13 @@ class P2StartupObservationTest {
         if(jar.isFile && marker.isFile && marker.readText()==canonical(hashes))return jar
         val toolchain=File(root,".agent-runs/control-v2-host").listFiles()!!.filter {it.extension=="jar" && it.name!="control-v2-host.jar"}
         // Match the current Android/Gradle dependency metadata, not the older pure-JVM host compiler.
-        val compilerJar=File(System.getProperty("user.home"),".gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/2.4.0").walkTopDown().first {it.isFile && it.extension=="jar"}
+        val gradleHome = System.getenv("GRADLE_USER_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: File(System.getProperty("user.home"), ".gradle")
+        val compilerVersion = "2.4.0"
+        val compilerCache = File(gradleHome, "caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/$compilerVersion")
+        val compilerJar = compilerCache.walkTopDown().firstOrNull {
+            it.isFile && it.name == "kotlin-compiler-embeddable-$compilerVersion.jar"
+        } ?: error("Kotlin compiler $compilerVersion was not found in ${compilerCache.absolutePath}")
         val compiler=(listOf(compilerJar.path)+paths()+toolchain.filter {it.name!="compiler.jar"}.map {it.path}).distinct().joinToString(File.pathSeparator)
         val cp=(paths()+toolchain.filter {it.name!="compiler.jar"}.map {it.path}).distinct().joinToString(File.pathSeparator)
         val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"-XX:ActiveProcessorCount=2","-Xmx768m","-cp",compiler,"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler","-no-stdlib","-no-reflect","-jvm-target","17","-module-name","startup_v275","-classpath",cp,"-Xfriend-paths=${File(root,"build/community_attestation/tmp/kotlin-classes/debug").path}","-d",jar.path)+sources.map {it.path}

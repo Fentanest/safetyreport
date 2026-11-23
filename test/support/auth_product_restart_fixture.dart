@@ -289,7 +289,7 @@ final class AuthProductRestartFixture {
 /// Minimal JSON-lines adapter to the actual Kotlin host process. Owns its
 /// directory so a restart can replace the OS process on the same ledger file.
 final class RestartHostProcess {
-  RestartHostProcess._(this.process, this.directory) {
+  RestartHostProcess._(this.process, this.directory, this._javaTmp) {
     _lines = StreamIterator(
       process.stdout.transform(utf8.decoder).transform(const LineSplitter()),
     );
@@ -298,30 +298,67 @@ final class RestartHostProcess {
 
   final Process process;
   final Directory directory;
+  final Directory _javaTmp;
   late final StreamIterator<String> _lines;
   late final Future<void> _errors;
   Future<void> _tail = Future<void>.value();
+  Future<void>? _javaTmpCleanup;
 
   static Future<RestartHostProcess> start(String executable) async {
     final directory = await Directory.systemTemp.createTemp('dart-restart-v2-');
-    return attach(executable, directory);
+    try {
+      return await attach(executable, directory);
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
+    }
   }
 
   static Future<RestartHostProcess> attach(
     String executable,
     Directory directory,
   ) async {
-    final process = await Process.start(executable, [directory.path]);
-    return RestartHostProcess._(process, directory);
+    // Keep each JVM's scratch beside the Python and Kotlin process-cut
+    // fixtures. The ledger directory must survive replacement of the JVM.
+    final owner = Directory(
+      '${Directory.current.path}/.agent-runs/child-jvm-tmp',
+    );
+    await owner.create(recursive: true);
+    final javaTmp = await owner.createTemp('jvm-tmp-');
+    try {
+      final inherited = Platform.environment['JAVA_TOOL_OPTIONS'];
+      final path = javaTmp.path.replaceAll("'", "'\"'\"'");
+      final options = [
+        if (inherited != null && inherited.isNotEmpty) inherited,
+        "-Djava.io.tmpdir='$path'",
+      ].join(' ');
+      final process = await Process.start(
+        executable,
+        [directory.path],
+        environment: {'JAVA_TOOL_OPTIONS': options},
+      );
+      return RestartHostProcess._(process, directory, javaTmp);
+    } catch (_) {
+      await javaTmp.delete(recursive: true);
+      rethrow;
+    }
   }
 
-  /// Abrupt OS process death (SIGKILL: no cleanup runs, no graceful close,
-  /// no directory removal). This is sudden death, not a shutdown request.
+  Future<void> _removeJavaTmpAfterExit() =>
+      _javaTmpCleanup ??= process.exitCode.then((_) async {
+        await _javaTmp.delete(recursive: true);
+      });
+
+  /// Kill the JVM abruptly and preserve its ledger for the replacement process.
   Future<void> kill() async {
     process.kill(ProcessSignal.sigkill);
-    await process.exitCode;
-    await _lines.cancel();
-    await _errors;
+    try {
+      await process.exitCode;
+      await _lines.cancel();
+      await _errors;
+    } finally {
+      await _removeJavaTmpAfterExit();
+    }
   }
 
   Future<Map<Object?, Object?>?> invoke(
@@ -353,12 +390,16 @@ final class RestartHostProcess {
   }
 
   Future<void> close() async {
-    await _tail;
-    await process.stdin.close();
-    final exit = await process.exitCode;
-    await _lines.cancel();
-    await _errors;
-    await directory.delete(recursive: true);
-    if (exit != 0) throw StateError('native_host_failed_$exit');
+    try {
+      await _tail;
+      await process.stdin.close();
+      final exit = await process.exitCode;
+      await _lines.cancel();
+      await _errors;
+      await directory.delete(recursive: true);
+      if (exit != 0) throw StateError('native_host_failed_$exit');
+    } finally {
+      await _removeJavaTmpAfterExit();
+    }
   }
 }

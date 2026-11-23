@@ -1,0 +1,11 @@
+[Unit]
+Description=Clean aged SafetyReport runner scratch on behalf of %i
+
+[Service]
+Type=oneshot
+Environment=SAFETYREPORT_CLEANUP_SCOPE=
+EnvironmentFile=-/etc/default/safetyreport-ci-cleanup
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/safetyreport-ci/clean_tmp.py --owner %i --apply $SAFETYREPORT_CLEANUP_SCOPE
+TimeoutStartSec=5min
+UMask=0077
+NoNewPrivileges=yes
