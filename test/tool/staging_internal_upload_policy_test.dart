@@ -88,8 +88,8 @@ void main() {
   // D291 preview-internal: release code with the staging community server, internal track only.
   test('preview-internal: own policy file, checked before the internal commit; never alpha', () {
     final policy = jsonDecode(File('tool/preview_internal_policy.json').readAsStringSync()) as Map;
-    expect(policy['uploadBranches'], ['hotfix/2.7.x-ledger-dart']);
-    expect(policy['versionName'], '2.7.6');
+    expect(policy['uploadBranches'], ['hotfix/2.7.7-kakao-link']);
+    expect(policy['versionName'], '2.7.7');
     const previewCheck =
         r'python3 tool/staging_internal_policy.py --profile preview-internal --check-ref "$GITHUB_REF"';
     final steps = _jobSteps(workflow, 'play-upload');
@@ -175,6 +175,28 @@ void main() {
       final r = await Process.run('python3', ['tool/staging_internal_policy.py', '--check-ref', ref]);
       expect(r.exitCode, code, reason: ref);
       if (code == 1) expect(r.stdout as String, contains('허용된 브랜치(hotfix/2.7.x-ledger-dart)에서만'));
+    }
+  });
+
+  test('preview-internal only accepts the approved hotfix head', () async {
+    for (final (ref, code) in [
+      ('refs/heads/hotfix/2.7.7-kakao-link', 0),
+      ('refs/heads/hotfix/2.7.x-ledger-dart', 1),
+      ('refs/heads/main', 1),
+      ('refs/heads/hotfix/2.7.7-kakao-link-copy', 1),
+      ('refs/tags/hotfix/2.7.7-kakao-link', 1),
+    ]) {
+      final result = await Process.run('python3', [
+        'tool/staging_internal_policy.py',
+        '--profile',
+        'preview-internal',
+        '--check-ref',
+        ref,
+      ]);
+      expect(result.exitCode, code, reason: ref);
+      if (code == 1) {
+        expect(result.stdout, contains('허용된 브랜치(hotfix/2.7.7-kakao-link)에서만'));
+      }
     }
   });
 }
