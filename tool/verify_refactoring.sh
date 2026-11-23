@@ -124,10 +124,12 @@ export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign
 # Cap suite workers at the 8-core runner's default to leave room for native
 # checks. Wall-clock perf assertions run separately after the lanes join.
 test_args=(--concurrency=4)
+excluded_tags=(perf)
 if [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
-  test_args+=(--exclude-tags=perf)
+  test_args+=("--exclude-tags=${excluded_tags[0]}")
 else
-  test_args+=("--exclude-tags=v3-external || perf")
+  excluded_tags+=(v3-external)
+  test_args+=("--exclude-tags=${excluded_tags[0]} || ${excluded_tags[1]}")
 fi
 # Every flutter test run is judged from its JSON result as well as its exit code (flutter_test_checked).
 step_flutter_test() {
@@ -135,11 +137,13 @@ step_flutter_test() {
     flutter_test_checked "$verify_root/flutter-test.json" --no-pub "${test_args[@]}"
     return
   fi
-  local suites="$verify_root/flutter-files"
+  local suites="$verify_root/flutter-files" expected="$verify_root/flutter-expected"
   local paths=()
   python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
   mapfile -d '' -t paths < "$suites"
-  flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$suites" --no-pub "${test_args[@]}" "${paths[@]}"
+  "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
+    expected-loaded "$suites" "${excluded_tags[@]}" > "$expected"
+  flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$expected" --no-pub "${test_args[@]}" "${paths[@]}"
 }
 step_flutter_perf() {
   local suites="$verify_root/perf-files"

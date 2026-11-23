@@ -53,7 +53,7 @@ jobs:
           VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts && 'true' || 'false' }}
           VERIFY_LANE: ${{ inputs.runner }}
           VERIFY_LANE_RESULT: ${{ runner.temp }}/verify-lane-receipt.b64
-        run: bash tool/verify_refactoring.sh
+        run: python3 tool/ci_runner/measure_verify.py bash tool/verify_refactoring.sh
       - name: Return lane receipt
         id: receipt
         if: ${{ always() }}

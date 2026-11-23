@@ -49,28 +49,66 @@ class _PerfTags extends RecursiveAstVisitor<void> {
   }
 
   void _readTags(Expression? expression) {
-    final Iterable<AstNode?> tags = switch (expression) {
-      ListLiteral(:final elements) => elements,
-      SetOrMapLiteral(:final elements) => elements,
-      _ => [expression],
-    };
-    for (final tag in tags) {
-      if (tag is NullLiteral) continue;
-      if (tag is! StringLiteral || tag.stringValue == null) {
-        // A computed tag could select a test excluded by the main suite.
-        throw FormatException(
-          'Cannot determine test tags in $path. Use literal tags.',
-        );
-      }
-      if (tag.stringValue == 'perf') hasPerf = true;
-    }
+    hasPerf =
+        _literalTags(expression, path).toSet().contains('perf') || hasPerf;
   }
 }
 
-void main() {
-  final paths = discoverPerfTests(Directory('test'));
+Iterable<String> _literalTags(Expression? expression, String path) sync* {
+  final Iterable<AstNode?> tags = switch (expression) {
+    ListLiteral(:final elements) => elements,
+    SetOrMapLiteral(:final elements) => elements,
+    _ => [expression],
+  };
+  for (final tag in tags) {
+    if (tag is NullLiteral) continue;
+    if (tag is! StringLiteral || tag.stringValue == null) {
+      throw FormatException(
+        'Cannot determine test tags in $path. Use literal tags.',
+      );
+    }
+    yield tag.stringValue!;
+  }
+}
+
+/// The pinned test runner reads suite metadata on the first directive before
+/// deciding whether to load a suite. A test-level tag is applied after loading.
+Iterable<String> expectedLoadedSuites(
+  Iterable<String> paths,
+  Set<String> excludedTags,
+) sync* {
+  for (final path in paths) {
+    final unit = parseString(
+      content: File(path).readAsStringSync(),
+      path: path,
+    ).unit;
+    final annotations = unit.directives.firstOrNull?.metadata ?? [];
+    final tags = annotations
+        .where((node) => node.name.name.split('.').last == 'Tags')
+        .expand((node) => _literalTags(node.arguments?.arguments.single, path));
+    if (!tags.any(excludedTags.contains)) yield path;
+  }
+}
+
+void main(List<String> args) {
+  final List<String> paths;
+  if (args.isEmpty) {
+    paths = discoverPerfTests(Directory('test'));
+  } else if (args.length >= 3 && args.first == 'expected-loaded') {
+    final assigned = File(args[1]).readAsStringSync().split('\x00');
+    paths = expectedLoadedSuites(
+      assigned.where((path) => path.isNotEmpty),
+      args.skip(2).toSet(),
+    ).toList();
+  } else {
+    stderr.writeln(
+      'Usage: perf_test_files.dart [expected-loaded <suite-list> <excluded-tags>...]',
+    );
+    exitCode = 2;
+    return;
+  }
   if (paths.isEmpty) {
-    stderr.writeln('No perf-tagged Flutter tests found under test/.');
+    stderr.writeln('No Flutter tests selected.');
     exitCode = 1;
     return;
   }

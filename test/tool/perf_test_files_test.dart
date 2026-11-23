@@ -102,4 +102,34 @@ void main() => test('timed', () {}, tags: perfTags);
       ),
     );
   });
+
+  test('expects suite events only after suite-level tag exclusions', () {
+    final perf = source('perf_test.dart', "@Tags(['perf']) library;");
+    final external = source(
+      'external_test.dart',
+      "@Tags(['v3-external']) library;",
+    );
+    final mixed = source('mixed_test.dart', '''
+void main() {
+  test('timed', () {}, tags: 'perf');
+  test('ordinary', () {});
+}
+''');
+    final ordinary = source('ordinary_test.dart', '''
+// @Tags(['perf'])
+library;
+@Tags(['perf'])
+void helper() {}
+''');
+    final paths = [perf.path, external.path, mixed.path, ordinary.path];
+    expect(expectedLoadedSuites(paths, {'perf'}), [
+      external.path,
+      mixed.path,
+      ordinary.path,
+    ]);
+    expect(expectedLoadedSuites(paths, {'perf', 'v3-external'}), [
+      mixed.path,
+      ordinary.path,
+    ]);
+  });
 }
