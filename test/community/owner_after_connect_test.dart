@@ -67,7 +67,12 @@ void main() {
     }
 
     disposers[g] = dispose;
-    addTearDown(dispose);
+    addTearDown(() async {
+      dispose();
+      // Disconnect can queue another refresh that reads the personal DB.
+      await g.idleForTest();
+      disposers.remove(g);
+    });
     return g;
   }
 

@@ -240,6 +240,9 @@ class FaultyFactory extends _DelegatingFactory {
   /// 첫 `close()`에서 닫지 않고 던진다. 두 번째부터는 실제로 닫는다.
   final Object? firstCloseError;
 
+  /// 실제 DB가 열리기 전에 실패한 경우에도 해당 시험의 경로를 확인한다.
+  final attemptedPaths = <String>[];
+
   /// 이 factory가 연 DB들.
   final List<FaultyDatabase> opened = [];
 
@@ -248,6 +251,7 @@ class FaultyFactory extends _DelegatingFactory {
     String path, {
     OpenDatabaseOptions? options,
   }) async {
+    attemptedPaths.add(path);
     if (openError != null) throw openError!;
     final db = FaultyDatabase(
       await _real.openDatabase(path, options: options),
@@ -404,16 +408,9 @@ class FaultyDatabase extends Fake implements Database {
   Batch batch() => real.batch();
 }
 
-/// 임시 폴더 이름이 [prefix]로 시작하는 것들.
-Future<Set<String>> tempDirsWithPrefix(String prefix) async => {
-  for (final e in await Directory.systemTemp.list().toList())
-    if (e.path.split(Platform.pathSeparator).last.startsWith(prefix)) e.path,
-};
-
 /// 시험 도우미 [open]의 실패 경로 정리를 값으로 확인하는 시험 묶음.
-/// [open]은 주어진 factory로 [prefix] 폴더에 CommunityStore를 열고 맥락을 저장한다.
+/// [open]은 주어진 factory로 임시 폴더에 CommunityStore를 열고 맥락을 저장한다.
 void cleanupFailureTests({
-  required String prefix,
   required Future<CommunityStore> Function(DatabaseFactory factory) open,
 }) {
   group('임시 폴더 정리 실패 경로', () {
@@ -487,26 +484,24 @@ void cleanupFailureTests({
     });
 
     test('열기가 실패하면 그 자리에서 폴더를 지우고 열기 오류를 그대로 낸다', () async {
-      final before = await tempDirsWithPrefix(prefix);
       final injected = StateError('injected open failure');
-      await expectLater(
-        open(FaultyFactory(openError: injected)),
-        throwsA(same(injected)),
-      );
-      expect(await tempDirsWithPrefix(prefix), before);
+      final factory = FaultyFactory(openError: injected);
+      await expectLater(open(factory), throwsA(same(injected)));
+      expect(factory.opened, isEmpty);
+      final dir = File(factory.attemptedPaths.single).parent;
+      expect(dir.existsSync(), isFalse);
     });
 
     test('맥락 저장이 실패하면 DB를 닫고 폴더를 지운 뒤 저장 오류를 그대로 낸다', () async {
-      final before = await tempDirsWithPrefix(prefix);
       final injected = const FormatException('injected context failure');
       final factory = FaultyFactory(
         insertError: injected,
         insertTable: 'context',
       );
       await expectLater(open(factory), throwsA(same(injected)));
-      expect(factory.opened, hasLength(1));
-      expect(factory.opened.single.isOpen, isFalse);
-      expect(await tempDirsWithPrefix(prefix), before);
+      final db = factory.opened.single;
+      expect(db.isOpen, isFalse);
+      expect(File(db.path).parent.existsSync(), isFalse);
     });
 
     test('닫기가 실패하면 캐시에서 빼고, 열린 DB의 폴더는 지우지 않고, 닫기 오류를 그대로 담아 낸다', () async {

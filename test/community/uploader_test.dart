@@ -924,8 +924,5 @@ void main() {
     );
   });
 
-  cleanupFailureTests(
-    prefix: 'sr_t6_up_',
-    open: (factory) => openStore(factory: factory),
-  );
+  cleanupFailureTests(open: (factory) => openStore(factory: factory));
 }

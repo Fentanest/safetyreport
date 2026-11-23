@@ -19,10 +19,7 @@ void main() {
   });
   tearDown(ReportEnv.reset);
 
-  cleanupFailureTests(
-    prefix: 'sr_report_',
-    open: (factory) => openReportStore(factory: factory),
-  );
+  cleanupFailureTests(open: (factory) => openReportStore(factory: factory));
 
   Future<void> send(
     dynamic store,
