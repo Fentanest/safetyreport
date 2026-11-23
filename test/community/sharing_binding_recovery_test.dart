@@ -634,44 +634,94 @@ void main() {
   );
 
   test(
-    'binding check decodes the seven v1 outcomes in their proper phase',
+    'binding check consumes every response in the pinned server fixture',
     () async {
-      final states = {
+      final bytes = await File(
+        'test/fixtures/community-account/binding-check-v1.json',
+      ).readAsBytes();
+      expect(
+        sha256.convert(bytes).toString(),
+        '3d1726c25ee35a49fefde3bd0c5ba31a49b674fa09e2608fe93eade5ae941da4',
+      );
+      final fixture = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      final requests = fixture['requests'] as Map<String, dynamic>;
+      final responses = fixture['responses'] as Map<String, dynamic>;
+      const states = {
         'mine': CommunityBindingState.mine,
         'unbound': CommunityBindingState.unbound,
         'other': CommunityBindingState.other,
+        'other_nickname_only': CommunityBindingState.other,
+        'other_email_only': CommunityBindingState.other,
+        'other_no_hint': CommunityBindingState.other,
         'account_bound_elsewhere': CommunityBindingState.accountBoundElsewhere,
         'confirmed': CommunityBindingState.confirmed,
         'wrong_account': CommunityBindingState.wrongAccount,
         'binding_changed': CommunityBindingState.bindingChanged,
       };
-      for (final (index, entry) in states.entries.indexed) {
-        final rechecking = index >= 4;
-        final body = <String, Object?>{
-          'protocol': 1,
-          'state': entry.key,
-          if (entry.value == CommunityBindingState.other) ...{
-            'binding_revision': _revision,
-            'hint': {'nickname_masked': null, 'email_masked': null},
-          },
+      expect(responses.keys, unorderedEquals(states.keys));
+      for (final entry in responses.entries) {
+        final state = states[entry.key]!;
+        final rechecking = switch (state) {
+          CommunityBindingState.confirmed ||
+          CommunityBindingState.wrongAccount ||
+          CommunityBindingState.bindingChanged => true,
+          _ => false,
         };
+        final requestBody = requests[rechecking ? 'recheck' : 'initial'] as Map;
+        final body = entry.value as Map<String, Object?>;
         server.onBindingCheck = (request) {
           expect(request.method, 'POST');
+          expect(request.url.path, endsWith('/${fixture['action']}'));
           expect(request.headers['authorization'], 'Bearer fixture-token');
-          expect(jsonDecode(request.body), {
-            'protocol': 1,
-            'dataset_key': datasetKeyForOfficialId(_official),
-            if (rechecking) 'expected_binding_revision': _revision,
-          });
+          expect(jsonDecode(request.body), requestBody);
           return _json(body);
         };
         final response = await server.accountClient().bindingCheck(
           accessToken: 'fixture-token',
-          datasetKey: datasetKeyForOfficialId(_official),
-          expectedBindingRevision: rechecking ? _revision : null,
+          datasetKey: requestBody['dataset_key'] as String,
+          expectedBindingRevision:
+              requestBody['expected_binding_revision'] as String?,
         );
-        expect(response.state, entry.value);
-        expect(response.raw, body);
+        expect(response.state, state, reason: entry.key);
+        expect(response.raw, body, reason: entry.key);
+        final hint = body['hint'] as Map?;
+        expect(
+          response.maskedNickname,
+          hint?['nickname_masked'],
+          reason: entry.key,
+        );
+        expect(response.maskedEmail, hint?['email_masked'], reason: entry.key);
+      }
+
+      final errors = fixture['errors'] as Map<String, dynamic>;
+      for (final entry in errors.entries) {
+        final envelope = entry.value as Map<String, dynamic>;
+        final body = envelope['body'] as Map<String, dynamic>;
+        final error = body['error'] as Map<String, dynamic>;
+        final status = envelope['status'] as int;
+        server.onBindingCheck = (_) => http.Response.bytes(
+          utf8.encode(jsonEncode(body)),
+          status,
+          headers: (envelope['headers'] as Map).cast<String, String>(),
+        );
+        await expectLater(
+          server.accountClient().bindingCheck(
+            accessToken: 'fixture-token',
+            datasetKey: (requests['initial'] as Map)['dataset_key'] as String,
+          ),
+          throwsA(
+            isA<CommunityAccountError>()
+                .having((e) => e.httpStatus, 'status', status)
+                .having((e) => e.code, 'code', error['code'])
+                .having((e) => e.transient, 'retryable', error['retryable'])
+                .having(
+                  (e) => e.retryAfterSeconds,
+                  'wait',
+                  error['retryAfterSeconds'],
+                ),
+          ),
+          reason: entry.key,
+        );
       }
     },
   );

@@ -1,0 +1,61 @@
+{
+  "action": "binding-check",
+  "requests": {
+    "initial": {
+      "protocol": 1,
+      "dataset_key": "abababababababababababababababababababababababababababababababab"
+    },
+    "recheck": {
+      "protocol": 1,
+      "dataset_key": "abababababababababababababababababababababababababababababababab",
+      "expected_binding_revision": "12345678-1234-4234-8234-123456789abc"
+    }
+  },
+  "responses": {
+    "other": {
+      "protocol": 1,
+      "state": "other",
+      "binding_revision": "12345678-1234-4234-8234-123456789abc",
+      "hint": { "nickname_masked": "하**", "email_masked": "m**@***" }
+    },
+    "other_nickname_only": {
+      "protocol": 1,
+      "state": "other",
+      "binding_revision": "12345678-1234-4234-8234-123456789abc",
+      "hint": { "nickname_masked": "하**", "email_masked": null }
+    },
+    "other_email_only": {
+      "protocol": 1,
+      "state": "other",
+      "binding_revision": "12345678-1234-4234-8234-123456789abc",
+      "hint": { "nickname_masked": null, "email_masked": "m**@***" }
+    },
+    "other_no_hint": {
+      "protocol": 1,
+      "state": "other",
+      "binding_revision": "12345678-1234-4234-8234-123456789abc",
+      "hint": { "nickname_masked": null, "email_masked": null }
+    },
+    "mine": { "protocol": 1, "state": "mine" },
+    "account_bound_elsewhere": { "protocol": 1, "state": "account_bound_elsewhere" },
+    "unbound": { "protocol": 1, "state": "unbound" },
+    "binding_changed": { "protocol": 1, "state": "binding_changed" },
+    "wrong_account": { "protocol": 1, "state": "wrong_account" },
+    "confirmed": { "protocol": 1, "state": "confirmed" }
+  },
+  "errors": {
+    "rate_limited": {
+      "status": 429,
+      "headers": { "Retry-After": "42", "Cache-Control": "no-store" },
+      "body": {
+        "error": {
+          "code": "rate_limited",
+          "message": "요청이 많습니다. 잠시 뒤 다시 시도해 주세요.",
+          "requestTraceId": "000000000000000000000000",
+          "retryable": true,
+          "retryAfterSeconds": 42
+        }
+      }
+    }
+  }
+}

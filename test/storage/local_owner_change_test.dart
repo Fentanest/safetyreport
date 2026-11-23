@@ -5,6 +5,9 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -57,6 +60,22 @@ class _FailingPrefs extends InMemorySharedPreferencesStore {
   Future<bool> setValue(String valueType, String key, Object value) {
     if (key == 'flutter.$rejectKey') return Future.value(false);
     return super.setValue(valueType, key, value);
+  }
+}
+
+class _OfficialSessionReadHook extends TestFlutterSecureStoragePlatform {
+  _OfficialSessionReadHook(super.data, this.afterRead);
+
+  final Future<void> Function() afterRead;
+
+  @override
+  Future<String?> read({
+    required String key,
+    required Map<String, String> options,
+  }) async {
+    final value = await super.read(key: key, options: options);
+    if (key == StandaloneAuthService.sessionStorageKey) await afterRead();
+    return value;
   }
 }
 
@@ -763,8 +782,24 @@ void main() {
             await LocalDbService.exportBackup(
               '${dir.path}/${LocalDbService.demoDbFileName}',
             );
+            await LocalDbService.closeDb();
+            final platform = FlutterSecureStoragePlatform.instance;
+            final saved = await const FlutterSecureStorage().readAll();
             final prefs = await SharedPreferences.getInstance();
-            await prefs.setBool(AppPrefsKeys.standaloneDemoMode, true);
+            addTearDown(() => FlutterSecureStoragePlatform.instance = platform);
+            FlutterSecureStoragePlatform.instance = _OfficialSessionReadHook(
+              saved,
+              () async {
+                // Publish the demo setting after storedSession checks it but
+                // before admission checks it. Each reload starts the same race.
+                await prefs.setBool(AppPrefsKeys.standaloneDemoMode, true);
+                await preferences.setValue(
+                  'Bool',
+                  'flutter.${AppPrefsKeys.standaloneDemoMode}',
+                  false,
+                );
+              },
+            );
           },
         ),
         for (final activity in ['background writer', 'native writer'])
