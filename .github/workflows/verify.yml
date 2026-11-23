@@ -26,6 +26,8 @@ jobs:
       PUBLISH_REUSE_PROOF: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/verify.yml@', github.repository)) }}
     steps:
       - uses: actions/checkout@v6
+      - name: Fetch verify fixture tags
+        run: bash tool/verify_fixture_tags.sh
       # Node 24, like checkout@v6; self-hosted runner must be >= 2.327.1.
       - uses: actions/setup-java@v5
         with:

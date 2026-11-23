@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# The raw-detail and supplement date fixtures use Seoul wall time.
+export TZ=Asia/Seoul
 # Step ledger: every step is declared here, runs through run_step, and the EXIT trap prints one table (PASS / FAIL /
 # NOT_RUN with exit codes). verify exits 0 only when every step ran and passed (tool/verify_steps.sh says why).
 source tool/verify_steps.sh
@@ -91,7 +93,10 @@ for relative in gradlew gradle/wrapper/gradle-wrapper.jar; do
 done
 # Native control hosts for the host-backed Dart tests (real Kotlin, built from THIS checkout; each host refuses a
 # stale source). They need the same JDK, local.properties and Gradle wrapper as the Gradle step below.
-run_step native-hosts bash tool/build_native_control_hosts.sh all
+# The host export uses a smaller Gradle heap. Let that JVM exit before the app
+# checks create their own daemon so the two heaps do not stay resident.
+run_step native-hosts env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false" \
+  bash tool/build_native_control_hosts.sh all
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
 export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host"
 # Cap suite workers at the 8-core runner's default to leave room for native
