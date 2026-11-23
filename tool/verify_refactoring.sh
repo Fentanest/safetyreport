@@ -94,11 +94,11 @@ done
 run_step native-hosts bash tool/build_native_control_hosts.sh all
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
 export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host"
-# perf 태그: 벽시계 시간 단언(5초 이내 등)이 있는 시험. 병렬 실행의 CPU 경합에서 흔들리므로 기본 단계에서는 빼고
-# 아래 별도 단계에서 --concurrency=1 로 실행한다(한도값은 시험 안에서 바꾸지 않았다).
-test_args=()
+# Cap suite workers at the 8-core runner's default to leave room for native
+# checks. Wall-clock perf assertions run separately after the lanes join.
+test_args=(--concurrency=4)
 if [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
-  test_args+=(--concurrency=4 --exclude-tags=perf)
+  test_args+=(--exclude-tags=perf)
 else
   test_args+=("--exclude-tags=v3-external || perf")
 fi
@@ -106,8 +106,14 @@ fi
 step_flutter_test() {
   flutter_test_checked "$verify_root/flutter-test.json" --no-pub "${test_args[@]}"
 }
-run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test
-run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" flutter_test_checked "$verify_root/flutter-test-perf.json" --no-pub --concurrency=1 --tags=perf
+step_flutter_perf() {
+  local suites="$verify_root/perf-files"
+  local paths=()
+  "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart > "$suites"
+  mapfile -d '' -t paths < "$suites"
+  flutter_test_checked "$verify_root/flutter-test-perf.json" --suite-list "$suites" \
+    --no-pub --concurrency=1 --tags=perf "${paths[@]}"
+}
 # Checks that used to run only by hand. Each fails the verification on its own exit status.
 # - SharedPreferences key inventory: every key the code reads/writes is classified (D248/D249 Q2 gate).
 run_step prefs-inventory python3 tool/prefs_key_inventory.py --check
@@ -118,7 +124,19 @@ for host_test in test/native/android_campaign_host/test_*.py; do
   python3 "$host_test"
 done
 }
-run_step host-scripts step_host_scripts
+flutter_lane() {
+  run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test
+}
+native_lane() {
+  run_step host-scripts step_host_scripts
+}
+run_parallel_lanes "$verify_root/lanes" flutter_lane native_lane
+# Keep the build/lint peak separate from Flutter. Finish Gradle compilation
+# before the next round of host processes reads the classpath.
+# These are unit/lint tasks. Verification never packages or signs the app.
+run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
+  -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
+run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:testDebugUnitTest
 # - End-to-end Dart integrations over the real hosts (not *_test.dart, so the run above does not pick them up).
 step_dart_host_integrations() {
 ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" flutter_test_checked "$verify_root/dart-host-integrations.json" --no-pub --concurrency=1 \
@@ -128,7 +146,6 @@ ENGINE_ORPHAN_LAUNCHER="$SR_CONTROL_RECOVERY_HOST" flutter_test_checked "$verify
   test/native/android_campaign_host/dart_retained_control_integration.dart \
   test/native/android_campaign_host/dart_worker_owned_integration.dart
 }
-run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations
 # - INT14 golden contract cases over the real v2 host, reduced soak (the full 11112-cycle case12 runs ~8 h and is a
 #   separate run). flutter test exits 0 on markTestSkipped, so the JSON result is checked: skipped cases are reported
 #   as NOT_RUN and never counted as pass, and any skip outside the known list (e.g. host missing) fails verify.
@@ -141,12 +158,6 @@ int14_exit=0
 python3 tool/check_int14_golden_run.py "$verify_root/int14.json"
 return "$int14_exit"
 }
-run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden
-# Unit and lint tasks only. This verification has no signing/packaging/release task.
-run_step gradle-app bash android/gradlew -p android :app:testDebugUnitTest :app:lintDebug \
-  -x :app:compileFlutterBuildDebug -x :app:mergeDebugAssets
-# The file-storage plugin's own Kotlin tests (Robolectric).
-run_step gradle-file-storage bash android/gradlew -p android :app_file_storage:testDebugUnitTest
 # The control/attestation plugin's own Kotlin tests (Robolectric, incl. the native golden runner; case 38 uses the
 # hosts built above). D272 required this module in verify. The golden runner lists the D221 cases that D324 moved to
 # the next version and requires them to be exactly NOT_IMPLEMENTED (CampaignNativeGoldenTest.deferredByD324).
@@ -157,7 +168,17 @@ step_gradle_attestation() {
   bash android/gradlew -p android -I "$PWD/tool/gradle_test_progress.init.gradle" \
     :community_attestation:testDebugUnitTest --console=plain 2>&1 | tee "$verify_root/gradle-attestation.log"
 }
-run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation
-# The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
-# app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
-run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
+dart_host_lane() {
+  run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations
+}
+gradle_lane() {
+  run_step_watched gradle-attestation "$verify_root/gradle-attestation.log" step_gradle_attestation
+  # The Kakao key packaging gate on the real task graph (dry runs, nothing built): verification passes with no key,
+  # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
+  run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
+}
+# The serial Dart integration runner has a smaller memory footprint than the
+# full Flutter suite during the attestation JVM tests.
+run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
+run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden
+run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" step_flutter_perf

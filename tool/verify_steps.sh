@@ -7,6 +7,9 @@
 # - verify_steps_declare <name>...   every step of the run, in order (so steps that never ran print as NOT_RUN)
 # - run_step <name> <command...>     runs the command in a subshell with `set -e` in force; any non-zero exit or
 #                                    signal records FAIL and ends verify with that code (fail-fast, as before)
+# - run_parallel_lanes <dir> <functions...>
+#                                    runs independent sequences of run_step calls. After a failure, active
+#                                    steps can finish cleanup, and queued steps stay NOT_RUN.
 # - flutter_test_checked <json> <flutter test args...>
 #                                    `flutter test` with a JSON reporter, then tool/check_flutter_test_result.py:
 #                                    the run passes only if the JSON says it finished and every test passed
@@ -32,6 +35,9 @@ verify_watch_pid=""
 verify_watch_file=""
 verify_stall_marks=""
 verify_steps_root=${verify_steps_root:-$PWD}
+verify_parallel_dir=""
+verify_lane_dir=""
+declare -A verify_lane_jobs=()
 
 verify_steps_declare() {
   verify_step_names=("$@")
@@ -56,14 +62,20 @@ verify_describe_exit() {
 run_step() {
   local name=$1
   shift
+  if [[ -n "$verify_lane_dir" && -e "$verify_parallel_dir/stop" ]]; then exit 0; fi
   [[ -n "${verify_step_result[$name]+x}" ]] || { echo "verify: undeclared step $name" >&2; exit 2; }
   verify_current_step=$name
   verify_step_result[$name]=RUNNING
-  local started=$SECONDS
+  verify_lane_record "$name"
+  local started=$SECONDS owner=$BASHPID
   echo "== [verify step] $name"
   if [[ -n "${verify_watch_file:-}" ]]; then
-    verify_stall_marks=$(mktemp -t verify-stall-marks-XXXXXX)
-    verify_stall_watch "$name" "$verify_watch_file" "$$" &
+    if [[ -n "$verify_lane_dir" ]]; then
+      verify_stall_marks="$verify_lane_dir/$name.stalls"
+    else
+      verify_stall_marks=$(mktemp -t verify-stall-marks-XXXXXX)
+    fi
+    verify_stall_watch "$name" "$verify_watch_file" "$owner" &
     verify_watch_pid=$!
     verify_watch_file=""
   fi
@@ -73,16 +85,101 @@ run_step() {
   ( set -e; "$@" )
   code=$?
   set -e
+  if (( code != 0 )) && [[ -n "$verify_lane_dir" ]]; then : > "$verify_parallel_dir/stop"; fi
   verify_stall_stop "$name"
   verify_step_secs[$name]=$((SECONDS - started))
   verify_step_code[$name]=$(verify_describe_exit "$code")
   if (( code != 0 )); then
     verify_step_result[$name]=FAIL
+    verify_lane_record "$name"
     verify_current_step=""
     exit "$code"
   fi
   verify_step_result[$name]=PASS
+  verify_lane_record "$name"
   verify_current_step=""
+}
+
+# The owner prints the ledger and proof. Rename keeps a killed lane from
+# publishing half a row, including while it replaces RUNNING with PASS.
+verify_lane_record() {
+  local step=$1
+  [[ -n "$verify_lane_dir" ]] || return 0
+  local target="$verify_lane_dir/$step"
+  printf '%s\n' "${verify_step_result[$step]}" "${verify_step_code[$step]}" \
+    "${verify_step_secs[$step]:-}" "${verify_step_stall[$step]:-}" > "$target.tmp"
+  mv -- "$target.tmp" "$target"
+}
+
+verify_lane_collect() {
+  local pid=$1 code=$2 step
+  local dir=${verify_lane_jobs[$pid]}
+  local row=()
+  for step in "${verify_step_names[@]}"; do
+    [[ -f "$dir/$step" ]] || continue
+    mapfile -t row < "$dir/$step"
+    verify_step_result[$step]=${row[0]}
+    verify_step_code[$step]=${row[1]}
+    verify_step_secs[$step]=${row[2]}
+    verify_step_stall[$step]=${row[3]}
+    if [[ "${row[0]}" == RUNNING ]]; then
+      verify_step_result[$step]=FAIL
+      verify_step_code[$step]=$(verify_describe_exit "$((code == 0 ? 1 : code))")
+    fi
+  done
+  unset 'verify_lane_jobs[$pid]'
+}
+
+run_parallel_lanes() {
+  verify_parallel_dir=$1
+  shift
+  mkdir -- "$verify_parallel_dir"
+  local lane dir pid lane_code final_code=0
+  # Give each lane a process group. A dead lane can leave descendants behind.
+  set -m
+  for lane in "$@"; do
+    dir="$verify_parallel_dir/$lane"
+    mkdir -- "$dir"
+    (
+      set +m
+      verify_lane_dir=$dir
+      "$lane"
+    ) &
+    verify_lane_jobs[$!]=$dir
+  done
+  set +m
+  while (( ${#verify_lane_jobs[@]} )); do
+    lane_code=0
+    wait -n -p pid "${!verify_lane_jobs[@]}" || lane_code=$?
+    if [[ -z "${pid:-}" ]]; then
+      # Bash can finish a fast job before wait -n sees it.
+      local remaining=("${!verify_lane_jobs[@]}")
+      pid=${remaining[0]}
+      lane_code=0
+      wait "$pid" || lane_code=$?
+    fi
+    if (( lane_code != 0 )); then
+      : > "$verify_parallel_dir/stop"
+      if (( final_code == 0 )); then final_code=$lane_code; fi
+      if (( lane_code > 128 )); then kill -TERM -- "-$pid" 2>/dev/null || true; fi
+    fi
+    verify_lane_collect "$pid" "$lane_code"
+  done
+  return "$final_code"
+}
+
+verify_cancel_lanes() {
+  local code=$1 pid lane_code
+  (( ${#verify_lane_jobs[@]} )) || return 0
+  : > "$verify_parallel_dir/stop"
+  for pid in "${!verify_lane_jobs[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  for pid in "${!verify_lane_jobs[@]}"; do
+    lane_code=$code
+    wait "$pid" || lane_code=$?
+    verify_lane_collect "$pid" "$lane_code"
+  done
 }
 
 verify_stall_descendants() {
@@ -114,12 +211,14 @@ verify_stall_dump() {
       if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-$j.txt"; fi
     done
   done
-  # Gradle test JVMs run under the Gradle daemon, not under verify: take the ones working inside this checkout.
-  for j in $(pgrep -f GradleWorkerMain 2>/dev/null); do
-    [[ "$(readlink "/proc/$j/cwd" 2>/dev/null)" == "$verify_steps_root"/* ]] || continue
-    ps -o pid,etime,time,stat,args -p "$j" > "$d/ps-gradle-$j.txt" 2>&1
-    if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-gradle-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-gradle-$j.txt"; fi
-  done
+  if [[ "$name" == gradle-attestation ]]; then
+    # Gradle test JVMs run under the daemon: take the ones working inside this checkout.
+    for j in $(pgrep -f GradleWorkerMain 2>/dev/null); do
+      [[ "$(readlink "/proc/$j/cwd" 2>/dev/null)" == "$verify_steps_root"/* ]] || continue
+      ps -o pid,etime,time,stat,args -p "$j" > "$d/ps-gradle-$j.txt" 2>&1
+      if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-gradle-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-gradle-$j.txt"; fi
+    done
+  fi
   echo "$d" >> "$verify_stall_marks"
 }
 
@@ -167,11 +266,16 @@ run_step_watched() {
 flutter_test_checked() {
   local json=$1
   shift
+  local result_args=()
+  if [[ "${1:-}" == --suite-list ]]; then
+    result_args=("$1" "$2")
+    shift 2
+  fi
   rm -f -- "$json"
   local code=0
   "$flutter_cli" test "$@" --file-reporter "json:$json" || code=$?
   # Judge the JSON even when the exit code is 0: a SIGTERM'd flutter tool exits 0 without finishing.
-  python3 tool/check_flutter_test_result.py "$json" "flutter test $*" || { (( code != 0 )) || code=1; }
+  python3 tool/check_flutter_test_result.py "$json" "flutter test $*" "${result_args[@]}" || { (( code != 0 )) || code=1; }
   return "$code"
 }
 
@@ -187,6 +291,7 @@ verify_steps_on_signal() {
 
 verify_steps_finish() {
   local code=$1 name all_pass=true
+  verify_cancel_lanes "$code"
   [[ -n "$verify_current_step" ]] && verify_stall_stop "$verify_current_step"
   if [[ -n "$verify_current_step" && "${verify_step_result[$verify_current_step]}" == RUNNING ]]; then
     verify_step_result[$verify_current_step]=FAIL

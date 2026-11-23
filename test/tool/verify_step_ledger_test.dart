@@ -58,10 +58,11 @@ $steps
 
 Future<ProcessResult> _run(String steps, {Map<String, String> env = const {}, bool termSelf = false}) async {
   final script = File('${_tmp.path}/harness.sh')..writeAsStringSync(_harness(steps));
+  final childEnv = {'VERIFY_REUSE_PROOF': '', ...env};
   if (!termSelf) {
-    return Process.run('bash', [script.path], environment: env);
+    return Process.run('bash', [script.path], environment: childEnv);
   }
-  final process = await Process.start('bash', [script.path], environment: env);
+  final process = await Process.start('bash', [script.path], environment: childEnv);
   final out = StringBuffer();
   final err = StringBuffer();
   final o = process.stdout.transform(const SystemEncoding().decoder).listen(out.write);
@@ -178,6 +179,98 @@ void main() {
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
   });
 
+  test('parallel steps join before the serial step and write one proof in declaration order', () async {
+    final proof = File('${_tmp.path}/proof.tsv');
+    final r = await _run(r'''
+wait_for_peer() {
+  for ((tick=0; tick<100; tick++)); do
+    if [[ -e "$LANE_TEST_DIR/peer" ]]; then return 0; fi
+    sleep .02
+  done
+  return 1
+}
+left() { run_step first wait_for_peer; }
+right() { run_step middle touch "$LANE_TEST_DIR/peer"; }
+run_parallel_lanes "$LANE_TEST_DIR/lanes" left right
+run_step last true
+''', env: {
+      'LANE_TEST_DIR': _tmp.path,
+      'VERIFY_REUSE_PROOF': proof.path,
+      'GITHUB_REPOSITORY': 'owner/repo',
+      'GITHUB_RUN_ID': '17',
+      'GITHUB_RUN_ATTEMPT': '2',
+      'GITHUB_SHA': 'fixture-sha',
+      'VERIFY_STAGING_CONTRACTS': 'false',
+    });
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1);
+    expect(proof.readAsLinesSync(), [
+      'verify-reuse-v1\towner/repo\t17\t2\tfixture-sha\tfalse',
+      'first\tPASS\t0',
+      'middle\tPASS\t0',
+      'last\tPASS\t0',
+    ]);
+  });
+
+  test('a killed lane fails the active step and leaves unstarted steps NOT_RUN', () async {
+    final proof = File('${_tmp.path}/proof.tsv');
+    final r = await _run(r'''
+verify_steps_declare first middle last queued
+die_when_peer_starts() {
+  for ((tick=0; tick<100; tick++)); do
+    if [[ -e "$LANE_TEST_DIR/peer" ]]; then
+      kill -KILL "$lane_pid"
+      sleep .5
+      touch "$LANE_TEST_DIR/escaped"
+      exit 3
+    fi
+    sleep .02
+  done
+  return 2
+}
+active_peer() {
+  touch "$LANE_TEST_DIR/peer"
+  for ((tick=0; tick<100; tick++)); do
+    if [[ -e "$LANE_TEST_DIR/lanes/stop" ]]; then return 0; fi
+    sleep .02
+  done
+  return 2
+}
+left() {
+  local lane_pid=$BASHPID
+  run_step first die_when_peer_starts
+  run_step middle true
+}
+right() {
+  run_step last active_peer
+  run_step queued true
+}
+run_parallel_lanes "$LANE_TEST_DIR/lanes" left right
+''', env: {'LANE_TEST_DIR': _tmp.path, 'VERIFY_REUSE_PROOF': proof.path});
+    expect(r.exitCode, 137, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1);
+    expect(_row(r.stdout as String, 'first'), allOf(contains('FAIL'), contains('137')));
+    expect(_row(r.stdout as String, 'middle'), contains('NOT_RUN'));
+    expect(_row(r.stdout as String, 'last'), contains('PASS'));
+    expect(_row(r.stdout as String, 'queued'), contains('NOT_RUN'));
+    expect(File('${_tmp.path}/escaped').existsSync(), isFalse);
+    expect(proof.existsSync(), isFalse);
+  });
+
+  test('TERM to the owner cancels both active lanes and prints one failing table', () async {
+    final r = await _run(r'''
+left() { run_step first sleep 3; }
+right() { run_step middle sleep 3; }
+run_parallel_lanes "$LANE_TEST_DIR/lanes" left right
+run_step last true
+''', env: {'LANE_TEST_DIR': _tmp.path}, termSelf: true);
+    expect(r.exitCode, 143, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1);
+    expect(_row(r.stdout as String, 'first'), allOf(contains('FAIL'), contains('143')));
+    expect(_row(r.stdout as String, 'middle'), allOf(contains('FAIL'), contains('143')));
+    expect(_row(r.stdout as String, 'last'), contains('NOT_RUN'));
+  });
+
   // Stall watcher (TEST-LOAD-5). Short limits for the test; verify uses 300 s / 5 s.
   Map<String, String> stallEnv(String mode, {int stall = 5}) => {
         'FAKE_FLUTTER_MODE': mode,
@@ -267,7 +360,7 @@ void main() {
     expect(r.stdout, contains('next-step-ran'));
   });
 
-  test('verify runs every declared step through the ledger, in order, and judges every flutter test by JSON', () {
+  test('verify routes each declared step through the ledger and judges every Flutter run by JSON', () {
     final verify = File('tool/verify_refactoring.sh').readAsStringSync();
     expect(verify, contains('source tool/verify_steps.sh'));
     expect(verify, contains("trap 'verify_steps_on_signal TERM 143' TERM"));
@@ -284,17 +377,32 @@ void main() {
         .split(RegExp(r'\s+'))
         .where((s) => s.isNotEmpty && s != r'\')
         .toList();
-    final run = RegExp(r'^run_step(?:_watched)? (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
-    expect(run, declared);
+    final run = RegExp(r'^[ \t]*run_step(?:_watched)? (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
+    expect(run, unorderedEquals(declared));
+    final mainJoin = verify.indexOf(r'run_parallel_lanes "$verify_root/lanes" flutter_lane native_lane');
+    final integrationJoin = verify.indexOf(
+      r'run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane',
+    );
+    expect(mainJoin, isNonNegative);
+    for (final gradle in ['gradle-app', 'gradle-file-storage']) {
+      final build = verify.indexOf('run_step $gradle ');
+      expect(build, greaterThan(mainJoin));
+      expect(build, lessThan(integrationJoin));
+    }
+    for (final exclusive in ['int14-golden', 'flutter-test-perf']) {
+      expect(verify.indexOf('run_step_watched $exclusive '), greaterThan(integrationJoin));
+    }
     // The four flutter steps run under the stall watcher, watching their own JSON reporter file.
     for (final w in [
       r'run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test',
-      r'run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" flutter_test_checked "$verify_root/flutter-test-perf.json"',
+      r'run_step_watched flutter-test-perf "$verify_root/flutter-test-perf.json" step_flutter_perf',
       r'run_step_watched dart-host-integrations "$verify_root/dart-host-integrations.json" step_dart_host_integrations',
       r'run_step_watched int14-golden "$verify_root/int14.json" step_int14_golden',
     ]) {
       expect(verify, contains(w));
     }
+    expect(verify, contains(r'flutter_test_checked "$verify_root/flutter-test-perf.json" --suite-list "$suites"'));
+    expect(verify, contains(r'--no-pub --concurrency=1 --tags=perf "${paths[@]}"'));
     expect(verify, contains(r'flutter_test_checked "$verify_root/dart-host-integrations.json"'));
     // D272: the control/attestation module's own Kotlin tests run in verify, after the hosts its golden case 38
     // needs are built, watched through their plain console log.
