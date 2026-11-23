@@ -74,7 +74,7 @@ better0101 ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/safetyrep
 - 캐시 크기 검사와 같은 `du -sx -B1`을 각 캐시에서 5회씩 실행했다. 234 모바일 캐시의 최장 시간은 Gradle 0.703초, pub 0.233초였다. 235의 14.78 GiB 공유 Gradle 캐시는 최장 0.946초, pub 캐시는 0.203초였다. 각 측정이 정상 종료해 30초 제한을 유지한다.
 - 모바일 전용 Gradle 캐시는 16 GiB, Dart pub 캐시는 2 GiB를 상한으로 둔다. 시작 검사에서 초과한 캐시 경로를 표시한다. Gradle은 도구 자체 사용 시각 기반 정리를 먼저 사용한다. 공용 `~/.gradle`과 `~/.pub-cache`에는 다른 러너가 접근할 수 있으므로 이 도구의 정리 대상에서 제외한다. [Gradle 캐시 정리](https://docs.gradle.org/current/userguide/directory_layout.html)
 - 상한 초과가 지속되면 모바일 서비스를 정지하고(진행 중인 job 확인), 해당 Gradle daemon을 전용 `GRADLE_USER_HOME`과 해당 wrapper로 `--stop` 한다. `sudo lsof +D /var/lib/safetyreport-ci/gradle`로 열린 파일을 확인하고 `du -sh /var/lib/safetyreport-ci/gradle/*`에서 확인한 오래된 버전의 재생성 가능 캐시를 정리한다. pub 캐시는 같은 절차로 핸들을 확인한 뒤 `PUB_CACHE=/var/lib/safetyreport-ci/pub dart pub cache clean`으로 정리한다. 다음 작업은 필요한 의존성을 다시 받는다.
-- 234는 디스크가 더 작으므로 235의 Gradle·pub 캐시에서 Gradle 9.3.1 래퍼와 `caches/modules-2`, pub의 `hosted`, `hosted-hashes`, `git`만 준비한다. 공유 폴더의 구성 파일·로그와 이전 Gradle 배포판은 포함하지 않는다. Temurin 21과 staging 검사용 Python 3.12는 **모바일 러너**의 `_work/_tool` 캐시를 쓴다.
+- 234는 디스크가 더 작으므로 235의 Gradle·pub 캐시에서 Gradle 9.3.1 래퍼와 `caches/modules-2`, pub의 `hosted`, `hosted-hashes`, `git`만 준비한다. 공유 폴더의 구성 파일·로그와 이전 Gradle 배포판은 포함하지 않는다. Temurin 21과 verify용 Python 3.14는 **모바일 러너**의 `_work/_tool` 캐시를 쓴다. 기본 잡과 분산 lane 모두 Python을 설치하고 실제 버전을 로그에 남긴다.
 
 이 검사는 job 시작 시점의 용량을 평가한다. 같은 볼륨에 쓰는 다른 서비스의 동시 쓰기와 단일 job 내부의 급격한 증가에는 호스트 볼륨 모니터링이 필요하다.
 

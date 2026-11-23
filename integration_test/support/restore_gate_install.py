@@ -153,10 +153,8 @@ def run_owned_command(args, *, input=None, check=True, timeout=30, cancellation=
     with ExitStack() as resources:
         stdin = subprocess.DEVNULL
         if input is not None:
-            # CPython 3.12 does not resume a timed-out communicate(stdin_data)
-            # write when retried with None. Retrying with the same input is not
-            # portable either. Give this child a complete, private UTF-8 source
-            # instead: stdin EOF is independent of communicate's retry state.
+            # Give the child a private UTF-8 source so stdin EOF is independent
+            # of communicate's retry state after a timeout.
             stdin = resources.enter_context(tempfile.TemporaryFile())
             stdin.write(input.encode('utf-8'))
             stdin.seek(0)

@@ -112,8 +112,10 @@ void main() {
     );
     expect(laneSteps, defaultSteps);
     final python = laneSteps.singleWhere((step) => step.contains('actions/setup-python@'));
-    expect(python, contains("python-version: '3.12'"));
+    expect(python, contains("python-version: '3.14'"));
     expect(RegExp(r'^\s*if:', multiLine: true).hasMatch(python), isFalse);
+    final version = laneSteps.singleWhere((step) => step.contains('Show verification Python version'));
+    expect(version, contains('run: python3 --version'));
   });
 
   test('the gate passes on this tree (first bind only through creation activation)', () async {
