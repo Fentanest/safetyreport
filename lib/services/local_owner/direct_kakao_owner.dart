@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_prefs_keys.dart';
 import '../app_storage_scope.dart';
+import '../file_storage.dart';
 import '../standalone_auth_service.dart';
 import 'local_owner_identity.dart';
 
@@ -102,8 +103,9 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
         : account?.email;
     final safeEmail =
         email != null &&
-            RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+%-]*@[^\s@]+\.[^\s@]+$')
-                .hasMatch(email)
+            RegExp(
+              r'^[A-Za-z0-9][A-Za-z0-9._+%-]*@[^\s@]+\.[^\s@]+$',
+            ).hasMatch(email)
         ? '${email.indexOf('@') > 1 ? email[0] : ''}**@***'
         : null;
     return LocalOwnerAccount(
@@ -182,6 +184,11 @@ final class KakaoOwnerCredential {
       nonce.isNotEmpty &&
       expiresAt.millisecondsSinceEpoch > 0;
 
+  String get reference => _reference(_encode());
+
+  static String _reference(String encoded) =>
+      crypto.sha256.convert(utf8.encode(encoded)).toString();
+
   String _encode() => jsonEncode({
     'member': memberId,
     'id_token': idToken,
@@ -223,11 +230,23 @@ final class KakaoOwnerCredential {
 
 /// One directly authenticated account. This value has no publication authority.
 final class KakaoOwnerCandidate {
-  KakaoOwnerCandidate._(this.account, this.credential, this._isCurrent);
+  KakaoOwnerCandidate._(
+    this.account,
+    this.credential,
+    this._isCurrent,
+    this._selectionCurrent,
+    this._issuer,
+  );
 
   final LocalOwnerAccount account;
   final KakaoOwnerCredential credential;
   final Future<bool> Function() _isCurrent;
+  final bool Function() _selectionCurrent;
+  final DirectKakaoOwner _issuer;
+
+  // The DB is deliberately reopened under the exchange lease. The transition
+  // checks its file/settings separately after that reopen.
+  bool get selectionCurrent => _selectionCurrent();
 
   Future<bool> isCurrent() => _isCurrent();
 }
@@ -246,6 +265,7 @@ typedef _OwnerSettings = ({
   String epoch,
   String? username,
   String? member,
+  String? ownerRevision,
 });
 
 /// 실제 티켓. 구현 쪽만 들고 있고, 외부는 opaque 취급한다.
@@ -259,6 +279,7 @@ final class _DirectTicket extends ImportOwnerTicket {
     required this.sourcePath,
     required this.sourceDigest,
     required this.configRevision,
+    required this.ownerRevision,
     required this.issuedElapsedMs,
   });
 
@@ -269,6 +290,7 @@ final class _DirectTicket extends ImportOwnerTicket {
   final String sourcePath;
   final String sourceDigest;
   final int configRevision;
+  final String? ownerRevision;
   final int issuedElapsedMs;
 }
 
@@ -302,6 +324,77 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   static const prefsMemberIdKey = 'local_owner_kakao_member_id_v1';
 
   static const _acceptedKey = 'local_owner_kakao_accepted_v1';
+  static const _preparedKey = 'local_owner_kakao_change_v1:';
+  static const prefsOwnerRevisionKey = 'local_owner_change_revision_v1';
+
+  Future<String?> readAcceptedReference() async {
+    final raw = await _storage.read(key: _acceptedKey);
+    if (raw == null) return null;
+    KakaoOwnerCredential._decode(raw);
+    return KakaoOwnerCredential._reference(raw);
+  }
+
+  Future<T> withChangeCandidate<T>(
+    KakaoOwnerCandidate candidate,
+    Future<T> Function() action,
+  ) async {
+    if (_accepting ||
+        !identical(candidate._issuer, this) ||
+        !candidate.selectionCurrent) {
+      throw const LocalOwnerFailure(LocalOwnerFailureKind.scopeChanged);
+    }
+    _accepting = true;
+    try {
+      return await action();
+    } finally {
+      _accepting = false;
+    }
+  }
+
+  Future<void> prepareOwnerChange(
+    String operation,
+    KakaoOwnerCandidate candidate,
+  ) async {
+    final key = '$_preparedKey$operation';
+    final encoded = candidate.credential._encode();
+    await _storage.write(key: key, value: encoded);
+    await PrivateFiles.commitOwnerCredentials(appSecureStorageNamespace);
+    if (await _storage.read(key: key) != encoded) {
+      throw const FormatException('owner_change_credential');
+    }
+  }
+
+  Future<void> publishPreparedOwner({
+    required String operation,
+    required String member,
+    required String reference,
+  }) async {
+    if (await readAcceptedReference() != reference) {
+      final raw = await _storage.read(key: '$_preparedKey$operation');
+      final credential = KakaoOwnerCredential._decode(raw);
+      if (credential?.memberId != member ||
+          raw == null ||
+          KakaoOwnerCredential._reference(raw) != reference) {
+        throw const FormatException('owner_change_credential');
+      }
+      await _storage.write(key: _acceptedKey, value: raw);
+    }
+    await PrivateFiles.commitOwnerCredentials(appSecureStorageNamespace);
+    if (await readAcceptedReference() != reference) {
+      throw const FormatException('owner_change_credential');
+    }
+  }
+
+  Future<void> discardPreparedOwner(String operation) async {
+    await _storage.delete(key: '$_preparedKey$operation');
+    await PrivateFiles.commitOwnerCredentials(appSecureStorageNamespace);
+  }
+
+  static void invalidateOwnerConfirmations() {
+    _attempt++;
+    _verifySeq++;
+    _slot = null;
+  }
 
   static final DirectKakaoOwner instance = DirectKakaoOwner();
 
@@ -338,6 +431,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       epoch: prefs.getString(AppPrefsKeys.officialSessionEpoch) ?? '',
       username: prefs.getString(AppPrefsKeys.standaloneUsername),
       member: await currentKakaoId(),
+      ownerRevision: prefs.getString(prefsOwnerRevisionKey),
     );
   }
 
@@ -460,6 +554,8 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
           _oidcExpiry(token),
         ),
         scopeCurrent,
+        live,
+        this,
       );
     } on Exception catch (error) {
       if (!live()) throw stale;
@@ -531,9 +627,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         key: _acceptedKey,
         value: candidate.credential._encode(),
       );
-      _attempt++;
-      _verifySeq++;
-      _slot = null;
+      invalidateOwnerConfirmations();
       return true;
     } finally {
       _accepting = false;
@@ -585,6 +679,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       sourcePath: sourcePath,
       sourceDigest: digest,
       configRevision: configuration,
+      ownerRevision: prefs.getString(prefsOwnerRevisionKey),
       issuedElapsedMs: _nowMs(),
     );
     return _slot;
@@ -652,7 +747,8 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       reject = ImportTicketFailure.memberMismatch;
     } else if (slot.verificationRev != presented.verificationRev) {
       reject = ImportTicketFailure.staleTicket;
-    } else if (slot.configRevision != generation) {
+    } else if (slot.configRevision != generation ||
+        slot.ownerRevision != prefs.getString(prefsOwnerRevisionKey)) {
       reject = ImportTicketFailure.generationMismatch;
     } else if (_nowMs() - slot.issuedElapsedMs > maxTicketAge.inMilliseconds) {
       reject = ImportTicketFailure.expired;

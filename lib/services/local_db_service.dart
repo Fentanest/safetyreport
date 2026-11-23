@@ -1,6 +1,11 @@
 import 'file_storage.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_assessment.dart';
+import '../community/campaign/control/ownership.dart' show OwnershipBroker;
+import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
+import 'app_storage_scope.dart';
+import 'standalone_auth_service.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/report_sort.dart';
 import 'report_sort_store.dart';
 import 'law_values.dart';
@@ -61,6 +66,7 @@ import 'report_policy.dart';
 
 part 'local_statistics.dart';
 part 'official_account_change.dart';
+part 'local_owner/owner_change.dart';
 
 /// registry 현행 기관 표시(확인된 1:1 승계만). 스냅샷 미로드·미확정이면
 /// 원문으로 폴백한다 — PC `_apply_registry_agency_display` 와 같은 규칙.
@@ -267,12 +273,19 @@ class LocalDbService {
     }
   }
 
-  static Future<T> _withFileExclusive<T>(Future<T> Function() body) async {
+  static Future<T> _withFileExclusive<T>(
+    Future<T> Function() body, {
+    bool refuseIfBusy = false,
+  }) async {
+    if (refuseIfBusy && (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
+      throw const OwnerChangeRejected(OwnerChangeFailure.busy);
+    }
     if (Zone.current[_fileOpZoneKey] == true) return body();
     while (_fileOp != null) {
       await _fileOp!.future;
     }
     final op = Completer<void>();
+    if (refuseIfBusy) _fileOp = op;
     try {
       await _closeDb(hold: op);
       final path = await getDbPath();
@@ -280,6 +293,7 @@ class LocalDbService {
         path,
         () => runZoned(() async {
           try {
+            await LocalOwnerChange._recover(path);
             return await body();
           } finally {
             await closeDb();
@@ -366,6 +380,14 @@ class LocalDbService {
   @visibleForTesting
   static String? communityScopeRootForTest;
 
+  /// Both in-place owner recovery and file publication share the native
+  /// exchange lease, including when a dead engine hands over its lease.
+  static Future<void> recoverFileExchange(String path) =>
+      DatabaseStorage.withExchange(path, () async {
+        await LocalOwnerChange._recover(path);
+        await LocalDatabaseExchange.recover(path);
+      });
+
   static Future<Database> _open() async {
     final path = await getDbPath();
     DatabaseStorage.onDrain = (requested) async {
@@ -377,7 +399,7 @@ class LocalDbService {
     final ordinary = await _openOrdinary(path);
     if (ordinary != null) return ordinary;
     await DatabaseStorage.withExchange(path, () async {
-      await LocalDatabaseExchange.recover(path);
+      await recoverFileExchange(path);
       // 이전 버전 DB 는 제자리 변환 체인으로 올린다(2026-10-17 명세 2절): 16→17→18→19.
       // 16 미만은 [resetLegacyDatabase] 가 백업 뒤 비운다(2026-09-26 초기화 크롤링 릴리스 규칙 유지).
       // 업그레이드 단계는 시작 화면 하단·최적화 작업 로그에 남긴다(명세 3-4, 서버 record_migration_event 와 같은 자리).
@@ -412,8 +434,14 @@ class LocalDbService {
       // onUpgrade: _migrateLocalDatabase,
       onUpgrade: _refuseLegacyUpgrade,
     );
-    await _ensureEffectiveView(database);
-    return database;
+    try {
+      await LocalOwnerChange._requireNoMarker(database);
+      await _ensureEffectiveView(database);
+      return database;
+    } catch (_) {
+      await database.close();
+      rethrow;
+    }
   }
 
   /// 평상시 열기: 이미 지금 버전이고 끝나지 않은 교환 기록이 없으면 공유 연결 권한만으로 연다.
@@ -456,7 +484,8 @@ class LocalDbService {
         () async {
           if (!await File(path).exists() ||
               await File('$path.exchange.json').exists() ||
-              await File('$path.exchange.json.tmp').exists()) {
+              await File('$path.exchange.json.tmp').exists() ||
+              await LocalOwnerChange._hasJournal(path)) {
             return null;
           }
           final database = await openAppDatabase(
@@ -470,6 +499,7 @@ class LocalDbService {
               await database.close();
               return null;
             }
+            await LocalOwnerChange._requireNoMarker(database);
             await _ensureEffectiveView(database);
             return database;
           } catch (_) {
@@ -777,6 +807,7 @@ class LocalDbService {
     try {
       // 206을 거치지 않는 직접 확인(SharedPreferences에 둔 확인 번호).
       // 확인할 수 없으면 null(→ 거절). 206 세션 조회로 대체하지 않는다.
+      if (await LocalOwnerChange._hasJournal(await getDbPath())) await db;
       return await DirectKakaoOwner.instance.currentKakaoId();
     } catch (_) {
       return null;
@@ -5351,6 +5382,12 @@ class LocalDbService {
     if (!src.existsSync()) {
       throw Exception('휴대폰의 DB 파일을 찾지 못했어요: $dbPath');
     }
+    final source = await openAppDatabase(dbPath, readOnly: true, singleInstance: false);
+    try {
+      await LocalOwnerChange._requireNoMarker(source);
+    } finally {
+      await source.close();
+    }
     await copyDatabaseConsistent(dbPath, targetPath);
   }
 
@@ -5703,6 +5740,7 @@ class LocalDbService {
       if (version >= mobileMinSupportedSchema && version <= dbVersion) {
         // 다른 카카오 계정(또는 주인을 모르는) 백업은 복원하지 않는다(직전 DB 되돌리기도 이 경로) — 무엇이든 바꾸기 전에
         try {
+          await LocalOwnerChange._requireNoMarker(probe);
           final fileOwner = await _refuseForeignOwner(probe, 'sync_meta');
           // 직전 직접 확인의 일회용 티켓을 파일 잠금 안에서 검증·소모한다.
           await _claimImportTicket(

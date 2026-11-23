@@ -1,0 +1,622 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/kakao_owner.dart';
+
+const _a = testKakaoId;
+const _b = '910022';
+const _fixtureOfficial = 'fixture-official';
+const _bindingRevision = '0a07421a-4411-46b8-8441-cc6a78ca4120';
+
+class _FailingStorage extends FlutterSecureStorage {
+  String? rejectKey;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    if (key.startsWith(rejectKey ?? '\u0000')) {
+      throw const FileSystemException('fixture storage unavailable');
+    }
+    return super.write(key: key, value: value);
+  }
+}
+
+class _FailingPrefs extends InMemorySharedPreferencesStore {
+  _FailingPrefs.withData(super.data) : super.withData();
+  String? rejectKey;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) {
+    if (key == 'flutter.$rejectKey') return Future.value(false);
+    return super.setValue(valueType, key, value);
+  }
+}
+
+Future<void> _holdFile((String, SendPort, SendPort) args) async {
+  final (path, ready, done) = args;
+  final release = ReceivePort();
+  try {
+    await DatabaseStorage.withExchange(path, () async {
+      ready.send(release.sendPort);
+      await release.first;
+    });
+    done.send(true);
+  } on Exception {
+    ready.send(false);
+  } finally {
+    release.close();
+  }
+}
+
+Future<Map<String, List<Map<String, Object?>>>> _snapshot(Database db) async {
+  final names = await db.rawQuery(
+    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+  );
+  return {
+    for (final entry in names)
+      entry['name'] as String: await db.query(
+        entry['name'] as String,
+        where: entry['name'] == 'sync_meta' ? 'key <> ?' : null,
+        whereArgs: entry['name'] == 'sync_meta'
+            ? [LocalDbService.kakaoMemberMetaKey]
+            : null,
+      ),
+  };
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+
+  late Directory dir;
+  late CommunityStore store;
+  late String personalPath;
+  late DirectKakaoOwner local;
+  late _FailingStorage storage;
+  late _FailingPrefs preferences;
+  late String datasetKey;
+  late bool active;
+  late int bindingReads;
+  late String nextState;
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('owner-change-test-');
+    await databaseFactory.setDatabasesPath(dir.path);
+    final oldValues = <String, Object>{
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: _fixtureOfficial,
+      AppPrefsKeys.officialSessionEpoch: 'fixture-epoch',
+      'native_config_generation': 7,
+      DirectKakaoOwner.prefsMemberIdKey: _a,
+    };
+    SharedPreferences.setMockInitialValues(oldValues);
+    preferences = _FailingPrefs.withData({
+      for (final entry in oldValues.entries)
+        'flutter.${entry.key}': entry.value,
+    });
+    SharedPreferencesStorePlatform.instance = preferences;
+    FlutterSecureStorage.setMockInitialValues({
+      StandaloneAuthService.sessionStorageKey: const OfficialSession(
+        token: 'fixture',
+        username: _fixtureOfficial,
+        epoch: 'fixture-epoch',
+        cookies: {'JSESSIONID': 'fixture'},
+      ).encode(),
+    });
+    storage = _FailingStorage();
+    local = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(memberId: int.parse(_b)),
+      nativeAppKey: 'fixture-key',
+      storage: storage,
+    );
+    store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    personalPath = await LocalDbService.getDbPath();
+    final db = await LocalDbService.db;
+    await stampOwner(db, owner: _a);
+    await db.insert('reports', {
+      'ID': 'report',
+      '신고번호': 'fixture-report',
+      '신고명': '시험\n신고',
+      '별점': 4,
+      '별점사유': '',
+      '감시목록': 'Y',
+      '위도': 38.5,
+      '신고내용': null,
+      'category': 'traffic',
+    });
+    await db.insert('report_override', {
+      'ID': 'report',
+      'column_name': '신고명',
+      'value': '직접 수정',
+      'updated_at': 19,
+    });
+    await db.insert('report_detail_raw', {
+      'ID': 'report',
+      'raw_zlib': Uint8List.fromList([0, 3, 255, 128]),
+      'raw_sha256': 'fixture',
+      'raw_size': 4,
+      'fetched_at': 'fixture',
+      'source': 'fixture',
+    });
+    await LocalDbService.setMeta('watchlist', 'fixture-report');
+    await db.insert('sync_meta', {'key': 'null_fixture', 'value': null});
+    await db.insert('sync_meta', {'key': 'empty_fixture', 'value': ''});
+    datasetKey = datasetKeyForOfficialId(_fixtureOfficial);
+    active = true;
+    bindingReads = 0;
+    nextState = 'confirmed';
+  });
+
+  tearDown(() async {
+    LocalOwnerChange.afterCheckpoint = null;
+    await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(store.path);
+    await dir.delete(recursive: true);
+  });
+
+  Future<OwnerChangeAttempt> capture({String state = 'other'}) =>
+      LocalOwnerChange.capture(
+        datasetKey: datasetKey,
+        authenticatedMember: _a,
+        conflict: {
+          'protocol': 1,
+          'state': state,
+          'binding_revision': _bindingRevision,
+        },
+        current: () => active,
+        owner: local,
+      );
+
+  Future<OwnerChangeReview> review({
+    String member = _b,
+    OwnerBindingRecheck? recheck,
+    bool pinConnection = true,
+  }) async {
+    final attempt = await capture();
+    final candidate = await local.authenticateCandidate(
+      chooseMethod: (_) async => KakaoLoginMethod.account,
+      current: () => active,
+      databaseScope: pinConnection
+          ? LocalDbService.ownerConfirmationScope
+          : null,
+    );
+    return LocalOwnerChange.review(
+      attempt,
+      candidate: candidate!,
+      session: OwnerChangeSession(
+        kakaoMember: member,
+        isCurrent: () => active,
+        recheck:
+            recheck ??
+            ({required datasetKey, required expectedBindingRevision}) async {
+              expect(datasetKey, datasetKeyForOfficialId(_fixtureOfficial));
+              expect(expectedBindingRevision, _bindingRevision);
+              bindingReads++;
+              return {'protocol': 1, 'state': nextState};
+            },
+      ),
+    );
+  }
+
+  Matcher rejects(OwnerChangeFailure reason) => throwsA(
+    isA<OwnerChangeRejected>().having((e) => e.failure, 'failure', reason),
+  );
+
+  Future<String?> fileOwner(String path) async {
+    final db = await openAppDatabaseForTest(path);
+    try {
+      return (await db.query(
+            'sync_meta',
+            where: 'key=?',
+            whereArgs: [LocalDbService.kakaoMemberMetaKey],
+          )).single['value']
+          as String?;
+    } finally {
+      await db.close();
+    }
+  }
+
+  test(
+    'old direct-sync DB changes only the owner, and backup owners stay separate',
+    () async {
+      final original = '${dir.path}/before.db';
+      await LocalDbService.exportBackup(original);
+      final before = await _snapshot(await LocalDbService.db);
+      final privateHistory = await _snapshot(store.db);
+      final reviewed = await review();
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(await local.currentKakaoId(), _a);
+      expect(await _snapshot(await LocalDbService.db), before);
+      expect(bindingReads, 1);
+      await LocalOwnerChange.commit(reviewed);
+      expect(bindingReads, 2);
+      expect(await LocalDbService.dbOwner(), _b);
+      expect(await local.currentKakaoId(), _b);
+      expect(await _snapshot(await LocalDbService.db), before);
+      expect(await _snapshot(store.db), privateHistory);
+      expect(await fileOwner(original), _a);
+      final newer = '${dir.path}/after.db';
+      await LocalDbService.exportBackup(newer);
+      expect(await fileOwner(newer), _b);
+      await expectLater(
+        restoreFreshDb(original, _b),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      final current = LocalDbService.currentKakaoId;
+      LocalDbService.currentKakaoId = () async => _a;
+      try {
+        await expectLater(
+          restoreFreshDb(newer, _a),
+          throwsA(isA<ForeignDatabaseException>()),
+        );
+      } finally {
+        LocalDbService.currentKakaoId = current;
+      }
+      await restoreFreshDb(newer, _b);
+      final restored = await _snapshot(await LocalDbService.db);
+      // Restore rebuilds its derived projection. The in-place change above
+      // is compared against every table.
+      for (final table in ['reports', 'report_detail_raw', 'report_override']) {
+        expect(restored[table], before[table]);
+      }
+      expect(await LocalDbService.getMeta('watchlist'), 'fixture-report');
+      expect(await LocalDbService.dbOwner(), _b);
+    },
+  );
+
+  test('the old backup restores for the original owner', () async {
+    final backup = '${dir.path}/a.db';
+    await LocalDbService.exportBackup(backup);
+    await restoreFreshDb(backup, _a);
+    expect(await LocalDbService.dbOwner(), _a);
+    expect(await LocalDbService.getMeta('watchlist'), 'fixture-report');
+  });
+
+  test('an unprovable recovery preserves the file and credentials', () async {
+    final reviewed = await review();
+    LocalOwnerChange.afterCheckpoint = (point) async {
+      if (point == OwnerChangeCheckpoint.sqlCommitted) {
+        throw const FileSystemException('fixture cut');
+      }
+    };
+    await expectLater(
+      LocalOwnerChange.commit(reviewed),
+      throwsA(isA<FileSystemException>()),
+    );
+    LocalOwnerChange.afterCheckpoint = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('native_config_generation', 8);
+    await expectLater(
+      LocalDbService.dbOwner(),
+      rejects(OwnerChangeFailure.scopeChanged),
+    );
+    expect(await fileOwner(personalPath), _b);
+    expect(await local.currentKakaoId(), _a);
+    expect(File('$personalPath.owner-change.json').existsSync(), isTrue);
+    await prefs.setInt('native_config_generation', 7);
+    expect(await LocalDbService.dbOwner(), _b);
+    expect(await local.currentKakaoId(), _b);
+  });
+
+  test(
+    'an interrupted official change and unreadable sharing evidence refuse entry',
+    () async {
+      final db = await LocalDbService.db;
+      await db.insert('sync_meta', {
+        'key': LocalDbService.officialChangePendingKey,
+        'value': 'fixture',
+      });
+      await expectLater(capture(), rejects(OwnerChangeFailure.scopeChanged));
+      await db.delete(
+        'sync_meta',
+        where: 'key=?',
+        whereArgs: [LocalDbService.officialChangePendingKey],
+      );
+      await store.db.execute('DROP TABLE outbox');
+      await expectLater(capture(), rejects(OwnerChangeFailure.unavailable));
+      expect(await LocalDbService.dbOwner(), _a);
+    },
+  );
+
+  for (final point in OwnerChangeCheckpoint.values) {
+    test('reopen recovers interruption at ${point.name}', () async {
+      final before = await _snapshot(await LocalDbService.db);
+      final reviewed = await review();
+      LocalOwnerChange.afterCheckpoint = (checkpoint) async {
+        if (checkpoint == point) throw const FileSystemException('fixture cut');
+      };
+      await expectLater(
+        LocalOwnerChange.commit(reviewed),
+        throwsA(isA<FileSystemException>()),
+      );
+      LocalOwnerChange.afterCheckpoint = null;
+      await LocalDbService.closeDb();
+      final expected = point.index < OwnerChangeCheckpoint.sqlCommitted.index
+          ? _a
+          : _b;
+      for (var reopen = 0; reopen < 2; reopen++) {
+        expect(await LocalDbService.dbOwner(), expected);
+        expect(await local.currentKakaoId(), expected);
+        expect(await _snapshot(await LocalDbService.db), before);
+        await LocalDbService.closeDb();
+      }
+      expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+    });
+  }
+
+  for (final key in [
+    'local_owner_kakao_change_v1:',
+    'local_owner_kakao_accepted_v1',
+  ]) {
+    test(
+      'secure write failure recovers the authoritative SQLite side',
+      () async {
+        final reviewed = await review();
+        storage.rejectKey = key;
+        await expectLater(
+          LocalOwnerChange.commit(reviewed),
+          throwsA(isA<FileSystemException>()),
+        );
+        storage.rejectKey = null;
+        expect(await LocalDbService.dbOwner(), key.endsWith(':') ? _a : _b);
+        expect(await local.currentKakaoId(), await LocalDbService.dbOwner());
+      },
+    );
+  }
+
+  for (final key in [
+    DirectKakaoOwner.prefsMemberIdKey,
+    DirectKakaoOwner.prefsOwnerRevisionKey,
+  ]) {
+    test(
+      'preference write failure retains recovery for the committed owner',
+      () async {
+        final reviewed = await review();
+        preferences.rejectKey = key;
+        await expectLater(
+          LocalOwnerChange.commit(reviewed),
+          rejects(OwnerChangeFailure.unavailable),
+        );
+        expect(File('$personalPath.owner-change.json').existsSync(), isTrue);
+        preferences.rejectKey = null;
+        await LocalDbService.closeDb();
+        expect(await LocalDbService.dbOwner(), _b);
+        expect(await local.currentKakaoId(), _b);
+      },
+    );
+  }
+
+  test(
+    'the final remote read must confirm the same revision before writes',
+    () async {
+      final reviewed = await review();
+      nextState = 'binding_changed';
+      await expectLater(
+        LocalOwnerChange.commit(reviewed),
+        rejects(OwnerChangeFailure.bindingChanged),
+      );
+      expect(bindingReads, 2);
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+    },
+  );
+
+  test('wrong account and absent conflict never open the operation', () async {
+    await expectLater(
+      capture(state: 'mine'),
+      rejects(OwnerChangeFailure.bindingChanged),
+    );
+    await expectLater(
+      review(member: _a),
+      rejects(OwnerChangeFailure.wrongAccount),
+    );
+    expect(bindingReads, 0);
+    expect(await LocalDbService.dbOwner(), _a);
+  });
+
+  test('active sync and an occupied file lease prevent changes', () async {
+    final reviewed = await review(pinConnection: false);
+    final inside = Completer<void>(), finish = Completer<void>();
+    final running = SyncOperationAdmission.runPersonal(
+      () async {
+        inside.complete();
+        await finish.future;
+        return true;
+      },
+      false,
+      openStore: () async => store,
+    );
+    await inside.future;
+    await expectLater(
+      LocalOwnerChange.commit(reviewed),
+      rejects(OwnerChangeFailure.busy),
+    );
+    finish.complete();
+    expect(await running, isTrue);
+
+    await LocalDbService.closeDb();
+    final ports = ReceivePort();
+    final done = ReceivePort();
+    final other = await Isolate.spawn(_holdFile, (
+      personalPath,
+      ports.sendPort,
+      done.sendPort,
+    ));
+    try {
+      final release = await ports.first.timeout(const Duration(seconds: 10));
+      expect(release, isA<SendPort>());
+      try {
+        await expectLater(
+          LocalOwnerChange.commit(reviewed),
+          rejects(OwnerChangeFailure.busy),
+        );
+      } finally {
+        (release as SendPort).send(true);
+      }
+      await done.first;
+    } finally {
+      ports.close();
+      done.close();
+      other.kill();
+    }
+    expect(await LocalDbService.dbOwner(), _a);
+  });
+
+  test(
+    'an active backup or restore blocks before a second server read',
+    () async {
+      final reviewed = await review();
+      await LocalDbService.withFileExclusiveForTest(() async {
+        await expectLater(
+          LocalOwnerChange.commit(reviewed),
+          rejects(OwnerChangeFailure.busy),
+        );
+      });
+      expect(bindingReads, 1);
+      expect(await LocalDbService.dbOwner(), _a);
+    },
+  );
+
+  test('configuration and dataset changes invalidate a review', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final configReview = await review();
+    await prefs.setInt('native_config_generation', 8);
+    await expectLater(
+      LocalOwnerChange.commit(configReview),
+      rejects(OwnerChangeFailure.scopeChanged),
+    );
+    await prefs.setInt('native_config_generation', 7);
+    final datasetReview = await review();
+    await store.setMeta('local_dataset_id', 'fixture-new-dataset');
+    await expectLater(
+      LocalOwnerChange.commit(datasetReview),
+      rejects(OwnerChangeFailure.scopeChanged),
+    );
+    expect(await LocalDbService.dbOwner(), _a);
+  });
+
+  test(
+    'consent and withdrawal block, a selected button and failed request do not',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+      await store.db.insert('upload_runs', {
+        'run_id': 'fixture-run',
+        'trigger': 'test',
+        'started_at': 'fixture',
+        'result': 'auth_required',
+      });
+      final reviewed = await review();
+      await store.setMeta('revoke_pending', '{}');
+      await expectLater(
+        LocalOwnerChange.commit(reviewed),
+        rejects(OwnerChangeFailure.sharingHistory),
+      );
+      await store.db.delete(
+        'meta',
+        where: 'key=?',
+        whereArgs: ['revoke_pending'],
+      );
+      await prefs.setBool(AppPrefsKeys.sharingHadValidConsent, true);
+      await expectLater(capture(), rejects(OwnerChangeFailure.sharingHistory));
+      await prefs.remove(AppPrefsKeys.sharingHadValidConsent);
+      await prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true);
+      await expectLater(capture(), rejects(OwnerChangeFailure.scopeChanged));
+      expect(await LocalDbService.dbOwner(), _a);
+    },
+  );
+
+  test(
+    'backup recovers the committed marker before copying the data',
+    () async {
+      final reviewed = await review();
+      LocalOwnerChange.afterCheckpoint = (point) async {
+        if (point == OwnerChangeCheckpoint.sqlCommitted) {
+          throw const FileSystemException('fixture cut');
+        }
+      };
+      await expectLater(
+        LocalOwnerChange.commit(reviewed),
+        throwsA(isA<FileSystemException>()),
+      );
+      LocalOwnerChange.afterCheckpoint = null;
+      final backup = '${dir.path}/recovered.db';
+      await LocalDbService.exportBackup(backup);
+      expect(await fileOwner(backup), _b);
+      expect(await local.currentKakaoId(), _b);
+      final db = await openAppDatabaseForTest(backup);
+      try {
+        expect(
+          (await db.query('sync_meta')).any(
+            (row) => (row['key'] as String).startsWith('local_owner_change_'),
+          ),
+          isFalse,
+        );
+      } finally {
+        await db.close();
+      }
+    },
+  );
+
+  test(
+    'duplicate confirmation, then screen exit, leave the original owner intact',
+    () async {
+      final entered = Completer<void>(), release = Completer<void>();
+      final reviewed = await review(
+        recheck:
+            ({required datasetKey, required expectedBindingRevision}) async {
+              if (++bindingReads == 2) {
+                entered.complete();
+                await release.future;
+              }
+              return {'protocol': 1, 'state': 'confirmed'};
+            },
+      );
+      final first = LocalOwnerChange.commit(reviewed);
+      await entered.future;
+      await expectLater(
+        LocalOwnerChange.commit(reviewed),
+        rejects(OwnerChangeFailure.busy),
+      );
+      active = false;
+      final failed = expectLater(
+        first,
+        rejects(OwnerChangeFailure.scopeChanged),
+      );
+      release.complete();
+      await failed;
+      expect(bindingReads, 2);
+      expect(await LocalDbService.dbOwner(), _a);
+    },
+  );
+}
+
+Future<Database> openAppDatabaseForTest(String path) => databaseFactory
+    .openDatabase(path, options: OpenDatabaseOptions(readOnly: true));

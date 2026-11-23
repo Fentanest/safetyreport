@@ -357,3 +357,85 @@ final class SharedScopeReader {
     );
   }
 }
+
+/// Read the dataset and work generation in the same snapshot that establishes
+/// whether a phone can change its local owner without inheriting shared work.
+Future<({String? dataset, String? incarnation, String? generation})>
+requirePrivateOwnerChangeScope(
+  CommunityStore store,
+  DatabaseExecutor db, {
+  String? ownLease,
+}) async {
+  for (final key in [
+    'sharing_capture_origin_v1',
+    'revoke_pending',
+    sharedScopeChangeRecordKey,
+  ]) {
+    if (await store.meta(key, db) != null) {
+      throw const AuthFenceWait('owner_change_shared_history');
+    }
+  }
+  final collection = await db.query(
+    'meta',
+    columns: ['key'],
+    where: 'key LIKE ?',
+    whereArgs: ['share_full_sync:v1:%'],
+    limit: 1,
+  );
+  if (collection.isNotEmpty) {
+    throw const AuthFenceWait('owner_change_shared_history');
+  }
+  final context = await db.query('context');
+  if (context.length > 1 ||
+      context.any((row) =>
+          row['id'] != 1 ||
+          row['state'] != 'inactive' ||
+          [
+            'dataset_key', 'connection_id', 'consent_grant_id',
+            'contributor_fingerprint', 'writer_epoch',
+          ].any((column) => row[column] != null))) {
+    throw const AuthFenceWait('owner_change_shared_history');
+  }
+  final schema = await db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'");
+  final tables = schema.map((row) => row['name']).toSet();
+  if (!tables.containsAll({
+    'meta', 'context', 'source_journal', 'outbox', 'server_completed',
+    'schedule_runs', 'upload_runs', 'leases', 'rebuild_jobs',
+  })) {
+    throw const AuthFenceWait('owner_change_unreadable');
+  }
+  for (final table in [
+    'source_journal', 'outbox', 'server_completed', 'schedule_runs',
+    'v3_source_cursor', 'v3_source_queue', 'v3_client_state',
+    'legacy_outbox_handoff', 'legacy_outbox_handoff_items', 'legacy_outbox_history',
+    'legacy_outbox_disposition', 'legacy_outbox_resolution',
+    'auth_transition_preparation',
+  ]) {
+    if (tables.contains(table) && (await db.query(table, limit: 1)).isNotEmpty) {
+      throw const AuthFenceWait('owner_change_shared_history');
+    }
+  }
+  if ((await db.query('upload_runs',
+          columns: ['run_id'],
+          where: "result IN ('running','success','partial')",
+          limit: 1)).isNotEmpty ||
+      (await db.query('rebuild_jobs',
+          columns: ['run_id'],
+          where: "state NOT IN ('completed','completed_with_gaps','abandoned')",
+          limit: 1)).isNotEmpty) {
+    throw const AuthFenceWait('owner_change_busy');
+  }
+  final leases = await db.query(
+    'leases',
+    where: 'until > ?',
+    whereArgs: [isoUtc(DateTime.now())],
+  );
+  if (leases.any((row) => row['name'] != 'personal_sync' || row['owner'] != ownLease)) {
+    throw const AuthFenceWait('owner_change_busy');
+  }
+  return (
+    dataset: await store.meta('local_dataset_id', db),
+    incarnation: await store.meta('db_incarnation', db),
+    generation: await store.meta('work_generation', db),
+  );
+}

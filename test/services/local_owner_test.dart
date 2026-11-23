@@ -14,6 +14,7 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart' as kakao;
 
 class _FakeBackend implements DirectKakaoBackend {
@@ -444,6 +445,15 @@ void main() {
   });
 
   group('LocalDbService default provider (206-free)', () {
+    late Directory databaseDirectory;
+    setUp(() async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      databaseDirectory = await Directory.systemTemp.createTemp('owner-reader-');
+      await databaseFactory.setDatabasesPath(databaseDirectory.path);
+    });
+    tearDown(() => databaseDirectory.delete(recursive: true));
+
     test('no stored id → null without any HTTP', () async {
       await DirectKakaoOwner.instance.forgetForTest();
       await _NoHttp.run(() async {

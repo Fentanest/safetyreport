@@ -64,7 +64,11 @@ class MainActivity : FlutterFragmentActivity() {
         private const val SECURE_STORAGE_KEY_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_"
         private const val ESP_KEYSET_PREFIX = "__androidx_security_crypto_encrypted_prefs_"
         // v9 가 알고리즘 변경 때 같은 파일에 적을 수 있는 메타 키(자료 아님) — 남은 ESP 항목으로 세지 않는다.
-        private val SECURE_STORAGE_META_KEYS = setOf("FlutterSecureSAlgorithmKey", "FlutterSecureSAlgorithmStorage")
+        private val SECURE_STORAGE_META_KEYS = setOf(
+            "FlutterSecureSAlgorithmKey",
+            "FlutterSecureSAlgorithmStorage",
+            com.fentanest.app_file_storage.OwnerCredentialDurability.pendingKey,
+        )
         private const val COMMUNITY_AUTH_CHANNEL = "com.fentanest.mysafetyreport/community_auth"
         private const val COMMUNITY_AUTH_SCHEME = "com.fentanest.mysafetyreport"
         private const val COMMUNITY_AUTH_HOST = "auth"

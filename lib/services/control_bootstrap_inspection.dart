@@ -1513,6 +1513,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         final name = e.path.split(sep).last;
         if (name == '$base.exchange.json' ||
             name == '$base.exchange.json.tmp' ||
+            name == '$base.owner-change.json' ||
+            name == '$base.owner-change.json.tmp' ||
             name.startsWith('$base.exchange-good-') ||
             name.startsWith('$base.exchange-recovery')) {
           count++;

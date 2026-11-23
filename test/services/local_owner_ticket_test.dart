@@ -268,6 +268,30 @@ void main() {
       );
     });
 
+    test(
+      'a durable owner revision invalidates an old ticket for the same member',
+      () async {
+        final path = await sourceFile('owner-revision.db', 'x');
+        final ticket = await minted('owner-revision.db');
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          DirectKakaoOwner.prefsOwnerRevisionKey,
+          'changed',
+        );
+        await expectCode(
+          () => DirectKakaoOwner.instance.claimImportTicket(
+            ticket: ticket,
+            purpose: ImportPurpose.serverImport,
+            entryPath: path,
+            stagedDbPath: path,
+            fileOwner: '910001',
+            currentMemberId: '910001',
+          ),
+          ImportTicketFailure.generationMismatch,
+        );
+      },
+    );
+
     test('expired ticket is rejected', () async {
       final path = await sourceFile('e.db', 'x');
       var nowMs = DateTime.now().millisecondsSinceEpoch;
