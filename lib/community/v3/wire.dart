@@ -48,9 +48,45 @@ Uint8List p1363FromDer(List<int> der) {
   return Uint8List.fromList(out);
 }
 
-/// M1c: campaign 실행은 purpose=campaign + campaign_generation +
-/// manifest_version을 함께 싣는다(계약: generation이 있으면 run_id·manifest_version
-/// 동반). 일반 업로드는 기본값 그대로 purpose=upload·둘 다 null이다.
+final class InvalidV3UploadTrigger extends FormatException {
+  const InvalidV3UploadTrigger() : super(code);
+  static const code = 'upload_trigger_invalid';
+}
+
+/// Internal wake reasons that older apps could sign, but the server has never
+/// accepted as an envelope trigger.
+String? v3InternalWakeTrigger(Object? reason) {
+  if (reason == 'fine_estimate_resend') return 'recovery';
+  if (reason is String &&
+      reason.startsWith('rebuild:') &&
+      reason.length > 'rebuild:'.length) {
+    return 'rebuild';
+  }
+  return null;
+}
+
+const _uploadTriggers = {
+  'realtime',
+  'manual',
+  'midnight',
+  'recovery',
+  'rebuild',
+  'reshare',
+  'raw_backfill',
+};
+
+String v3WireUploadTrigger(String reason) =>
+    v3InternalWakeTrigger(reason) ??
+    (_uploadTriggers.contains(reason)
+        ? reason
+        : throw const InvalidV3UploadTrigger());
+
+void requireV3WireUploadTrigger(Object? trigger) {
+  if (!_uploadTriggers.contains(trigger)) throw const InvalidV3UploadTrigger();
+}
+
+/// Campaign envelopes include the generation and manifest. Normal uploads use
+/// purpose=upload and leave both fields null.
 Map<String, Object?> v3Envelope({
   required IssuedUploadSession session,
   required List<Map<String, Object?>> events,
@@ -77,7 +113,7 @@ Map<String, Object?> v3Envelope({
   'source_mode': 'standalone',
   'client_version': version,
   'parser_version': 'mobile-v3-1',
-  'trigger': trigger,
+  'trigger': v3WireUploadTrigger(trigger),
   'run_id': runId,
   'events': [
     for (final e in events)

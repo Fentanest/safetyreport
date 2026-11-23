@@ -210,7 +210,7 @@ void main() {
   Future<void> denied(String code) async {
     final rawBefore=await (await LocalDbService.db).query('report_detail_raw');
     await expectLater(runtime.uploadWithProductAuthority(
-      (await store.activeContext())!,'test','test',ownsLease:() async=>true,
+      (await store.activeContext())!,'test','realtime',ownsLease:() async=>true,
       leaseOwner:'upload-owner',fixedRunId:snapshot.runId,fixedRunScope:snapshot),
       throwsA(isA<V3Failure>().having((e)=>e.code,'code',code)));
     expect(server.sent,isEmpty);

@@ -287,7 +287,7 @@ void main() {
                 ).run(
                   inputs: [wire.input('held')],
                   version: '2.7.6',
-                  trigger: 'sync',
+                  trigger: 'realtime',
                   datasetKey: 'a' * 64,
                 ),
                 throwsA(isA<TimeoutException>()),
@@ -374,7 +374,7 @@ void main() {
           ).run(
             inputs: [wire.input('source')],
             version: '2.7.5',
-            trigger: 'sync',
+            trigger: 'realtime',
             datasetKey: 'a' * 64,
           );
         },

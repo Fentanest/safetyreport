@@ -451,6 +451,7 @@ class RuntimeDiagnostics {
     'gate_not_fresh',
     'writer_epoch_missing',
     'fresh_status_required',
+    'upload_trigger_invalid',
     'context_mismatch',
     'capability_unavailable',
     'normal_admission_busy',

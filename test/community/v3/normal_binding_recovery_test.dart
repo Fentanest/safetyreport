@@ -189,7 +189,7 @@ void main() {
         worker().run(
           inputs: [fixture.input()],
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
           datasetKey: 'a' * 64,
           binding: oldBinding,
         ),
@@ -232,7 +232,7 @@ void main() {
       worker().run(
         inputs: [fixture.input()],
         version: '2.7.5',
-        trigger: 'sync',
+        trigger: 'realtime',
         datasetKey: 'a' * 64,
         binding: oldBinding,
       ),
@@ -362,7 +362,7 @@ void main() {
       ).run(
         inputs: [fresh],
         version: '2.7.6',
-        trigger: 'sync',
+        trigger: 'realtime',
         datasetKey: 'a' * 64,
         binding: nextBinding,
       );

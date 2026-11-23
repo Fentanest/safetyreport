@@ -24,7 +24,7 @@ void main() {
         sequence: 1,
         runId: '11111111-1111-4111-8111-111111111111',
         version: '2.7.6',
-        trigger: 'sync',
+        trigger: 'realtime',
       );
   Map<String, Object?> changedRaw(Map<String, Object?> changes) {
     final e = fixture.input();

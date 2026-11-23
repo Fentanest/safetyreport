@@ -566,7 +566,7 @@ void main() {
         final result = await uploader.run(
           inputs: [raw('source1')],
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           binding: binding,
           observations: [
@@ -673,7 +673,7 @@ void main() {
         final partial = await uploader().run(
           inputs: [raw('source1'), normal],
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           binding: binding,
           observations: items,
@@ -707,7 +707,7 @@ void main() {
         final selected = await uploader().run(
           inputs: [raw('source1')],
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           binding: binding,
           observations: items
@@ -766,7 +766,7 @@ void main() {
       final result = await runtime.uploadWithProductAuthority(
         (await f.store.activeContext())!,
         'test',
-        'test',
+        'realtime',
         ownsLease: () async => true,
         leaseOwner: 'upload-run',
         fixedRunScope: snapshot,

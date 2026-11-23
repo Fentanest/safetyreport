@@ -132,7 +132,7 @@ void main() {
       await expectLater(
         worker(lost, recovering: false).run(
           inputs: [fixture.input(source)], version: '2.7.6',
-          trigger: 'sync', datasetKey: 'a' * 64,
+          trigger: 'realtime', datasetKey: 'a' * 64,
         ),
         throwsA(isA<TimeoutException>()),
       );
@@ -142,7 +142,7 @@ void main() {
 
     final api = RejectExpiredSessions({oldSession})..receiptState = 'published';
     final result = await worker(api, recovering: true).run(
-      inputs: const [], version: '2.7.6', trigger: 'sync', datasetKey: 'a' * 64,
+      inputs: const [], version: '2.7.6', trigger: 'realtime', datasetKey: 'a' * 64,
     );
     expect(result['sent'], 2);
     expect(result['acked'], 2);
@@ -178,7 +178,7 @@ void main() {
     );
     await expectLater(
       worker.run(inputs: [fixture.input('still-expired')], version: '2.7.6',
-          trigger: 'sync', datasetKey: 'a' * 64),
+          trigger: 'realtime', datasetKey: 'a' * 64),
       throwsA(isA<V3Failure>().having((e) => e.code, 'code', 'upload_session_expired')),
     );
     expect(api.attempts, hasLength(2));

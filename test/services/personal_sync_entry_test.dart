@@ -776,7 +776,7 @@ void main() {
                 inputs: drain.inputs,
                 observations: drain.observations,
                 version: '2.7.6',
-                trigger: 'sync',
+                trigger: 'realtime',
                 datasetKey: scope.datasetKey,
                 accountId: scope.ownerId,
                 binding: {

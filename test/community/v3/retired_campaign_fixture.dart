@@ -70,7 +70,7 @@ class RetiredCampaignFixture {
           sequence: 1 + i,
           runId: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
           version: '2.7.5',
-          trigger: 'legacy',
+          trigger: 'recovery',
           purpose: 'campaign',
           campaignGeneration: 2,
           manifestVersion: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
@@ -188,7 +188,7 @@ class RetiredCampaignFixture {
       worker(retired: true).run(
         inputs: [f.input('legacy-source')],
         version: '2.7.6',
-        trigger: 'legacy',
+        trigger: 'recovery',
         datasetKey: 'a' * 64,
         purpose: 'campaign',
         campaignGeneration: 2,
@@ -243,7 +243,7 @@ class RetiredCampaignFixture {
     await worker().run(
       inputs: [f.input(sameSource ? 'legacy-source' : 'healthy-normal')],
       version: '2.7.6',
-      trigger: 'sync',
+      trigger: 'realtime',
       datasetKey: currentIssued.scope.fields['dataset_key'] as String,
     );
   }

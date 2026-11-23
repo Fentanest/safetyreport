@@ -192,7 +192,7 @@ void main() {
         inputs: inputs,
         observations: observations,
         version: '2.7.6',
-        trigger: 'sync',
+        trigger: 'realtime',
         datasetKey: 'a' * 64,
         binding: evidence.binding,
       );

@@ -142,7 +142,7 @@ void main() {
           .run(
             inputs: [wire.input(f.id(2))],
             version: '2.7.5',
-            trigger: 'sync',
+            trigger: 'realtime',
             datasetKey: f.scope.datasetKey,
             binding: {
               for (final k in [

@@ -16,7 +16,7 @@ void main() {
       sequence: 1,
       runId: 'original-run',
       version: '2.7.6',
-      trigger: 'sync',
+      trigger: 'realtime',
     ),
     'signature': 'original-p1363-text',
   };

@@ -95,7 +95,7 @@ void main() {
       await worker(historical: ignored).run(
         inputs: [fixture.input('normal')],
         version: '2.7.5',
-        trigger: 'sync',
+        trigger: 'realtime',
         datasetKey: 'a' * 64,
       );
       final event =
@@ -124,7 +124,7 @@ void main() {
         worker().run(
           inputs: [fixture.input('retired')],
           version: '2.7.5',
-          trigger: 'legacy',
+          trigger: 'recovery',
           datasetKey: 'a' * 64,
           purpose: 'campaign',
           campaignGeneration: 1,
@@ -162,7 +162,7 @@ void main() {
           sequence: 1,
           runId: '11111111-1111-4111-8111-111111111111',
           version: '2.7.5',
-          trigger: 'legacy',
+          trigger: 'recovery',
           purpose: 'campaign',
           campaignGeneration: 1,
           manifestVersion: '77777777-7777-4777-8777-777777777777',
@@ -173,7 +173,7 @@ void main() {
       await worker().run(
         inputs: [fixture.input('normal')],
         version: '2.7.5',
-        trigger: 'sync',
+        trigger: 'realtime',
         datasetKey: 'a' * 64,
       );
       expect(await state.read('batch:${legacyEvent['event_id']}'), signed.body);
@@ -206,7 +206,7 @@ void main() {
               sequence: 1,
               runId: 'original-run',
               version: '2.7.5',
-              trigger: 'legacy',
+              trigger: 'recovery',
               purpose: 'campaign',
               campaignGeneration: 1,
               manifestVersion: '77777777-7777-4777-8777-777777777777',
@@ -242,7 +242,7 @@ void main() {
             inputs: [input],
             binding: binding,
             version: '2.7.6',
-            trigger: 'sync',
+            trigger: 'realtime',
             datasetKey: 'a' * 64,
           );
           expect(api.sent, hasLength(1));
@@ -288,7 +288,7 @@ void main() {
               sequence: 1,
               runId: 'original',
               version: '2.7.5',
-              trigger: 'sync',
+              trigger: 'realtime',
               purpose: purpose,
               campaignGeneration: purpose == 'campaign' ? 1 : null,
               manifestVersion: purpose == 'campaign'
@@ -322,7 +322,7 @@ void main() {
         inputs: [input],
         binding: binding,
         version: '2.7.6',
-        trigger: 'sync',
+        trigger: 'realtime',
         datasetKey: 'a' * 64,
       );
       expect(view.changed, true);

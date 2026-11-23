@@ -198,7 +198,7 @@ void main() {
           observations: drain.observations,
           accountId: owner,
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
           datasetKey: ctx['dataset_key'] as String,
           binding: {
             for (final k in [

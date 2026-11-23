@@ -432,7 +432,7 @@ void main() {
           sequence: 1,
           runId: 'original-run',
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
         ),
         (_) async {
           signCalls++;
@@ -542,7 +542,7 @@ void main() {
           sequence: 1,
           runId: 'old-run',
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
         ),
         (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       );
@@ -558,7 +558,7 @@ void main() {
           sequence: 2,
           runId: 'new-run',
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
         ),
         (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       );
@@ -601,7 +601,7 @@ void main() {
           sequence: 1,
           runId: 'old',
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
         ),
         (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       );
@@ -617,7 +617,7 @@ void main() {
           sequence: 2,
           runId: 'new',
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
         ),
         (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       );
@@ -836,7 +836,7 @@ void main() {
           observations: [observation],
           binding: binding,
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           accountId: owner,
         ),
@@ -857,7 +857,7 @@ void main() {
         observations: [observation],
         binding: binding,
         version: 'test',
-        trigger: 'test',
+        trigger: 'realtime',
         datasetKey: dataset,
         accountId: owner,
       );
@@ -888,7 +888,7 @@ void main() {
         observations: [observation],
         binding: binding,
         version: 'test',
-        trigger: 'test',
+        trigger: 'realtime',
         datasetKey: dataset,
         accountId: owner,
       );
@@ -1338,7 +1338,7 @@ void main() {
       observations: observations,
       binding: binding,
       version: 'test',
-      trigger: 'test',
+      trigger: 'realtime',
       datasetKey: dataset,
       accountId: owner,
     );
@@ -1362,7 +1362,7 @@ void main() {
       observations: observations,
       binding: binding,
       version: 'test',
-      trigger: 'test',
+      trigger: 'realtime',
       datasetKey: dataset,
       accountId: owner,
     );
@@ -1427,7 +1427,7 @@ void main() {
         observations: await queuedObservations(),
         binding: binding,
         version: 'test',
-        trigger: 'test',
+        trigger: 'realtime',
         datasetKey: dataset,
         accountId: owner,
       );
@@ -1484,7 +1484,7 @@ void main() {
           observations: await queuedObservations(),
           binding: binding,
           version: 'test',
-          trigger: 'test',
+          trigger: 'realtime',
           datasetKey: dataset,
           accountId: owner,
         );
@@ -1511,7 +1511,7 @@ void main() {
       observations: await queuedObservations(),
       binding: binding,
       version: 'test',
-      trigger: 'test',
+      trigger: 'realtime',
       datasetKey: dataset,
       accountId: owner,
     );
@@ -1535,7 +1535,7 @@ void main() {
         observations: await queuedObservations(),
         binding: binding,
         version: 'test',
-        trigger: 'test',
+        trigger: 'realtime',
         datasetKey: dataset,
         accountId: owner,
       ),

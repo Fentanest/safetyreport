@@ -67,7 +67,7 @@ void main() {
           sequence: 1,
           runId: 'original',
           version: '2.7.6',
-          trigger: 'sync',
+          trigger: 'realtime',
         ),
         (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       )).body;

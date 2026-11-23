@@ -570,6 +570,7 @@ class V3Upload {
         revisionOverrides != null) {
       throw const V3Failure('feature_retired', retryable: false);
     }
+    final wireTrigger = v3WireUploadTrigger(trigger);
     try {
       for (var renewal = 0; ; renewal++) {
         var envelopeRenewalExhausted = false;
@@ -577,7 +578,7 @@ class V3Upload {
           return await _run(
             inputs: inputs,
             version: version,
-            trigger: trigger,
+            trigger: wireTrigger,
             datasetKey: datasetKey,
             binding: binding,
             purpose: purpose,
@@ -1040,6 +1041,23 @@ class V3Upload {
         }
         continue;
       }
+      if (decision.kind == 'resend' &&
+          v3InternalWakeTrigger(body['trigger']) != null) {
+        // This exact body could never pass the server's trigger enum. Retain it
+        // as the renewal origin before signing a new request for the same event.
+        final moved = await _transition(id, body, null, (tx) async {
+          if (await tx.read('tracking:$id') != null) {
+            throw const V3StorageWait();
+          }
+          await tx.write('renewal:$id', {
+            'body': body,
+            'code': InvalidV3UploadTrigger.code,
+          });
+          await tx.remove('batch:$id');
+        });
+        if (!moved) result['waiting'] = result['waiting']! + 1;
+        continue;
+      }
       if (decision.kind == 'finalize') {
         if (!await _finalize(id, body, cached!, settleEvent)) continue;
       }
@@ -1318,7 +1336,7 @@ class V3Upload {
                 sequence: await sequence(issued.sessionId),
                 runId: origin?['run_id'] as String? ?? await runId(),
                 version: version,
-                trigger: trigger,
+              trigger: v3InternalWakeTrigger(origin?['trigger']) ?? trigger,
                 purpose: origin?['purpose'] as String? ?? purpose,
                 accountControlRevision: acr,
                 campaignGeneration: origin == null
@@ -1360,6 +1378,7 @@ class V3Upload {
             result['waiting'] = result['waiting']! + 1;
             continue nextEvent;
           }
+          requireV3WireUploadTrigger(body['trigger']);
           ack = await api.post('community-ingest-v3', body, compressed: true);
           try {
             validateV3Ack(ack, body, v3HashForRequest(body));

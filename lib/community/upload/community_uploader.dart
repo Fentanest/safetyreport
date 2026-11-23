@@ -17,6 +17,7 @@ import '../v3/app_runtime.dart';
 import '../v3/capability.dart';
 import '../v3/client.dart';
 import '../v3/run_identity.dart';
+import '../v3/wire.dart' show InvalidV3UploadTrigger;
 import '../../services/community_auth_config.dart';
 import '../../services/work_log.dart';
 import '../cloud_availability.dart';
@@ -1508,6 +1509,13 @@ ORDER BY rl.source_report_id
         state.errorCode = error.code;
         RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
         return await finish('more_pending');
+      } on InvalidV3UploadTrigger {
+        state.errorCode = InvalidV3UploadTrigger.code;
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: InvalidV3UploadTrigger.code,
+        );
+        return await finish('blocked_gate');
       } on V3Failure catch (e) {
         state.errorCode = e.reason ?? e.code;
         if (e.code == 'writer_superseded') {

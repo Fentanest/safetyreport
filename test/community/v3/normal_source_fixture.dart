@@ -275,7 +275,7 @@ class NormalSourceFixture {
           inputs: drain.inputs,
           observations: drain.observations,
           version: '2.7.5',
-          trigger: 'sync',
+          trigger: 'realtime',
           datasetKey: scope.datasetKey,
           accountId: owner,
           binding: {

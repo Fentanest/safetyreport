@@ -76,7 +76,7 @@ void main() {
         sequence: 12,
         runId: 'synthetic-run',
         version: '2.7.6',
-        trigger: 'sync',
+        trigger: 'realtime',
       ),
       (bytes) async {
         final sig = signer.generateSignature(bytes) as ECSignature;

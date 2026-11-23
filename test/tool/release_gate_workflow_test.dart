@@ -2,6 +2,7 @@
 // creation activation only) must run in CI and stop it on exit 1 — in production.yml's build-aab job after the
 // checkout and before the AAB build, and in verify.yml (every PR and the release's verify job) before the build/test
 // step. The step must be unconditional and must not tolerate failure.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -232,7 +233,7 @@ void main() {
     );
     expect(
       upload,
-      contains(r"releaseName: ${{ inputs.alpha_to_internal && format('{0} ({1}) prod-server', needs.build-aab.outputs.build_name, needs.build-aab.outputs.version_code) || '' }}"),
+      contains("inputs.alpha_to_internal && ' prod-server' || ''"),
     );
     expect(upload, contains('whatsNewDirectory: whatsnew'));
     expect(_jobLines(workflow, 'build-aab').join('\n'), isNot(contains('alpha_to_internal')));
@@ -243,22 +244,115 @@ void main() {
     String? condition(String job) => _jobCondition(_jobLines(workflow, job));
     const invalid = "inputs.alpha_to_internal && inputs.profile != 'alpha'";
 
-    expect(condition('reject-invalid-profile'), invalid);
+    expect(condition('reject-invalid-profile'), startsWith('($invalid) ||'));
     final reject = _steps(workflow, 'reject-invalid-profile').single;
     expect(reject, contains('exit 1'));
     expect(reject, isNot(contains('continue-on-error')));
     expect(reject, isNot(contains('if:')));
     expect(
       condition('verify'),
-      "inputs.reuse_run_id == '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !($invalid)",
+      "inputs.reuse_run_id == '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !($invalid) && !inputs.unverified_test_build",
     );
     expect(
       condition('validate-verify-reuse'),
-      "(inputs.verified_run_id != '' || inputs.verify_reuse_only) && !($invalid)",
+      "(inputs.verified_run_id != '' || inputs.verify_reuse_only) && !($invalid) && !inputs.unverified_test_build",
     );
     expect(
       condition('recover-internal'),
-      "(inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && inputs.reuse_run_id != '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !inputs.alpha_to_internal",
+      "(inputs.profile == 'staging-internal' || inputs.profile == 'preview-internal') && inputs.reuse_run_id != '' && inputs.verified_run_id == '' && !inputs.verify_reuse_only && !inputs.alpha_to_internal && !inputs.unverified_test_build",
+    );
+  });
+
+  test('unverified test builds are confined to alpha with both checks skipped', () async {
+    final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
+    expect(
+      RegExp(
+        r'^      unverified_test_build:\n        description: .*\n        type: boolean\n        default: false$',
+        multiLine: true,
+      ).hasMatch(workflow),
+      true,
+    );
+    final reject = _steps(workflow, 'reject-invalid-profile').single;
+    expect(reject, contains('unverified_test_build requires profile=alpha'));
+    expect(reject, contains('exit 1'));
+    final upload = _steps(workflow, 'play-upload').singleWhere(
+      (step) => step.contains('Upload to selected test track'),
+    );
+    final name = RegExp(
+      r'        releaseName: >-\n((?: {10}[^\n]+\n)+)',
+    ).firstMatch(upload)!.group(1)!.trim()
+        .replaceFirst(r'${{', '')
+        .replaceFirst('}}', '');
+    final conditions = {
+      for (final job in [
+        'reject-invalid-profile', 'verify', 'validate-verify-reuse',
+        'next-version-code', 'build-aab', 'play-upload', 'cleanup-artifacts',
+        'recover-internal',
+      ]) job: _jobCondition(_jobLines(workflow, job))!,
+      'releaseName': name,
+    };
+    // These conditions use the JavaScript-compatible subset of Actions
+    // expressions. Supply the explicit status function and mocked job results.
+    final matrix = await Process.run('node', [
+      '-e',
+      r'''
+const assert = require('node:assert/strict');
+const expressions = JSON.parse(process.argv[1]);
+const defaults = {
+  profile: 'alpha', alpha_to_internal: false, unverified_test_build: false,
+  reuse_run_id: '', verified_run_id: '', verify_reuse_only: false,
+};
+const format = (value, ...args) => value.replace(/\{(\d+)\}/g, (_, i) => args[i]);
+function value(name, inputs, verify, reuse, aab, cancelled = false) {
+  const needs = {
+    verify: {result: verify},
+    'validate-verify-reuse': {result: reuse},
+    'next-version-code': {result: 'success'},
+    'build-aab': {result: aab, outputs: {build_name: '2.7.6', version_code: 230}},
+    'play-upload': {result: aab},
+  };
+  const expression = expressions[name].replace(/needs\.([a-z-]+)\./g, "needs['$1'].");
+  return new Function('inputs', 'needs', 'cancelled', 'format', 'return (' + expression + ')')(
+    {...defaults, ...inputs}, needs, () => cancelled, format);
+}
+for (const job of ['next-version-code', 'build-aab']) {
+  assert.equal(value(job, {}, 'success', 'skipped'), true);
+  assert.equal(value(job, {verified_run_id: '123'}, 'skipped', 'success'), true);
+  assert.equal(value(job, {}, 'skipped', 'skipped'), false);
+  assert.equal(value(job, {}, 'failure', 'skipped'), false);
+  assert.equal(value(job, {}, 'skipped', 'failure'), false);
+}
+for (const alpha_to_internal of [false, true]) {
+  const optIn = {unverified_test_build: true, alpha_to_internal};
+  for (const job of ['reject-invalid-profile', 'verify', 'validate-verify-reuse', 'recover-internal'])
+    assert.equal(value(job, optIn, 'skipped', 'skipped'), false);
+  for (const job of ['next-version-code', 'build-aab', 'play-upload', 'cleanup-artifacts']) {
+    assert.equal(value(job, optIn, 'skipped', 'skipped', 'success'), true);
+    assert.equal(value(job, optIn, 'skipped', 'skipped', 'success', true), false);
+  }
+  assert.equal(value('releaseName', optIn), '2.7.6 (230)' + (alpha_to_internal ? ' prod-server' : '') + ' unverified');
+}
+assert.equal(value('releaseName', {}), '');
+assert.equal(value('releaseName', {alpha_to_internal: true}), '2.7.6 (230) prod-server');
+for (const badInput of [
+  {profile: 'preview-internal'}, {profile: 'staging-internal'},
+  {reuse_run_id: '123'}, {verified_run_id: '123'}, {verify_reuse_only: true},
+]) {
+  const inputs = {...badInput, unverified_test_build: true};
+  assert.equal(value('reject-invalid-profile', inputs, 'skipped', 'skipped'), true);
+  for (const job of ['verify', 'validate-verify-reuse', 'next-version-code', 'build-aab', 'recover-internal'])
+    assert.equal(value(job, inputs, 'skipped', 'skipped'), false);
+}
+''',
+      jsonEncode(conditions),
+    ]);
+    expect(matrix.exitCode, 0, reason: '${matrix.stderr}');
+
+    final production = File('.github/workflows/production.yml').readAsStringSync();
+    expect(production, isNot(contains('unverified_test_build')));
+    expect(
+      _jobCondition(_jobLines(production, 'build-aab')),
+      contains("(needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success')"),
     );
   });
 
