@@ -342,7 +342,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     _seen.clear();
-    await tester.tap(find.widgetWithText(FilledButton, '복원 시작'));
+    // Exercise the enabled confirmation callback without making this storage
+    // test depend on the timing of the dialog's entrance animation.
+    final button = find.widgetWithText(FilledButton, '복원 시작');
+    expect(button, findsOneWidget);
+    final confirm = tester.widget<FilledButton>(button).onPressed;
+    expect(confirm, isNotNull);
+    confirm!();
     await tester.pump(const Duration(milliseconds: 300));
     final restoredControl = find.text('DB 복원 (업로드)');
     for (var i = 0; i < 600 && restoredControl.evaluate().isEmpty; i++) {

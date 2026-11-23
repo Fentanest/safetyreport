@@ -78,16 +78,23 @@ Future<Map<String, List<Map<String, Object?>>>> _snapshot(Database db) async {
   final names = await db.rawQuery(
     "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
   );
-  return {
-    for (final entry in names)
-      entry['name'] as String: await db.query(
-        entry['name'] as String,
-        where: entry['name'] == 'sync_meta' ? 'key <> ?' : null,
-        whereArgs: entry['name'] == 'sync_meta'
-            ? [LocalDbService.kakaoMemberMetaKey]
-            : null,
-      ),
-  };
+  String quote(String name) => '"${name.replaceAll('"', '""')}"';
+  final tables = <String, List<Map<String, Object?>>>{};
+  for (final entry in names) {
+    final name = entry['name'] as String;
+    final table = quote(name);
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    final types = [
+      for (final (index, column) in columns.indexed)
+        'typeof(${quote(column['name'] as String)}) AS "__fixture_type_$index"',
+    ];
+    final condition = name == 'sync_meta' ? ' WHERE key <> ?' : '';
+    tables[name] = await db.rawQuery(
+      'SELECT *, ${types.join(', ')} FROM $table$condition',
+      name == 'sync_meta' ? [LocalDbService.kakaoMemberMetaKey] : null,
+    );
+  }
+  return tables;
 }
 
 void main() {

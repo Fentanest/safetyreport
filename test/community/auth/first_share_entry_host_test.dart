@@ -428,9 +428,9 @@ void main() {
         }
         confirmedInUi = true;
         final consent = tester.widget<FilledButton>(find.byKey(button));
-        await tester.runAsync(() async {
-          consent.onPressed!();
-        });
+        // Keep the host-backed consent action in the real async zone until
+        // the authenticated transition and writer check actually finish.
+        await tester.runAsync(consent.onPressed! as Future<void> Function());
         await until(
           tester,
           () =>
@@ -451,7 +451,7 @@ void main() {
         expect(auth.state.value.phase, CommunityAccountPhase.connected);
         expect(await sharing.isSharingSelected(), true);
         expect(channelCalls, greaterThan(0));
-        expect(server.count('/connections'), 1);
+        expect(server.count('/connections'), 1, reason: 'gate: ${gate.state.state}');
         expect(
           started,
           hasLength(1),
