@@ -4,6 +4,7 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import java.io.Closeable
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -26,29 +27,43 @@ class CoordinatorProcess {
 class DatabaseCoordinatorTest {
     private lateinit var tmpRoot: File
     // 시험이 중간에 실패해도 @After가 폴더를 지운다.
+    private val openResources = mutableListOf<Closeable>()
     @Before fun setUpTmp() { tmpRoot = Files.createTempDirectory("db-coordinator-").toFile() }
-    @After fun tearDownTmp() { tmpRoot.deleteRecursively() }
+    // 시험이 연 잠금·연결을 모아 둔다. 시험이 중간에 실패해도 @After가 먼저 전부 닫고
+    // 그다음 폴더를 지운다. 닫기·삭제 오류는 버리지 않고 다시 던진다.
+    private fun <T : Closeable> keep(resource: T): T { openResources.add(resource); return resource }
+    @After fun tearDownTmp() {
+        var first: Throwable? = null
+        for (resource in openResources.asReversed()) {
+            try { resource.close() } catch (e: Throwable) { if (first == null) first = e else first.addSuppressed(e) }
+        }
+        openResources.clear()
+        try {
+            check(tmpRoot.deleteRecursively()) { "db-coordinator tmp not deleted: $tmpRoot" }
+        } catch (e: Throwable) { if (first == null) first = e else first.addSuppressed(e) }
+        if (first != null) throw first!!
+    }
     private fun lock() = File(File(tmpRoot, "db-coordinator"), "personal.db.file-storage-connection.lock").also { it.parentFile!!.mkdirs() }
     private fun c(file: File) = DatabaseCoordinator(file, ::jvmIdentity)
     private fun busy(body: () -> Unit) { try { body(); fail("must stop without waiting") } catch (_: DatabaseCoordinator.Busy) {} }
     @Test fun connectionRegistrySharesOneOsRangeAndDrainDoesNotWaitOnItself() {
-        val file = lock(); val a = c(file).openConnection(); val b = c(file).openConnection()
+        val file = lock(); val a = keep(c(file).openConnection()); val b = keep(c(file).openConnection())
         val inode = jvmIdentity(file)
-        c(file).beginDrain().use { drain ->
-            busy { c(file).openConnection() }
-            busy { drain.tryExchange() } // same actor still has a connection
-            a.close(); busy { drain.tryExchange() }
-            b.close(); drain.tryExchange().use { busy { c(file).openConnection() } }
+        keep(c(file).beginDrain()).use { drain ->
+            busy { keep(c(file).openConnection()) }
+            busy { keep(drain.tryExchange()) } // same actor still has a connection
+            a.close(); busy { keep(drain.tryExchange()) }
+            b.close(); keep(drain.tryExchange()).use { busy { keep(c(file).openConnection()) } }
         }
-        c(file).openConnection().close(); assertEquals(inode, jvmIdentity(file))
+        keep(c(file).openConnection()).close(); assertEquals(inode, jvmIdentity(file))
     }
     @Test fun sqlWriteFenceIsSeparateFromConnectionLifetimeAndNeverEvictsOwner() {
-        val file = lock(); val a = c(file).openConnection(); val b = c(file).openConnection()
-        val write = a.beginWrite(); busy { b.exclusiveWrites() }
+        val file = lock(); val a = keep(c(file).openConnection()); val b = keep(c(file).openConnection())
+        val write = keep(a.beginWrite()); busy { keep(b.exclusiveWrites()) }
         try { a.close(); fail() } catch (_: IllegalStateException) {}
         write.close()
-        b.exclusiveWrites().use { busy { b.beginWrite() }; c(file).openConnection().close() }
-        b.beginWrite().close(); a.close(); b.close()
+        keep(b.exclusiveWrites()).use { busy { keep(b.beginWrite()) }; keep(c(file).openConnection()).close() }
+        keep(b.beginWrite()).close(); a.close(); b.close()
     }
     @Test fun independentProcessConnectionBlocksExchangeAndDeathReleasesIt() {
         val file = lock(); val signal = File(file.parentFile, "stop")
@@ -58,17 +73,17 @@ class DatabaseCoordinatorTest {
             val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
             try { assertEquals("ready",pool.submit<String> { process.inputStream.bufferedReader().readLine() }.get(10,TimeUnit.SECONDS)) }
             finally { pool.shutdownNow() }
-            c(file).beginDrain().use { busy { it.tryExchange() } }
+            keep(c(file).beginDrain()).use { busy { keep(it.tryExchange()) } }
             process.destroyForcibly(); assertTrue(process.waitFor(10,TimeUnit.SECONDS))
-            c(file).beginDrain().use { it.tryExchange().close() }
+            keep(c(file).beginDrain()).use { keep(it.tryExchange()).close() }
         } finally { process.destroyForcibly(); signal.delete(); file.delete(); file.parentFile!!.delete() }
     }
     @Test fun changedLockInodeNeverLetsANewActorJoinTheOldLock() {
-        val file = lock(); val connection = c(file).openConnection()
+        val file = lock(); val connection = keep(c(file).openConnection())
         try {
             val other = File(file.parentFile,"replacement").apply { writeText("replacement") }
             check(other.renameTo(file))
-            try { c(file).openConnection(); fail() } catch (_: IllegalStateException) {}
+            try { keep(c(file).openConnection()); fail() } catch (_: IllegalStateException) {}
         } finally { connection.close() }
     }
 }

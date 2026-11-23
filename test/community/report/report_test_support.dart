@@ -43,48 +43,31 @@ class FakeNet {
   void advance(Duration d) => clock = clock.add(d);
 }
 
-Future<CommunityStore> openReportStore({bool withContext = true}) async {
+Future<CommunityStore> openReportStore({
+  bool withContext = true,
+  DatabaseFactory? factory,
+}) async {
   sqfliteFfiInit();
   final dir = await Directory.systemTemp.createTemp('sr_report_');
   CommunityStore? store;
   var disposed = false;
-  // 만든 자리에서 바로 등록한다: 시험이 중간에 실패해도 DB를 닫고 폴더를 지운다.
+  // 만든 자리에서 바로 등록한다: 초기화 실패 때도 DB·캐시를 닫고 폴더를 지운다.
+  // 닫기가 실패해도 캐시 정리와 폴더 삭제는 시도하고, 오류는 버리지 않고 끝에 다시 던진다.
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
-    Object? firstError;
-    StackTrace? firstStack;
-
-    try {
-      final s = store;
-      if (s != null) {
-        await s.db.close();
-        await CommunityStore.closeForTest(s.path);
-      }
-    } catch (e, s) {
-      firstError = e;
-      firstStack = s;
-    }
-    try {
-      if (await dir.exists()) await dir.delete(recursive: true);
-    } catch (e, s) {
-      firstError ??= e;
-      firstStack ??= s;
-    }
-    // 닫기가 실패해도 삭제는 시도했고, 원래 오류를 그대로 다시 던진다.
-    if (firstError != null) {
-      Error.throwWithStackTrace(firstError, firstStack!);
-    }
+    await _closeAndDelete(store, dir);
   }
 
   addTearDown(dispose);
   try {
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
+    final opened = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
       path: '${dir.path}/community.db',
-      factory: databaseFactoryFfi,
+      factory: factory ?? databaseFactoryFfi,
     );
+    store = opened;
     if (withContext) {
-      await store.setContext({
+      await opened.setContext({
         'contributor_fingerprint': 'fp1',
         'connection_id': testConnectionId,
         'writer_epoch': 1,
@@ -96,14 +79,46 @@ Future<CommunityStore> openReportStore({bool withContext = true}) async {
         'source_mode': 'standalone',
       });
     }
-  } catch (_) {
-    // 열기·맥락 심기가 실패해도 폴더가 남지 않게 best-effort로 치운 뒤 원래 오류를 던진다.
+    return opened;
+  } catch (e, st) {
+    // 초기화 실패: 지금 바로 치운다. 정리 오류가 나도 삼키지 않고 초기화 오류와 합쳐서 보고한다.
     try {
       await dispose();
-    } catch (_) {}
+    } catch (ce) {
+      Error.throwWithStackTrace(
+        StateError('$e; cleanup also failed: $ce'),
+        st,
+      );
+    }
     rethrow;
   }
-  return store;
+}
+
+// 닫기가 실패해도 폴더 삭제는 시도하고, 오류는 버리지 않고 다시 던진다.
+// 둘 다 실패하면 먼저 난 오류를 던지되 나중 오류를 메시지에 덧붙인다.
+Future<void> _closeAndDelete(CommunityStore? store, Directory dir) async {
+  Object? firstError;
+  StackTrace? firstStack;
+  try {
+    if (store != null) {
+      await store.db.close();
+      await CommunityStore.closeForTest(store.path);
+    }
+  } catch (e, st) {
+    firstError = e;
+    firstStack = st;
+  }
+  try {
+    if (await dir.exists()) await dir.delete(recursive: true);
+  } catch (e, st) {
+    if (firstError == null) {
+      firstError = e;
+      firstStack = st;
+    } else {
+      firstError = StateError('$firstError; cleanup also failed: $e');
+    }
+  }
+  if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
 }
 
 Map<String, Object?> bf({
