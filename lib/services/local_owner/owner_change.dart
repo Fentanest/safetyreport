@@ -5,6 +5,7 @@ enum OwnerChangeFailure {
   scopeChanged,
   bindingChanged,
   wrongAccount,
+  officialLoginRequired,
   unavailable,
   sharingHistory,
 }
@@ -19,6 +20,8 @@ final class OwnerChangeRejected implements Exception {
     OwnerChangeFailure.bindingChanged => '로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.',
     OwnerChangeFailure.wrongAccount => '방금 로그인한 계정은 이 아이디에 연결한 계정과 달라요.',
     OwnerChangeFailure.scopeChanged => '확인하는 동안 계정이나 자료가 바뀌었어요. 다시 확인해 주세요.',
+    OwnerChangeFailure.officialLoginRequired =>
+      '안전신문고 로그인이 만료됐어요. 설정에서 안전신문고에 다시 로그인해 주세요.',
     OwnerChangeFailure.sharingHistory =>
       '이미 공유한 기록이 있어 이 휴대폰의 자료 주인을 바꿀 수 없어요.',
     OwnerChangeFailure.unavailable => '자료 주인 변경을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
@@ -153,11 +156,21 @@ abstract final class LocalOwnerChange {
   static Never _reject(OwnerChangeFailure reason) =>
       throw OwnerChangeRejected(reason);
 
+  static Never _rejectScope(String code) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.error,
+      code: code,
+    );
+    _reject(OwnerChangeFailure.scopeChanged);
+  }
+
   static Future<void> _step(OwnerChangeCheckpoint point) async {
     await afterCheckpoint?.call(point);
   }
 
-  static Future<_OfficialOwnerScope> _official({bool recovery = false}) async {
+  static Future<({_OfficialOwnerScope scope, OfficialSession session})>
+  _readOfficial() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     final session = await StandaloneAuthService.storedSession();
@@ -169,18 +182,92 @@ abstract final class LocalOwnerChange {
         generation < 0 ||
         session == null ||
         !session.ready ||
-        (!recovery &&
-            session.expiresAt != null &&
-            session.expiresAt! <= DateTime.now().millisecondsSinceEpoch) ||
         session.username != prefs.getString(AppPrefsKeys.standaloneUsername) ||
         session.epoch != epoch) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_official_scope_changed');
     }
     return (
-      datasetKey: datasetKeyForOfficialId(session.username),
-      epoch: epoch,
-      generation: generation,
+      scope: (
+        datasetKey: datasetKeyForOfficialId(session.username),
+        epoch: epoch,
+        generation: generation,
+      ),
+      session: session,
     );
+  }
+
+  static bool _expiresWithin(OfficialSession session, Duration interval) {
+    final expiry = session.expiresAt;
+    return expiry != null &&
+        expiry <= DateTime.now().add(interval).millisecondsSinceEpoch;
+  }
+
+  static Future<_OfficialOwnerScope> _official({bool recovery = false}) async {
+    final observed = await _readOfficial();
+    if (!recovery && _expiresWithin(observed.session, Duration.zero)) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.owner,
+        RuntimeDiagStage.error,
+        code: 'owner_change_official_login_required',
+      );
+      _reject(OwnerChangeFailure.officialLoginRequired);
+    }
+    return observed.scope;
+  }
+
+  /// Refresh outside any DB lease. A token or cookie rotation keeps the
+  /// official scope. A different login, even to the same ID, cannot rebase it.
+  static Future<_OfficialOwnerScope> _freshOfficial(
+    int credentials, {
+    _OfficialOwnerScope? expected,
+  }) async {
+    final before = await _readOfficial();
+    void requireSame(_OfficialOwnerScope actual) {
+      if (credentials != StandaloneAuthService.credentialGeneration ||
+          actual != (expected ?? before.scope)) {
+        _rejectScope('owner_change_official_scope_changed');
+      }
+    }
+
+    requireSame(before.scope);
+    if (!_expiresWithin(
+      before.session,
+      StandaloneAuthService.tokenExpiryBuffer,
+    )) {
+      return before.scope;
+    }
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.start,
+      code: 'owner_change_official_refresh',
+    );
+    try {
+      await StandaloneAuthService.ensureValidSession();
+    } on TokenExpiredException {
+      requireSame((await _readOfficial()).scope);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.owner,
+        RuntimeDiagStage.error,
+        code: 'owner_change_official_login_required',
+      );
+      _reject(OwnerChangeFailure.officialLoginRequired);
+    } on AuthTemporarilyUnavailableException {
+      requireSame((await _readOfficial()).scope);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.owner,
+        RuntimeDiagStage.error,
+        code: 'owner_change_official_refresh_failed',
+      );
+      _reject(OwnerChangeFailure.unavailable);
+    }
+    final after = await _official();
+    requireSame(after);
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.result,
+      code: 'owner_change_official_refresh',
+    );
+    return after;
   }
 
   static Future<_AcceptedOwnerScope> _accepted(DirectKakaoOwner owner) async {
@@ -284,9 +371,10 @@ abstract final class LocalOwnerChange {
     }
     _requireEntryAvailable();
     final local = owner ?? DirectKakaoOwner.instance;
-    final official = await _official();
+    final credentials = StandaloneAuthService.credentialGeneration;
+    final official = (await _readOfficial()).scope;
     if (datasetKey != official.datasetKey) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_official_scope_changed');
     }
     final path = await LocalDbService.getDbPath();
     if (await _hasExchange(path) || await _hasJournal(path)) {
@@ -317,9 +405,10 @@ abstract final class LocalOwnerChange {
       local,
       current,
       revision,
-      StandaloneAuthService.credentialGeneration,
+      credentials,
       DirectKakaoOwner.lastVerifySeq,
     );
+    await _freshOfficial(credentials, expected: official);
     await _recheck(attempt, personal);
     return attempt;
   }
@@ -367,6 +456,10 @@ abstract final class LocalOwnerChange {
         session.kakaoMember == attempt._member) {
       _reject(OwnerChangeFailure.wrongAccount);
     }
+    await _freshOfficial(
+      attempt._officialRevision,
+      expected: attempt._official,
+    );
     if (!await candidate.isCurrent()) _reject(OwnerChangeFailure.scopeChanged);
     await _confirmBinding(review);
     await _recheck(attempt, await LocalDbService.db);
@@ -421,6 +514,7 @@ abstract final class LocalOwnerChange {
     if (a._committing) _reject(OwnerChangeFailure.busy);
     a._committing = true;
     try {
+      await _freshOfficial(a._officialRevision, expected: a._official);
       if (!await review._candidate.isCurrent()) {
         _reject(OwnerChangeFailure.scopeChanged);
       }
@@ -557,7 +651,7 @@ abstract final class LocalOwnerChange {
         await _accepted(a._localOwner) != a._accepted ||
         await _sharing() != a._sharing ||
         !a._current()) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_attempt_scope_changed');
     }
     await _requirePersonal(personal, a._member, a._official);
   }
@@ -577,7 +671,7 @@ abstract final class LocalOwnerChange {
               LocalDbService.officialChangePendingKey,
             ) !=
             null) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_personal_scope_changed');
     }
     final phase = await _OfficialAccountChange._phase(database: db);
     if (phase != null &&

@@ -331,6 +331,102 @@ void main() {
     expect(await LocalDbService.getMeta('watchlist'), 'fixture-report');
   });
 
+  Future<void> saveOfficial(String label, Duration remaining) =>
+      StandaloneAuthService.saveToken(
+        label,
+        username: _fixtureOfficial,
+        generation: StandaloneAuthService.credentialGeneration,
+        requireCurrentUsername: true,
+        expiresAt: DateTime.now().add(remaining).millisecondsSinceEpoch,
+        cookies: {'JSESSIONID': 'fixture-cookie-$label'},
+      );
+
+  test(
+    'expired same-account session refreshes and later token rotation keeps the owner attempt',
+    () async {
+      await seedLegacyUnsharedOwnerChange(store);
+      await saveOfficial('fixture-expired', const Duration(minutes: -20));
+      final generation = StandaloneAuthService.credentialGeneration;
+      final prefs = await SharedPreferences.getInstance();
+      final epoch = prefs.getString(AppPrefsKeys.officialSessionEpoch);
+      var logins = 0;
+      StandaloneAuthService.passwordReaderOverride = () async =>
+          'fixture-password';
+      StandaloneAuthService.loginOverride = (username, _) async {
+        expect(username, _fixtureOfficial);
+        logins++;
+        await saveOfficial('fixture-refreshed', const Duration(minutes: 10));
+        return 'fixture-refreshed';
+      };
+      addTearDown(() {
+        StandaloneAuthService.loginOverride = null;
+        StandaloneAuthService.passwordReaderOverride = null;
+      });
+      final reviewed = await review(
+        recheck:
+            ({required datasetKey, required expectedBindingRevision}) async {
+              bindingReads++;
+              expect(datasetKey, datasetKeyForOfficialId(_fixtureOfficial));
+              expect(expectedBindingRevision, _bindingRevision);
+              await saveOfficial(
+                'fixture-background-$bindingReads',
+                const Duration(minutes: 10),
+              );
+              return {'protocol': 1, 'state': 'confirmed'};
+            },
+      );
+      await LocalOwnerChange.commit(reviewed);
+      expect(logins, 1);
+      expect(bindingReads, 2);
+      expect(StandaloneAuthService.credentialGeneration, generation);
+      expect((await StandaloneAuthService.storedSession())!.epoch, epoch);
+      expect(await LocalDbService.dbOwner(), _b);
+      expect(await local.currentKakaoId(), _b);
+    },
+  );
+
+  test(
+    'same username with a changed official session epoch rejects an in-progress review',
+    () async {
+      await expectLater(
+        review(
+          recheck:
+              ({required datasetKey, required expectedBindingRevision}) async {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString(
+                  AppPrefsKeys.officialSessionEpoch,
+                  'fixture-new-epoch',
+                );
+                await saveOfficial(
+                  'fixture-new-session',
+                  const Duration(minutes: 10),
+                );
+                return {'protocol': 1, 'state': 'confirmed'};
+              },
+        ),
+        rejects(OwnerChangeFailure.scopeChanged),
+      );
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(await local.currentKakaoId(), _a);
+      expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'expired official session without saved login asks for official login',
+    () async {
+      await saveOfficial('fixture-expired', const Duration(minutes: -20));
+      await expectLater(
+        capture(),
+        rejects(OwnerChangeFailure.officialLoginRequired),
+      );
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(await local.currentKakaoId(), _a);
+      expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+      expect(bindingReads, 0);
+    },
+  );
+
   test(
     'owner change after actual official login preparation on an unshared phone',
     () async {

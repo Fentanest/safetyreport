@@ -466,7 +466,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           _retryBinding = false;
         });
         try {
-          _ownerChange = await LocalOwnerChange.capture(
+          final attempt = await LocalOwnerChange.capture(
             datasetKey: key,
             authenticatedMember: scope.member!,
             conflict: binding.raw,
@@ -474,6 +474,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             owner: _localOwner,
             scopeRoot: widget.store?.creationScopeRoot,
           );
+          if (!await current()) {
+            throw const OwnerChangeRejected(OwnerChangeFailure.scopeChanged);
+          }
+          _ownerChange = attempt;
         } on OwnerChangeRejected catch (error) {
           if (mounted && flow == _flowId) _showOwnerChangeRejection(error);
           return;
@@ -1222,17 +1226,18 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   Widget _buildBindingConflict() {
     final conflict = _bindingConflict!;
     final recheck = _retryBinding || _ownerChange == null;
-    final sharingHistory = _ownerChangeFailure == OwnerChangeFailure.sharingHistory;
+    final blocked = _ownerChangeFailure == OwnerChangeFailure.sharingHistory ||
+        _ownerChangeFailure == OwnerChangeFailure.officialLoginRequired;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(sharingHistory
+        Text(blocked
             ? '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요.'
             : '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.'),
         if (conflict.maskedNickname case final nickname?) Text('닉네임 $nickname'),
         if (conflict.maskedEmail case final email?) Text('이메일 $email'),
         const SizedBox(height: 16),
-        if (!sharingHistory)
+        if (!blocked)
           FilledButton(
             key: const Key('sharingBindingRecovery'),
             onPressed: _busy ? null : recheck ? _startLogin : _startOwnerRecovery,
