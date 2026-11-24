@@ -272,6 +272,42 @@ void main() {
     },
   );
 
+  testWidgets('a registration conflict offers a switch and a normal retry', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    server.statusFn = statusJson;
+    server.conflictUnlessTakeover = true;
+    await tester.runAsync(gate.refreshNow);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: WriterReconnectNotice(gate: gate)),
+    ));
+    expect(find.text(WriterReconnectNotice.conflictMessage), findsOneWidget);
+    await tester.tap(find.text(WriterReconnectNotice.switchButton));
+    await tester.pumpAndSettle();
+    expect(find.text('공유할 휴대폰 바꾸기'), findsOneWidget);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('공유할 휴대폰 바꾸기'), findsNothing);
+    await tester.runAsync(gate.refreshNow);
+    expect(server.registerTakeovers, [false]);
+    expect(gate.writerConflict, isNotNull);
+
+    final retry = find.text('공유 상태 다시 확인');
+    expect(retry, findsOneWidget);
+    server.conflictUnlessTakeover = false;
+    await tester.tap(retry);
+    await pumpUntil(
+      tester,
+      () => server.registerTakeovers.length == 2 && gate.writerConflict == null,
+      reason: 'the explicit retry registered a normal connection',
+    );
+    await tester.pumpAndSettle();
+    expect(server.registerTakeovers, [false, false]);
+    expect(retry, findsNothing);
+    expect(find.text(WriterReconnectNotice.conflictMessage), findsNothing);
+  });
+
   testWidgets(
     'settings, collapsed panel and dashboard show reconnect; cancellation keeps state; confirmation resumes uploads',
     (tester) async {

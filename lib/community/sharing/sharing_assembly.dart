@@ -163,6 +163,10 @@ SharingStatusService assembleSharingStatus({
         'official_account_mismatch' ||
         'official_account_taken' ||
         'official_account_change_required' ||
+        'writer_conflict' ||
+        'writer_superseded' ||
+        'connection_superseded' ||
+        'connection_suspended' ||
         'db_owner_mismatch' ||
         'client_account_mismatch' ||
         'update_required' => SharingServerDecision.denied,

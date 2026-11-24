@@ -54,13 +54,13 @@ class LiveGateCheck
 
   @override
   Future<bool> requireFresh() async =>
-      (await gate.requireFresh()).canEnter && !gate.writerSuperseded;
+      (await gate.requireFreshSharing()).canEnter;
 
   @override
   String? get blockedState => gate.writerSuperseded
       ? 'writer_superseded'
       : gate.canEnter
-      ? null
+      ? gate.writerConnectionBlockCode
       : gate.state.state;
 
   @override
@@ -222,7 +222,9 @@ class CommunityWiring {
     );
     CommunityUploadHooks.refreshManifestResult = () => refreshManifest(store);
     CommunityUploadHooks.rebuildGateCheck = () async {
-      final state = await communityGate.refreshNow(silent: true);
+      final state = await communityGate.sharingVerdict(
+        await communityGate.refreshNow(silent: true),
+      );
       return state.canEnter
           ? const ManifestResult(ManifestStatus.ok)
           : ManifestResult(

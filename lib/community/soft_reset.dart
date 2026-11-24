@@ -24,6 +24,8 @@ import 'upload_hooks.dart';
 class CommunityReset {
   static const retryTask = 'communityConsentRevokeRetry';
   static const retryName = 'community-consent-revoke-retry';
+  static const writerRegistrationBlockKey =
+      'community_writer_registration_block_v1';
   static Timer? _timer;
   static bool _attempting = false;
   static Future<Map<String, dynamic>?> pending(CommunityStore store) async {
@@ -343,6 +345,13 @@ class CommunityReset {
     Future<void> Function()? endSession,
   }) async {
     await stopWork(store);
+    final secureStorage =
+        storage ??
+        const FlutterSecureStorage(
+          aOptions: appSecureStorageOptions,
+          iOptions: appIosSecureStorageOptions,
+        );
+    await secureStorage.delete(key: writerRegistrationBlockKey);
     // The reset consumes the G1 evidence: re-login on the same account reaches the consent
     // screen (G4) instead of resetting again.
     final service = auth ?? CommunityAuthService.instance;
@@ -362,12 +371,7 @@ class CommunityReset {
             "key IN ('raw_backfill','raw_backfill_retry','raw_login_manual','raw_login_pauses','offline_capture','ingest_status','revoke_pending','raw_contract_scope') OR key LIKE 'raw_receipt:%'",
       );
     });
-    await (storage ??
-            const FlutterSecureStorage(
-              aOptions: appSecureStorageOptions,
-              iOptions: appIosSecureStorageOptions,
-            ))
-        .delete(key: 'community_connection_v1');
+    await secureStorage.delete(key: 'community_connection_v1');
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       'community_gate_cache_v1',

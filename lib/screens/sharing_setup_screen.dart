@@ -778,9 +778,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final selected = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        content: const Text('다른 기기에서 공유하고 있어요. 이 휴대폰에서 이어서 공유할까요?'),
+        content: const Text('다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 이어서 공유할까요?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('취소')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('취소'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
             child: const Text('이 기기로 전환'),
@@ -788,8 +791,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         ],
       ),
     );
-    if (selected != true || !await _bindingCurrent() ||
-        generation != gate.generation || !mounted || flow != _flowId) {
+    if (selected != true) {
+      await gate.declineWriterTransfer(generation);
+      return false;
+    }
+    if (!await _bindingCurrent() ||
+        generation != gate.generation ||
+        !mounted ||
+        flow != _flowId) {
       return false;
     }
     final taken = await gate.requestTakeover();

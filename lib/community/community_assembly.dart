@@ -126,7 +126,7 @@ abstract final class CommunityAssembly {
         SharingScope.service ??
         assembleSharingStatus(
           store: store,
-          requireFreshSharing: () => gate.requireFresh(),
+          requireFreshSharing: gate.requireFreshSharing,
         );
     CommunityWiring.wire(
       communityGate: gate,

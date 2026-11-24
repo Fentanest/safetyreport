@@ -1,17 +1,33 @@
-import 'dart:async';
 // CommunityGate — 캐시·무효화·연결 등록·컨텍스트 기록 (네트워크 없이 가짜 주입).
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
-import 'package:safetyreport/services/file_storage.dart' show DatabaseStorageBusy;
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/soft_reset.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart'
+    show CommunityTokenSource;
+import 'package:safetyreport/services/file_storage.dart'
+    show DatabaseStorageBusy;
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
+import 'sharing_fixture.dart';
+
+class _BackgroundToken implements CommunityTokenSource {
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
+      const CommunityTokenResult(CommunityTokenStatus.ok, 'background-token');
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -35,6 +51,7 @@ void main() {
   });
 
   tearDown(() async {
+    CommunityReset.resetForTest();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
@@ -346,6 +363,15 @@ void main() {
   test('writer_conflict surfaces takeover path; takeover clears it', () async {
     server = FakeAccountServer(
       registerThrows: {'code': 'writer_conflict', 'message': 'taken'},
+      status: () =>
+          statusJson()
+            ..['connection'] = server.registerTakeovers.contains(true)
+                ? {
+                    'connection_id': 'conn-1',
+                    'status': 'active',
+                    'bound_to_current_session': true,
+                  }
+                : null,
     );
     final gate = makeGate();
     expect((await gate.refreshNow()).canEnter, isTrue);
@@ -356,6 +382,8 @@ void main() {
     final ok = await gate.requestTakeover();
     expect(ok, isTrue);
     expect(gate.writerConflict, isNull);
+    expect(server.registerTakeovers, [false, true]);
+    expect(await store.activeContext(), isNotNull);
   });
 
   // 2026-09-28: 이 기기에서 로그인·동의를 마치면 다른 기기의 업로드 연결을 가져온다. 앱 시작·주기 확인만으로는 가져오지 않는다.
@@ -366,6 +394,303 @@ void main() {
     expect(gate.writerConflict, isNotNull);
     expect(server.registerTakeovers, [false]);
   });
+
+  test(
+    'one writer refusal survives headless and foreground restarts',
+    () async {
+      server = FakeAccountServer()..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      await gate.refreshNow();
+      expect(server.registerTakeovers, [false]);
+      final client = server.accountClient();
+      for (var i = 0; i < 3; i++) {
+        expect(
+          await refreshGateHeadless(
+            store,
+            config: testAuthConfig(),
+            client: client,
+            tokens: _BackgroundToken(),
+            sharing: AllowedSharing(),
+          ),
+          HeadlessGate.needsForeground,
+        );
+        expect((await gate.requireFresh()).canEnter, isTrue);
+      }
+      expect(server.statusCalls, greaterThan(3));
+      expect(server.registerTakeovers, [false]);
+      final restored = makeGate();
+      expect((await restored.refreshNow()).canEnter, isTrue);
+      expect(restored.writerConflict, isNotNull);
+      expect(await store.activeContext(), isNull);
+      restored.claimForThisDevice();
+      await restored.refreshNow();
+      expect(server.registerTakeovers, [false]);
+
+      final sharing = assembleSharingStatus(
+        requireFreshSharing: restored.requireFreshSharing,
+      );
+      await sharing.markSharingSelected();
+      final reads = server.statusCalls;
+      expect(await sharing.isSharingActive(), isFalse);
+      expect(await LiveGateCheck(restored).requireFresh(), isFalse);
+      expect(server.statusCalls, reads);
+      expect(server.registerTakeovers, [false]);
+
+      // An explicit normal retry makes one attempt and never takes over.
+      await restored.retryWriterRegistration();
+      await restored.refreshNow();
+      expect(server.registerTakeovers, [false, false]);
+      server.conflictUnlessTakeover = false;
+      await restored.retryWriterRegistration();
+      expect(server.registerTakeovers, [false, false, false]);
+      expect(restored.writerConflict, isNull);
+      expect(await LiveGateCheck(restored).requireFresh(), isTrue);
+    },
+  );
+
+  test('a new account or dataset has its own registration decision', () async {
+    var fingerprint = 'first-fixture-account';
+    var official = 'first-fixture-dataset';
+    server = FakeAccountServer(
+      status: () => statusJson(fingerprint: fingerprint),
+    )..conflictUnlessTakeover = true;
+    final gate = makeGate(officialAccountId: () async => official);
+    await gate.refreshNow();
+    await gate.refreshNow();
+    expect(server.registerTakeovers, [false]);
+    fingerprint = 'second-fixture-account';
+    await gate.refreshNow();
+    await gate.refreshNow();
+    expect(server.registerTakeovers, [false, false]);
+    official = 'second-fixture-dataset';
+    await gate.refreshNow();
+    expect(server.registerTakeovers, [false, false, false]);
+  });
+
+  test(
+    'a replacement grant gets its first registration without seeing withdrawal',
+    () async {
+      var grantId = 'grant-1';
+      server = FakeAccountServer(status: () => statusJson(grantId: grantId))
+        ..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      await gate.refreshNow();
+      expect(gate.writerConflict, isNotNull);
+      await gate.declineWriterTransfer(gate.generation);
+      expect(server.registerTakeovers, [false]);
+
+      // This phone did not check status while the first grant was revoked.
+      grantId = 'grant-2';
+      server.conflictUnlessTakeover = false;
+      await gate.refreshNow();
+      expect(server.registerTakeovers, [false, false]);
+      expect(gate.writerConflict, isNull);
+      expect(await store.activeContext(), isNotNull);
+    },
+  );
+
+  test(
+    'withdrawal and renewed consent send a fresh normal registration',
+    () async {
+      var consentState = 'active';
+      var grantId = 'grant-1';
+      server = FakeAccountServer(
+        status: () => statusJson(consentState: consentState, grantId: grantId),
+        consentResponse: {
+          'grant_id': 'grant-2',
+          'policy_version': '2026-09-28.1',
+        },
+      )..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      final client = gate.accountClient;
+      const storage = FlutterSecureStorage();
+      const blockKey = CommunityReset.writerRegistrationBlockKey;
+
+      await gate.refreshNow();
+      await gate.declineWriterTransfer(gate.generation);
+      expect(server.registerTakeovers, [false]);
+      expect(await storage.read(key: blockKey), isNotNull);
+
+      await gate.recordLocalRevocation();
+      expect(gate.state.state, 'revoke_pending');
+      expect(await storage.read(key: blockKey), isNull);
+      auth.connectedAt = DateTime.now().toUtc().toIso8601String();
+      consentState = 'revoked';
+      server.conflictUnlessTakeover = false;
+      await gate.retryRevocation();
+      expect(server.count('/consent-revoke'), 1);
+      expect(gate.state.state, 'consent_required');
+
+      server.onConsent = () {
+        grantId = 'grant-2';
+        consentState = 'active';
+      };
+      await client.consent(
+        accessToken: auth.tokenResult!,
+        proofId: 'fixture-proof',
+        policyVersion: '2026-09-28.1',
+        consentTextSha256: fakePolicyHash,
+        via: 'mobile_standalone',
+      );
+      await gate.recordConsentAccepted();
+      await gate.refreshAfterChange();
+      expect(server.count('/consent'), 1);
+      expect(server.registerTakeovers, [false, false]);
+      expect(gate.writerConflict, isNull);
+      expect(await store.activeContext(), isNotNull);
+    },
+  );
+
+  for (final reset in [false, true]) {
+    test(
+      reset
+          ? 'soft reset clears the persisted and in-memory writer refusal'
+          : 'a consent required result clears the persisted and in-memory writer refusal',
+      () async {
+        var consentState = 'active';
+        auth.connectedAt = DateTime.now().toUtc().toIso8601String();
+        server = FakeAccountServer(
+          status: () => statusJson(consentState: consentState),
+        )..conflictUnlessTakeover = true;
+        final gate = makeGate();
+        const storage = FlutterSecureStorage();
+        const blockKey = CommunityReset.writerRegistrationBlockKey;
+        await gate.refreshNow();
+        expect(await storage.read(key: blockKey), isNotNull);
+
+        if (reset) {
+          await gate.softReset('test', keepSession: true);
+        } else {
+          // An outdated consent needs a new confirmation without a soft reset.
+          consentState = 'outdated';
+          await gate.refreshNow();
+        }
+        expect(gate.state.state, 'consent_required');
+        expect(await storage.read(key: blockKey), isNull);
+        expect(gate.writerConflict, isNull);
+
+        // Keep the fixture grant ID to make a stale memory block observable
+        // independently from the replacement-grant protection.
+        await gate.recordConsentAccepted();
+        consentState = 'active';
+        server.conflictUnlessTakeover = false;
+        await gate.refreshAfterChange();
+        expect(server.registerTakeovers, [false, false]);
+      },
+    );
+  }
+
+  test(
+    'a mode change during transfer decline discards the interrupted write',
+    () async {
+      var mode = 'standalone';
+      server = FakeAccountServer(
+        status: () => statusJson()..['connection'] = {'status': 'superseded'},
+      );
+      final gate = makeGate(appMode: () => mode);
+      const storage = FlutterSecureStorage();
+      const blockKey = CommunityReset.writerRegistrationBlockKey;
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: jsonEncode({
+          'connection_id': 'old-connection',
+          'dataset_key': datasetKeyForOfficialId('User@Example.com'),
+        }),
+      );
+      await gate.refreshNow();
+      expect(gate.writerConnectionBlockCode, 'connection_superseded');
+
+      void changeMode(String? block) {
+        if (block != null) mode = 'demo';
+      }
+
+      storage.registerListener(key: blockKey, listener: changeMode);
+      addTearDown(
+        () => storage.unregisterListener(key: blockKey, listener: changeMode),
+      );
+      await expectLater(gate.declineWriterTransfer(gate.generation), completes);
+      expect(
+        mode,
+        'demo',
+        reason: 'the scope changed as the storage write finished',
+      );
+      expect(await storage.read(key: blockKey), isNull);
+      expect((await gate.refreshNow()).state, 'demo_mode');
+
+      mode = 'standalone';
+      server.statusFn = statusJson;
+      await gate.refreshNow();
+      expect(server.registerTakeovers, [false]);
+      expect(gate.writerConflict, isNull);
+    },
+  );
+
+  test(
+    'connection format shared by 2.2.0, 2.7.5 and 2.7.6 is reused and rebinds',
+    () async {
+      const storage = FlutterSecureStorage();
+      final legacyConnection = jsonEncode({
+        'v': 1,
+        'connection_id': 'conn-1',
+        'connection_secret': 'fixture-secret',
+        'dataset_key': datasetKeyForOfficialId(' User@Example.com '),
+        'project_namespace': 'fixture-namespace',
+        'writer_epoch': 3,
+      });
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: legacyConnection,
+      );
+      var connectionState = 'active';
+      var bound = true;
+      server = FakeAccountServer(
+        status: () => statusJson()
+          ..['connection'] = {
+            'connection_id': 'conn-1',
+            'status': connectionState,
+            'bound_to_current_session': bound,
+            'writer_epoch': 3,
+          },
+      )..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      await gate.refreshNow();
+      expect(server.count('/connections-rebind'), 0);
+      expect(await store.activeContext(), isNotNull);
+      bound = false;
+      await gate.refreshNow();
+      expect(server.count('/connections-rebind'), 1);
+      expect(await store.activeContext(), isNotNull);
+
+      connectionState = 'superseded';
+      await gate.refreshNow();
+      expect(gate.writerConnectionBlockCode, 'connection_superseded');
+      expect(await store.activeContext(), isNull);
+      await gate.declineWriterTransfer(gate.generation);
+      await storage.delete(key: CommunityGate.connectionStorageKey);
+      server.statusFn = statusJson;
+      final restored = makeGate();
+      await restored.refreshNow();
+      expect(restored.writerConnectionBlockCode, 'writer_conflict');
+      expect(server.registerTakeovers, isEmpty);
+
+      // The same phone can use a recovered connection once the server has
+      // confirmed it is active and bound to the current session.
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: legacyConnection,
+      );
+      server.statusFn = () => statusJson()
+        ..['connection'] = {
+          'connection_id': 'conn-1',
+          'status': 'active',
+          'bound_to_current_session': true,
+        };
+      await restored.refreshNow();
+      expect(restored.writerConflict, isNull);
+      expect(await store.activeContext(), isNotNull);
+      expect(server.registerTakeovers, isEmpty);
+    },
+  );
 
   test('consent saved on this device takes the upload connection over', () async {
     server = FakeAccountServer()..conflictUnlessTakeover = true;
