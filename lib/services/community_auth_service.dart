@@ -341,15 +341,25 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// failure is explicit. No refresh, retirement, delete, native install or HTTP.
   /// The hash binds the raw source; no credentials enter the returned DTO/logs.
   @override
-  Future<SharedSessionInspection> inspectSharedSessionStrict() async {
+  Future<SharedSessionInspection> inspectSharedSessionStrict() =>
+      _inspectSharedSession(matchSeparateRead: true);
+
+  /// Owner changes pin login identity. One secure snapshot prevents a token
+  /// rotation between two reads from looking like a different login.
+  Future<SharedSessionInspection> inspectSharedSessionForOwnerChange() =>
+      _inspectSharedSession(matchSeparateRead: false);
+
+  Future<SharedSessionInspection> _inspectSharedSession({
+    required bool matchSeparateRead,
+  }) async {
     AuthCommitFence.requireOutsideSql();
     final revision = _accountIdentityRevision;
     final changes = _sessionChanges;
     final memoryPending = _interactiveLogin;
     Map<String, String> entries;
-    String? raw;
+    String? separateSession;
     try {
-      raw = await _storage.read(key: sessionKey);
+      if (matchSeparateRead) separateSession = await _storage.read(key: sessionKey);
       entries = await _storage.readAll();
     } on Exception {
       return SharedSessionInspection(
@@ -358,7 +368,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
         reason: 'secure_read_failed',
       );
     }
-    if (entries[sessionKey] != raw ||
+    final raw = entries[sessionKey];
+    if ((matchSeparateRead && separateSession != raw) ||
         revision != _accountIdentityRevision ||
         changes != _sessionChanges ||
         memoryPending != _interactiveLogin) {

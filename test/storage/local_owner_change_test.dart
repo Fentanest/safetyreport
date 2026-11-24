@@ -9,13 +9,19 @@ import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform
 // ignore: depend_on_referenced_packages
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
@@ -28,6 +34,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/auth_protocol_adapter.dart';
 import '../support/legacy_unshared_owner_change.dart';
 
 const _a = testKakaoId;
@@ -261,6 +268,141 @@ void main() {
     isA<OwnerChangeRejected>().having((e) => e.failure, 'failure', reason),
   );
 
+  List<String> ownerErrors() {
+    final previous = RuntimeDiagnostics.sink;
+    final errors = <String>[];
+    RuntimeDiagnostics.sink = (line) {
+      if (!line.startsWith('${RuntimeDiagnostics.tag} ')) return;
+      final event =
+          jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map;
+      if (event['event'] != 'owner' || event['stage'] != 'error') return;
+      expect(
+        event.keys,
+        unorderedEquals([
+          'v',
+          'pid',
+          'source',
+          'seq',
+          'event',
+          'stage',
+          'code',
+        ]),
+      );
+      errors.add(event['code'] as String);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previous);
+    return errors;
+  }
+
+  Future<void> seedSharedLogin(
+    DateTime expires, {
+    String login = 'fixture-login',
+  }) => const FlutterSecureStorage().write(
+    key: CommunityAuthService.sessionKey,
+    value: jsonEncode({
+      'v': 1,
+      'user_id': 'fixture-shared-owner',
+      'login_instance': login,
+      'kakao_id': _a,
+      'connected_at': '2026-01-01T00:00:00.000Z',
+      'state': 'active',
+      'access_token': 'fixture-access',
+      'refresh_token': 'fixture-refresh',
+      'expires_at': expires.millisecondsSinceEpoch ~/ 1000,
+    }),
+  );
+
+  test('owner change survives same sharing login token refresh', () async {
+    installAuthProtocolAdapter();
+    addTearDown(clearAuthProtocolAdapter);
+    final originalAuth = CommunityAuthService.instance;
+    addTearDown(() => CommunityAuthService.instance = originalAuth);
+    var now = DateTime.utc(2026);
+    var refreshes = 0;
+    final transport = MockClient((request) async {
+      expect(request.url.path, '/auth/v1/token');
+      expect(request.url.queryParameters['grant_type'], 'refresh_token');
+      refreshes++;
+      return http.Response(
+        jsonEncode({
+          'access_token': 'fixture-rotated-access',
+          'refresh_token': 'fixture-rotated-refresh',
+          'expires_in': 3600,
+        }),
+        200,
+      );
+    });
+    addTearDown(transport.close);
+    final auth = CommunityAuthService(
+      config: CommunityAuthConfig.validate(
+        url: 'https://example.test',
+        key: 'sb_publishable_test',
+      ),
+      now: () => now,
+      refreshLock: (action) => action(),
+      client: transport,
+    );
+    CommunityAuthService.instance = auth;
+    await seedSharedLogin(now.add(const Duration(minutes: 5)));
+    final checked = await review(
+      recheck: ({required datasetKey, required expectedBindingRevision}) async {
+        bindingReads++;
+        if (bindingReads == 1) {
+          now = now.add(const Duration(minutes: 6));
+          expect(
+            (await auth.getAccessTokenResult()).status,
+            CommunityTokenStatus.ok,
+          );
+        }
+        return {'protocol': 1, 'state': 'confirmed'};
+      },
+    );
+    await LocalOwnerChange.commit(checked);
+    expect(refreshes, 1);
+    expect(bindingReads, 2);
+    expect(await LocalDbService.dbOwner(), _b);
+  });
+
+  test(
+    'same sharing account with a replacement login instance rejects review',
+    () async {
+      final errors = ownerErrors();
+      final expiry = DateTime.now().add(const Duration(hours: 1));
+      await seedSharedLogin(expiry);
+      await expectLater(
+        review(
+          recheck:
+              ({required datasetKey, required expectedBindingRevision}) async {
+                await seedSharedLogin(expiry, login: 'fixture-replacement');
+                return {'protocol': 1, 'state': 'confirmed'};
+              },
+        ),
+        rejects(OwnerChangeFailure.scopeChanged),
+      );
+      expect(errors, ['owner_change_sharing_scope_changed']);
+      expect(await LocalDbService.dbOwner(), _a);
+    },
+  );
+
+  test(
+    'a stored sharing login without either login identity cannot authorize capture',
+    () async {
+      await seedSharedLogin(DateTime.now().add(const Duration(hours: 1)));
+      const secure = FlutterSecureStorage();
+      final raw = await secure.read(key: CommunityAuthService.sessionKey);
+      final session = (jsonDecode(raw!) as Map)
+        ..remove('login_instance')
+        ..remove('connected_at');
+      await secure.write(
+        key: CommunityAuthService.sessionKey,
+        value: jsonEncode(session),
+      );
+      await expectLater(capture(), rejects(OwnerChangeFailure.unavailable));
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(bindingReads, 0);
+    },
+  );
+
   Future<String?> fileOwner(String path) async {
     final db = await openAppDatabaseForTest(path);
     try {
@@ -427,6 +569,42 @@ void main() {
     },
   );
 
+  for (final changeEpoch in [true, false]) {
+    test(
+      'official refresh diagnoses scope moved during renewal, epoch=$changeEpoch',
+      () async {
+        final errors = ownerErrors();
+        await saveOfficial('fixture-expired', const Duration(minutes: -20));
+        StandaloneAuthService.passwordReaderOverride = () async =>
+            'fixture-password';
+        StandaloneAuthService.loginOverride = (_, _) async {
+          if (changeEpoch) {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(
+              AppPrefsKeys.officialSessionEpoch,
+              'fixture-new-epoch',
+            );
+          } else {
+            StandaloneAuthService.invalidateOperations();
+          }
+          await saveOfficial(
+            'fixture-new-session',
+            const Duration(minutes: 10),
+          );
+          return 'fixture-new-session';
+        };
+        addTearDown(() {
+          StandaloneAuthService.loginOverride = null;
+          StandaloneAuthService.passwordReaderOverride = null;
+        });
+        await expectLater(capture(), rejects(OwnerChangeFailure.scopeChanged));
+        expect(errors, ['owner_change_official_scope_changed']);
+        expect(await LocalDbService.dbOwner(), _a);
+        expect(bindingReads, 0);
+      },
+    );
+  }
+
   test(
     'owner change after actual official login preparation on an unshared phone',
     () async {
@@ -499,6 +677,18 @@ void main() {
     ),
     ('missing context', (scope) => scope['context'] = null),
     (
+      'missing nullable context column',
+      (scope) => (scope['context'] as Map).remove('verified_at'),
+    ),
+    (
+      'unknown context column at the same size',
+      (scope) {
+        final context = scope['context'] as Map;
+        context.remove('verified_at');
+        context['unknown_fixture_column'] = null;
+      },
+    ),
+    (
       'unknown reason',
       (scope) => scope['context']['inactive_reason'] = 'consent_revoked',
     ),
@@ -525,6 +715,30 @@ void main() {
       },
     );
   }
+
+  test(
+    'legacy empty pending receipt with authority rejects owner admission',
+    () async {
+      final receipt = await seedLegacyUnsharedOwnerChange(store);
+      await store.db.execute(AuthCommitFence.schema);
+      await store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': await store.meta('db_incarnation'),
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': 'fixture-owner',
+        'login_instance': 'fixture-login',
+      });
+      final before = await _snapshot(store.db);
+      await expectLater(capture(), rejects(OwnerChangeFailure.sharingHistory));
+      expect(await _snapshot(store.db), before);
+      expect(await store.meta(sharedScopeChangeRecordKey), receipt);
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(await local.currentKakaoId(), _a);
+      expect(bindingReads, 0);
+    },
+  );
 
   test(
     'corrupt official receipt never grants a private owner change',
@@ -777,6 +991,7 @@ void main() {
   );
 
   test('configuration and dataset changes invalidate a review', () async {
+    final errors = ownerErrors();
     final prefs = await SharedPreferences.getInstance();
     final configReview = await review();
     await prefs.setInt('native_config_generation', 8);
@@ -792,6 +1007,10 @@ void main() {
       rejects(OwnerChangeFailure.scopeChanged),
     );
     expect(await LocalDbService.dbOwner(), _a);
+    expect(errors, [
+      'owner_change_official_scope_changed',
+      'owner_change_community_scope_changed',
+    ]);
   });
 
   test(
@@ -1095,6 +1314,7 @@ void main() {
   test(
     'duplicate confirmation, then screen exit, leave the original owner intact',
     () async {
+      final errors = ownerErrors();
       final entered = Completer<void>(), release = Completer<void>();
       final reviewed = await review(
         recheck:
@@ -1119,6 +1339,7 @@ void main() {
       );
       release.complete();
       await failed;
+      expect(errors, ['owner_change_screen_lost']);
       expect(bindingReads, 2);
       expect(await LocalDbService.dbOwner(), _a);
     },

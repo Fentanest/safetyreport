@@ -103,11 +103,11 @@ bool _legacyUnsharedScopes(List scopes) {
   for (final (index, value) in scopes.indexed) {
     final scope = value as Map;
     final context = scope['context'];
+    // Exact length plus the allowed-key check requires every nullable column.
     if (scope.length != 4 ||
         !_blankRecordedScope(scope) ||
         context is! Map ||
         context.length != _contextColumns.length ||
-        !_contextScopeColumns.every(context.containsKey) ||
         !_emptyInactiveContext(context)) {
       return false;
     }

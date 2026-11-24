@@ -475,6 +475,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             scopeRoot: widget.store?.creationScopeRoot,
           );
           if (!await current()) {
+            RuntimeDiagnostics.emit(
+              RuntimeDiagEvent.owner,
+              RuntimeDiagStage.error,
+              code: mounted && flow == _flowId
+                  ? 'owner_change_screen_scope_changed'
+                  : 'owner_change_screen_lost',
+            );
             throw const OwnerChangeRejected(OwnerChangeFailure.scopeChanged);
           }
           _ownerChange = attempt;

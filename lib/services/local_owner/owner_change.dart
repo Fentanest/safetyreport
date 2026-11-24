@@ -165,6 +165,20 @@ abstract final class LocalOwnerChange {
     _reject(OwnerChangeFailure.scopeChanged);
   }
 
+  static void _requireScreen(bool Function() current) {
+    if (!current()) _rejectScope('owner_change_screen_lost');
+  }
+
+  static void _requireAttemptRevisions(OwnerChangeAttempt attempt) {
+    if (StandaloneAuthService.credentialGeneration !=
+        attempt._officialRevision) {
+      _rejectScope('owner_change_official_generation_changed');
+    }
+    if (DirectKakaoOwner.lastVerifySeq != attempt._verificationRevision) {
+      _rejectScope('owner_change_verification_revision_changed');
+    }
+  }
+
   static Future<void> _step(OwnerChangeCheckpoint point) async {
     await afterCheckpoint?.call(point);
   }
@@ -301,9 +315,14 @@ abstract final class LocalOwnerChange {
     await prefs.reload();
     final storage = await _storage.readAll();
     final session = await CommunityAuthService.instance
-        .inspectSharedSessionStrict();
+        .inspectSharedSessionForOwnerChange();
     if (session.kind == SharedSessionKind.invalid ||
         session.kind == SharedSessionKind.unreadable) {
+      _reject(OwnerChangeFailure.unavailable);
+    }
+    if (session.hasSession &&
+        (session.loginInstance?.isNotEmpty != true &&
+            session.connectedAt == null)) {
       _reject(OwnerChangeFailure.unavailable);
     }
     if (prefs.getBool(AppPrefsKeys.sharingHadValidConsent) == true ||
@@ -339,10 +358,22 @@ abstract final class LocalOwnerChange {
     return crypto.sha256
         .convert(
           utf8.encode(
-            jsonEncode([
-              prefs.getBool(AppPrefsKeys.sharingSelected),
-              storage[CommunityAuthService.sessionKey],
-            ]),
+            jsonEncode({
+              'selected': prefs.getBool(AppPrefsKeys.sharingSelected),
+              'session': {
+                'state': switch (session.kind) {
+                  SharedSessionKind.usable ||
+                  SharedSessionKind.expired => 'active',
+                  _ => session.kind.name,
+                },
+                'owner': session.ownerId,
+                'login': session.loginInstance,
+                'connected': session.connectedAt,
+                'member': session.kakaoMemberId,
+                'namespace': session.projectNamespace,
+              },
+              'history': session.history.map((entry) => entry.values).toList(),
+            }),
           ),
         )
         .toString();
@@ -366,8 +397,9 @@ abstract final class LocalOwnerChange {
         !_uuid.hasMatch(revision)) {
       _reject(OwnerChangeFailure.bindingChanged);
     }
-    if (!current() || !_memberPattern.hasMatch(authenticatedMember)) {
-      _reject(OwnerChangeFailure.scopeChanged);
+    _requireScreen(current);
+    if (!_memberPattern.hasMatch(authenticatedMember)) {
+      _rejectScope('owner_change_direct_member_changed');
     }
     _requireEntryAvailable();
     final local = owner ?? DirectKakaoOwner.instance;
@@ -380,7 +412,9 @@ abstract final class LocalOwnerChange {
     if (await _hasExchange(path) || await _hasJournal(path)) {
       _reject(OwnerChangeFailure.busy);
     }
-    if (!await File(path).exists()) _reject(OwnerChangeFailure.scopeChanged);
+    if (!await File(path).exists()) {
+      _rejectScope('owner_change_personal_file_changed');
+    }
     final personal = await LocalDbService.db;
     final identity = await DatabaseFiles.identity(File(path));
     await _requirePersonal(personal, authenticatedMember, official);
@@ -440,7 +474,9 @@ abstract final class LocalOwnerChange {
     final current = await a._store.transaction(
       (tx) => _privateScope(a._store, tx, ownLease: ownLease),
     );
-    if (current != a._community) _reject(OwnerChangeFailure.scopeChanged);
+    if (current != a._community) {
+      _rejectScope('owner_change_community_scope_changed');
+    }
   }
 
   /// The first B read determines whether the confirmation may be displayed.
@@ -460,7 +496,9 @@ abstract final class LocalOwnerChange {
       attempt._officialRevision,
       expected: attempt._official,
     );
-    if (!await candidate.isCurrent()) _reject(OwnerChangeFailure.scopeChanged);
+    if (!await candidate.isCurrent()) {
+      _rejectScope('owner_change_candidate_stale');
+    }
     await _confirmBinding(review);
     await _recheck(attempt, await LocalDbService.db);
     await _recheckPrivate(attempt);
@@ -469,14 +507,12 @@ abstract final class LocalOwnerChange {
 
   static void _memory(OwnerChangeReview review) {
     final a = review._attempt;
-    if (a._used ||
-        !a._current() ||
-        !review._session.isCurrent() ||
-        !review._candidate.selectionCurrent ||
-        StandaloneAuthService.credentialGeneration != a._officialRevision ||
-        DirectKakaoOwner.lastVerifySeq != a._verificationRevision) {
-      _reject(OwnerChangeFailure.scopeChanged);
+    if (a._used) _rejectScope('owner_change_attempt_used');
+    _requireScreen(a._current);
+    if (!review._session.isCurrent() || !review._candidate.selectionCurrent) {
+      _rejectScope('owner_change_candidate_stale');
     }
+    _requireAttemptRevisions(a);
     _requireIdle();
   }
 
@@ -516,7 +552,7 @@ abstract final class LocalOwnerChange {
     try {
       await _freshOfficial(a._officialRevision, expected: a._official);
       if (!await review._candidate.isCurrent()) {
-        _reject(OwnerChangeFailure.scopeChanged);
+        _rejectScope('owner_change_candidate_stale');
       }
       await _confirmBinding(review);
       await _recheckPrivate(a);
@@ -525,7 +561,7 @@ abstract final class LocalOwnerChange {
           _memory(review);
           if (await LocalDbService.getDbPath() != a._path ||
               await _hasExchange(a._path)) {
-            _reject(OwnerChangeFailure.scopeChanged);
+            _rejectScope('owner_change_personal_file_changed');
           }
           await DatabaseStorage.requireClosedExchange(a._path);
           final personal = await openAppDatabase(
@@ -578,7 +614,7 @@ abstract final class LocalOwnerChange {
                         ownLease: guard.leaseToken,
                       ) !=
                       a._community) {
-                    _reject(OwnerChangeFailure.scopeChanged);
+                    _rejectScope('owner_change_community_scope_changed');
                   }
                   await personal.transaction((person) async {
                     await _requirePersonal(person, a._member, a._official);
@@ -589,7 +625,9 @@ abstract final class LocalOwnerChange {
                       where: 'key=? AND value=?',
                       whereArgs: [LocalDbService.kakaoMemberMetaKey, a._member],
                     );
-                    if (count != 1) _reject(OwnerChangeFailure.scopeChanged);
+                    if (count != 1) {
+                      _rejectScope('owner_change_personal_scope_changed');
+                    }
                     await person.insert('sync_meta', {
                       'key': _marker,
                       'value': operation,
@@ -629,7 +667,7 @@ abstract final class LocalOwnerChange {
     } on DatabaseStorageBusy {
       _reject(OwnerChangeFailure.busy);
     } on AccountChangeFailure {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_admission_scope_changed');
     } finally {
       a._committing = false;
     }
@@ -639,20 +677,29 @@ abstract final class LocalOwnerChange {
     OwnerChangeAttempt a,
     DatabaseExecutor personal,
   ) async {
-    if (!a._current() ||
-        StandaloneAuthService.credentialGeneration != a._officialRevision ||
-        DirectKakaoOwner.lastVerifySeq != a._verificationRevision ||
-        await _official() != a._official ||
-        await LocalDbService.getDbPath() != a._path ||
-        await DatabaseFiles.identity(File(a._path)) != a._identity ||
-        await DatabaseFiles.identity(File(a._store.path)) !=
-            a._communityIdentity ||
-        await a._localOwner.currentKakaoId() != a._member ||
-        await _accepted(a._localOwner) != a._accepted ||
-        await _sharing() != a._sharing ||
-        !a._current()) {
-      _rejectScope('owner_change_attempt_scope_changed');
+    _requireScreen(a._current);
+    _requireAttemptRevisions(a);
+    if (await _official() != a._official) {
+      _rejectScope('owner_change_official_snapshot_changed');
     }
+    if (await LocalDbService.getDbPath() != a._path ||
+        await DatabaseFiles.identity(File(a._path)) != a._identity) {
+      _rejectScope('owner_change_personal_file_changed');
+    }
+    if (await DatabaseFiles.identity(File(a._store.path)) !=
+        a._communityIdentity) {
+      _rejectScope('owner_change_community_file_changed');
+    }
+    if (await a._localOwner.currentKakaoId() != a._member) {
+      _rejectScope('owner_change_direct_member_changed');
+    }
+    if (await _accepted(a._localOwner) != a._accepted) {
+      _rejectScope('owner_change_accepted_scope_changed');
+    }
+    if (await _sharing() != a._sharing) {
+      _rejectScope('owner_change_sharing_scope_changed');
+    }
+    _requireScreen(a._current);
     await _requirePersonal(personal, a._member, a._official);
   }
 
@@ -677,7 +724,7 @@ abstract final class LocalOwnerChange {
     if (phase != null &&
         (phase['stage'] != 'completed' ||
             phase['target'] != official.datasetKey)) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_personal_scope_changed');
     }
     await _requireNoMarker(db);
   }
@@ -714,10 +761,12 @@ abstract final class LocalOwnerChange {
     final currentPath = await LocalDbService.getDbPath();
     if ((await DatabaseStorage.resolve(currentPath)).path !=
             (await DatabaseStorage.resolve(path)).path ||
-        await DatabaseFiles.identity(File(path)) != record.identity ||
-        await DatabaseFiles.identity(File(communityPath)) !=
-            record.communityIdentity) {
-      _reject(OwnerChangeFailure.scopeChanged);
+        await DatabaseFiles.identity(File(path)) != record.identity) {
+      _rejectScope('owner_change_personal_file_changed');
+    }
+    if (await DatabaseFiles.identity(File(communityPath)) !=
+        record.communityIdentity) {
+      _rejectScope('owner_change_community_file_changed');
     }
     final community = await openAppDatabase(
       communityPath,
@@ -739,7 +788,9 @@ abstract final class LocalOwnerChange {
         incarnation: values['db_incarnation'],
         generation: values['work_generation'],
       );
-      if (scope != record.community) _reject(OwnerChangeFailure.scopeChanged);
+      if (scope != record.community) {
+        _rejectScope('owner_change_community_scope_changed');
+      }
     } finally {
       await community.close();
     }
@@ -796,13 +847,13 @@ abstract final class LocalOwnerChange {
           await DatabaseStorage.requireClosedExchange(path);
           final record = await _readRecord(path);
           if (!record.sameCheckpoint(change._record)) {
-            _reject(OwnerChangeFailure.scopeChanged);
+            _rejectScope('owner_change_recovery_checkpoint_changed');
           }
           await _requireRecoveryData(path, record);
           final db = await openAppDatabase(path, singleInstance: false);
           try {
             if (!await _hasCommittedOwner(db, record)) {
-              _reject(OwnerChangeFailure.scopeChanged);
+              _rejectScope('owner_change_personal_scope_changed');
             }
             return await action(db, record);
           } finally {
@@ -863,17 +914,18 @@ abstract final class LocalOwnerChange {
       _reject(OwnerChangeFailure.wrongAccount);
     }
     _requireIdle();
-    if (!screenCurrent()) _reject(OwnerChangeFailure.scopeChanged);
+    _requireScreen(screenCurrent);
     final official = await _official();
     if (official.datasetKey != change._record.official.datasetKey) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_official_snapshot_changed');
     }
     final accepted = await localOwner.withRecoveryConfirmation(
       confirmation,
       () => _withInterruptedFile(change, (db, record) async {
-        if (await _official() != official || !screenCurrent()) {
-          _reject(OwnerChangeFailure.scopeChanged);
+        if (await _official() != official) {
+          _rejectScope('owner_change_official_snapshot_changed');
         }
+        _requireScreen(screenCurrent);
         await db.execute('PRAGMA synchronous=FULL');
         final rebased = record.withOfficial(official);
         await DatabaseFiles.writeJournal(
@@ -883,7 +935,7 @@ abstract final class LocalOwnerChange {
         await _finish(change._path, db, rebased, localOwner);
       }),
     );
-    if (!accepted) _reject(OwnerChangeFailure.scopeChanged);
+    if (!accepted) _rejectScope('owner_change_candidate_stale');
     LocalDbService.invalidateCaches();
   }
 
@@ -910,7 +962,7 @@ abstract final class LocalOwnerChange {
         if (await _hasCommittedOwner(db, record)) {
           await _markConfirmationNeeded(path, record);
         }
-        _reject(OwnerChangeFailure.scopeChanged);
+        _rejectScope('owner_change_recovery_confirmation_required');
       }
 
       final local = DirectKakaoOwner.instance;
@@ -920,9 +972,11 @@ abstract final class LocalOwnerChange {
       );
       final marker = await _OfficialAccountChange._readMeta(db, _marker);
       if (member == record.from && marker == null && !record.settled) {
-        if (await local.currentKakaoId() != record.from ||
-            await _accepted(local) != record.accepted) {
-          _reject(OwnerChangeFailure.scopeChanged);
+        if (await local.currentKakaoId() != record.from) {
+          _rejectScope('owner_change_direct_member_changed');
+        }
+        if (await _accepted(local) != record.accepted) {
+          _rejectScope('owner_change_accepted_scope_changed');
         }
         await _discard(path, record.operation, local);
         return;
@@ -970,7 +1024,7 @@ abstract final class LocalOwnerChange {
     if (record.settled
         ? state != newState
         : state != record.accepted && !legalPartial) {
-      _reject(OwnerChangeFailure.scopeChanged);
+      _rejectScope('owner_change_accepted_scope_changed');
     }
     if (!record.settled) {
       await owner.publishPreparedOwner(
