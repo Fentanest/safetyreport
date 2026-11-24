@@ -54,6 +54,15 @@ enum RuntimeDiagStage {
   error,
 }
 
+enum RuntimeDiagFailureStage {
+  unitBody,
+  unitChildJoin,
+  unitFinalize,
+  unitCleanup,
+  upload,
+  uploadPreflight,
+}
+
 enum GateRefreshCheckpoint {
   personal,
   session,
@@ -117,6 +126,15 @@ class RuntimeDiagnostics {
   };
   static const _zoneKey = #sr_u2_caller;
   static final Map<String, int> _runs = {};
+  static final _failureRunKey = Object();
+  static int _failureRuns = 0;
+
+  /// Process-local ordering, independent of uploaded or native identifiers.
+  static int failureRun() =>
+      (Zone.current[_failureRunKey] as int?) ?? ++_failureRuns;
+
+  static Future<T> uploadFailureScope<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_failureRunKey: ++_failureRuns});
 
   /// Runs [body] with the caller/trigger tag (and a per-process run number for a NEW caller scope). Nested
   /// scopes inherit what they do not set; a nested scope that sets no [caller] keeps the outer run number.
@@ -134,7 +152,10 @@ class RuntimeDiagnostics {
           ? (_runs[caller] = (_runs[caller] ?? 0) + 1)
           : (outer?['run'] as int? ?? 0),
     };
-    return runZoned(body, zoneValues: {_zoneKey: next});
+    return runZoned(
+      body,
+      zoneValues: {_zoneKey: next, _failureRunKey: failureRun()},
+    );
   }
 
   static const _methods = {
@@ -499,7 +520,9 @@ class RuntimeDiagnostics {
     'manifest_network',
     'manifest_invalid_response',
   };
-  static final _stallPhases = UploadStallPhase.values.map((p) => p.name).toSet();
+  static final _stallPhases = UploadStallPhase.values
+      .map((p) => p.name)
+      .toSet();
   static final _stallClock = Stopwatch()..start();
   static final _lastStall = <(UploadStallPhase, String), int>{};
 
@@ -673,6 +696,55 @@ class RuntimeDiagnostics {
     } catch (_) {
       // Observability never changes the caller's grant, return, exception or
       // original Future/Close obligation. In particular there is no retry here.
+    }
+  }
+
+  // A VM frame must end in a source location from one of the app packages.
+  // Only the basename and line are extracted. Never emit the frame text.
+  static final _appFrame = RegExp(
+    r'^#[0-9]+[ \t]+[^()\r\n]+[ \t]+\(package:'
+    r'(?:safetyreport|community_attestation|app_file_storage)/'
+    r'(?:[A-Za-z_][A-Za-z0-9_-]*/)*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.dart)'
+    r':([1-9][0-9]{0,6})(?::[0-9]+)?\)$',
+  );
+
+  static void failureLocation(
+    RuntimeDiagFailureStage stage,
+    Object error,
+    StackTrace stack, {
+    int? run,
+  }) {
+    if (!enabled) return;
+    try {
+      final type = error.runtimeType.toString();
+      final record = <String, Object>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': 'failureLocation',
+        'stage': stage.name,
+        'run': run ?? failureRun(),
+        'error': error is TypeError ? 'type' : _error(error),
+        'error_type': _typeName.hasMatch(type) ? type : 'other',
+      };
+      for (final line in const LineSplitter().convert(stack.toString())) {
+        final frame = _appFrame.firstMatch(line.trimRight());
+        if (frame == null) continue;
+        record['file'] = frame[1]!;
+        record['line'] = int.parse(frame[2]!);
+        break;
+      }
+      final line = '$tag ${jsonEncode(record)}';
+      final output = sink;
+      if (output != null) {
+        output(line);
+      } else {
+        // ignore: avoid_print
+        print(line);
+      }
+    } catch (_) {
+      // Observation cannot replace the original failure or cleanup.
     }
   }
 

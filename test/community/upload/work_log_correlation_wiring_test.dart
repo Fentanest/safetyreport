@@ -17,6 +17,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/v3/run_identity.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -194,6 +195,35 @@ void main() {
 
   Future<String> keyedId() =>
       resolveUploadRunId(store: store, context: ctx(), owner: 'owner-1');
+
+  test('unexpected upload failure stores the original code and emits a safe location', () async {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async {
+      Error.throwWithStackTrace(
+        StateError('private-account-canary'),
+        StackTrace.fromString(
+          '#0      upload (package:safetyreport/community/v3/app_runtime.dart:55:3)',
+        ),
+      );
+    };
+    final result = await uploader().requestCommunityUpload('recovery');
+    expect(result.result, 'failed');
+    expect(result.errorCode, 'StateError');
+    expect(await store.leaseRow('upload'), isNull);
+    final runs = await store.db.query('upload_runs', where: "result='failed'");
+    expect(runs.single['error_code'], 'StateError');
+    final record = lines
+        .map((line) => jsonDecode(line.substring('SR_U2 '.length)) as Map)
+        .singleWhere((record) => record['event'] == 'failureLocation');
+    expect(record, containsPair('stage', 'upload'));
+    expect(record, containsPair('error_type', 'StateError'));
+    expect(record, containsPair('file', 'app_runtime.dart'));
+    expect(record, containsPair('line', 55));
+    expect(record['run'], isA<int>());
+    expect(lines.join(), isNot(contains('private-account-canary')));
+  });
 
   test('expired in-unit sharing check yields for a fresh normal upload', () async {
     var runs = 0;

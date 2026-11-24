@@ -30,7 +30,7 @@ List<Object?> normalJournalArgs(ShareUploadScope scope) => [
 
 /// Hashes and original observation facts only; raw JSON remains in personal DB.
 class NormalObservation {
-  const NormalObservation({
+  const NormalObservation._({
     required this.sourceId,
     required this.eventId,
     required this.revision,
@@ -39,29 +39,72 @@ class NormalObservation {
     required this.capturedAt,
     required this.trigger,
     required this.binding,
-    required this.fetchedAt,
-    required this.rawSource,
+    required this.rawMetadata,
   });
   final String sourceId, eventId, rawSha, supplementSha, capturedAt, trigger;
   final int revision;
   final Map<String, Object?> binding;
-  final String fetchedAt, rawSource;
-  factory NormalObservation.fromRow(Map<String, Object?> row) =>
-      NormalObservation(
-        sourceId: row['source_report_id'] as String,
-        eventId: row['event_id'] as String,
-        revision: row['source_revision'] as int,
-        rawSha: row['raw_sha256'] as String,
-        supplementSha: row['supplement_sha256'] as String,
-        capturedAt: row['captured_at'] as String,
-        trigger: row['capture_trigger'] as String,
-        fetchedAt: row['raw_fetched_at'] as String,
-        rawSource: row['raw_source'] as String,
-        binding: {
-          for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
-            k: row[k],
-        },
-      );
+
+  // The legacy ACK projection contains hashes only. Full observations retain
+  // their own fetch time and source for exact personal-save recovery.
+  final ({String fetchedAt, String source})? rawMetadata;
+  bool get isCompact => rawMetadata == null;
+
+  static final _sha256 = RegExp(r'^[0-9a-f]{64}$');
+
+  static NormalObservation? tryRead(Map<String, Object?> row) {
+    final sourceId = row['source_report_id'], eventId = row['event_id'];
+    final revision = row['source_revision'], trigger = row['capture_trigger'];
+    final capturedAt = row['captured_at'];
+    final rawSha = row['raw_sha256'], supplementSha = row['supplement_sha256'];
+    if (sourceId is! String ||
+        eventId is! String ||
+        revision is! int ||
+        capturedAt is! String ||
+        trigger is! String ||
+        rawSha is! String ||
+        supplementSha is! String) {
+      return null;
+    }
+    final binding = {
+      for (final key in ['connection_id', 'consent_grant_id', 'writer_epoch'])
+        key: row[key],
+    };
+    final marker = row['raw_compact_type'];
+    final fetchedAt = row['raw_fetched_at'], rawSource = row['raw_source'];
+    final ({String fetchedAt, String source})? rawMetadata;
+    if (marker == 'true') {
+      if (fetchedAt != null ||
+          rawSource != null ||
+          !_sha256.hasMatch(rawSha) ||
+          !_sha256.hasMatch(supplementSha) ||
+          binding['connection_id'] is! String ||
+          binding['consent_grant_id'] is! String ||
+          binding['writer_epoch'] is! int ||
+          (binding['writer_epoch'] as int) < 1) {
+        return null;
+      }
+      rawMetadata = null;
+    } else if ((marker == null || marker == 'false') &&
+        fetchedAt is String &&
+        rawSource is String &&
+        DateTime.tryParse(capturedAt) != null) {
+      rawMetadata = (fetchedAt: fetchedAt, source: rawSource);
+    } else {
+      return null;
+    }
+    return NormalObservation._(
+      sourceId: sourceId,
+      eventId: eventId,
+      revision: revision,
+      rawSha: rawSha,
+      supplementSha: supplementSha,
+      capturedAt: capturedAt,
+      trigger: trigger,
+      binding: binding,
+      rawMetadata: rawMetadata,
+    );
+  }
 }
 
 /// Original immutable observation fields written by the normal capture link.
@@ -79,37 +122,48 @@ Map<String, Object?> normalCaptureLinkObservationFields(
   'capture_trigger': observation.trigger,
 };
 
+// JSON projections are scalars. A malformed payload can be held without
+// failing the query for every other observation in the page.
+const _journalRaw =
+    "(CASE WHEN json_valid(j.raw_event_json) THEN j.raw_event_json END)";
+const _journalRawSha = "json_extract($_journalRaw,'\$.raw.sha256')";
+const _journalSupplementSha =
+    "json_extract($_journalRaw,'\$.supplement_sha256')";
+
 const normalObservationColumns =
     '''j.event_id,j.source_report_id,j.source_revision,
   j.captured_at,j.capture_trigger,j.connection_id,j.consent_grant_id,j.writer_epoch,
-  json_extract(j.raw_event_json,'\$.raw.sha256') raw_sha256,
-  json_extract(j.raw_event_json,'\$.raw.fetched_at') raw_fetched_at,
-  json_extract(j.raw_event_json,'\$.raw.source') raw_source,
-  json_extract(j.raw_event_json,'\$.supplement_sha256') supplement_sha256''';
+  json_type($_journalRaw,'\$.compact') raw_compact_type,
+  $_journalRawSha raw_sha256,
+  json_extract($_journalRaw,'\$.raw.fetched_at') raw_fetched_at,
+  json_extract($_journalRaw,'\$.raw.source') raw_source,
+  $_journalSupplementSha supplement_sha256''';
 
-Future<NormalObservation?> readNormalObservation(
+Future<Map<String, Object?>?> readNormalJournalRow(
   DatabaseExecutor db,
   ShareUploadScope scope,
   String source,
 ) async {
   final rows = await db.rawQuery(
-    '''SELECT $normalObservationColumns,
-      j.personal_save_state,j.eligible,j.blocked_reason
+    '''SELECT $normalObservationColumns,j.personal_save_state,j.blocked_reason,j.ack_status
     FROM source_journal j WHERE $normalJournalScope AND j.source_report_id=?
     ORDER BY j.source_revision DESC LIMIT 1''',
     [...normalJournalArgs(scope), source],
   );
   if (rows.isEmpty) return null;
   final row = rows.single;
-  if (row['personal_save_state'] != 'saved' ||
-      row['blocked_reason'] != null ||
-      row['raw_sha256'] == null ||
-      row['raw_fetched_at'] == null ||
-      row['raw_source'] == null ||
-      row['supplement_sha256'] == null) {
-    return null;
-  }
-  return NormalObservation.fromRow(row);
+  return row['personal_save_state'] == 'saved' && row['blocked_reason'] == null
+      ? row
+      : null;
+}
+
+Future<NormalObservation?> readNormalObservation(
+  DatabaseExecutor db,
+  ShareUploadScope scope,
+  String source,
+) async {
+  final row = await readNormalJournalRow(db, scope, source);
+  return row == null ? null : NormalObservation.tryRead(row);
 }
 
 /// Do not search old equal-content ACKs. A->B->A is a new observation even if
@@ -122,38 +176,60 @@ Future<bool> normalLineageChanged(
   String originEvent,
 ) async {
   final origin = await state.read('observation:$originEvent');
-  final originalRevision = origin?['journal_revision'];
-  if (originalRevision is! int) return true; // no inferred historical lineage
-  if (originalRevision > observation.revision) return true;
-  final originJournal = origin?['journal_event_id'];
-  if (originJournal is! String ||
-      (await db.rawQuery(
-        'SELECT 1 FROM source_journal j WHERE $normalJournalScope AND j.event_id=? AND j.source_revision=? AND j.source_report_id=?',
-        [
-          ...normalJournalArgs(scope),
-          originJournal,
-          originalRevision,
-          observation.sourceId,
-        ],
-      )).isEmpty) {
-    return true;
-  }
+  final revision = origin?['journal_revision'],
+      journal = origin?['journal_event_id'];
+  if (revision is! int || journal is! String) return true;
+  return !await matchesNormalJournalLineage(
+    db,
+    scope,
+    observation,
+    journal,
+    revision: revision,
+  );
+}
+
+Future<bool> matchesNormalJournalLineage(
+  DatabaseExecutor db,
+  ShareUploadScope scope,
+  NormalObservation observation,
+  String eventId, {
+  int? revision,
+  bool requireSavedOrigin = false,
+}) async {
+  final origin = await db.rawQuery(
+    '''SELECT j.source_revision FROM source_journal j WHERE $normalJournalScope
+    AND j.event_id=? AND j.source_report_id=? AND j.source_revision<=?
+    AND (? IS NULL OR j.source_revision=?)
+    ${requireSavedOrigin ? "AND j.personal_save_state='saved' AND j.blocked_reason IS NULL AND $_journalRawSha=? AND $_journalSupplementSha=?" : ''}''',
+    [
+      ...normalJournalArgs(scope),
+      eventId,
+      observation.sourceId,
+      observation.revision,
+      revision,
+      revision,
+      if (requireSavedOrigin) ...[
+        observation.rawSha,
+        observation.supplementSha,
+      ],
+    ],
+  );
+  if (origin.isEmpty) return false;
   final rows = await db.rawQuery(
     '''SELECT 1 FROM source_journal j WHERE
     $normalJournalScope AND j.source_report_id=? AND j.source_revision>?
     AND j.source_revision<=? AND j.personal_save_state<>'failed'
-    AND (json_extract(j.raw_event_json,'\$.raw.sha256') IS NOT ?
-      OR json_extract(j.raw_event_json,'\$.supplement_sha256') IS NOT ?) LIMIT 1''',
+    AND ($_journalRawSha IS NOT ? OR $_journalSupplementSha IS NOT ?) LIMIT 1''',
     [
       ...normalJournalArgs(scope),
       observation.sourceId,
-      originalRevision,
+      origin.single['source_revision'],
       observation.revision,
       observation.rawSha,
       observation.supplementSha,
     ],
   );
-  return rows.isNotEmpty;
+  return rows.isEmpty;
 }
 
 /// Returns a POINTER to original evidence, not a new success/ACK/settlement.
@@ -198,8 +274,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
     '''SELECT j.event_id FROM source_journal j WHERE
     $normalJournalScope AND j.event_id=? AND j.source_revision=?
     AND j.source_report_id=? AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
-    AND json_extract(j.raw_event_json,'\$.raw.sha256')=?
-    AND json_extract(j.raw_event_json,'\$.supplement_sha256')=?''',
+    AND $_journalRawSha=?
+    AND $_journalSupplementSha=?''',
     [
       ...normalJournalArgs(scope),
       journalId,

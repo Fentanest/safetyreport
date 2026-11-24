@@ -417,6 +417,94 @@ void main() {
       );
     },
   );
+  for (final failInChild in [false, true]) {
+    test(
+      'executor records the first failure phase (child=$failInChild)',
+      () async {
+        await bootstrap();
+        records.clear();
+        final original = StateError(secret);
+        final trace = StackTrace.fromString(
+          '#0      run (package:safetyreport/community/test_frame.dart:61:4)',
+        );
+        final executor = ControlExecutor(
+          control: native.client,
+          newRequestId: controlV2NewNonce,
+        );
+        await expectLater(
+          executor.withDriver<void>(
+            dbUuid: AuthProductHostFixture.dbUuid,
+            body: (_, children) async {
+              if (!failInChild) Error.throwWithStackTrace(original, trace);
+              final child = Future<void>.error(original, trace);
+              child.ignore();
+              children.add(child);
+            },
+          ),
+          throwsA(same(original)),
+        );
+        final failure = records.singleWhere(
+          (r) => r['event'] == 'failureLocation',
+        );
+        expect(failure['stage'], failInChild ? 'unitChildJoin' : 'unitBody');
+        expect(failure['error_type'], 'StateError');
+        expect(failure['file'], 'test_frame.dart');
+        expect(failure['line'], 61);
+        expect(
+          records.where((r) => r['event'] == 'unit' && r['stage'] == 'ended'),
+          hasLength(1),
+        );
+        masked();
+      },
+    );
+  }
+
+  test('driver finalizer failure retains its original exception and closes', () async {
+    await bootstrap();
+    final executor = ControlExecutor(
+      control: native.client,
+      newRequestId: controlV2NewNonce,
+    );
+    final consumer = controlV2NewNonce();
+    late OperationRecord reservation;
+    final request = native.client.request(
+      method: 'enterOrCoalesceDriver',
+      payload: {'dbUuid': AuthProductHostFixture.dbUuid},
+      consumerOwner: consumer,
+      consume: (intent, reply) {
+        expect(reply.code, 'Reserved');
+        reservation = broker.adoptReservation(
+          reply.data['handle'] as String,
+          AuthProductHostFixture.dbUuid,
+          OpKind.driver,
+          consumerOwner: consumer,
+        )!;
+        reservation.allocationIntent = intent;
+        return ControlConsumption.reservationOwned;
+      },
+    );
+    await native.client.execute(request);
+    records.clear();
+    final original = StateError(secret);
+    await expectLater(
+      executor.withReservedUnit<String>(
+        handle: reservation.resourceId!,
+        dbUuid: AuthProductHostFixture.dbUuid,
+        scope: null,
+        isDriver: true,
+        reserved: reservation,
+        body: (_, _) async => 'body settled',
+        finalizeDriver: (_) async => throw original,
+      ),
+      throwsA(same(original)),
+    );
+    final failure = records.singleWhere((r) => r['event'] == 'failureLocation');
+    expect(failure['stage'], 'unitFinalize');
+    expect(failure['error_type'], 'StateError');
+    expect(reservation.closed, isTrue);
+    masked();
+  });
+
   test('body result cannot log End while its original child is open', () async {
     await bootstrap();
     records.clear();
@@ -517,6 +605,12 @@ void main() {
           },
         ),
         throwsA(isA<UnitCleanupPending>()),
+      );
+      expect(
+        records.where(
+          (r) => r['event'] == 'failureLocation' && r['stage'] == 'unitCleanup',
+        ),
+        isNotEmpty,
       );
       expect(broker.pendingCleanups, isNotEmpty);
       expect(records.where((r) => r['stage'] == 'ended'), isEmpty);

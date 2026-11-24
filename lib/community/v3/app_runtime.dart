@@ -108,6 +108,8 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
     Map<String, Object?> snapshot,
   )?
   inputFor,
+  Future<bool> Function(String sourceId, String itemId, String reason)?
+  holdLinkedCompact,
 }) async {
   final clock = now ?? DateTime.now;
   var rediscover = false;
@@ -193,6 +195,13 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         // Send-time failure: back off and retry, never supersede — the
         // content may come back (P2-B). Missing gets only a few retries
         // (P3-1); capture finalizes promptly when it observes deletion.
+        await holdLinkedCompact?.call(
+          id,
+          itemId,
+          loaded.state == RawSnapshotState.ready
+              ? 'personal_raw_unavailable'
+              : 'personal_raw_${loaded.state.name}',
+        );
         await deferOrExhaust(
           row,
           itemId,
@@ -209,6 +218,17 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         rawSha256: (snapshot['raw'] as Map)['sha256'],
         supplementSha256: v3Hash(snapshot['supplement']),
       );
+      if (identity != row['identity'] &&
+          await holdLinkedCompact?.call(
+                id,
+                itemId,
+                'raw_observation_mismatch',
+              ) ==
+              true) {
+        // The historical obligation still names the original hashes.
+        await deferOrExhaust(row, itemId, sourceId: id);
+        continue;
+      }
       if (state == 'unavailable' || state == 'unavailable_exhausted') {
         // Recovered since capture: refresh the queued identity so the
         // next pass does not requeue the same content.
@@ -223,7 +243,6 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         await refreshSource?.call(id);
         continue;
       }
-      remember(row, 'ready', identity);
       try {
         inputs.add(
           inputFor == null
@@ -232,9 +251,18 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         );
       } on V3Failure catch (error) {
         if (error.code != 'normal_observation_changed') rethrow;
+        if (await holdLinkedCompact?.call(
+              id,
+              itemId,
+              error.reason ?? 'raw_observation_mismatch',
+            ) !=
+            true) {
+          remember(row, 'ready', identity);
+        }
         await deferOrExhaust(row, itemId, sourceId: id);
         continue;
       }
+      remember(row, 'ready', identity);
       deliveredIds.add(itemId);
     }
     return V3OutboxDrain(
@@ -1069,6 +1097,7 @@ class V3AppRuntime {
     final drain = await collectV3OutboxInputs(
       discoverStored: false,
       inputFor: bridge.inputFor,
+      holdLinkedCompact: bridge.holdLinkedCompact,
       source: source,
       queue: queue,
       excludedSourceKeys: rules?.excluded ?? const {},

@@ -1,3 +1,8 @@
+import 'package:safetyreport/community/capture/community_capture.dart'
+    show personalCaptureCommitKey;
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show compactRawEvent;
+import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'dart:async';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
@@ -300,6 +305,360 @@ void main() {
         throw StateError('raw external lease writer forbidden'),
     leaseOwner: 'synthetic-lease',
   );
+  Future<Map<String, Object?>> legacyAck(int index, {String status = 'stored'}) async {
+    final captured = await f.observe(index, 'legacy observation $index');
+    final where = [captured.eventId];
+    final row = (await f.store.db.query(
+      'source_journal',
+      where: 'event_id=?',
+      whereArgs: where,
+    )).single;
+    final compact = compactRawEvent(row['raw_event_json'] as String)!;
+    await f.store.db.transaction((tx) async {
+      await tx.delete('outbox', where: 'event_id=?', whereArgs: where);
+      await tx.update(
+        'source_journal',
+        {
+          'raw_event_json': compact,
+          'ack_status': status,
+          'receipt_id': 'legacy-receipt-$index',
+          'acked_at': f.now.toIso8601String(),
+          'projection_status': 'projected',
+        },
+        where: 'event_id=?',
+        whereArgs: where,
+      );
+    });
+    return (await f.store.db.query(
+      'source_journal',
+      where: 'event_id=?',
+      whereArgs: where,
+    )).single;
+  }
+
+  Future<Map<String, int>> recoveryUpload() =>
+      runtime(
+        sessionScope: {
+          'connection_id': f.context['connection_id'],
+          'writer_epoch': f.context['writer_epoch'],
+        },
+      ).upload(
+        f.context,
+        '2.7.8',
+        'recovery',
+        ownsLease: () async => throw StateError('unexpected lease route'),
+        leaseOwner: 'synthetic-lease',
+      );
+
+  Future<void> takeOver() async {
+    f.context = {
+      ...f.context,
+      'connection_id': '77777777-7777-4777-8777-777777777777',
+      'writer_epoch': 8,
+    };
+    await f.bind();
+  }
+
+  test(
+    'legacy compact oldest candidate and full rows recover under a new writer',
+    () async {
+      await f.seed(21);
+      final original = await legacyAck(1);
+      // An older saved legacy row need not have a modern personal commit witness.
+      await f.personal.delete(
+        'sync_meta',
+        where: 'key=?',
+        whereArgs: [personalCaptureCommitKey(f.id(1))],
+      );
+      for (var i = 2; i <= 21; i++) {
+        await f.observe(i, 'whole observation');
+      }
+      await takeOver();
+      final firstPage = await f.bridge.candidates(
+        nowMs: f.now.millisecondsSinceEpoch,
+      );
+      expect(firstPage, hasLength(20));
+      expect(firstPage.last['event_id'], original['event_id']);
+      final outcome = await recoveryUpload();
+      expect(outcome['acked'], greaterThan(1));
+      final event = f.server.sent
+          .expand((batch) => batch['events'] as List)
+          .cast<Map>()
+          .singleWhere((event) => event['source_report_id'] == f.id(1));
+      expect(
+        event['metadata'],
+        containsPair('collection_purpose', 'stored_backfill'),
+      );
+      expect(event['metadata'], containsPair('freshly_fetched', false));
+      final compact = jsonDecode(original['raw_event_json'] as String) as Map;
+      expect(
+        event['raw'],
+        containsPair('sha256', (compact['raw'] as Map)['sha256']),
+      );
+      expect(event['raw'], containsPair('source', 'crawl'));
+      expect(event['raw'], contains('fetched_at'));
+      expect(event['supplement_sha256'], compact['supplement_sha256']);
+      final link = await f.state.read(
+        '${f.bridge.linkPrefix}${original['event_id']}',
+      );
+      expect(link?['original_binding'], {
+        'connection_id': original['connection_id'],
+        'consent_grant_id': original['consent_grant_id'],
+        'writer_epoch': original['writer_epoch'],
+      });
+      expect(
+        (await f.store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [original['event_id']],
+        )).single,
+        original,
+      );
+      final backlog = await readNormalUploadBacklog(
+        db: f.store.db,
+        namespace: f.scope.projectNamespace,
+        local: f.scope.localDatasetId,
+        owner: f.scope.ownerId,
+        context: f.context,
+      );
+      expect(backlog.completed, outcome['acked']);
+    },
+  );
+
+  test(
+    'due holds at both revision extremes leave room for every untried row',
+    () async {
+      await f.seed(110);
+      final held = <Map<String, Object?>>[];
+      final ready = <String>[];
+      for (var i = 1; i <= 110; i++) {
+        if (i >= 6 && i <= 15) {
+          await f.observe(i, 'whole observation');
+          ready.add(f.id(i));
+        } else {
+          held.add(await legacyAck(i));
+          await f.personal.delete(
+            'report_detail_raw',
+            where: 'ID=?',
+            whereArgs: [f.id(i)],
+          );
+        }
+      }
+      await takeOver();
+      final initial = f.now;
+      expect(await f.bridge.link(now: initial), 0);
+      expect(await f.state.entries(f.bridge.retryPrefix), hasLength(100));
+
+      Future<List<Object?>> candidateIds(DateTime at) async {
+        final rows = await f.bridge.candidates(nowMs: at.millisecondsSinceEpoch);
+        return rows.map((row) => row['source_report_id']).toList();
+      }
+
+      expect(
+        await candidateIds(initial.add(const Duration(minutes: 2))),
+        unorderedEquals(ready),
+      );
+      f.now = initial.add(const Duration(minutes: 17));
+      expect(await candidateIds(f.now), [
+        ...ready.reversed,
+        for (var i = 110; i > 100; i--) f.id(i),
+      ]);
+      expect(await f.bridge.link(now: f.now), ready.length);
+      final drain = await f.collect();
+      await f.send(drain);
+      final sent = f.server.sent
+          .expand((batch) => batch['events'] as List)
+          .map((event) => (event as Map)['source_report_id']);
+      expect(sent, unorderedEquals(ready));
+
+      expect(
+        await f.bridge.link(now: f.now.add(const Duration(minutes: 1))),
+        0,
+      );
+      final retries = await f.state.entries(f.bridge.retryPrefix);
+      expect(retries, hasLength(100));
+      for (final original in held) {
+        final eventId = original['event_id'];
+        expect(
+          retries['${f.bridge.retryPrefix}$eventId'],
+          containsPair('reason', 'personal_raw_missing'),
+        );
+      }
+      final originals = await f.store.db.query(
+        'source_journal',
+        where: "ack_status='stored'",
+      );
+      expect(originals, unorderedEquals(held));
+    },
+  );
+
+  test(
+    'unverified compact rows keep their original obligation while other rows send',
+    () async {
+      await f.seed(6);
+      final originals = <Map<String, Object?>>[];
+      for (var index = 1; index <= 5; index++) {
+        originals.add(await legacyAck(index));
+      }
+      final changed = f.rawRow(f.id(2), 'different original');
+      await f.personal.update(
+        'report_detail_raw',
+        changed,
+        where: 'ID=?',
+        whereArgs: [f.id(2)],
+      );
+      await f.personal.delete(
+        'report_detail_raw',
+        where: 'ID=?',
+        whereArgs: [f.id(3)],
+      );
+      await f.personal.update(
+        'sync_meta',
+        {
+          'value': jsonEncode({
+            'local_dataset_id': f.scope.localDatasetId,
+            'event_id': originals.first['event_id'],
+          }),
+        },
+        where: 'key=?',
+        whereArgs: [personalCaptureCommitKey(f.id(4))],
+      );
+      final invalidJson = '${originals.last['raw_event_json']}<';
+      await f.store.db.update(
+        'source_journal',
+        {'raw_event_json': invalidJson},
+        where: 'event_id=?',
+        whereArgs: [originals.last['event_id']],
+      );
+      originals[4] = {...originals.last, 'raw_event_json': invalidJson};
+      await f.observe(6, 'normal observation');
+
+      expect((await recoveryUpload())['acked'], 2);
+      final sent = f.server.sent
+          .expand((batch) => batch['events'] as List)
+          .map((event) => (event as Map)['source_report_id'])
+          .toSet();
+      expect(sent, {f.id(1), f.id(6)});
+      const reasons = [
+        'raw_observation_mismatch',
+        'personal_raw_missing',
+        'compact_personal_lineage_unproven',
+        'journal_raw_format_unrecognized',
+      ];
+      for (var i = 0; i < originals.length; i++) {
+        final original = originals[i], event = original['event_id'];
+        final after = await f.store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [event],
+        );
+        expect(after.single, original);
+        final hold = await f.state.read('${f.bridge.retryPrefix}$event');
+        final link = await f.state.read('${f.bridge.linkPrefix}$event');
+        if (i == 0) {
+          expect(hold, isNull);
+          expect(link?['queue_item_id'], isA<String>());
+        } else {
+          expect(hold?['reason'], reasons[i - 1]);
+          expect(link, isNull);
+        }
+      }
+      final backlog = await readNormalUploadBacklog(
+        db: f.store.db,
+        namespace: f.scope.projectNamespace,
+        local: f.scope.localDatasetId,
+        owner: f.scope.ownerId,
+        context: f.context,
+      );
+      expect(backlog.completed, 2);
+      expect(backlog.pending, 4);
+    },
+  );
+
+  test('held legacy ACK does not authorize an upload under the next writer', () async {
+    await f.seed(2);
+    final original = await legacyAck(1, status: 'quarantined');
+    await f.observe(2, 'normal observation');
+    await takeOver();
+    expect((await recoveryUpload())['acked'], 1);
+    final event = (f.server.sent.single['events'] as List).single as Map;
+    expect(event['source_report_id'], f.id(2));
+    final eventId = original['event_id'];
+    expect(
+      (await f.state.read('${f.bridge.retryPrefix}$eventId'))?['reason'],
+      'legacy_ack_quarantined',
+    );
+    expect(
+      (await f.store.db.query('source_journal', where: 'event_id=?',
+          whereArgs: [eventId])).single,
+      original,
+    );
+  });
+
+  test(
+    'linked compact row preserves its identity if personal raw changes before drain',
+    () async {
+      await f.seed(2);
+      final original = await legacyAck(1);
+      await f.bridge.link(now: f.now);
+      final key = '${f.bridge.linkPrefix}${original['event_id']}';
+      final link = (await f.state.read(key))!;
+      final originalRaw = (await f.personal.query(
+        'report_detail_raw',
+        where: 'ID=?',
+        whereArgs: [f.id(1)],
+      )).single;
+      final changed = f.rawRow(f.id(1), 'unrelated current content');
+      await f.personal.update(
+        'report_detail_raw',
+        changed,
+        where: 'ID=?',
+        whereArgs: [f.id(1)],
+      );
+      await f.observe(2, 'whole observation');
+      expect((await recoveryUpload())['acked'], 1);
+      final where = [link['queue_item_id']];
+      final pending = (await f.store.db.query(
+        'v3_source_queue',
+        where: 'item_id=?',
+        whereArgs: where,
+      )).single;
+      expect(pending['delivery'], 'pending');
+      expect(
+        (await f.state.read(
+          '${f.bridge.retryPrefix}${original['event_id']}',
+        ))?['reason'],
+        'raw_observation_mismatch',
+      );
+      expect(await f.state.read(key), link);
+      await f.personal.update(
+        'report_detail_raw',
+        originalRaw,
+        where: 'ID=?',
+        whereArgs: [f.id(1)],
+      );
+      await f.store.db.update(
+        'v3_source_queue',
+        {'next_retry_ms': 0},
+        where: 'item_id=?',
+        whereArgs: where,
+      );
+      expect((await recoveryUpload())['acked'], 1);
+      expect(
+        (await f.store.db.query(
+          'v3_source_queue',
+          where: 'item_id=?',
+          whereArgs: where,
+        )).single['delivery'],
+        'delivered',
+      );
+      expect(
+        await f.state.read('${f.bridge.retryPrefix}${original['event_id']}'),
+        isNull,
+      );
+    },
+  );
+
   test(
     'unwired runtime fails before SQL/session/HTTP and cannot fabricate a unit',
     () async {

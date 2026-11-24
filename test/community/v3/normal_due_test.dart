@@ -58,6 +58,54 @@ void main() {
     },
   );
   test(
+    'journal holds wake at increasing retry times and remain pending at the daily cap',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'new');
+      final original = (await f.store.db.query('source_journal')).single;
+      final key = '${f.bridge.retryPrefix}${original['event_id']}';
+      await f.personal.delete(
+        'report_detail_raw',
+        where: 'ID=?',
+        whereArgs: [f.id(1)],
+      );
+
+      const delays = [
+        Duration(minutes: 15),
+        Duration(minutes: 30),
+        Duration(hours: 1),
+        Duration(hours: 2),
+        Duration(hours: 4),
+        Duration(hours: 8),
+        Duration(hours: 16),
+        Duration(days: 1),
+        Duration(days: 1),
+      ];
+      for (final (index, delay) in delays.indexed) {
+        expect(await due(), f.now);
+        expect(await f.bridge.link(now: f.now), 0);
+        final next = f.now.add(delay);
+        final hold = await f.state.read(key);
+        expect(hold, {
+          'source_id': f.id(1),
+          'journal_event_id': original['event_id'],
+          'retries': index + 1,
+          'reason': 'missing',
+          'next_retry_ms': next.millisecondsSinceEpoch,
+        });
+        expect(await due(), next);
+
+        f.now = next.subtract(const Duration(milliseconds: 1));
+        expect(await f.bridge.link(now: f.now), 0);
+        expect(await f.state.read(key), hold);
+        expect(await due(), next);
+        f.now = next;
+      }
+      expect((await f.store.db.query('source_journal')).single, original);
+      expect(await f.state.entries(f.bridge.linkPrefix), isEmpty);
+    },
+  );
+  test(
     'exact pending recovery is durable due; actual blocks and foreign grants schedule zero',
     () async {
       await f.seed(1);

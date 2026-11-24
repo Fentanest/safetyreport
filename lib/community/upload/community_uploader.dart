@@ -692,11 +692,19 @@ class CommunityUploader {
 
   /// 업로드 1회 실행. 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다. 합류한 호출이 manual/midnight/recovery/reshare 면
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
-  Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+  Future<UploadRunResult> requestCommunityUpload(String trigger) =>
+      RuntimeDiagnostics.uploadFailureScope(() => _requestWhileSharing(trigger));
+
+  Future<UploadRunResult> _requestWhileSharing(String trigger) async {
     final bool active;
     try {
       active = await sharing.isSharingActive();
-    } catch (error) {
+    } catch (error, trace) {
+      RuntimeDiagnostics.failureLocation(
+        RuntimeDiagFailureStage.uploadPreflight,
+        error,
+        trace,
+      );
       RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
       rethrow;
     }
@@ -820,7 +828,8 @@ class CommunityUploader {
               failed: (r.counts['rejected'] ?? 0),
             ),
           );
-        } catch (e) {
+        } catch (e, trace) {
+          RuntimeDiagnostics.failureLocation(RuntimeDiagFailureStage.upload, e, trace);
           result = UploadRunResult(
             runId: resolvedRunId,
             result: 'failed',
@@ -833,7 +842,12 @@ class CommunityUploader {
           } catch (_) {}
         }
       }
-    } catch (error) {
+    } catch (error, trace) {
+      RuntimeDiagnostics.failureLocation(
+        RuntimeDiagFailureStage.uploadPreflight,
+        error,
+        trace,
+      );
       RuntimeDiagnostics.uploadStall(UploadStallPhase.preflight, error: error);
       result = UploadRunResult(
         runId: runId,

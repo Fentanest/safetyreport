@@ -251,6 +251,14 @@ ACK의 client_notice는 영속 저장하고 어느 화면에서나 표시한다.
 - 진행 보고·사용자 조치 알림 호출 시점은 `lib/community/backfill_progress.dart`(전송은 `report/progress_reporter.dart`).
 
 
+## 정상 v3 저널 보류와 재시도
+
+저장된 저널에서 큐 후보를 고를 때 최신 행과 가장 오래된 행 모두 아직
+시도하지 않은 행을 우선한다. 이전에 보류한 행은 `capture_retry`의
+`next_retry_ms` 이후에 후보로 돌아온다. 재시도 간격은 15분부터 두 배씩
+늘려 하루로 제한한다. 상한에 도달해도 원본 저널과 보류 사유를 유지한다.
+다음 로컬 기상 계산은 큐에 아직 연결되지 않은 보류 행의 저장된 시각을 읽는다.
+
 ## M3b legacy outbox 처분 (M3a v3)
 
 `v3/legacy_outbox.dart`는 community.db의 `legacy_outbox_disposition`,
