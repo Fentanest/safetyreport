@@ -484,6 +484,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   static const String connectionStorageKey = 'community_connection_v1';
+  static const _writerRegistrationBlockKey =
+      'community_writer_registration_block_v1';
 
   final CommunityAuthConfig _config;
   final CommunityAuthService? _authOverride;
@@ -1453,6 +1455,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   WriterConflict? _writerConflict;
   WriterConflict? get writerConflict => _writerConflict;
+  String? _checkedWriterScope;
+  String? _blockedWriterScope;
+
+  // The dialog can outlive the check that opened it. Save only its current
+  // decision. A registration conflict is already persisted before it is shown.
+  Future<void> declineWriterTransfer(int generation) async {
+    await _inFlight;
+    final scope = _checkedWriterScope;
+    if (_disposed ||
+        generation != _authGen ||
+        scope == null ||
+        (_writerConflict == null && !_writerSuperseded)) {
+      return;
+    }
+    await _rememberWriterRegistrationBlock(scope, generation, appMode);
+  }
 
   String? _manifestError;
   String? get manifestError => _manifestError;
@@ -1987,11 +2005,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _notifyIfChanged();
   }
 
-  Future<GateState> refreshNow({bool silent = false}) {
+  Future<GateState> refreshNow({bool silent = false}) =>
+      _startRefresh(silent: silent);
+
+  Future<GateState> _startRefresh({
+    bool silent = false,
+    String? retryWriterScope,
+  }) {
     final pending = _inFlight;
     if (pending != null) return pending;
 
-    Future<GateState> refresh() => _refresh(silent: silent);
+    Future<GateState> refresh() =>
+        _refresh(silent: silent, retryWriterScope: retryWriterScope);
     // A normal V3 write checks the gate before opening SQL. A fresh account
     // check owns its status/probe work independently of that upload's unit.
     final started = CloudAvailability.operationWriteExecutor == null
@@ -2023,7 +2048,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   int _statusReadCount = 0;
 
-  Future<GateState> _refresh({bool silent = false}) async {
+  Future<GateState> _refresh({
+    bool silent = false,
+    String? retryWriterScope,
+  }) async {
     final currentStore = _storeSlot;
     final authGen = _authGen;
     final checkedMode = appMode;
@@ -2529,8 +2557,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         final blocked = await _ensureWriterConnection(
           status,
           token,
+          storedConnection,
           authGen,
           checkedMode,
+          retryWriterScope: retryWriterScope,
         );
         _writerConnectionFailure = blocked;
         lastCompleted = GateRefreshCheckpoint.writer;
@@ -3130,6 +3160,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _manifestError = null;
       _retryTimer?.cancel();
       _writerConflict = null;
+      _checkedWriterScope = null;
       _writerConnectionFailure = null;
       if (reason != 'cloud_unavailable') _setWriterSuperseded(false);
     }
@@ -3291,11 +3322,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<_WriterConnectionFailure?> _ensureWriterConnection(
     CommunityAccountStatus status,
     String token,
+    Map<String, Object?>? stored,
     int generation,
-    String mode,
-  ) async {
+    String mode, {
+    required String? retryWriterScope,
+  }) async {
     final currentStore = _storeSlot;
+    final previousConflict = _writerConflict;
+    final previousScope = _checkedWriterScope;
     _writerConflict = null;
+    _checkedWriterScope = null;
     _writerConnectionFailure = null;
     _manifestError = null;
     final officialId = await _officialAccountId?.call();
@@ -3304,10 +3340,29 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return const _WriterConnectionFailure('official_account_required');
     }
     final datasetKey = datasetKeyForOfficialId(officialId);
-    final claim = _claimRequested;
-    _claimRequested = false;
-    final stored = await _readStoredConnection();
+    final fingerprint = status.fingerprint ?? await _auth.sessionFingerprint();
     _assertCurrent(generation, mode);
+    if (fingerprint == null || fingerprint.isEmpty) {
+      return const _WriterConnectionFailure('verification_required');
+    }
+    final scope = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              _projectNamespaceOverride?.call() ??
+                  projectNamespace(_config.supabaseUrl),
+              fingerprint,
+              datasetKey,
+            ]),
+          ),
+        )
+        .toString();
+    _checkedWriterScope = scope;
+    final retry = scope == retryWriterScope;
+    final block = await _isWriterRegistrationBlocked(scope);
+    _assertCurrent(generation, mode);
+    final claim = _claimRequested && !retry && !block;
+    _claimRequested = false;
     // status 는 저장 연결 id 로 요청했고, 그 연결이 이 사용자 것일 때만 connection 을 채운다(계약).
     final conn = (stored != null && stored['dataset_key'] == datasetKey)
         ? status.connection
@@ -3339,6 +3394,24 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _setWriterSuperseded(conn['status'] == 'superseded');
         return _WriterConnectionFailure('connection_${conn['status']}');
       } else {
+        // Status only describes the supplied local connection. A null or
+        // revoked local connection does not show whether another writer left.
+        if (!retry && block) {
+          _writerConflict =
+              (scope == previousScope ? previousConflict : null) ??
+              const WriterConflict(
+                deviceLabel: '',
+                platform: '',
+                sourceApp: '',
+                createdAt: '',
+              );
+          const failure = _WriterConnectionFailure('writer_conflict');
+          _writerConnectionFailure = failure;
+          if (_blockedWriterScope == scope) {
+            await _rememberWriterRegistrationBlock(scope, generation, mode);
+          }
+          return failure;
+        }
         // 저장 연결 없음·다른 공식 계정·다른 사용자(status 가 null 로 숨김)·폐기됨 → 새 등록.
         // 방금 이 기기에서 로그인·동의했으면 다른 기기의 연결을 가져온다(takeover). 계정 정지(suspended)는 가져오지 않는다.
         final reconnecting = claim && conn?['status'] == 'superseded';
@@ -3363,7 +3436,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           mode: mode,
         );
         if (registered == null) {
-          return const _WriterConnectionFailure('writer_conflict');
+          const failure = _WriterConnectionFailure('writer_conflict');
+          _writerConnectionFailure = failure;
+          await _rememberWriterRegistrationBlock(scope, generation, mode);
+          return failure;
         }
         if (reconnecting) _resumeClaimGeneration = generation;
       }
@@ -3376,6 +3452,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _WriterConnectionFailure(e.code, transient: e.transient);
     }
     _assertCurrent(generation, mode);
+    if (block) {
+      await _connectionOperation(() async {
+        _assertCurrent(generation, mode);
+        await _secureStorage.delete(key: _writerRegistrationBlockKey);
+        _blockedWriterScope = null;
+      });
+      _assertCurrent(generation, mode);
+      if (!_takingOver) _resumeClaimGeneration = generation;
+    }
     if (lastAccepted != null && lastAccepted > 0) {
       try {
         await currentStore?.raiseRevisionFloor(lastAccepted);
@@ -3392,6 +3477,70 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _manifestError = '서버에 공유된 목록을 불러오지 못했어요. 다시 시도해 주세요.';
     }
     return null;
+  }
+
+  /// A user can check again without taking the connection from another phone.
+  Future<void> retryWriterRegistration() async {
+    final generation = _authGen;
+    final scope = _checkedWriterScope;
+    if (scope == null || _writerConflict == null || _takingOver) return;
+    await _inFlight;
+    if (_disposed ||
+        generation != _authGen ||
+        _checkedWriterScope != scope ||
+        _writerConflict == null ||
+        _takingOver) {
+      return;
+    }
+    await _startRefresh(retryWriterScope: scope);
+  }
+
+  Future<bool> _isWriterRegistrationBlocked(String scope) async =>
+      _blockedWriterScope == scope ||
+      await _secureStorage.read(key: _writerRegistrationBlockKey) == scope;
+
+  Future<void> _rememberWriterRegistrationBlock(
+    String scope,
+    int generation,
+    String mode,
+  ) => _connectionOperation(() async {
+    _assertCurrent(generation, mode);
+    _blockedWriterScope = scope;
+    if (await _secureStorage.read(key: _writerRegistrationBlockKey) != scope) {
+      _assertCurrent(generation, mode);
+      await _secureStorage.write(
+        key: _writerRegistrationBlockKey,
+        value: scope,
+      );
+    }
+  });
+
+  /// Sharing requires a writer context in Standalone. Account consent still
+  /// serves the existing sign-in and read-only surfaces.
+  Future<GateState> requireFreshSharing() async {
+    if (isWriter && _writerConflict != null) {
+      return const GateState(state: 'writer_conflict', canEnter: false);
+    }
+    return sharingVerdict(await requireFresh());
+  }
+
+  Future<GateState> sharingVerdict(GateState verdict) async {
+    if (!verdict.canEnter || !isWriter) return verdict;
+    final blocked = _writerSuperseded
+        ? 'writer_superseded'
+        : _writerConnectionFailure?.code;
+    if (blocked != null) return GateState(state: blocked, canEnter: false);
+    final generation = _authGen;
+    final ctx = await _storeSlot?.activeContext();
+    if (ctx == null ||
+        _disposed ||
+        generation != _authGen ||
+        !canEnter ||
+        _writerSuperseded ||
+        _writerConnectionFailure != null) {
+      return const GateState(state: 'verification_required', canEnter: false);
+    }
+    return verdict;
   }
 
   /// 새 연결 등록. `writer_conflict` 면 [_writerConflict] 를 세우고 null 반환.
@@ -3436,7 +3585,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       );
       return result;
     } on CommunityAccountError catch (e) {
-      if (e.code == 'writer_conflict' && !takeover) {
+      _assertCurrent(generation, mode);
+      if (e.httpStatus == 409 && e.code == 'writer_conflict' && !takeover) {
         final w =
             (e.extra['active_writer'] as Map?)?.cast<String, Object?>() ??
             const {};
@@ -3568,7 +3718,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     _writerConflict = null;
-    await refreshNow();
+    await _refreshAfterPending();
     _assertCurrent(generation, mode);
     if (_writerConnectionFailure != null ||
         _writerSuperseded ||

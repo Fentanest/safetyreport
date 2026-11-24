@@ -272,6 +272,26 @@ void main() {
     },
   );
 
+  testWidgets('a registration conflict offers a switch and closing it keeps the block', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    server.statusFn = statusJson;
+    server.conflictUnlessTakeover = true;
+    await tester.runAsync(gate.refreshNow);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: WriterReconnectNotice(gate: gate)),
+    ));
+    expect(find.text(WriterReconnectNotice.conflictMessage), findsOneWidget);
+    await tester.tap(find.text(WriterReconnectNotice.switchButton));
+    await tester.pumpAndSettle();
+    expect(find.text('공유할 휴대폰 바꾸기'), findsOneWidget);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('공유할 휴대폰 바꾸기'), findsNothing);
+    await tester.runAsync(gate.refreshNow);
+    expect(server.registerTakeovers, [false]);
+    expect(gate.writerConflict, isNotNull);
+  });
+
   testWidgets(
     'settings, collapsed panel and dashboard show reconnect; cancellation keeps state; confirmation resumes uploads',
     (tester) async {

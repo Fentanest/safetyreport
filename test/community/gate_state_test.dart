@@ -1,17 +1,32 @@
-import 'dart:async';
 // CommunityGate — 캐시·무효화·연결 등록·컨텍스트 기록 (네트워크 없이 가짜 주입).
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
-import 'package:safetyreport/services/file_storage.dart' show DatabaseStorageBusy;
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart'
+    show CommunityTokenSource;
+import 'package:safetyreport/services/file_storage.dart'
+    show DatabaseStorageBusy;
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
+import 'sharing_fixture.dart';
+
+class _BackgroundToken implements CommunityTokenSource {
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
+      const CommunityTokenResult(CommunityTokenStatus.ok, 'background-token');
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -346,6 +361,15 @@ void main() {
   test('writer_conflict surfaces takeover path; takeover clears it', () async {
     server = FakeAccountServer(
       registerThrows: {'code': 'writer_conflict', 'message': 'taken'},
+      status: () =>
+          statusJson()
+            ..['connection'] = server.registerTakeovers.contains(true)
+                ? {
+                    'connection_id': 'conn-1',
+                    'status': 'active',
+                    'bound_to_current_session': true,
+                  }
+                : null,
     );
     final gate = makeGate();
     expect((await gate.refreshNow()).canEnter, isTrue);
@@ -356,6 +380,8 @@ void main() {
     final ok = await gate.requestTakeover();
     expect(ok, isTrue);
     expect(gate.writerConflict, isNull);
+    expect(server.registerTakeovers, [false, true]);
+    expect(await store.activeContext(), isNotNull);
   });
 
   // 2026-09-28: 이 기기에서 로그인·동의를 마치면 다른 기기의 업로드 연결을 가져온다. 앱 시작·주기 확인만으로는 가져오지 않는다.
@@ -366,6 +392,145 @@ void main() {
     expect(gate.writerConflict, isNotNull);
     expect(server.registerTakeovers, [false]);
   });
+
+  test(
+    'one writer refusal survives headless and foreground restarts',
+    () async {
+      server = FakeAccountServer()..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      await gate.refreshNow();
+      expect(server.registerTakeovers, [false]);
+      final client = server.accountClient();
+      for (var i = 0; i < 3; i++) {
+        expect(
+          await refreshGateHeadless(
+            store,
+            config: testAuthConfig(),
+            client: client,
+            tokens: _BackgroundToken(),
+            sharing: AllowedSharing(),
+          ),
+          HeadlessGate.needsForeground,
+        );
+        expect((await gate.requireFresh()).canEnter, isTrue);
+      }
+      expect(server.statusCalls, greaterThan(3));
+      expect(server.registerTakeovers, [false]);
+      final restored = makeGate();
+      expect((await restored.refreshNow()).canEnter, isTrue);
+      expect(restored.writerConflict, isNotNull);
+      expect(await store.activeContext(), isNull);
+      restored.claimForThisDevice();
+      await restored.refreshNow();
+      expect(server.registerTakeovers, [false]);
+
+      final sharing = assembleSharingStatus(
+        requireFreshSharing: restored.requireFreshSharing,
+      );
+      await sharing.markSharingSelected();
+      final reads = server.statusCalls;
+      expect(await sharing.isSharingActive(), isFalse);
+      expect(await LiveGateCheck(restored).requireFresh(), isFalse);
+      expect(server.statusCalls, reads);
+      expect(server.registerTakeovers, [false]);
+
+      // An explicit normal retry makes one attempt and never takes over.
+      await restored.retryWriterRegistration();
+      await restored.refreshNow();
+      expect(server.registerTakeovers, [false, false]);
+      server.conflictUnlessTakeover = false;
+      await restored.retryWriterRegistration();
+      expect(server.registerTakeovers, [false, false, false]);
+      expect(restored.writerConflict, isNull);
+      expect(await LiveGateCheck(restored).requireFresh(), isTrue);
+    },
+  );
+
+  test('a new account or dataset has its own registration decision', () async {
+    var fingerprint = 'first-fixture-account';
+    var official = 'first-fixture-dataset';
+    server = FakeAccountServer(
+      status: () => statusJson(fingerprint: fingerprint),
+    )..conflictUnlessTakeover = true;
+    final gate = makeGate(officialAccountId: () async => official);
+    await gate.refreshNow();
+    await gate.refreshNow();
+    expect(server.registerTakeovers, [false]);
+    fingerprint = 'second-fixture-account';
+    await gate.refreshNow();
+    await gate.refreshNow();
+    expect(server.registerTakeovers, [false, false]);
+    official = 'second-fixture-dataset';
+    await gate.refreshNow();
+    expect(server.registerTakeovers, [false, false, false]);
+  });
+
+  test(
+    'connection format shared by 2.2.0, 2.7.5 and 2.7.6 is reused and rebinds',
+    () async {
+      const storage = FlutterSecureStorage();
+      final legacyConnection = jsonEncode({
+        'v': 1,
+        'connection_id': 'conn-1',
+        'connection_secret': 'fixture-secret',
+        'dataset_key': datasetKeyForOfficialId(' User@Example.com '),
+        'project_namespace': 'fixture-namespace',
+        'writer_epoch': 3,
+      });
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: legacyConnection,
+      );
+      var connectionState = 'active';
+      var bound = true;
+      server = FakeAccountServer(
+        status: () => statusJson()
+          ..['connection'] = {
+            'connection_id': 'conn-1',
+            'status': connectionState,
+            'bound_to_current_session': bound,
+            'writer_epoch': 3,
+          },
+      )..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      await gate.refreshNow();
+      expect(server.count('/connections-rebind'), 0);
+      expect(await store.activeContext(), isNotNull);
+      bound = false;
+      await gate.refreshNow();
+      expect(server.count('/connections-rebind'), 1);
+      expect(await store.activeContext(), isNotNull);
+
+      connectionState = 'superseded';
+      await gate.refreshNow();
+      expect(gate.writerConnectionBlockCode, 'connection_superseded');
+      expect(await store.activeContext(), isNull);
+      await gate.declineWriterTransfer(gate.generation);
+      await storage.delete(key: CommunityGate.connectionStorageKey);
+      server.statusFn = statusJson;
+      final restored = makeGate();
+      await restored.refreshNow();
+      expect(restored.writerConnectionBlockCode, 'writer_conflict');
+      expect(server.registerTakeovers, isEmpty);
+
+      // The same phone can use a recovered connection once the server has
+      // confirmed it is active and bound to the current session.
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: legacyConnection,
+      );
+      server.statusFn = () => statusJson()
+        ..['connection'] = {
+          'connection_id': 'conn-1',
+          'status': 'active',
+          'bound_to_current_session': true,
+        };
+      await restored.refreshNow();
+      expect(restored.writerConflict, isNull);
+      expect(await store.activeContext(), isNotNull);
+      expect(server.registerTakeovers, isEmpty);
+    },
+  );
 
   test('consent saved on this device takes the upload connection over', () async {
     server = FakeAccountServer()..conflictUnlessTakeover = true;

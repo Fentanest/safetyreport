@@ -54,13 +54,13 @@ class LiveGateCheck
 
   @override
   Future<bool> requireFresh() async =>
-      (await gate.requireFresh()).canEnter && !gate.writerSuperseded;
+      (await gate.requireFreshSharing()).canEnter;
 
   @override
   String? get blockedState => gate.writerSuperseded
       ? 'writer_superseded'
       : gate.canEnter
-      ? null
+      ? gate.writerConnectionBlockCode
       : gate.state.state;
 
   @override
@@ -222,7 +222,9 @@ class CommunityWiring {
     );
     CommunityUploadHooks.refreshManifestResult = () => refreshManifest(store);
     CommunityUploadHooks.rebuildGateCheck = () async {
-      final state = await communityGate.refreshNow(silent: true);
+      final state = await communityGate.sharingVerdict(
+        await communityGate.refreshNow(silent: true),
+      );
       return state.canEnter
           ? const ManifestResult(ManifestStatus.ok)
           : ManifestResult(
@@ -242,7 +244,7 @@ class CommunityWiring {
       // 바꾸지 않는다). 새 grant로 가는 길은 D206 전체 동기화뿐이다(D217).
       await RawBackfillRuntime.start(
         store,
-        () async => (await communityGate.requireFresh()).canEnter,
+        () async => (await communityGate.requireFreshSharing()).canEnter,
         sharing: _sharingService(),
       );
       await schedule.registerBackgroundJobs();
@@ -305,7 +307,8 @@ class CommunityWiring {
       // 같은 grant 원문 보충을 이어 간다(앱 화면 게이트 확인으로).
       await RawBackfillRuntime.run(
         store: store,
-        verify: () async => (await communityGate.requireFresh()).canEnter,
+        verify: () async =>
+            (await communityGate.requireFreshSharing()).canEnter,
         sharing: _sharingService(),
       );
       CommunityUploadController.instance.wake('recovery');

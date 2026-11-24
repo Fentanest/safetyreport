@@ -513,24 +513,6 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
                 ),
               ),
             WriterReconnectNotice(gate: _gate),
-            if (_gate.writerConflict != null) ...[
-              const SizedBox(height: 8),
-              const CommunityNoticeBox(
-                icon: Icons.warning_amber_rounded,
-                tone: CommunityTone.danger,
-                text: '다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.',
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: widget.busy
-                      ? null
-                      : () => widget.run(() => _gate.requestTakeover()),
-                  child: const Text('이 휴대폰으로 공유 옮기기'),
-                ),
-              ),
-            ],
             if (_gate.clientServerCheckPending) ...[
               const SizedBox(height: 8),
               const CommunityNoticeBox(

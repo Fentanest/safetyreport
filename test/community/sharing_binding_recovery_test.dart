@@ -440,11 +440,17 @@ void main() {
       await _tap(tester, find.text('취소'));
       expect(await tester.runAsync(LocalDbService.dbOwner), _b);
       expect(starts, isEmpty);
+      await tester.runAsync(() async {
+        await gate.refreshNow();
+        await gate.refreshNow();
+      });
+      expect(server.registerTakeovers, [false]);
+      expect(gate.writerConflict, isNotNull);
       await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
       await _tap(tester, find.text('이 기기로 전환'));
       await _until(tester, find.text('공유하고 있어요.'));
       expect(server.count('/consent'), 1);
-      expect(server.registerTakeovers, [false, false, true]);
+      expect(server.registerTakeovers, [false, true]);
       expect(starts.length, 1);
       expect(await auth.sessionKakaoId(), _b);
       await unmount(tester);

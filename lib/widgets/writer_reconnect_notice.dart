@@ -10,6 +10,9 @@ class WriterReconnectNotice extends StatefulWidget {
   final CommunityGate? gate;
   static const message = '다른 휴대폰에서 공유를 시작했어요. 이 휴대폰에서 올리려면 다시 연결해 주세요.';
   static const button = '이 휴대폰에서 다시 연결';
+  static const conflictMessage =
+      '다른 휴대폰에서 공유하고 있어요. 이 휴대폰으로 보내려면 공유할 기기를 바꿔 주세요.';
+  static const switchButton = '이 기기로 전환';
 
   @override
   State<WriterReconnectNotice> createState() => _WriterReconnectNoticeState();
@@ -19,9 +22,27 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
   bool _busy = false;
   String? _error;
 
+  bool _needsWriter(CommunityGate gate) =>
+      gate.writerConflict != null ||
+      gate.writerSuperseded ||
+      gate.reconnectPreparationFailed;
+
+  Future<void> _retryRegistration(CommunityGate gate) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await gate.retryWriterRegistration();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _reconnect(CommunityGate gate) async {
     if (_busy || gate.takingOver) return;
     final generation = gate.generation;
+    final conflict = gate.writerConflict != null;
     setState(() {
       _busy = true;
       _error = null;
@@ -30,9 +51,11 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text(WriterReconnectNotice.button),
-          content: const Text(
-            '다시 연결하면 다른 휴대폰의 업로드가 멈춰요. 이 휴대폰에 저장된 신고는 지우지 않고 공유를 이어 가요.',
+          title: Text(conflict ? '공유할 휴대폰 바꾸기' : WriterReconnectNotice.button),
+          content: Text(
+            conflict
+                ? '기기를 바꾸면 다른 휴대폰의 신고 공유가 멈춰요. 이 휴대폰에서 공유를 이어 가요.'
+                : '다시 연결하면 다른 휴대폰의 업로드가 멈춰요. 이 휴대폰에 저장된 신고는 지우지 않고 공유를 이어 가요.',
           ),
           actions: [
             TextButton(
@@ -41,14 +64,16 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('다시 연결'),
+              child: Text(
+                conflict ? WriterReconnectNotice.switchButton : '다시 연결',
+              ),
             ),
           ],
         ),
       );
       if (confirmed != true ||
           !mounted ||
-          (!gate.writerSuperseded && !gate.reconnectPreparationFailed) ||
+          !_needsWriter(gate) ||
           gate.generation != generation) {
         return;
       }
@@ -73,10 +98,10 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
     return ListenableBuilder(
       listenable: gate,
       builder: (context, _) {
-        if ((!gate.writerSuperseded && !gate.reconnectPreparationFailed) ||
-            !gate.isStandalone) {
+        if (!_needsWriter(gate) || !gate.isStandalone) {
           return const SizedBox.shrink();
         }
+        final conflict = gate.writerConflict != null;
         return Semantics(
           liveRegion: true,
           child: Card(
@@ -89,6 +114,8 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
                   Text(
                     gate.reconnectPreparationFailed
                         ? CommunityGate.reconnectPreparationMessage
+                        : conflict
+                        ? WriterReconnectNotice.conflictMessage
                         : WriterReconnectNotice.message,
                   ),
                   if (_error != null) Text(_error!),
@@ -96,8 +123,19 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
                     onPressed: _busy || gate.takingOver
                         ? null
                         : () => _reconnect(gate),
-                    child: const Text(WriterReconnectNotice.button),
+                    child: Text(
+                      conflict
+                          ? WriterReconnectNotice.switchButton
+                          : WriterReconnectNotice.button,
+                    ),
                   ),
+                  if (conflict)
+                    TextButton(
+                      onPressed: _busy || gate.takingOver
+                          ? null
+                          : () => _retryRegistration(gate),
+                      child: const Text('공유 상태 다시 확인'),
+                    ),
                 ],
               ),
             ),
