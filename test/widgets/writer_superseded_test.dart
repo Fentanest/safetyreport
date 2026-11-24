@@ -272,7 +272,9 @@ void main() {
     },
   );
 
-  testWidgets('a registration conflict offers a switch and closing it keeps the block', (tester) async {
+  testWidgets('a registration conflict offers a switch and a normal retry', (
+    tester,
+  ) async {
     FlutterSecureStorage.setMockInitialValues({});
     server.statusFn = statusJson;
     server.conflictUnlessTakeover = true;
@@ -290,6 +292,20 @@ void main() {
     await tester.runAsync(gate.refreshNow);
     expect(server.registerTakeovers, [false]);
     expect(gate.writerConflict, isNotNull);
+
+    final retry = find.text('공유 상태 다시 확인');
+    expect(retry, findsOneWidget);
+    server.conflictUnlessTakeover = false;
+    await tester.tap(retry);
+    await pumpUntil(
+      tester,
+      () => server.registerTakeovers.length == 2 && gate.writerConflict == null,
+      reason: 'the explicit retry registered a normal connection',
+    );
+    await tester.pumpAndSettle();
+    expect(server.registerTakeovers, [false, false]);
+    expect(retry, findsNothing);
+    expect(find.text(WriterReconnectNotice.conflictMessage), findsNothing);
   });
 
   testWidgets(

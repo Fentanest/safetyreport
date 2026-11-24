@@ -10,6 +10,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart'
     show CommunityTokenSource;
@@ -50,6 +51,7 @@ void main() {
   });
 
   tearDown(() async {
+    CommunityReset.resetForTest();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
@@ -464,6 +466,164 @@ void main() {
     await gate.refreshNow();
     expect(server.registerTakeovers, [false, false, false]);
   });
+
+  test(
+    'a replacement grant gets its first registration without seeing withdrawal',
+    () async {
+      var grantId = 'grant-1';
+      server = FakeAccountServer(status: () => statusJson(grantId: grantId))
+        ..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      await gate.refreshNow();
+      expect(gate.writerConflict, isNotNull);
+      await gate.declineWriterTransfer(gate.generation);
+      expect(server.registerTakeovers, [false]);
+
+      // This phone did not check status while the first grant was revoked.
+      grantId = 'grant-2';
+      server.conflictUnlessTakeover = false;
+      await gate.refreshNow();
+      expect(server.registerTakeovers, [false, false]);
+      expect(gate.writerConflict, isNull);
+      expect(await store.activeContext(), isNotNull);
+    },
+  );
+
+  test(
+    'withdrawal and renewed consent send a fresh normal registration',
+    () async {
+      var consentState = 'active';
+      var grantId = 'grant-1';
+      server = FakeAccountServer(
+        status: () => statusJson(consentState: consentState, grantId: grantId),
+        consentResponse: {
+          'grant_id': 'grant-2',
+          'policy_version': '2026-09-28.1',
+        },
+      )..conflictUnlessTakeover = true;
+      final gate = makeGate();
+      final client = gate.accountClient;
+      const storage = FlutterSecureStorage();
+      const blockKey = CommunityReset.writerRegistrationBlockKey;
+
+      await gate.refreshNow();
+      await gate.declineWriterTransfer(gate.generation);
+      expect(server.registerTakeovers, [false]);
+      expect(await storage.read(key: blockKey), isNotNull);
+
+      await gate.recordLocalRevocation();
+      expect(gate.state.state, 'revoke_pending');
+      expect(await storage.read(key: blockKey), isNull);
+      auth.connectedAt = DateTime.now().toUtc().toIso8601String();
+      consentState = 'revoked';
+      server.conflictUnlessTakeover = false;
+      await gate.retryRevocation();
+      expect(server.count('/consent-revoke'), 1);
+      expect(gate.state.state, 'consent_required');
+
+      server.onConsent = () {
+        grantId = 'grant-2';
+        consentState = 'active';
+      };
+      await client.consent(
+        accessToken: auth.tokenResult!,
+        proofId: 'fixture-proof',
+        policyVersion: '2026-09-28.1',
+        consentTextSha256: fakePolicyHash,
+        via: 'mobile_standalone',
+      );
+      await gate.recordConsentAccepted();
+      await gate.refreshAfterChange();
+      expect(server.count('/consent'), 1);
+      expect(server.registerTakeovers, [false, false]);
+      expect(gate.writerConflict, isNull);
+      expect(await store.activeContext(), isNotNull);
+    },
+  );
+
+  for (final reset in [false, true]) {
+    test(
+      reset
+          ? 'soft reset clears the persisted and in-memory writer refusal'
+          : 'a consent required result clears the persisted and in-memory writer refusal',
+      () async {
+        var consentState = 'active';
+        auth.connectedAt = DateTime.now().toUtc().toIso8601String();
+        server = FakeAccountServer(
+          status: () => statusJson(consentState: consentState),
+        )..conflictUnlessTakeover = true;
+        final gate = makeGate();
+        const storage = FlutterSecureStorage();
+        const blockKey = CommunityReset.writerRegistrationBlockKey;
+        await gate.refreshNow();
+        expect(await storage.read(key: blockKey), isNotNull);
+
+        if (reset) {
+          await gate.softReset('test', keepSession: true);
+        } else {
+          // An outdated consent needs a new confirmation without a soft reset.
+          consentState = 'outdated';
+          await gate.refreshNow();
+        }
+        expect(gate.state.state, 'consent_required');
+        expect(await storage.read(key: blockKey), isNull);
+        expect(gate.writerConflict, isNull);
+
+        // Keep the fixture grant ID to make a stale memory block observable
+        // independently from the replacement-grant protection.
+        await gate.recordConsentAccepted();
+        consentState = 'active';
+        server.conflictUnlessTakeover = false;
+        await gate.refreshAfterChange();
+        expect(server.registerTakeovers, [false, false]);
+      },
+    );
+  }
+
+  test(
+    'a mode change during transfer decline discards the interrupted write',
+    () async {
+      var mode = 'standalone';
+      server = FakeAccountServer(
+        status: () => statusJson()..['connection'] = {'status': 'superseded'},
+      );
+      final gate = makeGate(appMode: () => mode);
+      const storage = FlutterSecureStorage();
+      const blockKey = CommunityReset.writerRegistrationBlockKey;
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: jsonEncode({
+          'connection_id': 'old-connection',
+          'dataset_key': datasetKeyForOfficialId('User@Example.com'),
+        }),
+      );
+      await gate.refreshNow();
+      expect(gate.writerConnectionBlockCode, 'connection_superseded');
+
+      void changeMode(String? block) {
+        if (block != null) mode = 'demo';
+      }
+
+      storage.registerListener(key: blockKey, listener: changeMode);
+      addTearDown(
+        () => storage.unregisterListener(key: blockKey, listener: changeMode),
+      );
+      await expectLater(gate.declineWriterTransfer(gate.generation), completes);
+      expect(
+        mode,
+        'demo',
+        reason: 'the scope changed as the storage write finished',
+      );
+      expect(await storage.read(key: blockKey), isNull);
+      expect((await gate.refreshNow()).state, 'demo_mode');
+
+      mode = 'standalone';
+      server.statusFn = statusJson;
+      await gate.refreshNow();
+      expect(server.registerTakeovers, [false]);
+      expect(gate.writerConflict, isNull);
+    },
+  );
 
   test(
     'connection format shared by 2.2.0, 2.7.5 and 2.7.6 is reused and rebinds',

@@ -226,7 +226,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     _notice = '이 카카오 계정의 공유 동의가 철회됐거나 계정이 정리됐어요. 카카오 로그인과 공유 동의를 다시 진행해 주세요.';
     _apply(const GateState(state: 'consent_required', canEnter: false));
-    await _deactivate('gate:consent_required');
+    await _deactivate('gate:consent_required', consentEnded: true);
     _checked = true;
     _notifyIfChanged();
   }
@@ -484,8 +484,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   static const String connectionStorageKey = 'community_connection_v1';
-  static const _writerRegistrationBlockKey =
-      'community_writer_registration_block_v1';
 
   final CommunityAuthConfig _config;
   final CommunityAuthService? _authOverride;
@@ -882,7 +880,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     await _prepareLocalUse(consentDenied: true);
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
     _notice = '철회하는 중이에요. 서버에서 확인되면 끝나요. 앱은 계속 쓸 수 있어요.';
-    await _deactivate('consent_revoked');
+    await _deactivate('consent_revoked', consentEnded: true);
     _notifyIfChanged();
   }
 
@@ -1333,6 +1331,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final currentStore = _storeSlot;
     _authGen++;
     _localAllowed = false;
+    _writerConflict = null;
+    _writerConnectionFailure = null;
+    _checkedWriterScope = null;
+    _blockedWriterScope = null;
     if (currentStore != null) {
       final account = await _auth.sessionFingerprint();
       if (account != null) {
@@ -1351,8 +1353,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         keepSession: keepSession,
         endSession: endSession,
       );
-    } else if (!keepSession) {
-      await _auth.disconnect();
+    } else {
+      await _clearWriterRegistrationBlock(_authGen, appMode);
+      if (!keepSession) await _auth.disconnect();
     }
     _lastStatus = null;
     _verifiedAt = null;
@@ -1461,15 +1464,23 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   // The dialog can outlive the check that opened it. Save only its current
   // decision. A registration conflict is already persisted before it is shown.
   Future<void> declineWriterTransfer(int generation) async {
-    await _inFlight;
     final scope = _checkedWriterScope;
+    final mode = appMode;
+    await _inFlight;
     if (_disposed ||
         generation != _authGen ||
+        mode != appMode ||
         scope == null ||
+        scope != _checkedWriterScope ||
         (_writerConflict == null && !_writerSuperseded)) {
       return;
     }
-    await _rememberWriterRegistrationBlock(scope, generation, appMode);
+    try {
+      await _rememberWriterRegistrationBlock(scope, generation, mode);
+    } on _GateScopeChanged {
+      // The next scope has its own status check and transfer choice.
+      return;
+    }
   }
 
   String? _manifestError;
@@ -2280,8 +2291,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             final known = explicitAccessDenial(denied)
                 ? denied
                 : 'needs_foreground';
+            _assertCurrent(authGen, checkedMode);
             _apply(GateState(state: known, canEnter: false));
-            await _deactivate('gate:$known');
+            await _deactivate(
+              'gate:$known',
+              consentEnded: const {
+                'consent_required',
+                'consent_revoked',
+                'consent_outdated',
+              }.contains(known),
+            );
           } else {
             invalidate('status:${e.code}');
           }
@@ -2318,7 +2337,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           auth: _auth,
           client: accountClient,
         );
-        await _deactivate('consent_revoked');
+        await _deactivate('consent_revoked', consentEnded: true);
         _checked = true;
         _notifyIfChanged();
         return _state;
@@ -2478,8 +2497,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               currentStore,
             ).uploadBlocked(account, status.consentGrantId)) {
           await _prepareLocalUse(consentDenied: true);
+          _assertCurrent(authGen, checkedMode);
           _apply(const GateState(state: 'consent_required', canEnter: false));
-          await _deactivate('consent_revoked');
+          await _deactivate('consent_revoked', consentEnded: true);
           _checked = true;
           _notifyIfChanged();
           return _state;
@@ -2489,6 +2509,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _localAllowed = false;
         _cancelSharingOnDenial(next.state);
         if (next.state == 'consent_required') {
+          _assertCurrent(authGen, checkedMode);
+          await _clearWriterRegistrationBlock(authGen, checkedMode);
           try {
             await _prepareLocalUse(consentDenied: true);
           } catch (_) {}
@@ -2785,7 +2807,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
     _notice = '철회하는 중이에요. 자동으로 다시 시도해요.';
     CommunityReset.resumePending(store, auth: _auth, client: accountClient);
-    await _deactivate('consent_revoked');
+    await _deactivate('consent_revoked', consentEnded: true);
     _checked = true;
     _notifyIfChanged();
     return true;
@@ -3141,7 +3163,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _deactivate(String reason) async {
+  Future<void> _deactivate(String reason, {bool consentEnded = false}) async {
     final currentStore = _storeSlot;
     final generation = _authGen;
     final mode = appMode;
@@ -3229,6 +3251,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await currentStore.deactivateContext(reason, executor: tx);
       });
     } catch (_) {}
+    if (consentEnded) {
+      await _clearWriterRegistrationBlock(generation, mode);
+    }
   }
 
   Future<int> _activateContext(
@@ -3353,6 +3378,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                   projectNamespace(_config.supabaseUrl),
               fingerprint,
               datasetKey,
+              status.consentGrantId,
             ]),
           ),
         )
@@ -3453,11 +3479,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     _assertCurrent(generation, mode);
     if (block) {
-      await _connectionOperation(() async {
-        _assertCurrent(generation, mode);
-        await _secureStorage.delete(key: _writerRegistrationBlockKey);
-        _blockedWriterScope = null;
-      });
+      await _clearWriterRegistrationBlock(generation, mode);
       _assertCurrent(generation, mode);
       if (!_takingOver) _resumeClaimGeneration = generation;
     }
@@ -3497,21 +3519,47 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _isWriterRegistrationBlocked(String scope) async =>
       _blockedWriterScope == scope ||
-      await _secureStorage.read(key: _writerRegistrationBlockKey) == scope;
+      await _secureStorage.read(
+            key: CommunityReset.writerRegistrationBlockKey,
+          ) ==
+          scope;
+
+  Future<void> _clearWriterRegistrationBlock(int generation, String mode) =>
+      _connectionOperation(() async {
+        if (_disposed || generation != _authGen || mode != appMode) return;
+        _blockedWriterScope = null;
+        await _secureStorage.delete(
+          key: CommunityReset.writerRegistrationBlockKey,
+        );
+      });
 
   Future<void> _rememberWriterRegistrationBlock(
     String scope,
     int generation,
     String mode,
   ) => _connectionOperation(() async {
-    _assertCurrent(generation, mode);
-    _blockedWriterScope = scope;
-    if (await _secureStorage.read(key: _writerRegistrationBlockKey) != scope) {
+    void assertCurrentScope() {
       _assertCurrent(generation, mode);
-      await _secureStorage.write(
-        key: _writerRegistrationBlockKey,
-        value: scope,
-      );
+      if (scope != _checkedWriterScope) throw _GateScopeChanged();
+    }
+
+    const key = CommunityReset.writerRegistrationBlockKey;
+    assertCurrentScope();
+    final previousScope = _blockedWriterScope;
+    _blockedWriterScope = scope;
+
+    var written = false;
+    try {
+      final persisted = await _secureStorage.read(key: key);
+      assertCurrentScope();
+      if (persisted == scope) return;
+      await _secureStorage.write(key: key, value: scope);
+      written = true;
+      assertCurrentScope();
+    } on _GateScopeChanged {
+      if (_blockedWriterScope == scope) _blockedWriterScope = previousScope;
+      if (written) await _secureStorage.delete(key: key);
+      rethrow;
     }
   });
 

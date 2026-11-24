@@ -114,6 +114,7 @@ final fakePolicyHash = sha256.convert(utf8.encode(fakePolicyText)).toString();
 
 Map<String, Object?> statusJson({
   String consentState = 'active',
+  String? grantId = 'grant-1',
   String? consentPolicy = '2026-09-28.1',
   String? consentHash,
   String contributor = 'active',
@@ -128,7 +129,7 @@ Map<String, Object?> statusJson({
       },
       'consent': {
         'state': consentState,
-        'grant_id': 'grant-1',
+        'grant_id': grantId,
         'policy_version': consentPolicy,
         'consent_text_sha256': consentPolicy == null ? null : (consentHash ?? fakePolicyHash),
         'granted_at': '2026-09-26T03:00:00.000Z',
