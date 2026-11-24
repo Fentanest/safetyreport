@@ -128,6 +128,23 @@ void main() {
     expect(lines.join(), isNot(contains('secret')));
   });
 
+  test('failure locations classify a failed cast as a type error', () {
+    final Object? missing = <String, Object?>{}['absent'];
+    try {
+      expect(missing as String, isA<String>());
+    } on TypeError catch (error, trace) {
+      RuntimeDiagnostics.failureLocation(
+        RuntimeDiagFailureStage.unitBody,
+        error,
+        trace,
+      );
+    }
+
+    final result = record(lines.single);
+    expect(result, containsPair('error', 'type'));
+    expect(result, containsPair('error_type', '_TypeError'));
+  });
+
   test(
     'closed vocabulary and hash-only refs reject sensitive raw text in every field',
     () {

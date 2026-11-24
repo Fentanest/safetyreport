@@ -426,6 +426,73 @@ void main() {
   );
 
   test(
+    'due holds at both revision extremes leave room for every untried row',
+    () async {
+      await f.seed(110);
+      final held = <Map<String, Object?>>[];
+      final ready = <String>[];
+      for (var i = 1; i <= 110; i++) {
+        if (i >= 6 && i <= 15) {
+          await f.observe(i, 'whole observation');
+          ready.add(f.id(i));
+        } else {
+          held.add(await legacyAck(i));
+          await f.personal.delete(
+            'report_detail_raw',
+            where: 'ID=?',
+            whereArgs: [f.id(i)],
+          );
+        }
+      }
+      await takeOver();
+      final initial = f.now;
+      expect(await f.bridge.link(now: initial), 0);
+      expect(await f.state.entries(f.bridge.retryPrefix), hasLength(100));
+
+      Future<List<Object?>> candidateIds(DateTime at) async {
+        final rows = await f.bridge.candidates(nowMs: at.millisecondsSinceEpoch);
+        return rows.map((row) => row['source_report_id']).toList();
+      }
+
+      expect(
+        await candidateIds(initial.add(const Duration(minutes: 2))),
+        unorderedEquals(ready),
+      );
+      f.now = initial.add(const Duration(minutes: 17));
+      expect(await candidateIds(f.now), [
+        ...ready.reversed,
+        for (var i = 110; i > 100; i--) f.id(i),
+      ]);
+      expect(await f.bridge.link(now: f.now), ready.length);
+      final drain = await f.collect();
+      await f.send(drain);
+      final sent = f.server.sent
+          .expand((batch) => batch['events'] as List)
+          .map((event) => (event as Map)['source_report_id']);
+      expect(sent, unorderedEquals(ready));
+
+      expect(
+        await f.bridge.link(now: f.now.add(const Duration(minutes: 1))),
+        0,
+      );
+      final retries = await f.state.entries(f.bridge.retryPrefix);
+      expect(retries, hasLength(100));
+      for (final original in held) {
+        final eventId = original['event_id'];
+        expect(
+          retries['${f.bridge.retryPrefix}$eventId'],
+          containsPair('reason', 'personal_raw_missing'),
+        );
+      }
+      final originals = await f.store.db.query(
+        'source_journal',
+        where: "ack_status='stored'",
+      );
+      expect(originals, unorderedEquals(held));
+    },
+  );
+
+  test(
     'unverified compact rows keep their original obligation while other rows send',
     () async {
       await f.seed(6);

@@ -91,6 +91,7 @@ class NormalCaptureBridge {
     required int nowMs,
   }) async {
     if (limit < 1 || limit > 20) throw ArgumentError('normal_candidate_limit');
+    // Keep both revision slots available to untried rows when holds come due.
     Future<List<Map<String, Object?>>> page(
       String order,
       int cap,
@@ -106,7 +107,7 @@ class NormalCaptureBridge {
         AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
         AND newer.source_revision>j.source_revision)
       AND NOT EXISTS(SELECT 1 FROM v3_client_state link WHERE link.scope=? AND link.key=?||j.event_id)
-      ORDER BY j.source_revision $order LIMIT ?''',
+      ORDER BY r.key IS NOT NULL, j.source_revision $order LIMIT ?''',
       [
         state.scope,
         retryPrefix,
@@ -441,14 +442,16 @@ class NormalCaptureBridge {
     final key = '$retryPrefix$eventId';
     final prior = await durable.read(key);
     final retries = prior == null ? 0 : prior['retries'] as int;
+    // A journal hold stays pending, so keep checking even at the daily cap.
+    final delay = retries >= 7
+        ? const Duration(days: 1)
+        : Duration(minutes: 15 * (1 << retries));
     await durable.write(key, {
       'source_id': sourceId,
       'journal_event_id': eventId,
       'retries': retries + 1,
       'reason': reason,
-      'next_retry_ms': at
-          .add(const Duration(minutes: 1))
-          .millisecondsSinceEpoch,
+      'next_retry_ms': at.add(delay).millisecondsSinceEpoch,
     });
   }
 
