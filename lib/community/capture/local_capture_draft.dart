@@ -121,7 +121,8 @@ class LocalCaptureDraft {
       [...normalJournalArgs(jobScope), id],
     );
     if (rows.isEmpty) return;
-    final observation = NormalObservation.fromRow(rows.single);
+    final observation = NormalObservation.tryRead(rows.single);
+    if (observation == null || observation.isCompact) return;
     final loaded = await loadStoredRawSnapshot(id);
     if (loaded.state != RawSnapshotState.ready ||
         loaded.snapshot == null ||
@@ -136,7 +137,8 @@ class LocalCaptureDraft {
       if (!await matchesPersonalObservation(
         personal,
         observation,
-        localDatasetId: fixed.localDatasetId,
+        journal: tx,
+        scope: jobScope,
         exactSave: true,
       )) {
         return;

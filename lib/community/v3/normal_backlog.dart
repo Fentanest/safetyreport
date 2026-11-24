@@ -104,16 +104,13 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       }
       final captured = row['captured_at'] as String;
       var complete = false;
-      if (state != null &&
-          row['raw_sha256'] != null &&
-          row['supplement_sha256'] != null &&
-          row['raw_fetched_at'] != null &&
-          row['raw_source'] != null) {
+      final observation = NormalObservation.tryRead(row);
+      if (state != null && scope != null && observation != null) {
         final reference = await normalCompletionReference(
           db: db,
           state: state,
-          scope: scope!,
-          observation: NormalObservation.fromRow(row),
+          scope: scope,
+          observation: observation,
         );
         complete = reference != null;
         if (reference != null) {

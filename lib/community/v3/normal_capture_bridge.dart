@@ -91,10 +91,11 @@ class NormalCaptureBridge {
     required int nowMs,
   }) async {
     if (limit < 1 || limit > 20) throw ArgumentError('normal_candidate_limit');
-    Future<List<Map<String, Object?>>> page(String order, int cap) =>
-        queue.db.rawQuery(
-          '''SELECT $normalObservationColumns,
-      COALESCE(json_extract(r.value,'\$.retries'),0) retries
+    Future<List<Map<String, Object?>>> page(
+      String order,
+      int cap,
+    ) => queue.db.rawQuery(
+      '''SELECT $normalObservationColumns,j.personal_save_state,j.blocked_reason,j.ack_status
       FROM source_journal j LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id
       WHERE $normalJournalScope AND j.personal_save_state='saved'
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
@@ -106,16 +107,16 @@ class NormalCaptureBridge {
         AND newer.source_revision>j.source_revision)
       AND NOT EXISTS(SELECT 1 FROM v3_client_state link WHERE link.scope=? AND link.key=?||j.event_id)
       ORDER BY j.source_revision $order LIMIT ?''',
-          [
-            state.scope,
-            retryPrefix,
-            ...normalJournalArgs(scope),
-            nowMs,
-            state.scope,
-            linkPrefix,
-            cap,
-          ],
-        );
+      [
+        state.scope,
+        retryPrefix,
+        ...normalJournalArgs(scope),
+        nowMs,
+        state.scope,
+        linkPrefix,
+        cap,
+      ],
+    );
     final newest = await page('DESC', limit);
     if (limit == 1 || newest.length < limit) return newest;
     final oldest = await page('ASC', 1);
@@ -129,12 +130,14 @@ class NormalCaptureBridge {
   }
 
   Future<bool> _samePersonal(
+    DatabaseExecutor journal,
     NormalObservation observation, {
     bool exactSave = false,
   }) => matchesPersonalObservation(
     source.db,
     observation,
-    localDatasetId: scope.localDatasetId,
+    journal: journal,
+    scope: scope,
     exactSave: exactSave,
   );
 
@@ -164,7 +167,8 @@ class NormalCaptureBridge {
           })
         >[];
     for (final row in rows) {
-      final observation = NormalObservation.fromRow(row);
+      final observation = NormalObservation.tryRead(row);
+      if (observation == null) continue;
       if (reuploadRequiredSourceKeys.contains(
         v3SourceKey(observation.sourceId),
       )) {
@@ -204,7 +208,7 @@ class NormalCaptureBridge {
         if (latest == null ||
             latest.eventId != p.observation.eventId ||
             latest.revision != p.observation.revision ||
-            !await _samePersonal(latest)) {
+            !await _samePersonal(tx, latest)) {
           continue;
         }
         final key = '$linkPrefix${latest.eventId}',
@@ -259,18 +263,25 @@ class NormalCaptureBridge {
           <
             (
               Map<String, Object?>,
-              NormalObservation,
+              NormalObservation?,
               Map<String, Object?>?,
               String?,
             )
           >[];
       for (final row in rows) {
-        final observation = NormalObservation.fromRow(row);
+        final observation = NormalObservation.tryRead(row);
+        if (observation == null) {
+          prepared.add((row, null, null, 'journal_raw_format_unrecognized'));
+          continue;
+        }
         final loaded = await source.load(observation.sourceId);
         final snapshot = loaded.snapshot;
-        final reason =
-            loaded.state != RawSnapshotState.ready || snapshot == null
-            ? loaded.state.name
+        final reason = loaded.state != RawSnapshotState.ready
+            ? (observation.isCompact
+                  ? 'personal_raw_${loaded.state.name}'
+                  : loaded.state.name)
+            : snapshot == null
+            ? 'personal_raw_unavailable'
             : (snapshot['raw'] as Map)['sha256'] != observation.rawSha ||
                   snapshot['supplement_sha256'] != observation.supplementSha
             ? 'raw_observation_mismatch'
@@ -286,29 +297,28 @@ class NormalCaptureBridge {
         final durable = stateIn(tx);
         var count = 0;
         for (final (row, observation, snapshot, reason) in prepared) {
-          final latest = await readNormalObservation(
-            tx,
-            scope,
-            observation.sourceId,
-          );
+          final sourceId = row['source_report_id'] as String;
+          final eventId = row['event_id'] as String;
+          final latest = await readNormalJournalRow(tx, scope, sourceId);
           if (latest == null ||
-              latest.eventId != observation.eventId ||
-              latest.revision != observation.revision) {
+              latest.entries.any((field) => row[field.key] != field.value)) {
             continue;
           }
-          final key = '$linkPrefix${observation.eventId}';
+          final key = '$linkPrefix$eventId';
           if (await durable.read(key) != null) continue;
-          if (reason != null || !await _samePersonal(observation)) {
-            final retries = (row['retries'] as int) + 1;
-            await durable.write('$retryPrefix${observation.eventId}', {
-              'source_id': observation.sourceId,
-              'journal_event_id': observation.eventId,
-              'retries': retries,
-              'reason': reason ?? 'personal_snapshot_changed',
-              'next_retry_ms': at
-                  .add(const Duration(minutes: 1))
-                  .millisecondsSinceEpoch,
-            });
+          if (observation == null ||
+              reason != null ||
+              !await _samePersonal(tx, observation)) {
+            await _hold(
+              durable,
+              sourceId,
+              eventId,
+              reason ??
+                  (observation?.isCompact == true
+                      ? 'compact_personal_lineage_unproven'
+                      : 'personal_snapshot_changed'),
+              at,
+            );
             continue;
           }
           final complete = await normalCompletionReference(
@@ -328,19 +338,31 @@ class NormalCaptureBridge {
             await durable.write(completionKey(observation.sourceId), complete);
             link['completion_key'] = completionKey(observation.sourceId);
           } else {
+            if (observation.isCompact && row['ack_status'] == 'quarantined') {
+              await _hold(
+                durable,
+                sourceId,
+                eventId,
+                'legacy_ack_quarantined',
+                at,
+              );
+              continue;
+            }
             final item = V3SourceItem(
               observation.sourceId,
               'ready',
               v3ReadyInput(
                 observation.sourceId,
                 snapshot!,
-                DateTime.parse(observation.capturedAt),
+                observation.isCompact
+                    ? at
+                    : DateTime.parse(observation.capturedAt),
               ),
             );
             final queued = await queue.enqueueIn(
               tx,
               item,
-              priority: observation.revision,
+              priority: observation.isCompact ? 0 : observation.revision,
               retryDelivered: true,
             );
             link['queue_item_id'] = queued.itemId;
@@ -371,15 +393,17 @@ class NormalCaptureBridge {
       ORDER BY j.source_revision DESC LIMIT 20''', normalJournalArgs(scope));
     final matching = <NormalObservation>[];
     for (final row in rows) {
-      final observation = NormalObservation.fromRow(row);
+      final observation = NormalObservation.tryRead(row);
+      final metadata = observation?.rawMetadata;
+      if (observation == null || metadata == null) continue;
       final loaded = await source.load(observation.sourceId);
       if (loaded.state == RawSnapshotState.ready &&
           loaded.snapshot != null &&
           (loaded.snapshot!['raw'] as Map)['sha256'] == observation.rawSha &&
           loaded.snapshot!['supplement_sha256'] == observation.supplementSha &&
           (loaded.snapshot!['raw'] as Map)['fetched_at'] ==
-              observation.fetchedAt &&
-          (loaded.snapshot!['raw'] as Map)['source'] == observation.rawSource) {
+              metadata.fetchedAt &&
+          (loaded.snapshot!['raw'] as Map)['source'] == metadata.source) {
         matching.add(observation);
       }
     }
@@ -387,7 +411,7 @@ class NormalCaptureBridge {
     return _write<int>((tx) async {
       var fixed = 0;
       for (final observation in matching) {
-        if (!await _samePersonal(observation, exactSave: true)) continue;
+        if (!await _samePersonal(tx, observation, exactSave: true)) continue;
         // Same original candidate, still latest; no external status string test.
         fixed += await tx.rawUpdate(
           '''UPDATE source_journal SET personal_save_state='saved'
@@ -407,15 +431,79 @@ class NormalCaptureBridge {
     });
   }
 
+  Future<void> _hold(
+    SqlV3State durable,
+    String sourceId,
+    String eventId,
+    String reason,
+    DateTime at,
+  ) async {
+    final key = '$retryPrefix$eventId';
+    final prior = await durable.read(key);
+    final retries = prior == null ? 0 : prior['retries'] as int;
+    await durable.write(key, {
+      'source_id': sourceId,
+      'journal_event_id': eventId,
+      'retries': retries + 1,
+      'reason': reason,
+      'next_retry_ms': at
+          .add(const Duration(minutes: 1))
+          .millisecondsSinceEpoch,
+    });
+  }
+
+  /// An already linked compact row still owes its original content when the
+  /// personal copy changes or goes missing between queueing and draining.
+  Future<bool> holdLinkedCompact(
+    String sourceId,
+    String itemId,
+    String reason,
+  ) async {
+    final row = await readNormalJournalRow(queue.db, scope, sourceId);
+    if (row?['raw_compact_type'] != 'true') return false;
+    return _write((tx) async {
+      final latest = await readNormalJournalRow(tx, scope, sourceId);
+      if (latest?['raw_compact_type'] != 'true') return false;
+      final eventId = latest!['event_id'] as String;
+      final durable = stateIn(tx);
+      final link = await durable.read('$linkPrefix$eventId');
+      if (link?['queue_item_id'] != itemId) return false;
+      await _hold(durable, sourceId, eventId, reason, DateTime.now());
+      return true;
+    });
+  }
+
   Future<Map<String, Object?>> inputFor(
     String id,
     Map<String, Object?> snapshot,
   ) async {
-    final observation = await readNormalObservation(queue.db, scope, id);
+    final row = await readNormalJournalRow(queue.db, scope, id);
+    final observation = row == null ? null : NormalObservation.tryRead(row);
     if (observation == null ||
         (snapshot['raw'] as Map)['sha256'] != observation.rawSha ||
         snapshot['supplement_sha256'] != observation.supplementSha) {
       throw const V3Failure('normal_observation_changed', retryable: true);
+    }
+    if (observation.isCompact) {
+      if (row!['ack_status'] == 'quarantined') {
+        throw const V3Failure(
+          'normal_observation_changed',
+          reason: 'legacy_ack_quarantined',
+          retryable: true,
+        );
+      }
+      if (!await _samePersonal(queue.db, observation)) {
+        throw const V3Failure(
+          'normal_observation_changed',
+          reason: 'compact_personal_lineage_unproven',
+          retryable: true,
+        );
+      }
+      final retryKey = '$retryPrefix${observation.eventId}';
+      if (await state.read(retryKey) != null) {
+        await _write((tx) => stateIn(tx).remove(retryKey));
+      }
+      return v3ReadyInput(id, snapshot, DateTime.now());
     }
     final input = v3ReadyInput(
       id,

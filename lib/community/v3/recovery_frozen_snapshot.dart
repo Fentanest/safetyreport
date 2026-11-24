@@ -1430,12 +1430,15 @@ class _FrozenInspector {
       'SELECT $normalObservationColumns FROM source_journal j WHERE event_id=?',
       [ref['journal_event_id']],
     );
-    if (obsRows.length != 1 ||
+    final observation = obsRows.length == 1
+        ? NormalObservation.tryRead(obsRows.single)
+        : null;
+    if (observation == null ||
         !await validateNormalCompletionReference(
           db: db,
           state: view,
           scope: uploadScope,
-          observation: NormalObservation.fromRow(obsRows.single),
+          observation: observation,
           reference: ref,
         )) {
       issue('completion_origin_mismatch');
@@ -1716,7 +1719,11 @@ class _FrozenInspector {
         'SELECT $normalObservationColumns FROM source_journal j WHERE event_id=?',
         [journalId],
       );
-      final observation = NormalObservation.fromRow(computed.single);
+      final observation = NormalObservation.tryRead(computed.single);
+      if (observation == null) {
+        issue('capture_link_invalid');
+        return true;
+      }
       final expected = normalCaptureLinkObservationFields(observation);
       if (expected.keys.any(
             (field) =>
