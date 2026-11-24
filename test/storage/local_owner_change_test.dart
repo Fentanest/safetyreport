@@ -403,6 +403,184 @@ void main() {
     },
   );
 
+  group('sharing scope after capture', () {
+    const secure = FlutterSecureStorage();
+    final validAt = DateTime.utc(2026, 1, 1, 0, 1);
+    final expiresAt = validAt.add(const Duration(minutes: 5));
+    final expiredAt = expiresAt.add(const Duration(seconds: 1));
+    final historyKey = 'community_consent_history_v1:${'a' * 32}';
+    late DateTime now;
+
+    void useSharingServer(String url) {
+      final client = MockClient((_) async => fail('Unexpected sharing HTTP'));
+      addTearDown(client.close);
+      CommunityAuthService.instance = CommunityAuthService(
+        config: CommunityAuthConfig.validate(
+          url: url,
+          key: 'sb_publishable_test',
+        ),
+        now: () => now,
+        client: client,
+      );
+    }
+
+    setUp(() async {
+      final original = CommunityAuthService.instance;
+      addTearDown(() => CommunityAuthService.instance = original);
+      now = validAt;
+      useSharingServer('https://example.test');
+      await seedSharedLogin(expiresAt);
+    });
+
+    Future<void> changeStoredLogin(
+      void Function(Map<String, dynamic>) edit,
+    ) async {
+      final raw = await secure.read(key: CommunityAuthService.sessionKey);
+      final value = jsonDecode(raw!) as Map<String, dynamic>;
+      edit(value);
+      await secure.write(
+        key: CommunityAuthService.sessionKey,
+        value: jsonEncode(value),
+      );
+    }
+
+    Future<void> expectUnchangedOwnerAfter(
+      Future<void> Function() change, {
+      OwnerChangeFailure failure = OwnerChangeFailure.scopeChanged,
+    }) async {
+      final errors = ownerErrors();
+      final personalBefore = await _snapshot(await LocalDbService.db);
+      final communityBefore = await _snapshot(store.db);
+      late Map<String, String> storageAfterChange;
+      final checkpoints = <OwnerChangeCheckpoint>[];
+      LocalOwnerChange.afterCheckpoint = (point) async =>
+          checkpoints.add(point);
+
+      await expectLater(
+        review(
+          recheck:
+              ({required datasetKey, required expectedBindingRevision}) async {
+                bindingReads++;
+                await change();
+                storageAfterChange = Map.of(await secure.readAll());
+                return {'protocol': 1, 'state': 'confirmed'};
+              },
+        ),
+        rejects(failure),
+      );
+
+      expect(bindingReads, 1);
+      expect(errors, [
+        if (failure == OwnerChangeFailure.scopeChanged)
+          'owner_change_sharing_scope_changed',
+      ]);
+      expect(checkpoints, isEmpty);
+      expect(await LocalDbService.dbOwner(), _a);
+      expect(await local.currentKakaoId(), _a);
+      expect(await _snapshot(await LocalDbService.db), personalBefore);
+      expect(await _snapshot(store.db), communityBefore);
+      expect(await secure.readAll(), storageAfterChange);
+      expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+      expect(File('$personalPath.owner-change.json.tmp').existsSync(), isFalse);
+    }
+
+    for (final (label, field, value) in [
+      ('different user', 'user_id', 'fixture-other-user'),
+      ('different login time', 'connected_at', '2026-01-01T00:00:01.000Z'),
+      ('different Kakao member', 'kakao_id', _b),
+      ('inactive login', 'state', 'reauth_required'),
+    ]) {
+      test('$label keeps A and rejects review', () async {
+        await expectUnchangedOwnerAfter(
+          () => changeStoredLogin((login) => login[field] = value),
+        );
+      });
+    }
+
+    test('deleting the sharing login keeps A and rejects review', () async {
+      await expectUnchangedOwnerAfter(
+        () => secure.delete(key: CommunityAuthService.sessionKey),
+      );
+    });
+
+    test('another server namespace keeps A and rejects review', () async {
+      await expectUnchangedOwnerAfter(
+        () async => useSharingServer('https://another.test'),
+      );
+    });
+
+    test(
+      'a history entry with no sharing obligation still changes the observed scope',
+      () async {
+        await expectUnchangedOwnerAfter(
+          () => secure.write(key: historyKey, value: '{"transitions":[]}'),
+        );
+      },
+    );
+
+    test(
+      'a new consent grant triggers the sharing history guard before comparing scope',
+      () async {
+        await expectUnchangedOwnerAfter(
+          () => secure.write(
+            key: historyKey,
+            value: '{"grant_id":"fixture-grant","transitions":[]}',
+          ),
+          failure: OwnerChangeFailure.sharingHistory,
+        );
+      },
+    );
+
+    test('changing sharing selection keeps A and rejects review', () async {
+      await expectUnchangedOwnerAfter(() async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+      });
+    });
+
+    test('a legacy login differs from the same inactive login', () async {
+      await changeStoredLogin((login) => login['state'] = 'reauth_required');
+      await expectUnchangedOwnerAfter(
+        () => changeStoredLogin((login) => login.remove('v')),
+      );
+    });
+
+    for (final (label, before, after) in [
+      ('usable to expired', validAt, expiredAt),
+      ('expired to usable', expiredAt, validAt),
+    ]) {
+      test('$label with the same login completes owner change', () async {
+        now = before;
+        final errors = ownerErrors();
+        final unchangedLogin = await secure.read(
+          key: CommunityAuthService.sessionKey,
+        );
+        final personalBefore = await _snapshot(await LocalDbService.db);
+        final communityBefore = await _snapshot(store.db);
+        final checked = await review(
+          recheck:
+              ({required datasetKey, required expectedBindingRevision}) async {
+                bindingReads++;
+                now = after;
+                return {'protocol': 1, 'state': 'confirmed'};
+              },
+        );
+        await LocalOwnerChange.commit(checked);
+        expect(bindingReads, 2);
+        expect(errors, isEmpty);
+        expect(await LocalDbService.dbOwner(), _b);
+        expect(await local.currentKakaoId(), _b);
+        expect(await _snapshot(await LocalDbService.db), personalBefore);
+        expect(await _snapshot(store.db), communityBefore);
+        expect(
+          await secure.read(key: CommunityAuthService.sessionKey),
+          unchangedLogin,
+        );
+        expect(File('$personalPath.owner-change.json').existsSync(), isFalse);
+      });
+    }
+  });
+
   Future<String?> fileOwner(String path) async {
     final db = await openAppDatabaseForTest(path);
     try {
