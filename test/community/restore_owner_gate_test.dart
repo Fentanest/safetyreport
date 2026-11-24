@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
@@ -16,6 +17,7 @@ import '../support/default_community_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   late Directory dir;
   useTestKakaoAccount();
 
@@ -65,9 +67,12 @@ void main() {
   test('cancelled verify issues no ticket', () async {
     final backend = FakeDirectKakaoBackend()
       ..loginError = PlatformException(code: 'CANCELED');
-    final ticket = await owner(
-      backend,
-    ).verifyForImport(purpose: ImportPurpose.serverImport, sourcePath: 'x.db');
+    final ticket = await owner(backend).verifyForImport(
+      interaction: acceptTestOwner,
+      current: () => true,
+      purpose: ImportPurpose.serverImport,
+      sourcePath: 'x.db',
+    );
     expect(ticket, isNull);
   });
 
@@ -75,9 +80,12 @@ void main() {
     final backend = FakeDirectKakaoBackend()
       ..loginError = const SocketException('offline fixture');
     await expectLater(
-      owner(
-        backend,
-      ).verifyForImport(purpose: ImportPurpose.serverImport, sourcePath: 'x.db'),
+      owner(backend).verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
+        purpose: ImportPurpose.serverImport,
+        sourcePath: 'x.db',
+      ),
       throwsA(isA<LocalOwnerFailure>()),
     );
   });
@@ -85,9 +93,12 @@ void main() {
   test('program errors propagate instead of being wrapped', () async {
     final backend = FakeDirectKakaoBackend()..loginError = StateError('boom');
     await expectLater(
-      owner(
-        backend,
-      ).verifyForImport(purpose: ImportPurpose.serverImport, sourcePath: 'x.db'),
+      owner(backend).verifyForImport(
+        interaction: acceptTestOwner,
+        current: () => true,
+        purpose: ImportPurpose.serverImport,
+        sourcePath: 'x.db',
+      ),
       throwsStateError,
     );
   });

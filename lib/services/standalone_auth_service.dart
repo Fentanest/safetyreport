@@ -149,7 +149,7 @@ class StandaloneAuthService {
   static Timer? _keepAliveTimer;
   static const sessionStorageKey = 'official_session_v1';
   static const nativeSessionStorageKey = 'official_app_session_v1';
-  static const _sessionEpochKey = 'official_session_epoch';
+  static const _sessionEpochKey = AppPrefsKeys.officialSessionEpoch;
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
   static OfficialPortalAuthTransport _newClient() {
@@ -185,6 +185,7 @@ class StandaloneAuthService {
   /// [saveCredentials] true이면 재로그인용 비밀번호를 secure storage에 저장
   static int _credentialGeneration = 0;
   static int get operationGeneration => _credentialGeneration;
+  static int get credentialGeneration => _credentialGeneration;
   static final _activeClients = <OfficialPortalAuthTransport>{};
   static Future<void>? _credentialWrites;
   static Future<T> _writeCredentials<T>(Future<T> Function() body) {

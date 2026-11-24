@@ -1,6 +1,7 @@
 import '../community/diagnostics/runtime_diagnostics.dart';
 import 'app_platform_capabilities.dart';
 import '../community/gate/status_read_cache.dart';
+import '../community/gate/community_account_client.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_types.dart';
@@ -24,6 +25,7 @@ import 'app_prefs_keys.dart';
 import 'community_auth_config.dart';
 import 'community_auth_link.dart';
 import 'community_auth_pkce.dart';
+import 'local_owner/direct_kakao_owner.dart';
 
 /// Standalone 커뮤니티 계정 화면 상태.
 enum CommunityAccountPhase {
@@ -86,12 +88,18 @@ class CommunityAuthState {
   final String? notice;
   final int noticeSerial;
 
+  /// Stamp from the persisted session, stable across token refresh.
+  final String? settledSessionStamp;
+  final bool? claimDeviceOnConnect;
+
   const CommunityAuthState(
     this.phase, {
     this.account,
     this.candidate,
     this.notice,
     this.noticeSerial = 0,
+    this.settledSessionStamp,
+    this.claimDeviceOnConnect,
   });
 
   CommunityCandidate? get generalCandidate =>
@@ -120,6 +128,33 @@ enum CommunityLinkOutcome {
 }
 
 enum CommunityStartOutcome { launched, unconfigured, launchFailed, coolingDown }
+
+enum SharingOwnerLogin {
+  reused,
+  candidate,
+  reauthRequired,
+  unavailable,
+  rejected,
+  wrongOwner,
+  stale,
+}
+
+final class SharingKakaoIdentityMismatch implements Exception {
+  const SharingKakaoIdentityMismatch();
+}
+
+/// Unsettled read-only B session. The public sharing candidate/token readers
+/// never return this session before the owner change has committed.
+final class SharingRecoveryCandidate {
+  SharingRecoveryCandidate._(
+    this._verified, this._screen, this._scopeCurrent, this._credentialReference,
+  );
+  final _CandidateSession _verified;
+  final bool Function() _screen, _scopeCurrent;
+  final String _credentialReference;
+
+  String get kakaoMember => _verified.user.kakaoId!;
+}
 
 enum CommunityTokenStatus {
   ok,
@@ -306,15 +341,25 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// failure is explicit. No refresh, retirement, delete, native install or HTTP.
   /// The hash binds the raw source; no credentials enter the returned DTO/logs.
   @override
-  Future<SharedSessionInspection> inspectSharedSessionStrict() async {
+  Future<SharedSessionInspection> inspectSharedSessionStrict() =>
+      _inspectSharedSession(matchSeparateRead: true);
+
+  /// Owner changes pin login identity. One secure snapshot prevents a token
+  /// rotation between two reads from looking like a different login.
+  Future<SharedSessionInspection> inspectSharedSessionForOwnerChange() =>
+      _inspectSharedSession(matchSeparateRead: false);
+
+  Future<SharedSessionInspection> _inspectSharedSession({
+    required bool matchSeparateRead,
+  }) async {
     AuthCommitFence.requireOutsideSql();
     final revision = _accountIdentityRevision;
     final changes = _sessionChanges;
     final memoryPending = _interactiveLogin;
     Map<String, String> entries;
-    String? raw;
+    String? separateSession;
     try {
-      raw = await _storage.read(key: sessionKey);
+      if (matchSeparateRead) separateSession = await _storage.read(key: sessionKey);
       entries = await _storage.readAll();
     } on Exception {
       return SharedSessionInspection(
@@ -323,7 +368,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
         reason: 'secure_read_failed',
       );
     }
-    if (entries[sessionKey] != raw ||
+    final raw = entries[sessionKey];
+    if ((matchSeparateRead && separateSession != raw) ||
         revision != _accountIdentityRevision ||
         changes != _sessionChanges ||
         memoryPending != _interactiveLogin) {
@@ -553,7 +599,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }
 
   _CandidateSession? _candidate;
-  ({Future<CommunityLinkOutcome> result, String? sharingAttemptId})? _linkInFlight;
+  Future<CommunityLinkOutcome>? _linkInFlight;
   Future<CommunityTokenResult>? _tokenInFlight;
   int _noticeSerial = 0;
   int _accountIdentityRevision = 0;
@@ -695,9 +741,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       if (!current()) return;
       await _updatePendingLogin(() async {
         final pending = await _readPending();
-        if (pending != null &&
-            pending.sharingSetup &&
-            !_sharingAttemptCurrent(pending.attemptId)) {
+        if (pending?.legacySharing == true) {
           await _storage.delete(key: pendingLoginKey);
         }
       });
@@ -811,6 +855,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
     CommunityAccountInfo? account,
     CommunityCandidate? candidate,
     String? notice,
+    String? settledSessionStamp,
+    bool? claimDeviceOnConnect,
   }) {
     if (phase != CommunityAccountPhase.preparing) {
       final watch = _installationWatch;
@@ -824,6 +870,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
       candidate: candidate,
       notice: notice,
       noticeSerial: _noticeSerial,
+      settledSessionStamp: settledSessionStamp,
+      claimDeviceOnConnect: claimDeviceOnConnect,
     );
   }
 
@@ -839,36 +887,47 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }
 
   /// 저장된 세션 기준 기본 상태(연결됨/다시 로그인 필요/연결 안 됨/설정되지 않음).
-  Future<void> _emitBase({String? notice}) async {
+  Future<void> _emitBase({String? notice, bool? claimDeviceOnConnect}) async {
     if (!config.isConfigured) {
       _emit(CommunityAccountPhase.unconfigured, notice: notice);
       return;
     }
-    final session = await _readSession();
-    _emitBaseSession(session, notice: notice);
+    _emitBaseSession(
+      await _readSession(),
+      notice: notice,
+      claimDeviceOnConnect: claimDeviceOnConnect,
+    );
   }
 
-  void _emitBaseSession(_StoredSession? session, {String? notice}) {
+  void _emitBaseSession(
+    _StoredSession? session, {
+    String? notice,
+    bool? claimDeviceOnConnect,
+  }) {
     if (!config.isConfigured) {
       _emit(CommunityAccountPhase.unconfigured, notice: notice);
       return;
     }
-    if (session == null) {
-      _emit(CommunityAccountPhase.disconnected, notice: notice);
-    } else if (session.reauthRequired || _hasForeignIssuer(session)) {
-      _emit(
-        CommunityAccountPhase.reauthRequired,
-        account: session.info,
-        notice: notice,
-      );
-    } else {
-      _emit(
-        CommunityAccountPhase.connected,
-        account: session.info,
-        notice: notice,
-      );
-    }
+    _emit(
+      session == null
+          ? CommunityAccountPhase.disconnected
+          : session.reauthRequired || _hasForeignIssuer(session)
+              ? CommunityAccountPhase.reauthRequired
+              : CommunityAccountPhase.connected,
+      account: session?.info,
+      notice: notice,
+      settledSessionStamp: session == null ? 'absent' : _sessionStamp(session),
+      claimDeviceOnConnect: claimDeviceOnConnect,
+    );
   }
+
+  static String _sessionStamp(_StoredSession session) =>
+      sha256.convert(utf8.encode(jsonEncode([
+        session.userId,
+        session.loginInstance,
+        session.connectedAt?.millisecondsSinceEpoch,
+        session.reauthRequired,
+      ]))).toString();
 
   // ── 로그인 시작 ────────────────────────────────────────────
 
@@ -879,15 +938,258 @@ class CommunityAuthService implements SharedScopeSessionReader {
   Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) =>
       _startLogin(switchAccount: switchAccount);
 
-  Future<CommunityStartOutcome> startSharingSetupLogin({
+  /// Select the current owner's existing session or their accepted credentials.
+  Future<SharingOwnerLogin> prepareSharingOwnerLogin({
+    required String memberId,
     required bool Function() current,
-    bool switchAccount = false,
-  }) => _startLogin(switchAccount: switchAccount, current: current);
-
-  Future<CommunityStartOutcome> _startLogin({
-    required bool switchAccount,
-    bool Function()? current,
+    required Future<bool> Function() scopeCurrent,
+    required DirectKakaoOwner localOwner,
+    String? rejectedAccessToken,
   }) async {
+    if (!config.isConfigured) return SharingOwnerLogin.rejected;
+    if (!current() || _sharingLogin != null || _interactiveLogin) {
+      return SharingOwnerLogin.stale;
+    }
+    final attemptId = CommunityPkce.randomToken(16, _random);
+    var revision = _accountIdentityRevision;
+    _sharingLogin = (attemptId: attemptId, owner: current);
+    bool active() =>
+        revision == _accountIdentityRevision &&
+        _sharingAttemptCurrent(attemptId);
+    var offered = false;
+    try {
+      if (!await scopeCurrent() || !active()) return SharingOwnerLogin.stale;
+      var existing = await _readSession();
+      if (existing != null &&
+          existing.isActive &&
+          !_hasForeignIssuer(existing) &&
+          (existing.kakaoId == null || existing.kakaoId == memberId)) {
+        if (!active()) return SharingOwnerLogin.stale;
+        final token = await getAccessTokenResult(rejected: rejectedAccessToken);
+        if (!await scopeCurrent() || !_sharingAttemptCurrent(attemptId)) {
+          return SharingOwnerLogin.stale;
+        }
+        if (token.status == CommunityTokenStatus.ok) {
+          if (!active()) return SharingOwnerLogin.stale;
+          var refreshed = await _readSession();
+          if (!_sameLogin(existing, refreshed) ||
+              refreshed?.accessToken != token.accessToken) {
+            return SharingOwnerLogin.stale;
+          }
+          if (refreshed?.kakaoId == null) {
+            await currentKakaoId();
+            refreshed = await _readSession();
+          }
+          if (!await scopeCurrent() ||
+              !active() ||
+              !_sameLogin(existing, refreshed) ||
+              refreshed?.accessToken != token.accessToken) {
+            return SharingOwnerLogin.stale;
+          }
+          if (refreshed?.kakaoId == memberId) {
+            _emitBaseSession(refreshed, claimDeviceOnConnect: false);
+            return SharingOwnerLogin.reused;
+          }
+        }
+        if (token.status == CommunityTokenStatus.temporarilyUnavailable) {
+          return SharingOwnerLogin.unavailable;
+        }
+        final retired = await _readSession();
+        if (!active()) {
+          // Only the expected same-session refresh retirement lets this
+          // attempt continue directly with the accepted Kakao credentials.
+          if (token.status != CommunityTokenStatus.reauthRequired ||
+              _accountIdentityRevision != revision + 1 ||
+              retired == null ||
+              !retired.reauthRequired ||
+              !_sameLogin(existing, retired)) {
+            return SharingOwnerLogin.stale;
+          }
+          revision++;
+        }
+        existing = retired;
+      }
+
+      final ownerRevision = DirectKakaoOwner.lastVerifySeq;
+      bool exchangeCurrent() =>
+          active() && DirectKakaoOwner.lastVerifySeq == ownerRevision;
+      final credential = await localOwner.acceptedCredential(memberId);
+      if (!await scopeCurrent() || !exchangeCurrent()) {
+        return SharingOwnerLogin.stale;
+      }
+      if (credential == null) return SharingOwnerLogin.reauthRequired;
+      if (!credential.hasExchangeTokens) return SharingOwnerLogin.rejected;
+      if (!credential.expiresAt.isAfter(_now())) {
+        return SharingOwnerLogin.reauthRequired;
+      }
+      final response = await _exchangeKakaoCredential(credential);
+      if (response.statusCode != 200) {
+        if (!exchangeCurrent()) return SharingOwnerLogin.stale;
+        return response.statusCode == 429 || response.statusCode >= 500
+            ? SharingOwnerLogin.unavailable
+            : SharingOwnerLogin.rejected;
+      }
+      final tokens = _Tokens.parse(_body(response), _now());
+      if (_isSameGoTrueSession(tokens, existing)) {
+        return SharingOwnerLogin.rejected;
+      }
+      final outcome = await _offerVerifiedTokens(
+        tokens,
+        existing,
+        current: exchangeCurrent,
+        sharingAttempt: attemptId,
+        expectedKakaoId: memberId,
+        scopeCurrent: scopeCurrent,
+      );
+      offered = outcome == CommunityLinkOutcome.confirmRequired;
+      return switch (outcome) {
+        CommunityLinkOutcome.confirmRequired => SharingOwnerLogin.candidate,
+        CommunityLinkOutcome.ignoredNoPending => SharingOwnerLogin.stale,
+        _ => SharingOwnerLogin.rejected,
+      };
+    } on SharingKakaoIdentityMismatch {
+      return SharingOwnerLogin.wrongOwner;
+    } on AuthFenceWait {
+      return SharingOwnerLogin.unavailable;
+    } on CommunityKakaoIdUnavailable {
+      return SharingOwnerLogin.unavailable;
+    } on http.ClientException {
+      return SharingOwnerLogin.unavailable;
+    } on TimeoutException {
+      return SharingOwnerLogin.unavailable;
+    } on FormatException {
+      return SharingOwnerLogin.rejected;
+    } finally {
+      if (!offered) _forgetSharingAttempt(attemptId);
+    }
+  }
+
+  Future<http.Response> _exchangeKakaoCredential(KakaoOwnerCredential credential) =>
+      _post(config.authUri('token', {'grant_type': 'id_token'}), {
+        'provider': 'kakao',
+        'id_token': credential.idToken,
+        'access_token': credential.accessToken,
+        'nonce': credential.nonce,
+      });
+
+  SharingRecoveryCandidate? _recoveryCandidate;
+  bool _recoveryPreparing = false;
+
+  Future<SharingRecoveryCandidate?> prepareSharingRecovery({
+    required KakaoOwnerCandidate direct,
+    required bool Function() screen,
+    required bool Function() current,
+  }) async {
+    if (_recoveryPreparing || _recoveryCandidate != null ||
+        !screen() || !current() || !config.isConfigured) {
+      return null;
+    }
+    _recoveryPreparing = true;
+    final revision = _accountIdentityRevision;
+    bool active() => screen() && current() && _accountIdentityRevision == revision;
+    try {
+      final credential = direct.credential;
+      if (!await direct.isCurrent() || !active() ||
+          !credential.hasExchangeTokens || !credential.expiresAt.isAfter(_now())) {
+        return null;
+      }
+      final existing = await _readSession();
+      if (!active()) return null;
+      final res = await _exchangeKakaoCredential(credential);
+      if (res.statusCode != 200) {
+        throw CommunityAccountError(
+          code: res.statusCode == 429 ? 'rate_limited' : 'kakao_required',
+          message: '카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.',
+          httpStatus: res.statusCode,
+        );
+      }
+      final tokens = _Tokens.parse(_body(res), _now());
+      if (_hasForeignAccessIssuer(tokens.access) || _isSameGoTrueSession(tokens, existing)) {
+        return null;
+      }
+      try {
+        if (!active()) {
+          await _logoutLocal(tokens.access);
+          return null;
+        }
+        final user = await _verifiedUser(tokens, expectedKakaoId: credential.memberId);
+        if (!await direct.isCurrent() || !active()) {
+          await _logoutLocal(tokens.access);
+          return null;
+        }
+        return _recoveryCandidate = SharingRecoveryCandidate._(
+          _CandidateSession(tokens, user), screen, active, credential.reference,
+        );
+      } catch (_) {
+        await _logoutLocal(tokens.access);
+        rethrow;
+      }
+    } finally {
+      _recoveryPreparing = false;
+    }
+  }
+
+  bool isSharingRecoveryCurrent(SharingRecoveryCandidate candidate) =>
+      identical(_recoveryCandidate, candidate) && candidate._scopeCurrent() &&
+      candidate._verified.tokens.expiresAt.isAfter(_now());
+
+  Future<CommunityBindingCheck> recheckSharingRecovery({
+    required SharingRecoveryCandidate candidate,
+    required CommunityAccountClient client,
+    required String datasetKey,
+    required String expectedBindingRevision,
+  }) async {
+    if (!isSharingRecoveryCurrent(candidate)) {
+      throw const AuthFenceWait('sharing_scope_changed');
+    }
+    final result = await client.bindingCheck(
+      accessToken: candidate._verified.tokens.access,
+      datasetKey: datasetKey,
+      expectedBindingRevision: expectedBindingRevision,
+    );
+    if (!isSharingRecoveryCurrent(candidate)) {
+      throw const AuthFenceWait('sharing_scope_changed');
+    }
+    return result;
+  }
+
+  Future<void> cancelSharingRecovery(bool Function() owner) async {
+    final candidate = _recoveryCandidate;
+    if (candidate == null || !identical(candidate._screen, owner)) return;
+    _recoveryCandidate = null;
+    await _logoutLocal(candidate._verified.tokens.access);
+  }
+
+  /// Publish to the existing sharing candidate lane only after the DB and
+  /// accepted credential are demonstrably the committed B.
+  Future<CommunityCandidate?> promoteSharingRecovery({
+    required SharingRecoveryCandidate candidate,
+    required DirectKakaoOwner localOwner,
+    required Future<bool> Function() committedOwnerCurrent,
+  }) async {
+    if (!isSharingRecoveryCurrent(candidate) || !await committedOwnerCurrent()) {
+      return null;
+    }
+    final accepted = await localOwner.acceptedCredential(candidate.kakaoMember);
+    final existing = await _readSession();
+    if (accepted?.reference != candidate._credentialReference ||
+        !await committedOwnerCurrent() ||
+        !isSharingRecoveryCurrent(candidate)) {
+      return null;
+    }
+    final owner = candidate._screen;
+    final a = sharingSetupCandidate(owner);
+    final discarded = a == null ? null : _currentSharingCandidate(a);
+    if (_candidate != null && discarded == null) return null;
+    final attempt = CommunityPkce.randomToken(16, _random);
+    _sharingLogin = (attemptId: attempt, owner: owner);
+    _recoveryCandidate = null;
+    final offered = _publishCandidate(candidate._verified, existing, attempt);
+    if (discarded != null) await _logoutLocal(discarded.tokens.access);
+    return offered;
+  }
+
+  Future<CommunityStartOutcome> _startLogin({required bool switchAccount}) async {
     if (!config.isConfigured) {
       await _emitBase();
       return CommunityStartOutcome.unconfigured;
@@ -898,33 +1200,18 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _emitBase(notice: '서버 연결이 늦어지고 있어요. 위쪽 안내에 나온 재확인 시간까지 기다려 주세요.');
       return CommunityStartOutcome.coolingDown;
     }
-    if (current?.call() == false) return CommunityStartOutcome.launchFailed;
     final verifier = CommunityPkce.generateVerifier(_random);
     final pending = _PendingLogin(
       attemptId: CommunityPkce.randomToken(16, _random),
       verifier: verifier,
       startedAt: _now(),
-      sharingSetup: current != null,
     );
-    final saved = await _updatePendingLogin(() async {
-      if (current?.call() == false) return false;
-      await _storage.write(key: pendingLoginKey, value: pending.encode());
-      _sharingLogin = current == null
-          ? null
-          : (attemptId: pending.attemptId, owner: current);
-      return true;
-    });
-    if (!saved) return CommunityStartOutcome.launchFailed;
+    await _updatePendingLogin(() => _storage.write(key: pendingLoginKey, value: pending.encode()));
     final url = buildAuthorizeUri(
       CommunityPkce.challengeFor(verifier),
       switchAccount: switchAccount,
     );
     final session = await _readSession();
-    if (current != null && !_sharingAttemptCurrent(pending.attemptId)) {
-      _forgetSharingAttempt(pending.attemptId);
-      await _removePendingLogin(pending.attemptId);
-      return CommunityStartOutcome.launchFailed;
-    }
     _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
     var launched = false;
     try {
@@ -933,7 +1220,6 @@ class CommunityAuthService implements SharedScopeSessionReader {
       launched = false;
     }
     if (!launched) {
-      _forgetSharingAttempt(pending.attemptId);
       if (await _removePendingLogin(pending.attemptId)) {
         await _emitBase(notice: '브라우저를 열지 못했어요. 다시 시도해 주세요.');
       }
@@ -991,7 +1277,6 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// 브라우저에서 돌아오지 않은 로그인을 버린다.
   Future<void> cancelPendingLogin() async {
     ++_accountIdentityRevision;
-    _sharingLogin = null;
     await _updatePendingLogin(() => _storage.delete(key: pendingLoginKey));
     await _emitBase();
   }
@@ -1007,11 +1292,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
     if (_linkInFlight != null) {
       return Future.value(CommunityLinkOutcome.ignoredDuplicate);
     }
-    final sharingAttemptId = _sharingLogin?.attemptId;
     final future = _handleCallback(cb);
-    _linkInFlight = (result: future, sharingAttemptId: sharingAttemptId);
+    _linkInFlight = future;
     return future.whenComplete(() {
-      if (identical(_linkInFlight?.result, future)) _linkInFlight = null;
+      if (identical(_linkInFlight, future)) _linkInFlight = null;
     });
   }
 
@@ -1032,11 +1316,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _emitBase(notice: '진행 중인 로그인이 없어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredNoPending;
     }
+    if (pending.legacySharing) {
+      await _removePendingLogin(pending.attemptId);
+      return CommunityLinkOutcome.ignoredNoPending;
+    }
     if (_isPendingExpired(pending)) {
       if (!await _removePendingLogin(pending.attemptId)) {
         return CommunityLinkOutcome.ignoredNoPending;
       }
-      _forgetSharingAttempt(pending.attemptId);
       await _emitBase(notice: '로그인 시간이 지났어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredExpired;
     }
@@ -1051,21 +1338,16 @@ class CommunityAuthService implements SharedScopeSessionReader {
       return true;
     });
     if (!consumed) return CommunityLinkOutcome.ignoredNoPending;
-    final sharingAttempt = pending.sharingSetup ? pending.attemptId : null;
-    bool current() =>
-        revision == _accountIdentityRevision &&
-        (sharingAttempt == null || _sharingAttemptCurrent(sharingAttempt));
+    bool current() => revision == _accountIdentityRevision;
     if (!current()) return CommunityLinkOutcome.ignoredNoPending;
 
     switch (cb.kind) {
       case CommunityCallbackKind.cancelled:
-        _forgetSharingAttempt(pending.attemptId);
-        await _emitBase(notice: '카카오 로그인을 취소했어요.');
+          await _emitBase(notice: '카카오 로그인을 취소했어요.');
         return CommunityLinkOutcome.cancelled;
       case CommunityCallbackKind.error:
       case CommunityCallbackKind.notOurs:
-        _forgetSharingAttempt(pending.attemptId);
-        await _emitBase(notice: '카카오 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
+          await _emitBase(notice: '카카오 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
         return CommunityLinkOutcome.failed;
       case CommunityCallbackKind.code:
         break;
@@ -1083,8 +1365,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       });
       if (res.statusCode != 200) {
         if (!current()) return CommunityLinkOutcome.ignoredNoPending;
-        _forgetSharingAttempt(pending.attemptId);
-        final code = _errorCode(res);
+          final code = _errorCode(res);
         final expired =
             code == 'flow_state_expired' ||
             code == 'flow_state_not_found' ||
@@ -1100,7 +1381,6 @@ class CommunityAuthService implements SharedScopeSessionReader {
     } catch (_) {
       // 네트워크 오류로 교환 결과를 모름 — 같은 코드를 다시 교환하지 않는다.
       if (!current()) return CommunityLinkOutcome.ignoredNoPending;
-      _forgetSharingAttempt(pending.attemptId);
       await _emitBase(notice: '네트워크 문제로 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
     }
@@ -1109,16 +1389,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _logoutLocal(tokens.access);
       return CommunityLinkOutcome.ignoredNoPending;
     }
-    final outcome = await _offerVerifiedTokens(
-      tokens,
-      existing,
-      current: current,
-      sharingAttempt: sharingAttempt,
-    );
-    if (outcome != CommunityLinkOutcome.confirmRequired) {
-      _forgetSharingAttempt(pending.attemptId);
-    }
-    return outcome;
+    return _offerVerifiedTokens(tokens, existing, current: current);
   }
 
   /// Provider-neutral completion of a token exchange. Always verifies /user and
@@ -1145,20 +1416,34 @@ class CommunityAuthService implements SharedScopeSessionReader {
     _StoredSession? existing, {
     bool Function()? current,
     String? sharingAttempt,
+    String? expectedKakaoId,
+    Future<bool> Function()? scopeCurrent,
   }) async {
     if (_hasForeignAccessIssuer(tokens.access)) {
-      await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
+      if (expectedKakaoId == null) {
+        await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
+      }
       return CommunityLinkOutcome.failed;
     }
     final _User user;
     try {
-      final res = await _get(config.authUri('user'), bearer: tokens.access);
-      if (res.statusCode != 200) throw const FormatException('user');
-      user = _User.parse(_body(res));
-    } catch (_) {
+      if (current?.call() == false) {
+        await _logoutLocal(tokens.access);
+        return CommunityLinkOutcome.ignoredNoPending;
+      }
+      user = await _verifiedUser(tokens, expectedKakaoId: expectedKakaoId);
+      if (await scopeCurrent?.call() == false || current?.call() == false) {
+        await _logoutLocal(tokens.access);
+        return CommunityLinkOutcome.ignoredNoPending;
+      }
+    } catch (error) {
       await _logoutLocal(tokens.access);
       if (current?.call() == false) {
         return CommunityLinkOutcome.ignoredNoPending;
+      }
+      if (expectedKakaoId != null) {
+        if (error is FormatException) return CommunityLinkOutcome.failed;
+        rethrow;
       }
       await _emitBase(notice: '계정 정보를 확인하지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
@@ -1168,7 +1453,28 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _logoutLocal(tokens.access);
       return CommunityLinkOutcome.ignoredNoPending;
     }
-    _candidate = _CandidateSession(tokens, user);
+    _publishCandidate(_CandidateSession(tokens, user), existing, sharingAttempt);
+    return CommunityLinkOutcome.confirmRequired;
+  }
+
+  Future<_User> _verifiedUser(_Tokens tokens, {String? expectedKakaoId}) async {
+    final res = await _get(config.authUri('user'), bearer: tokens.access);
+    if (res.statusCode != 200) {
+      if (expectedKakaoId != null && (res.statusCode == 429 || res.statusCode >= 500)) {
+        throw const CommunityKakaoIdUnavailable();
+      }
+      throw const FormatException('user');
+    }
+    return _User.parse(_body(res), expectedKakaoId: expectedKakaoId);
+  }
+
+  CommunityCandidate _publishCandidate(
+    _CandidateSession pending,
+    _StoredSession? existing,
+    String? sharingAttempt,
+  ) {
+    _candidate = pending;
+    final user = pending.user;
     // A deleted server account (Kakao unlink, D282-1) comes back with a new
     // user id for the SAME Kakao member: that is not an account change. Only
     // two readable, equal member numbers count as the same person; an unknown
@@ -1183,18 +1489,19 @@ class CommunityAuthService implements SharedScopeSessionReader {
         existing.userId.isNotEmpty &&
         existing.userId != user.id &&
         !sameMember;
+    final candidate = CommunityCandidate(
+      displayName: user.displayName,
+      hasEmail: user.hasEmail,
+      isDifferentAccount: different,
+      kakaoId: user.kakaoId,
+      sharingAttemptId: sharingAttempt,
+    );
     _emit(
       CommunityAccountPhase.confirmRequired,
       account: existing?.info,
-      candidate: CommunityCandidate(
-        displayName: user.displayName,
-        hasEmail: user.hasEmail,
-        isDifferentAccount: different,
-        kakaoId: user.kakaoId,
-        sharingAttemptId: sharingAttempt,
-      ),
+      candidate: candidate,
     );
-    return CommunityLinkOutcome.confirmRequired;
+    return candidate;
   }
 
   _CandidateSession? _currentCandidate(CommunityCandidate candidate) =>
@@ -1242,10 +1549,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     final attempt = _sharingLogin;
     if (attempt == null || !identical(attempt.owner, owner)) return;
     _sharingLogin = null;
-    if (_linkInFlight?.sharingAttemptId == attempt.attemptId) {
-      _linkInFlight = null;
-    }
-    final revision = ++_accountIdentityRevision;
+    final revision = _accountIdentityRevision;
     final before = state.value;
     final visible = before.candidate;
     _CandidateSession? discarded;
@@ -1259,15 +1563,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
       discarded = _currentCandidate(visible);
       if (discarded != null) _candidate = null;
     }
-    await _removePendingLogin(attempt.attemptId);
-    if (discarded != null ||
-        before.phase == CommunityAccountPhase.awaitingBrowser ||
-        before.phase == CommunityAccountPhase.exchanging) {
+    if (discarded != null) {
       final session = await _readSession();
       if (revision == _accountIdentityRevision &&
           (identical(state.value, before) ||
-              (discarded != null &&
-                  identical(state.value.candidate, visible)))) {
+              identical(state.value.candidate, visible))) {
         _emitBaseSession(session);
       }
     }
@@ -1359,7 +1659,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
       // 바뀐 이전 세션은 이 기기에서만 로그아웃(best effort).
       unawaited(_logoutLocal(old.accessToken));
     }
-    await _emitBase(notice: '카카오 계정을 연결했어요.');
+    await _emitBase(
+      notice: '카카오 계정을 연결했어요.',
+      claimDeviceOnConnect: sharingAttempt == null,
+    );
     return true;
   }
 
@@ -1428,24 +1731,43 @@ class CommunityAuthService implements SharedScopeSessionReader {
     );
   }
 
-  /// Stable across JWT refreshes; never uses/logs the bearer itself as a key.
-  Future<String?> uploadAttestationSessionIdentity() async {
-    final s = await _readSession();
-    if (s == null || s.loginInstance == null || !s.isActive) return null;
+  static String? _jwtSessionId(String bearer) {
     try {
-      final parts = s.accessToken.split('.');
+      final parts = bearer.split('.');
       if (parts.length != 3) return null;
       final payload = jsonDecode(
         utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
       );
       final session = payload is Map ? payload['session_id'] : null;
-      if (session is! String || session.isEmpty) return null;
-      return sha256
-          .convert(utf8.encode('${s.loginInstance}|$session'))
-          .toString();
+      return session is String && session.isNotEmpty ? session : null;
     } on FormatException {
       return null;
     }
+  }
+
+  static bool _sameLogin(_StoredSession first, _StoredSession? second) =>
+      second != null &&
+      first.userId == second.userId &&
+      first.loginInstance == second.loginInstance;
+
+  static bool _isSameGoTrueSession(_Tokens tokens, _StoredSession? settled) {
+    if (settled == null) return false;
+    final newSession = _jwtSessionId(tokens.access);
+    return tokens.access == settled.accessToken ||
+        tokens.refresh == settled.refreshToken ||
+        (newSession != null &&
+            newSession == _jwtSessionId(settled.accessToken));
+  }
+
+  /// Stable across JWT refreshes; never uses/logs the bearer itself as a key.
+  Future<String?> uploadAttestationSessionIdentity() async {
+    final s = await _readSession();
+    if (s == null || s.loginInstance == null || !s.isActive) return null;
+    final session = _jwtSessionId(s.accessToken);
+    if (session == null) return null;
+    return sha256
+        .convert(utf8.encode('${s.loginInstance}|$session'))
+        .toString();
   }
 
   /// 이 세션을 만든(로그인 확정) 시각. 철회 요청 뒤 새로 로그인한 세션을 구별하는 데 쓴다(PC `connected_at` 과 같은 뜻). 없으면 null.
@@ -2161,12 +2483,12 @@ class _PendingLogin {
   final String attemptId;
   final String verifier;
   final DateTime startedAt;
-  final bool sharingSetup;
+  final bool legacySharing;
   const _PendingLogin({
     required this.attemptId,
     required this.verifier,
     required this.startedAt,
-    required this.sharingSetup,
+    this.legacySharing = false,
   });
 
   String encode() => jsonEncode({
@@ -2174,7 +2496,6 @@ class _PendingLogin {
     'attempt_id': attemptId,
     'verifier': verifier,
     'started_at': startedAt.millisecondsSinceEpoch,
-    if (sharingSetup) 'sharing_setup': true,
   });
 
   static _PendingLogin? decode(String raw) {
@@ -2185,7 +2506,7 @@ class _PendingLogin {
       return _PendingLogin(
         attemptId: j['attempt_id'] as String? ?? '',
         verifier: verifier,
-        sharingSetup: j['sharing_setup'] == true,
+        legacySharing: j['sharing_setup'] == true,
         startedAt: DateTime.fromMillisecondsSinceEpoch(
           (j['started_at'] as num).toInt(),
         ),
@@ -2225,22 +2546,28 @@ class _Tokens {
 
 /// GoTrue /auth/v1/user 의 카카오 identity 에서 카카오 회원번호(숫자 문자열). 사용자가 스스로 고칠 수 있는 user_metadata 는
 /// 쓰지 않는다 — 서버가 관리하는 identities[provider=kakao] 만(identity_data.provider_id → sub → id). PC kakao_member_id 와 같은 규칙.
-String? kakaoMemberId(Map<String, dynamic> user) {
+String? kakaoMemberId(Map<String, dynamic> user, {bool requireUnique = false}) {
   final identities = user['identities'];
   if (identities is! List) return null;
   final digits = RegExp(r'^[0-9]{1,20}$');
+  String? member;
+  var seen = false;
   for (final identity in identities) {
     if (identity is! Map || identity['provider'] != 'kakao') continue;
+    if (requireUnique && seen) return null;
+    seen = true;
     final data = identity['identity_data'] is Map
         ? identity['identity_data'] as Map
         : const {};
     for (final value in [data['provider_id'], data['sub'], identity['id']]) {
       if ((value is String || value is int) && digits.hasMatch('$value')) {
-        return '$value';
+        if (!requireUnique) return '$value';
+        if (member != null && member != '$value') return null;
+        member = '$value';
       }
     }
   }
-  return null;
+  return member;
 }
 
 class _User {
@@ -2250,10 +2577,17 @@ class _User {
   final String? kakaoId;
   const _User(this.id, this.displayName, this.hasEmail, this.kakaoId);
 
-  static _User parse(String body) {
+  static _User parse(String body, {String? expectedKakaoId}) {
     final j = jsonDecode(body) as Map<String, dynamic>;
     final id = j['id'] as String? ?? '';
     if (id.isEmpty) throw const FormatException('user id');
+    final member = kakaoMemberId(j, requireUnique: expectedKakaoId != null);
+    if (expectedKakaoId != null) {
+      if (member == null || j['is_anonymous'] == true) {
+        throw const FormatException('kakao identity');
+      }
+      if (member != expectedKakaoId) throw const SharingKakaoIdentityMismatch();
+    }
     final meta = j['user_metadata'];
     String name = '';
     if (meta is Map) {
@@ -2280,7 +2614,7 @@ class _User {
       id,
       name.isEmpty ? '카카오 사용자' : name,
       email is String && email.isNotEmpty,
-      kakaoMemberId(j),
+      member,
     );
   }
 }

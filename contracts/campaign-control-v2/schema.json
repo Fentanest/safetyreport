@@ -7039,7 +7039,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
+      "catalogSha256": "b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7060,7 +7060,7 @@
         "personalAccountChangePending": [
           {
             "id": "personal.pending",
-            "locator": "personal.sync_meta:official_account_change_pending"
+            "locator": "personal.sync_meta:official_account_change_pending; personal.sync_meta:local_owner_change_commit_v1"
           },
           {
             "id": "meta.shared_change",
@@ -7248,7 +7248,7 @@
         "exchangeHistory": [
           {
             "id": "file.exchange",
-            "locator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts"
+            "locator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*,.owner-change.json/.tmp;owner account-change referenced recovery artifacts"
           },
           {
             "id": "meta.dataset_exchange",

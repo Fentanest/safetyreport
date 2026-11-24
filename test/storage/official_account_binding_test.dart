@@ -672,24 +672,34 @@ void main() {
     });
   }
 
-  test(
-    'restore uses the directly verified number even when the 206 session differs',
-    () async {
-      final file = await backup();
-      final fileStub = LocalDbService.currentKakaoId;
-      // 제품 기본값 그대로(스텁 없음): 직접 확인이 prefs에 남긴 번호를 읽는다.
-      LocalDbService.currentKakaoId =
-          () => DirectKakaoOwner.instance.currentKakaoId();
-      try {
-        await setConflictingSession('910002');
-        await restoreFreshDb(file, '910001');
-        expect(await LocalDbService.dbOwner(), '910001');
-        expect(await ids(), ['a-1']);
-      } finally {
-        LocalDbService.currentKakaoId = fileStub;
-      }
-    },
-  );
+  Future<void> acceptLocalOwner(int member) async {
+    final direct = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(memberId: member),
+      nativeAppKey: 'test-key',
+    );
+    final result = await direct.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    ) as LocalOwnerVerified;
+    expect(await direct.accept(result, current: () async => true), isTrue);
+  }
+
+  test('restore uses the directly verified number even when the 206 session differs', () async {
+    final file = await backup();
+    final fileStub = LocalDbService.currentKakaoId;
+    // 제품 reader는 앞서 수락한 직접 확인 번호를 읽는다.
+    LocalDbService.currentKakaoId = () =>
+        DirectKakaoOwner.instance.currentKakaoId();
+    try {
+      await setConflictingSession('910002');
+      await acceptLocalOwner(910001);
+      await restoreFreshDb(file, '910001');
+      expect(await LocalDbService.dbOwner(), '910001');
+      expect(await ids(), ['a-1']);
+    } finally {
+      LocalDbService.currentKakaoId = fileStub;
+    }
+  });
 
   test(
     'a 206 session matching the file cannot rescue a different direct number',
@@ -700,6 +710,7 @@ void main() {
           () => DirectKakaoOwner.instance.currentKakaoId();
       try {
         await setConflictingSession('910001');
+        await acceptLocalOwner(910002);
         await expectLater(
           restoreFreshDb(file, '910002'),
           throwsA(isA<ForeignDatabaseException>()),

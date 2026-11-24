@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 // 가져오기·복원은 주인(카카오 회원번호)이 지금 로그인한 계정과 같은 DB 만 받는다(2026-09-27 사용자 결정).
 // 교환 규칙을 보는 기존 시험은 모두 이 계정의 DB 로 한다 — 주인 검사 자체는 test/storage/account_owner_test.dart.
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart' as kakao;
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
@@ -27,6 +31,7 @@ class FakeDirectKakaoBackend implements DirectKakaoBackend {
 
   /// 던지게 할 로그인 오류(없으면 성공). 취소 흉내는 호출부가 만든다.
   Object? loginError;
+  Future<void> Function()? beforeLogin;
 
   @override
   Future<void> ensureInitialized(String nativeAppKey) async {}
@@ -34,20 +39,71 @@ class FakeDirectKakaoBackend implements DirectKakaoBackend {
   @override
   Future<bool> isKakaoTalkInstalled() async => talkInstalled;
 
+  final List<(KakaoLoginMethod, String)> attempts = [];
+  String? nickname;
+  String? maskedEmail;
+
   @override
-  Future<void> loginWithTalk() async {
+  Future<kakao.OAuthToken> login(KakaoLoginMethod method, String nonce) async {
+    attempts.add((method, nonce));
+    await beforeLogin?.call();
     final error = loginError;
     if (error != null) throw error;
+    return fixtureKakaoToken(nonce);
   }
 
   @override
-  Future<void> loginWithAccount() async {
-    final error = loginError;
-    if (error != null) throw error;
-  }
+  Future<LocalOwnerAccount> account(
+    kakao.OAuthToken token,
+    KakaoLoginMethod method,
+  ) async => LocalOwnerAccount(
+    memberId: '$memberId',
+    method: method,
+    nickname: nickname,
+    maskedEmail: maskedEmail,
+  );
+}
+
+final LocalOwnerInteraction acceptTestOwner = (
+  chooseMethod: (talkAvailable) async =>
+      talkAvailable ? KakaoLoginMethod.talk : KakaoLoginMethod.account,
+  confirm: (_) async => LocalOwnerConfirmation.accept,
+);
+
+kakao.OAuthToken fixtureKakaoToken(String nonce) {
+  final payload = base64Url.encode(
+    utf8.encode(
+      jsonEncode({
+        'exp': DateTime.utc(2099).millisecondsSinceEpoch ~/ 1000,
+        'nonce': nonce,
+      }),
+    ),
+  );
+  return kakao.OAuthToken(
+    'fixture-access',
+    DateTime.utc(2099),
+    null,
+    null,
+    null,
+    idToken: 'fixture.$payload.signature',
+  );
+}
+
+/// Most storage tests need a ticket issuer without configuring platform
+/// credential channels. This fixture has no accepted Kakao credential.
+class _TicketOnlyStorage extends FlutterSecureStorage {
+  const _TicketOnlyStorage();
 
   @override
-  Future<int> myMemberId() async => memberId;
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => null;
 }
 
 /// 직전 확인처럼 일회용 티켓을 만든다(실제 issuer 사용, 가짜 backend).
@@ -59,10 +115,13 @@ Future<ImportOwnerTicket> freshTicketForTest(
 }) async {
   final owner = DirectKakaoOwner(
     backend: FakeDirectKakaoBackend(memberId: int.parse(memberId)),
+    storage: const _TicketOnlyStorage(),
     nativeAppKey: 'test-key',
   );
   final ticket = await owner.verifyForImport(
     purpose: purpose,
+    interaction: acceptTestOwner,
+    current: () => true,
     sourcePath: sourcePath,
   );
   assert(ticket != null, 'test backend must verify');
@@ -93,9 +152,7 @@ Future<void> stampOwner(
   DatabaseExecutor db, {
   String table = 'sync_meta',
   String owner = testKakaoId,
-}) =>
-    db.insert(
-      table,
-      {'key': LocalDbService.kakaoMemberMetaKey, 'value': owner},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+}) => db.insert(table, {
+  'key': LocalDbService.kakaoMemberMetaKey,
+  'value': owner,
+}, conflictAlgorithm: ConflictAlgorithm.replace);

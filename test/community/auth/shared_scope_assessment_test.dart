@@ -178,6 +178,31 @@ void main() {
     expect(a.kind, SharedScopeKind.unavailable);
     await expectLater(fence(a), throwsA(waitCode('shared_scope_unavailable')));
   });
+
+  test(
+    'ordinary shared work keeps an unresolved fence even without IDs',
+    () async {
+      await f.store.deactivateContext('gate:kakao_required');
+      activity = SharedOwnedActivity.ordinary;
+      final assessed = await reader.assess();
+      expect(assessed.kind, SharedScopeKind.presentStable);
+      final receipt = (await fence(assessed))!;
+      expect(receipt.remoteDisposition, RemoteBindingDisposition.pending);
+      final record =
+          jsonDecode((await f.store.meta(sharedScopeChangeRecordKey))!) as Map;
+      expect(
+        (record['remote_scopes'] as List).single,
+        containsPair('unresolved', true),
+      );
+      activity = SharedOwnedActivity.none;
+      await expectLater(
+        f.store.transaction(
+          (tx) => requirePrivateOwnerChangeScope(f.store, tx),
+        ),
+        throwsA(waitCode('owner_change_shared_history')),
+      );
+    },
+  );
   test(
     'ordinary immutable HTTP does not require upload completion; no-reset old SQL is fenced',
     () async {

@@ -87,16 +87,30 @@ class PreviewArtifactGuards(unittest.TestCase):
         self.aab = self.root / 'aab/mysafetyreport.aab'
         self.aab.write_bytes(b'synthetic preview artifact')
         (self.root / 'build-profile.txt').write_text('preview\n')
-        meta = {'version': policy.version_name('preview-internal') + '+220', 'signing': 'release',
-                'outputs': {'aab': {'signing_cert': 'synthetic public certificate',
-                                   'files': {'mysafetyreport.aab': hashlib.sha256(self.aab.read_bytes()).hexdigest()}}}}
-        (self.root / 'build-meta.json').write_text(json.dumps(meta))
+        self.meta = {'version': policy.version_name('preview-internal') + '+220', 'signing': 'release',
+                     'outputs': {'aab': {'signing_cert': 'synthetic public certificate',
+                                        'files': {'mysafetyreport.aab': hashlib.sha256(self.aab.read_bytes()).hexdigest()}}}}
+        self.save()
+
+    def save(self):
+        (self.root / 'build-meta.json').write_text(json.dumps(self.meta))
 
     def test_preview_artifact_accepted_only_under_preview_profile(self):
         _, path, _ = artifact(self.root, 220, profile='preview-internal')
         self.assertEqual(path, self.aab)
+        with self.assertRaisesRegex(ValueError, 'artifact version/signing mismatch'):
+            artifact(self.root, 220)
+        self.meta['version'] = policy.version_name() + '+220'
+        self.save()
+        # A matching version still cannot substitute for the selected profile.
         with self.assertRaisesRegex(ValueError, 'only staging artifacts'):
             artifact(self.root, 220)
+
+    def test_preview_rejects_the_previous_version_name(self):
+        self.meta['version'] = '2.7.6+220'
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'artifact version/signing mismatch'):
+            artifact(self.root, 220, profile='preview-internal')
 
     def test_staging_and_production_artifacts_rejected_under_preview_profile(self):
         for other in ('staging', 'production'):
@@ -118,14 +132,15 @@ class UploadPolicy(unittest.TestCase):
         self.assertEqual(policy.main(['--check-ref', 'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
 
     def test_preview_policy_is_its_own_file_with_the_same_guard(self):
-        self.assertEqual(policy.upload_branches('preview-internal'), ['hotfix/2.7.x-ledger-dart'])
-        self.assertEqual(policy.version_name('preview-internal'), '2.7.6')
+        self.assertEqual(policy.upload_branches('preview-internal'), ['hotfix/2.7.7-kakao-link'])
+        self.assertEqual(policy.version_name('preview-internal'), '2.7.7')
         self.assertEqual(policy.POLICIES['preview-internal'].name, 'preview_internal_policy.json')
-        for ref in ('refs/heads/main', 'refs/heads/dev', 'refs/tags/v2.7.6', 'refs/heads/hotfix/2.7.x-ledger-dart-copy'):
+        for ref in ('refs/heads/hotfix/2.7.x-ledger-dart', 'refs/heads/main', 'refs/heads/dev',
+                    'refs/tags/v2.7.7', 'refs/heads/hotfix/2.7.7-kakao-link-copy'):
             self.assertFalse(policy.ref_allowed(ref, 'preview-internal'), ref)
         self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref', 'refs/heads/main']), 1)
         self.assertEqual(policy.main(['--profile', 'preview-internal', '--check-ref',
-                                      'refs/heads/hotfix/2.7.x-ledger-dart']), 0)
+                                      'refs/heads/hotfix/2.7.7-kakao-link']), 0)
 
 class SourceRunVerification(unittest.TestCase):
     def test_own_verify_or_validated_reuse_only(self):

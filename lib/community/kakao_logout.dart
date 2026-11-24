@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/community_auth_service.dart';
 import '../services/file_storage.dart' show DatabaseStorageBusy;
 import '../services/local_db_service.dart';
+import '../services/local_owner/local_owner_identity.dart' show sameLocalOwner;
 import 'gate/community_gate.dart';
 import '../widgets/sr_snack_bar.dart';
 
@@ -147,23 +148,30 @@ class KakaoLogout {
   static Future<String?> adopt({
     required CommunityGate gate,
     required CommunityAuthService auth,
+    Future<String?> Function()? localKakao,
     Future<void> Function(String reason, String owner)? wipe,
     Future<void> Function()? afterWipe,
   }) async {
     if (gate.state.state != 'db_owner_mismatch') return '지금은 이 작업을 할 수 없어요.';
-    final String? kakao;
+    final String? kakao, confirmed;
     try {
       kakao = await auth.currentKakaoId();
+      confirmed = await (localKakao ?? LocalDbService.currentKakaoId)();
     } catch (_) {
       return '카카오 계정을 확인하지 못했어요. 잠시 뒤 다시 시도하세요.';
     }
     if (kakao == null) return '카카오 로그인이 필요해요.';
+    if (!sameLocalOwner(kakao, confirmed)) {
+      return '자료 주인으로 확인한 카카오 계정으로 로그인해 주세요.';
+    }
     try {
       await (wipe ?? (r, o) => LocalDbService.wipeReportData(r, thenOwner: o))(
         'db_owner_adopt',
-        kakao,
+        confirmed!,
       );
     } on DbBusyException catch (e) {
+      return e.message;
+    } on ForeignDatabaseException catch (e) {
       return e.message;
     } on DatabaseStorageBusy catch (e) {
       return '신고를 지우지 못했어요. $e';

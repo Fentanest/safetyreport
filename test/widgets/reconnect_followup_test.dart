@@ -32,7 +32,27 @@ import '../community/fake_account.dart';
 import '../community/uploader_test.dart' as u;
 
 class _Auth extends StubAuthService {
+  _Auth() {
+    _publishSession();
+  }
+
   String? fingerprint = 'fp-32hex';
+  int _login = 0;
+
+  void _publishSession() {
+    state.value = CommunityAuthState(
+      CommunityAccountPhase.connected,
+      account: const CommunityAccountInfo(displayName: '테스터'),
+      settledSessionStamp: 'fixture-login-$_login',
+    );
+  }
+
+  void confirmFixtureLogin() {
+    setPhase(CommunityAccountPhase.confirmRequired);
+    _login++;
+    _publishSession();
+  }
+
   @override
   Future<String?> sessionFingerprint() async => fingerprint;
 }
@@ -81,7 +101,7 @@ void main() {
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfiNoIsolate,
     );
-    auth = _Auth()..setPhase(CommunityAccountPhase.connected);
+    auth = _Auth();
     superseded = false;
     grant = 'grant-1';
     logs = [];
@@ -217,8 +237,7 @@ void main() {
         if (!resumed.isCompleted) resumed.complete();
       };
       CommunityUploadHooks.wakeUpload = controller.wake;
-      auth.setPhase(CommunityAccountPhase.confirmRequired);
-      auth.setPhase(CommunityAccountPhase.connected);
+      auth.confirmFixtureLogin();
       await gate.refreshNow();
       await resumed.future.timeout(const Duration(seconds: 3));
       await controller.idle();
@@ -242,6 +261,17 @@ void main() {
       expect(server.registerTakeovers, [true]);
     },
   );
+
+  test('cancelling a candidate keeps the settled writer decision', () async {
+    await blockedReport();
+    final settled = auth.state.value;
+    auth.setPhase(CommunityAccountPhase.confirmRequired);
+    auth.state.value = settled;
+    await gate.refreshNow();
+    expect(gate.writerSuperseded, isTrue);
+    expect(server.registerTakeovers, isEmpty);
+    expect(await store.activeContext(), isNull);
+  });
 
   test(
     'claim registration refusal leaves old blocked journal and queue unchanged',
@@ -280,8 +310,7 @@ void main() {
           if (path == 'button') {
             expect(await gate.requestTakeover(), isFalse);
           } else {
-            auth.setPhase(CommunityAccountPhase.confirmRequired);
-            auth.setPhase(CommunityAccountPhase.connected);
+            auth.confirmFixtureLogin();
             await gate.refreshNow();
           }
           expect(gate.reconnectPreparationFailed, isTrue);

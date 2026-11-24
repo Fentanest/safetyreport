@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
@@ -678,6 +679,41 @@ void main() {
     decoded['intakeDigest'] = '0' * 64;
     await file.writeAsString(jsonEncode(decoded));
     await refused(() => adopt(path, _inputs()), 'creation_binding_mismatch');
+  });
+
+  test('2.7.6 입양 기록은 같은 판독값으로 이어가고 기록 원문을 보존한다', () async {
+    _Inputs input({bool history = false}) => (
+      row: NativeLegacyRow.none,
+      native: _cleanNative(),
+      owner: OwnerLegacyIntake(
+        reads: {
+          ..._cleanOwner().reads,
+          if (history) 'sharedJournal': RecoveryIntakeReadStatus.present,
+        },
+        incarnation: null,
+        sameAndroidOwner: true,
+      ),
+      transfer: _inputs().transfer,
+    );
+    final path = await freshDb();
+    final d = await adopt(path, input());
+    final canonical = await canonicalOf(path);
+    final file = recordFileOf(canonical);
+    final original = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    final currentEvidence = original['intakeEvidence'] as String;
+    final oldEvidence = currentEvidence.replaceFirst(
+      RegExp(r'"ownerCatalogSha256":"[0-9a-f]{64}"'),
+      '"ownerCatalogSha256":"a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1"',
+    );
+    expect(oldEvidence, isNot(currentEvidence));
+    original['intakeEvidence'] = oldEvidence;
+    original['intakeDigest'] = sha256.convert(utf8.encode(oldEvidence)).toString();
+    final stored = jsonEncode(original);
+    await file.writeAsString(stored);
+
+    await refused(() => adopt(path, input(history: true)), 'creation_binding_mismatch');
+    expect(await adopt(path, input()), d);
+    expect(await file.readAsString(), stored);
   });
 
   test('재개 때 다른 원 판독값(같은 route)이면 거절, 같은 값이면 이어감 (R2)',

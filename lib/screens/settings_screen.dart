@@ -1,5 +1,7 @@
 import '../services/app_storage_scope.dart';
 import '../services/local_owner/local_owner_identity.dart';
+import '../widgets/local_owner_confirmation.dart';
+import '../services/local_owner/owner_failure_report.dart';
 import '../community/community_store.dart';
 import '../services/db_export_location.dart';
 import '../services/file_storage.dart';
@@ -786,14 +788,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ticket = await identity.verifyForImport(
         purpose: purpose,
         sourcePath: sourcePath,
+        interaction: localOwnerInteraction(context),
+        current: () => mounted,
+        databaseScope: LocalDbService.ownerConfirmationScope,
       );
     } on LocalOwnerFailure catch (e) {
       if (mounted) {
         showSrSnack(
           context,
-          e.kind == LocalOwnerFailureKind.network
-              ? '카카오에 연결하지 못했어요. 다시 시도해 주세요.'
-              : '자료 주인을 확인하지 못했어요. 다시 시도해 주세요.',
+          reportOwnerFailure(e.kind),
           kind: SrSnackKind.error,
         );
       }

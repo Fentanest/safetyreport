@@ -22,7 +22,9 @@ String reportOwnerFailure(LocalOwnerFailureKind kind) {
       );
       return '앱 설정 오류로 카카오 확인을 할 수 없어요. 다시 눌러도 풀리지 않아요. '
           '앱을 최신 버전으로 업데이트해 주세요.';
+    case LocalOwnerFailureKind.scopeChanged:
+      return '로그인하는 동안 계정이나 자료가 바뀌었어요. 다시 확인해 주세요.';
     case LocalOwnerFailureKind.unknown:
-      return '자료 주인을 확인하지 못했어요. 다시 눌러 주세요.';
+      return '카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.';
   }
 }

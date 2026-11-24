@@ -275,6 +275,7 @@ abstract final class RoutePolicy {
     'community-ingest-v3/ownership-status': EgressKind.readControl,
     'community-ingest-v3/ownership-support-summary': EgressKind.readControl,
     'community-account/status': EgressKind.readControl,
+    'community-account/binding-check': EgressKind.readControl,
     'community-ingest': EgressKind.v2Raw,
     'community-ingest/manifest': EgressKind.readControl,
     'community-account/policy': EgressKind.accountControl,
@@ -286,6 +287,7 @@ abstract final class RoutePolicy {
     'community-account/contributions-delete': EgressKind.accountControl,
     // AuthPreparation (Supabase auth): exact path + query, anonymous allowed.
     'auth/v1/token?grant_type=pkce': EgressKind.authPrep,
+    'auth/v1/token?grant_type=id_token': EgressKind.authPrep,
     'auth/v1/token?grant_type=refresh_token': EgressKind.authPrep,
     'auth/v1/user': EgressKind.authPrep,
     'auth/v1/logout?scope=local': EgressKind.authPrep,

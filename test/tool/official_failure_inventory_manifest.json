@@ -2068,7 +2068,7 @@
     "test2": "Android video queue retains the original thirty-second slot timeout"
   },
   {
-    "id": "lib/community/gate/community_gate.dart#CommunityGate.refreshPersonal#reach-catch#0#f65827884ebc",
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.refreshPersonal#reach-catch#0#343c1eabd544",
     "disposition": "no_official_transport",
     "reason": "로컬 계정·주인·DB 접근 판정이다. 공식 연결을 열지 않고 확인이 실패하면 개인 접근을 닫는다.",
     "owner": "CommunityGate.refreshPersonal",
@@ -2132,7 +2132,7 @@
     "test": "delayed original commit wins between lookup and binding rejection"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._doOfficialLogin#catch#0#4e787f7d1065",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._doOfficialLogin#catch#0#72da768efc56",
     "disposition": "reviewed_owner",
     "reason": "설정 단계 진단은 사유 코드만 기록한다. 공식 로그인 원 오류를 바꾸지 않고 rethrow하여 실제 안내 owner에 넘긴다.",
     "owner": "_SetupScreenState._doOfficialLogin",
@@ -2140,7 +2140,7 @@
     "test": "portal login preserves P raised after the guard (inside the try)"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#2c38076dd57a",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#32ecea0edb03",
     "disposition": "no_official_transport",
     "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
     "owner": "_SetupScreenState._verifyOwnerAndRecord",
@@ -2148,7 +2148,7 @@
     "test": "pending import waits while first screen logs in and verifies owner"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#2c38076dd57a",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#32ecea0edb03",
     "disposition": "no_official_transport",
     "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
     "owner": "_SetupScreenState._verifyOwnerAndRecord",
@@ -2156,7 +2156,7 @@
     "test": "pending import waits while first screen logs in and verifies owner"
   },
   {
-    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#3e2bbbe1bb1e",
+    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#bf4450c6d5c9",
     "disposition": "no_official_transport",
     "reason": "공유 부트스트랩용 로컬 설정 기록 판독이다. 손상이나 판독 오류를 기존 설치의 흔적 부재로 바꾸지 않는다.",
     "owner": "<library>.inspectControlBootstrapSources",
@@ -2178,5 +2178,45 @@
     "owner": "_CommunityUploadPanelHostState._retryRaw",
     "testFile": "test/widgets/upload_panel_retry_sharing_test.dart",
     "test": "a failed retry is shown and recorded by its code"
+  },
+  {
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._checkBinding#catch#0#b206664b92d7",
+    "disposition": "reviewed_owner",
+    "reason": "최초 주인 변경 확인에서 공식 iOS 실패의 정해진 안내를 표시한다. 다른 예외는 호출자로 돌려보낸다.",
+    "owner": "_SharingSetupScreenState._checkBinding",
+    "testFile": "test/community/sharing_binding_recovery_test.dart",
+    "test": "iOS official refresh failure during owner capture preserves its notice and owner"
+  },
+  {
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#3d69c75c7f43",
+    "disposition": "reviewed_owner",
+    "reason": "변경 검토와 커밋에 쓰이는 공식 세션을 갱신하다 실패하면 공식 iOS 안내를 표시하고 변경을 멈춘다.",
+    "owner": "_SharingSetupScreenState._startOwnerRecovery",
+    "testFile": "test/community/sharing_binding_recovery_test.dart",
+    "test": "iOS official refresh failure during owner review preserves its notice and owner"
+  },
+  {
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#3d69c75c7f43",
+    "disposition": "reviewed_owner",
+    "reason": "성공과 실패 모두 공유 복구 후보를 정리하고 현재 화면 잠금을 해제한다. 공식 iOS 안내는 catch에서 소유한다.",
+    "owner": "_SharingSetupScreenState._startOwnerRecovery",
+    "testFile": "test/community/sharing_binding_recovery_test.dart",
+    "test": "iOS official refresh failure during owner review preserves its notice and owner"
+  },
+  {
+    "id": "lib/services/local_owner/owner_change.dart#LocalOwnerChange._freshOfficial#reach-catch#0#d5265eff86d9",
+    "disposition": "reviewed_owner",
+    "reason": "토큰 만료 및 자격 누락만 공식 재로그인 요청으로 바꾼다. iOS 공식 전송과 지원 대기 예외는 공유 설정으로 전파한다.",
+    "owner": "LocalOwnerChange._freshOfficial",
+    "testFile": "test/storage/local_owner_change_test.dart",
+    "test": "expired official session without saved login asks for official login"
+  },
+  {
+    "id": "lib/services/local_owner/owner_change.dart#LocalOwnerChange._freshOfficial#reach-catch#1#d5265eff86d9",
+    "disposition": "reviewed_owner",
+    "reason": "일반적인 갱신 불가만 주인 변경 거절로 바꾼다. iOS 공식 전송과 지원 대기 예외는 타입이 달라 공유 설정으로 전파한다.",
+    "owner": "LocalOwnerChange._freshOfficial",
+    "testFile": "test/community/sharing_binding_recovery_test.dart",
+    "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   }
 ]

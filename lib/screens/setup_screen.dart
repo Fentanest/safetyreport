@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/report/setup_progress_reporter.dart';
+import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
@@ -17,6 +18,7 @@ import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
 import '../widgets/official_account_reset_dialog.dart';
+import '../widgets/local_owner_confirmation.dart';
 import '../services/pending_db_import_action.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/pending_standalone_credentials.dart';
@@ -93,6 +95,9 @@ class _SetupScreenState extends State<SetupScreen> {
       AppMode.server => _Step.serverConfig,
       AppMode.standalone || null => _Step.standaloneConfig,
     };
+    if (widget.accountRecovery && _step == _Step.standaloneConfig) {
+      unawaited(_loadInterruptedOwnerChange());
+    }
     final carried = widget.credentials;
     if (widget.onModeSelected == null &&
         widget.initialMode == AppMode.standalone &&
@@ -147,6 +152,92 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 로그인 뒤 대기 DB 가져오기 중(버튼 문구용).
   bool _importing = false;
   String? _errorMessage;
+
+  InterruptedOwnerChange? _interruptedOwnerChange;
+  bool _interruptedOfficialReady = false;
+  String? _interruptedError;
+
+  Future<InterruptedOwnerChange?> _readInterruptedOwnerChange() async {
+    if (!widget.accountRecovery || SetupScreen.ownerCheckOverride != null) return null;
+    return LocalOwnerChange.interruptedChange();
+  }
+
+  Future<void> _loadInterruptedOwnerChange() async {
+    try {
+      final change = await _readInterruptedOwnerChange();
+      if (!mounted || change == null) return;
+      final ready = await LocalOwnerChange.canConfirmInterruptedOwner(change);
+      if (!mounted || _loading) return;
+      setState(() {
+        _interruptedOwnerChange = change;
+        _interruptedOfficialReady = ready;
+        _errorMessage = null;
+      });
+    } catch (_) {
+      // The login action repeats the real recovery read and surfaces a
+      // failure before it applies any settings.
+    }
+  }
+
+  Future<void> _resumeOwnerChange(InterruptedOwnerChange change) async {
+    if (!mounted) return;
+    final identity = _ownerIdentity;
+    if (identity is! DirectKakaoOwner) {
+      setState(() => _interruptedError = '자료 주인을 확인하지 못했어요. 다시 시도해 주세요.');
+      return;
+    }
+    final route = ModalRoute.of(context);
+    bool current() => mounted && identical(_interruptedOwnerChange, change) &&
+        route?.isActive != false;
+    try {
+      final result = await identity.verify(
+        interaction: localOwnerInteraction(context),
+        current: current,
+      );
+      if (!current()) return;
+      switch (result) {
+        case LocalOwnerVerified():
+          await LocalOwnerChange.resumeInterruptedChange(
+            change: change,
+            localOwner: identity,
+            confirmation: result,
+            screenCurrent: current,
+          );
+          if (!mounted || !current()) return;
+          final gate = context.read<CommunityGate?>();
+          setState(() {
+            _interruptedOwnerChange = null;
+            _interruptedError = null;
+          });
+          await gate?.refreshNow();
+        case LocalOwnerCancelled():
+          setState(() => _interruptedError = '카카오 로그인을 취소했어요.');
+        case LocalOwnerFailure(:final kind):
+          setState(() => _interruptedError = reportOwnerFailure(kind));
+      }
+    } on OwnerChangeRejected catch (error) {
+      if (!current()) return;
+      setState(() => _interruptedError = error.failure == OwnerChangeFailure.wrongAccount
+          ? '변경할 때 확인한 카카오 계정과 달라요. 자료 주인 계정으로 다시 로그인해 주세요.'
+          : error.toString());
+    } catch (_) {
+      if (current()) setState(() => _interruptedError = '자료 주인 변경을 마치지 못했어요. 다시 확인해 주세요.');
+    }
+  }
+
+  Future<void> _startInterruptedOwnerConfirmation() async {
+    final change = _interruptedOwnerChange;
+    if (_loading || change == null) return;
+    setState(() {
+      _loading = true;
+      _interruptedError = null;
+    });
+    try {
+      await _resumeOwnerChange(change);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
   bool _isPlayReviewDemoLogin(
     String username,
@@ -288,7 +379,8 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     // 새 설치에서도 심사용 demo/demo 입력은 카카오 없이 판별한다.
     // 실제 로그인·DB 가져오기는 기존 게이트와 권한 안내를 통과한 뒤 실행한다.
-    if (username.isEmpty || password.isEmpty || phoneNumber.isEmpty) {
+    if (username.isEmpty || password.isEmpty ||
+        (phoneNumber.isEmpty && _interruptedOwnerChange == null)) {
       setState(() => _errorMessage = '아이디, 비밀번호, 휴대폰번호를 모두 입력해주세요.');
       return;
     }
@@ -318,6 +410,28 @@ class _SetupScreenState extends State<SetupScreen> {
       _errorMessage = null;
     });
     try {
+      final interrupted = await _readInterruptedOwnerChange();
+      if (!mounted) return;
+      if (interrupted != null) {
+        if (!interrupted.matchesOfficial(username)) {
+          setState(() {
+            _interruptedOwnerChange = interrupted;
+            _interruptedError = '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인해 주세요.';
+          });
+          return;
+        }
+        await LocalOwnerChange.requireInterruptedOwnerConfirmation(interrupted);
+        if (!mounted) return;
+        await _doOfficialLogin(username, password);
+        if (!mounted) return;
+        setState(() {
+          _interruptedOwnerChange = interrupted;
+          _interruptedOfficialReady = true;
+          _interruptedError = null;
+        });
+        await _resumeOwnerChange(interrupted);
+        return;
+      }
       await _doOfficialLogin(username, password);
       if (!mounted) return;
       await _proceedAfterOfficialLogin(username, password, rawPhone);
@@ -362,6 +476,9 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 새 로그인 후보가 기존 설정과 섞이지 않게, 이어지는 주인 확인·설정 적용은
   /// 기존 credentialGeneration·계정 변경 보호 구간(`prepareStandaloneAccount`) 안에서
   /// 확정·취소한다. 실패한 후보의 토큰은 남기지 않는다.
+  int? _officialLoginGeneration;
+  String? _officialLoginUsername;
+
   Future<void> _doOfficialLogin(String username, String password) async {
     final loginOverride = SetupScreen.standaloneLoginOverride;
     // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
@@ -382,6 +499,8 @@ class _SetupScreenState extends State<SetupScreen> {
       );
       rethrow;
     }
+    _officialLoginGeneration = StandaloneAuthService.credentialGeneration;
+    _officialLoginUsername = username;
     unawaited(_reportSetupStage('official_login_ok'));
   }
 
@@ -445,33 +564,79 @@ class _SetupScreenState extends State<SetupScreen> {
       _ownerError = null;
     });
     try {
-      final result = await identity.verify();
-      if (!mounted || _usernameController.text.trim() != attempted) return null;
+      final route = ModalRoute.of(context);
+      bool current() =>
+          mounted &&
+          route?.isActive != false &&
+          _usernameController.text.trim() == attempted &&
+          _officialLoginUsername == attempted &&
+          _officialLoginGeneration ==
+              StandaloneAuthService.credentialGeneration;
+
+      final generation = _officialLoginGeneration;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final config = prefs.getInt('native_config_generation') ?? 0;
+      OwnerConfirmationDb? database;
+      Future<OwnerConfirmationDb?> readDatabase() async {
+        if (SetupScreen.ownerCheckOverride != null) return null;
+        final scope = await LocalDbService.ownerConfirmationScope();
+        database ??= scope;
+        return scope;
+      }
+
+      if (!mounted || !current()) return null;
+      final result = await identity.verify(
+        interaction: localOwnerInteraction(context),
+        current: current,
+        databaseScope: readDatabase,
+      );
+      if (!current()) return null;
       switch (result) {
         case LocalOwnerVerified(:final memberId):
-          final verdict =
-              await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+          var verdict = 'unknown';
+          Future<bool> sameScope() async {
+            await prefs.reload();
+            return current() &&
+                generation == _officialLoginGeneration &&
+                (prefs.getInt('native_config_generation') ?? 0) == config &&
+                await readDatabase() == database && current();
+          }
+
+          final accepted = await identity.accept(
+            result,
+            current: () async {
+              if (!await sameScope()) return false;
+              verdict = await (SetupScreen.ownerCheckOverride?.call(memberId) ??
                   LocalDbService.checkOwner(memberId));
-          if (!mounted || _usernameController.text.trim() != attempted) {
-            return null;
-          }
-          if (verdict == 'ok') return memberId;
-          if (verdict == 'empty') {
-            // 공식 로그인을 마친 뒤라 빈 주인만 기록한다(서버 연결 성공 뒤 기록 규칙).
-            final adopted =
-                await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
-                    LocalDbService.adoptOwnerIfEmpty(memberId));
-            if (!mounted || _usernameController.text.trim() != attempted) {
-              return null;
-            }
-            if (adopted == 'ok') return memberId;
+              return (verdict == 'ok' || verdict == 'empty') && await sameScope();
+            },
+            recordOwner: () async {
+              if (!await sameScope()) return false;
+              if (verdict == 'empty') {
+                verdict =
+                    await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
+                        LocalDbService.adoptOwnerIfEmpty(
+                          memberId,
+                          expectedDatabase: database,
+                          checkScope: () {
+                            if (!current() ||
+                                (prefs.getInt('native_config_generation') ?? 0) != config) {
+                              throw StateError('owner_scope_changed');
+                            }
+                          },
+                        ));
+              }
+              // If the transaction committed, keep the credential even when
+              // the originating screen has already been dismissed.
+              return verdict == 'ok';
+            },
+          );
+          if (accepted) return memberId;
+          if (!current()) return null;
+          if (verdict == 'mismatch' || verdict == 'quarantined') {
             await StandaloneAuthService.clearToken();
-            if (mounted) {
-              setState(() => _ownerError = _ownerRecordMessage(adopted));
-            }
-            return null;
           }
-          await StandaloneAuthService.clearToken();
           if (mounted) {
             setState(() => _ownerError = _ownerRecordMessage(verdict));
           }
@@ -505,6 +670,12 @@ class _SetupScreenState extends State<SetupScreen> {
     if (_loading || _verifyingOwner) return;
     final username = _usernameController.text.trim();
     if (username.isEmpty) return;
+    if (_officialLoginUsername != username ||
+        _officialLoginGeneration !=
+            StandaloneAuthService.credentialGeneration) {
+      await _loginStandalone();
+      return;
+    }
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -605,6 +776,9 @@ class _SetupScreenState extends State<SetupScreen> {
             // D178: 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 앞에서 거절).
             purpose: ImportPurpose.backupRestore,
             sourcePath: action.path,
+            interaction: localOwnerInteraction(context),
+            current: () => mounted,
+            databaseScope: LocalDbService.ownerConfirmationScope,
           );
           if (ticket == null) ownerUnconfirmed = true;
           return ticket;
@@ -889,6 +1063,30 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
+  Widget _buildInterruptedOwnerChange() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Text('자료 주인 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
+      const SizedBox(height: 8),
+      Text(_interruptedOfficialReady
+          ? '변경을 마치려면 자료 주인 카카오 계정을 확인해 주세요.'
+          : '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인한 뒤 자료 주인 계정을 확인해 주세요.'),
+      if (_interruptedError case final message?) ...[
+        const SizedBox(height: 8),
+        Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      ],
+      if (_interruptedOfficialReady) ...[
+        const SizedBox(height: 12),
+        FilledButton(
+          key: const Key('resumeInterruptedOwnerChange'),
+          onPressed: _loading ? null : _startInterruptedOwnerConfirmation,
+          child: Text(_interruptedError == null ? '자료 주인 확인' : '로그인 방법 선택'),
+        ),
+      ],
+      const SizedBox(height: 20),
+    ],
+  );
+
   Widget _buildStandaloneConfig() {
     return SingleChildScrollView(
       key: const ValueKey('standaloneConfig'),
@@ -943,7 +1141,9 @@ class _SetupScreenState extends State<SetupScreen> {
             style: TextStyle(color: context.sr.textSecondary, height: 1.5),
           ),
           const SizedBox(height: 28),
-          if (widget.accountRecovery)
+          if (_interruptedOwnerChange != null)
+            _buildInterruptedOwnerChange()
+          else if (widget.accountRecovery)
             CommunityCandidateConfirmation(
               service: CommunityAuthService.instance,
             ),
@@ -1126,7 +1326,7 @@ class _SetupScreenState extends State<SetupScreen> {
               FilledButton(
                 key: const Key('setupOwnerRetry'),
                 onPressed: _loading ? null : _retryOwnerVerify,
-                child: const Text('다시 확인'),
+                child: const Text('로그인 방법 선택'),
               ),
             ],
           ],

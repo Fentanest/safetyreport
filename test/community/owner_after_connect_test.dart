@@ -84,66 +84,37 @@ void main() {
     'consent_required',
     'policy_mismatch',
   ]) {
-    test(
-      '$code preserves the empty owner; T can subsequently connect',
-      () async {
-        auth.kakaoId = '10001'; // O
-        server.registerThrows = {'code': code};
-        final g = gate();
-        await g.refreshNow();
-        expect(server.count('/connections'), 1);
-        expect(g.canEnter, isFalse);
-        expect(g.canBrowse, isFalse);
-        if (code == 'writer_conflict') expect(g.writerConflict, isNotNull);
-        expect(await LocalDbService.dbOwner(), isNull);
-        expect((await store.context())?['state'], isNot('active'));
-        disposers[g]!();
-
-        auth.kakaoId = '10002'; // T, a fresh gate as after app restart.
-        server.registerThrows = null;
-        final next = gate();
-        expect((await next.refreshNow()).canEnter, isTrue);
-        expect(await LocalDbService.dbOwner(), '10002');
-      },
-    );
+    test('$code preserves the previously confirmed owner', () async {
+      await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
+      server.registerThrows = {'code': code};
+      final g = gate();
+      await g.refreshNow();
+      expect(server.count('/connections'), 1);
+      if (code == 'writer_conflict') expect(g.writerConflict, isNotNull);
+      expect(await LocalDbService.dbOwner(), auth.kakaoId);
+      expect((await store.context())?['state'], isNot('active'));
+    });
   }
 
-  test(
-    'first owner is empty during connection and set before context activation',
-    () async {
-      final reached = Completer<void>();
-      final resume = Completer<void>();
-      final client = CommunityAccountClient(
-        supabaseUrl: testAuthConfig().supabaseUrl,
-        publishableKey: testAuthConfig().publishableKey,
-        client: MockClient((req) async {
-          if (req.url.path.endsWith('/connections')) {
-            expect(await LocalDbService.dbOwner(), isNull);
-            reached.complete();
-            await resume.future;
-          }
-          return server.client.post(
-            req.url,
-            headers: req.headers,
-            body: req.body,
-          );
-        }),
-      );
-      final g = gate(client: client);
-      final pending = g.refreshNow();
-      await reached.future;
-      expect(await LocalDbService.dbOwner(), isNull);
-      expect((await store.context())?['state'], isNot('active'));
-      resume.complete();
-      expect((await pending).canEnter, isTrue);
-      expect(await LocalDbService.dbOwner(), auth.kakaoId);
-      expect(await store.context(), isNotNull);
-    },
-  );
+  test('a valid shared session cannot stamp a blank personal DB', () async {
+    final g = gate();
+    await g.refreshNow();
+    expect(g.state.state, 'verification_required');
+    expect(server.count('/connections'), 0);
+    expect(await LocalDbService.dbOwner(), isNull);
+    expect((await store.context())?['state'], isNot('active'));
+
+    await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
+    await g.refreshNow();
+    expect(server.count('/connections'), 1);
+    expect(await LocalDbService.dbOwner(), auth.kakaoId);
+    expect(await store.context(), isNotNull);
+  });
 
   test(
-    'interruption while server connection is pending never stamps an owner',
+    'interruption while server connection is pending never changes the owner',
     () async {
+      await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
       final reached = Completer<void>();
       final resume = Completer<void>();
       final client = CommunityAccountClient(
@@ -167,7 +138,7 @@ void main() {
       disposers[g]!();
       resume.complete();
       await pending;
-      expect(await LocalDbService.dbOwner(), isNull);
+      expect(await LocalDbService.dbOwner(), auth.kakaoId);
       expect((await store.context())?['state'], isNot('active'));
     },
   );
@@ -199,6 +170,7 @@ void main() {
     test(
       'connection success rechecks changed owner protection (quarantine=$quarantine)',
       () async {
+        await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
         final reached = Completer<void>();
         final resume = Completer<void>();
         final client = CommunityAccountClient(
@@ -219,10 +191,21 @@ void main() {
         final g = gate(client: client);
         final pending = g.refreshNow();
         await reached.future;
+        final db = await LocalDbService.db;
         if (quarantine) {
+          await db.delete(
+            'sync_meta',
+            where: 'key = ?',
+            whereArgs: [LocalDbService.kakaoMemberMetaKey],
+          );
           await LocalDbService.quarantineUnverifiedOwner();
         } else {
-          await LocalDbService.adoptOwnerIfEmpty('10002');
+          await db.update(
+            'sync_meta',
+            {'value': '10002'},
+            where: 'key = ?',
+            whereArgs: [LocalDbService.kakaoMemberMetaKey],
+          );
         }
         resume.complete();
         expect((await pending).state, 'db_owner_mismatch');

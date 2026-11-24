@@ -62,8 +62,9 @@ void main() {
       now: () => now,
     );
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
     await (await LocalDbService.db).insert('reports', {
-      'ID': 'unowned-synthetic-report',
+      'ID': 'synthetic-report',
       'category': 'traffic',
     });
   });
@@ -80,23 +81,17 @@ void main() {
         .setMockMethodCallHandler(NativeWorkScheduler.channel, null);
   });
 
-  for (final (code, statusCode, rebind, owned, notice) in [
-    ('timeout', 408, false, false, '서버 응답이 늦어요. 다시 시도해 주세요.'),
-    ('server_error', 503, false, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
-    ('busy', 503, true, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
-    ('rate_limited', 429, false, false, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
-    ('rate_limited', 429, true, false, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
-    ('server_error', 503, false, true, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
+  for (final (code, statusCode, rebind, notice) in [
+    ('timeout', 408, false, '서버 응답이 늦어요. 다시 시도해 주세요.'),
+    ('server_error', 503, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
+    ('busy', 503, true, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
+    ('rate_limited', 429, false, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
+    ('rate_limited', 429, true, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
   ]) {
     testWidgets(
-      '$code keeps reports open (owned=$owned, rebind=$rebind) until connection retry succeeds',
+      '$code keeps reports open (rebind=$rebind) until connection retry succeeds',
       (tester) async {
-        if (owned) {
-          await tester.runAsync(
-            () => LocalDbService.adoptOwnerIfEmpty(auth.kakaoId),
-          );
-        }
-        final initialOwner = owned ? auth.kakaoId : null;
+        final initialOwner = auth.kakaoId;
         var failing = true;
         var attempts = 0;
         if (rebind) {

@@ -2,6 +2,13 @@ import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
+import '../support/kakao_owner.dart';
+
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,7 +23,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _supabase = 'https://proj.supabase.test';
 const _link = 'com.fentanest.mysafetyreport://auth/callback';
-const _retryCode = '1176db42-6070-43cf-b520-90dd8545441f';
 const _code = '0b6b2b1e-6f1c-4b8e-9d56-1d5e2f3a4b5c';
 
 /// 가짜 Supabase Auth(GoTrue v2.197.0 모양). 실제 Supabase·카카오에는 닿지 않는다.
@@ -31,6 +37,7 @@ class _FakeAuth {
   String? metadataProviderId;
   DateTime Function() now;
   http.Response Function(http.Request req)? pkceOverride;
+  http.Response Function(http.Request req)? oidcOverride;
   http.Response Function(http.Request req)? refreshOverride;
   Completer<void>? refreshGate;
   Completer<void>? userEntered;
@@ -74,6 +81,7 @@ class _FakeAuth {
           if (pkceOverride != null) return pkceOverride!(req);
           return _tokens();
         }
+        if (grant == 'id_token') return oidcOverride?.call(req) ?? _tokens();
         if (grant == 'refresh_token') {
           if (refreshGate != null) await refreshGate!.future;
           if (throwOnRefresh) throw http.ClientException('offline');
@@ -209,149 +217,251 @@ void main() {
     svc = build();
   });
 
-  group('sharing setup OAuth ownership', () {
+  group('sharing setup with accepted Kakao credentials', () {
+    late FakeDirectKakaoBackend backend;
+    late DirectKakaoOwner owner;
+    bool screen() => true;
+    var scope = true;
+    Future<SharingOwnerLogin> prepare() => svc.prepareSharingOwnerLogin(
+      memberId: testKakaoId,
+      current: screen,
+      scopeCurrent: () async => scope,
+      localOwner: owner,
+    );
+
+    Future<void> authenticate() async {
+      final candidate = await owner.verify(
+        interaction: acceptTestOwner,
+        current: screen,
+      ) as LocalOwnerVerified;
+      expect(await owner.accept(candidate, current: () async => scope), isTrue);
+    }
+
+    setUp(() {
+      backend = FakeDirectKakaoBackend();
+      owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+      fake.kakaoId = testKakaoId;
+      scope = true;
+    });
+
     test(
-      'only the originating screen can use or cancel the sharing candidate',
+      'restart exchanges the original issuing tokens without opening any login',
       () async {
-        bool origin() => true;
-        bool otherScreen() => true;
-        await svc.startSharingSetupLogin(current: origin);
-        expect(
-          await svc.handleCallbackLink('$_link?code=$_code'),
-          CommunityLinkOutcome.confirmRequired,
-        );
-        final candidate = svc.sharingSetupCandidate(origin)!;
-        expect(svc.sharingSetupCandidate(otherScreen), isNull);
+        await authenticate();
+        expect(fake.requests, isEmpty);
+        final originalNonceHash = backend.attempts.single.$2;
+        backend = FakeDirectKakaoBackend();
+        owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+        fake.oidcOverride = (request) {
+          final body = jsonDecode(request.body) as Map;
+          expect(body['provider'] == 'kakao', isTrue);
+          final nonce = body['nonce'] as String;
+          expect(
+            sha256.convert(utf8.encode(nonce)).toString() == originalNonceHash,
+            isTrue,
+          );
+          final issued = fixtureKakaoToken(originalNonceHash);
+          expect(body['id_token'] == issued.idToken, isTrue);
+          expect(body['access_token'] == issued.accessToken, isTrue);
+          return fake._tokens();
+        };
+        expect(await prepare(), SharingOwnerLogin.candidate);
+        expect(backend.attempts.length, 0);
+        expect(launched.length, 0);
+        expect(fake.count('/auth/v1/token', 'id_token'), 1);
+        expect(fake.count('/auth/v1/user'), 1);
+        final candidate = svc.sharingSetupCandidate(screen)!;
         expect(svc.state.value.generalCandidate, isNull);
-        expect(await svc.confirmCandidate(expected: candidate), isFalse);
-        await svc.cancelCandidate(expected: candidate);
-        await svc.cancelSharingSetupLogin(otherScreen);
-        expect(svc.sharingSetupCandidate(origin), same(candidate));
+        expect(stored(), isNull);
         expect(
           await svc.confirmSharingCandidate(
             candidate,
-            owner: otherScreen,
-            current: () => true,
+            owner: screen,
+            current: screen,
           ),
-          isFalse,
-        );
-        expect(stored(), isNull);
-        expect(fake.count('/auth/v1/logout'), 0);
-
-        await svc.cancelSharingSetupLogin(origin);
-        expect(fake.count('/auth/v1/logout'), 1);
-        expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
-      },
-    );
-
-    test(
-      'a recreated service removes a pending attempt with no sharing screen',
-      () async {
-        await svc.startSharingSetupLogin(current: () => true);
-        expect(
-          secure.containsKey(CommunityAuthService.pendingLoginKey),
           isTrue,
         );
-        final restarted = build();
-        await restarted.load();
-        expect(
-          secure.containsKey(CommunityAuthService.pendingLoginKey),
-          isFalse,
-        );
-        expect(
-          await restarted.handleCallbackLink('$_link?code=$_code'),
-          CommunityLinkOutcome.ignoredNoPending,
-        );
-        expect(fake.count('/auth/v1/token'), 0);
-        expect(restarted.state.value.candidate, isNull);
-        expect(stored(), isNull);
-
-        bool nextScreen() => true;
-        await restarted.startSharingSetupLogin(current: nextScreen);
-        expect(
-          await restarted.handleCallbackLink('$_link?code=$_retryCode'),
-          CommunityLinkOutcome.confirmRequired,
-        );
-        expect(restarted.sharingSetupCandidate(nextScreen), isNotNull);
-        await restarted.cancelSharingSetupLogin(nextScreen);
+        expect(stored()?['kakao_id'], testKakaoId);
       },
     );
 
     test(
-      'a cold callback before loading also discards the ownerless request',
+      'an existing same-owner session refreshes before using Kakao credentials',
       () async {
-        await svc.startSharingSetupLogin(current: () => true);
-        final restarted = build();
-        expect(
-          await restarted.handleCallbackLink('$_link?code=$_code'),
-          CommunityLinkOutcome.ignoredNoPending,
+        await authenticate();
+        seedSession(
+          kakaoId: testKakaoId,
+          expiresAt: now.subtract(const Duration(minutes: 1)),
         );
-        expect(
-          secure.containsKey(CommunityAuthService.pendingLoginKey),
-          isFalse,
-        );
-        expect(fake.count('/auth/v1/token'), 0);
-        expect(restarted.state.value.candidate, isNull);
+        expect(await prepare(), SharingOwnerLogin.reused);
+        expect(fake.count('/auth/v1/token', 'id_token'), 0);
+        expect(fake.count('/auth/v1/token', 'refresh_token'), 1);
+        expect(backend.attempts.length, 1);
+        expect(launched.length, 0);
       },
     );
 
     test(
-      'browser cancellation clears the sharing request and allows retry',
+      'definitive refresh refusal uses the accepted Kakao credential next',
       () async {
-        bool screen() => true;
-        await svc.startSharingSetupLogin(current: screen);
-        expect(
-          await svc.handleCallbackLink('$_link?error=access_denied'),
-          CommunityLinkOutcome.cancelled,
+        await authenticate();
+        seedSession(
+          kakaoId: testKakaoId,
+          expiresAt: now.subtract(const Duration(minutes: 1)),
         );
-        expect(secure.containsKey(CommunityAuthService.pendingLoginKey), isFalse);
-        expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
-        expect(fake.count('/auth/v1/token'), 0);
-
-        await svc.startSharingSetupLogin(current: screen);
-        expect(
-          await svc.handleCallbackLink('$_link?code=$_retryCode'),
-          CommunityLinkOutcome.confirmRequired,
-        );
-        expect(svc.sharingSetupCandidate(screen), isNotNull);
-        await svc.cancelSharingSetupLogin(screen);
+        fake.refreshOverride = (_) =>
+            http.Response('{"error_code":"refresh_token_not_found"}', 400);
+        expect(await prepare(), SharingOwnerLogin.candidate);
+        expect(fake.count('/auth/v1/token', 'refresh_token'), 1);
+        expect(fake.count('/auth/v1/token', 'id_token'), 1);
+        expect(backend.attempts.length, 1);
+        expect(launched.length, 0);
       },
     );
 
-    test(
-      'closing after exchange starts retires its token and leaves the next request',
-      () async {
-        bool firstScreen() => true;
-        bool nextScreen() => true;
-        await svc.startSharingSetupLogin(current: firstScreen);
-        final entered = fake.userEntered = Completer<void>();
-        final release = fake.userRelease = Completer<void>();
-        final callback = svc.handleCallbackLink('$_link?code=$_code');
-        await entered.future;
-        await svc.cancelSharingSetupLogin(firstScreen);
-        expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
-        await svc.startSharingSetupLogin(current: nextScreen);
-        await svc.cancelSharingSetupLogin(firstScreen);
-        expect(svc.state.value.phase, CommunityAccountPhase.awaitingBrowser);
-        expect(secure.containsKey(CommunityAuthService.pendingLoginKey), isTrue);
+    test('Kakao expiry and server outage have different outcomes', () async {
+      await authenticate();
+      fake.oidcOverride = (_) => http.Response('{}', 503);
+      expect(await prepare(), SharingOwnerLogin.unavailable);
+      expect(fake.count('/auth/v1/token', 'id_token'), 1);
+      now = DateTime.utc(2100);
+      expect(await prepare(), SharingOwnerLogin.reauthRequired);
+      expect(fake.count('/auth/v1/token', 'id_token'), 1);
+      expect(backend.attempts.length, 1);
+      expect(stored(), isNull);
+    });
 
-        fake.userEntered = null;
-        fake.userRelease = null;
-        try {
-          expect(
-            await svc.handleCallbackLink('$_link?code=$_retryCode'),
-            CommunityLinkOutcome.confirmRequired,
+    for (final error in ['unacceptable_aud', 'invalid_nonce']) {
+      test(
+        'the server rejecting $error cannot create a candidate or request another login',
+        () async {
+          await authenticate();
+          seedSession(
+            kakaoId: '929929',
+            expiresAt: now.add(const Duration(hours: 1)),
           );
-        } finally {
-          release.complete();
-        }
-        expect(await callback, CommunityLinkOutcome.ignoredNoPending);
+          final before = stored();
+          fake.oidcOverride = (_) =>
+              http.Response(jsonEncode({'error_code': error}), 400);
+          expect(await prepare(), SharingOwnerLogin.rejected);
+          expect(fake.count('/auth/v1/user'), 0);
+          expect(fake.count('/auth/v1/logout'), 0);
+          expect(stored(), before);
+          expect(launched.length, 0);
+        },
+      );
+    }
+
+    test(
+      'a different verified Kakao identity closes only its candidate session',
+      () async {
+        await authenticate();
+        seedSession(
+          kakaoId: '929929',
+          expiresAt: now.add(const Duration(hours: 1)),
+        );
+        final before = stored();
+        fake.kakaoId = '929929';
+        expect(await prepare(), SharingOwnerLogin.wrongOwner);
         expect(fake.count('/auth/v1/logout'), 1);
-        expect(stored(), isNull);
-        expect(svc.sharingSetupCandidate(nextScreen), isNotNull);
-        await svc.cancelSharingSetupLogin(nextScreen);
+        expect(stored(), before);
+        expect(svc.sharingSetupCandidate(screen), isNull);
       },
     );
+
+    test('a scope change during user verification discards only the pending session', () async {
+      await authenticate();
+      fake.userEntered = Completer<void>();
+      fake.userRelease = Completer<void>();
+      final attempt = prepare();
+      await fake.userEntered!.future;
+      scope = false;
+      fake.userRelease!.complete();
+      expect(await attempt, SharingOwnerLogin.stale);
+      expect(fake.count('/auth/v1/logout'), 1);
+      expect(stored(), isNull);
+    });
+  });
+
+  group('sharing candidate lifetime', () {
+    Future<DirectKakaoOwner> confirmedOwner() async {
+      fake.kakaoId = testKakaoId;
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(),
+        nativeAppKey: 'fixture-key',
+      );
+      final direct = await owner.verify(
+        interaction: acceptTestOwner, current: () => true,
+      ) as LocalOwnerVerified;
+      expect(await owner.accept(direct, current: () async => true), isTrue);
+      return owner;
+    }
+
+    Future<SharingOwnerLogin> prepare(DirectKakaoOwner owner, bool Function() screen) =>
+        svc.prepareSharingOwnerLogin(
+          memberId: testKakaoId, localOwner: owner,
+          current: screen, scopeCurrent: () async => screen(),
+        );
+
+    test('only the originating screen can use, confirm or discard the candidate', () async {
+      bool origin() => true;
+      bool other() => true;
+      final owner = await confirmedOwner();
+      expect(await prepare(owner, origin), SharingOwnerLogin.candidate);
+      final candidate = svc.sharingSetupCandidate(origin)!;
+      expect(svc.sharingSetupCandidate(other), isNull);
+      await svc.cancelSharingSetupLogin(other);
+      expect(svc.sharingSetupCandidate(origin), same(candidate));
+      expect(await svc.confirmSharingCandidate(candidate, owner: other, current: other), isFalse);
+      expect(stored(), isNull);
+      expect(fake.count('/auth/v1/logout'), 0);
+      await svc.cancelSharingSetupLogin(origin);
+      expect(fake.count('/auth/v1/logout'), 1);
+      expect(svc.state.value.phase, CommunityAccountPhase.disconnected);
+    });
+
+    for (final cold in [true, false]) {
+      test('an upgraded sharing browser request cannot be exchanged, cold=$cold', () async {
+        secure[CommunityAuthService.pendingLoginKey] = jsonEncode({
+          'v': 1, 'attempt_id': 'legacy-fixture',
+          'verifier': List.filled(44, 'a').join(),
+          'started_at': now.millisecondsSinceEpoch,
+          'sharing_setup': true,
+        });
+        final restarted = build();
+        if (!cold) await restarted.load();
+        expect(await restarted.handleCallbackLink('$_link?code=$_code'),
+            CommunityLinkOutcome.ignoredNoPending);
+        expect(secure.containsKey(CommunityAuthService.pendingLoginKey), isFalse);
+        expect(fake.count('/auth/v1/token'), 0);
+        expect(restarted.state.value.candidate, isNull);
+        expect(stored(), isNull);
+      });
+    }
+
+    test('a closed screen retires its late exchange without replacing the next candidate', () async {
+      bool first() => true;
+      bool next() => true;
+      final owner = await confirmedOwner();
+      final entered = fake.userEntered = Completer<void>();
+      final release = fake.userRelease = Completer<void>();
+      final firstRequest = prepare(owner, first);
+      await entered.future;
+      await svc.cancelSharingSetupLogin(first);
+      fake.userEntered = null;
+      fake.userRelease = null;
+      try {
+        expect(await prepare(owner, next), SharingOwnerLogin.candidate);
+        await svc.cancelSharingSetupLogin(first);
+      } finally {
+        release.complete();
+      }
+      expect(await firstRequest, SharingOwnerLogin.stale);
+      expect(fake.count('/auth/v1/logout'), 1);
+      expect(stored(), isNull);
+      expect(svc.sharingSetupCandidate(next), isNotNull);
+      await svc.cancelSharingSetupLogin(next);
+    });
   });
 
   group('로그인 시작', () {

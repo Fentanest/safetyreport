@@ -105,6 +105,15 @@ String legacyAdoptionIntakeCanonical({
   });
 }
 
+// An interrupted 2.7.6 adoption must match the same reads under its exact
+// previous catalog. Only the catalog field differs in this comparison.
+String _previousCatalogIntakeDigest(String intake) {
+  final evidence = jsonDecode(intake) as Map<String, Object?>;
+  evidence['ownerCatalogSha256'] =
+      'a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1';
+  return sha256.convert(utf8.encode(controlV2Canonical(evidence))).toString();
+}
+
 /// [legacyAdoptionIntakeCanonical]의 sha256(소문자 hex 64자).
 String legacyAdoptionIntakeDigest({
   required NativeLegacyRow legacyRow,
@@ -232,6 +241,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
           record: existing,
           accepted: accepted,
           intakeDigest: intakeDigest,
+          intakeEvidence: intakeEvidence,
         );
       }
       return await _fresh(
@@ -352,6 +362,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required _Slot record,
     required LegacyAdoptionAccepted accepted,
     required String intakeDigest,
+    required String? intakeEvidence,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
@@ -364,7 +375,9 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     }
     // 같은 관측으로 판정된 입양의 재개인지 intake digest로 대조한다(§5 intake
     // 묶음). 다른 원 판독값으로 판정된 입양은 이 슬롯을 이어 쓰지 않는다.
-    if (record.intakeDigest != intakeDigest) {
+    if (record.intakeDigest != intakeDigest &&
+        (intakeEvidence == null ||
+            record.intakeDigest != _previousCatalogIntakeDigest(intakeEvidence))) {
       throw const CreationActivationRefused('creation_binding_mismatch');
     }
     if (record.phase == 'ACTIVATING' || record.phase == 'ACTIVATED') {
