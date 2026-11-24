@@ -180,6 +180,8 @@ void main() {
       final validation = job('validate-verify-reuse');
       expect(validation, contains("inputs.verified_run_id != ''"));
       expect(validation, contains('actions: read'));
+      expect(validation, contains(r'ref: ${{ github.sha }}'));
+      expect(validation, contains('fetch-depth: 0'));
       expect(
         validation,
         contains(r'VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}'),
@@ -440,6 +442,7 @@ for (const badInput of [
     expect(validator, contains('      actions: read'));
     expect(validator, contains('          BUILD_PROFILE: production'));
     expect(validator, contains(r'          ref: ${{ github.sha }}'));
+    expect(validator, contains('          fetch-depth: 0'));
     expect(validator, contains(r'          VERIFIED_RUN_ID: ${{ inputs.verified_run_id }}'));
     expect(validator.join('\n'), contains('run: python3 tool/verify_run_reuse.py'));
     expect(validator.join('\n'), isNot(contains('continue-on-error')));

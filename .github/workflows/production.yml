@@ -7,7 +7,7 @@ name: Production Release (build + Play production + release notes)
 # 순서(앞 단계가 실패하면 뒤 단계는 건너뛴다):
 #   prepare            버전 입력 형식 검사, 태그 중복 검사, docs/releases/unreleased.md 비어있는지 검사,
 #                      직전 릴리스 태그(Full Changelog 비교용) 계산.
-#   verify             같은 SHA의 verified_run_id를 검증하거나 기존 verify.yml 검사를 실행한다.
+#   verify             재사용할 verify 실행을 검증하거나 verify.yml 검사를 실행한다.
 #   next-version-code  Play 에 이미 올라간 최대 versionCode + 1(build-apk.yml 의 같은 job 과 동일한 방식 — 의도적 중복,
 #                      재사용 워크플로로 묶지 않았다. 두 파일이 완전히 독립적으로 검증 가능하게 둔다).
 #   build-aab          self-hosted 러너에서 AAB 만 빌드(SKIP_APK_BUILD=1). versionName=입력 version,
@@ -33,7 +33,7 @@ on:
         type: string
         required: true
       verified_run_id:
-        description: '같은 커밋에서 성공한 verify.yml 수동 실행 ID (선택)'
+        description: '같은 커밋 또는 미출시 노트만 다른 조상에서 성공한 verify.yml 수동 실행 ID (선택)'
         type: string
         default: ''
 
@@ -140,6 +140,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Validate the completed verify run
         env:

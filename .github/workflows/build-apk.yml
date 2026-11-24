@@ -42,7 +42,7 @@ on:
         type: string
         default: ''
       verified_run_id:
-        description: '같은 커밋에서 성공한 verify.yml 수동 실행 ID (선택)'
+        description: '같은 커밋 또는 미출시 노트만 다른 조상에서 성공한 verify.yml 수동 실행 ID (선택)'
         type: string
         default: ''
       verify_reuse_only:
@@ -110,6 +110,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Validate the completed verify run
         env:

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -17,6 +18,7 @@ WORKFLOW_NAME = "Verify mobile contracts"
 VERIFY_STEP = "Verify with pinned SDK and fixtures"
 PUBLISH_STEP = "Publish verify reuse proof"
 PROOF_FILE = "verify-proof.tsv"
+REUSABLE_NOTES_PATH = b"docs/releases/unreleased.md"
 JSON_LIMIT = 2 * 1024 * 1024
 ZIP_LIMIT = 64 * 1024
 PROOF_LIMIT = 8 * 1024
@@ -109,10 +111,52 @@ def check_proof(fetch, endpoint, repo, sha, run_id, attempt, staging_contracts):
         require(line.split("\t") == [name, "PASS", "0"], "proof", f"Verify step {name} did not pass.")
 
 
-def validate(repo, sha, run_id, reuse_run_id, profile, fetch=api_get):
+def check_build_tree(verified_sha, build_sha):
+    if verified_sha == build_sha:
+        return
+
+    git = ["git", "--no-replace-objects"]
+    try:
+        ancestry = subprocess.run(
+            [*git, "merge-base", "--is-ancestor", verified_sha, build_sha],
+            capture_output=True, check=False,
+        )
+        require(ancestry.returncode != 1, "history",
+                "Verify run SHA is not an ancestor of the build SHA.")
+        require(ancestry.returncode == 0, "history",
+                f"Verify run SHA does not match the build SHA and Git could not check ancestry "
+                f"(exit {ancestry.returncode}). Check that the checkout has full history.")
+        # Raw NUL-delimited records retain modes and paths without filename quoting.
+        # Treat renames as deletion/addition so neither path can evade the checks.
+        diff = subprocess.run(
+            [*git, "diff", "--raw", "-z", "--no-renames", "--no-relative",
+             "--no-ext-diff", "--ignore-submodules=none", verified_sha, build_sha, "--"],
+            capture_output=True, check=False,
+        )
+    except OSError as error:
+        raise VerificationError("history", "Cannot run Git to compare the commits.",
+                                error_class=type(error).__name__) from None
+    require(diff.returncode == 0, "history",
+            f"Git could not compare the verify and build trees (exit {diff.returncode}).")
+
+    fields = diff.stdout.split(b"\0")
+    require(fields[-1] == b"" and len(fields) % 2 == 1, "history", "Invalid Git diff records.")
+    rejected = []
+    for metadata, path in zip(fields[0:-1:2], fields[1:-1:2]):
+        old_mode, new_mode, _, _, status = metadata.removeprefix(b":").split()
+        if path != REUSABLE_NOTES_PATH:
+            rejected.append(f"{path!r} (path outside the allowlist)")
+        elif status != b"M" or old_mode != new_mode or old_mode not in (b"100644", b"100755"):
+            rejected.append(f"{path!r} (expected a regular file content edit, "
+                            f"got {status.decode()} {old_mode.decode()} -> {new_mode.decode()})")
+    require(not rejected, "history", "Changes prevent verify reuse: " + ", ".join(rejected))
+
+
+def validate(repo, build_sha, run_id, reuse_run_id, profile, fetch=api_get):
     require(not reuse_run_id, "inputs", "verified_run_id and reuse_run_id cannot be used together.")
     require(re.fullmatch(r"[1-9][0-9]*", run_id), "inputs", "verified_run_id must be a numeric run ID.")
     require(profile in ("alpha", "preview-internal", "staging-internal", "production"), "inputs", "Unknown build profile.")
+    require(re.fullmatch(r"[0-9a-f]{40}", build_sha), "inputs", "Invalid build SHA.")
 
     run_path = f"repos/{repo}/actions/runs/{run_id}"
     run = read_json(fetch, "run", run_path)
@@ -126,9 +170,12 @@ def validate(repo, sha, run_id, reuse_run_id, profile, fetch=api_get):
             "run", "Run is not a manual verify.yml execution.")
     require(run.get("status") == "completed" and run.get("conclusion") == "success",
             "run", "Verify run has not completed successfully.")
-    require(run.get("head_sha") == sha, "run", "Verify run SHA does not match the build SHA.")
+    verified_sha = run.get("head_sha")
+    require(isinstance(verified_sha, str) and re.fullmatch(r"[0-9a-f]{40}", verified_sha),
+            "run", "Invalid verify run SHA.")
     attempt = run.get("run_attempt")
     require(type(attempt) is int and attempt > 0, "run", "Verify run attempt is missing.")
+    check_build_tree(verified_sha, build_sha)
 
     response = read_json(fetch, "jobs", f"{run_path}/attempts/{attempt}/jobs?per_page=100")
     jobs = response.get("jobs")
@@ -137,7 +184,7 @@ def validate(repo, sha, run_id, reuse_run_id, profile, fetch=api_get):
     matching = [job for job in jobs if job.get("name") == "verify"]
     require(len(matching) == 1, "jobs", "Expected one verify job in the selected attempt.")
     job = matching[0]
-    require(job.get("run_id") == int(run_id) and job.get("head_sha") == sha
+    require(job.get("run_id") == int(run_id) and job.get("head_sha") == verified_sha
             and job.get("status") == "completed" and job.get("conclusion") == "success",
             "jobs", "Verify job for this SHA did not complete successfully.")
     for name in (VERIFY_STEP, PUBLISH_STEP):
@@ -146,7 +193,7 @@ def validate(repo, sha, run_id, reuse_run_id, profile, fetch=api_get):
                 and steps[0].get("conclusion") == "success",
                 "jobs", f"Required step did not complete successfully: {name}.")
 
-    artifact_name = f"verify-reuse-{run_id}-{attempt}-{sha}"
+    artifact_name = f"verify-reuse-{run_id}-{attempt}-{verified_sha}"
     response = read_json(fetch, "artifacts", f"{run_path}/artifacts?name={artifact_name}")
     artifacts = response.get("artifacts")
     require(response.get("total_count") == 1 and isinstance(artifacts, list) and len(artifacts) == 1,
@@ -154,28 +201,31 @@ def validate(repo, sha, run_id, reuse_run_id, profile, fetch=api_get):
     artifact = artifacts[0]
     origin = artifact.get("workflow_run") or {}
     require(artifact.get("name") == artifact_name and artifact.get("expired") is False
-            and origin.get("id") == int(run_id) and origin.get("head_sha") == sha,
+            and origin.get("id") == int(run_id) and origin.get("head_sha") == verified_sha,
             "artifacts", "Verify proof is expired or belongs to a different run, attempt or SHA.")
     artifact_id = artifact.get("id")
     size = artifact.get("size_in_bytes")
     require(type(artifact_id) is int and artifact_id > 0 and type(size) is int and 0 < size <= ZIP_LIMIT,
             "artifacts", "Verify proof ID or size is invalid.")
     check_proof(fetch, f"repos/{repo}/actions/artifacts/{artifact_id}/zip",
-                repo, sha, run_id, attempt, profile == "staging-internal")
+                repo, verified_sha, run_id, attempt, profile == "staging-internal")
+    return verified_sha
 
 
 def main():
     try:
-        validate(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
-                 os.environ["VERIFIED_RUN_ID"], os.environ.get("REUSE_RUN_ID", ""),
-                 os.environ["BUILD_PROFILE"])
+        build_sha = os.environ["GITHUB_SHA"]
+        verified_sha = validate(os.environ["GITHUB_REPOSITORY"], build_sha,
+                                os.environ["VERIFIED_RUN_ID"], os.environ.get("REUSE_RUN_ID", ""),
+                                os.environ["BUILD_PROFILE"])
     except VerificationError as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         print(f"::error::stage=metadata exception={type(error).__name__}: Invalid verify metadata.", file=sys.stderr)
         return 1
-    print("Verified the same commit, profile and all 13 checks.")
+    print(f"Verify reuse accepted for verified_sha={verified_sha} build_sha={build_sha} "
+          "with a matching profile and all 13 checks.")
     return 0
 
 

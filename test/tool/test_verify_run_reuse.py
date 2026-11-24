@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for the Play build's verify run validation."""
 
+from contextlib import chdir, contextmanager
 import io
 import json
 import os
@@ -83,8 +84,108 @@ kakao-key-gate\tPASS\t0
         }[path]
         return json.dumps(payload).encode(), 200
 
-    def validate(self, profile="alpha", reuse=""):
-        validate(self.repo, self.sha, "123", reuse, profile, fetch=self.fetch)
+    def validate(self, profile="alpha", reuse="", build_sha=None):
+        return validate(self.repo, build_sha or self.sha, "123", reuse, profile, fetch=self.fetch)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    @contextmanager
+    def git_history(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            self.git("init", "-q")
+            self.git("config", "user.name", "Verify test")
+            self.git("config", "user.email", "verify@example.test")
+            self.git("config", "commit.gpgSign", "false")
+            self.git("config", "core.fileMode", "true")
+            self.git("config", "diff.renames", "true")
+            note = Path("docs/releases/unreleased.md")
+            note.parent.mkdir(parents=True)
+            note.write_text("Original notes\n")
+            code = Path("app.dart")
+            code.write_text("const version = 1;\n")
+            verified_sha = self.commit("Verified tree")
+            self.run["head_sha"] = self.job["head_sha"] = verified_sha
+            self.artifact_name = self.artifact_name.replace(self.sha, verified_sha)
+            self.artifacts_path = self.run_path + f"/artifacts?name={self.artifact_name}"
+            self.artifact.update(name=self.artifact_name,
+                                 workflow_run={"id": 123, "head_sha": verified_sha})
+            self.proof = self.proof.replace(self.sha, verified_sha)
+            yield note, code, verified_sha
+
+    def test_accepts_an_ancestor_with_only_an_unreleased_note_edit(self):
+        with self.git_history() as (note, _, verified_sha):
+            note.write_text("Updated notes\n")
+            build_sha = self.commit("Edit the unreleased note")
+            self.assertNotEqual(verified_sha, build_sha)
+            self.assertEqual(self.validate(build_sha=build_sha), verified_sha)
+            self.assertIn(("artifacts", self.artifacts_path), self.requests)
+            self.assertIn(("artifact-download", self.zip_path), self.requests)
+
+            with patch.dict(self.job, {"head_sha": build_sha}):
+                with self.assertRaisesRegex(VerificationError, "stage=jobs.*SHA"):
+                    self.validate(build_sha=build_sha)
+            with patch.dict(self.artifact, {"workflow_run": {"id": 123, "head_sha": build_sha}}):
+                with self.assertRaisesRegex(VerificationError, "stage=artifacts.*SHA"):
+                    self.validate(build_sha=build_sha)
+            self.proof = self.proof.replace(verified_sha, build_sha)
+            with self.assertRaisesRegex(VerificationError, "stage=proof.*SHA"):
+                self.validate(build_sha=build_sha)
+
+    def test_rejects_code_changes_with_or_without_a_note_edit(self):
+        with self.git_history() as (note, code, _):
+            code.write_text("const version = 2;\n")
+            code_sha = self.commit("Edit code")
+            note.write_text("Updated notes\n")
+            mixed_sha = self.commit("Also edit the unreleased note")
+            for build_sha in (code_sha, mixed_sha):
+                with self.subTest(build_sha=build_sha), self.assertRaisesRegex(
+                    VerificationError, r"stage=history.*app\.dart.*outside the allowlist"
+                ):
+                    self.validate(build_sha=build_sha)
+            self.assertEqual(self.requests, [("run", self.run_path)] * 2)
+
+    def test_rejects_an_unrelated_commit_with_only_a_note_difference(self):
+        with self.git_history() as (note, _, _):
+            self.git("checkout", "--orphan", "unrelated")
+            note.write_text("Updated notes\n")
+            build_sha = self.commit("Unrelated root")
+            with self.assertRaisesRegex(VerificationError, "stage=history.*not an ancestor"):
+                self.validate(build_sha=build_sha)
+            self.assertEqual(self.requests, [("run", self.run_path)])
+
+    def test_rejects_note_rename_deletion_mode_change_and_symlink(self):
+        with self.git_history() as (note, _, verified_sha):
+            renamed = note.with_name("v2.7.7.md")
+            note.rename(renamed)
+            rename_sha = self.commit("Rename the unreleased note")
+            self.git("reset", "--hard", verified_sha)
+            note.unlink()
+            deletion_sha = self.commit("Delete the unreleased note")
+            self.git("reset", "--hard", verified_sha)
+            note.chmod(0o755)
+            mode_sha = self.commit("Make the unreleased note executable")
+            self.git("reset", "--hard", verified_sha)
+            note.unlink()
+            note.symlink_to("../../app.dart")
+            symlink_sha = self.commit("Replace the unreleased note with a symlink")
+
+            for build_sha, message in (
+                (rename_sha, r"unreleased\.md.*v2\.7\.7\.md.*outside the allowlist"),
+                (deletion_sha, r"unreleased\.md.*regular file content edit.* D "),
+                (mode_sha, r"unreleased\.md.*100644 -> 100755"),
+                (symlink_sha, r"unreleased\.md.*100644 -> 120000"),
+            ):
+                with self.subTest(build_sha=build_sha), self.assertRaisesRegex(
+                    VerificationError, message
+                ):
+                    self.validate(build_sha=build_sha)
+            self.assertEqual(self.requests, [("run", self.run_path)] * 4)
 
     def test_accepts_all_profiles_and_reads_only_the_proof_artifact(self):
         for profile in ("alpha", "preview-internal", "production", "staging-internal"):
