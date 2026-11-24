@@ -125,6 +125,13 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
     // Unknown remote identifiers remain an explicit recheck obligation. Never
     // invent a grant or declare a server release from local session absence.
     if (observed.kind != SharedScopeKind.provenAbsent) {
+      if (_blankRecordedScope(scope) &&
+          (scope['context'] == null ||
+              _emptyInactiveContext(current.context!))) {
+        // A binding, activity or another observation can require rechecking
+        // even when there is no durable remote ID to put in this scope.
+        scope['unresolved'] = true;
+      }
       if (!scopes.any((s) => _scopeStamp(s) == _scopeStamp(scope))) {
         scopes.add(scope);
       }

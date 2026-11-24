@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -26,6 +27,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/auth_protocol_adapter.dart';
 import '../support/kakao_owner.dart';
+import '../support/legacy_unshared_owner_change.dart';
 import 'fake_account.dart';
 
 const _a = testKakaoId;
@@ -309,6 +311,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   }
+
+  testWidgets(
+    'old unshared receipt offers B and reaches consent after changing owner',
+    (tester) async {
+      final receipt = await seedLegacyUnsharedOwnerChange(store);
+      await begin(tester);
+      await chooseB(tester);
+      await _tap(tester, find.text('자료 주인 변경'));
+      await _until(tester, find.byType(CheckboxListTile));
+      expect(await tester.runAsync(LocalDbService.dbOwner), _b);
+      expect(
+        await tester.runAsync(() => store.meta(sharedScopeChangeRecordKey)),
+        receipt,
+      );
+      expect(server.count('/consent'), 0);
+      expect(server.count('/connections'), 0);
+      expect(starts, isEmpty);
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'real sharing history explains the refusal and offers only later',
+    (tester) async {
+      await seedLegacyUnsharedOwnerChange(store);
+      await store.db.update('context', {'connection_id': 'fixture-connection'});
+      await begin(tester);
+      await _until(tester, find.text('이미 공유한 기록이 있어 이 휴대폰의 자료 주인을 바꿀 수 없어요.'));
+      expect(find.text(_hint), findsNothing);
+      expect(find.text('연결한 계정으로 로그인'), findsNothing);
+      expect(find.text('연결 정보 확인'), findsNothing);
+      expect(find.text('나중에'), findsOneWidget);
+      await checkA(tester);
+      await unmount(tester);
+    },
+  );
+
+  testWidgets('an unfinished rebuild can be checked again once it completes', (
+    tester,
+  ) async {
+    await seedLegacyUnsharedOwnerChange(store);
+    await store.db.update('rebuild_jobs', {'state': 'running'});
+    await begin(tester);
+    await _until(tester, find.text('동기화나 복원이 끝난 뒤에 자료 주인을 바꿀 수 있어요.'));
+    expect(find.text('연결한 계정으로 로그인'), findsNothing);
+    await tester.runAsync(
+      () => store.db.update('rebuild_jobs', {'state': 'completed'}),
+    );
+    await _tap(tester, find.text('다시 확인'));
+    await _until(tester, find.text('연결한 계정으로 로그인'));
+    expect(server.count('/binding-check'), 2);
+    await checkA(tester);
+    await unmount(tester);
+  });
 
   testWidgets(
     'confirmed B has one owner confirmation, then consent and an explicit writer choice',

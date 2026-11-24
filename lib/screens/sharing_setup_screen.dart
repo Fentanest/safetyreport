@@ -143,6 +143,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   ({String owner, String loginEpoch})? _approvedSession;
   CommunityBindingCheck? _bindingConflict;
   OwnerChangeAttempt? _ownerChange;
+  OwnerChangeFailure? _ownerChangeFailure;
   Object? _bindingAttemptMarker;
   static const _bindingChanged = '로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.';
   static const _localOwnerMismatch = '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.';
@@ -344,6 +345,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _error = null;
       _bindingConflict = null;
       _ownerChange = null;
+      _ownerChangeFailure = null;
       _retryBinding = false;
       _retryRecoveryLogin = false;
       _retryLoginMethod = false;
@@ -397,7 +399,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     } on CommunityAccountError catch (error) {
       _showBindingError(error);
     } on OwnerChangeRejected catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) _showOwnerChangeRejection(error);
     } catch (_) {
       if (mounted) setState(() => _error = '공유 준비를 마치지 못했어요. 다시 시도해 주세요.');
     } finally {
@@ -463,14 +465,19 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           _bindingConflict = binding;
           _retryBinding = false;
         });
-        _ownerChange = await LocalOwnerChange.capture(
-          datasetKey: key,
-          authenticatedMember: scope.member!,
-          conflict: binding.raw,
-          current: () => mounted && identical(_bindingAttemptMarker, marker),
-          owner: _localOwner,
-          scopeRoot: widget.store?.creationScopeRoot,
-        );
+        try {
+          _ownerChange = await LocalOwnerChange.capture(
+            datasetKey: key,
+            authenticatedMember: scope.member!,
+            conflict: binding.raw,
+            current: () => mounted && identical(_bindingAttemptMarker, marker),
+            owner: _localOwner,
+            scopeRoot: widget.store?.creationScopeRoot,
+          );
+        } on OwnerChangeRejected catch (error) {
+          if (mounted && flow == _flowId) _showOwnerChangeRejection(error);
+          return;
+        }
         if (mounted && flow == _flowId) setState(() {});
       case CommunityBindingState.accountBoundElsewhere:
         setState(() => _error = officialAccountErrorMessage('official_account_mismatch'));
@@ -490,7 +497,17 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _checkedCandidate = candidate;
       _bindingConflict = null;
       _ownerChange = null;
+      _ownerChangeFailure = null;
       _error = null;
+    });
+  }
+
+  void _showOwnerChangeRejection(OwnerChangeRejected error) {
+    setState(() {
+      _error = error.toString();
+      _ownerChangeFailure = error.failure;
+      _retryBinding = error.failure == OwnerChangeFailure.bindingChanged ||
+          error.failure == OwnerChangeFailure.busy;
     });
   }
 
@@ -588,12 +605,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _approveBinding(scope, candidate, null);
       await _loadPolicy();
     } on OwnerChangeRejected catch (error) {
-      if (current()) {
-        setState(() {
-          _error = error.toString();
-          _retryBinding = error.failure == OwnerChangeFailure.bindingChanged;
-        });
-      }
+      if (current()) _showOwnerChangeRejection(error);
     } on LocalOwnerFailure catch (error) {
       if (current()) _showOwnerLoginFailure(reportOwnerFailure(error.kind));
     } on SharingKakaoIdentityMismatch {
@@ -1210,21 +1222,27 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   Widget _buildBindingConflict() {
     final conflict = _bindingConflict!;
     final recheck = _retryBinding || _ownerChange == null;
+    final sharingHistory = _ownerChangeFailure == OwnerChangeFailure.sharingHistory;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.'),
+        Text(sharingHistory
+            ? '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요.'
+            : '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.'),
         if (conflict.maskedNickname case final nickname?) Text('닉네임 $nickname'),
         if (conflict.maskedEmail case final email?) Text('이메일 $email'),
         const SizedBox(height: 16),
-        FilledButton(
-          key: const Key('sharingBindingRecovery'),
-          onPressed: _busy ? null : recheck ? _startLogin : _startOwnerRecovery,
-          child: Text(recheck
-              ? '연결 정보 확인'
-              : _retryLoginMethod ? '로그인 방법 선택'
-              : _retryRecoveryLogin ? '다시 로그인' : '연결한 계정으로 로그인'),
-        ),
+        if (!sharingHistory)
+          FilledButton(
+            key: const Key('sharingBindingRecovery'),
+            onPressed: _busy ? null : recheck ? _startLogin : _startOwnerRecovery,
+            child: Text(recheck
+                ? _ownerChangeFailure == OwnerChangeFailure.busy
+                    ? '다시 확인'
+                    : '연결 정보 확인'
+                : _retryLoginMethod ? '로그인 방법 선택'
+                : _retryRecoveryLogin ? '다시 로그인' : '연결한 계정으로 로그인'),
+          ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('나중에'),

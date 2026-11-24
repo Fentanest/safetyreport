@@ -9,9 +9,12 @@ import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform
 // ignore: depend_on_referenced_packages
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -25,6 +28,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/legacy_unshared_owner_change.dart';
 
 const _a = testKakaoId;
 const _b = '910022';
@@ -326,6 +330,115 @@ void main() {
     expect(await LocalDbService.dbOwner(), _a);
     expect(await LocalDbService.getMeta('watchlist'), 'fixture-report');
   });
+
+  test(
+    'owner change after actual official login preparation on an unshared phone',
+    () async {
+      await seedUnsharedStartup(store);
+      SharingScope.install(SharingStatusService(store: store));
+      addTearDown(SharingScope.resetForTest);
+      final provider = ReportProvider();
+      addTearDown(provider.dispose);
+      await provider.init();
+      provider.officialAccountNeedsReset = (_) async =>
+          fail('unexpected remote lookup');
+      await provider.prepareStandaloneAccount(_fixtureOfficial);
+      await provider.prepareStandaloneAccount(_fixtureOfficial);
+      final receipt = (await store.meta(sharedScopeChangeRecordKey))!;
+      final personalBefore = await _snapshot(await LocalDbService.db);
+      final sharingBefore = await _snapshot(store.db);
+      await LocalOwnerChange.commit(await review());
+      expect(await LocalDbService.dbOwner(), _b);
+      expect(await local.currentKakaoId(), _b);
+      expect(await _snapshot(await LocalDbService.db), personalBefore);
+      expect(await _snapshot(store.db), sharingBefore);
+      expect(await store.meta(sharedScopeChangeRecordKey), receipt);
+      expect(jsonDecode(receipt)['remote_disposition'], 'not_applicable');
+      expect(jsonDecode(receipt)['remote_scopes'], isEmpty);
+      expect(bindingReads, 2);
+    },
+  );
+
+  test(
+    '2.7.6 unshared metadata survives A to B without editing the receipt',
+    () async {
+      final legacy = await seedLegacyUnsharedOwnerChange(store);
+      final before = await _snapshot(store.db);
+      expect(before['meta'], hasLength(10));
+      expect(before['context'], hasLength(1));
+      expect(before['rebuild_jobs'], hasLength(1));
+      expect(
+        before.entries
+            .where((table) => table.value.isNotEmpty)
+            .map((table) => table.key),
+        unorderedEquals(['meta', 'context', 'rebuild_jobs']),
+      );
+      final personalBefore = await _snapshot(await LocalDbService.db);
+      await LocalOwnerChange.commit(await review());
+      expect(await LocalDbService.dbOwner(), _b);
+      expect(await local.currentKakaoId(), _b);
+      expect(await _snapshot(await LocalDbService.db), personalBefore);
+      expect(await _snapshot(store.db), before);
+      expect(await store.meta(sharedScopeChangeRecordKey), legacy);
+      expect(bindingReads, 2);
+    },
+  );
+
+  for (final (label, changeScope) in <(String, void Function(Map))>[
+    ('owner', (scope) => scope['owner'] = 'fixture-owner'),
+    ('namespace', (scope) => scope['namespace'] = 'fixture-namespace'),
+    (
+      'consent history',
+      (scope) => scope['history'] = [
+        {'grant': 'fixture-grant'},
+      ],
+    ),
+    (
+      'connection',
+      (scope) => scope['context']['connection_id'] = 'fixture-connection',
+    ),
+    (
+      'policy version',
+      (scope) => scope['context']['policy_version'] = 'fixture-policy',
+    ),
+    ('missing context', (scope) => scope['context'] = null),
+    (
+      'unknown reason',
+      (scope) => scope['context']['inactive_reason'] = 'consent_revoked',
+    ),
+    ('unresolved evidence', (scope) => scope['unresolved'] = true),
+  ]) {
+    test(
+      'legacy receipt with $label continues to block owner change',
+      () async {
+        final legacy =
+            jsonDecode(await seedLegacyUnsharedOwnerChange(store)) as Map;
+        changeScope((legacy['remote_scopes'] as List).single as Map);
+        final raw = jsonEncode(legacy);
+        await store.setMeta(sharedScopeChangeRecordKey, raw);
+        final before = await _snapshot(await LocalDbService.db);
+        await expectLater(
+          capture(),
+          rejects(OwnerChangeFailure.sharingHistory),
+        );
+        expect(await store.meta(sharedScopeChangeRecordKey), raw);
+        expect(await LocalDbService.dbOwner(), _a);
+        expect(await local.currentKakaoId(), _a);
+        expect(await _snapshot(await LocalDbService.db), before);
+        expect(bindingReads, 0);
+      },
+    );
+  }
+
+  test(
+    'corrupt official receipt never grants a private owner change',
+    () async {
+      await store.setMeta(sharedScopeChangeRecordKey, '{');
+      await expectLater(capture(), rejects(OwnerChangeFailure.unavailable));
+      expect(await store.meta(sharedScopeChangeRecordKey), '{');
+      expect(await LocalDbService.dbOwner(), _a);
+    },
+  );
 
   test('an unprovable recovery preserves the file and credentials', () async {
     final reviewed = await review();

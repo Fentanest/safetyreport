@@ -6,6 +6,7 @@ import java.util.UUID
 
 /** Wait for the pinned secure-storage adapter's encrypted writes to reach disk. */
 object OwnerCredentialDurability {
+    // Keep the inventory's temporary-key classification in sync with this name.
     const val pendingKey = "safetyreport_owner_credential_commit_v1"
 
     internal fun commit(context: Context, namespace: String?, includeOwnerPreferences: Boolean = false) {
