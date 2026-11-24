@@ -195,6 +195,16 @@ class ControlExecutor {
     required Future<T> Function(UnitFence, List<Future<Object?>>) body,
     Future<T> Function(T)? finalizeDriver,
   }) async {
+    final diagnosticRun = RuntimeDiagnostics.failureRun();
+    void report(RuntimeDiagFailureStage stage, Object error, StackTrace stack) {
+      RuntimeDiagnostics.failureLocation(
+        stage,
+        error,
+        stack,
+        run: diagnosticRun,
+      );
+    }
+
     final op = reserved;
     if (op == null ||
         !identical(broker.active(handle), op) ||
@@ -257,9 +267,14 @@ class ControlExecutor {
       if (!actual.isCompleted) actual.complete();
       await registered;
       if (op.startLatch == StartLatch.neverStarted) broker.trySuppress(op);
-      if (!await closeParticipant(op, 'yield')) {
-        broker.markCleanupPending(op, failed ?? 'enter_not_started');
-        throw UnitCleanupPending(handle, failed ?? 'enter_not_started');
+      try {
+        if (!await closeParticipant(op, 'yield')) {
+          broker.markCleanupPending(op, failed ?? 'enter_not_started');
+          throw UnitCleanupPending(handle, failed ?? 'enter_not_started');
+        }
+      } catch (error, trace) {
+        report(RuntimeDiagFailureStage.unitCleanup, error, trace);
+        rethrow;
       }
       if (failed != null && enter == null) throw failed;
       return UnitOutcome.skipped(enter?.code ?? 'EnterUnknown', handle: handle);
@@ -289,6 +304,7 @@ class ControlExecutor {
         ),
       );
     } catch (error, trace) {
+      report(RuntimeDiagFailureStage.unitBody, error, trace);
       failure = error;
       stack = trace;
     }
@@ -303,14 +319,18 @@ class ControlExecutor {
       try {
         await op.children[n];
       } catch (error, trace) {
-        failure ??= error;
-        stack ??= trace;
+        if (failure == null) {
+          report(RuntimeDiagFailureStage.unitChildJoin, error, trace);
+          failure = error;
+          stack = trace;
+        }
       }
     }
     if (failure == null && finalizeDriver != null) {
       try {
         value = await broker.runRelatedActual(() => finalizeDriver(value as T));
       } catch (error, trace) {
+        report(RuntimeDiagFailureStage.unitFinalize, error, trace);
         failure = error;
         stack = trace;
       }
@@ -329,7 +349,8 @@ class ControlExecutor {
         broker.markCleanupPending(op, 'end_unconfirmed');
         throw UnitCleanupPending(handle, 'end_unconfirmed');
       }
-    } catch (error) {
+    } catch (error, trace) {
+      report(RuntimeDiagFailureStage.unitCleanup, error, trace);
       if (failure != null) {
         throw UnitCleanupPending(handle, error, primaryCause: failure);
       }

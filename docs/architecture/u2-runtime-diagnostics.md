@@ -31,7 +31,14 @@ correlate the later records and the approved consistent snapshot/state evidence.
 | `generation` | Observed canonical auth generation; never used for a decision |
 | `grant`, `replayed` | The client's validated reply values, not permission created by logging |
 | `participants`, `permits`, `barriers` | Nonnegative integer counts from native `lastRecovery`; absent/untyped is omitted rather than reported as zero |
-| `error` | Fixed category `sqlite/platform/missing_plugin/state/argument/format/other`; no exception message, details, SQL, stack, token or path |
+| `error` | Fixed category `sqlite/platform/missing_plugin/state/argument/format/other`. The failure location event also classifies type errors. |
+
+A failureLocation event adds the original error type, a process-local run
+number, and the basename and line of the first recognized app package frame.
+The stage identifies the unit body, actual child join, driver finalizer, unit
+cleanup, upload, or upload preflight. A unit and its enclosing upload use the
+same run number. Other stack formats can leave the location absent. Exception
+messages, full paths, frames, and business identifiers stay out of the record.
 
 There is no arbitrary message or JSON payload field. Accounts, credentials,
 sessions, descriptors and DB paths are not emitted. Identifier inputs are always

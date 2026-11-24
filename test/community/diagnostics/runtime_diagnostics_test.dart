@@ -39,6 +39,96 @@ void main() {
           .cast<String, Object?>();
 
   test(
+    'failure locations keep only the first app frame and share the upload run',
+    () async {
+      const token = 'private-account.token';
+      final stack = StackTrace.fromString('''
+#0      fail (package:http/src/$token.dart:12:2)
+#1      fail (/data/private/$token.dart:10:4)
+#2      fail (package:safetyreport/private-directory/normal_observation.dart:58:42)
+#3      fail (package:community_attestation/other_location.dart:20:1)
+''');
+      final error = _Poison();
+      await RuntimeDiagnostics.uploadFailureScope(() async {
+        await RuntimeDiagnostics.scope(() async {
+          RuntimeDiagnostics.failureLocation(
+            RuntimeDiagFailureStage.unitBody,
+            error,
+            stack,
+          );
+        }, caller: 'auth_business');
+        RuntimeDiagnostics.failureLocation(
+          RuntimeDiagFailureStage.upload,
+          error,
+          stack,
+        );
+      });
+      const fields = {
+        'v',
+        'pid',
+        'source',
+        'seq',
+        'event',
+        'stage',
+        'run',
+        'error',
+        'error_type',
+        'file',
+        'line',
+      };
+      final body = record(lines[0]), upload = record(lines[1]);
+      expect(body.keys.toSet(), fields);
+      expect(upload.keys.toSet(), fields);
+      expect(body, containsPair('event', 'failureLocation'));
+      expect(body, containsPair('stage', 'unitBody'));
+      expect(upload, containsPair('stage', 'upload'));
+      expect(body, containsPair('error', 'other'));
+      expect(body, containsPair('error_type', '_Poison'));
+      expect(body, containsPair('file', 'normal_observation.dart'));
+      expect(body, containsPair('line', 58));
+      expect(body['run'], isA<int>());
+      expect(upload['run'], body['run']);
+      final encoded = lines.join();
+      for (final text in [
+        token,
+        'package:',
+        '/data/',
+        'private-directory',
+        'other_location.dart',
+        'must not inspect exception text',
+      ]) {
+        expect(encoded, isNot(contains(text)));
+      }
+    },
+  );
+
+  test('failure locations keep the exception class without an app frame', () {
+    final trace = StackTrace.fromString(
+      '#0      fail (package:flutter/src/private.dart:10:4)',
+    );
+    final failure = PlatformException(
+      code: 'request_error',
+      message: 'secret-message',
+      details: {'account': 'secret-account'},
+    );
+    for (final stage in [
+      RuntimeDiagFailureStage.unitChildJoin,
+      RuntimeDiagFailureStage.unitFinalize,
+      RuntimeDiagFailureStage.unitCleanup,
+      RuntimeDiagFailureStage.uploadPreflight,
+    ]) {
+      RuntimeDiagnostics.failureLocation(stage, failure, trace);
+      final result = record(lines.last);
+      expect(result, containsPair('stage', stage.name));
+      expect(result, containsPair('error', 'platform'));
+      expect(result, containsPair('error_type', 'PlatformException'));
+      expect(result, isNot(contains('file')));
+      expect(result, isNot(contains('line')));
+    }
+    expect(lines.join(), isNot(contains('secret')));
+  });
+
+  test(
     'closed vocabulary and hash-only refs reject sensitive raw text in every field',
     () {
       const secret = '123e4567-e89b-42d3-a456-426614174000';
