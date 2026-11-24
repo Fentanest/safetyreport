@@ -244,7 +244,7 @@ class CommunityWiring {
       // 바꾸지 않는다). 새 grant로 가는 길은 D206 전체 동기화뿐이다(D217).
       await RawBackfillRuntime.start(
         store,
-        () async => (await communityGate.requireFreshSharing()).canEnter,
+        () async => (await communityGate.requireFresh()).canEnter,
         sharing: _sharingService(),
       );
       await schedule.registerBackgroundJobs();
@@ -307,8 +307,7 @@ class CommunityWiring {
       // 같은 grant 원문 보충을 이어 간다(앱 화면 게이트 확인으로).
       await RawBackfillRuntime.run(
         store: store,
-        verify: () async =>
-            (await communityGate.requireFreshSharing()).canEnter,
+        verify: () async => (await communityGate.requireFresh()).canEnter,
         sharing: _sharingService(),
       );
       CommunityUploadController.instance.wake('recovery');
