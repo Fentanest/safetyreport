@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Offline checks for the Play build's verify run validation."""
 
-from contextlib import chdir, contextmanager
+from contextlib import chdir, contextmanager, redirect_stdout
+from functools import partial
 import io
 import json
 import os
@@ -16,7 +17,7 @@ import urllib.error
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tool"))
-from verify_run_reuse import VerificationError, api_get, validate
+from verify_run_reuse import VerificationError, api_get, main, validate
 
 
 class VerifyRunReuseTest(unittest.TestCase):
@@ -95,6 +96,15 @@ kakao-key-gate\tPASS\t0
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
+    def set_verified_sha(self, verified_sha):
+        previous_sha = self.run["head_sha"]
+        self.run["head_sha"] = self.job["head_sha"] = verified_sha
+        self.artifact_name = self.artifact_name.replace(previous_sha, verified_sha)
+        self.artifacts_path = self.run_path + f"/artifacts?name={self.artifact_name}"
+        self.artifact.update(name=self.artifact_name,
+                             workflow_run={"id": 123, "head_sha": verified_sha})
+        self.proof = self.proof.replace(previous_sha, verified_sha)
+
     @contextmanager
     def git_history(self):
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
@@ -110,12 +120,7 @@ kakao-key-gate\tPASS\t0
             code = Path("app.dart")
             code.write_text("const version = 1;\n")
             verified_sha = self.commit("Verified tree")
-            self.run["head_sha"] = self.job["head_sha"] = verified_sha
-            self.artifact_name = self.artifact_name.replace(self.sha, verified_sha)
-            self.artifacts_path = self.run_path + f"/artifacts?name={self.artifact_name}"
-            self.artifact.update(name=self.artifact_name,
-                                 workflow_run={"id": 123, "head_sha": verified_sha})
-            self.proof = self.proof.replace(self.sha, verified_sha)
+            self.set_verified_sha(verified_sha)
             yield note, code, verified_sha
 
     def test_accepts_an_ancestor_with_only_an_unreleased_note_edit(self):
@@ -136,6 +141,26 @@ kakao-key-gate\tPASS\t0
             self.proof = self.proof.replace(verified_sha, build_sha)
             with self.assertRaisesRegex(VerificationError, "stage=proof.*SHA"):
                 self.validate(build_sha=build_sha)
+
+    def test_main_reports_both_verified_and_build_shas(self):
+        with self.git_history() as (note, _, verified_sha):
+            note.write_text("Updated notes\n")
+            build_sha = self.commit("Edit the unreleased note")
+            self.assertNotEqual(verified_sha, build_sha)
+            env = {
+                "GITHUB_REPOSITORY": self.repo,
+                "GITHUB_SHA": build_sha,
+                "VERIFIED_RUN_ID": "123",
+                "REUSE_RUN_ID": "",
+                "BUILD_PROFILE": "production",
+            }
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env), patch(
+                "verify_run_reuse.validate", partial(validate, fetch=self.fetch),
+            ), redirect_stdout(stdout):
+                self.assertEqual(main(), 0)
+            self.assertIn(f"verified_sha={verified_sha}", stdout.getvalue())
+            self.assertIn(f"build_sha={build_sha}", stdout.getvalue())
 
     def test_rejects_code_changes_with_or_without_a_note_edit(self):
         with self.git_history() as (note, code, _):
@@ -186,6 +211,37 @@ kakao-key-gate\tPASS\t0
                 ):
                     self.validate(build_sha=build_sha)
             self.assertEqual(self.requests, [("run", self.run_path)] * 4)
+
+    def test_rejects_changing_an_existing_symlink_at_the_note_path(self):
+        with self.git_history() as (note, _, _):
+            note.unlink()
+            note.symlink_to("../../app.dart")
+            self.set_verified_sha(self.commit("Use a symlink at the note path"))
+            note.unlink()
+            note.symlink_to("../../other.dart")
+            build_sha = self.commit("Change the symlink target")
+            with self.assertRaisesRegex(
+                VerificationError, r"stage=history.*unreleased\.md.*M 120000 -> 120000"
+            ):
+                self.validate(build_sha=build_sha)
+            self.assertEqual(self.requests, [("run", self.run_path)])
+
+    def test_rejects_updating_an_existing_gitlink_at_the_note_path(self):
+        with self.git_history() as (note, _, initial_sha):
+            note.unlink()
+            # Stage the gitlink directly, without cloning or checking out a submodule.
+            self.git("update-index", "--cacheinfo", f"160000,{initial_sha},{note}")
+            self.git("commit", "-qm", "Use a gitlink at the note path")
+            verified_sha = self.git("rev-parse", "HEAD")
+            self.set_verified_sha(verified_sha)
+            self.git("update-index", "--cacheinfo", f"160000,{verified_sha},{note}")
+            self.git("commit", "-qm", "Update the gitlink target")
+            build_sha = self.git("rev-parse", "HEAD")
+            with self.assertRaisesRegex(
+                VerificationError, r"stage=history.*unreleased\.md.*M 160000 -> 160000"
+            ):
+                self.validate(build_sha=build_sha)
+            self.assertEqual(self.requests, [("run", self.run_path)])
 
     def test_accepts_all_profiles_and_reads_only_the_proof_artifact(self):
         for profile in ("alpha", "preview-internal", "production", "staging-internal"):
