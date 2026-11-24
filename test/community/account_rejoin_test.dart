@@ -453,6 +453,9 @@ void main() {
           unlinkAsks.add(req);
           return unlinkAnswer;
         }
+        if (req.url.path.endsWith('/binding-check')) {
+          return http.Response('{"protocol":1,"state":"mine"}', 200);
+        }
         final bearer = (req.headers['Authorization'] ?? '').replaceFirst(
           'Bearer ',
           '',
@@ -569,11 +572,6 @@ void main() {
         final race = auth.state.value.candidate!;
         expect(race.kakaoId, isNull);
         expect(race.isDifferentAccount, isFalse, reason: 'same old user id');
-        // 지도 탭 공유 화면은 회원번호를 모르면 이 로그인을 닫는다.
-        expect(
-          decideOwnerLink(race.kakaoId, _member),
-          OwnerLinkDecision.unknown,
-        );
         // 전역 확인 창으로 확정된 경우를 따라간다.
         expect(await auth.confirmCandidate(), isTrue);
         final blocked = await settle(gate, (s) => s.state == 'kakao_required');
@@ -776,6 +774,7 @@ void main() {
               accountClient: client,
               store: store,
               dbOwner: () async => _member,
+              officialUsername: 'official-fixture',
             ),
           ),
         );
@@ -808,7 +807,7 @@ void main() {
       ('401 while the session still looks connected', 'unauthenticated'),
     ]) {
       testWidgets(
-        'sharing screen consent step: $label shows the Kakao login button',
+        'sharing screen consent step: $label can retry without retiring the session',
         (tester) async {
           final client = account();
           (refused == 'noKakao' ? noKakao : unauthenticated).add('acc-deleted');
@@ -824,6 +823,7 @@ void main() {
                 accountClient: client,
                 store: store,
                 dbOwner: () async => _member,
+                officialUsername: 'official-fixture',
               ),
             ),
           );
@@ -838,26 +838,22 @@ void main() {
           expect(find.text('카카오 로그인이 필요해요. 다시 로그인해 주세요.'), findsOneWidget);
           expect(button, findsOneWidget);
           expect(
-            find.descendant(of: button, matching: find.text('카카오로 로그인하고 계속하기')),
+            find.descendant(of: button, matching: find.text('공유 설정 계속하기')),
             findsOneWidget,
           );
+          final refreshes = fakeAuth.refreshCalls;
           await tester.tap(button);
-          for (
-            var i = 0;
-            i < 100 &&
-                auth.state.value.phase != CommunityAccountPhase.awaitingBrowser;
-            i++
-          ) {
+          final waitNotice = find.textContaining('공유 서버에 연결하지 못했어요.');
+          for (var i = 0; i < 100 && waitNotice.evaluate().isEmpty; i++) {
             await tester.runAsync(
               () => Future<void>.delayed(const Duration(milliseconds: 10)),
             );
             await tester.pump();
           }
-          expect(
-            auth.state.value.phase,
-            CommunityAccountPhase.awaitingBrowser,
-            reason: 'the button starts the Kakao login',
-          );
+          expect(fakeAuth.refreshCalls, refreshes + 1);
+          expect(waitNotice, findsOneWidget);
+          expect(auth.state.value.phase, CommunityAccountPhase.connected);
+          expect(find.text('카카오계정 직접 입력'), findsNothing);
         },
       );
     }

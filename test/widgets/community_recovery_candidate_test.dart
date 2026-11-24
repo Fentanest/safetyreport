@@ -1,4 +1,3 @@
-import '../support/pump_until.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,6 +24,7 @@ import 'package:safetyreport/services/local_db_service.dart';
 
 import '../community/fake_account.dart';
 import '../support/auth_protocol_adapter.dart';
+import '../support/pump_until.dart';
 
 const _oldSession =
     '{"v":1,"access_token":"old-access","refresh_token":"old-refresh",'
@@ -61,7 +61,7 @@ void main() {
     previousAuth = CommunityAuthService.instance;
     previousKakaoId = LocalDbService.currentKakaoId;
     LocalDbService.currentKakaoId = () async => '10002';
-    // T 로그아웃 → 빈 주인 → O 로그인 거절 → T 재로그인 (D131).
+    // T 로그아웃 뒤 O 공유 세션이 있어도 빈 개인 DB는 주인 확인을 기다린다.
     final t = StubAuthService()..kakaoId = '10002';
     t.setPhase(CommunityAccountPhase.connected);
     await LocalDbService.adoptOwnerIfEmpty('10002');
@@ -148,7 +148,7 @@ void main() {
       platformName: () => 'android',
     );
     await gate.refreshNow();
-    expect(gate.state.state, 'official_account_taken');
+    expect(gate.state.state, 'verification_required');
     expect(await LocalDbService.dbOwner(), isNull);
   });
 
@@ -194,7 +194,7 @@ void main() {
   }
 
   testWidgets(
-    'D131 T logout → O taken → T confirmation → dashboard without owner mismatch',
+    'sharing recovery reaches the dashboard after separate local owner confirmation',
     (tester) async {
       final reports = ReportProvider();
       addTearDown(reports.dispose);
@@ -221,15 +221,24 @@ void main() {
       // Rechecking the old session must keep the recovery page while the candidate is pending.
       await tester.runAsync(gate.refreshNow);
       await tester.pumpAndSettle();
-      expect(gate.state.state, 'official_account_taken');
+      expect(gate.state.state, 'verification_required');
       await tester.ensureVisible(find.text('이 계정으로 연결'));
       await tester.runAsync(() => tester.tap(find.text('이 계정으로 연결')));
       await pumpUntil(
         tester,
-        () async => await LocalDbService.dbOwner() == '10002',
-        reason: 'account replacement persisted',
+        () => auth.state.value.phase == CommunityAccountPhase.connected,
+        reason: 'sharing account confirmed',
       );
-      await tester.runAsync(() => gate.refreshNow());
+      await tester.runAsync(gate.refreshNow);
+      await tester.pumpAndSettle();
+      expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
+      expect(gate.canEnter, isFalse);
+      expect(server.count('/connections'), 0);
+      await tester.runAsync(() async {
+        // The local owner was separately confirmed in setup.
+        await LocalDbService.adoptOwnerIfEmpty('10002');
+        await gate.refreshNow();
+      });
       await pumpUntil(
         tester,
         () => find.byType(DashboardScreen).evaluate().isNotEmpty,
@@ -277,7 +286,7 @@ void main() {
       expect(secure[CommunityAuthService.sessionKey], _oldSession);
       expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
       expect(auth.state.value.candidate, isNull);
-      expect(gate.state.state, 'official_account_taken');
+      expect(gate.state.state, 'verification_required');
       expect(find.text('이 계정으로 연결'), findsNothing);
       expect(find.text('typed-official-id'), findsOneWidget);
       final logout = authRequests

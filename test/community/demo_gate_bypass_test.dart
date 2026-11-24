@@ -80,7 +80,11 @@ void main() {
       await gate.refreshNow();
       expect(gate.canEnter, isTrue);
       expect(auth.tokenReads, greaterThan(0));
-      expect(ownerChecks, 1);
+      expect(
+        ownerChecks,
+        2,
+        reason: 'Live mode checks the confirmed owner around writer connection',
+      );
       expect(accountChecks, 1);
       expect(firstPass, 1);
       final calls = server.statusCalls;

@@ -19,9 +19,36 @@ enum LocalOwnerFailureKind {
   /// 통신 문제로 번호를 확인하지 못함.
   network,
 
+  /// 화면·공식 계정·DB 범위가 인증 중 바뀜.
+  scopeChanged,
+
   /// 그 밖의 원인(원인 문자열은 [LocalOwnerResult.message]에만 둔다).
   unknown,
 }
+
+enum KakaoLoginMethod { talk, account }
+
+enum LocalOwnerConfirmation { accept, chooseAgain, cancel }
+
+/// Display data from one Kakao authentication.
+final class LocalOwnerAccount {
+  const LocalOwnerAccount({
+    required this.memberId,
+    required this.method,
+    this.nickname,
+    this.maskedEmail,
+  });
+
+  final String memberId;
+  final KakaoLoginMethod method;
+  final String? nickname;
+  final String? maskedEmail;
+}
+
+typedef LocalOwnerInteraction = ({
+  Future<KakaoLoginMethod?> Function(bool talkAvailable) chooseMethod,
+  Future<LocalOwnerConfirmation> Function(LocalOwnerAccount) confirm,
+});
 
 /// 직접 카카오 주인 확인의 결과.
 ///
@@ -33,7 +60,7 @@ sealed class LocalOwnerResult {
 }
 
 /// 확인됨. [memberId]는 카카오 앱별 회원번호의 숫자 문자열이다.
-final class LocalOwnerVerified extends LocalOwnerResult {
+base class LocalOwnerVerified extends LocalOwnerResult {
   const LocalOwnerVerified(this.memberId);
 
   /// 카카오 앱별 회원번호 숫자 문자열. 토큰·키가 아니다.
@@ -60,8 +87,21 @@ final class LocalOwnerFailure extends LocalOwnerResult {
 /// 구현은 카카오에 직접 연결한다. 206·`CommunityAuthService`를 부르지 않는다.
 /// 진행 중에 계정·DB가 바뀌면 호출자가 결과를 버린다(결과에 scope를 담지 않음).
 abstract class LocalOwnerIdentity {
-  /// 카카오 로그인을 수행하고 주인 번호 확인을 시도한다.
-  Future<LocalOwnerResult> verify();
+  /// Authenticate and ask the user to confirm. The result is still a candidate.
+  Future<LocalOwnerResult> verify({
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
+  });
+
+  /// Publish a confirmed candidate after the caller validates its DB scope.
+  /// [recordOwner] may stamp an empty DB only after that credential is durable.
+  /// Return false from it only when the stamp was definitively refused.
+  Future<bool> accept(
+    LocalOwnerVerified result, {
+    required Future<bool> Function() current,
+    Future<bool> Function()? recordOwner,
+  });
 
   /// 마지막으로 확인한 주인 번호. 확인할 수 없으면 null(→ 거절)이다.
   Future<String?> currentKakaoId();
@@ -72,6 +112,9 @@ abstract class LocalOwnerIdentity {
   Future<ImportOwnerTicket?> verifyForImport({
     required ImportPurpose purpose,
     required String sourcePath,
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
   });
 }
 
@@ -136,8 +179,8 @@ bool sameLocalOwner(String? a, String? b) {
 /// 시험용 가짜 구현. 206·카카오 SDK를 쓰지 않는다.
 final class FakeLocalOwnerIdentity implements LocalOwnerIdentity {
   FakeLocalOwnerIdentity({String? memberId, LocalOwnerResult? next})
-      : _memberId = memberId,
-        _next = next;
+    : _memberId = memberId,
+      _next = next;
 
   String? _memberId;
   LocalOwnerResult? _next;
@@ -155,17 +198,34 @@ final class FakeLocalOwnerIdentity implements LocalOwnerIdentity {
   }
 
   @override
-  Future<LocalOwnerResult> verify() async {
+  Future<LocalOwnerResult> verify({
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
+  }) async {
     final next = _next;
-    if (next != null) {
-      if (next is LocalOwnerVerified) _memberId = next.memberId;
-      return next;
-    }
+    if (next != null) return next;
     final id = _memberId;
     if (id == null || id.isEmpty) {
       return const LocalOwnerFailure(LocalOwnerFailureKind.unknown);
     }
     return LocalOwnerVerified(id);
+  }
+
+  @override
+  Future<bool> accept(
+    LocalOwnerVerified result, {
+    required Future<bool> Function() current,
+    Future<bool> Function()? recordOwner,
+  }) async {
+    if (!await current()) return false;
+    final previous = _memberId;
+    _memberId = result.memberId;
+    if (recordOwner != null && !await recordOwner()) {
+      _memberId = previous;
+      return false;
+    }
+    return true;
   }
 
   @override
@@ -178,6 +238,9 @@ final class FakeLocalOwnerIdentity implements LocalOwnerIdentity {
   Future<ImportOwnerTicket?> verifyForImport({
     required ImportPurpose purpose,
     required String sourcePath,
+    required LocalOwnerInteraction interaction,
+    required bool Function() current,
+    Future<Object?> Function()? databaseScope,
   }) async {
     // 가짜 티켓은 만들지 않는다. 가져오기·복원 시험은 실제
     // `DirectKakaoOwner`(가짜 backend)와 실제 issuer로 돌린다.

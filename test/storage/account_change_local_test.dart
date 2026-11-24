@@ -16,7 +16,8 @@ import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-import '../support/kakao_owner.dart' show FakeDirectKakaoBackend;
+import '../support/kakao_owner.dart';
+
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/community_store.dart';
 import '../support/scope_reader_fake.dart';
@@ -175,15 +176,22 @@ void main() {
     LocalDbService.currentKakaoId = () async {
       if (++reads == 2) {
         kakao = '910002';
-        final probe = File('${dir.path}/probe.db');
-        await probe.writeAsString('probe');
-        await DirectKakaoOwner(
-          backend: FakeDirectKakaoBackend(memberId: 910002),
+        final backend = FakeDirectKakaoBackend(memberId: 910002);
+        final owner = DirectKakaoOwner(
+          backend: backend,
           nativeAppKey: 'test-key',
-        ).verifyForImport(
-          purpose: ImportPurpose.serverImport,
-          sourcePath: probe.path,
         );
+        for (final member in [910002, 910001]) {
+          backend.memberId = member;
+          final candidate = await owner.verify(
+            interaction: acceptTestOwner,
+            current: () => true,
+          ) as LocalOwnerVerified;
+          expect(
+            await owner.accept(candidate, current: () async => true),
+            isTrue,
+          );
+        }
         kakao = '910001';
       }
       return kakao;

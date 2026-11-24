@@ -105,6 +105,14 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                             finally { ownedStaging.removeIf { !PrivateFiles.isStagingActive(it) } }
                             null
                         }
+                        "commitOwnerCredentials" -> {
+                            OwnerCredentialDurability.commit(
+                                app,
+                                call.argument<String>("namespace"),
+                                call.argument<Boolean>("includeOwnerPreferences") == true,
+                            )
+                            null
+                        }
                         "writePrivate" -> { PrivateFiles.write(app, call.argument<String>("path")!!, call.argument<ByteArray>("bytes")!!, call.argument<Boolean>("recoverRawTmp") == true); null }
                         "copyPrivate" -> { PrivateFiles.copy(app, File(call.argument<String>("source")!!), call.argument<String>("path")!!); null }
                         "publish" -> PublicFiles.publish(app, (if (call.argument<Boolean>("databaseOnly") == true) PublicFiles.databaseSource(app, call.argument<String>("path") ?: "") else PublicFiles.source(app, call.argument<String>("path") ?: "")),

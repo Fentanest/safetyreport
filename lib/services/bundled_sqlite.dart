@@ -15,7 +15,6 @@ import 'package:path/path.dart' as p;
 
 import 'file_storage.dart';
 import 'local_db_service.dart' show LocalDbService;
-import 'local_database_exchange.dart';
 import 'orphan_db_recovery.dart';
 
 /// One factory per Flutter engine/isolate. Capture the Android plugin's existing
@@ -63,8 +62,7 @@ class BundledSqlite {
             ),
     );
     DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
-    OrphanDbRecovery.recoverExchange = (family) =>
-        LocalDatabaseExchange.recover(family);
+    OrphanDbRecovery.recoverExchange = LocalDbService.recoverFileExchange;
     OrphanDbRecovery.startupFamilies = () async {
       final dir = await databaseFactory.getDatabasesPath();
       return [
@@ -102,8 +100,7 @@ class BundledSqlite {
     );
     OrphanDbRecovery.configureDarwinCoordinator();
     DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
-    OrphanDbRecovery.recoverExchange = (family) =>
-        LocalDatabaseExchange.recover(family);
+    OrphanDbRecovery.recoverExchange = LocalDbService.recoverFileExchange;
     OrphanDbRecovery.startupFamilies = () async => [
       p.join(oldPath, 'standalone_reports.db'),
       p.join(oldPath, LocalDbService.demoDbFileName),

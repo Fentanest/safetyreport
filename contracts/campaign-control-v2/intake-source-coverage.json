@@ -50,12 +50,13 @@
     {
       "id": "personal.pending",
       "readKey": "personalAccountChangePending",
-      "locator": "personal.sync_meta:official_account_change_pending",
+      "locator": "personal.sync_meta:official_account_change_pending; personal.sync_meta:local_owner_change_commit_v1",
       "readerOwner": "OWNER",
-      "positive": "nonempty supported pending",
-      "neutral": "absent only",
+      "positive": "nonempty official pending or local owner change committed marker, even if its companion journal is missing",
+      "neutral": "both keys absent only",
       "references": [
-        "O:lib/services/local_db_service.dart:552"
+        "O:lib/services/control_bootstrap_inspection.dart:1152",
+        "O:lib/services/local_owner/owner_change.dart:130"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -702,14 +703,15 @@
     {
       "id": "file.exchange",
       "readKey": "exchangeHistory",
-      "locator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts",
+      "locator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*,.owner-change.json/.tmp;owner account-change referenced recovery artifacts",
       "readerOwner": "OWNER",
       "positive": "actual publish/rollback/recovery intent,target/hash/result or orphan original op",
       "neutral": "no artifacts; automatic ordinary pre-upgrade personal backup alone excluded",
       "references": [
         "O:lib/services/local_database_exchange.dart:46",
         "O:lib/services/local_database_exchange.dart:103",
-        "O:lib/services/local_database_exchange.dart:201"
+        "O:lib/services/local_database_exchange.dart:201",
+        "O:lib/services/control_bootstrap_inspection.dart:1519"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -1124,6 +1126,15 @@
       "reason": "personal app functionality occurs without sharing; account-change phase/pending/actual exchange witness are separately required",
       "references": [
         "O:lib/services/local_db_service.dart:549"
+      ]
+    },
+    {
+      "locator": "personal prefs:local_owner_change_revision_v1; protected local keys local_owner_kakao_accepted_v1 and local_owner_kakao_change_v1:<operation>; Android temporary durability probe safetyreport_owner_credential_commit_v1",
+      "reason": "personal owner verification and recovery credentials are not sharing history. The prepared credential is bound to the local owner journal and SQL commit marker, which are read independently. The durability probe contains a disposable random value, removed after its synchronous write. Protected files are excluded from Android transfer by T1; these personal keys are outside the T-c shared reset list",
+      "references": [
+        "O:lib/services/local_owner/direct_kakao_owner.dart:326",
+        "O:lib/services/local_owner/owner_change.dart:144",
+        "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/OwnerCredentialDurability.kt:9"
       ]
     },
     {
@@ -1674,7 +1685,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "c6ed16431168b5ef64f60470d61a2f78e26a82b617bb2cd2c5af398a0a385d87",
+        "sha256": "80d25baceec07985a4587fbbc65259007f633fd24c27d13c9af60ae848b941a9",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],

@@ -3,7 +3,13 @@
 // 206·카카오 SDK를 쓰지 않는다(FakeLocalOwnerIdentity + loginOverride + 주인 대조 주입).
 // 실제 DB 동작은 test/storage/account_owner_test.dart가 맡는다 — 위젯 시험(FakeAsync
 // zone)에서 실제 SQLite I/O가 멈추는 것을 피한다(3X-NEWINSTALL-TEST-HANG과 같은 부류).
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+import '../support/kakao_owner.dart';
+
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -51,6 +57,27 @@ class _MemoryOwner {
       return 'ok';
     }
     return owner == memberId ? 'ok' : 'mismatch';
+  }
+}
+
+class _FailingOwnerCredentialStorage extends FlutterSecureStorage {
+  bool failOwnerWrite = true;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    if (failOwnerWrite && key == 'local_owner_kakao_accepted_v1') {
+      throw StateError('fixture storage failure');
+    }
+    return super.write(key: key, value: value);
   }
 }
 
@@ -131,6 +158,146 @@ void main() {
     expect(db.owner, '12345');
   });
 
+  for (final alreadyAuthorized in [true, false]) {
+    testWidgets(
+      'Talk requires app confirmation, already authorized=$alreadyAuthorized',
+      (tester) async {
+        final backend = FakeDirectKakaoBackend()..nickname = '같은 이름';
+        final authorization = Completer<void>();
+        final owner = DirectKakaoOwner(
+          backend: backend,
+          nativeAppKey: 'test-key',
+        );
+        // Both the immediate return and the longer Kakao authorization return
+        // converge on the same on-device confirmation.
+        backend.beforeLogin = alreadyAuthorized
+            ? null
+            : () => authorization.future;
+        await tester.pumpWidget(app(owner: owner));
+        await _enterLogin(tester);
+        expect(find.text('카카오톡으로 로그인'), findsOneWidget);
+        expect(find.text('카카오계정 직접 입력'), findsOneWidget);
+        await tester.tap(find.text('카카오톡으로 로그인'));
+        if (alreadyAuthorized) {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+        } else {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+        expect(db.owner, isNull);
+        expect(await owner.currentKakaoId(), isNull);
+        if (!alreadyAuthorized) {
+          expect(find.text('이 카카오 계정을 자료 주인으로 사용할까요?'), findsNothing);
+          authorization.complete();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+        expect(find.text('이 카카오 계정을 자료 주인으로 사용할까요?'), findsOneWidget);
+        expect(find.text('같은 이름'), findsOneWidget);
+        expect(db.owner, isNull);
+        expect(await owner.currentKakaoId(), isNull);
+        await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(db.owner, testKakaoId);
+        expect(await owner.currentKakaoId(), testKakaoId);
+      },
+    );
+  }
+
+  testWidgets(
+    'failed protected save cannot stamp a blank DB or block the next choice',
+    (tester) async {
+      final storage = _FailingOwnerCredentialStorage();
+      final backend = FakeDirectKakaoBackend();
+      final owner = DirectKakaoOwner(
+        backend: backend,
+        nativeAppKey: 'test-key',
+        storage: storage,
+      );
+      await tester.pumpWidget(app(owner: owner));
+      await _enterLogin(tester);
+      await tester.tap(find.text('카카오톡으로 로그인'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(db.owner, isNull);
+      expect(await owner.currentKakaoId(), isNull);
+      expect(events, ['login:user:pw1']);
+      expect(find.text('로그인 방법 선택'), findsOneWidget);
+
+      storage.failOwnerWrite = false;
+      backend.memberId++;
+      await _tapRetry(tester);
+      await tester.tap(find.text('카카오계정 직접 입력'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+      await tester.pumpAndSettle();
+      expect(db.owner, '${backend.memberId}');
+      expect(await owner.currentKakaoId(), db.owner);
+    },
+  );
+
+  testWidgets(
+    'direct choice can replace the pending account or go back with zero writes',
+    (tester) async {
+      final backend = FakeDirectKakaoBackend()..talkInstalled = false;
+      final owner = DirectKakaoOwner(
+        backend: backend,
+        nativeAppKey: 'test-key',
+      );
+      await tester.pumpWidget(app(owner: owner));
+      await _enterLogin(tester);
+      expect(find.text('카카오톡으로 로그인'), findsNothing);
+      await tester.tap(find.text('카카오계정 직접 입력'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('앱 회원번호 $testKakaoId'), findsOneWidget);
+      await tester.tap(find.text('다시 선택'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      backend.memberId++;
+      await tester.tap(find.text('카카오계정 직접 입력'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('앱 회원번호 ${backend.memberId}'), findsOneWidget);
+      expect(backend.attempts.map((a) => a.$1), [
+        KakaoLoginMethod.account,
+        KakaoLoginMethod.account,
+      ]);
+      expect(backend.attempts.first.$2 == backend.attempts.last.$2, isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(db.owner, isNull);
+      expect(await owner.currentKakaoId(), isNull);
+    },
+  );
+
+  testWidgets('leaving the confirmation before acceptance leaves no owner', (
+    tester,
+  ) async {
+    final owner = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(),
+      nativeAppKey: 'test-key',
+    );
+    await tester.pumpWidget(app(owner: owner));
+    await _enterLogin(tester);
+    await tester.tap(find.text('카카오톡으로 로그인'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('이 카카오 계정을 자료 주인으로 사용할까요?'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(db.owner, isNull);
+    final restarted = DirectKakaoOwner(nativeAppKey: 'test-key');
+    expect(await restarted.currentKakaoId(), isNull);
+  });
+
   testWidgets('owner cancel stays and retry continues', (tester) async {
     final fake = FakeLocalOwnerIdentity();
     fake.answer(const LocalOwnerCancelled());
@@ -140,6 +307,7 @@ void main() {
     expect(events, ['login:user:pw1']);
     expect(find.textContaining('취소했어요'), findsOneWidget);
     expect(find.byKey(const Key('setupOwnerRetry')), findsOneWidget);
+    expect(find.text('로그인 방법 선택'), findsOneWidget);
 
     fake.answer(const LocalOwnerVerified('12345'));
     await _tapRetry(tester);

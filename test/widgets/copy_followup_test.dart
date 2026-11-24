@@ -80,6 +80,7 @@ void main() {
     await databaseFactory.setDatabasesPath(dir.path);
     store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
     oldRefresh = CommunityUploadHooks.refreshServerCompleted;
   });
 

@@ -6,6 +6,7 @@ import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
 import 'dart:async';
 import 'dart:io' show IOException;
+import 'dart:math' show max;
 import '../cloud_availability.dart' show retryAfter;
 import '../v3/client.dart' show V3Failure;
 import '../ownership/egress_http.dart';
@@ -68,6 +69,25 @@ class CommunityAccountClient {
       return const {};
     }
     return {'X-Client-Version': version, 'X-Client-App': clientApp};
+  }
+
+  Future<CommunityBindingCheck> bindingCheck({
+    required String accessToken,
+    required String datasetKey,
+    String? expectedBindingRevision,
+  }) async {
+    final result = await _post(
+      'binding-check',
+      {
+        'dataset_key': datasetKey,
+        'expected_binding_revision': ?expectedBindingRevision,
+      },
+      accessToken,
+    );
+    return CommunityBindingCheck.parse(
+      result,
+      rechecking: expectedBindingRevision != null,
+    );
   }
 
   Future<CommunityAccountStatus> status({
@@ -425,6 +445,8 @@ class CommunityAccountClient {
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),
         res.headers,
+        bindingRateLimited:
+            route == 'community-account/binding-check' && res.statusCode == 429,
       );
     } on TimeoutException {
       throw const CommunityAccountError(
@@ -449,11 +471,21 @@ class CommunityAccountClient {
   /// 응답 분류는 서버·auth 와 같은 규칙(client-rules §2, [classifyAccountResponse]).
   Map<String, Object?> _decode(
     int statusCode,
-    String body, [
-    Map<String, String> headers = const {},
-  ]) {
+    String body,
+    Map<String, String> headers, {
+    required bool bindingRateLimited,
+  }) {
     final result = classifyAccountResponse(statusCode, body, headers);
     if (result.success) return result.data!;
+    double? headerWait;
+    if (bindingRateLimited) {
+      for (final entry in headers.entries) {
+        if (entry.key.toLowerCase() == 'retry-after') {
+          headerWait = retryAfter(entry.value, DateTime.now());
+          break;
+        }
+      }
+    }
     throw CommunityAccountError(
       code: result.code!,
       message: statusCode == 401 && result.code == 'server_error'
@@ -462,7 +494,9 @@ class CommunityAccountClient {
       httpStatus: statusCode,
       extra: result.extra,
       transient: result.transient,
-      retryAfterSeconds: result.retryAfterSeconds,
+      retryAfterSeconds: headerWait == null
+          ? result.retryAfterSeconds
+          : max(headerWait, result.retryAfterSeconds ?? 0),
     );
   }
 }
@@ -509,6 +543,76 @@ class CommunityAccountError implements Exception {
 
   @override
   String toString() => 'CommunityAccountError($code): $message';
+}
+
+enum CommunityBindingState {
+  mine, unbound, other, accountBoundElsewhere,
+  confirmed, wrongAccount, bindingChanged,
+}
+
+/// Only validated protocol fields are passed to the recovery flow or UI.
+final class CommunityBindingCheck {
+  const CommunityBindingCheck._(
+    this.state, this.raw, {this.maskedNickname, this.maskedEmail}
+  );
+
+  final CommunityBindingState state;
+  final Map<String, Object?> raw;
+  final String? maskedNickname, maskedEmail;
+
+  static final _revision = RegExp(
+    r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+  );
+  static final _nickname = RegExp(r'^(?:[\p{L}\p{N}\p{S}])?\*\*$', unicode: true);
+  static final _email = RegExp(r'^(?:[A-Za-z0-9])?\*\*@\*\*\*$');
+
+  static CommunityBindingCheck parse(
+    Map<String, Object?> body, {required bool rechecking}
+  ) {
+    const invalid = CommunityAccountError(
+      code: 'binding_check_invalid',
+      message: '연결 정보를 확인하지 못했어요. 다시 시도해 주세요.',
+    );
+    if (body['protocol'] is! int || body['protocol'] != 1) throw invalid;
+    final state = switch (body['state']) {
+      'mine' when !rechecking => CommunityBindingState.mine,
+      'unbound' when !rechecking => CommunityBindingState.unbound,
+      'account_bound_elsewhere' when !rechecking => CommunityBindingState.accountBoundElsewhere,
+      'other' when !rechecking => CommunityBindingState.other,
+      'confirmed' when rechecking => CommunityBindingState.confirmed,
+      'wrong_account' when rechecking => CommunityBindingState.wrongAccount,
+      'binding_changed' when rechecking => CommunityBindingState.bindingChanged,
+      _ => throw invalid,
+    };
+    if (state != CommunityBindingState.other) {
+      if (body.length != 2) throw invalid;
+      return CommunityBindingCheck._(state, Map.unmodifiable(body));
+    }
+    final revision = body['binding_revision'];
+    final hint = body['hint'];
+    if (body.length != 4 || revision is! String || !_revision.hasMatch(revision) ||
+        hint is! Map || hint.length != 2 ||
+        !hint.containsKey('nickname_masked') || !hint.containsKey('email_masked')) {
+      throw invalid;
+    }
+    final nickname = hint['nickname_masked'];
+    final email = hint['email_masked'];
+    if ((nickname != null && (nickname is! String || !_nickname.hasMatch(nickname))) ||
+        (email != null && (email is! String || !_email.hasMatch(email)))) {
+      throw invalid;
+    }
+    return CommunityBindingCheck._(
+      state,
+      Map.unmodifiable({
+        'protocol': 1,
+        'state': 'other',
+        'binding_revision': revision,
+        'hint': Map.unmodifiable(hint),
+      }),
+      maskedNickname: nickname as String?,
+      maskedEmail: email as String?,
+    );
+  }
 }
 
 /// status 응답 읽기 전용 보기. 게이트 판정은 [evaluateGate] 가 `toGateInput()` 으로 한다.

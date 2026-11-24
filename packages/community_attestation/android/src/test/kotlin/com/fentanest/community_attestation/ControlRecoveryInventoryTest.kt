@@ -54,6 +54,10 @@ class ControlRecoveryInventoryTest {
             val failed=w.capture(id);assertEquals(id,"unreadable",sources(failed).text(id));assertTrue(failed.intake().getJSONObject("reads").keys().asSequence().any {failed.intake().getJSONObject("reads").text(it)!="absent"})
         }
         val changed=JSONObject(audit.encoded).put("catalogSha256","a".repeat(64));assertThrows(Exception::class.java){NativeRecoveryAudit(changed.toString()).intake()}
+        val previous = JSONObject(audit.encoded).put(
+            "catalogSha256", "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
+        )
+        assertEquals(audit.intake().toString(), NativeRecoveryAudit(previous.toString()).intake().toString())
     }
     @Test fun individualNativeArtifactsAreActuallyReadAcrossEveryCatalogedSource() {
         val ids=listOf("file.control_history","native.creation","native.activation","native.attestation_key","native.sequence_inventory","native.issuance_probe","native.shared_work","native.shared_worklogs","native.current_generation","native.control_valid_row","native.original_control_rows","native.unclassified")

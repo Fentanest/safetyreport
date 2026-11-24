@@ -217,10 +217,10 @@ internal data class NativeRecoveryAudit(val encoded:String) {
         val audit=json();val coverage=controlV2SourceEvidenceRules.getJSONObject("coverage")
         require(audit.keys().asSequence().toSet()==setOf("coverageRevision","catalogSha256","sources"))
         require(audit.number("coverageRevision")==coverage.number("coverageRevision"))
-        // D370 revises OWNER evidence. The original native sources and their
-        // projection are identical for these two exact catalog revisions.
+        // D370 and the 2.7.7 inventory revise OWNER evidence only. The native
+        // sources and projection are identical for these pinned catalogs.
         val hash=audit.text("catalogSha256")
-        require(hash==coverage.text("catalogSha256") || hash==previousOwnerCatalogHash)
+        require(hash==coverage.text("catalogSha256") || hash in previousOwnerCatalogHashes)
         val rules=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation")
         val groups=rules.getJSONObject("byReadKey");val reads=obj()
         val expected=groups.keys().asSequence().flatMap {key ->groups.getJSONArray(key).let {a ->(0 until a.length()).map {a.getString(it)}}.asSequence()}.toSet()
@@ -229,7 +229,10 @@ internal data class NativeRecoveryAudit(val encoded:String) {
         return obj("version" to controlV2Schemas.getJSONObject("nativeIntakeReadSet").getJSONObject("properties").getJSONObject("version").get("const"),"reads" to reads)
     }
     companion object {
-        private const val previousOwnerCatalogHash = "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03"
+        private val previousOwnerCatalogHashes = setOf(
+            "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
+            "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
+        )
         fun fromStatuses(values:Map<String,NativeHistoryRead>):NativeRecoveryAudit {
             val coverage=controlV2SourceEvidenceRules.getJSONObject("coverage")
             return NativeRecoveryAudit(canonical(obj("coverageRevision" to coverage.number("coverageRevision"),"catalogSha256" to coverage.text("catalogSha256"),"sources" to JSONObject().apply {values.forEach {(k,v)->put(k,v.wire)}})))

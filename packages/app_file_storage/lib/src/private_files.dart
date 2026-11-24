@@ -275,6 +275,19 @@ class PrivateFiles {
     }),
   );
 
+  /// Android secure storage schedules its disk writes asynchronously. Wait
+  /// for the encrypted data and its key/config to persist before the owner CAS.
+  static Future<void> commitOwnerCredentials(
+    String? namespace, {
+    bool includeOwnerPreferences = false,
+  }) async {
+    if (!Platform.isAndroid) return;
+    await _channel.invokeMethod<void>('commitOwnerCredentials', {
+      'namespace': namespace,
+      'includeOwnerPreferences': includeOwnerPreferences,
+    });
+  }
+
   static Future<File> writeText(
     File target,
     String text, {

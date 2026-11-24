@@ -23,6 +23,113 @@ String _scopeOwnerFingerprint(String owner) => sha256
     .substring(0, 32);
 bool _nonempty(Object? value) => value is String && value.isNotEmpty;
 
+const _contextScopeColumns = {
+  'dataset_key',
+  'connection_id',
+  'consent_grant_id',
+  'contributor_fingerprint',
+  'writer_epoch',
+  'policy_version',
+  'consent_text_sha256',
+  'source_app',
+  'source_mode',
+  'verified_at',
+};
+const _preSharingGateReasons = {
+  'mode_unselected',
+  'demo_mode',
+  'gate:kakao_required',
+};
+const _contextColumns = {
+  'id',
+  'state',
+  'inactive_reason',
+  ..._contextScopeColumns,
+};
+
+bool _emptyInactiveContext(Map context) =>
+    context['id'] is int &&
+    context['id'] == 1 &&
+    context['state'] == 'inactive' &&
+    context.keys.every(_contextColumns.contains) &&
+    _contextScopeColumns.every((column) => context[column] == null);
+
+bool _unsharedContext(Map context) =>
+    _emptyInactiveContext(context) &&
+    (context['inactive_reason'] == null ||
+        _preSharingGateReasons.contains(context['inactive_reason']) ||
+        context['inactive_reason'] == 'official_account_change');
+
+Map<String, Object?>? _readSharedChangeRecord(String? raw) {
+  if (raw == null) return null;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } on FormatException {
+    throw const AuthFenceWait('shared_change_record_invalid');
+  }
+  if (decoded is! Map ||
+      decoded['v'] is! int ||
+      decoded['v'] != 1 ||
+      !_nonempty(decoded['change_id']) ||
+      !_nonempty(decoded['target_digest']) ||
+      decoded['remote_scopes'] is! List ||
+      (decoded['remote_scopes'] as List).any((s) => s is! Map) ||
+      !_nonempty(decoded['external_stamp']) ||
+      !_nonempty(decoded['fenced_sql_stamp']) ||
+      !const [
+        'not_applicable',
+        'pending',
+        'confirmed',
+      ].contains(decoded['remote_disposition'])) {
+    throw const AuthFenceWait('shared_change_record_invalid');
+  }
+  return Map<String, Object?>.unmodifiable(decoded.cast<String, Object?>());
+}
+
+bool _blankRecordedScope(Map scope) =>
+    scope.containsKey('owner') &&
+    scope['owner'] == null &&
+    scope.containsKey('namespace') &&
+    scope['namespace'] == null &&
+    scope['history'] is List &&
+    (scope['history'] as List).isEmpty;
+
+// The old writer counted the pre-login gate's empty inactive row as sharing.
+// Recognize only that persisted shape and its subsequent local fences. A null
+// context alone gives no evidence of why a pending scope was added.
+bool _legacyUnsharedScopes(List scopes) {
+  if (scopes.isEmpty) return false;
+  for (final (index, value) in scopes.indexed) {
+    final scope = value as Map;
+    final context = scope['context'];
+    // Exact length plus the allowed-key check requires every nullable column.
+    if (scope.length != 4 ||
+        !_blankRecordedScope(scope) ||
+        context is! Map ||
+        context.length != _contextColumns.length ||
+        !_emptyInactiveContext(context)) {
+      return false;
+    }
+    final reason = context['inactive_reason'];
+    if (!_preSharingGateReasons.contains(reason) &&
+        !(index > 0 && reason == 'official_account_change')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _privateOfficialReceipt(Map<String, Object?> record) {
+  if (record.length != 7) return false;
+  final scopes = record['remote_scopes'] as List;
+  return switch (record['remote_disposition']) {
+    'not_applicable' => scopes.isEmpty,
+    'pending' => _legacyUnsharedScopes(scopes),
+    _ => false,
+  };
+}
+
 final class _ExternalScope {
   _ExternalScope(this.session, this.local, this.selection, this.activity);
   final SharedSessionInspection session;
@@ -242,35 +349,12 @@ final class SharedScopeReader {
         throw const AuthFenceWait('shared_scope_inconsistent');
       }
     }
-    Map<String, Object?>? record;
-    final raw = meta[sharedScopeChangeRecordKey];
-    if (raw != null) {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map ||
-          decoded['v'] != 1 ||
-          !_nonempty(decoded['change_id']) ||
-          !_nonempty(decoded['target_digest']) ||
-          decoded['remote_scopes'] is! List ||
-          (decoded['remote_scopes'] as List).any((s) => s is! Map) ||
-          !_nonempty(decoded['external_stamp']) ||
-          !_nonempty(decoded['fenced_sql_stamp']) ||
-          !const [
-            'not_applicable',
-            'pending',
-            'confirmed',
-          ].contains(decoded['remote_disposition'])) {
-        throw const AuthFenceWait('shared_change_record_invalid');
-      }
-      record = Map<String, Object?>.unmodifiable(
-        decoded.cast<String, Object?>(),
-      );
-    }
     return _SqlScope(
       auth,
       preparation,
       context,
       Map.unmodifiable(meta),
-      record,
+      _readSharedChangeRecord(meta[sharedScopeChangeRecordKey]),
     );
   }
 
@@ -341,13 +425,15 @@ final class SharedScopeReader {
                   sql.context?['contributor_fingerprint'],
         )
         .isNotEmpty;
+    final context = sql.context;
+    final record = sql.changeRecord;
     final present =
         auth != null ||
-        sql.context != null ||
+        (context != null && !_unsharedContext(context)) ||
         external.session.hasSession ||
         external.session.bindingPresent ||
         relatedHistory ||
-        sql.changeRecord != null ||
+        (record != null && !_privateOfficialReceipt(record)) ||
         external.activity == SharedOwnedActivity.ordinary;
     if (!present && external.selection.hadValidConsent) {
       return value(SharedScopeKind.unavailable, 'sharing_history_inconsistent');
@@ -356,4 +442,110 @@ final class SharedScopeReader {
       present ? SharedScopeKind.presentStable : SharedScopeKind.provenAbsent,
     );
   }
+}
+
+/// Read the dataset and work generation in the same snapshot that establishes
+/// whether a phone can change its local owner without inheriting shared work.
+Future<({String? dataset, String? incarnation, String? generation})>
+requirePrivateOwnerChangeScope(
+  CommunityStore store,
+  DatabaseExecutor db, {
+  String? ownLease,
+}) async {
+  for (final key in ['sharing_capture_origin_v1', 'revoke_pending']) {
+    if (await store.meta(key, db) != null) {
+      throw const AuthFenceWait('owner_change_shared_history');
+    }
+  }
+  final record = _readSharedChangeRecord(
+    await store.meta(sharedScopeChangeRecordKey, db),
+  );
+  if (record != null && !_privateOfficialReceipt(record)) {
+    throw const AuthFenceWait('owner_change_shared_history');
+  }
+  final collection = await db.query(
+    'meta',
+    columns: ['key'],
+    where: 'key LIKE ?',
+    whereArgs: ['share_full_sync:v1:%'],
+    limit: 1,
+  );
+  if (collection.isNotEmpty) {
+    throw const AuthFenceWait('owner_change_shared_history');
+  }
+  final context = await db.query('context');
+  if (context.length > 1 || context.any((row) => !_emptyInactiveContext(row))) {
+    throw const AuthFenceWait('owner_change_shared_history');
+  }
+  final schema = await db.rawQuery(
+    "SELECT name FROM sqlite_master WHERE type='table'",
+  );
+  final tables = schema.map((row) => row['name']).toSet();
+  if (!tables.containsAll({
+    'meta',
+    'context',
+    'source_journal',
+    'outbox',
+    'server_completed',
+    'schedule_runs',
+    'upload_runs',
+    'leases',
+    'rebuild_jobs',
+  })) {
+    throw const AuthFenceWait('owner_change_unreadable');
+  }
+  if (record?['remote_disposition'] == 'pending' &&
+      tables.contains('auth_authority') &&
+      (await db.query('auth_authority', limit: 1)).isNotEmpty) {
+    throw const AuthFenceWait('owner_change_shared_history');
+  }
+  for (final table in [
+    'source_journal',
+    'outbox',
+    'server_completed',
+    'schedule_runs',
+    'v3_source_cursor',
+    'v3_source_queue',
+    'v3_client_state',
+    'legacy_outbox_handoff',
+    'legacy_outbox_handoff_items',
+    'legacy_outbox_history',
+    'legacy_outbox_disposition',
+    'legacy_outbox_resolution',
+    'auth_transition_preparation',
+  ]) {
+    if (tables.contains(table) &&
+        (await db.query(table, limit: 1)).isNotEmpty) {
+      throw const AuthFenceWait('owner_change_shared_history');
+    }
+  }
+  if ((await db.query(
+        'upload_runs',
+        columns: ['run_id'],
+        where: "result IN ('running','success','partial')",
+        limit: 1,
+      )).isNotEmpty ||
+      (await db.query(
+        'rebuild_jobs',
+        columns: ['run_id'],
+        where: "state NOT IN ('completed','completed_with_gaps','abandoned')",
+        limit: 1,
+      )).isNotEmpty) {
+    throw const AuthFenceWait('owner_change_busy');
+  }
+  final leases = await db.query(
+    'leases',
+    where: 'until > ?',
+    whereArgs: [isoUtc(DateTime.now())],
+  );
+  if (leases.any(
+    (row) => row['name'] != 'personal_sync' || row['owner'] != ownLease,
+  )) {
+    throw const AuthFenceWait('owner_change_busy');
+  }
+  return (
+    dataset: await store.meta('local_dataset_id', db),
+    incarnation: await store.meta('db_incarnation', db),
+    generation: await store.meta('work_generation', db),
+  );
 }

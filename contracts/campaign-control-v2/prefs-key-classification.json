@@ -281,6 +281,16 @@
       ]
     },
     {
+      "key": "local_owner_change_revision_v1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "개인 DB 주인 변경이 보호 자격까지 확정된 전환 번호. 복원·되돌리기 티켓의 범위를 묶으며 공유 이력이나 인증 자격으로 쓰지 않는다. 개인 prefs이므로 D245에 따라 기기 이전 시 유지하고 T3에서 격리·초기화하지 않는다. 신고 지우기·공유 로그아웃·안전신문고 계정 변경으로 되감지 않으며 앱 데이터 전체 삭제 때 지워진다.",
+      "sites": [
+        "lib/services/local_owner/direct_kakao_owner.dart:328@hotfix/2.7.7-kakao-link",
+        "lib/services/local_owner/owner_change.dart:897@hotfix/2.7.7-kakao-link"
+      ]
+    },
+    {
       "key": "local_owner_kakao_member_id_v1",
       "match": "exact",
       "class": "personal",
@@ -990,6 +1000,22 @@
   ],
   "unresolvedSites": [
     {
+      "site": "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/OwnerCredentialDurability.kt|getSharedPreferences|name",
+      "class": "secure_storage",
+      "carries": [
+        "file:FlutterSecureStorage",
+        "file:FlutterSecureKeyStorage",
+        "file:FlutterSecureStorageConfiguration:FlutterSecureStorage",
+        "file:staging",
+        "file:FlutterSecureKeyStorage:staging",
+        "file:FlutterSecureStorageConfiguration:staging"
+      ],
+      "reason": "보호 저장소 11.2.0의 현재 저장 공간(null 또는 staging)에 속한 암호문·감싼 키·암호 설정 파일만 연다. 앞선 저장의 내구성을 확인하고자 각 파일에 일회용 safetyreport_owner_credential_commit_v1 값을 동기 커밋한 뒤 같은 방식으로 지운다. 보안 파일은 T1에서 파일째 제외하며 T-c는 공유 키만 처리한다. FlutterSharedPreferences는 별도 호출로 열고 키별로 분류한다.",
+      "sites": [
+        "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/OwnerCredentialDurability.kt:21@hotfix/2.7.7-kakao-link"
+      ]
+    },
+    {
       "site": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt|getSharedPreferences|name",
       "class": "secure_storage",
       "carries": [
@@ -1489,10 +1515,11 @@
     {
       "file": "FlutterSharedPreferences",
       "class": null,
-      "reason": "키 단위 분류(flutterKeys)",
+      "reason": "키 단위 분류(flutterKeys). 주인 변경 후 내구성 확인은 일회용 safetyreport_owner_credential_commit_v1 값을 동기 커밋하고 바로 지우며, 다른 키를 읽거나 삭제하지 않는다. 중단 시 남은 일회용 값은 공유 흔적이나 자격으로 쓰지 않는다.",
       "sites": [
         "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:145@30ad44d6",
-        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:379@30ad44d6"
+        "android/app/src/main/kotlin/com/fentanest/mysafetyreport/MainActivity.kt:379@30ad44d6",
+        "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/OwnerCredentialDurability.kt:24@hotfix/2.7.7-kakao-link"
       ]
     },
     {

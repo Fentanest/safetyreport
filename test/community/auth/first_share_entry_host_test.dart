@@ -23,20 +23,20 @@ import 'package:safetyreport/community/upload/share_full_sync_job.dart';
 import 'package:safetyreport/community/upload/persistent_share_upload_service.dart';
 import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
-import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:safetyreport/widgets/report_map_overlays.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../support/auth_product_host_fixture.dart';
+import '../../support/kakao_owner.dart';
 import '../fake_account.dart';
 
 const _user = '88777777-7777-4777-8777-777777777777';
 const _member = '12345';
-const _callbackCode = '0b6b2b1e-6f1c-4b8e-9d56-1d5e2f3a4b5c';
-const _retryCode = '1176db42-6070-43cf-b520-90dd8545441f';
 const _consentKey = Key('sharingSetupConsent');
 const _existingKey = Key('sharingRecoveryConfirm');
 
@@ -57,7 +57,10 @@ void main() {
   late int candidateLogouts, proofCalls, candidateStatusCalls;
   late bool connectedBeforeConfirmation;
   late bool hasPriorConsent, confirmedInUi, revokedOnConfirmation;
-  late String dbOwner;
+  late String exchangeMember;
+  late DirectKakaoOwner localOwner;
+  late FakeDirectKakaoBackend directBackend;
+  late int exchanges;
   Object? starterError;
   const storage = FlutterSecureStorage();
 
@@ -76,7 +79,8 @@ void main() {
     channelCalls = 0;
     connectedBeforeConfirmation = false;
     hasPriorConsent = false;
-    dbOwner = _member;
+    exchangeMember = _member;
+    exchanges = 0;
     confirmedInUi = false;
     revokedOnConfirmation = false;
     starterError = null;
@@ -91,13 +95,26 @@ void main() {
     );
     host = await hosts.take();
     host.beforeCall = (_, _) => channelCalls++;
+    final configuredOwner = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(memberId: int.parse(_member)),
+      nativeAppKey: 'test-key',
+    );
+    final verified = await configuredOwner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    ) as LocalOwnerVerified;
+    expect(await configuredOwner.accept(verified, current: () async => true), true);
+    directBackend = FakeDirectKakaoBackend();
+    localOwner = DirectKakaoOwner(backend: directBackend, nativeAppKey: 'test-key');
     auth = CommunityAuthService(
       config: testAuthConfig(),
       storage: storage,
-      launcher: (_) async => true,
+      launcher: (_) async => fail('unexpected second login browser'),
       client: MockClient((request) async {
         switch (request.url.path) {
           case '/auth/v1/token':
+            expect(request.url.queryParameters['grant_type'], 'id_token');
+            exchanges++;
             return http.Response(
               jsonEncode({
                 'access_token': 'test-token',
@@ -114,8 +131,11 @@ void main() {
                 'identities': [
                   {
                     'provider': 'kakao',
-                    'id': _member,
-                    'identity_data': {'provider_id': _member, 'sub': _member},
+                    'id': exchangeMember,
+                    'identity_data': {
+                      'provider_id': exchangeMember,
+                      'sub': exchangeMember,
+                    },
                   },
                 ],
               }),
@@ -239,7 +259,8 @@ void main() {
               gate: gate,
               auth: auth,
               store: store,
-              dbOwner: () async => dbOwner,
+              dbOwner: () async => _member,
+              localOwner: localOwner,
               officialUsername: 'official',
               proofBuilder: (_) async {
                 proofCalls++;
@@ -321,28 +342,18 @@ void main() {
     }
   }
 
-  Future<void> returnFromBrowser(
-    WidgetTester tester, {
-    String code = _callbackCode,
-  }) async {
+  Future<void> openAndPrepare(WidgetTester tester) async {
+    final previousExchanges = exchanges;
     await tester.tap(find.byKey(const Key('map-share-setup-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('sharingSetupLogin')));
-    await until(
-      tester,
-      () => auth.state.value.phase == CommunityAccountPhase.awaitingBrowser,
-    );
-    expect(auth.state.value.phase, CommunityAccountPhase.awaitingBrowser);
-    final outcome = await tester.runAsync(
-      () => auth.handleCallbackLink(
-        '${CommunityAuthConfig.redirectUri}?code=$code',
-      ),
-    );
-    expect(outcome, CommunityLinkOutcome.confirmRequired);
+    await until(tester, () => exchanges == previousExchanges + 1);
+    expect(exchanges, previousExchanges + 1);
+    expect(directBackend.attempts.length, 0);
   }
 
-  Future<void> login(WidgetTester tester, {String code = _callbackCode}) async {
-    await returnFromBrowser(tester, code: code);
+  Future<void> login(WidgetTester tester) async {
+    await openAndPrepare(tester);
     final key = hasPriorConsent ? _existingKey : _consentKey;
     await until(tester, () => find.byKey(key).evaluate().isNotEmpty);
     await tester.pumpAndSettle();
@@ -417,9 +428,9 @@ void main() {
         }
         confirmedInUi = true;
         final consent = tester.widget<FilledButton>(find.byKey(button));
-        await tester.runAsync(() async {
-          consent.onPressed!();
-        });
+        // Keep the host-backed consent action in the real async zone until
+        // the authenticated transition and writer check actually finish.
+        await tester.runAsync(consent.onPressed! as Future<void> Function());
         // The collector can report before the fixture's post-start DB read.
         await until(
           tester,
@@ -441,7 +452,7 @@ void main() {
         expect(auth.state.value.phase, CommunityAccountPhase.connected);
         expect(await sharing.isSharingSelected(), true);
         expect(channelCalls, greaterThan(0));
-        expect(server.count('/connections'), 1);
+        expect(server.count('/connections'), 1, reason: 'gate: ${gate.state.state}');
         expect(
           started,
           hasLength(1),
@@ -530,7 +541,7 @@ void main() {
       await tester.pumpAndSettle();
       await waitUntilSignedOut(tester, 1);
 
-      await login(tester, code: _retryCode);
+      await login(tester);
       expect(auth.state.value.candidate, isNot(same(first)));
       expect(await sharing.isSharingSelected(), isFalse);
       expect(await storage.read(key: CommunityAuthService.sessionKey), isNull);
@@ -550,16 +561,20 @@ void main() {
   testWidgets(
     'owner mismatch closes the owned candidate without a global prompt',
     (tester) async {
-      dbOwner = 'different-member';
+      exchangeMember = '54321';
       await tester.pumpWidget(app());
-      await returnFromBrowser(tester);
-      final warning = find.textContaining('주인과 달라요');
+      await openAndPrepare(tester);
+      final warning = find.text('지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.');
+
       await until(tester, () => warning.evaluate().isNotEmpty);
       await waitUntilSignedOut(tester, 1);
       expect(warning, findsOneWidget);
       expect(find.byType(CommunityConfirmDialog), findsNothing);
       expect(tester.takeException(), isNull);
       expect(server.count('/status'), 0);
+      expect(server.count('/binding-check'), 0);
+      expect(server.count('/consent'), 0);
+      expect(server.count('/connections'), 0);
       expect(await storage.read(key: CommunityAuthService.sessionKey), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

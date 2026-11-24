@@ -1,6 +1,6 @@
 // A missing Kakao native app key is a build/app setting error, not something a
 // retry fixes: the setup screen must say so plainly and record an app-setting
-// diagnostic. Other owner failures keep their retry wording and no diagnostic.
+// diagnostic. Other owner failures show an appropriate retry action and no diagnostic.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -28,13 +28,16 @@ void main() {
     );
   });
 
-  test('retryable failures keep their wording and are not app-setting errors', () {
-    for (final kind in [
-      LocalOwnerFailureKind.network,
-      LocalOwnerFailureKind.unavailable,
-      LocalOwnerFailureKind.unknown,
+  test('retryable failures distinguish login retry and a changed owner scope', () {
+    for (final (kind, retry) in [
+      (LocalOwnerFailureKind.network, '다시 눌러 주세요'),
+      (LocalOwnerFailureKind.unavailable, '다시 눌러 주세요'),
+      (LocalOwnerFailureKind.unknown, '다시 로그인해 주세요'),
+      (LocalOwnerFailureKind.scopeChanged, '다시 확인해 주세요'),
     ]) {
-      expect(reportOwnerFailure(kind), contains('다시 눌러 주세요'), reason: '$kind');
+      final message = reportOwnerFailure(kind);
+      expect(message, contains(retry), reason: '$kind');
+      expect(message, isNot(contains('앱 설정 오류')), reason: '$kind');
     }
     expect(diags, isEmpty);
   });

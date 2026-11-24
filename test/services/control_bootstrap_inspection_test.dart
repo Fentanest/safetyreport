@@ -375,6 +375,29 @@ void main() {
     expect(found.personalRestart.state, BootstrapItemState.absent);
   });
 
+  test('주인 변경 커밋 표식은 저널 없이도 미완료로 읽는다', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _SupportPaths('${dir.path}/support');
+    addTearDown(() => PathProviderPlatform.instance = previous);
+    final personal = await LocalDbService.db;
+    await personal.insert('sync_meta', {
+      'key': LocalDbService.localOwnerChangeCommitKey,
+      'value': '12345678-1234-4234-8234-123456789abc',
+    });
+    await LocalDbService.closeDb();
+    final found = await inspectControlBootstrapSources(
+      communityPath: path,
+      scopeRoot: scopeRootPath,
+    );
+    expect(found.fileExchange.state, BootstrapItemState.absent);
+    expect(found.personalPending.state, BootstrapItemState.present);
+    expect(found.personalPending.value, {
+      'official': 'absent',
+      'owner': 'present',
+    });
+  });
+
   test('개인 restart는 true만 positive다', () async {
     Future<BootstrapItemState> readRestart(String? value) async {
       final path = await seedCommunity(auth: false, contextActive: false);
