@@ -130,7 +130,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             files.exchange == RecoveryIntakeReadStatus.unreadable ||
             files.pendingExchange ||
             !isLegacyKakaoMember(member) ||
-            values.containsKey(AppPrefsKeys.communityPendingLogin)) {
+            CommunityAuthService.pendingLoginBlocksLegacyAdoption(
+              values[AppPrefsKeys.communityPendingLogin],
+            )) {
           sameAndroidOwner = false;
         } else {
           final directMember = direct?.member ?? prefsDirect;

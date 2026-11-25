@@ -2484,9 +2484,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
   // ── 저장소 ────────────────────────────────────────────────
 
-  bool _isPendingExpired(_PendingLogin p) {
-    final age = _now().difference(p.startedAt);
-    return age.isNegative || age > pendingLoginTtl;
+  bool _isPendingExpired(_PendingLogin p) => p.isExpiredAt(_now());
+
+  /// Classifies a pending login from the intake's read-only storage snapshot.
+  static bool pendingLoginBlocksLegacyAdoption(String? raw) {
+    if (raw == null) return false;
+    final pending = _PendingLogin.decode(raw, strict: true);
+    return pending == null ||
+        (!pending.legacySharing && !pending.isExpiredAt(DateTime.now()));
   }
 
   Future<_PendingLogin?> _readPending() async {
@@ -2648,18 +2653,33 @@ class _PendingLogin {
     'started_at': startedAt.millisecondsSinceEpoch,
   });
 
-  static _PendingLogin? decode(String raw) {
+  bool isExpiredAt(DateTime now) {
+    final age = now.difference(startedAt);
+    return age.isNegative || age > CommunityAuthService.pendingLoginTtl;
+  }
+
+  static _PendingLogin? decode(String raw, {bool strict = false}) {
     try {
       final j = jsonDecode(raw) as Map<String, dynamic>;
       final verifier = j['verifier'] as String? ?? '';
       if (verifier.length < 43) return null;
+      final attemptId = j['attempt_id'] as String? ?? '';
+      final startedAt = j['started_at'] as num;
+      if (strict &&
+          (j['v'] is! int ||
+              j['v'] != 1 ||
+              attemptId.trim().isEmpty ||
+              !RegExp(r'^[A-Za-z0-9._~-]{43,128}$').hasMatch(verifier) ||
+              startedAt is! int ||
+              startedAt <= 0 ||
+              (j.containsKey('sharing_setup') && j['sharing_setup'] is! bool))) {
+        return null;
+      }
       return _PendingLogin(
-        attemptId: j['attempt_id'] as String? ?? '',
+        attemptId: attemptId,
         verifier: verifier,
         legacySharing: j['sharing_setup'] == true,
-        startedAt: DateTime.fromMillisecondsSinceEpoch(
-          (j['started_at'] as num).toInt(),
-        ),
+        startedAt: DateTime.fromMillisecondsSinceEpoch(startedAt.toInt()),
       );
     } catch (_) {
       return null;

@@ -253,6 +253,8 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
       'project_namespace',
       'dataset_key',
       'contributor_fingerprint',
+      'connection_id IS NOT NULL AS has_connection',
+      'consent_grant_id IS NOT NULL AS has_grant',
     ],
   );
   final unclassified = <Map<String, Object?>>[];
@@ -260,15 +262,19 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
     final id = scope['local_dataset_id'];
     if (id is String && rotated.contains(id)) continue;
     final current = local != null && id == local;
+    final attributed = scope['contributor_fingerprint'] != null;
+    // A local capture made without an active context can still constrain the
+    // current dataset and project. It carries no positive owner evidence.
     if (requirePositive &&
         (!current ||
             scope['project_namespace'] == null ||
-            scope['contributor_fingerprint'] == null ||
-            scope['dataset_key'] == null)) {
+            (attributed
+                ? scope['dataset_key'] == null
+                : scope['has_connection'] != 0 || scope['has_grant'] != 0))) {
       throw const FormatException('legacy_scope_unclassified');
     }
     if (current) {
-      check(scope, current: true, canProve: true);
+      check(scope, current: true, canProve: attributed);
     } else {
       unclassified.add(scope);
     }

@@ -424,6 +424,53 @@ void main() {
     'fallback D370 adopts the stored scope and the product producer binds the old login once',
     () async {
       final (store, saved) = await prepareFallback();
+      final local = await store.localDatasetId();
+      final dataset = datasetKeyForOfficialId('fixture_account');
+      const secure = FlutterSecureStorage();
+      await secure.write(
+        key: AppPrefsKeys.communityPendingLogin,
+        value: jsonEncode({
+          'v': 1,
+          'attempt_id': 'retired-sharing-attempt',
+          'verifier': 'a' * 43,
+          'started_at': DateTime.now().millisecondsSinceEpoch,
+          'sharing_setup': true,
+        }),
+      );
+      // Simulate the same local dataset spanning both an attributed capture
+      // and 239's local-only syncs after writer context was deactivated.
+      await store.db.update('context', {'state': 'inactive'});
+      for (final (revision, datasetKey, attributed) in [
+        (1, dataset, true),
+        (2, dataset, false),
+        (3, null, false),
+      ]) {
+        await store.db.insert('source_journal', {
+          'event_id': 'fixture-event-$revision',
+          'project_namespace': projectNamespace(legacyConfig!.supabaseUrl),
+          'local_dataset_id': local,
+          'dataset_key': datasetKey,
+          'source_report_id': 'fixture-report-$revision',
+          'source_revision': revision,
+          'event_type': 'completed_observation',
+          'captured_at': '2026-11-01T00:00:00.000Z',
+          'capture_trigger': 'realtime',
+          'schema_version': 1,
+          'parser_version': 'old-parser',
+          'payload_json': '{}',
+          'payload_sha256': 'fixture',
+          'eligible': 1,
+          'personal_save_state': 'saved',
+          if (attributed) ...{
+            'contributor_fingerprint': normalContributor(saved['user_id'] as String),
+            'connection_id': 'fixture-connection',
+            'writer_epoch': 1,
+            'consent_grant_id': 'fixture-grant',
+          } else
+            'blocked_reason': 'no_active_context',
+        });
+      }
+
       await expectBoundToRecord(store, 'legacy_never_bound_incarnation_D246');
       final adopted = (await record(store))!;
       expect(CreationScopeRecord.legacyOwnerDigest(adopted), isNotNull);
@@ -480,6 +527,7 @@ void main() {
           });
       await auth.load();
       expect(gate.refreshes, [true]);
+      expect(await secure.read(key: AppPrefsKeys.communityPendingLogin), isNull);
       final tag = (await fence.readAuthority())?.loginInstance;
       expect(tag, isNotNull);
       expect((await fence.readAuthority())?.generation, 1);
@@ -500,9 +548,14 @@ void main() {
   );
 
   for (final phase in ['PREPARED', 'SQL_PREPARED']) {
-    for (final replacePersonal in [false, true]) {
+    for (final (replacePersonal, missingReceipt) in [
+      (false, false),
+      (true, false),
+      if (phase == 'SQL_PREPARED') (false, true),
+    ]) {
       test(
-        'open and guarded publication after receipt at $phase, replaced=$replacePersonal',
+        'open and guarded publication after receipt at $phase, replaced=$replacePersonal'
+        '${missingReceipt ? ', receipt missing' : ''}',
         () async {
           final (store, _) = await prepareFallback();
           host.beforeCall = (method, args) {
@@ -552,14 +605,22 @@ void main() {
             path: path,
             scopeRoot: scope,
           );
+          if (missingReceipt) {
+            await reopened.db.delete('meta', where: "key='creation_receipt'");
+          }
           var approvals = 0;
           host.beforeCall = (method, args) {
             if (method == 'recoverControl' && args['sourceEvidence'] is Map) {
               approvals++;
             }
           };
-          if (replacePersonal) {
-            await expectLater(productRun(reopened), throwsA(anything));
+          if (missingReceipt || replacePersonal) {
+            await expectLater(
+              productRun(reopened),
+              throwsA(isA<CreationActivationRefused>().having(
+                (error) => error.reason, 'reason', 'creation_binding_mismatch',
+              )),
+            );
             expect(approvals, 0);
             expect((await record(reopened))?['phase'], phase);
           } else {

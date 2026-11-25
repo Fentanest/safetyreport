@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -69,7 +70,7 @@ void main() {
       'CREATE TABLE context (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL, contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT, consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT, verified_at TEXT, inactive_reason TEXT)',
     );
     for (final t in [
-      'source_journal (event_id TEXT PRIMARY KEY, local_dataset_id TEXT, project_namespace TEXT, dataset_key TEXT, contributor_fingerprint TEXT)',
+      'source_journal (event_id TEXT PRIMARY KEY, local_dataset_id TEXT, project_namespace TEXT, dataset_key TEXT, contributor_fingerprint TEXT, connection_id TEXT, consent_grant_id TEXT, blocked_reason TEXT)',
       'outbox (event_id TEXT PRIMARY KEY)',
       'report_latest (a TEXT)',
       'report_latest_staging (a TEXT)',
@@ -182,6 +183,143 @@ void main() {
       accountRecoveryRoot: recoveryRoot,
       authConfig: config,
     ).read(path);
+
+    Future<void> unattributedJournal(
+      String path, {
+      String? datasetKey,
+      String? fingerprint,
+      String? connection,
+      String? grant,
+    }) async {
+      final db = await databaseFactory.openDatabase(path);
+      try {
+        await db.insert('source_journal', {
+          'event_id': newUuidV4(),
+          'local_dataset_id': local,
+          'project_namespace': projectNamespace(issuer),
+          'dataset_key': datasetKey,
+          'contributor_fingerprint': fingerprint,
+          'connection_id': connection,
+          'consent_grant_id': grant,
+          'blocked_reason': 'no_active_context',
+        });
+      } finally {
+        await db.close();
+      }
+    }
+
+    Future<LegacyOwnerScope> scope(String path) async {
+      final db = await databaseFactory.openDatabase(path);
+      try {
+        return await readLegacyOwnerScope(
+          db,
+          login: LegacyOwnerLogin.read(session(), config)!,
+          dataset: dataset,
+          requirePositive: true,
+          bindLegacyLogin: false,
+        );
+      } finally {
+        await db.close();
+      }
+    }
+
+    Matcher refusesScope(String reason) =>
+        throwsA(isA<FormatException>().having((e) => e.message, 'reason', reason));
+
+    test('unattributed journal rows coexist with an attributed current row', () async {
+      final path = await original();
+      await journal(path);
+      await unattributedJournal(path, datasetKey: dataset);
+      await unattributedJournal(path);
+      FlutterSecureStorage.setMockInitialValues({
+        AppPrefsKeys.communitySession: session(),
+      });
+
+      expect((await scope(path)).positive, isTrue);
+      expect((await android(path)).sameAndroidOwner, isTrue);
+    });
+
+    test('unattributed journal rows alone do not prove the owner', () async {
+      final path = await original();
+      await unattributedJournal(path, datasetKey: dataset);
+      await unattributedJournal(path);
+
+      await expectLater(scope(path), refusesScope('legacy_scope_no_current_match'));
+    });
+
+    test('an unattributed row with another dataset contradicts current scope', () async {
+      final path = await original();
+      await journal(path);
+      await unattributedJournal(
+        path,
+        datasetKey: datasetKeyForOfficialId('fixture_other'),
+      );
+
+      await expectLater(scope(path), refusesScope('legacy_scope_conflict'));
+    });
+
+    test('partially attributed rows still fail scope classification', () async {
+      final path = await original();
+      await journal(path);
+      for (final row in [
+        {'datasetKey': dataset, 'connection': 'connection'},
+        {'datasetKey': dataset, 'grant': 'grant'},
+        {'fingerprint': normalContributor(owner)},
+      ]) {
+        await unattributedJournal(
+          path,
+          datasetKey: row['datasetKey'],
+          fingerprint: row['fingerprint'],
+          connection: row['connection'],
+          grant: row['grant'],
+        );
+        await expectLater(scope(path), refusesScope('legacy_scope_unclassified'));
+        final db = await databaseFactory.openDatabase(path);
+        await db.delete('source_journal', where: "blocked_reason='no_active_context'");
+        await db.close();
+      }
+    });
+
+    for (final direct in [false, true]) {
+      test('only live or malformed pending logins block ${direct ? 'direct' : 'fallback'} intake', () async {
+        final path = await original();
+        await journal(path);
+        if (direct) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, member);
+        }
+        final now = DateTime.now();
+        final live = <String, Object?>{
+          'v': 1,
+          'attempt_id': 'fixture-attempt',
+          'verifier': 'a' * 43,
+          'started_at': now.millisecondsSinceEpoch,
+        };
+        final expired = {
+          ...live,
+          'started_at': now.subtract(const Duration(minutes: 11)).millisecondsSinceEpoch,
+        };
+        for (final (pending, accepts) in [
+          (jsonEncode(live), false),
+          ('{broken', false),
+          ('', false),
+          (jsonEncode({...expired, 'sharing_setup': 'true'}), false),
+          (jsonEncode({...expired, 'attempt_id': ''}), false),
+          (jsonEncode(expired), true),
+          (jsonEncode({...live, 'sharing_setup': true}), true),
+        ]) {
+          FlutterSecureStorage.setMockInitialValues({
+            if (!direct) AppPrefsKeys.communitySession: session(),
+            AppPrefsKeys.communityPendingLogin: pending,
+          });
+          expect((await android(path)).sameAndroidOwner, accepts);
+          expect(
+            await const FlutterSecureStorage().read(key: AppPrefsKeys.communityPendingLogin),
+            pending,
+          );
+        }
+      });
+    }
 
     test(
       'the direct member needs no session and the read leaves both DBs intact',

@@ -372,6 +372,9 @@ final class FileLegacyAdoptionRecorder
               whereArgs: ['creation_receipt'],
             );
             if (rows.isEmpty && record.phase == 'PREPARED') return;
+            if (rows.length != 1) {
+              throw const CreationActivationRefused('creation_binding_mismatch');
+            }
             final raw = rows.single['value'];
             final receipt = raw is String
                 ? CommunityCreationReceipt.parse(raw)
@@ -387,13 +390,13 @@ final class FileLegacyAdoptionRecorder
                 receipt.dbUuid != record.dbUuid ||
                 receipt.logicalStore != canonical ||
                 receipt.creator != 'legacy-adoption' ||
-              receipt.phase != 'PREPARED' ||
+                receipt.phase != 'PREPARED' ||
                 receipt.operation != record.origin ||
                 receipt.installationId != record.installationId ||
                 record.installationId == null ||
                 await _readInstall() != record.installationId ||
                 incarnation.length != 1 ||
-              incarnation.single['value'] != record.dbUuid) {
+                incarnation.single['value'] != record.dbUuid) {
               throw const CreationActivationRefused(
                 'creation_binding_mismatch',
               );
