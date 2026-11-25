@@ -587,6 +587,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get canBrowse =>
       !UpdateRequirement.isLocked &&
       ClientNotice.current.value?['level'] != 'required' &&
+      !(appMode == 'standalone' &&
+          switch (_personalStatus) {
+            PersonalAccessStatus.accountChangePending ||
+            PersonalAccessStatus.ownerQuarantined ||
+            PersonalAccessStatus.ownerEmpty => true,
+            _ => false,
+          }) &&
       (canEnter ||
           _personalAllowed ||
           // Client(퇴역 모드): PC 자료는 서버 게이트+유예로만 본다. 기존 동작 유지.
@@ -1841,7 +1848,24 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       );
     }
     try {
-      final status = await _client().status(accessToken: token);
+      final client = _client();
+      CommunityAccountStatus status;
+      try {
+        status = await client.status(accessToken: token);
+      } on CommunityAccountError catch (e) {
+        if (!e.isAuth) rethrow;
+        _assertCurrent(generation, mode);
+        final renewed = await _auth.getAccessTokenResult(rejected: token);
+        final next = renewed.accessToken;
+        if (renewed.status != CommunityTokenStatus.ok ||
+            next == null ||
+            next.isEmpty ||
+            next == token) {
+          rethrow;
+        }
+        _assertCurrent(generation, mode);
+        status = await client.status(accessToken: next);
+      }
       _assertCurrent(generation, mode);
       if (status.hasOfficialAccount && !status.officialAccountValid) {
         throw const CommunityAccountError(

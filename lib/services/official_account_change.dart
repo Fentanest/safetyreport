@@ -17,6 +17,7 @@ class _OfficialAccountChange {
 
     /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
+    CommunityAccountError? retiredSessionError,
   }) async {
     if (targetUsername.trim().isEmpty) {
       throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
@@ -60,6 +61,10 @@ class _OfficialAccountChange {
     // 공유 중(정상 세션·일치 identity·stable authority)만 원격·설치 경로를 쓴다.
     // 나머지는 로컬 revocation 뒤 개인 변경이다. 206 요청 0.
     final sharedMode = gateAssessment.authenticatedScopeMatches;
+    if (retiredSessionError != null &&
+        (sharedMode || !_sharingSessionRetired(auth))) {
+      throw retiredSessionError;
+    }
     if (sharedMode) {
       // Retry a failed startup installation before admission/native protection.
       // Installation must not wait for its own account-change unit to drain.
@@ -192,9 +197,33 @@ class _OfficialAccountChange {
 
     // 원격 binding 변경은 공유가 켜져 있을 때의 별도 의무다.
     // 로컬 revocation 경로는 서버에 묻지 않고 끝까지 간다.
-    final remote = sharedMode
-        ? (await remoteResetRequired?.call() ?? false)
-        : false;
+    bool remote = false;
+    if (sharedMode) {
+      try {
+        remote = await remoteResetRequired?.call() ?? false;
+      } on CommunityAccountError catch (e) {
+        if (!e.isAuth || !_sharingSessionRetired(auth)) rethrow;
+        // No admission or effects yet. Re-read the local and shared evidence
+        // so the account change enters the normal D213 revocation path.
+        checkMemoryScope?.call();
+        if (await LocalDbService.getDbPath() != path ||
+            await LocalDbService.assessLocalOwner() != snapshot) {
+          throw const AccountChangeFailure('identity_changed');
+        }
+        return run(
+          resetRequired: resetRequired,
+          targetUsername: targetUsername,
+          allowCompletedRecovery: allowCompletedRecovery,
+          requestRestart: requestRestart,
+          confirmReset: confirmReset,
+          checkMemoryScope: checkMemoryScope,
+          releaseBinding: releaseBinding,
+          scopeReader: readerFactory,
+          scopeRoot: scopeRoot,
+          retiredSessionError: e,
+        );
+      }
+    }
     await refresh();
     if (initialPhase != null &&
         ExportStorageAccess.isAndroid &&
@@ -723,6 +752,12 @@ class _OfficialAccountChange {
     } finally {
       await recoveryAttempt?.close();
     }
+  }
+
+  static bool _sharingSessionRetired(CommunityAuthService auth) {
+    final phase = auth.state.value.phase;
+    return phase == CommunityAccountPhase.reauthRequired ||
+        phase == CommunityAccountPhase.disconnected;
   }
 
   /// 공유 모드에서는 기존 officialScope로 효과를 실행한다. 로컬 revocation

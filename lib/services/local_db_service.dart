@@ -3,6 +3,8 @@ import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_assessment.dart';
 import '../community/campaign/control/ownership.dart' show OwnershipBroker;
 import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
+import '../community/gate/community_account_client.dart'
+    show CommunityAccountError;
 import 'app_storage_scope.dart';
 import 'official_session.dart';
 import 'standalone_auth_service.dart';

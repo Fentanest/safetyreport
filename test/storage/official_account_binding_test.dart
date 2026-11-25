@@ -17,6 +17,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
 import '../support/scope_reader_fake.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
@@ -86,6 +87,47 @@ void main() {
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
   });
+
+  for (final sameAccount in [true, false]) {
+    test(
+      sameAccount
+          ? 'failed preparation preserves the configured account session'
+          : 'failed preparation clears another account session',
+      () async {
+        final username = sameAccount ? 'account-a' : 'account-b';
+        final provider = ReportProvider();
+        await provider.init();
+        addTearDown(provider.dispose);
+        final session = OfficialSession(
+          token: 'fixture-token',
+          username: username,
+          epoch: '',
+          cookies: const {'JSESSIONID': 'fixture'},
+        );
+        const storage = FlutterSecureStorage();
+        await storage.write(
+          key: StandaloneAuthService.sessionStorageKey,
+          value: session.encode(),
+        );
+        LocalDbService.currentKakaoId = () async => null;
+        await expectLater(
+          provider.prepareStandaloneAccount(username),
+          throwsA(isA<ForeignDatabaseException>()),
+        );
+        if (username == 'account-a') {
+          expect(
+            (await StandaloneAuthService.storedSession())?.username,
+            username,
+          );
+        } else {
+          expect(
+            await storage.read(key: StandaloneAuthService.sessionStorageKey),
+            isNull,
+          );
+        }
+      },
+    );
+  }
 
   Future<List<String>> ids() async => [
     for (final row in await (await LocalDbService.db).query('reports'))

@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
@@ -29,6 +30,9 @@ import '../services/permission_service.dart';
 import '../services/server_connection_service.dart';
 import '../services/server_contract.dart';
 import '../services/standalone_auth_service.dart';
+import '../services/community_auth_service.dart';
+import '../community/gate/community_account_client.dart';
+import 'sharing_setup_screen.dart';
 import '../services/review_prompt_service.dart';
 import '../services/support_links.dart';
 import '../services/support_device_info.dart';
@@ -69,6 +73,13 @@ class SettingsScreen extends StatefulWidget {
   /// (저장해 둔 번호로 대신하지 않는다). OWNER 갈래의 인자가 나오면 그 결과를
   /// 넘긴다. 시험에서는 가짜를 넣는다.
   final LocalOwnerIdentity? localOwnerIdentity;
+
+  @visibleForTesting
+  static Future<String> Function(String username, String password)?
+  standaloneLoginOverride;
+
+  @visibleForTesting
+  static Future<String> Function(String memberId)? ownerCheckOverride;
 
   const SettingsScreen({
     super.key,
@@ -458,6 +469,119 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  LocalOwnerIdentity get _ownerIdentity =>
+      widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
+
+  Future<String?> _readCurrentLocalOwner() async {
+    try {
+      return await _ownerIdentity.currentKakaoId();
+    } catch (_) {
+      // A missing or unreadable credential must be verified directly.
+      return null;
+    }
+  }
+
+  Future<String?> _confirmReloginOwner(
+    BuildContext dialog, {
+    required bool Function() current,
+    required VoidCallback onVerifying,
+  }) async {
+    const retry = '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final config = prefs.getInt('native_config_generation') ?? 0;
+    Future<OwnerConfirmationDb?> readDatabase() async =>
+        SettingsScreen.ownerCheckOverride != null
+        ? null
+        : LocalDbService.ownerConfirmationScope();
+
+    final database = await readDatabase();
+    final auth = CommunityAuthService.instance;
+    final sharedRevision = auth.accountIdentityRevision;
+    final activeSharedSession = await auth.readAccountChangeIdentity();
+    bool sameConfig() =>
+        current() &&
+        auth.accountIdentityRevision == sharedRevision &&
+        (prefs.getInt('native_config_generation') ?? 0) == config;
+    Future<bool> sameScope() async {
+      await prefs.reload();
+      return sameConfig() &&
+          await readDatabase() == database &&
+          await auth.readAccountChangeIdentity() == activeSharedSession &&
+          sameConfig();
+    }
+
+    Future<String> checkOwner(String memberId) =>
+        SettingsScreen.ownerCheckOverride?.call(memberId) ??
+        LocalDbService.checkOwner(memberId);
+
+    final currentOwner = await _readCurrentLocalOwner();
+    final dbOwner = SettingsScreen.ownerCheckOverride == null
+        ? await LocalDbService.dbOwner()
+        : currentOwner != null && await checkOwner(currentOwner) == 'ok'
+        ? currentOwner
+        : null;
+    if (!await sameScope() || !dialog.mounted) return retry;
+    if (currentOwner != null &&
+        currentOwner.isNotEmpty &&
+        dbOwner == currentOwner &&
+        (activeSharedSession == null ||
+            activeSharedSession.kakaoId == currentOwner)) {
+      return null;
+    }
+
+    onVerifying();
+    final result = await _ownerIdentity.verify(
+      interaction: localOwnerInteraction(dialog),
+      current: sameConfig,
+      databaseScope: readDatabase,
+    );
+    if (!await sameScope()) return retry;
+    switch (result) {
+      case LocalOwnerCancelled():
+        return '카카오 로그인을 취소했어요. 자료 주인을 확인해야 재로그인을 마칠 수 있어요. 다시 확인해 주세요.';
+      case LocalOwnerFailure(:final kind):
+        return reportOwnerFailure(kind);
+      case LocalOwnerVerified(:final memberId):
+        var verdict = await checkOwner(memberId);
+        if (activeSharedSession != null &&
+            activeSharedSession.kakaoId != memberId) {
+          return '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 카카오 계정과 달라요. 연결된 카카오 계정으로 다시 로그인해 주세요.';
+        }
+        if (verdict == 'ok' || verdict == 'empty') {
+          final accepted = await _ownerIdentity.accept(
+            result,
+            current: () async {
+              if (!await sameScope()) return false;
+              verdict = await checkOwner(memberId);
+              return (verdict == 'ok' || verdict == 'empty') &&
+                  await sameScope();
+            },
+            recordOwner: () async {
+              if (!await sameScope()) return false;
+              if (verdict == 'empty') {
+                verdict = await LocalDbService.adoptOwnerIfEmpty(
+                  memberId,
+                  expectedDatabase: database,
+                  checkScope: () {
+                    if (!sameConfig()) throw StateError('owner_scope_changed');
+                  },
+                );
+              }
+              return verdict == 'ok';
+            },
+          );
+          if (accepted && current()) return null;
+        }
+        return switch (verdict) {
+          'mismatch' =>
+            '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요. 자료의 주인 계정으로 카카오 로그인해 주세요.',
+          'quarantined' => '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.',
+          _ => retry,
+        };
+    }
+  }
+
   // ── 스탠드어론 재로그인 다이얼로그 ─────────────────────────────
   Future<void> _showReloginDialog() async {
     final provider = context.read<ReportProvider>();
@@ -471,6 +595,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool obscurePw = true;
     bool loggingIn = false;
     String? err;
+    bool verifying = false;
+    bool retryOwner = false;
+    bool recoverSharing = false;
+    String? loggedInUser;
+    int? loginGeneration;
 
     await showDialog(
       context: context,
@@ -484,150 +613,221 @@ class _SettingsScreenState extends State<SettingsScreen> {
           phoneCtrl.dispose();
         },
         child: StatefulBuilder(
-          builder: (ctx, setDlg) => AlertDialog(
-            title: const Text('안전신문고 재로그인'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: usernameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '아이디',
-                    prefixIcon: Icon(Icons.person_outline),
-                  ),
-                  autocorrect: false,
-                  textInputAction: TextInputAction.next,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: passwordCtrl,
-                  decoration: InputDecoration(
-                    labelText: '비밀번호',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        obscurePw ? Icons.visibility_off : Icons.visibility,
-                        size: 20,
+          builder: (ctx, setDlg) {
+            Future<void> submit() async {
+              setDlg(() {
+                loggingIn = true;
+                retryOwner = false;
+                recoverSharing = false;
+                err = null;
+              });
+              final username = usernameCtrl.text.trim();
+              final rawPhone = phoneCtrl.text.trim();
+              final phone = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
+              final isDemoLogin = LocalDbService.isPlayReviewDemoLogin(
+                username: username,
+                password: passwordCtrl.text,
+                rawPhone: rawPhone,
+              );
+              final previous = provider.standaloneUsername.trim().toLowerCase();
+              final sameAccount =
+                  previous.isNotEmpty &&
+                  username.toLowerCase() == previous &&
+                  !provider.isStandaloneDemo;
+              final configEpoch = provider.accountConfigEpoch;
+              final route = ModalRoute.of(ctx);
+              bool current() =>
+                  ctx.mounted &&
+                  mounted &&
+                  route?.isActive != false &&
+                  provider.accountConfigEpoch == configEpoch &&
+                  usernameCtrl.text.trim() == username &&
+                  loginGeneration == StandaloneAuthService.credentialGeneration;
+              bool applying = false;
+              Future<void> discardCandidate() async {
+                if (!sameAccount &&
+                    loggedInUser == username &&
+                    loginGeneration ==
+                        StandaloneAuthService.credentialGeneration) {
+                  loggedInUser = null;
+                  await StandaloneAuthService.clearToken();
+                }
+              }
+
+              try {
+                if (!isDemoLogin && phone.isEmpty) {
+                  throw Exception('휴대폰번호를 입력해주세요.');
+                }
+                if (isDemoLogin) {
+                  await LocalDbService.seedPlayReviewDemo();
+                } else {
+                  if (loggedInUser != username || !current()) {
+                    loggedInUser = null;
+                    final login =
+                        SettingsScreen.standaloneLoginOverride ??
+                        StandaloneAuthService.login;
+                    final pending = login(username, passwordCtrl.text);
+                    final generation =
+                        StandaloneAuthService.credentialGeneration;
+                    await pending;
+                    loggedInUser = username;
+                    loginGeneration = generation;
+                  }
+                  if (!ctx.mounted || !current()) {
+                    await discardCandidate();
+                    err = '로그인하는 동안 계정이나 자료가 바뀌었어요. 다시 시도해 주세요.';
+                    return;
+                  }
+                  retryOwner = true;
+                  final ownerError = await _confirmReloginOwner(
+                    ctx,
+                    current: current,
+                    onVerifying: () => setDlg(() => verifying = true),
+                  );
+                  if (ownerError != null || !current()) {
+                    await discardCandidate();
+                    err = ownerError ?? '로그인하는 동안 계정이나 자료가 바뀌었어요. 다시 시도해 주세요.';
+                    return;
+                  }
+                  retryOwner = false;
+                  setDlg(() => verifying = false);
+                }
+                if (!ctx.mounted || !mounted) return;
+                applying = true;
+                await provider.setStandaloneConfig(
+                  username,
+                  phoneNumber: isDemoLogin
+                      ? (rawPhone.isEmpty
+                            ? LocalDbService.playReviewDemoPhone
+                            : rawPhone)
+                      : phone,
+                  isDemoMode: isDemoLogin,
+                  confirmAccountReset: () => confirmOfficialAccountReset(ctx),
+                );
+                if (!ctx.mounted || !mounted) return;
+                Navigator.pop(ctx);
+                showSrSnack(
+                  context,
+                  isDemoLogin ? '데모 모드로 바꿨어요' : '다시 로그인했어요',
+                  kind: SrSnackKind.success,
+                );
+              } catch (e, st) {
+                if (!applying) await discardCandidate();
+                final dbFailure = isDbFailure(e);
+                if (dbFailure) {
+                  await DbFailureDiagnostics.record(
+                    e,
+                    st,
+                    stage: DbFailureStage.relogin,
+                    dbPath: LocalDbService.getDbPath,
+                  );
+                }
+                recoverSharing = e is CommunityAccountError && e.isAuth;
+                err = retryOwner && !dbFailure
+                    ? '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.'
+                    : describeLoginFailure(e);
+              } finally {
+                if (ctx.mounted) {
+                  setDlg(() {
+                    loggingIn = false;
+                    verifying = false;
+                  });
+                }
+              }
+            }
+
+            return PopScope(
+              canPop: !loggingIn,
+              child: AlertDialog(
+                scrollable: true,
+                title: const Text('안전신문고 재로그인'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: usernameCtrl,
+                      enabled: !loggingIn,
+                      decoration: const InputDecoration(
+                        labelText: '아이디',
+                        prefixIcon: Icon(Icons.person_outline),
                       ),
-                      tooltip: obscurePw ? '비밀번호 보기' : '비밀번호 숨기기',
-                      onPressed: () => setDlg(() => obscurePw = !obscurePw),
+                      autocorrect: false,
+                      textInputAction: TextInputAction.next,
                     ),
-                  ),
-                  obscureText: obscurePw,
-                  autocorrect: false,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: phoneCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '휴대폰번호',
-                    helperText: '별점 사유 조회에 사용됩니다.',
-                    helperMaxLines: 2,
-                    prefixIcon: Icon(Icons.phone_outlined),
-                  ),
-                  keyboardType: TextInputType.phone,
-                  autocorrect: false,
-                ),
-                if (err != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    err!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                      fontSize: 13,
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: passwordCtrl,
+                      enabled: !loggingIn,
+                      decoration: InputDecoration(
+                        labelText: '비밀번호',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscurePw ? Icons.visibility_off : Icons.visibility,
+                            size: 20,
+                          ),
+                          tooltip: obscurePw ? '비밀번호 보기' : '비밀번호 숨기기',
+                          onPressed: () => setDlg(() => obscurePw = !obscurePw),
+                        ),
+                      ),
+                      obscureText: obscurePw,
+                      autocorrect: false,
                     ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: phoneCtrl,
+                      enabled: !loggingIn,
+                      decoration: const InputDecoration(
+                        labelText: '휴대폰번호',
+                        helperText: '별점 사유 조회에 사용됩니다.',
+                        helperMaxLines: 2,
+                        prefixIcon: Icon(Icons.phone_outlined),
+                      ),
+                      keyboardType: TextInputType.phone,
+                      autocorrect: false,
+                    ),
+                    if (verifying) const Text('카카오로 자료 주인을 확인하고 있어요.'),
+                    if (err != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        err!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                    if (recoverSharing)
+                      TextButton(
+                        onPressed: loggingIn
+                            ? null
+                            : () => SharingSetupScreen.open(ctx),
+                        child: const Text('카카오 다시 로그인'),
+                      ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: loggingIn ? null : () => Navigator.pop(ctx),
+                    child: const Text('취소'),
+                  ),
+                  FilledButton(
+                    onPressed: loggingIn ? null : submit,
+                    child: loggingIn
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Theme.of(ctx).colorScheme.onPrimary,
+                            ),
+                          )
+                        : Text(retryOwner ? '카카오로 주인 확인' : '로그인'),
                   ),
                 ],
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: loggingIn ? null : () => Navigator.pop(ctx),
-                child: const Text('취소'),
               ),
-              FilledButton(
-                onPressed: loggingIn
-                    ? null
-                    : () async {
-                        setDlg(() {
-                          loggingIn = true;
-                          err = null;
-                        });
-                        try {
-                          final username = usernameCtrl.text.trim();
-                          final rawPhone = phoneCtrl.text.trim();
-                          final phone = rawPhone.replaceAll(
-                            RegExp(r'[^0-9]'),
-                            '',
-                          );
-                          final isDemoLogin =
-                              LocalDbService.isPlayReviewDemoLogin(
-                                username: username,
-                                password: passwordCtrl.text,
-                                rawPhone: rawPhone,
-                              );
-                          if (!isDemoLogin && phone.isEmpty) {
-                            throw Exception('휴대폰번호를 입력해주세요.');
-                          }
-                          if (isDemoLogin) {
-                            await LocalDbService.seedPlayReviewDemo();
-                          } else {
-                            await StandaloneAuthService.login(
-                              username,
-                              passwordCtrl.text,
-                            );
-                          }
-                          if (ctx.mounted) {
-                            await ctx
-                                .read<ReportProvider>()
-                                .setStandaloneConfig(
-                                  username,
-                                  phoneNumber: isDemoLogin
-                                      ? (rawPhone.isEmpty
-                                            ? LocalDbService.playReviewDemoPhone
-                                            : rawPhone)
-                                      : phone,
-                                  isDemoMode: isDemoLogin,
-                                  confirmAccountReset: () =>
-                                      confirmOfficialAccountReset(ctx),
-                                );
-                            if (!ctx.mounted || !mounted) return;
-                            Navigator.pop(ctx);
-                            showSrSnack(
-                              context,
-                              isDemoLogin ? '데모 모드로 바꿨어요' : '다시 로그인했어요',
-                              kind: SrSnackKind.success,
-                            );
-                          }
-                        } catch (e, st) {
-                          if (isDbFailure(e)) {
-                            await DbFailureDiagnostics.record(
-                              e,
-                              st,
-                              stage: DbFailureStage.relogin,
-                              dbPath: LocalDbService.getDbPath,
-                            );
-                          }
-                          if (!ctx.mounted) return;
-                          setDlg(() {
-                            err = describeLoginFailure(e);
-                            loggingIn = false;
-                          });
-                        }
-                      },
-                child: loggingIn
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Theme.of(ctx).colorScheme.onPrimary,
-                        ),
-                      )
-                    : const Text('로그인'),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -781,8 +981,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required ImportPurpose purpose,
     required String sourcePath,
   }) async {
-    final identity =
-        widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
+    final identity = _ownerIdentity;
     ImportOwnerTicket? ticket;
     try {
       ticket = await identity.verifyForImport(

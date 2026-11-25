@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -16,6 +18,13 @@ import 'package:safetyreport/community/capture/reconnect_outbox.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/personal_access.dart';
+import 'package:safetyreport/screens/settings_screen.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/widgets/auth_status_notice.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
 import 'package:safetyreport/community/report/report_env.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
@@ -40,6 +49,8 @@ class _Reports extends ReportProvider {
   AppMode get appMode => AppMode.standalone;
   @override
   Future<void> fetchSummary() async {}
+  @override
+  Future<void> refreshAll() async {}
 }
 
 void main() {
@@ -140,6 +151,106 @@ void main() {
       reason: 'An app upgrade never claims uploading by itself',
     );
   }
+
+  for (final status in [
+    PersonalAccessStatus.accountChangePending,
+    PersonalAccessStatus.ownerQuarantined,
+    PersonalAccessStatus.ownerEmpty,
+  ]) {
+    test(
+      'shared gate cannot bypass a personal database block: ${status.name}',
+      () async {
+        await databaseFactory.setDatabasesPath(dir.path);
+        addTearDown(LocalDbService.closeDb);
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: 'official-fixture',
+          if (status == PersonalAccessStatus.ownerQuarantined)
+            AppPrefsKeys.communityOwnerQuarantined: true,
+        });
+        const storage = FlutterSecureStorage();
+        await storage.write(
+          key: StandaloneAuthService.sessionStorageKey,
+          value: const OfficialSession(
+            username: 'official-fixture',
+            token: 'fixture',
+            epoch: '',
+            cookies: {'JSESSIONID': 'fixture'},
+          ).encode(),
+        );
+        await discover();
+        if (status == PersonalAccessStatus.accountChangePending) {
+          await (await LocalDbService.db).insert('sync_meta', {
+            'key': LocalDbService.officialChangePendingKey,
+            'value': 'true',
+          });
+          await gate.refreshPersonal();
+        }
+        expect(gate.personalStatus, status);
+        expect(gate.canEnter, isTrue);
+        expect(gate.canBrowse, isFalse);
+        await LocalDbService.closeDb();
+      },
+    );
+  }
+
+  testWidgets(
+    'configured shared users without a stored session can open relogin from the banner',
+    (tester) async {
+      const permissions = MethodChannel(
+        'com.fentanest.mysafetyreport/permissions',
+      );
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        permissions,
+        (_) async => false,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          permissions,
+          null,
+        ),
+      );
+      PackageInfo.setMockInitialValues(
+        appName: 'safetyreport',
+        packageName: 'x',
+        version: '1.0.0',
+        buildNumber: '1',
+        buildSignature: '',
+      );
+      StandaloneAuthService.status.value = null;
+      final reports = _Reports();
+      addTearDown(reports.dispose);
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official-fixture',
+      });
+      await tester.runAsync(() async {
+        await databaseFactory.setDatabasesPath(dir.path);
+        await reports.init();
+        await discover();
+        expect(gate.personalStatus, PersonalAccessStatus.noOfficialAccount);
+        expect(gate.canBrowse, isTrue);
+        await LocalDbService.closeDb();
+      });
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<ReportProvider>.value(value: reports),
+            ChangeNotifierProvider<CommunityGate>.value(value: gate),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: ReloginRequiredBanner()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('안전신문고에 다시 로그인해야 해요'), findsOneWidget);
+      await tester.tap(find.text('재로그인'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.text('안전신문고 재로그인'), findsOneWidget);
+    },
+  );
 
   test(
     '2.6.4 stored connection on first 2.7.0 check, repeat checks and one daily notification',

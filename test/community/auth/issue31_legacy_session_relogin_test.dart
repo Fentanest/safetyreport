@@ -19,6 +19,9 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import '../fake_account.dart';
 import 'auth_fence_fixture.dart';
 
 class _Units implements AuthBusinessUnitProvider {
@@ -39,19 +42,20 @@ void main() {
   final realIdentity = LocalDbService.accountChangeIdentity;
 
   // Exact shape written by 2.6.4 `_StoredSession.encode` (no login_instance).
-  String session({required bool legacy}) => jsonEncode({
-    'v': 1,
-    'access_token': 'synthetic',
-    'refresh_token': 'synthetic-refresh',
-    'expires_at': 4102444800,
-    'user_id': 'A',
-    if (!legacy) 'login_instance': 'A-1',
-    'display_name': 'synthetic',
-    'has_email': false,
-    'connected_at': '2026-10-01T00:00:00.000Z',
-    'state': 'active',
-    'kakao_id': '910001',
-  });
+  String session({required bool legacy, required bool nearExpiry}) =>
+      jsonEncode({
+        'v': 1,
+        'access_token': 'synthetic',
+        'refresh_token': 'synthetic-refresh',
+        'expires_at': nearExpiry ? 1795564860 : 4102444800,
+        'user_id': 'A',
+        if (!legacy) 'login_instance': 'A-1',
+        'display_name': 'synthetic',
+        'has_email': false,
+        'connected_at': '2026-10-01T00:00:00.000Z',
+        'state': 'active',
+        'kakao_id': '910001',
+      });
 
   SharedScopeReader reader(CommunityStore store) => SharedScopeReader(
     store: store,
@@ -64,7 +68,12 @@ void main() {
     readOwnedActivity: () async => SharedOwnedActivity.none,
   );
 
-  Future<void> setUpWith({required bool legacy, required bool seed}) async {
+  Future<void> setUpWith({
+    required bool legacy,
+    required bool seed,
+    bool nearExpiry = false,
+    Future<http.Response> Function(http.Request)? authResponse,
+  }) async {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;
@@ -74,14 +83,19 @@ void main() {
     await databaseFactory.setDatabasesPath(f.dir.path);
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({
-      CommunityAuthService.sessionKey: session(legacy: legacy),
+      CommunityAuthService.sessionKey: session(
+        legacy: legacy,
+        nearExpiry: nearExpiry,
+      ),
     });
     auth = CommunityAuthService(
       config: CommunityAuthConfig.validate(
         url: 'https://proj.supabase.test',
         key: 'sb_publishable_test',
       ),
-      client: MockClient((_) async => http.Response('', 204)),
+      now: () =>
+          DateTime.fromMillisecondsSinceEpoch(1795564800000, isUtc: true),
+      client: MockClient(authResponse ?? (_) async => http.Response('', 204)),
     );
     CommunityAuthService.instance = auth;
     // Direct Kakao owner confirmation (not the sharing session).
@@ -108,10 +122,15 @@ void main() {
     await f.close();
   });
 
-  Future<bool> relogin() => LocalDbService.prepareOfficialAccountChange(
+  Future<bool> relogin({
+    Future<bool> Function()? remoteResetRequired,
+    Future<bool> Function()? confirmReset,
+  }) => LocalDbService.prepareOfficialAccountChange(
     resetRequired: false,
     targetUsername: 'synthetic-a',
     scopeReader: reader,
+    remoteResetRequired: remoteResetRequired,
+    confirmReset: confirmReset,
     scopeRoot: '${f.dir.path}/community.db.scope',
   );
 
@@ -167,6 +186,170 @@ void main() {
       expect(after.phase, AuthPhase.stable);
       expect(after.generation, greaterThan(before.generation));
       expect(f.protection.enters, greaterThan(0));
+    },
+  );
+  CommunityGate statusGate(
+    Future<http.Response> Function(http.Request) respond,
+  ) {
+    final gate = CommunityGate(
+      auth: auth,
+      store: f.store,
+      accountClient: CommunityAccountClient(
+        supabaseUrl: 'https://proj.supabase.test',
+        publishableKey: 'sb_publishable_test',
+        client: MockClient(respond),
+      ),
+      appMode: () => 'standalone',
+    );
+    addTearDown(gate.dispose);
+    return gate;
+  }
+
+  for (final nearExpiry in [true, false]) {
+    test(
+      'retirement during ${nearExpiry ? 'initial token read' : 'status 401'} re-evaluates the personal change',
+      () async {
+        var refreshes = 0;
+        var statuses = 0;
+        await setUpWith(
+          legacy: false,
+          seed: true,
+          nearExpiry: nearExpiry,
+          authResponse: (request) async {
+            expect(request.url.queryParameters['grant_type'], 'refresh_token');
+            refreshes++;
+            return http.Response(
+              '{"error_code":"refresh_token_not_found"}',
+              400,
+            );
+          },
+        );
+        final gate = statusGate((request) async {
+          expect(request.url.path, endsWith('/status'));
+          statuses++;
+          return http.Response('{"error":"auth_required"}', 401);
+        });
+        expect(
+          (await reader(f.store).assess()).authenticatedScopeMatches,
+          isTrue,
+        );
+        expect(
+          await relogin(
+            remoteResetRequired: () =>
+                gate.officialAccountNeedsReset('synthetic-a'),
+          ),
+          isFalse,
+        );
+        expect(refreshes, 1);
+        expect(statuses, nearExpiry ? 0 : 1);
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(
+          (await f.fence.readAuthority())!.phase,
+          AuthPhase.reauthRequired,
+        );
+        expect(await LocalDbService.dbOwner(), '910001');
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+          isNull,
+        );
+        final record =
+            jsonDecode((await f.store.meta(sharedScopeChangeRecordKey))!)
+                as Map;
+        expect(record['remote_disposition'], 'pending');
+      },
+    );
+  }
+
+  test(
+    'a status 401 retries with a renewed token and still asks before resetting another binding',
+    () async {
+      var refreshes = 0;
+      await setUpWith(
+        legacy: false,
+        seed: true,
+        authResponse: (request) async {
+          expect(request.url.queryParameters['grant_type'], 'refresh_token');
+          refreshes++;
+          return http.Response(
+            jsonEncode({
+              'access_token': 'renewed',
+              'refresh_token': 'renewed-refresh',
+              'expires_at': 4102444800,
+              'user': {'id': 'A'},
+            }),
+            200,
+          );
+        },
+      );
+      final bearers = <String?>[];
+      final gate = statusGate((request) async {
+        bearers.add(request.headers['authorization']);
+        if (bearers.length == 1) {
+          return http.Response('{"error":"auth_required"}', 401);
+        }
+        return http.Response(
+          jsonEncode(
+            statusJson()
+              ..['official_account'] = {
+                'dataset_key': datasetKeyForOfficialId('other-account'),
+              },
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      var confirmations = 0;
+      await expectLater(
+        relogin(
+          remoteResetRequired: () =>
+              gate.officialAccountNeedsReset('synthetic-a'),
+          confirmReset: () async {
+            confirmations++;
+            return false;
+          },
+        ),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      expect(refreshes, 1);
+      expect(bearers, ['Bearer synthetic', 'Bearer renewed']);
+      expect(confirmations, 1);
+      expect((await f.fence.readAuthority())!.phase, AuthPhase.stable);
+      expect(await f.store.meta(sharedScopeChangeRecordKey), isNull);
+    },
+  );
+
+  test(
+    'a failed refresh with a connected session propagates the original auth error',
+    () async {
+      var refreshes = 0;
+      await setUpWith(
+        legacy: false,
+        seed: true,
+        authResponse: (_) async {
+          refreshes++;
+          return http.Response('', 503);
+        },
+      );
+      final gate = statusGate(
+        (_) async => http.Response('{"error":"auth_required"}', 401),
+      );
+      await expectLater(
+        relogin(
+          remoteResetRequired: () =>
+              gate.officialAccountNeedsReset('synthetic-a'),
+        ),
+        throwsA(
+          isA<CommunityAccountError>().having(
+            (error) => error.isAuth,
+            'isAuth',
+            isTrue,
+          ),
+        ),
+      );
+      expect(refreshes, 1);
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect((await f.fence.readAuthority())!.phase, AuthPhase.stable);
+      expect(await f.store.meta(sharedScopeChangeRecordKey), isNull);
     },
   );
 }

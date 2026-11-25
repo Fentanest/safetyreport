@@ -1427,7 +1427,13 @@ class ReportProvider with ChangeNotifier {
     RawBackfillRuntime.stop();
     StandaloneAuthService.invalidateOperations();
     StandaloneAuthService.stopKeepAlive();
+    final credentials = StandaloneAuthService.credentialGeneration;
     final epoch = accountConfigEpoch;
+    final candidate = username.trim().toLowerCase();
+    final previous =
+        _preparedOfficialId ?? _standaloneUsername.trim().toLowerCase();
+    final wasDemo = _isStandaloneDemo;
+    final localReset = previous.isNotEmpty && previous != candidate && !wasDemo;
     void checkScope() {
       if (epoch != accountConfigEpoch) {
         throw const AccountChangeFailure('provider_changed');
@@ -1435,14 +1441,9 @@ class ReportProvider with ChangeNotifier {
     }
 
     try {
-      final candidate = username.trim().toLowerCase();
       if (candidate.isEmpty) {
         throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
       }
-      final previous =
-          _preparedOfficialId ?? _standaloneUsername.trim().toLowerCase();
-      final localReset =
-          previous.isNotEmpty && previous != candidate && !_isStandaloneDemo;
       final restart = await LocalDbService.prepareOfficialAccountChange(
         resetRequired: localReset,
         targetUsername: candidate,
@@ -1486,9 +1487,28 @@ class ReportProvider with ChangeNotifier {
       _preparedOfficialId = candidate;
       _accountRestartPending = _accountRestartPending || restart;
     } catch (_) {
-      // 로그인은 성공했지만 설정을 적용하지 못했다. 새 비밀번호/토큰을 옛 ID와 함께 쓰지 않는다.
-      await StandaloneAuthService.clearToken();
+      final preserve =
+          !localReset &&
+          previous.isNotEmpty &&
+          previous == candidate &&
+          !wasDemo &&
+          await _hasStoredOfficialSession(previous);
+      // Do not clear credentials installed by a newer login while we waited.
+      if (!preserve &&
+          credentials == StandaloneAuthService.credentialGeneration) {
+        await StandaloneAuthService.clearToken();
+      }
       rethrow;
+    }
+  }
+
+  Future<bool> _hasStoredOfficialSession(String username) async {
+    try {
+      final session = await StandaloneAuthService.storedSession();
+      return session?.username.trim().toLowerCase() == username;
+    } catch (_) {
+      // Unreadable credentials cannot be proved to belong to this account.
+      return false;
     }
   }
 

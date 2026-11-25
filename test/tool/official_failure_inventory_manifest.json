@@ -324,20 +324,40 @@
     "test": "A27 confirmed login tags saved with tokens after begin; logout and mode clear close first"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#16c86aa634d5",
+    "id": "lib/providers/report_provider.dart#ReportProvider._hasStoredOfficialSession#reach-catch#0#b584047e22c5",
     "disposition": "reviewed_owner",
-    "reason": "gate terminal은 받은 오류의 안전한 toString 안내. 계정 준비 try는 로컬 DB/보안 저장 및 커뮤니티 바인딩만, 공식 cancelAll은 try 밖에서 자체 _iosDrain owner가 관찰하므로 이 catch의 typed 전송 경로가 아니다.",
-    "owner": "ReportProvider.prepareStandaloneAccount",
-    "testFile": "test/community/auth/auth_session_producer_test.dart",
-    "test": "A27 confirmed login tags saved with tokens after begin; logout and mode clear close first"
+    "reason": "로컬 보호 저장소를 읽을 수 없으면 같은 계정이라고 확인할 수 없다. 호출부가 후보를 정리하고 원래 계정 준비 오류를 다시 던진다.",
+    "owner": "ReportProvider._hasStoredOfficialSession",
+    "testFile": "test/storage/official_account_binding_test.dart",
+    "test": "failed preparation clears another account session"
   },
   {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog#catch#0#1c788537903b",
+    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#250809c70ffb",
     "disposition": "reviewed_owner",
-    "reason": "로그인 terminal은 describeLoginFailure 안내. 서버 연결 시험은 Client API이며 공식 typed 오류 경로와 별개.",
-    "owner": "_SettingsScreenState._showReloginDialog",
+    "reason": "계정 준비 실패를 다시 던진다. 설정과 저장된 세션이 같은 계정을 가리킬 때만 세션을 보존하고, 나머지 후보 자격은 정리한다.",
+    "owner": "ReportProvider.prepareStandaloneAccount",
+    "testFile": "test/storage/official_account_binding_test.dart",
+    "test": "failed preparation preserves the configured account session",
+    "testFile2": "test/storage/official_account_binding_test.dart",
+    "test2": "failed preparation clears another account session"
+  },
+  {
+    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#catch#0#9f9259066684",
+    "disposition": "reviewed_owner",
+    "reason": "안전신문고 로그인과 설정 저장 오류를 describeLoginFailure로 알린다. 공유 인증 오류는 같은 창에서 공유 설정을 열 수 있게 한다.",
+    "owner": "_SettingsScreenState._showReloginDialog.submit",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/widgets/relogin_owner_recovery_test.dart",
+    "test2": "a final shared auth error opens the sharing recovery screen"
+  },
+  {
+    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#finally#0#9f9259066684",
+    "disposition": "reviewed_owner",
+    "reason": "진행 표시를 되돌린다. 오류 안내와 원래 로그인 결과는 catch 또는 성공 경로가 맡는다.",
+    "owner": "_SettingsScreenState._showReloginDialog.submit",
+    "testFile": "test/widgets/relogin_owner_recovery_test.dart",
+    "test": "a final shared auth error opens the sharing recovery screen"
   },
   {
     "id": "lib/screens/settings_screen.dart#_SettingsScreenState._testConnection#reach-finally#0#8f991500bfde",

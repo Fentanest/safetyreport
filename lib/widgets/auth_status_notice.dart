@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../community/gate/community_gate.dart';
+import '../community/gate/personal_access.dart';
 import '../models/app_mode.dart';
 import '../providers/report_provider.dart';
 import '../screens/settings_screen.dart';
@@ -18,16 +20,24 @@ class ReloginRequiredBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (appMode, isDemo) = context.select<ReportProvider, (AppMode, bool)>(
-      (p) => (p.appMode, p.isStandaloneDemo),
-    );
+    final (appMode, isDemo, configured) = context
+        .select<ReportProvider, (AppMode, bool, bool)>(
+          (p) => (p.appMode, p.isStandaloneDemo, p.isConfigured),
+        );
     if (appMode != AppMode.standalone || isDemo) {
       return const SizedBox.shrink();
     }
+    final gate = context.watch<CommunityGate?>();
+    final missingSession =
+        configured &&
+        gate != null &&
+        gate.isChecked &&
+        gate.personalStatus == PersonalAccessStatus.noOfficialAccount;
     return ValueListenableBuilder<ReloginStatus?>(
       valueListenable: StandaloneAuthService.status,
       builder: (context, status, _) {
-        if (status == null || !status.needsManualLogin) {
+        final manual = status?.needsManualLogin == true;
+        if (!manual && !(status == null && missingSession)) {
           return const SizedBox.shrink();
         }
         final theme = Theme.of(context);
@@ -66,7 +76,7 @@ class ReloginRequiredBanner extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  status.message,
+                  manual ? status!.message : '저장된 로그인 정보가 없어요. 다시 로그인해 주세요.',
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.4,
