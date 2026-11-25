@@ -9,7 +9,10 @@
 //
 // CONTROL owns only this ordering. The reads and the recorder are ports implemented by their owners
 // (native intake: Kotlin via recoverControl observe; OWNER intake and recorder: OWNER; transfer evidence: F6).
+import 'dart:io';
+
 import '../../auth/bootstrap_first_bind.dart';
+import '../../creation_scope_record.dart';
 import 'control_recovery_types.dart';
 import 'creation_activation.dart';
 import 'control_v2_codec.dart';
@@ -107,6 +110,9 @@ Future<String> adoptLegacyStore({
   required LegacyTransferEvidenceSource transfer,
   required LegacyAdoptionRecorder recorder,
 }) async {
+  if (Platform.isAndroid) {
+    logicalStore = await CreationScopeRecord.canonicalizeOwnerDb(logicalStore);
+  }
   final NativeLegacyRow legacyRow;
   switch (opening) {
     case NativeLedgerOpened(:final status):
@@ -127,8 +133,15 @@ Future<String> adoptLegacyStore({
           : NativeLegacyRow.none;
   }
   // Every reading is taken before any own adoption change.
-  final transferEvidence = await transfer.read(logicalStore);
+  final originalTransfer = await transfer.read(logicalStore);
   final ownerIntake = await owner.read(logicalStore);
+  final transferEvidence = ownerIntake.ownerEvidence == null
+      ? originalTransfer
+      : LegacyTransferEvidence(
+          judgment: originalTransfer.judgment,
+          quarantine: originalTransfer.quarantine,
+          recheck: () => transfer.read(logicalStore),
+        );
   final nativeIntake = await native.read();
   final judgment = judgeLegacyAdoption(
     legacyRow: legacyRow,
@@ -257,6 +270,9 @@ Future<void> adoptUnrecordedStore({
   required LegacyTransferEvidenceSource transfer,
   required LegacyAdoptionRecorder recorder,
 }) async {
+  if (Platform.isAndroid) {
+    logicalStore = await CreationScopeRecord.canonicalizeOwnerDb(logicalStore);
+  }
   if (nativeStatus['boundDbUuid'] == null) {
     await _finishGuardedPublication(recorder, logicalStore, owner, transfer);
   }
@@ -286,6 +302,9 @@ Future<void> approveHeldLegacyStore({
   required LegacyAdoptionRecorder recorder,
   required String Function() newId,
 }) async {
+  if (Platform.isAndroid) {
+    logicalStore = await CreationScopeRecord.canonicalizeOwnerDb(logicalStore);
+  }
   final observation = await transport.observeRecovery();
   if (observation.state != ControlRecoveryState.recovering) {
     throw const ControlV2ProtocolError('bootstrap_required_without_plan');

@@ -461,6 +461,24 @@ void main() {
     expect(intake.incarnation, isNull);
   });
 
+  test('a 197 producer row retains the ordinary OWNER refusal', () async {
+    final path = await seedClean();
+    final db = await databaseFactory.openDatabase(path);
+    try {
+      await db.insert('meta', {
+        'key': 'raw_backfill_unstick',
+        'value': '2026-10-22.1',
+      });
+    } finally {
+      await db.close();
+    }
+    final intake = await read(path);
+    expect(intake.reads['sharedJournal'], RecoveryIntakeReadStatus.absent);
+    expect(intake.reads['recoveryHistory'], RecoveryIntakeReadStatus.malformed);
+    expect(intake.producerInventory.sharedJournal, RecoveryIntakeReadStatus.present);
+    expect(intake.producerInventory.unclassified, RecoveryIntakeReadStatus.absent);
+  });
+
   test('D246: db_incarnation 원값 present + incarnation', () async {
     final intake = await read(await seedClean(incarnation: _kept));
     expect(

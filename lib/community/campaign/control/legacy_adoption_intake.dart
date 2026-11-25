@@ -47,11 +47,14 @@ import '../../../services/local_owner/direct_kakao_owner.dart';
 import '../../../services/sqlite_connection.dart';
 import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
+import '../../creation_scope_record.dart';
+import '../../community_store.dart' show communityStoreFileName;
 import '../../capture/capture_retry_store.dart';
 import '../../gate/gate_state.dart' show datasetKeyForOfficialId;
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
+import 'legacy_producer_inventory.dart';
 import 'legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
 import 'legacy_owner_scope.dart';
 
@@ -94,13 +97,35 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         accountRevision == provider?.accountIdentityRevision &&
         credentials == StandaloneAuthService.credentialGeneration &&
         directSequence == DirectKakaoOwner.lastVerifySeq;
-    final prefsResult = await _readPrefs();
-    final personal = await _readPersonal();
-    final secure = await _readSecure();
-    final files = await _readFiles();
     final checkAndroid =
         androidOwnerForTest == null &&
         (Platform.isAndroid || authConfig != null);
+    final oldPersonalPath = personalDbPath ?? await LocalDbService.getDbPath();
+    final oldSharedPath = Platform.isAndroid
+        ? p.join(await getDatabasesPath(), communityStoreFileName)
+        : logicalStore;
+    var personalPath = oldPersonalPath;
+    var trustedPaths = true;
+    if (checkAndroid) {
+      try {
+        logicalStore = await CreationScopeRecord.canonicalizeOwnerDb(
+          logicalStore,
+        );
+        personalPath = await CreationScopeRecord.canonicalizeOwnerDb(
+          oldPersonalPath,
+        );
+      } catch (_) {
+        trustedPaths = false;
+      }
+    }
+    final prefsResult = await _readPrefs();
+    final personal = trustedPaths
+        ? await _readPersonal(personalPath)
+        : const _Personal.unreadable();
+    final secure = await _readSecure();
+    final files = trustedPaths
+        ? await _readFiles(personalPath)
+        : const _Files.unreadable();
     final settings = prefsResult.settings;
     final username = settings[AppPrefsKeys.standaloneUsername];
     final dataset = username is String && username.trim().isNotEmpty
@@ -112,7 +137,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     var requiresSession = false;
     Object? directIdentity;
     try {
-      if (checkAndroid) {
+      if (checkAndroid && !trustedPaths) {
+        sameAndroidOwner = false;
+      } else if (checkAndroid) {
         final values = secure.values;
         final member = personal.member;
         if (values == null || settings.isEmpty) {
@@ -154,21 +181,23 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       sameAndroidOwner = false;
     }
     LegacyOwnerScope? scope;
-    final community = await _readCommunity(
-      logicalStore,
-      prefsResult: prefsResult,
-      readScope: sameAndroidOwner == true
-          ? (db) async {
-              scope = await readLegacyOwnerScope(
-                db,
-                login: login,
-                dataset: dataset,
-                requirePositive: requiresSession || forLoginBinding,
-                bindLegacyLogin: forLoginBinding,
-              );
-            }
-          : null,
-    );
+    final community = !trustedPaths
+        ? const _Community.unreadable()
+        : await _readCommunity(
+            logicalStore,
+            prefsResult: prefsResult,
+            readScope: sameAndroidOwner == true
+                ? (db) async {
+                    scope = await readLegacyOwnerScope(
+                      db,
+                      login: login,
+                      dataset: dataset,
+                      requirePositive: requiresSession || forLoginBinding,
+                      bindLegacyLogin: forLoginBinding,
+                    );
+                  }
+                : null,
+          );
     if (sameAndroidOwner == true) {
       final observed = scope;
       final personalIdentity = personal.identity;
@@ -179,7 +208,6 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           sharedIdentity == null) {
         sameAndroidOwner = false;
       } else {
-        final personalPath = personalDbPath ?? await LocalDbService.getDbPath();
         const generationKeys = [
           'native_config_generation',
           AppPrefsKeys.officialSessionEpoch,
@@ -187,10 +215,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           AppPrefsKeys.sharingSelected,
           AppPrefsKeys.communityOwnerQuarantined,
         ];
-        final digest = legacyOwnerScopeDigest([
-          logicalStore,
+        List<Object?> inputs(String shared, String personalDb) => [
+          shared,
           sharedIdentity,
-          personalPath,
+          personalDb,
           personalIdentity,
           requiresSession,
           personal.member,
@@ -204,9 +232,25 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           files.exchange.name,
           files.pendingExchange,
           for (final key in generationKeys) settings[key],
+        ];
+        final digest = legacyOwnerScopeDigest([
+          'canonical-owner-paths-v2',
+          ...inputs(logicalStore, personalPath),
         ]);
+        // The two old call sites used either the original store spelling or
+        // the canonical shared spelling. Both fetched personal via the OS.
+        final oldPairs = {
+          (oldSharedPath, oldPersonalPath),
+          (logicalStore, oldPersonalPath),
+          (logicalStore, personalPath),
+        };
+        final oldPathDigests = [
+          for (final (shared, personalDb) in oldPairs)
+            legacyOwnerScopeDigest(inputs(shared, personalDb)),
+        ];
         ownerEvidence = LegacyOwnerEvidence(
           digest: digest,
+          oldPathDigests: List.unmodifiable(oldPathDigests),
           usesSession: requiresSession,
           protect: <T>(Future<T> Function() body) => AuthSessionWriterLatch()
               .run(() => DatabaseStorage.withExchange(personalPath, body)),
@@ -234,6 +278,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             if (!current() ||
                 await DatabaseFiles.identity(File(logicalStore)) !=
                     sharedIdentity ||
+                await DatabaseFiles.identity(File(personalPath)) !=
+                    personalIdentity ||
                 legacyOwnerScopeDigest(
                       _scopeValues(
                         await readLegacyOwnerScope(
@@ -317,6 +363,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       reads: reads,
       sameAndroidOwner: sameAndroidOwner,
       ownerEvidence: ownerEvidence,
+      producerInventory: community.producerInventory,
       incarnation: community.uuid == RecoveryIntakeReadStatus.present
           ? community.incarnation
           : null,
@@ -620,6 +667,17 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
     // sql.shared_leases.
     final leases = await _readLeases(db);
+    final leaseRows = await readLegacyProducerLeases(db);
+    final producerInventory = await readLegacyProducerRows(
+      db,
+      meta: {...meta, for (final key in badMetaValues) key: null},
+      leases: leaseRows,
+      knownMeta: (key) =>
+          knownCommunityMetaKeysForIntake.contains(key) ||
+          knownCommunityMetaPrefixesForIntake.any(key.startsWith) ||
+          key.startsWith('ownership_upload:'),
+      knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
+    );
 
     // sql.retired_campaign(lazy 5표).
     final recoveryTables = <RecoveryIntakeReadStatus>[];
@@ -678,6 +736,14 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
     return _Community(
       identity: identity,
+      producerInventory: badMetaKeys || unknownTables.isNotEmpty
+          ? (
+              sharedJournal: producerInventory.sharedJournal,
+              sharedAccessEvidence: producerInventory.sharedAccessEvidence,
+              recoveryHistory: producerInventory.recoveryHistory,
+              unclassified: RecoveryIntakeReadStatus.malformed,
+            )
+          : producerInventory,
       uuid: uuid,
       incarnation: incarnation,
       journalTables: journalTables,
@@ -966,8 +1032,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
   // -- personal DB ----------------------------------------------------------
 
-  Future<_Personal> _readPersonal() async {
-    final path = personalDbPath ?? await LocalDbService.getDbPath();
+  Future<_Personal> _readPersonal(String path) async {
     try {
       if (!await File(path).exists()) return const _Personal.unreadable();
     } catch (_) {
@@ -1503,11 +1568,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
   // -- files ----------------------------------------------------------------
 
-  Future<_Files> _readFiles() async {
+  Future<_Files> _readFiles(String personalPath) async {
     RecoveryIntakeReadStatus exchange;
     var pendingExchange = false;
     try {
-      final personalPath = personalDbPath ?? await LocalDbService.getDbPath();
       final sep = Platform.pathSeparator;
       final parent = Directory(personalPath).parent;
       final base = personalPath.split(sep).last;
@@ -1614,6 +1678,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 final class _Community {
   const _Community({
     required this.identity,
+    required this.producerInventory,
     required this.uuid,
     required this.incarnation,
     required this.journalTables,
@@ -1634,6 +1699,7 @@ final class _Community {
 
   const _Community.unreadable()
     : identity = null,
+      producerInventory = unreadableLegacyProducerInventory,
       uuid = RecoveryIntakeReadStatus.unreadable,
       incarnation = null,
       journalTables = const [RecoveryIntakeReadStatus.unreadable],
@@ -1652,6 +1718,7 @@ final class _Community {
       unclassified = RecoveryIntakeReadStatus.unreadable;
 
   final String? identity;
+  final LegacyProducerInventory producerInventory;
   final RecoveryIntakeReadStatus uuid;
   final String? incarnation;
   final List<RecoveryIntakeReadStatus> journalTables;
@@ -1740,6 +1807,10 @@ final class _Files {
     required this.captureRetry,
     required this.pendingExchange,
   });
+  const _Files.unreadable()
+    : exchange = RecoveryIntakeReadStatus.unreadable,
+      captureRetry = RecoveryIntakeReadStatus.unreadable,
+      pendingExchange = false;
   final bool pendingExchange;
   final RecoveryIntakeReadStatus exchange;
   final RecoveryIntakeReadStatus captureRetry;

@@ -69,8 +69,13 @@ class QuarantineManifest private constructor(
             file.inputStream().use { input -> val bytes = ByteArray(65536); while (true) { val n = input.read(bytes); if (n < 0) break; digest.update(bytes, 0, n) } }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
-        fun parse(database: File, json: String): QuarantineManifest {
-            val db = database.canonicalFile; val r = JSONObject(json)
+        fun parse(database: File, json: String): QuarantineManifest =
+            parseCanonical(database.canonicalFile, json) { target ->
+                StoragePaths.within(database.canonicalFile.parentFile!!, target)
+            }
+
+        internal fun parseCanonical(db: File, json: String, validateTarget: (File) -> Unit): QuarantineManifest {
+            val r = JSONObject(json)
             require(r.keys().asSequence().toSet() == setOf("format_version","operation_id","database","phase","files"))
             require(r.get("format_version") == 1 && r.getString("database") == db.path)
             val operation = r.getString("operation_id"); require(UUID.fromString(operation).toString() == operation)
@@ -86,7 +91,7 @@ class QuarantineManifest private constructor(
                 val prefix = db.name + suffixes[index]
                 require(destination.name.matches(Regex(Regex.escape(prefix) + "(?:\\.lost\\.[0-9]+|\\.corrupt\\.[0-9a-f-]{36})")))
                 if (destination.name.contains(".corrupt.")) { val id = destination.name.substringAfterLast(".corrupt."); require(UUID.fromString(id).toString() == id) }
-                StoragePaths.within(db.parentFile!!, destination)
+                validateTarget(destination)
                 val size = if (e.isNull("size")) null else (e.get("size") as? Number)?.toLong().also { require(it != null && it >= 0 && e.get("size").toString() == it.toString()) }
                 val hash = if (e.isNull("sha256")) null else e.getString("sha256").also { require(it.matches(Regex("[0-9a-f]{64}"))) }
                 require(if (present) size != null && hash != null else size == null && hash == null && !moved)
@@ -121,46 +126,80 @@ object DatabaseStartupRecovery {
         val newOnly: Boolean, val repair: Boolean)
     private val sidecars = listOf("-wal","-shm","-journal")
 
-    private fun originalSetIntact(plan: QuarantineManifest) {
-        // Only a proven first prepared commit may be reconstructed from .new.
-        // Generic sequence/installation new-only recovery remains forbidden.
-        require(plan.phase == "prepared" && plan.entries.none { it.moved } && plan.entries.any { it.present })
-        for (entry in plan.entries) {
-            val source = StoragePaths.within(plan.database.parentFile!!, File(plan.database.path + entry.suffix))
-            val target = StoragePaths.within(plan.database.parentFile!!, entry.destination)
-            require(!target.exists())
-            if (entry.present) require(source.isFile && source.length() == entry.size && QuarantineManifest.hash(source) == entry.sha256)
-            else require(!source.exists())
+    private class ManifestInput(private val database: File, private val source: RecoveryReadStorage?) {
+        private val root = RecoveryReadStorage.Root.NO_BACKUP
+        fun size(file: File): Long? {
+            if (source != null) return source.size(root, file.name)
+            val path = StoragePaths.within(database.parentFile!!, file)
+            if (!path.exists()) return null
+            require(path.isFile)
+            return path.length()
+        }
+        fun matches(file: File, entry: QuarantineManifest.Entry): Boolean {
+            if (source != null) return source.fingerprint(root, file.name) == (entry.size to entry.sha256)
+            return size(file) == entry.size && QuarantineManifest.hash(file) == entry.sha256
+        }
+        fun names(): List<String> = if (source != null) source.names(root).orEmpty()
+            else database.parentFile!!.let { dir ->
+                if (!dir.exists()) emptyList() else {
+                    require(dir.isDirectory)
+                    (dir.list() ?: error("manifest_directory_unreadable")).toList()
+                }
+            }
+        fun load(base: File, selected: File): QuarantineManifest {
+            val plan = if (source == null) {
+                QuarantineManifest.parse(database, selected.readText())
+            } else {
+                val bytes = source.bytes(root, selected.name, 32 * 1024 * 1024)
+                    ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+                QuarantineManifest.parseCanonical(database, bytes.decodeToString()) { size(it) }
+            }
+            require(plan.file == base)
+            return plan
         }
     }
-    private fun validateSet(plan: QuarantineManifest, archived: Boolean) {
+
+    private fun originalSetIntact(plan: QuarantineManifest, input: ManifestInput) {
+        // Only a proven first prepared commit may be reconstructed from .new.
+        require(plan.phase == "prepared" && plan.entries.none { it.moved } && plan.entries.any { it.present })
         for (entry in plan.entries) {
-            val source = StoragePaths.within(plan.database.parentFile!!, File(plan.database.path + entry.suffix))
-            val target = StoragePaths.within(plan.database.parentFile!!, entry.destination)
-            if (!entry.present) { require(!target.exists()); if (!archived) require(!source.exists()) }
-            else {
-                val existing = if (archived) target else {
-                    require(source.exists() != target.exists())
-                    if (source.exists()) source else target
+            val original = File(plan.database.path + entry.suffix)
+            require(input.size(entry.destination) == null)
+            if (entry.present) require(input.matches(original, entry))
+            else require(input.size(original) == null)
+        }
+    }
+
+    private fun validateSet(plan: QuarantineManifest, archived: Boolean, input: ManifestInput) {
+        for (entry in plan.entries) {
+            val original = File(plan.database.path + entry.suffix)
+            val destination = entry.destination
+            if (!entry.present) {
+                require(input.size(destination) == null)
+                if (!archived) require(input.size(original) == null)
+            } else {
+                val existing = if (archived) destination else {
+                    val originalPresent = input.size(original) != null
+                    require(originalPresent != (input.size(destination) != null))
+                    if (originalPresent) original else destination
                 }
-                require(existing.isFile && existing.length() == entry.size && QuarantineManifest.hash(existing) == entry.sha256)
+                require(input.matches(existing, entry))
             }
         }
     }
-    private fun load(database: File, base: File, bytes: ByteArray): QuarantineManifest =
-        QuarantineManifest.parse(database, bytes.toString(Charsets.UTF_8)).also { require(it.file == base) }
 
-    private fun candidates(database: File): List<Candidate> {
-        StoragePaths.within(database.parentFile!!, database)
+    private fun load(database: File, base: File, bytes: ByteArray): QuarantineManifest =
+        QuarantineManifest.parse(database, bytes.decodeToString()).also { require(it.file == base) }
+
+    private fun candidates(database: File, source: RecoveryReadStorage? = null): List<Candidate> {
         val directory = database.parentFile!!
-        val files = if (!directory.exists()) emptyList() else {
-            require(directory.isDirectory)
-            (directory.listFiles() ?: error("manifest_directory_unreadable")).toList()
-        }
+        if (source == null) StoragePaths.within(directory, database)
+        val input = ManifestInput(database, source)
         val pattern = Regex(Regex.escape(database.name) + "\\.quarantine-([0-9a-f-]{36})\\.manifest\\.json(\\.new|\\.bak|\\.complete)?")
         val groups = linkedMapOf<String, MutableSet<String>>()
-        for (file in files.filter { it.name.startsWith(database.name + ".quarantine-") }.sortedBy { it.name }) {
-            StoragePaths.within(directory, file); require(file.isFile)
+        for (name in input.names().filter { it.startsWith(database.name + ".quarantine-") }.sorted()) {
+            val file = File(directory, name)
+            require(input.size(file) != null)
             val match = pattern.matchEntire(file.name) ?: error("manifest_name_unknown")
             val name = database.name + ".quarantine-" + match.groupValues[1] + ".manifest.json"
             groups.getOrPut(name) { mutableSetOf() }.add(match.groupValues[2])
@@ -171,14 +210,14 @@ object DatabaseStartupRecovery {
             val archived = ".complete" in suffixes
             if (archived) {
                 require(suffixes == setOf(".complete"))
-                val plan = load(database, base, File(base.path + ".complete").readBytes())
-                require(plan.phase == "complete"); validateSet(plan, true)
+                val plan = input.load(base, File(base.path + ".complete"))
+                require(plan.phase == "complete"); validateSet(plan, true, input)
                 Candidate(base, plan, true, false, false)
             } else {
                 val newOnly = "" !in suffixes && ".bak" !in suffixes
                 val selected = File(base.path + if (".bak" in suffixes) ".bak" else if (newOnly) ".new" else "")
-                val plan = load(database, base, selected.readBytes())
-                if (newOnly) originalSetIntact(plan) else validateSet(plan, false)
+                val plan = input.load(base, selected)
+                if (newOnly) originalSetIntact(plan, input) else validateSet(plan, false, input)
                 Candidate(base, plan, false, newOnly, ".new" in suffixes || ".bak" in suffixes)
             }
         }
@@ -197,6 +236,10 @@ object DatabaseStartupRecovery {
         val db = database.canonicalFile; decision(db, candidates(db))
     } catch (_: Exception) { Decision("blocked_manifest") }
 
+    internal fun inspectOriginalControl(database: File, source: RecoveryReadStorage) {
+        candidates(database, source)
+    }
+
     /** Checked cleanup/restore for committed base/bak; special evidence-based
      * promotion only for a valid first prepared .new with the entire original
      * source set unchanged and every quarantine destination absent.
@@ -207,17 +250,17 @@ object DatabaseStartupRecovery {
         for (candidate in inventory.filter { !it.archived }) {
             val base = candidate.base
             if (candidate.newOnly) {
-                proof(); originalSetIntact(candidate.plan)
+                proof(); originalSetIntact(candidate.plan, ManifestInput(db, null))
                 val fresh = StoragePaths.within(db.parentFile!!, File(base.path + ".new"))
                 val expected = fresh.readBytes()
                 require(load(db, base, expected).json() == candidate.plan.json())
-                io.syncFile(fresh); proof(); originalSetIntact(candidate.plan)
+                io.syncFile(fresh); proof(); originalSetIntact(candidate.plan, ManifestInput(db, null))
                 require(!base.exists() && !File(base.path + ".bak").exists())
                 io.rename(fresh, base); io.syncDirectory(db.parentFile!!)
                 require(base.readBytes().contentEquals(expected))
             }
             CheckedAtomicState(base, proof, io).read({ bytes ->
-                validateSet(load(db, base, bytes), false)
+                validateSet(load(db, base, bytes), false, ManifestInput(db, null))
             }) { base.readBytes() }
         }
         proof(); return inspect(db).also { check(it.status !in setOf("blocked_manifest","needs_manifest_recovery")); proof() }

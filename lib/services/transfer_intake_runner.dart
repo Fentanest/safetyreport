@@ -9,6 +9,7 @@
 // A failure is never swallowed: it is returned so main keeps the community side closed for this session, and
 // the next start resumes the SAME quarantine (never a second genesis).
 import 'package:app_file_storage/app_file_storage.dart' show TransferChannel;
+
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -95,15 +96,35 @@ class TransferIntakeRunner {
         TransferUnresolved('ios_transfer_boundary_not_established'),
       );
     }
-    try {
-      await _transfer(TransferChannel.fenceCommunity);
-    } catch (error) {
-      return TransferIntakeOutcome(
-        const TransferUnresolved('community fence unavailable'),
-        failure: error,
-      );
+    final failures = <TransferFailure>{};
+    final outcome = await _runAndroid(failures);
+    final evidence = outcome.evidence;
+    if (evidence != null) {
+      if (evidence.nativeControlFamily == TransferRead.unreadable) {
+        failures.add(TransferFailure.controlFamily);
+      }
+      if (evidence.attestationSequence == TransferRead.unreadable) {
+        failures.add(TransferFailure.sequence);
+      }
+      if (evidence.nativeWorkState == TransferRead.unreadable) {
+        failures.add(TransferFailure.workDb);
+      }
+      if (evidence.ownerCreationRecord == TransferRead.unreadable) {
+        failures.add(TransferFailure.ownerCreation);
+      }
+      if (evidence.ledger == TransferLedger.unreadable) {
+        failures.add(TransferFailure.ledger);
+      }
+      if (evidence.cRowMismatch == TransferRead.unreadable) {
+        failures.add(TransferFailure.cRow);
+      }
+      if (evidence.sharedFiles.containsValue(TransferRead.unreadable)) {
+        failures.add(TransferFailure.sharedFiles);
+      }
+      if (evidence.sharedPrefsKeys == TransferRead.unreadable) {
+        failures.add(TransferFailure.sharedPrefs);
+      }
     }
-    final outcome = await _decideAndQuarantine();
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.bootstrap,
       outcome.failure == null
@@ -117,18 +138,46 @@ class TransferIntakeRunner {
               TransferResume() => 'legacy_transfer_resume',
               NotTransferred() => 'legacy_transfer_not_transferred',
             },
-      phase: outcome.evidence?.ledger.name ?? 'ledger_not_read',
+      phase: evidence?.ledger.name ?? 'ledger_not_read',
+      failureMask: failures.isEmpty
+          ? null
+          : failures.fold<int>(0, (mask, failure) => mask | failure.bit),
     );
+    return outcome;
+  }
+
+  Future<TransferIntakeOutcome> _runAndroid(
+    Set<TransferFailure> failures,
+  ) async {
+    try {
+      await _transfer(TransferChannel.fenceCommunity);
+    } catch (error) {
+      failures.add(TransferFailure.fenceAcquire);
+      return TransferIntakeOutcome(
+        const TransferUnresolved('community fence unavailable'),
+        failure: error,
+      );
+    }
+    final outcome = await _decideAndQuarantine(failures);
     if (!outcome.communityAllowed) return outcome;
     try {
       await _transfer(TransferChannel.releaseCommunityFence);
     } catch (error) {
-      return TransferIntakeOutcome(outcome.decision, failure: error);
+      failures.add(TransferFailure.fenceRelease);
+      return TransferIntakeOutcome(
+        outcome.decision,
+        failure: error,
+        evidence: outcome.evidence,
+        manifestIncarnations: outcome.manifestIncarnations,
+        manifestFailure: outcome.manifestFailure,
+      );
     }
     return outcome;
   }
 
-  Future<TransferIntakeOutcome> _decideAndQuarantine() async {
+  Future<TransferIntakeOutcome> _decideAndQuarantine(
+    Set<TransferFailure> failures,
+  ) async {
     final SharedPreferences prefs;
     final TransferRead keysRead;
     try {
@@ -139,6 +188,7 @@ class TransferIntakeRunner {
           ? TransferRead.present
           : TransferRead.absent;
     } catch (error) {
+      failures.add(TransferFailure.sharedPrefs);
       return TransferIntakeOutcome(
         const TransferUnresolved('shared prefs keys read failed'),
         failure: error,
@@ -164,12 +214,20 @@ class TransferIntakeRunner {
         personalAccountChange: await inspectTransferPersonalChange(),
       );
     } catch (error) {
+      failures.add(switch (error) {
+        PlatformException(code: 'RECOVERY_SOURCE', details: 'unsafePath') =>
+          TransferFailure.unsafePath,
+        PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily') =>
+          TransferFailure.changedFamily,
+        _ => TransferFailure.evidenceCall,
+      });
       return TransferIntakeOutcome(
         const TransferUnresolved('transfer evidence read failed'),
         failure: error,
       );
     }
     if (evidence == null) {
+      failures.add(TransferFailure.wireShape);
       return TransferIntakeOutcome(
         const TransferUnresolved('transfer evidence malformed'),
         failure: const FormatException('transferEvidence'),
@@ -188,6 +246,7 @@ class TransferIntakeRunner {
         if (raw is! List) throw StateError('transfer_manifest_incarnations');
         manifests = List<Object?>.from(raw);
       } catch (error) {
+        failures.add(TransferFailure.manifestRead);
         manifestFailure = error;
       }
     }
@@ -214,6 +273,7 @@ class TransferIntakeRunner {
           break;
       }
     } catch (error) {
+      failures.add(TransferFailure.quarantineAction);
       return TransferIntakeOutcome(
         decision,
         failure: error,

@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/upload/share_job_progress.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/upload/share_full_sync_job.dart';
@@ -172,6 +174,36 @@ void main() {
       final cp = jsonDecode((await f.store.meta(key))!) as Map;
       expect(cp['source_id'], f.id(1));
       expect(cp['journal_revision'], isA<int>());
+
+      Future<LegacyProducerInventory> inspectProducer(
+        Map<String, Object?>? replacement,
+      ) => f.store.transaction((tx) async {
+        final meta = await tx.query(
+          'meta',
+          where: 'key IN (?, ?)',
+          whereArgs: [attempt.key, key],
+        );
+        return readLegacyProducerRows(
+          tx,
+          meta: {
+            for (final row in meta) row['key'] as String: row['value'],
+            if (replacement != null) key: jsonEncode(replacement),
+          },
+          knownMeta: (_) => false,
+          leases: await readLegacyProducerLeases(tx),
+          knownLease: (_) => true,
+        );
+      });
+
+      final producer = await inspectProducer(null);
+      expect(producer.sharedJournal, RecoveryIntakeReadStatus.present);
+      expect(producer.recoveryHistory, RecoveryIntakeReadStatus.present);
+      expect(producer.unclassified, RecoveryIntakeReadStatus.absent);
+      final changed = await inspectProducer({
+        ...cp.cast<String, Object?>(),
+        'journal_revision': (cp['journal_revision'] as int) + 1,
+      });
+      expect(changed.sharedJournal, RecoveryIntakeReadStatus.malformed);
       await expectLater(
         f.store.transaction((tx) async {
           await jobs.checkedIn(tx, attempt, f.id(1));

@@ -1173,6 +1173,18 @@ void main() {
     expect(badPersonal2.datasetExchange.state, BootstrapItemState.malformed);
   });
 
+  test('producer projection preserves the ordinary bootstrap residue', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    await seedMeta(path, {'raw_backfill_unstick': '2026-10-22.1'});
+    final inspected = await inspectControlBootstrapSources(
+      communityPath: path,
+      scopeRoot: scopeRootPath,
+    );
+    expect(inspected.inventoryUnclassified.state, BootstrapItemState.malformed);
+    expect(inspected.producerInventory.sharedJournal.name, 'present');
+    expect(inspected.producerInventory.unclassified.name, 'absent');
+  });
+
   test('미분류 잔여는 거절이다', () async {
     final path = await seedCommunity(auth: false, contextActive: false);
     final clean = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);

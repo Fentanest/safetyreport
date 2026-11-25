@@ -2176,7 +2176,7 @@
     "test": "pending import waits while first screen logs in and verifies owner"
   },
   {
-    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#38ab7883f220",
+    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#2d69f09f9852",
     "disposition": "no_official_transport",
     "reason": "공유 부트스트랩용 로컬 설정 기록 판독이다. 손상이나 판독 오류를 기존 설치의 흔적 부재로 바꾸지 않는다.",
     "owner": "<library>.inspectControlBootstrapSources",

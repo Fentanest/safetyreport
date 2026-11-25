@@ -252,7 +252,16 @@ internal object DatabaseBridge {
         fun path()=File(args["path"] as String).absoluteFile
         fun token()=held[args["token"] as String]?:error("database_lease_missing")
         return when(method) {
-            "dbIdentity" -> {val file=StoragePaths.withinAny(StoragePaths.privateRoots(context)+listOf(context.getDatabasePath(names.first()).parentFile!!),path());android.system.Os.stat(file.path).let { "${it.st_dev}:${it.st_ino}" }}
+            "dbIdentity" -> {
+                val requested = path()
+                if (requested.name in setOf("community.db", "standalone_reports.db", "standalone_reports_demo.db")) {
+                    RecoveryReadStorage(context).ownerDbIdentity(requested)
+                } else {
+                    val file = StoragePaths.withinAny(StoragePaths.privateRoots(context) +
+                        listOf(context.getDatabasePath(names.first()).parentFile!!), requested)
+                    android.system.Os.stat(file.path).let { "${it.st_dev}:${it.st_ino}" }
+                }
+            }
             "dbResolve" -> {
                 val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null)
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))

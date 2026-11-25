@@ -10,6 +10,7 @@
 // It never turns a read failure, a missing reader or a caller bool into
 // absence, and the wire kind stays legacy_empty_exception_D228 for all three
 // routes; D244/D246 differ only in the OWNER record origin and kept D.
+import 'legacy_producer_inventory.dart';
 import 'legacy_owner_scope.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
@@ -41,6 +42,7 @@ final class OwnerLegacyIntake {
     required this.incarnation,
     this.sameAndroidOwner,
     this.ownerEvidence,
+    this.producerInventory = unreadableLegacyProducerInventory,
   }) : reads = Map.unmodifiable(reads) {
     if (reads.keys.toSet().difference(_ownerKeys).isNotEmpty ||
         _ownerKeys.difference(reads.keys.toSet()).isNotEmpty) {
@@ -60,6 +62,7 @@ final class OwnerLegacyIntake {
   /// Null retains the original contract outside the Android migration.
   final bool? sameAndroidOwner;
   final LegacyOwnerEvidence? ownerEvidence;
+  final LegacyProducerInventory producerInventory;
 }
 
 /// F6 (CREATION-SCOPE §6, D245/D247) result as the transfer intake judged it
@@ -107,9 +110,11 @@ final class LegacyTransferEvidence {
   const LegacyTransferEvidence({
     required this.judgment,
     required this.quarantine,
+    this.recheck,
   });
   final LegacyTransferJudgment judgment;
   final LegacyQuarantineManifests quarantine;
+  final Future<LegacyTransferEvidence> Function()? recheck;
 }
 
 const _ownerKeys = {

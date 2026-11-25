@@ -121,6 +121,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         else -> { main.post { result.notImplemented() }; return@execute }
                     }
                     main.post { result.success(value) }
+                } catch (error: RecoverySourceFailure) {
+                    main.post { result.error("RECOVERY_SOURCE", null, error.kind.name) }
                 } catch (error: Exception) {
                     // Busy carries who holds the leases (kinds/ages only, no paths or ids) so the next stuck
                     // report names the holder: self / other live engine / detached engine.

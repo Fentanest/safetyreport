@@ -27,6 +27,8 @@ class ControlRecoveryInventoryTest {
         val base=RuntimeEnvironment.getApplication();val root=Files.createTempDirectory("native-intake-artifacts-").toFile();private val prefix=uuid()
         val app=object:ContextWrapper(base) {
             override fun getApplicationContext():Context=this
+            override fun getApplicationInfo() =
+                android.content.pm.ApplicationInfo(base.applicationInfo).apply { dataDir = root.path }
             override fun getNoBackupFilesDir()=root
             override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
             override fun getDatabasePath(name:String)=File(root,"databases/$name")
@@ -114,6 +116,57 @@ class ControlRecoveryInventoryTest {
         File(w.root,"work_logs/2026-01-01.jsonl").writeText("{\"row\":{\"category\":\"sync\",\"stage\":\"bootstrap\"}}\n")
         assertEquals("malformed",sources(w.capture()).text("native.shared_worklogs"))
     }
+    @Test fun producerGapsArePositiveWithoutOverwritingTheOrdinaryAudit() = World().use { w ->
+        val root = File(w.root, "work_logs").apply { mkdir() }
+        val stream = uuid()
+        val state = obj(
+            "format_version" to 2,
+            "install_id" to uuid(),
+            "store_generation" to uuid(),
+            "execution_high_water" to 0,
+            "active" to obj(),
+            "current" to obj(),
+            "streams" to obj(stream to obj(
+                "owner" to "unbound", "ack_seq" to 1, "last_seq" to 4,
+                "gaps" to org.json.JSONArray(listOf(
+                    obj("from_seq" to 2, "to_seq" to 2, "reason" to "retention"),
+                    obj("from_seq" to 3, "to_seq" to 3, "reason" to "oversize"),
+                    obj("from_seq" to 4, "to_seq" to 4, "reason" to "schema_invalid"),
+                )),
+            )),
+        )
+        val file = File(root, "state.json").apply { writeText(state.toString()) }
+        fun capture() = ControlRecoveryInventory(w.app, w.io, ControlRecoveryProbe(w.io).inspect())
+            .captureWithProducerReads()
+
+        val (audit, producer) = capture()
+        assertEquals("malformed", sources(audit).text("native.shared_worklogs"))
+        assertEquals(NativeHistoryRead.PRESENT, producer)
+        assertEquals(state.toString(), file.readText())
+
+        val streamState = state.getJSONObject("streams").getJSONObject(stream)
+        val probe = obj("batch_id" to uuid(), "expected_ack_seq" to 1, "max_seq" to 4)
+        streamState.put("owner", uuid()).put("probe", probe)
+        file.writeText(state.toString())
+        assertEquals(NativeHistoryRead.PRESENT, capture().second)
+        probe.put("max_seq", 5)
+        file.writeText(state.toString())
+        assertEquals(NativeHistoryRead.MALFORMED, capture().second)
+        streamState.remove("probe")
+
+        val gaps = streamState.getJSONArray("gaps")
+        gaps.getJSONObject(1).put("from_seq", 2)
+        file.writeText(state.toString())
+        assertEquals(NativeHistoryRead.MALFORMED, capture().second)
+        gaps.getJSONObject(1).put("from_seq", 3).put("reason", "unknown")
+        file.writeText(state.toString())
+        assertEquals(NativeHistoryRead.MALFORMED, capture().second)
+        gaps.getJSONObject(1).put("reason", "oversize")
+        gaps.remove(1)
+        file.writeText(state.toString())
+        assertEquals(NativeHistoryRead.MALFORMED, capture().second)
+    }
+
     @Test fun transferQuarantineNamespaceIsKnownItem()=World().use {w ->
         File(w.root,"transfer-quarantine").mkdir()
         assertEquals("absent",sources(w.capture()).text("native.unclassified"))

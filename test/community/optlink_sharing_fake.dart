@@ -52,7 +52,8 @@ LocalCaptureOrigin originFor({
       'local_dataset_id': local,
       'revocation_revision': 0,
       'contributor_fingerprint': ?contributor,
-      'db_incarnation': ?dbIncarnation,
+      'db_incarnation': dbIncarnation,
+      'recorded_at': '2026-10-25T01:00:00.000Z',
     })!;
 
 /// 제품 저장 검증(`UploadScope.validate`)과 같은 규칙의 계정 지문: owner에서 유도한다.

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/services/legacy_transfer_evidence.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/transfer_family.g.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
@@ -94,6 +95,51 @@ void main() {
 
   TransferIntakeRunner runner() =>
       TransferIntakeRunner(newId: () => _id, android: true);
+
+  test(
+    'structural evidence failure retains the fence and emits one closed mask',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final lines = <String>[];
+      final savedSink = RuntimeDiagnostics.sink;
+      final savedEnabled = RuntimeDiagnostics.enabled;
+      RuntimeDiagnostics.sink = lines.add;
+      RuntimeDiagnostics.enabled = true;
+      try {
+        answer = (method) {
+          if (method == 'transferEvidence') {
+            throw PlatformException(
+              code: 'RECOVERY_SOURCE',
+              details: 'unsafePath',
+              message: 'private file path',
+            );
+          }
+          return null;
+        };
+        final result = await runner().run();
+        expect(result.communityAllowed, isFalse);
+        expect(result.decision, isA<TransferUnresolved>());
+        expect(calls, ['transferFenceCommunity', 'transferEvidence']);
+        final line = lines.single;
+        expect(line, isNot(contains('private file path')));
+        final record = jsonDecode(line.substring('SR_U2 '.length)) as Map;
+        expect(record['failure_mask'], 1 << 8);
+        expect(record['phase'], 'ledger_not_read');
+        expect(record['stage'], 'error');
+        expect(
+          () => RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.bootstrap,
+            RuntimeDiagStage.error,
+            failureMask: 1 << 16,
+          ),
+          throwsArgumentError,
+        );
+      } finally {
+        RuntimeDiagnostics.sink = savedSink;
+        RuntimeDiagnostics.enabled = savedEnabled;
+      }
+    },
+  );
 
   test(
     'a quarantine copy that does not read back the same value stops T3 before the record: nothing reset, fence kept',

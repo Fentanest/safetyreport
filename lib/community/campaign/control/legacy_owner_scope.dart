@@ -306,16 +306,34 @@ final class LegacyOwnerEvidence {
     required this.protect,
     required this.reread,
     required this.checkSql,
+    this.version = 2,
+    this.oldPathDigests = const [],
   });
 
   final String digest;
+  final int version;
+  final List<String> oldPathDigests;
+
+  bool matchesStored(int? storedVersion, String? storedDigest, String phase) {
+    if (storedVersion == version && storedDigest == digest) return true;
+    return storedVersion == 1 &&
+        const {'PREPARED', 'SQL_PREPARED'}.contains(phase) &&
+        oldPathDigests.where((candidate) => candidate == storedDigest).length ==
+            1;
+  }
+
   final bool usesSession;
   final Future<T> Function<T>(Future<T> Function()) protect;
   final Future<LegacyOwnerEvidence?> Function() reread;
   final Future<void> Function(DatabaseExecutor) checkSql;
 
   Future<void> verify() async {
-    if ((await reread())?.digest != digest) {
+    final current = await reread();
+    if (current == null ||
+        current.version != version ||
+        current.digest != digest ||
+        current.oldPathDigests.length != oldPathDigests.length ||
+        !current.oldPathDigests.toSet().containsAll(oldPathDigests)) {
       throw const CreationActivationRefused('creation_binding_mismatch');
     }
   }

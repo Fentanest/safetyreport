@@ -12,6 +12,8 @@ import com.google.android.play.core.integrity.StandardIntegrityManager
 import java.io.File
 import com.fentanest.app_file_storage.NativeStorage
 import com.fentanest.app_file_storage.NativeFileLocks
+import com.fentanest.app_file_storage.RecoveryReadStorage
+import com.fentanest.app_file_storage.RecoverySourceFailure
 import com.fentanest.app_file_storage.HeldStateLock
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -24,15 +26,18 @@ import java.util.concurrent.TimeUnit
 class AttestationRuntime private constructor(context: Context) {
     private val app = context.applicationContext
     private val alias = BASE_ALIAS + (app.packageManager.getApplicationInfo(app.packageName,android.content.pm.PackageManager.GET_META_DATA).metaData?.getString("sr.storage.namespace")?.let { "_$it" } ?: "")
-    private val root = NativeStorage.attestationDirectory(app)
-    private val mutex = Any()
+    private val root by lazy { NativeStorage.attestationDirectory(app) }
+    private val mutex = RecoveryReadStorage.InventoryLock.SEQUENCE
     private var provider: StandardIntegrityManager.StandardIntegrityTokenProvider? = null
     private var preparedProject: Long? = null
 
     companion object {
         private const val BASE_ALIAS = "community_attestation_ec_v1"
         @Volatile private var instance: AttestationRuntime? = null
-        fun get(context: Context): AttestationRuntime = instance ?: synchronized(this) {
+        fun get(context: Context): AttestationRuntime =
+            forRecoveryInventory(context).also { it.root }
+
+        internal fun forRecoveryInventory(context: Context): AttestationRuntime = instance ?: synchronized(this) {
             instance ?: AttestationRuntime(context).also { instance = it }
         }
         fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
@@ -123,7 +128,16 @@ class AttestationRuntime private constructor(context: Context) {
         require(decoded.w==point && decoded.params.curve==parameters.curve && decoded.params.order==parameters.order){"existing_key_encoding_invalid"}
     }
     /** Complete alias/counter inventory for D228; F0 never bypasses these reads. */
-    internal fun inspectRecoveryKeyHistory():String = locked {
+    private fun <T> inspectRecoveryFiles(
+        body: (RecoveryReadStorage, List<String>) -> T,
+    ): T = synchronized(mutex) {
+        val source = RecoveryReadStorage(app)
+        source.withInventoryLock(RecoveryReadStorage.InventoryLock.SEQUENCE) {
+            body(source, it)
+        } ?: body(source, emptyList())
+    }
+
+    internal fun inspectRecoveryKeyHistory():String = inspectRecoveryFiles { _, _ ->
         val store=inspectionKeyStoreForTest?.invoke() ?: keys()
         val allAliases=store.aliases().toList()
         require(allAliases.none {it.startsWith("community_attestation") && it!=BASE_ALIAS && !it.startsWith(BASE_ALIAS+"_")})
@@ -134,32 +148,39 @@ class AttestationRuntime private constructor(context: Context) {
         }
         if(aliases.isEmpty())"absent" else "present"
     }
-    internal fun inspectRecoveryCounterHistory():String = locked {
-        val files=root.listFiles() ?: throw java.io.IOException("counter inventory unavailable")
-        var present=false
-        for(file in files.filter {it.name.startsWith("sequence-")}) {
-            require(file.isFile && file.canonicalFile==file.absoluteFile)
-            val base=Regex("^sequence-[0-9a-f]{64}$").matches(file.name)
-            val value=Regex("^sequence-[0-9a-f]{64}(?:\\.bak|\\.new|\\.unacknowledged-[0-9a-f-]{36})?$").matches(file.name)
-            val witness=Regex("^sequence-[0-9a-f]{64}\\.creation\\.json(?:\\.bak|\\.new)?$").matches(file.name)
+    internal fun inspectRecoveryCounterHistory(): String = inspectRecoveryFiles { source, names ->
+        val role = RecoveryReadStorage.Root.NO_BACKUP
+        var present = false
+        for (name in names.filter { it.startsWith("sequence-") }) {
+            val value = Regex("""^sequence-[0-9a-f]{64}(?:[.]bak|[.]new|[.]unacknowledged-[0-9a-f-]{36})?$""").matches(name)
+            val witness = Regex("""^sequence-[0-9a-f]{64}[.]creation[.]json(?:[.]bak|[.]new)?$""").matches(name)
             require(value || witness)
-            if(base || value) {require(file.length() in 1..32);validateSequenceBytes(file.readBytes())}
+            val bytes = source.bytes(role, "community_attestation/$name", if (value) 32 else 4096)
+                ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+            if (value) validateSequenceBytes(bytes)
             else {
-                require(file.length() in 1..4096);val m=ControlRecoveryJson.objectFrom(file.readBytes())
-                require(m.keys().asSequence().toSet()==setOf("format_version","writer","role","file","operation_id","phase"))
+                val m = ControlRecoveryJson.objectFrom(bytes)
+                require(m.keys().asSequence().toSet() == setOf("format_version","writer","role","file","operation_id","phase"))
                 require(m.number("format_version")==1L && m.text("writer")=="checked-return-v1" && m.text("role")=="sequence")
-                require(m.text("phase") in setOf("preparing","publish_started"));requireRecoveryUuid(m.text("operation_id"))
-                require(m.text("file")==file.name.substringBefore(".creation.json"))
+                require(m.text("phase") in setOf("preparing","publish_started"))
+                requireRecoveryUuid(m.text("operation_id"))
+                require(m.text("file") == name.substringBefore(".creation.json"))
             }
-            present=true
+            present = true
         }
-        if(present)"present" else "absent"
+        if (present) "present" else "absent"
     }
-    internal fun inspectRecoveryUnclassified():String = locked {
-        val files=root.listFiles() ?: throw java.io.IOException("attestation inventory unavailable")
-        if(files.any {it.name!="runtime.lock" && !it.name.startsWith("sequence-")})throw ControlError("Fault")
+
+    internal fun inspectRecoveryUnclassified(): String = inspectRecoveryFiles { source, names ->
+        for (name in names) {
+            if (name == "runtime.lock") continue
+            source.size(RecoveryReadStorage.Root.NO_BACKUP, "community_attestation/$name")
+                ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+            if (!name.startsWith("sequence-")) throw ControlError("Fault")
+        }
         "absent"
     }
+
     private fun validateSequenceBytes(bytes:ByteArray) {
         val text=bytes.toString(Charsets.US_ASCII)
         check(Regex("[0-9]+").matches(text)){"sequence_invalid"}

@@ -11,6 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.RecoveryReadStorage.InventoryLock
 import com.fentanest.app_file_storage.NativeFileLocks
 import com.fentanest.app_file_storage.CheckedAtomicState
 import com.fentanest.app_file_storage.HeldStateLock
@@ -32,7 +33,7 @@ class NativeWorkLogStore(
     private var writerProof:HeldStateLock?=null
     private fun logFile(name:String)=NativeStorage.workLogFile(app,name,checkNotNull(writerProof),fault)
     private fun validateState(bytes:ByteArray) {check(JSONObject(bytes.toString(Charsets.UTF_8)).optInt("format_version",1) in 1..2) {"work_log_schema_unsupported"}}
-    private val mutex=Any()
+    private val mutex = InventoryLock.WORK_LOG
     private var recovered=false
     private data class Transfer(val id:String,val descriptor:NativeFileLocks.Handle)
     private val transfers=mutableMapOf<String,Transfer>()
@@ -88,7 +89,6 @@ class NativeWorkLogStore(
     private fun day(time:Long)=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date(time))
     private fun utc(time:Long)=SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US).apply {timeZone=TimeZone.getTimeZone("UTC")}.format(Date(time))
     private fun rows(file:File):List<JSONObject> = file.useLines { lines->lines.filter { it.isNotEmpty() }.map { JSONObject(it) }.toList() }
-    private val rowFields=setOf("seq","occurred_at_client","run_id","category","stage","result_code","counts","duration_ms","app_version")
     private val batchFields=setOf("contract_version","kind","owner_user_id","install_id","stream_epoch","batch_id","expected_ack_seq","rows","gaps")
     private val safeMax=9007199254740991L
     private fun integer(value:Any,min:Long=0):Long {
@@ -109,42 +109,13 @@ class NativeWorkLogStore(
         else -> a==b
     }
     /** Validated projection: local wrapper fields never escape through read/export/batch. */
-    private fun wire(row:JSONObject):JSONObject {
-        require(row.keys().asSequence().toSet()==rowFields)
-        integer(row.get("seq"),1)
-        require(Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$").matches(row.getString("occurred_at_client")))
-        validate("unbound","unbound",row.getString("run_id"),row.getString("category"),row.getString("stage"),row.getString("result_code"),row.getJSONObject("counts"),integer(row.get("duration_ms")),row.getString("app_version"))
-        require(row.toString().toByteArray(Charsets.UTF_8).size<=1024)
-        return JSONObject().also {out->rowFields.forEach {out.put(it,row.get(it))}}
+    private fun wire(row: JSONObject): JSONObject {
+        validateWorkLogRow(codes, row)
+        return JSONObject().also { out -> workLogRowFields.forEach { out.put(it, row.get(it)) } }
     }
-    private fun validateRecord(state:JSONObject,record:JSONObject) {
-        val row=wire(record.getJSONObject("row"))
-        val owner=record.getString("owner")
-        validate(owner,record.getString("login_epoch"),row.getString("run_id"),row.getString("category"),row.getString("stage"),row.getString("result_code"),row.getJSONObject("counts"),row.getLong("duration_ms"),row.getString("app_version"))
-        require(record.get("terminal") is Boolean)
-        require(record.getString("install_id")==state.getString("install_id"))
-        val stream=state.getJSONObject("streams").getJSONObject(record.getString("stream_epoch"))
-        require(stream.getString("owner")==owner)
-        when(record.optInt("record_version",1)) {
-            1 -> require(!record.has("execution_id"))
-            2 -> {
-                executionNumber(state,record.getString("execution_id"))
-                val corr=record.opt("correlation_run_id")
-                when(record.getString("correlation_kind")) {
-                    "keyed" -> require(corr is String&&uuid.matches(corr)&&corr==row.getString("run_id")&&owner!="unbound"&&record.getString("login_epoch")!="unbound")
-                    "unbound","legacy_unknown" -> require(corr==JSONObject.NULL)
-                    else -> error("work_log_correlation_invalid")
-                }
-                if(record.isNull("start_seq")||record.isNull("start_stream_epoch")) {
-                    require(record.getString("correlation_kind")=="legacy_unknown"&&record.isNull("start_seq")&&record.isNull("start_stream_epoch"))
-                } else {
-                    require(uuid.matches(record.getString("start_stream_epoch")))
-                    integer(record.get("start_seq"),1)
-                }
-            }
-            else -> error("work_log_record_unsupported")
-        }
-    }
+    private fun validateRecord(state: JSONObject, record: JSONObject) =
+        validateStoredWorkLogRecord(codes, state, record)
+
     private fun matching(scope:JSONObject,record:JSONObject):Boolean {
         require(scope.getString("owner")==record.getString("owner")&&scope.getString("login_epoch")==record.getString("login_epoch")&&scope.getString("wire_run_id")==record.getJSONObject("row").getString("run_id"))
         require(same(scope.get("start_seq"),record.get("start_seq"))&&same(scope.get("start_stream_epoch"),record.get("start_stream_epoch")))
@@ -173,24 +144,11 @@ class NativeWorkLogStore(
         // single write-ahead record. Do not invent gaps on corruption.
         for(epoch in state.getJSONObject("streams").keys()) {
             val stream=state.getJSONObject("streams").getJSONObject(epoch)
-            val ack=integer(stream.get("ack_seq"));val last=integer(stream.get("last_seq"))
-            require(ack<=last)
-            val ranges=seen.filter {it.startsWith("$epoch:")}.map {it.substringAfter(':').toLong().let {n->n to n}}.toMutableList()
-            val gaps=stream.getJSONArray("gaps")
-            for(i in 0 until gaps.length()) {
-                val gap=gaps.getJSONObject(i);val from=integer(gap.get("from_seq"),1);val to=integer(gap.get("to_seq"),1)
-                require(from<=to&&to<=last);ranges.add(from to to)
-            }
-            state.optJSONObject("pending_append")?.getJSONObject("record")?.let {record->
-                if(record.getString("stream_epoch")==epoch)record.getJSONObject("row").getLong("seq").let {ranges.add(it to it)}
-            }
-            var covered=ack
-            for((from,to) in ranges.sortedBy {it.first}) {
-                if(to<=covered)continue
-                check(from<=covered+1) {"work_log_sequence_gap"}
-                covered=maxOf(covered,to)
-            }
-            check(covered==last) {"work_log_sequence_gap"}
+            val rows = seen.filter { it.startsWith("$epoch:") }.map { it.substringAfter(':').toLong() }
+            val pending = state.optJSONObject("pending_append")?.getJSONObject("record")
+                ?.takeIf { it.getString("stream_epoch") == epoch }
+                ?.getJSONObject("row")?.let { integer(it.get("seq"), 1) }
+            validateWorkLogCoverage(stream, rows, pending)
         }
     }
     private fun migrate(state:JSONObject) {
@@ -246,16 +204,9 @@ class NativeWorkLogStore(
         val epoch=current.getString(owner)
         return epoch to state.getJSONObject("streams").getJSONObject(epoch)
     }
-    private fun validate(owner:String,loginEpoch:String,run:String,category:String,stage:String,result:String,counts:JSONObject,duration:Long,version:String) {
-        require(owner=="unbound"||uuid.matches(owner))
-        require(loginEpoch=="unbound"||Regex("^[0-9a-f]{64}$").matches(loginEpoch))
-        require(uuid.matches(run)&&codes.getJSONObject("categories").has(category)&&codes.getJSONObject("stages").has(stage)&&codes.getJSONObject("result_codes").has(result))
-        require(duration in 0..safeMax&&Regex("^[0-9]+\\.[0-9]+\\.[0-9]+(?:\\+[0-9]+)?$").matches(version)&&version.length<=32)
-        require(counts.length() in 1..4)
-        for(key in counts.keys()) {
-            require(key in setOf("attempted","succeeded","waiting","failed"));integer(counts.get(key))
-        }
-    }
+    private fun validate(owner: String, loginEpoch: String, run: String, category: String, stage: String, result: String, counts: JSONObject, duration: Long, version: String) =
+        validateWorkLogFields(codes, owner, loginEpoch, run, category, stage, result, counts, duration, version)
+
     private fun append(state:JSONObject,id:String,scope:JSONObject,result:String,counts:JSONObject,duration:Long,terminal:Boolean):JSONObject {
         validate(scope.getString("owner"),scope.getString("login_epoch"),scope.getString("wire_run_id"),scope.getString("category"),scope.getString("stage"),result,counts,duration,scope.getString("app_version"))
         val (epoch,stream)=stream(state,scope.getString("owner"));val seq=integer(stream.get("last_seq"))+1
@@ -488,4 +439,149 @@ class NativeWorkLogStore(
         copy.path
     }
 
+}
+
+private val workLogUuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+private val workLogRowFields = setOf("seq", "occurred_at_client", "run_id", "category", "stage", "result_code", "counts", "duration_ms", "app_version")
+
+private fun validateWorkLogFields(codes: JSONObject, owner: String, loginEpoch: String, run: String, category: String, stage: String, result: String, counts: JSONObject, duration: Long, version: String) {
+    require(owner == "unbound" || workLogUuid.matches(owner))
+    require(loginEpoch == "unbound" || Regex("[0-9a-f]{64}").matches(loginEpoch))
+    require(workLogUuid.matches(run) && codes.getJSONObject("categories").has(category) &&
+        codes.getJSONObject("stages").has(stage) && codes.getJSONObject("result_codes").has(result))
+    require(duration in 0..9007199254740991L && Regex("""[0-9]+[.][0-9]+[.][0-9]+(?:[+][0-9]+)?""").matches(version) && version.length <= 32)
+    require(counts.length() in 1..4)
+    for (key in counts.keys()) {
+        require(key in setOf("attempted", "succeeded", "waiting", "failed"))
+        workLogSequence(counts, key)
+    }
+}
+
+private fun validateWorkLogRow(codes: JSONObject, row: JSONObject) {
+    require(row.keys().asSequence().toSet() == workLogRowFields)
+    require(workLogSequence(row, "seq") > 0)
+    require(Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z""").matches(row.getString("occurred_at_client")))
+    validateWorkLogFields(codes, "unbound", "unbound", row.getString("run_id"), row.getString("category"),
+        row.getString("stage"), row.getString("result_code"), row.getJSONObject("counts"),
+        workLogSequence(row, "duration_ms"), row.getString("app_version"))
+    require(row.toString().toByteArray(Charsets.UTF_8).size <= 1024)
+}
+
+internal fun validateStoredWorkLogRecord(codes: JSONObject, state: JSONObject, record: JSONObject) {
+    val row = record.getJSONObject("row")
+    validateWorkLogRow(codes, row)
+    val owner = record.getString("owner")
+    val loginEpoch = record.getString("login_epoch")
+    require(owner == "unbound" || workLogUuid.matches(owner))
+    require(loginEpoch == "unbound" || Regex("[0-9a-f]{64}").matches(loginEpoch))
+    require(record.get("terminal") is Boolean)
+    require(record.getString("install_id") == state.getString("install_id"))
+    val stream = state.getJSONObject("streams").getJSONObject(record.getString("stream_epoch"))
+    require(stream.getString("owner") == owner)
+    when (if (record.has("record_version")) workLogSequence(record, "record_version") else 1L) {
+        1L -> require(!record.has("execution_id"))
+        2L -> {
+            val prefix = state.getString("store_generation") + ":"
+            val id = record.getString("execution_id")
+            require(id.startsWith(prefix) && Regex("[1-9][0-9]*").matches(id.removePrefix(prefix)))
+            require(id.removePrefix(prefix).toLong() in 1..9007199254740991L)
+            val correlation = record.opt("correlation_run_id")
+            when (record.getString("correlation_kind")) {
+                "keyed" -> require(correlation is String && workLogUuid.matches(correlation) &&
+                    correlation == row.getString("run_id") && owner != "unbound" && loginEpoch != "unbound")
+                "unbound", "legacy_unknown" -> require(correlation == JSONObject.NULL)
+                else -> throw IllegalArgumentException("work_log_correlation_invalid")
+            }
+            if (record.isNull("start_seq") || record.isNull("start_stream_epoch")) {
+                require(record.getString("correlation_kind") == "legacy_unknown" &&
+                    record.isNull("start_seq") && record.isNull("start_stream_epoch"))
+            } else {
+                require(workLogUuid.matches(record.getString("start_stream_epoch")))
+                require(workLogSequence(record, "start_seq") > 0)
+            }
+        }
+        else -> throw IllegalArgumentException("work_log_record_unsupported")
+    }
+}
+
+/** Validates one writer stream without trimming, filling, or updating it. */
+internal fun workLogGaps(stream: JSONObject): List<LongRange> {
+    val ack = workLogSequence(stream, "ack_seq")
+    val last = workLogSequence(stream, "last_seq")
+    require(ack <= last)
+    val gaps = stream.getJSONArray("gaps")
+    var previous = ack
+    return (0 until gaps.length()).map { index ->
+        val gap = gaps.getJSONObject(index)
+        require(gap.keys().asSequence().toSet() == setOf("from_seq", "to_seq", "reason"))
+        val from = workLogSequence(gap, "from_seq")
+        val to = workLogSequence(gap, "to_seq")
+        require(from > previous && from <= to && to <= last && to - from < 100000)
+        require(gap.get("reason") in setOf("retention", "oversize", "schema_invalid"))
+        previous = to
+        from..to
+    }
+}
+
+internal fun workLogSequence(row: JSONObject, key: String): Long {
+    val n = row.get(key)
+    require(n is Int || n is Long)
+    return (n as Number).toLong().also { require(it in 0..9007199254740991L) }
+}
+
+internal fun validateWorkLogCoverage(stream: JSONObject, rows: List<Long>, pending: Long?) {
+    val ack = workLogSequence(stream, "ack_seq")
+    val last = workLogSequence(stream, "last_seq")
+    val gaps = workLogGaps(stream)
+    require(rows.size == rows.toSet().size)
+    val ranges = gaps + (rows + listOfNotNull(pending)).map {
+        require(it in 1..last)
+        it..it
+    }
+    var covered = ack
+    for (range in ranges.sortedBy { it.first }) {
+        if (range.last <= covered) continue
+        require(range.first <= covered + 1) { "work_log_sequence_gap" }
+        covered = range.last
+    }
+    require(covered == last) { "work_log_sequence_gap" }
+}
+
+/** Read-only validation for batch state already reserved by the writer. */
+internal fun validatePendingWorkLogState(codes: JSONObject, state: JSONObject, epoch: String, stream: JSONObject) {
+    val owner = stream.getString("owner")
+    require(owner == "unbound" || workLogUuid.matches(owner))
+    val ack = workLogSequence(stream, "ack_seq")
+    val last = workLogSequence(stream, "last_seq")
+    require(!(stream.has("pending") && stream.has("probe")))
+    if (stream.has("pending")) {
+        val pending = stream.getJSONObject("pending")
+        require(pending.keys().asSequence().toSet() ==
+            setOf("contract_version", "kind", "owner_user_id", "install_id", "stream_epoch", "batch_id", "expected_ack_seq", "rows", "gaps"))
+        require(workLogSequence(pending, "contract_version") == 1L && pending.getString("kind") == "work_log")
+        require(workLogUuid.matches(owner) && pending.getString("owner_user_id") == owner)
+        require(pending.getString("install_id") == state.getString("install_id") && pending.getString("stream_epoch") == epoch)
+        require(workLogUuid.matches(pending.getString("batch_id")) && workLogSequence(pending, "expected_ack_seq") == ack)
+        require(pending.toString().toByteArray(Charsets.UTF_8).size <= 16384)
+        val rows = pending.getJSONArray("rows")
+        val gaps = pending.getJSONArray("gaps")
+        require(rows.length() <= 32 && gaps.length() <= 32 && rows.length() + gaps.length() > 0)
+        val sequences = (0 until rows.length()).map {
+            val row = rows.getJSONObject(it)
+            validateWorkLogRow(codes, row)
+            workLogSequence(row, "seq").also { seq -> require(seq > ack) }
+        }
+        val end = maxOf(sequences.maxOrNull() ?: ack, (0 until gaps.length()).maxOfOrNull {
+            workLogSequence(gaps.getJSONObject(it), "to_seq")
+        } ?: ack)
+        require(end in (ack + 1)..last)
+        val batchStream = JSONObject().put("ack_seq", ack).put("last_seq", end).put("gaps", gaps)
+        validateWorkLogCoverage(batchStream, sequences, null)
+    }
+    if (stream.has("probe")) {
+        val probe = stream.getJSONObject("probe")
+        require(probe.keys().asSequence().toSet() == setOf("batch_id", "max_seq", "expected_ack_seq"))
+        require(workLogUuid.matches(owner) && workLogUuid.matches(probe.getString("batch_id")))
+        require(workLogSequence(probe, "expected_ack_seq") == ack && workLogSequence(probe, "max_seq") in (ack + 1)..last)
+    }
 }

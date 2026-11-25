@@ -335,7 +335,7 @@ void main() {
     // unavailable이다(읽기 실패가 none으로 떨어지지 않는다).
     await store.db.insert('meta', {
       'key': localCaptureOriginMetaKey,
-      'value': '{"revocation_revision": 3}',
+      'value': '{"revocation_revision": 3,"revoked_at":"2026-10-25T01:00:00.000Z"}',
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     expect(
       await service.readLocalCaptureOrigin(),

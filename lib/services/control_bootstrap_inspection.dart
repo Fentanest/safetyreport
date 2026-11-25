@@ -27,6 +27,7 @@ import 'package:sqflite/sqflite.dart';
 import 'app_prefs_keys.dart';
 import 'app_storage_scope.dart';
 import '../community/community_store.dart';
+import '../community/campaign/control/legacy_producer_inventory.dart';
 import '../community/creation_scope_record.dart';
 import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
@@ -359,10 +360,12 @@ final class OwnerBootstrapInspection {
     required this.sessionKey,
     required this.closeFailed,
     required this.sourceStamp,
+    this.producerInventory = unreadableLegacyProducerInventory,
   });
 
   /// 커뮤니티 파일 자체의 존재 여부. false면 커뮤니티 항목은 전부 unreadable이다.
   final bool communityFileExists;
+  final LegacyProducerInventory producerInventory;
 
   /// `meta.db_incarnation` 원값. 행 없음이 absent, 읽기 오류·비문자열·빈 값은
   /// unreadable이다(손상과 부재를 섞지 않는다).
@@ -907,6 +910,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   List<String> communityTables = const [];
   List<String> communityMetaKeys = const [];
   bool communityCatalogOk = false;
+  var producerInventory = unreadableLegacyProducerInventory;
 
   if (fileExists) {
     Database? db;
@@ -1262,19 +1266,37 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // 조회 실패는 각 항목이 아니라 inventoryUnclassified에서 unreadable로
       // 합친다.
       try {
-        final tables = await db.rawQuery(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-        );
-        communityTables = [
-          for (final r in tables) r['name'] as String,
-        ];
-        final keys = await db.rawQuery('SELECT key FROM meta');
-        communityMetaKeys = [
-          for (final r in keys) r['key'] as String,
-        ];
+        await db.transaction((tx) async {
+          // sqflite does not bracket read-only transactions on its own.
+          await tx.execute('BEGIN');
+          try {
+            final tables = await tx.rawQuery(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            );
+            communityTables = [for (final row in tables) row['name'] as String];
+            final rows = await tx.query('meta', columns: ['key', 'value']);
+            final meta = {
+              for (final row in rows) row['key'] as String: row['value'],
+            };
+            communityMetaKeys = meta.keys.toList();
+            final leases = await readLegacyProducerLeases(tx);
+            producerInventory = await readLegacyProducerRows(
+              tx,
+              meta: meta,
+              leases: leases,
+              knownMeta: (key) =>
+                  _knownCommunityMetaKeys.contains(key) ||
+                  _knownCommunityMetaPrefixes.any(key.startsWith),
+              knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
+            );
+          } finally {
+            await tx.execute('ROLLBACK');
+          }
+        });
         communityCatalogOk = true;
       } catch (_) {
         communityCatalogOk = false;
+        producerInventory = unreadableLegacyProducerInventory;
       }
 
       // 계약 4.3 meta.dataset_exchange (community 쪽: dataset_history·
@@ -1740,5 +1762,6 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     sessionKey: sessionKey,
     closeFailed: closeFailed,
     sourceStamp: stamp,
+    producerInventory: producerInventory,
   );
 }

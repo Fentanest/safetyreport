@@ -41,6 +41,18 @@ enum LocalCaptureOriginKind {
   unavailable,
 }
 
+final _captureOriginUtc = RegExp(
+  r'^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{3}(?:[0-9]{3})?)?Z$',
+);
+
+bool validCaptureOriginUtc(Object? value) {
+  if (value is! String) return false;
+  final match = _captureOriginUtc.firstMatch(value);
+  if (match == null || match.end != value.length) return false;
+  final instant = DateTime.tryParse(value);
+  return instant != null && instant.toIso8601String().startsWith(match[1]!);
+}
+
 final class LocalCaptureOrigin {
   const LocalCaptureOrigin._({
     required this.kind,
@@ -52,8 +64,9 @@ final class LocalCaptureOrigin {
     this.contributorFingerprint,
     this.connectionId,
     this.writerEpoch,
+    String? recordedAt,
     this.revocationRevision = 0,
-  });
+  }) : _recordedAt = recordedAt;
 
   const LocalCaptureOrigin.none() : this._(kind: LocalCaptureOriginKind.none);
 
@@ -86,6 +99,7 @@ final class LocalCaptureOrigin {
 
   /// 기록 시점의 writer epoch(없을 수 있다). 재검사에서는 비교하지 않는다.
   final int? writerEpoch;
+  final String? _recordedAt;
 
   /// 철회를 알 때마다 증가하는 로컬 revision. 관측 시작 시점에 고정한다.
   final int revocationRevision;
@@ -98,10 +112,12 @@ final class LocalCaptureOrigin {
     'dataset_key': datasetKey,
     'local_dataset_id': localDatasetId,
     'db_incarnation': dbIncarnation,
-    'contributor_fingerprint': contributorFingerprint,
+    if (contributorFingerprint != null)
+      'contributor_fingerprint': contributorFingerprint,
     if (connectionId != null) 'connection_id': connectionId,
     if (writerEpoch != null) 'writer_epoch': writerEpoch,
     'revocation_revision': revocationRevision,
+    if (_recordedAt != null) 'recorded_at': _recordedAt,
   };
 
   /// 저장 행 한 덩어리를 판정한다. 읽기와 옮기기가 같이 쓰는 유일한 검증기다.
@@ -116,15 +132,31 @@ final class LocalCaptureOrigin {
     final dataset = m['dataset_key'];
     final local = m['local_dataset_id'];
     final rev = m['revocation_revision'];
+    if (rev is! int || rev < 0) return null;
     if (grant == null) {
-      // 정상 툼스톤: revision만 있고 여분 키가 없다. grant 없음 + revision
-      // 없음·형식 위반(여분 키 포함)은 파손이다 — 정상과 구분한다.
-      if (rev is! int) return null;
-      const allowedTombstoneKeys = {'revocation_revision', 'revoked_at'};
-      if (m.keys.any((k) => !allowedTombstoneKeys.contains(k))) return null;
-      final revokedAt = m['revoked_at'];
-      if (revokedAt != null && revokedAt is! String) return null;
+      if (m.length != 2 || !validCaptureOriginUtc(m['revoked_at'])) {
+        return null;
+      }
       return const LocalCaptureOrigin.none();
+    }
+    const required = {
+      'grant_id',
+      'owner_id',
+      'dataset_key',
+      'local_dataset_id',
+      'db_incarnation',
+      'revocation_revision',
+      'recorded_at',
+    };
+    const optional = {
+      'contributor_fingerprint',
+      'connection_id',
+      'writer_epoch',
+    };
+    if (!required.every(m.containsKey) ||
+        m.keys.any((k) => !required.contains(k) && !optional.contains(k)) ||
+        !validCaptureOriginUtc(m['recorded_at'])) {
+      return null;
     }
     if (grant is! String ||
         grant.isEmpty ||
@@ -133,8 +165,7 @@ final class LocalCaptureOrigin {
         dataset is! String ||
         dataset.isEmpty ||
         local is! String ||
-        local.isEmpty ||
-        rev is! int) {
+        local.isEmpty) {
       return null;
     }
     final db = m['db_incarnation'];
@@ -142,10 +173,11 @@ final class LocalCaptureOrigin {
     final connection = m['connection_id'];
     final epoch = m['writer_epoch'];
     // 있는 선택값은 형식이 맞아야 한다. 형식 위반은 파손이다(추정하지 않음).
-    if (!_optionalTextOk(db) ||
-        !_optionalTextOk(contributor) ||
-        !_optionalTextOk(connection) ||
-        (epoch != null && epoch is! int)) {
+    if ((db != null && !_nonEmptyText(db)) ||
+        (m.containsKey('contributor_fingerprint') &&
+            !_nonEmptyText(contributor)) ||
+        (m.containsKey('connection_id') && !_nonEmptyText(connection)) ||
+        (m.containsKey('writer_epoch') && epoch is! int)) {
       return null;
     }
     return LocalCaptureOrigin._(
@@ -163,13 +195,14 @@ final class LocalCaptureOrigin {
           : null,
       writerEpoch: epoch is int ? epoch : null,
       revocationRevision: rev,
+      recordedAt: m['recorded_at'] as String,
     );
   }
 
   /// 선택 기록값: 없음·null이면 없음, 비어 있지 않은 문자열이면 둔다.
   /// 그 밖(형식 위반)은 파손이다.
-  static bool _optionalTextOk(Object? value) =>
-      value == null || (value is String && value.isNotEmpty);
+  static bool _nonEmptyText(Object? value) =>
+      value is String && value.isNotEmpty;
 
   /// 저장 값 하나를 판정한다. null(파손)은 호출자가 unavailable로 둔다.
   static LocalCaptureOrigin parseStored(Object? rawValue) {

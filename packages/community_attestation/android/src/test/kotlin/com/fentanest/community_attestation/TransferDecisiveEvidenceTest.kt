@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.database.sqlite.SQLiteDatabase
 import com.fentanest.app_file_storage.NativeDecisive
+import com.fentanest.app_file_storage.RecoverySourceFailure
 import com.fentanest.app_file_storage.OwnerTransfer
 import com.fentanest.app_file_storage.OwnerTransferEvidence
 import com.fentanest.app_file_storage.TransferQuarantine
@@ -40,7 +41,7 @@ class TransferDecisiveEvidenceTest {
             override fun getApplicationContext():Context=this
             override fun getNoBackupFilesDir()=root
             override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
-            override fun getDatabasePath(name:String)=File(root,"databases/$name")
+            override fun getDatabasePath(name:String)=File(data,"databases/$name")
             override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("tdec-$name",mode)
         }
         fun snap():Map<String,ByteArray> = root.walkTopDown().filter {it.isFile}.associate {it.relativeTo(root).path to it.readBytes()}
@@ -207,11 +208,11 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferLedger.UNREADABLE,r.ledger)
         }
     }
-    @Test fun symlinkedControlDbIsUnreadable() {
+    @Test fun symlinkedControlDbRejectsEvidence() {
         World().use {
             val target=File(it.root,"real.db");target.writeBytes(ByteArray(32))
             java.nio.file.Files.createSymbolicLink(File(it.root,"campaign_control_v1.db").toPath(),target.toPath())
-            assertEquals(TransferRead.UNREADABLE,it.read().nativeControlFamily)
+            assertEquals(RecoverySourceFailure.Kind.unsafePath, assertThrows(RecoverySourceFailure::class.java) { it.read() }.kind)
         }
     }
     @Test fun unknownControlFamilyNameIsUnreadable() {
@@ -220,17 +221,17 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferRead.UNREADABLE,it.read().nativeControlFamily)
         }
     }
-    @Test fun symlinkedSequenceIsUnreadable() {
+    @Test fun symlinkedSequenceRejectsEvidence() {
         World().use {
             val dir=File(it.root,"community_attestation").also {d ->d.mkdirs()}
             val target=File(dir,"real");target.writeBytes("42".toByteArray())
             java.nio.file.Files.createSymbolicLink(File(dir,"sequence-abc").toPath(),target.toPath())
-            assertEquals(TransferRead.UNREADABLE,it.read().attestationSequence)
+            assertEquals(RecoverySourceFailure.Kind.unsafePath, assertThrows(RecoverySourceFailure::class.java) { it.read() }.kind)
         }
     }
     @Test fun transferableDatabasesWorkDbDoesNotCount() {
         World().use {
-            val dbDir=File(it.root,"databases").also {d ->d.mkdirs()}
+            val dbDir=File(it.data,"databases").also {d ->d.mkdirs()}
             SQLiteDatabase.openOrCreateDatabase(File(dbDir,"androidx.work.workdb"),null).use {db ->
                 db.execSQL("PRAGMA user_version=24")
                 for(t in listOf("Dependency","WorkName","WorkProgress","Preference"))db.execSQL("CREATE TABLE $t(x TEXT)")
@@ -266,11 +267,11 @@ class TransferDecisiveEvidenceTest {
             TransferDecisive.reader=null
         }
     }
-    @Test fun zeroByteBaseWithWalIsUnreadable() {
+    @Test fun zeroByteBaseWithWalRejectsTheFamily() {
         World().use {
             File(it.root,"campaign_control_v1.db").writeBytes(ByteArray(0))
             File(it.root,"campaign_control_v1.db-wal").writeBytes(ByteArray(64))
-            assertEquals(TransferLedger.UNREADABLE,it.read().ledger)
+            assertEquals(RecoverySourceFailure.Kind.changedFamily, assertThrows(RecoverySourceFailure::class.java) { it.read() }.kind)
         }
     }
     @Test fun zeroByteBaseWithEmptyWalIsNeverBound() {
@@ -281,11 +282,11 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferLedger.NEVER_BOUND,it.read().ledger)
         }
     }
-    @Test fun zeroByteBaseWithJournalIsUnreadable() {
+    @Test fun zeroByteBaseWithJournalRejectsTheFamily() {
         World().use {
             File(it.root,"campaign_control_v1.db").writeBytes(ByteArray(0))
             File(it.root,"campaign_control_v1.db-journal").writeBytes(ByteArray(64))
-            assertEquals(TransferLedger.UNREADABLE,it.read().ledger)
+            assertEquals(RecoverySourceFailure.Kind.changedFamily, assertThrows(RecoverySourceFailure::class.java) { it.read() }.kind)
         }
     }
     @Test fun installUninstallWiresReader() {        assertEquals(null,TransferDecisive.reader)

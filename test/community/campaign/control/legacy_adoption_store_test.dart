@@ -10,6 +10,8 @@ import 'package:safetyreport/community/campaign/control/control_recovery_types.d
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_store.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
+import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart';
 import 'package:safetyreport/community/campaign/control/legacy_recovery_approval.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
@@ -132,6 +134,20 @@ _Inputs _d246Complete() => _inputs(
     incarnations: {_otherB, _otherA},
   ),
 );
+
+final class _OwnerSource implements OwnerLegacyIntakeSource {
+  const _OwnerSource(this.value);
+  final OwnerLegacyIntake value;
+  @override
+  Future<OwnerLegacyIntake> read(String logicalStore) async => value;
+}
+
+final class _TransferSource implements LegacyTransferEvidenceSource {
+  const _TransferSource(this.value);
+  final LegacyTransferEvidence value;
+  @override
+  Future<LegacyTransferEvidence> read(String logicalStore) async => value;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -715,6 +731,92 @@ void main() {
     expect(await adopt(path, input()), d);
     expect(await file.readAsString(), stored);
   });
+
+  for (final sqlPhase in ['before SQL', 'after SQL']) {
+    test('v1 alias slot resumes canonical publication $sqlPhase', () async {
+      final path = await freshDb(incarnation: _kept);
+      final canonical = await canonicalOf(path);
+      final aliasDir = await Link(
+        '${dir.path}/alias-${DateTime.now().microsecondsSinceEpoch}',
+      ).create(dir.path);
+      final aliasPath = '${aliasDir.path}/${File(path).uri.pathSegments.last}';
+      final oldDigest = legacyOwnerScopeDigest([aliasPath, 'old-personal']);
+      final newDigest = legacyOwnerScopeDigest([canonical, 'canonical-personal']);
+
+      _Inputs fixture(int version, String digest, List<String> candidates) {
+        late LegacyOwnerEvidence evidence;
+        evidence = LegacyOwnerEvidence(
+          version: version,
+          digest: digest,
+          oldPathDigests: candidates,
+          usesSession: false,
+          protect: <T>(Future<T> Function() body) => body(),
+          reread: () async => evidence,
+          checkSql: (_) async {},
+        );
+        final base = _inputs(incarnation: _kept);
+        return (
+          row: base.row,
+          native: base.native,
+          owner: OwnerLegacyIntake(
+            reads: base.owner.reads,
+            incarnation: _kept,
+            sameAndroidOwner: true,
+            ownerEvidence: evidence,
+          ),
+          transfer: base.transfer,
+        );
+      }
+
+      final old = fixture(1, oldDigest, const []);
+      final d = await adopt(aliasPath, old);
+      final receipt = (await readReceipt(path))!;
+      final published = readRecord(canonical);
+      final recordFile = recordFileOf(canonical);
+      final original = {
+        ...published,
+        'format': 2,
+        'phase': sqlPhase == 'before SQL' ? 'PREPARED' : 'SQL_PREPARED',
+        'revision': sqlPhase == 'before SQL' ? 1 : 2,
+      };
+      await recordFile.writeAsString(jsonEncode(original));
+      if (sqlPhase == 'before SQL') {
+        final db = await databaseFactory.openDatabase(path);
+        await db.delete('meta', where: "key='creation_receipt'");
+        await db.close();
+      }
+      final initialBytes = await recordFile.readAsString();
+      final wrong = fixture(2, newDigest, ['b' * 64]);
+      final current = fixture(2, newDigest, [oldDigest]);
+
+      Future<void> finish(_Inputs input) => recorder().finishGuardedPublication(
+        logicalStore: canonical,
+        owner: _OwnerSource(input.owner),
+        transfer: _TransferSource(input.transfer),
+      );
+
+      await refused(() async {
+        await finish(wrong);
+        return '';
+      }, 'creation_binding_mismatch');
+      expect(await recordFile.readAsString(), initialBytes);
+      if (sqlPhase == 'before SQL') {
+        await finish(current);
+        expect(await readReceipt(path), isNull);
+        expect(await recordFile.readAsString(), initialBytes);
+        await refused(() => adopt(canonical, wrong), 'creation_binding_mismatch');
+        expect(await adopt(canonical, current), d);
+      } else {
+        await finish(current);
+        expect(await readReceipt(path), receipt);
+      }
+      final finalRecord = readRecord(canonical);
+      expect(finalRecord['phase'], 'PUBLISHED');
+      expect(finalRecord['dbUuid'], d);
+      expect(finalRecord['creationOperationId'], published['creationOperationId']);
+      expect(finalRecord['intakeEvidence'], published['intakeEvidence']);
+    });
+  }
 
   test('재개 때 다른 원 판독값(같은 route)이면 거절, 같은 값이면 이어감 (R2)',
       () async {

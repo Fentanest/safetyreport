@@ -1,7 +1,10 @@
 import 'control_capacity_snapshot.dart';
+
 // U2 observation only. No authority, persistence, retry, timer or platform call.
 import 'dart:async';
+
 import '../../services/app_platform_capabilities.dart';
+
 import 'dart:convert';
 import 'dart:io' show pid;
 import 'dart:isolate';
@@ -10,6 +13,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:sqflite/sqflite.dart' show DatabaseException;
+
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
 import '../creation_scope_record.dart' show CreationScopeException;
 import '../attestation/handshake.dart' show AttestationExchangeFailure;
@@ -17,6 +21,29 @@ import '../auth/auth_commit_fence.dart' show AuthFenceWait;
 import '../campaign/control/control_channel.dart' show ControlError;
 import '../campaign/control/control_v2_transport.dart'
     show ControlV2NativeError, ControlV2Wait;
+
+/// Bit positions are the F6 diagnostic wire contract. Append only by revising
+/// that contract and the closed serializer together.
+enum TransferFailure {
+  controlFamily,
+  sequence,
+  workDb,
+  ownerCreation,
+  ledger,
+  cRow,
+  sharedFiles,
+  sharedPrefs,
+  unsafePath,
+  changedFamily,
+  fenceAcquire,
+  evidenceCall,
+  wireShape,
+  manifestRead,
+  quarantineAction,
+  fenceRelease;
+
+  int get bit => 1 << index;
+}
 
 enum RuntimeDiagEvent {
   authTransition,
@@ -541,7 +568,8 @@ class RuntimeDiagnostics {
       AttestationExchangeFailure(:final code) => code,
       StateError(message: final String message)
           when message == 'sync_participation_ended' ||
-              message == 'sync_participation_scope_changed' => message,
+              message == 'sync_participation_scope_changed' =>
+        message,
       _ => null,
     };
     return _stallCodes.contains(code) ? code : null;
@@ -616,8 +644,15 @@ class RuntimeDiagnostics {
     int? permits,
     int? barriers,
     ControlCapacitySnapshot? capacity,
+    int? failureMask,
     Object? error,
   }) {
+    if (failureMask != null &&
+        (event != RuntimeDiagEvent.bootstrap ||
+            failureMask <= 0 ||
+            failureMask >= 1 << TransferFailure.values.length)) {
+      throw ArgumentError('invalid F6 failure mask');
+    }
     if (!enabled) return;
     try {
       final record = <String, Object>{
@@ -629,6 +664,7 @@ class RuntimeDiagnostics {
         'stage': stage == RuntimeDiagStage.tBegin ? 'T_begin' : stage.name,
       };
       if (capacity != null) record['control_capacity'] = capacity.toJson();
+      if (failureMask != null) record['failure_mask'] = failureMask;
       void value(String key, String? text, Set<String> allowed) {
         if (text == null) return;
         record[key] = allowed.contains(text) ? text : 'other';

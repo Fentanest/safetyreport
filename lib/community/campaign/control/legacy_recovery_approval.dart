@@ -158,9 +158,13 @@ Future<LegacyRecoverySource> readLegacyRecoverySource({
   required String sourceRevision,
 }) async {
   final Map<String, Object?>? record;
+  final String canonical;
   try {
-    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-    final file = await CreationScopeRecord.fileFor(canonical, scopeRoot: scopeRoot);
+    canonical = await CreationScopeRecord.canonicalizeOwnerDb(logicalStore);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
     record = CreationScopeRecord.decode(await file.readAsString());
   } on PathNotFoundException {
     throw const CreationActivationRefused('creation_absent');

@@ -16,6 +16,12 @@ internal object StoragePaths {
      */
     fun privateRoots(context: Context) = listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir, flutterDocuments(context))
 
+    fun recoveryRoots(context: Context): Map<RecoveryReadStorage.Root, File> = mapOf(
+        RecoveryReadStorage.Root.NO_BACKUP to context.noBackupFilesDir.canonicalFile,
+        RecoveryReadStorage.Root.FILES to context.filesDir.canonicalFile,
+        RecoveryReadStorage.Root.DATA to File(context.applicationInfo.dataDir).canonicalFile,
+    )
+
     /** The same folder path_provider returns for getApplicationDocumentsDirectory() on Android. */
     fun flutterDocuments(context: Context): File = context.getDir("flutter", Context.MODE_PRIVATE)
     fun publicRoots() = listOf(Environment.DIRECTORY_DOCUMENTS, Environment.DIRECTORY_DOWNLOADS)

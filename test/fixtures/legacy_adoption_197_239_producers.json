@@ -1,0 +1,71 @@
+{
+  "197": {
+    "writer": "b0a0df6c",
+    "meta": {
+      "raw_backfill_unstick": "2026-10-22.1",
+      "raw_backfill_pace": "{\"day\":\"2026-10-22\",\"fg\":2,\"bg\":1}",
+      "raw_backfill_progress_call": "{\"key\":\"[\\\"paused\\\",\\\"detail\\\",\\\"maintenance\\\",\\\"ok\\\",false,false,false]\",\"at\":1792641600,\"day\":\"2026-10-22\"}",
+      "upload_pause": "{\"paused\":true,\"resume_at\":1792641800,\"wake_at\":1792641845,\"message\":\"maintenance\",\"source\":\"503\",\"saved_at\":1792641600}",
+      "cloud_availability:unconfigured": "2026-10-22T04:00:00.000Z",
+      "cloud_availability:unconfigured:failures": "2"
+    },
+    "leases": [
+      {
+        "name": "raw_backfill",
+        "owner": "raw-backfill:0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      },
+      {
+        "name": "revoke",
+        "owner": "revoke:0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      },
+      {
+        "name": "v3-attestation",
+        "owner": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      },
+      {
+        "name": "cloud_availability:unconfigured:probe",
+        "owner": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      }
+    ]
+  },
+  "239": {
+    "writer": "aa6e49c9",
+    "meta": {
+      "raw_backfill_unstick": "2026-10-22.1",
+      "raw_backfill_pace": "{\"day\":\"2026-10-22\",\"fg\":2,\"bg\":1}",
+      "raw_backfill_progress_call": "{\"key\":\"[\\\"paused\\\",\\\"detail\\\",\\\"maintenance\\\",\\\"ok\\\",false,false,false]\",\"at\":1792641600,\"day\":\"2026-10-22\"}",
+      "upload_pause": "{\"paused\":true,\"resume_at\":1792641800,\"wake_at\":1792641845,\"message\":\"maintenance\",\"source\":\"503\",\"saved_at\":1792641600}",
+      "cloud_availability:unconfigured": "2026-10-22T04:00:00.000Z",
+      "cloud_availability:unconfigured:failures": "2",
+      "cloud_availability:unconfigured:server_wait_v1": "503",
+      "consent_record_pending_v1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sharing_capture_origin_v1": "{\"grant_id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"owner_id\":\"fixture-owner\",\"dataset_key\":\"fixture-dataset\",\"local_dataset_id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"db_incarnation\":null,\"revocation_revision\":0,\"recorded_at\":\"2026-10-22T04:00:00.000Z\"}"
+    },
+    "leases": [
+      {
+        "name": "raw_backfill",
+        "owner": "raw-backfill:0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      },
+      {
+        "name": "revoke",
+        "owner": "revoke:0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      },
+      {
+        "name": "v3-attestation",
+        "owner": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      },
+      {
+        "name": "cloud_availability:unconfigured:probe",
+        "owner": "p1:119:8650:0f8fad5b-d9cb-469f-a165-70867728950e",
+        "until": "2026-10-22T04:00:00.000Z"
+      }
+    ]
+  }
+}

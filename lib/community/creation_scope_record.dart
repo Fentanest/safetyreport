@@ -15,6 +15,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app_file_storage/app_file_storage.dart' show DatabaseFiles;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
@@ -123,14 +124,17 @@ final class CreationScopeException implements Exception {
 abstract final class CreationScopeRecord {
   /// Present only for Android legacy adoption guarded by persisted owner evidence.
   /// Decode has already validated the optional envelope and the enclosing digest.
-  static String? legacyOwnerDigest(Map<String, Object?> record) {
+  static String? legacyOwnerDigest(Map<String, Object?> record) =>
+      legacyOwnerMarker(record)?['digest'] as String?;
+
+  static Map<String, Object?>? legacyOwnerMarker(Map<String, Object?> record) {
     final raw = record['intakeEvidence'];
     if (raw is! String) return null;
     final evidence = jsonDecode(raw);
     if (evidence is! Map || evidence['androidOwnerEvidence'] is! Map) {
       return null;
     }
-    return (evidence['androidOwnerEvidence'] as Map)['digest'] as String?;
+    return Map<String, Object?>.from(evidence['androidOwnerEvidence'] as Map);
   }
 
   static const recordSuffix = '.creation-record.json';
@@ -175,6 +179,18 @@ abstract final class CreationScopeRecord {
       throw CreationScopeException(CreationScopeFailure.recordUnreadable, e);
     }
     return names.any((e) => p.basename(e.path) == base);
+  }
+
+  /// Verify the Android owner role and file identity before resolving the
+  /// lexical spelling of its parent.
+  static Future<String> canonicalizeOwnerDb(String target) async {
+    if (!Platform.isAndroid) return canonicalize(target);
+    final original = await DatabaseFiles.identity(File(target));
+    final canonical = await canonicalize(target);
+    if (await DatabaseFiles.identity(File(canonical)) != original) {
+      throw const CreationScopeException(CreationScopeFailure.recordForeign);
+    }
+    return canonical;
   }
 
   /// 정식 경로 정규화: 존재하는 부모 디렉터리를 풀고 basename을 붙인다.
@@ -327,7 +343,7 @@ abstract final class CreationScopeRecord {
           if (marker is! Map ||
               marker.length != 2 ||
               marker['version'] is! int ||
-              marker['version'] != 1 ||
+              !const {1, 2}.contains(marker['version']) ||
               marker['digest'] is! String ||
               !RegExp(r'^[0-9a-f]{64}$').hasMatch(marker['digest'] as String)) {
             return null;

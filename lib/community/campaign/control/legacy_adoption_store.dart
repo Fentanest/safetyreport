@@ -110,7 +110,10 @@ String legacyAdoptionIntakeCanonical({
     },
     'readSet': readSet,
     if (owner.ownerEvidence case final evidence?)
-      'androidOwnerEvidence': {'version': 1, 'digest': evidence.digest},
+      'androidOwnerEvidence': {
+        'version': evidence.version,
+        'digest': evidence.digest,
+      },
   });
 }
 
@@ -217,7 +220,9 @@ final class FileLegacyAdoptionRecorder
     final intakeEvidence = accepted.readSet['version'] == 2 ? intake : null;
     final String canonical;
     try {
-      canonical = await CreationScopeRecord.canonicalize(logicalStore);
+      canonical = owner.ownerEvidence == null
+          ? await CreationScopeRecord.canonicalize(logicalStore)
+          : await CreationScopeRecord.canonicalizeOwnerDb(logicalStore);
     } catch (_) {
       throw const CreationActivationRefused('creation_unreadable');
     }
@@ -246,24 +251,51 @@ final class FileLegacyAdoptionRecorder
         await _verifyHold(hold);
         final existing = await _readSlot(recordFile, canonical);
         final evidence = owner.ownerEvidence;
-        if (evidence != null) await evidence.verify();
+        if (evidence != null) {
+          await evidence.verify();
+          if (transfer.recheck case final recheck?) {
+            final observed = await recheck();
+            if (legacyAdoptionIntakeCanonical(
+                  legacyRow: legacyRow,
+                  native: native,
+                  owner: owner,
+                  transfer: observed,
+                  readSet: accepted.readSet,
+                ) !=
+                intake) {
+              throw const CreationActivationRefused(
+                'creation_binding_mismatch',
+              );
+            }
+          }
+        }
         if (existing != null) {
-          if ((existing.ownerDigest != null &&
-                  existing.ownerDigest != evidence?.digest) ||
-              (existing.ownerDigest == null && evidence?.usesSession == true)) {
+          final oldDigest = existing.ownerDigest;
+          if ((oldDigest != null &&
+                  evidence?.matchesStored(
+                        existing.ownerDigestVersion,
+                        oldDigest,
+                        existing.phase,
+                      ) !=
+                      true) ||
+              (oldDigest == null && evidence?.usesSession == true)) {
             throw const CreationActivationRefused('creation_binding_mismatch');
           }
+          final replayIntake = switch (oldDigest) {
+            null when evidence != null => _unmarkedIntake(intake),
+            String()
+                when existing.ownerDigestVersion == 1 &&
+                    evidence?.version == 2 =>
+              _withOwnerMarker(intake, version: 1, digest: oldDigest),
+            _ => intake,
+          };
           return _resume(
             hold: hold,
             canonical: canonical,
             record: existing,
             accepted: accepted,
-            intakeDigest: existing.ownerDigest == null && evidence != null
-                ? _unmarkedIntakeDigest(intake)
-                : intakeDigest,
-            intakeEvidence: existing.ownerDigest == null && evidence != null
-                ? _unmarkedIntake(intake)
-                : intakeEvidence,
+            intakeDigest: sha256.convert(utf8.encode(replayIntake)).toString(),
+            intakeEvidence: intakeEvidence == null ? null : replayIntake,
             evidence: evidence,
           );
         }
@@ -290,8 +322,15 @@ final class FileLegacyAdoptionRecorder
     (jsonDecode(intake) as Map)..remove('androidOwnerEvidence'),
   );
 
-  static String _unmarkedIntakeDigest(String intake) =>
-      sha256.convert(utf8.encode(_unmarkedIntake(intake))).toString();
+  static String _withOwnerMarker(
+    String intake, {
+    required int version,
+    required String digest,
+  }) {
+    final fields = jsonDecode(intake) as Map<String, Object?>;
+    fields['androidOwnerEvidence'] = {'version': version, 'digest': digest};
+    return controlV2Canonical(fields);
+  }
 
   Future<T> _holdSharedFile<T>(
     String canonical,
@@ -315,7 +354,9 @@ final class FileLegacyAdoptionRecorder
     required OwnerLegacyIntakeSource owner,
     required LegacyTransferEvidenceSource transfer,
   }) async {
-    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    final canonical = await CreationScopeRecord.canonicalizeOwnerDb(
+      logicalStore,
+    );
     final file = await CreationScopeRecord.fileFor(
       canonical,
       scopeRoot: scopeRoot,
@@ -339,12 +380,18 @@ final class FileLegacyAdoptionRecorder
         return;
       }
       final evidence = (await owner.read(canonical)).ownerEvidence;
-      if (evidence == null || record.ownerDigest != evidence.digest) {
+      if (evidence == null ||
+          !evidence.matchesStored(
+            record.ownerDigestVersion,
+            record.ownerDigest,
+            record.phase,
+          )) {
         throw const CreationActivationRefused('creation_binding_mismatch');
       }
       await evidence.protect(
         () => _holdSharedFile(canonical, () async {
           await _verifyHold(hold);
+          await evidence.verify();
           final f6 = await transfer.read(canonical);
           if (f6.judgment != LegacyTransferJudgment.notTransferred ||
               f6.quarantine is QuarantineInProgress ||
@@ -364,46 +411,59 @@ final class FileLegacyAdoptionRecorder
             readOnly: true,
             singleInstance: false,
           );
+          final bool hasReceipt;
           try {
-            final rows = await db.query(
-              'meta',
-              columns: ['value'],
-              where: 'key=?',
-              whereArgs: ['creation_receipt'],
-            );
-            if (rows.isEmpty && record.phase == 'PREPARED') return;
-            if (rows.length != 1) {
-              throw const CreationActivationRefused('creation_binding_mismatch');
-            }
-            final raw = rows.single['value'];
-            final receipt = raw is String
-                ? CommunityCreationReceipt.parse(raw)
-                : null;
-            final incarnation = await db.query(
-              'meta',
-              columns: ['value'],
-              where: 'key=?',
-              whereArgs: ['db_incarnation'],
-            );
-            if (receipt == null ||
-                receipt.creationOperationId != record.operationId ||
-                receipt.dbUuid != record.dbUuid ||
-                receipt.logicalStore != canonical ||
-                receipt.creator != 'legacy-adoption' ||
-                receipt.phase != 'PREPARED' ||
-                receipt.operation != record.origin ||
-                receipt.installationId != record.installationId ||
-                record.installationId == null ||
-                await _readInstall() != record.installationId ||
-                incarnation.length != 1 ||
-                incarnation.single['value'] != record.dbUuid) {
-              throw const CreationActivationRefused(
-                'creation_binding_mismatch',
-              );
-            }
+            hasReceipt = await db.transaction((tx) async {
+              await tx.execute('BEGIN');
+              try {
+                await evidence.checkSql(tx);
+                final rows = await tx.query(
+                  'meta',
+                  columns: ['value'],
+                  where: 'key=?',
+                  whereArgs: ['creation_receipt'],
+                );
+                if (rows.isEmpty && record.phase == 'PREPARED') return false;
+                if (rows.length != 1) {
+                  throw const CreationActivationRefused(
+                    'creation_binding_mismatch',
+                  );
+                }
+                final raw = rows.single['value'];
+                final receipt = raw is String
+                    ? CommunityCreationReceipt.parse(raw)
+                    : null;
+                final incarnation = await tx.query(
+                  'meta',
+                  columns: ['value'],
+                  where: 'key=?',
+                  whereArgs: ['db_incarnation'],
+                );
+                if (receipt == null ||
+                    receipt.creationOperationId != record.operationId ||
+                    receipt.dbUuid != record.dbUuid ||
+                    receipt.logicalStore != canonical ||
+                    receipt.creator != 'legacy-adoption' ||
+                    receipt.phase != 'PREPARED' ||
+                    receipt.operation != record.origin ||
+                    receipt.installationId != record.installationId ||
+                    record.installationId == null ||
+                    await _readInstall() != record.installationId ||
+                    incarnation.length != 1 ||
+                    incarnation.single['value'] != record.dbUuid) {
+                  throw const CreationActivationRefused(
+                    'creation_binding_mismatch',
+                  );
+                }
+                return true;
+              } finally {
+                await tx.execute('ROLLBACK');
+              }
+            });
           } finally {
             await db.close();
           }
+          if (!hasReceipt) return;
           await evidence.verify();
           await _verifyHold(hold);
           if (record.phase == 'PREPARED') {
@@ -480,7 +540,8 @@ final class FileLegacyAdoptionRecorder
         phase is! String) {
       throw const CreationActivationRefused('creation_malformed');
     }
-    final ownerDigest = CreationScopeRecord.legacyOwnerDigest(decoded);
+    final ownerMarker = CreationScopeRecord.legacyOwnerMarker(decoded);
+    final ownerDigest = ownerMarker?['digest'] as String?;
     if (ownerDigest != null &&
         (decoded['creator'] != 'legacy-adoption' || op != origin)) {
       throw const CreationActivationRefused('creation_malformed');
@@ -493,6 +554,7 @@ final class FileLegacyAdoptionRecorder
       installationId: decoded['installationId'] as String?,
       intakeDigest: decoded['intakeDigest'] as String?,
       ownerDigest: ownerDigest,
+      ownerDigestVersion: ownerMarker?['version'] as int?,
     );
   }
 
@@ -584,6 +646,7 @@ final class FileLegacyAdoptionRecorder
     await _ensureReceipt(
       canonical: canonical,
       operationId: record.operationId,
+      recordPhase: record.phase,
       dbUuid: record.dbUuid,
       installationId: record.installationId,
       keptDbUuid: keptDbUuid,
@@ -830,6 +893,7 @@ final class FileLegacyAdoptionRecorder
   Future<void> _ensureReceipt({
     required String canonical,
     required String operationId,
+    required String recordPhase,
     required String dbUuid,
     required String? installationId,
     required String? keptDbUuid,
@@ -843,9 +907,9 @@ final class FileLegacyAdoptionRecorder
       throw const CreationActivationRefused('creation_unreadable');
     }
     try {
-      Map<String, Object?>? receipt;
-      try {
-        final rows = await db.query(
+      await db.transaction((tx) async {
+        await evidence?.checkSql(tx);
+        final rows = await tx.query(
           'meta',
           columns: ['value'],
           where: 'key = ?',
@@ -853,32 +917,43 @@ final class FileLegacyAdoptionRecorder
         );
         if (rows.isNotEmpty) {
           final raw = rows.single['value'];
-          final parsed =
-              raw is String ? CommunityCreationReceipt.parse(raw) : null;
-          if (parsed == null) {
+          final receipt = raw is String
+              ? CommunityCreationReceipt.parse(raw)
+              : null;
+          if (receipt == null) {
             throw const CreationActivationRefused('creation_malformed');
           }
-          if (parsed.creationOperationId == null) {
+          if (receipt.creationOperationId == null) {
             throw const CreationActivationRefused('creation_receipt_legacy');
           }
-          receipt = parsed.toValues();
+          if (receipt.creationOperationId != operationId ||
+              receipt.dbUuid != dbUuid) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          if (evidence != null) {
+            final incarnation = await tx.query(
+              'meta',
+              columns: ['value'],
+              where: 'key = ?',
+              whereArgs: ['db_incarnation'],
+            );
+            if (receipt.logicalStore != canonical ||
+                receipt.creator != 'legacy-adoption' ||
+                receipt.phase != 'PREPARED' ||
+                receipt.operation != routeOrigin ||
+                receipt.installationId != installationId ||
+                incarnation.length != 1 ||
+                incarnation.single['value'] != dbUuid) {
+              throw const CreationActivationRefused(
+                'creation_binding_mismatch',
+              );
+            }
+          }
+          return;
         }
-      } catch (e) {
-        if (e is CreationActivationRefused) rethrow;
-        if (_isNoSuchTable(e)) {
-          throw const CreationActivationRefused('creation_malformed');
-        }
-        throw const CreationActivationRefused('creation_unreadable');
-      }
-      if (receipt != null) {
-        if (receipt['creationOperationId'] != operationId ||
-            receipt['dbUuid'] != dbUuid) {
+        if (evidence != null && recordPhase != 'PREPARED') {
           throw const CreationActivationRefused('creation_binding_mismatch');
         }
-        return;
-      }
-      await db.transaction((tx) async {
-        await evidence?.checkSql(tx);
         List<Map<String, Object?>> incarnation;
         try {
           incarnation = await tx.query(
@@ -933,7 +1008,10 @@ final class FileLegacyAdoptionRecorder
       });
     } on CreationActivationRefused {
       rethrow;
-    } catch (_) {
+    } catch (error) {
+      if (_isNoSuchTable(error)) {
+        throw const CreationActivationRefused('creation_malformed');
+      }
       throw const CreationActivationRefused('creation_unreadable');
     } finally {
       await db.close().catchError((_) {});
@@ -990,6 +1068,7 @@ final class _Slot {
     required this.installationId,
     required this.intakeDigest,
     required this.ownerDigest,
+    required this.ownerDigestVersion,
   });
   final String operationId;
   final String dbUuid;
@@ -998,4 +1077,5 @@ final class _Slot {
   final String? installationId;
   final String? intakeDigest;
   final String? ownerDigest;
+  final int? ownerDigestVersion;
 }

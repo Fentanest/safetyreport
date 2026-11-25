@@ -99,13 +99,16 @@ class TransferQuarantineTest {
         assertEquals("unreadable", TransferQuarantine.evidence(app, family).getString("ledger"))
     }
 
-    @Test fun emptyPrefsMapIsNoSharedContentAndLinksAreUnreadable() {
+    @Test fun emptyPrefsMapIsNoSharedContentAndLinksAreUnsafe() {
         app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit().putString("x", "y").commit()
         app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit().clear().commit()
         assertEquals(TransferRead.ABSENT, TransferQuarantine.readShared(app, "shared_prefs/community_native_work.xml").first)
         val target = file("files/elsewhere").apply { writeText("x") }
         Files.createSymbolicLink(file("files/attestation_spike.token").toPath(), target.toPath())
-        assertEquals(TransferRead.UNREADABLE, TransferQuarantine.readShared(app, "files/attestation_spike.token").first)
+        val failure = assertThrows(RecoverySourceFailure::class.java) {
+            TransferQuarantine.evidence(app, family)
+        }
+        assertEquals(RecoverySourceFailure.Kind.unsafePath, failure.kind)
         target.delete()
     }
 
@@ -125,20 +128,104 @@ class TransferQuarantineTest {
         assertEquals("noSharedDb", TransferQuarantine.incarnation(app).getString("reason"))
     }
 
-    @Test fun aWalRewriteAtTheSameSizeMakesBothReadsUnreadable() {
+    @Test fun aWalRewriteAtTheSameSizeRejectsTheWholeEvidence() {
         val db = communityDb()
         val wal = File(db.path + "-wal").apply { writeText("before") }
         val original = sha(db)
         TransferQuarantine.afterIncarnationCopyForTest = { wal.writeText("editor") }
         try {
-            val read = TransferQuarantine.communityRead(app)
-            assertEquals("unreadable", read.incarnation.getString("state"))
-            assertEquals("unreadable", read.receipt.getString("state"))
+            val failure = assertThrows(RecoverySourceFailure::class.java) { TransferQuarantine.evidence(app, family) }
+            assertEquals(RecoverySourceFailure.Kind.changedFamily, failure.kind)
             assertEquals(original, sha(db))
             assertEquals("editor", wal.readText())
-            assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("transfer-incarnation-") })
+            assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("recovery-read-") })
         } finally {
             TransferQuarantine.afterIncarnationCopyForTest = null
+        }
+    }
+
+    @Test fun originalDatabaseDirectoryMayNotBeALinkToAnotherPrivateRoot() {
+        val root = TransferQuarantine.dataRoot(app)
+        val data = File(root, "alias-test-data").apply { mkdir() }
+        val databases = File(data, "databases")
+        Files.createSymbolicLink(databases.toPath(), app.filesDir.toPath())
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getApplicationInfo() =
+                android.content.pm.ApplicationInfo(app.applicationInfo).apply { dataDir = data.path }
+            override fun getDatabasePath(name: String) = File(databases, name)
+        }
+        try {
+            val failure = assertThrows(RecoverySourceFailure::class.java) {
+                TransferQuarantine.evidence(context, family)
+            }
+            assertEquals(RecoverySourceFailure.Kind.unsafePath, failure.kind)
+        } finally {
+            Files.delete(databases.toPath())
+            data.delete()
+        }
+    }
+
+    @Test fun aliasesOfOsRootsAreAcceptedButEveryFamilyLinkFails() {
+        val alias = File(app.cacheDir, "root-alias")
+        Files.createSymbolicLink(alias.toPath(), app.noBackupFilesDir.toPath())
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getNoBackupFilesDir() = alias
+        }
+        val copy = RecoveryReadStorage.Root.NO_BACKUP
+        val src = File(app.noBackupFilesDir, "case.db").apply { writeText("original") }
+        val target = File(app.filesDir, src.name).apply { writeText("foreign") }
+        try {
+            RecoveryReadStorage(context).sqlite(copy, src.name) {
+                assertEquals("original", it!!.file.readText())
+            }
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                val entry = File(src.path + suffix)
+                if (suffix.isEmpty()) src.delete()
+                for (destination in listOf(target, File(app.filesDir, "absent.db"))) {
+                    Files.createSymbolicLink(entry.toPath(), destination.toPath())
+                    try {
+                        val failure = assertThrows(RecoverySourceFailure::class.java) {
+                            RecoveryReadStorage(context).sqlite(copy, src.name) { fail("linked family read") }
+                        }
+                        assertEquals(RecoverySourceFailure.Kind.unsafePath, failure.kind)
+                    } finally {
+                        Files.delete(entry.toPath())
+                    }
+                }
+                if (suffix.isEmpty()) src.writeText("original")
+            }
+        } finally {
+            src.delete()
+            target.delete()
+            Files.delete(alias.toPath())
+        }
+    }
+
+    @Test fun additionalRemovedOrReplacedFamilyNamesInvalidateTheCopy() {
+        val db = communityDb()
+        val sidecar = File(db.path + "-shm")
+        for (mutate in listOf<() -> Unit>(
+            { sidecar.writeText("in-flight addition") },
+            { db.delete() },
+            {
+                val replacement = File(db.parentFile, "new-family")
+                db.copyTo(replacement)
+                Files.move(replacement.toPath(), db.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            },
+        )) {
+            TransferQuarantine.afterIncarnationCopyForTest = mutate
+            try {
+                val failure = assertThrows(RecoverySourceFailure::class.java) {
+                    TransferQuarantine.evidence(app, family)
+                }
+                assertEquals(RecoverySourceFailure.Kind.changedFamily, failure.kind)
+                assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("recovery-read-") })
+            } finally {
+                TransferQuarantine.afterIncarnationCopyForTest = null
+                db.delete()
+                sidecar.delete()
+                communityDb()
+            }
         }
     }
 
@@ -352,8 +439,9 @@ class TransferQuarantineTest {
         file("files/attestation_spike.token").delete()
         Files.createSymbolicLink(file("files/attestation_spike.token").toPath(), target.toPath())
         assertThrows(Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", family) }
-        assertEquals("none", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
+        assertThrows(RecoverySourceFailure::class.java) { TransferQuarantine.evidence(app, family) }
         assertTrue(TransferQuarantine.communityOpenAllowed(app))
         file("files/attestation_spike.token").delete(); target.delete()
+        assertEquals("none", TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("state"))
     }
 }

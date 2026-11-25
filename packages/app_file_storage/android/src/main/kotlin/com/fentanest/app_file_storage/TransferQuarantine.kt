@@ -84,21 +84,54 @@ object TransferQuarantine {
         if (rel.startsWith("shared_prefs/") && rel.endsWith(".xml")) rel.removePrefix("shared_prefs/").removeSuffix(".xml") else null
 
     /** One shared family entry: (state, bytes). Prefs files count by CONTENT (an empty map is no shared content). */
-    internal fun readShared(context: Context, rel: String): Pair<TransferRead, Long?> = try {
-        val file = shared(context, rel)
-        when {
-            isLink(file) -> TransferRead.UNREADABLE to null
-            !file.exists() -> TransferRead.ABSENT to null
-            prefsName(rel) != null -> {
-                require(file.isFile && file.canRead())
-                if (context.getSharedPreferences(prefsName(rel), Context.MODE_PRIVATE).all.isEmpty()) TransferRead.ABSENT to null
-                else TransferRead.PRESENT to file.length()
-            }
-            file.isDirectory -> TransferRead.PRESENT to tree(file).sumOf { it.length() }
-            file.isFile && file.canRead() -> TransferRead.PRESENT to file.length()
-            else -> TransferRead.UNREADABLE to null
+    internal fun readShared(
+        context: Context,
+        rel: String,
+        source: RecoveryReadStorage = RecoveryReadStorage(context),
+    ): Pair<TransferRead, Long?> = try {
+        shared(context, rel)
+        val (root, name) = when (rel.substringBefore('/')) {
+            "databases" -> RecoveryReadStorage.Root.DATABASES to rel.substringAfter('/')
+            "files" -> RecoveryReadStorage.Root.FILES to rel.substringAfter('/')
+            "app_flutter" -> RecoveryReadStorage.Root.FLUTTER to rel.substringAfter('/')
+            else -> RecoveryReadStorage.Root.DATA to rel
         }
-    } catch (_: Exception) { TransferRead.UNREADABLE to null }
+        val pref = prefsName(rel)
+        val bytes = if (rel == "app_flutter/community_capture_retry.json.events-v1") {
+            source.treeSize(root, name, directoryOnly = true)
+        } else {
+            source.size(root, name)
+        }
+        when {
+            bytes == null -> TransferRead.ABSENT to null
+            pref != null && !sharedPrefsHaveEntries(source, rel) -> TransferRead.ABSENT to null
+            else -> TransferRead.PRESENT to bytes
+        }
+    } catch (error: RecoverySourceFailure) {
+        throw error
+    } catch (_: Exception) {
+        TransferRead.UNREADABLE to null
+    }
+
+    private fun sharedPrefsHaveEntries(source: RecoveryReadStorage, relative: String): Boolean {
+        val root = RecoveryReadStorage.Root.DATA
+        // SharedPreferences treats its backup as committed. Inspect it from
+        // the source descriptor without letting the loader restore either file.
+        val bytes = source.bytes(root, "$relative.bak", 32 * 1024 * 1024)
+            ?: source.bytes(root, relative, 32 * 1024 * 1024)
+            ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+        val parser = android.util.Xml.newPullParser()
+        parser.setInput(bytes.inputStream(), null)
+        require(parser.nextTag() == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "map")
+        var present = false
+        while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG && parser.depth == 2) {
+                require(parser.getAttributeValue(null, "name") != null)
+                present = true
+            }
+        }
+        return present
+    }
 
     private fun tree(dir: File): List<File> {
         val out = mutableListOf<File>()
@@ -113,19 +146,6 @@ object TransferQuarantine {
     @Volatile internal var afterIncarnationCopyForTest: (() -> Unit)? = null
 
     private const val INCARNATION_COPY_PREFIX = "transfer-incarnation-"
-
-    /** The community family parts the incarnation copy reads, as (suffix, bytes, sha256); a link or a non-file is a
-     * failure, never "absent". `-shm` is SQLite's rebuildable index and is not copied. */
-    private fun incarnationParts(db: File): List<Triple<String, Long, String>> = listOf("", "-wal", "-journal").mapNotNull { suffix ->
-        val source = File(db.path + suffix)
-        check(!isLink(source)) { "transfer_link" }
-        if (!source.exists()) null else {
-            check(source.isFile)
-            val bytes = source.length(); val hash = sha256(source)
-            check(source.length() == bytes)
-            Triple(suffix, bytes, hash)
-        }
-    }
 
     /** Copies left by a process that died inside [incarnation] (its `finally` never ran). Every incarnation copy is
      * made under [lock] and removed before the lock is released, so any copy present when the lock is held belongs
@@ -165,23 +185,19 @@ object TransferQuarantine {
         fun rows(state: TransferRead, values: JSONArray? = null) =
             JSONObject().put("state", state.wire).put("rows", values ?: JSONObject.NULL)
         val unreadable = CommunityRead(inc(TransferRead.UNREADABLE, null, "read"), rows(TransferRead.UNREADABLE))
-        val db = try { shared(context, dbRel) } catch (_: Exception) { return@synchronized unreadable }
-        try { sweepIncarnationCopies(context) } catch (_: Exception) { return@synchronized unreadable }
-        if (isLink(db.parentFile!!) || (!db.parentFile!!.isDirectory && db.parentFile!!.exists())) return@synchronized unreadable
-        if (!db.exists() && !isLink(db)) return@synchronized CommunityRead(inc(TransferRead.ABSENT, null, "noSharedDb"), rows(TransferRead.ABSENT))
-        val temp = File(context.cacheDir, INCARNATION_COPY_PREFIX + UUID.randomUUID())
+        shared(context, dbRel)
+        if (dbRel.substringBefore('/') != "databases") {
+            throw RecoverySourceFailure(RecoverySourceFailure.Kind.unsafePath)
+        }
         try {
-            require(!isLink(db) && db.isFile && temp.mkdirs())
-            val before = incarnationParts(db)
-            check(before.any { it.first.isEmpty() }) { "incarnation_base_missing" }
-            for ((suffix, bytes, hash) in before) {
-                val copy = File(temp, "community.db$suffix")
-                File(db.path + suffix).copyTo(copy)
-                check(copy.length() == bytes && sha256(copy) == hash) { "incarnation_copy_changed" }
-            }
-            afterIncarnationCopyForTest?.invoke()
-            check(incarnationParts(db) == before) { "incarnation_source_changed" }
-            SQLiteDatabase.openDatabase(File(temp, "community.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { sql ->
+            sweepIncarnationCopies(context)
+            RecoveryReadStorage(context).sqlite(
+                RecoveryReadStorage.Root.DATABASES,
+                dbRel.substringAfter('/'),
+                afterCopy = afterIncarnationCopyForTest,
+            ) { copy ->
+                if (copy == null) return@sqlite CommunityRead(inc(TransferRead.ABSENT, null, "noSharedDb"), rows(TransferRead.ABSENT))
+                SQLiteDatabase.openDatabase(copy.file.path, null, SQLiteDatabase.OPEN_READWRITE, android.database.DatabaseErrorHandler { }).use { sql ->
                 sql.rawQuery("PRAGMA quick_check", null).use { require(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext()) }
                 val incarnation = try {
                     sql.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='meta'", null).use {
@@ -206,12 +222,13 @@ object TransferQuarantine {
                 } catch (_: Exception) {
                     rows(TransferRead.UNREADABLE)
                 }
-                CommunityRead(incarnation, raw)
+                    CommunityRead(incarnation, raw)
+                }
             }
+        } catch (error: RecoverySourceFailure) {
+            throw error
         } catch (_: Exception) {
             unreadable
-        } finally {
-            temp.deleteRecursively()
         }
     }
 
@@ -225,16 +242,22 @@ object TransferQuarantine {
         else -> error("community_rows_type")
     }
 
-    private fun manifests(context: Context): List<JSONObject> {
-        val root = namespace(context)
-        if (!root.exists()) return emptyList()
-        require(!isLink(root) && root.isDirectory)
-        return (root.listFiles() ?: throw java.io.IOException("quarantine inventory")).mapNotNull { dir ->
-            // An uncommitted begin (review F6 P1): its manifest was never published by the commit rename and NOTHING
-            // was ever moved into it (moves only target committed quarantines). It is not a quarantine.
-            if (staging.matches(dir.name)) return@mapNotNull null
-            require(!isLink(dir) && dir.isDirectory && uuid.matches(dir.name)) { "quarantine_unknown_entry" }
-            parse(File(dir, "manifest.json").readText(), dir.name)
+    private fun manifests(
+        context: Context,
+        source: RecoveryReadStorage = RecoveryReadStorage(context),
+    ): List<JSONObject> {
+        val root = RecoveryReadStorage.Root.NO_BACKUP
+        val names = source.names(root, NAMESPACE) ?: return emptyList()
+        return names.mapNotNull { name ->
+            val relative = "$NAMESPACE/$name"
+            val children = source.names(root, relative)
+                ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+            if (staging.matches(name)) return@mapNotNull null
+            require(uuid.matches(name)) { "quarantine_unknown_entry" }
+            for (child in children) source.treeSize(root, "$relative/$child")
+            val bytes = source.bytes(root, "$relative/manifest.json", 32 * 1024 * 1024)
+                ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+            parse(bytes.decodeToString(), name)
         }
     }
 
@@ -256,18 +279,19 @@ object TransferQuarantine {
 
     /** `transferEvidence` v3 (wire fixed in the F6 interface section). */
     fun evidence(context: Context, sharedFiles: List<String>): JSONObject = synchronized(lock) {
+        val source = RecoveryReadStorage(context)
         val files = JSONObject()
         for (rel in sharedFiles) {
-            val (state, bytes) = readShared(context, rel)
+            val (state, bytes) = readShared(context, rel, source)
             files.put(rel, JSONObject().put("state", state.wire).put("bytes", bytes ?: JSONObject.NULL))
         }
         val native = TransferDecisive.reader?.let { reader ->
-            try { reader.read(context) } catch (_: Exception) { null }
+            try { reader.read(context) } catch (error: RecoverySourceFailure) { throw error } catch (_: Exception) { null }
         } ?: NativeDecisive(TransferRead.UNREADABLE, TransferRead.UNREADABLE, TransferRead.UNREADABLE, TransferLedger.UNREADABLE)
         val owner = OwnerTransfer.reader
         fun ownerRead(read: (OwnerTransferReader) -> TransferRead): TransferRead =
-            owner?.let { try { read(it) } catch (_: Exception) { TransferRead.UNREADABLE } } ?: TransferRead.UNREADABLE
-        val list = manifests(context)
+            owner?.let { try { read(it) } catch (error: RecoverySourceFailure) { throw error } catch (_: Exception) { TransferRead.UNREADABLE } } ?: TransferRead.UNREADABLE
+        val list = manifests(context, source)
         val open = list.filter { it.getString("state") != "complete" }
         require(open.size <= 1) { "quarantine_multiple_open" }
         val quarantine = when {

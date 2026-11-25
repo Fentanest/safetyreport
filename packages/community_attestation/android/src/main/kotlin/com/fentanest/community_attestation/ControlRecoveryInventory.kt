@@ -5,42 +5,46 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import com.fentanest.app_file_storage.NativeFileLocks
+import com.fentanest.app_file_storage.RecoveryReadStorage
+import com.fentanest.app_file_storage.RecoveryReadStorage.Root
+import com.fentanest.app_file_storage.RecoverySourceFailure
 
 internal enum class NativeHistoryRead(val wire:String,val priority:Int){ABSENT("absent",0),PRESENT("present",1),UNREADABLE("unreadable",2),MALFORMED("malformed",3)}
 /** Original native namespace only. No OWNER/UPLOAD/secure-storage coverage is inferred. */
 internal class ControlRecoveryInventory(private val app:Context,private val io:ControlRecoveryIo,private val original:RecoveryProbeResult) {
     internal var failReaderForTest:String?=null
     private val metadata=original.controlMetadata?.let {JSONObject(it)}
-    private fun fields():List<File> = app.noBackupFilesDir.listFiles()?.toList() ?: throw java.io.IOException("native inventory unavailable")
-    private fun json(file:File):JSONObject {require(file.isFile && file.canonicalFile==file.absoluteFile);return ControlRecoveryJson.objectFrom(file.readBytes(),32*1024*1024)}
+    private val source by lazy { RecoveryReadStorage(app) }
+    private fun fields(): List<String> = source.names(Root.NO_BACKUP).orEmpty()
+    private fun bytes(root: Root, name: String): ByteArray =
+        source.bytes(root, name, 32 * 1024 * 1024)
+            ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+    private fun json(name: String): JSONObject = ControlRecoveryJson.objectFrom(bytes(Root.NO_BACKUP, name), 32 * 1024 * 1024)
     private fun found(value:Boolean)=if(value)NativeHistoryRead.PRESENT else NativeHistoryRead.ABSENT
-    private fun lineage():List<File> = fields().filter {it.name.startsWith("campaign_control") && it.name !in setOf("campaign_control_v1.db","campaign_control_v1.db-wal","campaign_control_v1.db-shm","campaign_control_v1.db-journal","campaign_owner.lock") && !it.name.startsWith("campaign_control_probe-")}
+    private fun lineage():List<String> = fields().filter {it.startsWith("campaign_control") && it !in setOf("campaign_control_v1.db","campaign_control_v1.db-wal","campaign_control_v1.db-shm","campaign_control_v1.db-journal","campaign_owner.lock") && !it.startsWith("campaign_control_probe-")}
     private fun history():NativeHistoryRead {
-        val decision=com.fentanest.app_file_storage.NativeStorage.quarantineFiles(app,io.file("campaign_control_v1.db").path).inspectBeforeOpen().status
-        require(decision!="blocked_manifest")
+        source.verifyControlLineage()
         val records=lineage()
         for(f in records) {
-            require(f.isFile && f.canonicalFile==f.absoluteFile)
+            if (source.size(Root.NO_BACKUP, f) == null) throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
             when {
-                f.name.startsWith("campaign_control_recovery_v1.json")->RecoveryPlan.parse(json(f))
-                f.name.contains(".manifest.json")->com.fentanest.app_file_storage.QuarantineManifest.parse(io.file("campaign_control_v1.db"),f.readText())
-                f.name.contains(".corrupt.") || f.name.contains(".stage-")->Unit // paired inventory is separately validated by coordinator; presence is history
+                f.startsWith("campaign_control_recovery_v1.json")->RecoveryPlan.parse(json(f))
+                f.contains(".manifest.json")->com.fentanest.app_file_storage.QuarantineManifest.parse(io.file("campaign_control_v1.db"),bytes(Root.NO_BACKUP, f).decodeToString())
+                f.contains(".corrupt.") || f.contains(".stage-")->Unit // paired inventory is separately validated by coordinator; presence is history
                 else->throw IllegalArgumentException("unsupported native lineage")
             }
         }
         return found(records.isNotEmpty())
     }
-    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.name.startsWith("campaign_control_recovery_v1.json") || it.name.contains(".stage-")})
+    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-")})
     private fun activation():NativeHistoryRead {
         val stamp=metadata?.optJSONObject("recoveryCandidate")
         return found(stamp?.has("approvalNonce")==true || metadata?.has("recoveryApproval")==true)
     }
     private fun issuance():NativeHistoryRead {
         val names=listOf("config.json","outbox.json","result.json","token","hash").map {"attestation_spike.$it"}
-        val files=app.filesDir.listFiles() ?: throw java.io.IOException("probe namespace unreadable")
-        val matching=files.filter {it.name in names}
-        for(f in matching)require(f.isFile && f.canonicalFile==f.absoluteFile && f.length()>0)
+        val matching = source.names(Root.FILES).orEmpty().filter { it in names }
+        for (name in matching) require((source.size(Root.FILES, name) ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)) > 0)
         val prefs=app.getSharedPreferences("attestation_spike",Context.MODE_PRIVATE).all
         require(prefs.keys.all {it=="work_id"})
         prefs["work_id"]?.let {require(it is String);requireRecoveryUuid(it)}
@@ -66,14 +70,18 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 else->positive=true
             }
         }
-        if(readCommunityWorkDbTagsFiles(workDbCandidates(app)))positive=true
+        if(readWorkSnapshots(source, listOf(Root.NO_BACKUP, Root.DATABASES)))positive=true
         return found(positive)
     }
+    // Separate producer validation from the existing twelve-source audit.
+    private var producerWorkLogs = NativeHistoryRead.UNREADABLE
     private fun workLogs():NativeHistoryRead {
-        val root=File(app.noBackupFilesDir,"work_logs");if(!root.exists())return NativeHistoryRead.ABSENT
-        require(root.isDirectory && root.canonicalFile==root.absoluteFile)
-        return NativeFileLocks.acquire(root,"writer.lock").use {
+        return source.withInventoryLock(RecoveryReadStorage.InventoryLock.WORK_LOG) { names ->
             var positive=false
+            var legacyGap = false
+            var producerPositive = false
+            val states = mutableMapOf<String, JSONObject>()
+            val records = mutableListOf<JSONObject>()
             val codes=JSONObject(app.assets.open("diagnostics-v1/codes.json").bufferedReader().use {it.readText()})
             fun uuidOrUnbound(value:String){if(value!="unbound")requireRecoveryUuid(value)}
             fun category(value:JSONObject) {
@@ -112,48 +120,98 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                     else->throw IllegalArgumentException("unclassified work-log category")
                 }
             }
-            for(file in root.listFiles() ?: throw java.io.IOException("work-log inventory unavailable")) {
+            for (file in names) {
+                if (file == "writer.lock") continue
+                if (Regex("send-[0-9a-f-]{36}[.]lock").matches(file)) {
+                    source.verifySendLock(file)
+                    continue
+                }
+                if (source.size(Root.NO_BACKUP, "work_logs/$file") == null) throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
                 when {
-                    file.name=="writer.lock"->Unit
-                    Regex("send-[0-9a-f-]{36}\\.lock").matches(file.name)->Unit
-                    file.name in setOf("state.json","state.json.bak","state.json.new")->{
-                        val state=json(file);require(state.number("format_version") in 1L..2L)
+                    file in setOf("state.json","state.json.bak","state.json.new")->{
+                        val state=json("work_logs/$file");require(state.number("format_version") in 1L..2L)
                         require(state.keys().asSequence().all {it in setOf("format_version","install_id","store_generation","execution_high_water","streams","current","active","pending_append")})
                         requireRecoveryUuid(state.text("install_id"))
                         val active=state.getJSONObject("active");active.keys().forEach {key ->category(active.getJSONObject(key))}
                         state.optJSONObject("pending_append")?.getJSONObject("record")?.let(::category)
-                        val streams=state.getJSONObject("streams");streams.keys().forEach {key ->val stream=streams.getJSONObject(key);require(stream.keys().asSequence().all {it in setOf("owner","last_seq","ack_seq","gaps","pending","probe","blocked","blocked_reason","row_limit","gap_limit")});require(stream.getJSONArray("gaps").length()==0);require(stream.number("ack_seq")>=0 && stream.number("last_seq")>=stream.number("ack_seq"));if(stream.number("ack_seq")>0 || stream.has("pending") || stream.has("probe") || stream.optBoolean("blocked"))positive=true}
+                        states[file] = state
+                        val streams = state.getJSONObject("streams")
+                        for (key in streams.keys()) {
+                            val stream = streams.getJSONObject(key)
+                            require(stream.keys().asSequence().all { it in setOf("owner", "last_seq", "ack_seq", "gaps", "pending", "probe", "blocked", "blocked_reason", "row_limit", "gap_limit") })
+                            val gaps = workLogGaps(stream)
+                            if (gaps.isNotEmpty()) legacyGap = true
+                            if (gaps.isNotEmpty() || stream.has("pending") || stream.has("probe")) producerPositive = true
+                            if (stream.number("ack_seq") > 0 || stream.has("pending") || stream.has("probe") || stream.optBoolean("blocked")) positive = true
+                        }
                     }
-                    Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jsonl").matches(file.name)->{
-                        require(file.isFile && file.canonicalFile==file.absoluteFile)
-                        val bytes=file.readBytes();require(bytes.isEmpty() || bytes.last()=='\n'.code.toByte())
-                        file.forEachLine(Charsets.UTF_8){line ->require(line.isNotEmpty());val record=ControlRecoveryJson.objectFrom(line.toByteArray());require(record.optInt("record_version",1) in 1..2);category(record)}
+                    Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jsonl").matches(file)->{
+                        val bytes = bytes(Root.NO_BACKUP, "work_logs/$file")
+                        require(bytes.isEmpty() || bytes.last()=='\n'.code.toByte())
+                        bytes.inputStream().bufferedReader().useLines { lines ->
+                            lines.forEach { line -> require(line.isNotEmpty()); val record=ControlRecoveryJson.objectFrom(line.toByteArray()); require(record.optInt("record_version",1) in 1..2); category(record); records.add(record) }
+                        }
                     }
                     else->throw IllegalArgumentException("unclassified work-log file")
                 }
             }
-            found(positive)
+            producerWorkLogs = try {
+                // AtomicFile treats the backup as committed when it survives.
+                val committed = states["state.json.bak"] ?: states["state.json"]
+                if (committed == null) {
+                    require(records.isEmpty())
+                } else {
+                    val streams = committed.getJSONObject("streams")
+                    val pending = committed.optJSONObject("pending_append")?.getJSONObject("record")
+                    val byStream = records.groupBy { it.text("stream_epoch") }
+                    for (record in records + listOfNotNull(pending)) {
+                        validateStoredWorkLogRecord(codes, committed, record)
+                    }
+                    for (epoch in streams.keys()) {
+                        val stream = streams.getJSONObject(epoch)
+                        val sequences = byStream[epoch].orEmpty().map { workLogSequence(it.getJSONObject("row"), "seq") }
+                        val pendingSequence = pending?.takeIf { it.text("stream_epoch") == epoch }
+                            ?.let { workLogSequence(it.getJSONObject("row"), "seq") }
+                        validateWorkLogCoverage(stream, sequences, pendingSequence)
+                        validatePendingWorkLogState(codes, committed, epoch, stream)
+                    }
+                    if (pending != null) producerPositive = true
+                }
+                found(positive || producerPositive)
+            } catch (_: IllegalArgumentException) {
+                NativeHistoryRead.MALFORMED
+            } catch (_: org.json.JSONException) {
+                NativeHistoryRead.MALFORMED
+            }
+            if (legacyGap) NativeHistoryRead.MALFORMED else found(positive)
+        } ?: run {
+            producerWorkLogs = NativeHistoryRead.ABSENT
+            NativeHistoryRead.ABSENT
         }
     }
     private fun unclassified():NativeHistoryRead {
         val allowedControl=Regex("campaign_control_v1\\.db(?:-wal|-shm|-journal)?")
-        for(file in fields().filter {it.name.startsWith("campaign_control")}) {
-            if(allowedControl.matches(file.name) || file.name.startsWith("campaign_control_recovery_v1.json") || file.name.contains(".corrupt.") || file.name.contains(".stage-") || file.name.contains(".manifest.json") || file.name.startsWith("campaign_control_probe-"))continue
+        for(file in fields().filter {it.startsWith("campaign_control")}) {
+            if(allowedControl.matches(file) || file.startsWith("campaign_control_recovery_v1.json") || file.contains(".corrupt.") || file.contains(".stage-") || file.contains(".manifest.json") || file.startsWith("campaign_control_probe-"))continue
             throw IllegalArgumentException("unclassified native control file")
         }
         // F6 T2/T3 quarantine namespace (Opus TransferQuarantine.kt): a known item, never
         // counted as residue. Anything else at that name is not the namespace.
-        val quarantine=File(app.noBackupFilesDir,"transfer-quarantine")
-        if(quarantine.canonicalFile.name!=quarantine.name || (quarantine.exists() && !quarantine.isDirectory))throw IllegalArgumentException("unclassified transfer quarantine")
-        val runtime=AttestationRuntime.get(app);runtime.inspectRecoveryUnclassified()
+        source.names(Root.NO_BACKUP, "transfer-quarantine")?.forEach {
+            source.treeSize(Root.NO_BACKUP, "transfer-quarantine/$it")
+        }
+        val runtime=AttestationRuntime.forRecoveryInventory(app);runtime.inspectRecoveryUnclassified()
         return NativeHistoryRead.ABSENT
     }
-    fun capture():NativeRecoveryAudit {
+    fun capture():NativeRecoveryAudit = captureWithProducerReads().first
+
+    internal fun captureWithProducerReads(): Pair<NativeRecoveryAudit, NativeHistoryRead> {
+        producerWorkLogs = NativeHistoryRead.UNREADABLE
         val required=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation").getJSONObject("byReadKey")
         val readers=linkedMapOf<String,()->NativeHistoryRead>(
             "file.control_history" to ::history,"native.creation" to ::creation,"native.activation" to ::activation,
-            "native.attestation_key" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.get(app).inspectRecoveryKeyHistory()}},
-            "native.sequence_inventory" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.get(app).inspectRecoveryCounterHistory()}},
+            "native.attestation_key" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.forRecoveryInventory(app).inspectRecoveryKeyHistory()}},
+            "native.sequence_inventory" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.forRecoveryInventory(app).inspectRecoveryCounterHistory()}},
             "native.issuance_probe" to ::issuance,"native.shared_work" to ::sharedWork,"native.shared_worklogs" to ::workLogs,
             "native.current_generation" to ::creation,
             "native.control_valid_row" to {if(original.continuity!=null) {if(original.legacyRow=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT} else if(original.kind==RecoveryProbeKind.NEEDS_SOURCE)NativeHistoryRead.ABSENT else NativeHistoryRead.MALFORMED},
@@ -163,9 +221,14 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         for(id in expected)statuses[id]=try {
             if(id==failReaderForTest)throw java.io.IOException("injected actual reader failure")
             (readers[id] ?: throw java.io.IOException("required reader missing"))()
-        }catch(_:IllegalArgumentException){NativeHistoryRead.MALFORMED}catch(_:org.json.JSONException){NativeHistoryRead.MALFORMED}catch(_:Exception){NativeHistoryRead.UNREADABLE}
+        }catch(error:RecoverySourceFailure){if(error.kind==RecoverySourceFailure.Kind.unsafePath)NativeHistoryRead.MALFORMED else NativeHistoryRead.UNREADABLE}catch(_:IllegalArgumentException){NativeHistoryRead.MALFORMED}catch(_:org.json.JSONException){NativeHistoryRead.MALFORMED}catch(_:Exception){NativeHistoryRead.UNREADABLE}
         if(readers.keys!=expected)throw ControlError("Fault")
-        return NativeRecoveryAudit.fromStatuses(statuses)
+        val ordinaryWorkLogs = statuses.getValue("native.shared_worklogs")
+        if (ordinaryWorkLogs == NativeHistoryRead.UNREADABLE ||
+            (ordinaryWorkLogs == NativeHistoryRead.MALFORMED && producerWorkLogs == NativeHistoryRead.UNREADABLE)) {
+            producerWorkLogs = ordinaryWorkLogs
+        }
+        return NativeRecoveryAudit.fromStatuses(statuses) to producerWorkLogs
     }
 }
 /** Work DB community registration scan, shared by intake and the T2 decisive read.
@@ -188,13 +251,23 @@ private val neutralWorkNames=setOf("community-status-check-v3","community-diagno
 private val neutralWorkTags=setOf("community-task:community-status-check-v3","community-task:community-diagnostics-v1","com.fentanest.community_attestation.CommunityBackgroundWorker")
 private val neutralWorkClass="com.fentanest.community_attestation.CommunityBackgroundWorker"
 private val communityDiagnosticsNext=Regex("^community-diagnostics-next-v2:[0-9]+$")
-internal fun workDbCandidates(app:Context)=listOf(File(app.noBackupFilesDir,"androidx.work.workdb"),app.getDatabasePath("androidx.work.workdb")).distinctBy {it.canonicalPath}
-internal fun readCommunityWorkDbTags(app:Context):Boolean = readCommunityWorkDbTagsFiles(workDbCandidates(app))
+internal fun readWorkSnapshots(source: RecoveryReadStorage, roots: List<Root>): Boolean {
+    val seen = mutableSetOf<Any>()
+    var present = false
+    for (root in roots) {
+        source.sqlite(root, "androidx.work.workdb", retryChanged = true) { copy ->
+            if (copy != null && seen.add(copy.identity)) {
+                if (readCommunityWorkDbTagsFiles(listOf(copy.file))) present = true
+            }
+        }
+    }
+    return present
+}
 internal fun readCommunityWorkDbTagsFiles(files:List<File>):Boolean {
     var found=false
     for(file in files)if(file.exists()) {
         require(file.isFile && file.canonicalFile==file.absoluteFile)
-        SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY,android.database.DatabaseErrorHandler { }).use {db ->
+        SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE,android.database.DatabaseErrorHandler { }).use {db ->
             db.rawQuery("PRAGMA user_version",null).use {require(it.moveToFirst() && it.getLong(0)==24L)}
             db.rawQuery("PRAGMA quick_check",null).use {require(it.moveToFirst() && it.getString(0)=="ok")}
             val tables=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use {c ->buildSet {while(c.moveToNext())add(c.getString(0))}}
