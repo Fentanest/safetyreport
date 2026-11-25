@@ -71,10 +71,19 @@ class _FakeGate extends CommunityGate {
   @override
   Future<GateState> requireFresh({
     Duration maxAge = communityGateFreshMaxAge,
-  }) async => GateState(
-    state: enter ? 'ok' : 'verification_required',
-    canEnter: enter,
-  );
+  }) async =>
+      GateState(state: enter ? 'ok' : 'verification_required', canEnter: enter);
+
+  CaptureOriginRecordResult captureResult =
+      CaptureOriginRecordResult.alreadyValid;
+
+  @override
+  Future<CaptureOriginRecordResult> recordConfirmedCaptureOrigin(
+    CommunityStore store,
+    ShareUploadScope scope, {
+    CaptureConsentAttempt? consent,
+    bool Function()? flowCurrent,
+  }) async => captureResult;
 
   @override
   Future<void> recordConsentAccepted() async {}
@@ -270,6 +279,22 @@ void main() {
       expect(prefs.getString(SharingRecovery.grantKey), 'grant-1');
       expect(await show(), isFalse);
     });
+
+    test(
+      'refused origin cannot start a sharing job or save the once grant',
+      () async {
+        gate.enter = true;
+        gate.captureResult = CaptureOriginRecordResult.refused;
+        expect(await doConfirm(), SharingRecoveryOutcome.failed);
+        expect(starts, isEmpty);
+        expect(
+          (await SharedPreferences.getInstance()).getString(
+            SharingRecovery.grantKey,
+          ),
+          isNull,
+        );
+      },
+    );
 
     test('confirm without server consent needs consent', () async {
       // 가짜 gate는 서버 동의 없음(consent_required)으로 막혀 있다.

@@ -5,6 +5,7 @@ part of 'local_db_service.dart';
 /// commit or secure-storage atomicity is claimed.
 class _OfficialAccountChange {
   static Future<bool> run({
+    int? diagnosticAttempt,
     required bool resetRequired,
     required String targetUsername,
     required bool allowCompletedRecovery,
@@ -49,6 +50,12 @@ class _OfficialAccountChange {
     // 기록된 fence receipt 검증(같은 changeId)으로만 한다.
     final gateAssessment = await readerFactory(probeStore).assess();
     if (gateAssessment.kind == SharedScopeKind.unavailable) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.owner,
+        RuntimeDiagStage.error,
+        code: 'unavailable',
+        call: diagnosticAttempt,
+      );
       throw ForeignDatabaseException('공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
     }
     final personalResume =

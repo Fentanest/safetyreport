@@ -83,6 +83,17 @@ class _FakeGate extends CommunityGate {
 /// 화면은 이 서비스의 기본 경로(`sessionUserId`)로 owner를 읽어야 한다.
 class _SessionAuth extends StubAuthService {
   @override
+  Future<ExternalAuthSession?> externalAuthSession() async {
+    final owner = await sessionUserId();
+    if (owner == null) return null;
+    return ExternalAuthSession(
+      ownerId: owner,
+      loginInstance: 'fixture-login',
+      usable: state.value.phase == CommunityAccountPhase.connected,
+    );
+  }
+
+  @override
   Future<String?> sessionUserId() async =>
       state.value.phase == CommunityAccountPhase.disconnected
       ? null

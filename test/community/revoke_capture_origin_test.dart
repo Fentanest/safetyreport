@@ -14,6 +14,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
 
+import '../support/capture_origin_fixture.dart';
+
 ShareUploadScope _scope() => ShareUploadScope(
   projectNamespace: 'ns-test',
   ownerId: 'user-uuid-1',
@@ -68,7 +70,7 @@ void main() {
   }
 
   test('local revocation clears the origin and raises the revision', () async {
-    await recordLocalCaptureOrigin(
+    await seedCaptureOrigin(
       store: store,
       scope: _scope(),
       contributorFingerprint: 'fp-32hex',
@@ -91,7 +93,7 @@ void main() {
   // P2-17: 저장된 관측 근거 행이 깨져 있어도 앱 안 철회가 멈추지 않는다.
   // 이전 revision을 0으로 추정하지 않고 지금까지의 어떤 값보다 큰 값으로 남긴다.
   test('corrupt origin record: in-app revocation still records a larger revision', () async {
-    await recordLocalCaptureOrigin(
+    await seedCaptureOrigin(
       store: store,
       scope: _scope(),
       contributorFingerprint: 'fp-32hex',

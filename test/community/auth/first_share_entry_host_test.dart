@@ -24,6 +24,7 @@ import 'package:safetyreport/community/upload/persistent_share_upload_service.da
 import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/widgets/community_account_card.dart';
@@ -70,7 +71,10 @@ void main() {
   });
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'official',
+    });
     FlutterSecureStorage.setMockInitialValues({});
     OwnershipBroker.resetEngineForTest();
     candidateLogouts = 0;
@@ -202,7 +206,7 @@ void main() {
       officialAccountId: () async => 'official',
       checkDataOwner: ownerOk,
       deviceLabel: () => 'test phone',
-      projectNamespace: () => 'test-project',
+      projectNamespace: () => projectNamespace(auth.config.supabaseUrl),
     );
     sharing = assembleSharingStatus(
       store: store,
@@ -396,7 +400,7 @@ void main() {
               tracker: CaptureTracker(),
               communityStore: store,
               retryFile: File('${dir.path}/community_capture_retry.json'),
-              projectNamespace: 'test-project',
+              projectNamespace: projectNamespace(auth.config.supabaseUrl),
               rawFileDir: dir,
             );
             expect(saved.rawReady, isTrue);
@@ -511,6 +515,31 @@ void main() {
       expect(sent, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    },
+    timeout: const Timeout(Duration(seconds: 80)),
+  );
+
+  testWidgets(
+    'withdrawal after the consent request wins before the reset starts',
+    (tester) async {
+      server.beforeConsentReply = () => bumpSharingRevocation(store: store);
+      await tester.pumpWidget(app());
+      await login(tester);
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pump();
+      confirmedInUi = true;
+      final button = tester.widget<FilledButton>(find.byKey(_consentKey));
+      await tester.runAsync(button.onPressed! as Future<void> Function());
+      await tester.pump();
+      expect(server.count('/consent'), 1);
+      await tester.runAsync(() async {
+        expect(await store.meta('revoke_pending'), isNull);
+        expect(await readStoredRevocationRevision(store.db), 1);
+        expect((await sharing.readLocalCaptureOrigin()).kind, LocalCaptureOriginKind.none);
+      });
+      expect(started, isEmpty);
+      expect(sent, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
     timeout: const Timeout(Duration(seconds: 80)),
   );

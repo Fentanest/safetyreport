@@ -13,14 +13,21 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/campaign/control/control_v2_transport.dart'
     show controlV2NewNonce;
+import '../community/community_store.dart' show communityStoreFileName;
+import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/installation_identity_port.dart';
 import 'app_storage_scope.dart';
+import 'control_bootstrap_inspection.dart';
 import 'transfer_family.g.dart';
 import 'transfer_intake.dart';
+import 'transfer_owner_facts.dart';
 
 class TransferIntakeOutcome {
   const TransferIntakeOutcome(
@@ -97,6 +104,21 @@ class TransferIntakeRunner {
       );
     }
     final outcome = await _decideAndQuarantine();
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.bootstrap,
+      outcome.failure == null
+          ? RuntimeDiagStage.observed
+          : RuntimeDiagStage.error,
+      code: outcome.failure != null
+          ? 'legacy_transfer_intake_failed'
+          : switch (outcome.decision) {
+              TransferredIn() => 'legacy_transferred',
+              TransferUnresolved() => 'legacy_transfer_unresolved',
+              TransferResume() => 'legacy_transfer_resume',
+              NotTransferred() => 'legacy_transfer_not_transferred',
+            },
+      phase: outcome.evidence?.ledger.name ?? 'ledger_not_read',
+    );
     if (!outcome.communityAllowed) return outcome;
     try {
       await _transfer(TransferChannel.releaseCommunityFence);
@@ -124,12 +146,22 @@ class TransferIntakeRunner {
     }
     final TransferEvidence? evidence;
     try {
-      evidence = TransferEvidence.fromWire(
+      final parsed = TransferEvidence.fromWire(
         await _transfer(TransferChannel.evidence, {
           'sharedFiles': transferSharedFiles,
         }),
         expectedSharedFiles: transferSharedFiles,
         sharedPrefsKeys: keysRead,
+      );
+      evidence = parsed?.withOwnerFacts(
+        cRowMismatch: await cRowMismatchFrom(
+          parsed.creationReceipt,
+          installation: InstallationIdentityPort.inspectExisting,
+          creationRecord: () async => creationRecordRead(
+            p.join(await getDatabasesPath(), communityStoreFileName),
+          ),
+        ),
+        personalAccountChange: await inspectTransferPersonalChange(),
       );
     } catch (error) {
       return TransferIntakeOutcome(

@@ -2,8 +2,12 @@ package com.fentanest.community_attestation
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.database.sqlite.SQLiteDatabase
 import com.fentanest.app_file_storage.NativeDecisive
+import com.fentanest.app_file_storage.OwnerTransfer
+import com.fentanest.app_file_storage.OwnerTransferEvidence
+import com.fentanest.app_file_storage.TransferQuarantine
 import com.fentanest.app_file_storage.TransferDecisive
 import com.fentanest.app_file_storage.TransferLedger
 import com.fentanest.app_file_storage.TransferRead
@@ -29,7 +33,10 @@ class TransferDecisiveEvidenceTest {
     private class World:AutoCloseable {
         val base=RuntimeEnvironment.getApplication()
         val root=Files.createTempDirectory("transfer-decisive-").toFile()
+        val data = File(root, "data").apply { mkdir() }
         val app:Context=object:ContextWrapper(base) {
+            override fun getApplicationInfo(): ApplicationInfo =
+                ApplicationInfo(base.applicationInfo).apply { dataDir = data.absolutePath }
             override fun getApplicationContext():Context=this
             override fun getNoBackupFilesDir()=root
             override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
@@ -134,6 +141,57 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferRead.PRESENT,it.read().nativeWorkState)
         }
     }
+    @Test fun the197FamilyAfterWorkPruningHasNoDecisiveTrace() {
+        World().use { world ->
+            val shared = "databases/community.db"
+            val file = File(world.data, shared).apply { parentFile!!.mkdirs() }
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+                db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+                db.execSQL("INSERT INTO meta VALUES('local_dataset_id', '9c02f15d-1e74-4c45-a613-acbfa37c2a38')")
+                db.execSQL("CREATE TABLE source_journal(event_id TEXT PRIMARY KEY)")
+                db.execSQL("INSERT INTO source_journal VALUES('fixture-event')")
+            }
+            val work = File(world.root, "androidx.work.workdb")
+            seedWorkDb(
+                world,
+                "community-upload-periodic",
+                "dev.fluttercommunity.workmanager.BackgroundWorker",
+                "dev.fluttercommunity.workmanager.BackgroundWorker",
+            )
+            val fixturePath = "test/fixtures/transfer_evidence_v3.json"
+            val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
+                .map { File(it, fixturePath) }
+                .first { it.isFile }
+            val expected = JSONObject(fixture.readText())
+            // The measured byte length depends on the SQLite page size on the test host.
+            expected.getJSONObject("sharedFiles").getJSONObject(shared).put("bytes", file.length())
+
+            val oldNative = TransferDecisive.reader
+            val oldOwner = OwnerTransfer.reader
+            try {
+                TransferDecisiveEvidence.install()
+                OwnerTransferEvidence.install()
+                val scheduled = TransferQuarantine.evidence(world.app, listOf(shared))
+                assertEquals("present", scheduled.getJSONObject("decisive").getString("nativeWorkState"))
+                SQLiteDatabase.openDatabase(work.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                    db.execSQL("DELETE FROM WorkTag")
+                    db.execSQL("DELETE FROM WorkName")
+                    db.execSQL("DELETE FROM WorkSpec")
+                }
+                val before = world.snap()
+                val actual = TransferQuarantine.evidence(world.app, listOf(shared))
+                assertEquals(expected.keys().asSequence().toSet(), actual.keys().asSequence().toSet())
+                expected.keys().forEach { key -> assertEquals(key, expected.get(key).toString(), actual.get(key).toString()) }
+                val after = world.snap()
+                assertEquals(before.keys, after.keys)
+                before.forEach { (name, bytes) -> assertArrayEquals(name, bytes, after[name]) }
+            } finally {
+                TransferDecisive.reader = oldNative
+                OwnerTransfer.reader = oldOwner
+            }
+        }
+    }
+
     @Test fun transferablePrefsDoNotCount() {
         World().use {
             it.app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()

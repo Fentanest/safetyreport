@@ -1,8 +1,12 @@
 // optlink-4.9.1 CREATION-SCOPE §6 F6 T2 (D245/D247/D248): pure decision + strict wire parser.
 // Inputs mirror creation-scope-fixtures CS25–CS30. The physical readers are covered by the
 // adapter tests; here every input is typed evidence, and every read failure must stay non-T.
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_owner_facts.dart';
 
 const files = [
   'databases/community.db',
@@ -47,6 +51,46 @@ void expectT(TransferDecision d, TransferRoute route, TransferContent content) {
 }
 
 void main() {
+  test(
+    'F6 preflight for the 197 disk layout after WorkManager pruning',
+    () async {
+      // TransferDecisiveEvidenceTest reads the matching layout with the actual native readers.
+      final fixture = File('test/fixtures/transfer_evidence_v3.json');
+      final wire =
+          jsonDecode(fixture.readAsStringSync()) as Map<String, dynamic>;
+      Future<TransferDecision> preflight() async {
+        final evidence = TransferEvidence.fromWire(
+          wire,
+          expectedSharedFiles: const ['databases/community.db'],
+          sharedPrefsKeys: TransferRead.present,
+        )!;
+        final c = await cRowMismatchFrom(
+          evidence.creationReceipt,
+          installation: () =>
+              throw StateError('No receipt needs installation lookup'),
+          creationRecord: () =>
+              throw StateError('No receipt needs record lookup'),
+        );
+        expect(c, TransferRead.absent);
+        expect(evidence.ledger, TransferLedger.neverBound);
+        return decideTransfer(
+          evidence.withOwnerFacts(
+            cRowMismatch: c,
+            personalAccountChange: TransferRead.absent,
+          ),
+        );
+      }
+
+      expectT(
+        await preflight(),
+        TransferRoute.decisiveAbsent,
+        TransferContent.sharedFiles,
+      );
+      (wire['decisive'] as Map)['nativeWorkState'] = 'present';
+      expect(await preflight(), isA<NotTransferred>());
+    },
+  );
+
   group('T2 decision', () {
     test(
       'CS25 old-source D2D: shared files copied, decisive set all Absent → T (a), files',
@@ -335,9 +379,9 @@ void main() {
     );
   });
 
-  group('transferEvidence wire v1 (strict)', () {
+  group('transferEvidence wire v3 (strict)', () {
     Map<String, Object?> wire() => {
-      'version': 1,
+      'version': 3,
       'sharedFiles': <String, Object?>{
         for (final f in files)
           f: <String, Object?>{'state': 'present', 'bytes': 4096},
@@ -349,8 +393,7 @@ void main() {
         'nativeWorkState': 'absent',
       },
       'ledger': 'neverBound',
-      'cRowMismatch': 'absent',
-      'personalAccountChange': 'present',
+      'creationReceipt': {'state': 'present', 'rows': <Object>[]},
       'quarantine': {'state': 'none', 'id': null, 'phase': null},
       'sharedDbIncarnation': {
         'state': 'present',
@@ -368,7 +411,7 @@ void main() {
     test('a complete reply parses into the same decision as CS25', () {
       final e = parse(wire())!;
       expect(e.sharedFiles.values.toSet(), {TransferRead.present});
-      expect(e.personalAccountChange, TransferRead.present);
+      expect(e.creationReceipt.rows, isEmpty);
       expectT(
         decideTransfer(e),
         TransferRoute.decisiveAbsent,
@@ -492,7 +535,19 @@ void main() {
       'anything malformed is rejected as a whole (caller treats it as unreadable)',
       () {
         final mutations = <String, void Function(Map<String, Object?>)>{
-          'version': (w) => w['version'] = 2,
+          'version 1': (w) => w['version'] = 1,
+          'version 2': (w) => w['version'] = 2,
+          'version real': (w) => w['version'] = 3.0,
+          'missing receipt': (w) => w.remove('creationReceipt'),
+          'missing rows': (w) => w['creationReceipt'] = {'state': 'absent'},
+          'nonempty absent': (w) =>
+              w['creationReceipt'] = {'state': 'absent', 'rows': []},
+          'bad SQLite envelope': (w) => w['creationReceipt'] = {
+            'state': 'present',
+            'rows': [
+              {'t': 'int', 'v': '17'},
+            ],
+          },
           'extra top key': (w) => w['extra'] = 1,
           'missing ledger': (w) => w.remove('ledger'),
           'unknown ledger': (w) => w['ledger'] = 'maybe',

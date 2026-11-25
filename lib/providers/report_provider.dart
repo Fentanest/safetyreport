@@ -1444,7 +1444,9 @@ class ReportProvider with ChangeNotifier {
       if (candidate.isEmpty) {
         throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
       }
+      final attempt = RuntimeDiagnostics.nextCall();
       final restart = await LocalDbService.prepareOfficialAccountChange(
+        diagnosticAttempt: attempt,
         resetRequired: localReset,
         targetUsername: candidate,
         allowCompletedRecovery: localReset,
@@ -1473,7 +1475,14 @@ class ReportProvider with ChangeNotifier {
               store,
               readLocal: LocalDbService.readLocalSharedEvidence,
             );
-          } on AuthFenceWait {
+          } on AuthFenceWait catch (error) {
+            RuntimeDiagnostics.emit(
+              RuntimeDiagEvent.owner,
+              RuntimeDiagStage.error,
+              code: 'transition_provider_unavailable',
+              call: attempt,
+              error: error,
+            );
             throw ForeignDatabaseException(
               '공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
             );

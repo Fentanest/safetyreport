@@ -93,6 +93,7 @@ class AccessBinding {
   AccessBinding({
     this.namespace = 'unconfigured',
     this.confirmedSession,
+    this.sessionOwnerId,
     required this.owner,
     required this.memberKey,
     required this.dataset,
@@ -105,6 +106,7 @@ class AccessBinding {
   final String owner, memberKey, dataset, local, database, login;
   final String namespace;
   final String? confirmedSession;
+  final String? sessionOwnerId;
   final int configuration;
   final Map<String, Object?> context;
   String get identity => _digest([
@@ -199,6 +201,7 @@ class AccessBinding {
           projectNamespace(CommunityAuthConfig.fromEnvironment.supabaseUrl),
       owner: owner,
       confirmedSession: confirmedSession,
+      sessionOwnerId: session.ownerId,
       memberKey: _digest(member),
       dataset: dataset,
       local: local,

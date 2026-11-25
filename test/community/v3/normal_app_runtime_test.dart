@@ -360,6 +360,110 @@ void main() {
   }
 
   test(
+    '197 journal and outbox enter the production v3 path with independent origin and raw checks',
+    () async {
+      await f.seed(3);
+      final earlier = (await f.observe(1, 'earlier saved source')).eventId!;
+      final latest = (await f.observe(1, 'latest saved source')).eventId!;
+      final mismatched = (await f.observe(2, 'raw must still match')).eventId!;
+      final missing = (await f.observe(3, 'raw must still exist')).eventId!;
+      await f.personal.update(
+        'report_detail_raw',
+        f.rawRow(f.id(2), 'different personal bytes'),
+        where: 'ID=?',
+        whereArgs: [f.id(2)],
+      );
+      await f.personal.delete(
+        'report_detail_raw',
+        where: 'ID=?',
+        whereArgs: [f.id(3)],
+      );
+
+      final original = (await f.store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [latest],
+      )).single;
+      final personal = (await f.source.load(f.id(1))).snapshot!;
+      final outbox = await f.store.db.query('outbox');
+      expect(
+        outbox.map((r) => r['event_id']),
+        containsAll([earlier, latest, mismatched, missing]),
+      );
+      for (final event in [earlier, latest, mismatched, missing]) {
+        expect(await f.state.read('${f.bridge.linkPrefix}$event'), isNull);
+      }
+      expect(
+        await f.store.db.rawQuery(
+          "SELECT 1 FROM v3_client_state WHERE substr(key,1,12)='observation:' LIMIT 1",
+        ),
+        isEmpty,
+      );
+      // Retained compact rows may have content evidence without any
+      // original v3 witness. The newer 197 raw rows have legacy-only fields.
+      await f.store.db.update(
+        'source_journal',
+        {
+          'raw_event_json': jsonEncode({
+            'compact': true,
+            'raw': {'sha256': (personal['raw'] as Map)['sha256']},
+            'supplement_sha256': personal['supplement_sha256'],
+          }),
+        },
+        where: 'event_id=?',
+        whereArgs: [earlier],
+      );
+      // This marker is created by the upgrade's normal v3 activation. It
+      // selects the old outbox for disposition without proving any row's origin.
+      await f.store.setMeta(
+        'v3_activation:${f.scope.ownerId}/${f.scope.datasetKey}',
+        jsonEncode({
+          'contributor_fingerprint': f.context['contributor_fingerprint'],
+        }),
+      );
+      expect((await recoveryUpload())['acked'], 1);
+      final sent = (f.server.sent.single['events'] as List).single as Map;
+      expect(sent['source_report_id'], f.id(1));
+      expect(
+        (sent['raw'] as Map)['sha256'],
+        (personal['raw'] as Map)['sha256'],
+      );
+      expect(sent['supplement_sha256'], personal['supplement_sha256']);
+      expect(await f.state.read('${f.bridge.linkPrefix}$earlier'), isNull);
+      final link = (await f.state.read('${f.bridge.linkPrefix}$latest'))!;
+      final queue = (await f.store.db.query(
+        'v3_source_queue',
+        where: 'item_id=?',
+        whereArgs: [link['queue_item_id']],
+      )).single;
+      expect(queue['delivery'], 'delivered');
+      final after = (await f.store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [latest],
+      )).single;
+      expect(after['raw_event_json'], original['raw_event_json']);
+      expect(
+        (await f.state.read('${f.bridge.retryPrefix}$mismatched'))?['reason'],
+        'raw_observation_mismatch',
+      );
+      expect(
+        (await f.state.read('${f.bridge.retryPrefix}$missing'))?['reason'],
+        isNotNull,
+      );
+      final dispositions = await f.store.db.query('legacy_outbox_disposition');
+      expect(dispositions, isNotEmpty);
+      expect(dispositions.every((r) => r['decision'] == 'sealed'), isTrue);
+      expect(
+        dispositions.map(
+          (r) => (jsonDecode(r['value'] as String) as Map)['reason'],
+        ),
+        contains('origin_evidence_missing'),
+      );
+    },
+  );
+
+  test(
     'legacy compact oldest candidate and full rows recover under a new writer',
     () async {
       await f.seed(21);

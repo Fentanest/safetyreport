@@ -190,6 +190,88 @@ void main() {
   }
 
   test(
+    'the new legacy tag alone cannot finish an interrupted startup',
+    () async {
+      await f.store.db.delete('auth_authority');
+      final producer = ControllerSessionTransitions(f.controller);
+      await expectLater(
+        producer.apply(
+          AuthSessionChange(
+            AuthTransitionTarget.login('A', 'new-tag'),
+            beforeLegacyBegin: () async => true,
+          ),
+          effect: () async {
+            storage.seed(owner: 'A', login: 'new-tag');
+            throw StateError('interrupted before preparation receipt');
+          },
+          readSession: auth.externalAuthSession,
+        ),
+        throwsStateError,
+      );
+      expect((await auth.externalAuthSession())?.loginInstance, 'new-tag');
+      expect(
+        await producer.recoverAtStartup(readSession: auth.externalAuthSession),
+        AuthStartupRecovery.pending,
+      );
+      final authority = await f.fence.readAuthority();
+      expect(authority?.phase, AuthPhase.transitioning);
+      expect(authority?.generation, 1);
+    },
+  );
+
+  test(
+    'legacy startup producer refuses a stable authority even if its callback accepts',
+    () async {
+      final before = await f.fence.readAuthority();
+      expect(before?.phase, AuthPhase.stable);
+      final producer = ControllerSessionTransitions(f.controller);
+      await expectLater(
+        producer.apply(
+          AuthSessionChange(
+            AuthTransitionTarget.login('A', 'another-tag'),
+            beforeLegacyBegin: () async => true,
+          ),
+          effect: () async => fail('changed an already-bound login'),
+          readSession: auth.externalAuthSession,
+        ),
+        throwsA(waitCode('auth_bootstrap_conflict')),
+      );
+      expect((await f.fence.readAuthority())?.stamp, before?.stamp);
+      expect(storage.mutations, isEmpty);
+    },
+  );
+
+  test(
+    'legacy startup checks the newest session while the latch is held and before SQL begin',
+    () async {
+      await f.store.db.delete('auth_authority');
+      final producer = ControllerSessionTransitions(f.controller);
+      final original = await f.store.context();
+      var checked = false;
+      await expectLater(
+        producer.apply(
+          AuthSessionChange(
+            AuthTransitionTarget.login('A', 'another-tag'),
+            beforeLegacyBegin: () async {
+              checked = true;
+              expect(f.latch, isNotNull);
+              expect(await f.fence.readAuthority(), isNull);
+              return false;
+            },
+          ),
+          effect: () async => fail('wrote session after a refused check'),
+          readSession: auth.externalAuthSession,
+        ),
+        throwsA(waitCode('auth_transition_cancelled')),
+      );
+      expect(checked, isTrue);
+      expect(await f.store.context(), original);
+      expect(await f.fence.readAuthority(), isNull);
+      expect(storage.mutations, isEmpty);
+    },
+  );
+
+  test(
     'A27 confirmed login tags saved with tokens after begin; logout and mode clear close first',
     () async {
       await candidate();

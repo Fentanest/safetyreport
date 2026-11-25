@@ -13,6 +13,8 @@ import 'package:safetyreport/services/local_database_exchange.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/capture_origin_fixture.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -39,7 +41,7 @@ void main() {
     const grant = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
     await store.setMeta('db_incarnation', 'incarnation-1');
     final before = await store.localDatasetId();
-    await recordLocalCaptureOrigin(
+    await seedCaptureOrigin(
       store: store,
       scope: ShareUploadScope(
         projectNamespace: 'ns-test',

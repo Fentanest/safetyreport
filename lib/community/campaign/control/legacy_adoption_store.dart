@@ -36,11 +36,18 @@ import '../../../services/sqlite_connection.dart';
 import '../../community_store.dart'
     show CommunityCreationReceipt, isoUtc, newUuidV4;
 import '../../creation_activation_port.dart' show creationScopeLockFile;
-import 'control_recovery_types.dart' show NativeRecoveryIntake;
+import 'control_recovery_types.dart'
+    show NativeRecoveryIntake, RecoveryIntakeReadStatus;
 import 'control_v2_codec.dart';
 import 'creation_activation.dart';
 import 'legacy_adoption.dart';
-import 'legacy_adoption_gateway.dart' show LegacyAdoptionRecorder;
+import 'legacy_adoption_gateway.dart'
+    show
+        LegacyAdoptionRecorder,
+        GuardedLegacyPublication,
+        OwnerLegacyIntakeSource,
+        LegacyTransferEvidenceSource;
+import 'legacy_owner_scope.dart';
 import '../../creation_scope.dart';
 import '../../creation_scope_record.dart';
 import '../../installation_identity_port.dart';
@@ -102,6 +109,8 @@ String legacyAdoptionIntakeCanonical({
       'quarantine': quarantine,
     },
     'readSet': readSet,
+    if (owner.ownerEvidence case final evidence?)
+      'androidOwnerEvidence': {'version': 1, 'digest': evidence.digest},
   });
 }
 
@@ -137,7 +146,8 @@ String legacyAdoptionIntakeDigest({
         .toString();
 
 /// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
-final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
+final class FileLegacyAdoptionRecorder
+    implements LegacyAdoptionRecorder, GuardedLegacyPublication {
   const FileLegacyAdoptionRecorder({
     this.scopeRoot,
     this.installPort,
@@ -232,29 +242,185 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       throw const CreationActivationRefused('creation_unreadable');
     }
     try {
-      await _verifyHold(hold);
-      final existing = await _readSlot(recordFile, canonical);
-      if (existing != null) {
-        return await _resume(
+      Future<String> write() async {
+        await _verifyHold(hold);
+        final existing = await _readSlot(recordFile, canonical);
+        final evidence = owner.ownerEvidence;
+        if (evidence != null) await evidence.verify();
+        if (existing != null) {
+          if ((existing.ownerDigest != null &&
+                  existing.ownerDigest != evidence?.digest) ||
+              (existing.ownerDigest == null && evidence?.usesSession == true)) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          return _resume(
+            hold: hold,
+            canonical: canonical,
+            record: existing,
+            accepted: accepted,
+            intakeDigest: existing.ownerDigest == null && evidence != null
+                ? _unmarkedIntakeDigest(intake)
+                : intakeDigest,
+            intakeEvidence: existing.ownerDigest == null && evidence != null
+                ? _unmarkedIntake(intake)
+                : intakeEvidence,
+            evidence: evidence,
+          );
+        }
+        return _fresh(
           hold: hold,
           canonical: canonical,
-          record: existing,
           accepted: accepted,
           intakeDigest: intakeDigest,
           intakeEvidence: intakeEvidence,
+          evidence: evidence,
         );
       }
-      return await _fresh(
-        hold: hold,
-        canonical: canonical,
-        accepted: accepted,
-        intakeDigest: intakeDigest,
-        intakeEvidence: intakeEvidence,
+
+      final evidence = owner.ownerEvidence;
+      return evidence == null
+          ? await write()
+          : await evidence.protect(() => _holdSharedFile(canonical, write));
+    } finally {
+      await hold.release();
+    }
+  }
+
+  static String _unmarkedIntake(String intake) => controlV2Canonical(
+    (jsonDecode(intake) as Map)..remove('androidOwnerEvidence'),
+  );
+
+  static String _unmarkedIntakeDigest(String intake) =>
+      sha256.convert(utf8.encode(_unmarkedIntake(intake))).toString();
+
+  Future<T> _holdSharedFile<T>(
+    String canonical,
+    Future<T> Function() body,
+  ) async {
+    final lease = await openAppDatabase(
+      canonical,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      return await body();
+    } finally {
+      await lease.close();
+    }
+  }
+
+  @override
+  Future<void> finishGuardedPublication({
+    required String logicalStore,
+    required OwnerLegacyIntakeSource owner,
+    required LegacyTransferEvidenceSource transfer,
+  }) async {
+    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    final original = await _readSlot(file, canonical);
+    if (original?.ownerDigest == null ||
+        !const ['PREPARED', 'SQL_PREPARED'].contains(original?.phase)) {
+      return;
+    }
+    final hold = await PrivateFiles.holdExclusiveLock(
+      creationScopeLockFile(file),
+    );
+    try {
+      final record = await _readSlot(file, canonical);
+      if (record?.ownerDigest == null ||
+          record!.operationId != original!.operationId ||
+          record.ownerDigest != original.ownerDigest) {
+        throw const CreationActivationRefused('creation_binding_mismatch');
+      }
+      if (const ['PUBLISHED', 'ACTIVATING', 'ACTIVATED'].contains(record.phase)) {
+        return;
+      }
+      final evidence = (await owner.read(canonical)).ownerEvidence;
+      if (evidence == null || record.ownerDigest != evidence.digest) {
+        throw const CreationActivationRefused('creation_binding_mismatch');
+      }
+      await evidence.protect(
+        () => _holdSharedFile(canonical, () async {
+          await _verifyHold(hold);
+          final f6 = await transfer.read(canonical);
+          if (f6.judgment != LegacyTransferJudgment.notTransferred ||
+              f6.quarantine is QuarantineInProgress ||
+              (record.origin ==
+                      LegacyAdoptionRoute
+                          .neverBoundIncarnationD246
+                          .recordOrigin &&
+                  f6.quarantine is CompleteQuarantineManifests &&
+                  !_validManifest(
+                    f6.quarantine as CompleteQuarantineManifests,
+                    record.dbUuid,
+                  ))) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          final db = await openAppDatabase(
+            canonical,
+            readOnly: true,
+            singleInstance: false,
+          );
+          try {
+            final rows = await db.query(
+              'meta',
+              columns: ['value'],
+              where: 'key=?',
+              whereArgs: ['creation_receipt'],
+            );
+            if (rows.isEmpty && record.phase == 'PREPARED') return;
+            final raw = rows.single['value'];
+            final receipt = raw is String
+                ? CommunityCreationReceipt.parse(raw)
+                : null;
+            final incarnation = await db.query(
+              'meta',
+              columns: ['value'],
+              where: 'key=?',
+              whereArgs: ['db_incarnation'],
+            );
+            if (receipt == null ||
+                receipt.creationOperationId != record.operationId ||
+                receipt.dbUuid != record.dbUuid ||
+                receipt.logicalStore != canonical ||
+                receipt.creator != 'legacy-adoption' ||
+              receipt.phase != 'PREPARED' ||
+                receipt.operation != record.origin ||
+                receipt.installationId != record.installationId ||
+                record.installationId == null ||
+                await _readInstall() != record.installationId ||
+                incarnation.length != 1 ||
+              incarnation.single['value'] != record.dbUuid) {
+              throw const CreationActivationRefused(
+                'creation_binding_mismatch',
+              );
+            }
+          } finally {
+            await db.close();
+          }
+          await evidence.verify();
+          await _verifyHold(hold);
+          if (record.phase == 'PREPARED') {
+            await _matureToPublished(canonical);
+          } else if (record.phase == 'SQL_PREPARED') {
+            await _publishOnly(canonical);
+          } else {
+            throw const CreationActivationRefused('creation_operation_changed');
+          }
+        }),
       );
     } finally {
       await hold.release();
     }
   }
+
+  bool _validManifest(CompleteQuarantineManifests manifests, String d) =>
+      (manifests.incarnationsRead == RecoveryIntakeReadStatus.absent ||
+          manifests.incarnationsRead == RecoveryIntakeReadStatus.present) &&
+      !manifests.incarnations.contains(d);
 
   Future<void> _verifyHold(PrivateFileHold hold) async {
     try {
@@ -311,6 +477,11 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
         phase is! String) {
       throw const CreationActivationRefused('creation_malformed');
     }
+    final ownerDigest = CreationScopeRecord.legacyOwnerDigest(decoded);
+    if (ownerDigest != null &&
+        (decoded['creator'] != 'legacy-adoption' || op != origin)) {
+      throw const CreationActivationRefused('creation_malformed');
+    }
     return _Slot(
       operationId: decoded['creationOperationId'] as String,
       dbUuid: db,
@@ -318,6 +489,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       phase: phase,
       installationId: decoded['installationId'] as String?,
       intakeDigest: decoded['intakeDigest'] as String?,
+      ownerDigest: ownerDigest,
     );
   }
 
@@ -327,14 +499,18 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required LegacyAdoptionAccepted accepted,
     required String intakeDigest,
     required String? intakeEvidence,
+    required LegacyOwnerEvidence? evidence,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
     await _verifyHold(hold);
     await _checkFreshStore(canonical);
+    await evidence?.verify();
     final install = await _installForAdoption();
     final op = newUuidV4();
     final d = keptDbUuid ?? newUuidV4();
+    await evidence?.verify();
+    await _verifyHold(hold);
     await _writeRecord(
       canonical: canonical,
       operationId: op,
@@ -344,6 +520,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       intakeDigest: intakeDigest,
       intakeEvidence: intakeEvidence,
     );
+    await evidence?.verify();
     await _writeAdoptionReceiptTx(
       canonical: canonical,
       operationId: op,
@@ -351,7 +528,10 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       installationId: install,
       keptDbUuid: keptDbUuid,
       routeOrigin: routeOrigin,
+      evidence: evidence,
     );
+    await evidence?.verify();
+    await _verifyHold(hold);
     await _matureToPublished(canonical);
     return d;
   }
@@ -363,6 +543,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required LegacyAdoptionAccepted accepted,
     required String intakeDigest,
     required String? intakeEvidence,
+    required LegacyOwnerEvidence? evidence,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
@@ -404,7 +585,10 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
       installationId: record.installationId,
       keptDbUuid: keptDbUuid,
       routeOrigin: routeOrigin,
+      evidence: evidence,
     );
+    await evidence?.verify();
+    await _verifyHold(hold);
     if (record.phase == 'PREPARED') {
       await _matureToPublished(canonical);
     } else if (record.phase == 'SQL_PREPARED') {
@@ -563,6 +747,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required String? installationId,
     required String? keptDbUuid,
     required String routeOrigin,
+    required LegacyOwnerEvidence? evidence,
   }) async {
     Database? db;
     try {
@@ -572,6 +757,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     }
     try {
       await db.transaction((tx) async {
+        await evidence?.checkSql(tx);
         List<Map<String, Object?>> incarnation;
         try {
           incarnation = await tx.query(
@@ -645,6 +831,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
     required String? installationId,
     required String? keptDbUuid,
     required String routeOrigin,
+    required LegacyOwnerEvidence? evidence,
   }) async {
     Database? db;
     try {
@@ -688,6 +875,7 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
         return;
       }
       await db.transaction((tx) async {
+        await evidence?.checkSql(tx);
         List<Map<String, Object?>> incarnation;
         try {
           incarnation = await tx.query(
@@ -709,11 +897,9 @@ final class FileLegacyAdoptionRecorder implements LegacyAdoptionRecorder {
           }
         } else {
           if (incarnation.isEmpty) {
-            await tx.insert('meta', {
-              'key': 'db_incarnation',
-              'value': dbUuid,
-            });
-          } else if (incarnation.single['value'] != dbUuid) {
+            await tx.insert('meta', {'key': 'db_incarnation', 'value': dbUuid});
+          } else if (evidence != null ||
+              incarnation.single['value'] != dbUuid) {
             throw const CreationActivationRefused('creation_db_mismatch');
           }
         }
@@ -800,6 +986,7 @@ final class _Slot {
     required this.phase,
     required this.installationId,
     required this.intakeDigest,
+    required this.ownerDigest,
   });
   final String operationId;
   final String dbUuid;
@@ -807,4 +994,5 @@ final class _Slot {
   final String phase;
   final String? installationId;
   final String? intakeDigest;
+  final String? ownerDigest;
 }

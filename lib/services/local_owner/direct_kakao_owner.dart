@@ -327,6 +327,19 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   static const _preparedKey = 'local_owner_kakao_change_v1:';
   static const prefsOwnerRevisionKey = 'local_owner_change_revision_v1';
 
+  /// Stable identity of the accepted direct marker, from a strict storage snapshot.
+  static ({String member, String nonce})? acceptedMarker(
+    Map<String, String> values,
+  ) {
+    final credential = KakaoOwnerCredential._decode(values[_acceptedKey]);
+    return credential == null
+        ? null
+        : (member: credential.memberId, nonce: credential.nonce);
+  }
+
+  static bool hasPreparedMarker(Map<String, String> values) =>
+      values.keys.any((key) => key.startsWith(_preparedKey));
+
   Future<String?> readAcceptedReference() async {
     final raw = await _storage.read(key: _acceptedKey);
     if (raw == null) return null;

@@ -10,6 +10,7 @@
 // It never turns a read failure, a missing reader or a caller bool into
 // absence, and the wire kind stays legacy_empty_exception_D228 for all three
 // routes; D244/D246 differ only in the OWNER record origin and kept D.
+import 'legacy_owner_scope.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 
@@ -31,6 +32,7 @@ enum NativeLegacyRow {
   }
 }
 
+// The owner evidence is consumed by the existing recorder in the same operation.
 /// OWNER raw readings for the ten OWNER read keys of intakeReadSet, plus the
 /// raw canonical UUID value when canonicalUuid is present.
 final class OwnerLegacyIntake {
@@ -38,6 +40,7 @@ final class OwnerLegacyIntake {
     required Map<String, RecoveryIntakeReadStatus> reads,
     required this.incarnation,
     this.sameAndroidOwner,
+    this.ownerEvidence,
   }) : reads = Map.unmodifiable(reads) {
     if (reads.keys.toSet().difference(_ownerKeys).isNotEmpty ||
         _ownerKeys.difference(reads.keys.toSet()).isNotEmpty) {
@@ -56,6 +59,7 @@ final class OwnerLegacyIntake {
 
   /// Null retains the original contract outside the Android migration.
   final bool? sameAndroidOwner;
+  final LegacyOwnerEvidence? ownerEvidence;
 }
 
 /// F6 (CREATION-SCOPE §6, D245/D247) result as the transfer intake judged it

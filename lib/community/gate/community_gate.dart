@@ -1656,6 +1656,34 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  CaptureOriginConfirmation? _captureOriginConfirmation;
+
+  bool get hasConfirmedCaptureWriter => _captureOriginConfirmation != null;
+
+  Future<CaptureOriginRecordResult> recordConfirmedCaptureOrigin(
+    CommunityStore store,
+    ShareUploadScope scope, {
+    CaptureConsentAttempt? consent,
+    bool Function()? flowCurrent,
+  }) async {
+    final proof = _captureOriginConfirmation;
+    if (proof == null ||
+        !identical(store, _storeSlot) ||
+        proof.owner != scope.ownerId ||
+        proof.binding.namespace != scope.projectNamespace ||
+        proof.binding.local != scope.localDatasetId ||
+        proof.binding.dataset != scope.datasetKey) {
+      return CaptureOriginRecordResult.refused;
+    }
+    return recordLocalCaptureOrigin(
+      store: store,
+      confirmation: proof,
+      grantId: scope.consentGrantId,
+      consent: consent,
+      flowCurrent: flowCurrent,
+    );
+  }
+
   Future<GateState> requireFresh({
     Duration maxAge = communityGateFreshMaxAge,
   }) async {
@@ -2087,6 +2115,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
     String? retryWriterScope,
   }) async {
+    _captureOriginConfirmation = null;
     final currentStore = _storeSlot;
     final authGen = _authGen;
     final checkedMode = appMode;
@@ -2708,6 +2737,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           );
           if (binding != null) {
             final conn = status.connection;
+            final uploadVerified =
+                conn?['status'] == 'active' &&
+                conn?['bound_to_current_session'] == true &&
+                conn?['connection_id'] == binding.context['connection_id'];
             final confirmed = await evidence.confirm(
               binding,
               accessAttempt,
@@ -2721,12 +2754,50 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 prior,
                 _verifiedAt!,
               ),
-              uploadVerified:
-                  conn?['status'] == 'active' &&
-                  conn?['bound_to_current_session'] == true &&
-                  conn?['connection_id'] == binding.context['connection_id'],
+              uploadVerified: uploadVerified,
             );
             if (!confirmed) return _state;
+            final owner = binding.sessionOwnerId;
+            final grant = binding.context['consent_grant_id'];
+            if (uploadVerified &&
+                owner != null &&
+                grant is String &&
+                grant == status.consentGrantId) {
+              final proof = CaptureOriginConfirmation(
+                binding: binding,
+                attempt: accessAttempt,
+                owner: owner,
+                current: () async {
+                  if (authGen != _authGen ||
+                      checkedMode != appMode ||
+                      !identical(currentStore, _storeSlot)) {
+                    return false;
+                  }
+                  final live = await _auth.externalAuthSession();
+                  return live?.usable == true &&
+                      live?.ownerId == owner &&
+                      live?.loginInstance == binding.login &&
+                      authGen == _authGen &&
+                      checkedMode == appMode;
+                },
+              );
+              _captureOriginConfirmation = proof;
+              try {
+                await recordLocalCaptureOrigin(
+                  store: currentStore,
+                  confirmation: proof,
+                  grantId: grant,
+                  legacyOnly: true,
+                );
+              } catch (error) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.channel,
+                  RuntimeDiagStage.error,
+                  code: 'sharing_recovery_blocked',
+                  error: error,
+                );
+              }
+            }
             await UserActionNotifier.setAccessAction(null);
           }
         }

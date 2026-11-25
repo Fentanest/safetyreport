@@ -1,0 +1,30 @@
+{
+  "version": 3,
+  "sharedFiles": {
+    "databases/community.db": {
+      "state": "present",
+      "bytes": 0
+    }
+  },
+  "decisive": {
+    "nativeControlFamily": "absent",
+    "ownerCreationRecord": "absent",
+    "attestationSequence": "absent",
+    "nativeWorkState": "absent"
+  },
+  "ledger": "neverBound",
+  "quarantine": {
+    "state": "none",
+    "id": null,
+    "phase": null
+  },
+  "sharedDbIncarnation": {
+    "state": "absent",
+    "value": null,
+    "reason": "read"
+  },
+  "creationReceipt": {
+    "state": "present",
+    "rows": []
+  }
+}

@@ -6,10 +6,14 @@ class AuthSessionChange {
     this.target, {
     String? operationId,
     this.explicitRecovery = false,
+    this.beforeLegacyBegin,
   }) : operationId = operationId ?? newUuidV4();
   final AuthTransitionTarget target;
   final String operationId;
   final bool explicitRecovery;
+
+  /// Only startup migration uses the expected-absent CAS and this in-latch check.
+  final Future<bool> Function()? beforeLegacyBegin;
   AuthTransitionRequest? _prepared;
 }
 
@@ -56,6 +60,7 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
       actualTarget,
       operationId: change.operationId,
       bootstrap: before == null,
+      expectedAbsent: change.beforeLegacyBegin != null,
       recoverPending:
           before?.phase == AuthPhase.transitioning && change.explicitRecovery
           ? before
@@ -123,6 +128,7 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
       },
       readSession: readSession,
       beforeBegin: beforeBegin,
+      beforeLegacyBegin: change.beforeLegacyBegin,
     );
     if (!result.complete) {
       throw AuthFenceWait('auth_transition_${result.status.name}');

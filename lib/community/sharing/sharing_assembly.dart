@@ -10,6 +10,7 @@ library;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:convert';
 
@@ -19,6 +20,8 @@ import '../community_store.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../consent_history.dart';
 import '../gate/gate_state.dart';
+import '../gate/access_evidence.dart';
+import '../v3/normal_observation.dart' show normalContributor;
 import 'sharing_status.dart';
 import '../upload/share_upload_service.dart';
 
@@ -435,7 +438,9 @@ Future<int> readStoredRevocationRevision(DatabaseExecutor db) async {
     final rev = decoded is Map
         ? decoded.cast<String, Object?>()['revocation_revision']
         : null;
-    if (rev is! int) throw const FormatException('no revocation_revision');
+    if (rev is! int || rev < 0) {
+      throw const FormatException('no revocation_revision');
+    }
     return rev;
   } on FormatException {
     throw CaptureOriginRecordCorrupt();
@@ -516,38 +521,236 @@ Future<CaptureDatasetMoveResult> moveLocalCaptureDataset({
   return CaptureDatasetMoveResult.moved;
 }
 
-/// 최종 동의가 서버에서 확인된 순간에 원 grant·owner·DB scope를 영속으로 기록한다.
-///
-/// 버튼만 누른 상태·미확정 세션에서는 부르지 않는다. revision은 저장 행에서
-/// 그대로 잇는다(툼스톤 위의 재기록도 단조 증가 — 옛 origin과 다시 일치하지
-/// 않게). community.db meta 행 하나에 통째로 쓴다(정본은 여기 하나 — tx 안에서
-/// 읽을 수 있게 prefs·secure storage에 같은 값을 따로 두지 않는다).
-/// 스키마 없는 키-값 행이라 마이그레이션이 필요 없다.
-/// 읽기 실패는 예외로 드러낸다(0으로 추정하지 않음).
-Future<void> recordLocalCaptureOrigin({
+enum CaptureOriginRecordResult { inserted, promoted, alreadyValid, refused }
+
+/// A writer binding captured from a successful uploadVerified gate confirmation.
+final class CaptureOriginConfirmation {
+  CaptureOriginConfirmation({
+    required this.binding,
+    required this.attempt,
+    required this.owner,
+    required this.current,
+  });
+
+  final AccessBinding binding;
+  final AccessAttempt attempt;
+  final String owner;
+  final Future<bool> Function() current;
+}
+
+/// Scope and revision observed before the original consent request.
+final class CaptureConsentAttempt {
+  const CaptureConsentAttempt._(
+    this.database,
+    this.local,
+    this.revision,
+    this.session,
+  );
+
+  final String database, local;
+  final int revision;
+  final ({String owner, String loginInstance}) session;
+
+  static Future<CaptureConsentAttempt?> begin(
+    CommunityStore store,
+    ({String owner, String loginInstance}) session,
+  ) => store.transaction((tx) async {
+    final d = await store.meta('db_incarnation', tx);
+    final local = await store.localDatasetId(tx);
+    if (d == null ||
+        d.isEmpty ||
+        local.isEmpty ||
+        await store.meta('revoke_pending', tx) != null) {
+      return null;
+    }
+    return CaptureConsentAttempt._(
+      d,
+      local,
+      await readStoredRevocationRevision(tx),
+      session,
+    );
+  });
+}
+
+Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
   required CommunityStore store,
-  required ShareUploadScope scope,
-  String? contributorFingerprint,
-  String? connectionId,
-  int? writerEpoch,
+  required CaptureOriginConfirmation confirmation,
+  required String grantId,
+  bool legacyOnly = false,
+  CaptureConsentAttempt? consent,
+  bool Function()? flowCurrent,
 }) async {
-  final previousRev = await readStoredRevocationRevision(store.db);
-  final db = await store.meta('db_incarnation');
-  final row = <String, Object?>{
-    'grant_id': scope.consentGrantId,
-    'owner_id': scope.ownerId,
-    'dataset_key': scope.datasetKey,
-    'local_dataset_id': scope.localDatasetId,
-    'db_incarnation': db,
-    'revocation_revision': previousRev,
-    'recorded_at': DateTime.now().toUtc().toIso8601String(),
-  };
-  if (contributorFingerprint != null) {
-    row['contributor_fingerprint'] = contributorFingerprint;
+  final binding = confirmation.binding;
+  final attempt = confirmation.attempt;
+  final fingerprint = normalContributor(confirmation.owner);
+  final connection = binding.context['connection_id'];
+  final epoch = binding.context['writer_epoch'];
+  final prefs = await SharedPreferences.getInstance();
+  if (fingerprint != binding.owner ||
+      connection is! String ||
+      connection.isEmpty ||
+      epoch is! int ||
+      epoch <= 0 ||
+      grantId.isEmpty ||
+      binding.context['consent_grant_id'] != grantId ||
+      binding.context['state'] != 'active' ||
+      attempt.database != binding.database ||
+      attempt.local != binding.local) {
+    return CaptureOriginRecordResult.refused;
   }
-  if (connectionId != null) row['connection_id'] = connectionId;
-  if (writerEpoch != null) row['writer_epoch'] = writerEpoch;
-  await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+  return store.transaction((tx) async {
+    Future<bool> current() async {
+      await prefs.reload();
+      final proof = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      );
+      final savedContext = proof?['context'];
+      return (flowCurrent?.call() ?? true) &&
+          (prefs.getString(accessRevisionKey) ?? '0') ==
+              attempt.nativeRevision &&
+          (prefs.getInt('native_config_generation') ?? 0) ==
+              binding.configuration &&
+          proof?['identity'] == binding.identity &&
+          proof?['upload_verified'] == true &&
+          savedContext is Map &&
+          contextFields.every(
+            (key) => savedContext[key] == binding.context[key],
+          ) &&
+          proof?['access_revision'] == attempt.nativeRevision &&
+          await confirmation.current();
+    }
+
+    if (!await current() ||
+        (await store.meta('access_denial_revision_v1', tx) ?? '0') !=
+            attempt.denial ||
+        (await store.meta('work_generation', tx) ?? '0') != attempt.work ||
+        await store.meta('db_incarnation', tx) != binding.database ||
+        await store.localDatasetId(tx) != binding.local ||
+        await store.meta('access_explicit_denial_v1', tx) != null ||
+        await store.meta('revoke_pending', tx) != null) {
+      return CaptureOriginRecordResult.refused;
+    }
+    final context = await store.context(tx);
+    if (context?['state'] != 'active' ||
+        !contextFields.every((k) => context?[k] == binding.context[k]) ||
+        context?['dataset_key'] != binding.dataset ||
+        context?['contributor_fingerprint'] != fingerprint) {
+      return CaptureOriginRecordResult.refused;
+    }
+    if (legacyOnly) {
+      final receipt = CommunityCreationReceipt.parse(
+        await store.meta('creation_receipt', tx),
+      );
+      if (receipt == null ||
+          receipt.creationOperationId == null ||
+          receipt.creator != 'legacy-adoption' ||
+          receipt.dbUuid != binding.database ||
+          receipt.phase != 'activated' ||
+          !const {
+            'legacy_empty_exception',
+            'legacy_never_bound_row_D244',
+            'legacy_never_bound_incarnation_D246',
+          }.contains(receipt.operation)) {
+        return CaptureOriginRecordResult.refused;
+      }
+    }
+
+    final rows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [localCaptureOriginMetaKey],
+    );
+    final raw = rows.isEmpty ? null : rows.single['value'];
+    if (rows.isNotEmpty && raw is! String) {
+      return CaptureOriginRecordResult.refused;
+    }
+    Map<String, Object?>? row;
+    LocalCaptureOrigin? previous;
+    var revision = 0;
+    if (raw != null) {
+      try {
+        final decoded = jsonDecode(raw as String);
+        previous = LocalCaptureOrigin.tryParse(decoded);
+        if (decoded is! Map ||
+            previous == null ||
+            decoded['revocation_revision'] is! int ||
+            (decoded['revocation_revision'] as int) < 0) {
+          return CaptureOriginRecordResult.refused;
+        }
+        final recordedAt = decoded['recorded_at'];
+        if (recordedAt != null &&
+            (recordedAt is! String || DateTime.tryParse(recordedAt) == null)) {
+          return CaptureOriginRecordResult.refused;
+        }
+        row = Map<String, Object?>.from(decoded);
+        revision = row['revocation_revision'] as int;
+      } on FormatException {
+        return CaptureOriginRecordResult.refused;
+      }
+    }
+
+    final known = previous?.isKnownGrant == true;
+    if (known &&
+        (previous!.ownerId != confirmation.owner ||
+            previous.datasetKey != binding.dataset ||
+            previous.localDatasetId != binding.local ||
+            previous.contributorFingerprint != fingerprint ||
+            (previous.dbIncarnation != null &&
+                previous.dbIncarnation != binding.database))) {
+      return CaptureOriginRecordResult.refused;
+    }
+    if (consent != null) {
+      if (consent.database != binding.database ||
+          consent.local != binding.local ||
+          consent.revision != revision ||
+          consent.session.owner != confirmation.owner ||
+          consent.session.loginInstance != binding.login) {
+        return CaptureOriginRecordResult.refused;
+      }
+    } else if (previous != null &&
+        (!known ||
+            previous.consentGrantId != grantId ||
+            previous.contributorFingerprint != fingerprint)) {
+      return CaptureOriginRecordResult.refused;
+    }
+    if (known &&
+        previous!.consentGrantId == grantId &&
+        previous.contributorFingerprint == fingerprint) {
+      if (!await current()) return CaptureOriginRecordResult.refused;
+      if (previous.dbIncarnation != null) {
+        return CaptureOriginRecordResult.alreadyValid;
+      }
+      final count = await tx.update(
+        'meta',
+        {'value': jsonEncode(row!..['db_incarnation'] = binding.database)},
+        where: 'key=? AND value=?',
+        whereArgs: [localCaptureOriginMetaKey, raw],
+      );
+      return count == 1
+          ? CaptureOriginRecordResult.promoted
+          : CaptureOriginRecordResult.refused;
+    }
+
+    if (!await current()) return CaptureOriginRecordResult.refused;
+    await store.setMeta(
+      localCaptureOriginMetaKey,
+      jsonEncode({
+        'grant_id': grantId,
+        'owner_id': confirmation.owner,
+        'dataset_key': binding.dataset,
+        'local_dataset_id': binding.local,
+        'db_incarnation': binding.database,
+        'revocation_revision': revision,
+        'recorded_at': isoUtc(DateTime.now()),
+        'contributor_fingerprint': fingerprint,
+        'connection_id': connection,
+        'writer_epoch': epoch,
+      }),
+      tx,
+    );
+    return CaptureOriginRecordResult.inserted;
+  });
 }
 
 /// 철회·공유 중단을 알았을 때: grant를 지우고 revision을 1 올린다(툼스톤).
@@ -565,17 +768,20 @@ Future<void> bumpSharingRevocation({
   DateTime Function()? now,
 }) async {
   final at = (now ?? DateTime.now)().toUtc();
-  int next;
-  try {
-    next = await readStoredRevocationRevision(store.db) + 1;
-  } on CaptureOriginRecordCorrupt {
-    next = at.millisecondsSinceEpoch;
-  }
-  await store.setMeta(
-    localCaptureOriginMetaKey,
-    jsonEncode({
-      'revocation_revision': next,
-      'revoked_at': at.toIso8601String(),
-    }),
-  );
+  await store.transaction((tx) async {
+    int next;
+    try {
+      next = await readStoredRevocationRevision(tx) + 1;
+    } on CaptureOriginRecordCorrupt {
+      next = at.millisecondsSinceEpoch;
+    }
+    await store.setMeta(
+      localCaptureOriginMetaKey,
+      jsonEncode({
+        'revocation_revision': next,
+        'revoked_at': at.toIso8601String(),
+      }),
+      tx,
+    );
+  });
 }

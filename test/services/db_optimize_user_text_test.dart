@@ -18,6 +18,8 @@ import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/capture_origin_fixture.dart';
+
 const _ns = 'test-namespace';
 
 /// 일반 동기화의 목록 API 한 항목(상세 `result`는 별도).
@@ -149,7 +151,7 @@ void main() {
       'writer_epoch': 7,
     };
     await store.setContext(context);
-    await recordLocalCaptureOrigin(
+    await seedCaptureOrigin(
       store: store,
       scope: ShareUploadScope(
         projectNamespace: _ns,

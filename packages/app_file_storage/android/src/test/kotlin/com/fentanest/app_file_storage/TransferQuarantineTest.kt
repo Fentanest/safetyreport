@@ -72,8 +72,6 @@ class TransferQuarantineTest {
         }
         OwnerTransfer.reader = object : OwnerTransferReader {
             override fun creationRecordFamily(context: Context) = all
-            override fun cRowMismatch(context: Context) = TransferRead.ABSENT
-            override fun personalAccountChange(context: Context) = TransferRead.PRESENT
         }
     }
 
@@ -87,7 +85,7 @@ class TransferQuarantineTest {
         assertEquals("present", files.getJSONObject("app_flutter/community_capture_retry.json.events-v1").getString("state"))
         assertEquals("absent", e.getJSONObject("decisive").getString("nativeControlFamily"))
         assertEquals("neverBound", e.getString("ledger"))
-        assertEquals("present", e.getString("personalAccountChange"))
+        assertEquals("present", e.getJSONObject("creationReceipt").getString("state"))
         assertEquals("none", e.getJSONObject("quarantine").getString("state"))
         assertEquals(incarnation, e.getJSONObject("sharedDbIncarnation").getString("value"))
     }
@@ -96,7 +94,7 @@ class TransferQuarantineTest {
         val e = TransferQuarantine.evidence(app, family)
         val d = e.getJSONObject("decisive")
         for (k in listOf("nativeControlFamily", "ownerCreationRecord", "attestationSequence", "nativeWorkState")) assertEquals(k, "unreadable", d.getString(k))
-        assertEquals("unreadable", e.getString("ledger")); assertEquals("unreadable", e.getString("cRowMismatch"))
+        assertEquals("unreadable", e.getString("ledger")); assertEquals("absent", e.getJSONObject("creationReceipt").getString("state"))
         TransferDecisive.reader = object : TransferDecisiveReader { override fun read(context: Context): NativeDecisive = error("io") }
         assertEquals("unreadable", TransferQuarantine.evidence(app, family).getString("ledger"))
     }
@@ -125,6 +123,23 @@ class TransferQuarantineTest {
         assertEquals("unreadable", TransferQuarantine.incarnation(app).getString("state"))
         file("databases/community.db").delete()
         assertEquals("noSharedDb", TransferQuarantine.incarnation(app).getString("reason"))
+    }
+
+    @Test fun aWalRewriteAtTheSameSizeMakesBothReadsUnreadable() {
+        val db = communityDb()
+        val wal = File(db.path + "-wal").apply { writeText("before") }
+        val original = sha(db)
+        TransferQuarantine.afterIncarnationCopyForTest = { wal.writeText("editor") }
+        try {
+            val read = TransferQuarantine.communityRead(app)
+            assertEquals("unreadable", read.incarnation.getString("state"))
+            assertEquals("unreadable", read.receipt.getString("state"))
+            assertEquals(original, sha(db))
+            assertEquals("editor", wal.readText())
+            assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("transfer-incarnation-") })
+        } finally {
+            TransferQuarantine.afterIncarnationCopyForTest = null
+        }
     }
 
     @Test fun quarantineMovesBytesWithManifestFirstThenCompletes() {
@@ -213,7 +228,7 @@ class TransferQuarantineTest {
     @Test fun channelEntryReturnsCodecValuesAndPropagatesFailures() {
         copyOldPhone(); decisive(TransferRead.ABSENT)
         val reply = TransferQuarantine.call(app, "transferEvidence", mapOf("sharedFiles" to family)) as Map<*, *>
-        assertEquals(1, reply["version"])
+        assertEquals(3, reply["version"])
         assertEquals("present", ((reply["sharedFiles"] as Map<*, *>)["databases/community.db"] as Map<*, *>)["state"])
         assertNull(((reply["quarantine"] as Map<*, *>)["id"]))
         val id = UUID.randomUUID().toString()

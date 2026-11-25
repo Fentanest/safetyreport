@@ -10,6 +10,12 @@ import 'package:safetyreport/community/campaign/control/control_recovery_types.d
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -63,7 +69,7 @@ void main() {
       'CREATE TABLE context (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL, contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT, consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT, verified_at TEXT, inactive_reason TEXT)',
     );
     for (final t in [
-      'source_journal (event_id TEXT PRIMARY KEY)',
+      'source_journal (event_id TEXT PRIMARY KEY, local_dataset_id TEXT, project_namespace TEXT, dataset_key TEXT, contributor_fingerprint TEXT)',
       'outbox (event_id TEXT PRIMARY KEY)',
       'report_latest (a TEXT)',
       'report_latest_staging (a TEXT)',
@@ -106,6 +112,207 @@ void main() {
         documentsDir: docsDir.path,
         accountRecoveryRoot: recoveryRoot,
       ).read(communityPath);
+
+  group('Android original owner evidence', () {
+    const member = '12345';
+    const owner = '550e8400-e29b-41d4-a716-446655440000';
+    const local = '8f0cb022-70e1-43c5-8425-121609431017';
+    const older = '607b9308-af31-4747-9644-4f3e7b1217a5';
+    const issuer = 'https://fixture.example';
+    final config = CommunityAuthConfig.validate(
+      url: issuer,
+      key: 'publishable',
+    );
+    final dataset = datasetKeyForOfficialId('fixture_user');
+
+    String session({
+      String audience = owner,
+      String issuerValue = issuer,
+      String kakao = member,
+      String tag = 'fixture',
+    }) => jsonEncode({
+      'v': 1,
+      'state': 'active',
+      'user_id': owner,
+      'kakao_id': kakao,
+      'connected_at': '2026-01-01T00:00:00Z',
+      'expires_at': 50,
+      'refresh_token': tag,
+      'access_token':
+          'fixture.${base64UrlEncode(utf8.encode(jsonEncode({'iss': '$issuerValue/auth/v1', 'sub': audience})))}.fixture',
+    });
+
+    Future<String> original() async {
+      final path = await seedClean();
+      final community = await databaseFactory.openDatabase(path);
+      await community.update('meta', {
+        'value': local,
+      }, where: "key='local_dataset_id'");
+      await community.close();
+      final personal = await databaseFactory.openDatabase(personalPath);
+      await personal.insert('sync_meta', {
+        'key': LocalDbService.kakaoMemberMetaKey,
+        'value': member,
+      });
+      await personal.close();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'fixture_user');
+      return path;
+    }
+
+    Future<void> journal(
+      String path, {
+      String datasetId = local,
+      String? fingerprint,
+    }) async {
+      final db = await databaseFactory.openDatabase(path);
+      await db.insert('source_journal', {
+        'event_id': '$datasetId-${fingerprint ?? 'ok'}',
+        'local_dataset_id': datasetId,
+        'project_namespace': projectNamespace(issuer),
+        'dataset_key': dataset,
+        'contributor_fingerprint': fingerprint ?? normalContributor(owner),
+      });
+      await db.close();
+    }
+
+    Future<OwnerLegacyIntake> android(String path) => OwnerLegacyIntakeReader(
+      personalDbPath: personalPath,
+      documentsDir: docsDir.path,
+      accountRecoveryRoot: recoveryRoot,
+      authConfig: config,
+    ).read(path);
+
+    test(
+      'the direct member needs no session and the read leaves both DBs intact',
+      () async {
+        final path = await original();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, member);
+        final personal = await File(personalPath).readAsBytes();
+        final shared = await File(path).readAsBytes();
+        final intake = await android(path);
+        expect(intake.sameAndroidOwner, isTrue);
+        expect(intake.ownerEvidence?.usesSession, isFalse);
+        expect(await File(personalPath).readAsBytes(), personal);
+        expect(await File(path).readAsBytes(), shared);
+      },
+    );
+
+    test(
+      'strict local session works only without direct markers and with a current pair',
+      () async {
+        final path = await original();
+        await journal(path);
+        final prefs = await SharedPreferences.getInstance();
+        for (final bad in [
+          session(issuerValue: 'https://another.example'),
+          session(audience: 'another'),
+          session(kakao: '98654'),
+        ]) {
+          FlutterSecureStorage.setMockInitialValues({
+            'community_session_v1': bad,
+          });
+          expect((await android(path)).sameAndroidOwner, isFalse);
+        }
+        FlutterSecureStorage.setMockInitialValues({
+          'community_session_v1': session(),
+        });
+        final proof = (await android(path)).ownerEvidence!;
+        expect(proof.usesSession, isTrue);
+        FlutterSecureStorage.setMockInitialValues({
+          'community_session_v1': session(tag: 'rotation'),
+        });
+        expect((await android(path)).ownerEvidence?.digest, proof.digest);
+        await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, '98654');
+        expect((await android(path)).sameAndroidOwner, isFalse);
+        await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, member);
+        FlutterSecureStorage.setMockInitialValues({
+          'local_owner_kakao_accepted_v1': jsonEncode({
+            'member': '98654',
+            'id_token': null,
+            'access_token': 'fixture',
+            'nonce': 'fixture',
+            'expires_at': 0,
+          }),
+          'community_session_v1': session(),
+        });
+        expect((await android(path)).sameAndroidOwner, isFalse);
+      },
+    );
+
+    test(
+      'rotated rows never prove current scope or conflict with its matching pair',
+      () async {
+        final path = await original();
+        final db = await databaseFactory.openDatabase(path);
+        await db.update('meta', {
+          'value': jsonEncode([
+            {
+              'dataset_id': older,
+              'reason': 'fixture',
+              'rotated_at': '2026-02-01T00:00:00Z',
+            },
+          ]),
+        }, where: "key='dataset_history'");
+        await db.close();
+        FlutterSecureStorage.setMockInitialValues({
+          'community_session_v1': session(),
+        });
+        await journal(path, datasetId: older);
+        expect((await android(path)).sameAndroidOwner, isFalse);
+        await journal(
+          path,
+          datasetId: older,
+          fingerprint: '11111111111111111111111111111111',
+        );
+        await journal(path);
+        expect((await android(path)).sameAndroidOwner, isTrue);
+        await journal(path, fingerprint: '11111111111111111111111111111111');
+        expect((await android(path)).sameAndroidOwner, isFalse);
+      },
+    );
+
+    test(
+      'inactive context cannot prove fallback and an unclassified journal row stops it',
+      () async {
+        final path = await original();
+        FlutterSecureStorage.setMockInitialValues({'community_session_v1': session()});
+        final db = await databaseFactory.openDatabase(path);
+        await db.update('context', {
+          'contributor_fingerprint': normalContributor(owner), 'dataset_key': dataset,
+          'connection_id': 'fixture-connection', 'writer_epoch': 1, 'consent_grant_id': 'grant',
+        });
+        await db.close();
+        expect((await android(path)).sameAndroidOwner, isFalse);
+        final active = await databaseFactory.openDatabase(path);
+        await active.update('context', {'state': 'active'});
+        await active.close();
+        expect((await android(path)).sameAndroidOwner, isTrue);
+        await journal(path, datasetId: '6006bf24-7fa0-40b7-8688-0a6852f8fac4');
+        expect((await android(path)).sameAndroidOwner, isFalse);
+      },
+    );
+
+    test(
+      'same path and rows on another inode cannot retain the evidence digest',
+      () async {
+        final path = await original();
+        await journal(path);
+        FlutterSecureStorage.setMockInitialValues({
+          'community_session_v1': session(),
+        });
+        final before = (await android(path)).ownerEvidence!;
+        final copy = await File(personalPath).copy('$personalPath.copy');
+        await copy.rename(personalPath);
+        expect(
+          (await android(path)).ownerEvidence?.digest,
+          isNot(before.digest),
+        );
+        await expectLater(before.verify(), throwsA(anything));
+      },
+    );
+  });
 
   test('D228 clean: 10키 전부 absent, incarnation null', () async {
     final intake = await read(await seedClean());

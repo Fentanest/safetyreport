@@ -51,6 +51,29 @@ abstract interface class LegacyAdoptionRecorder {
   });
 }
 
+abstract interface class GuardedLegacyPublication {
+  Future<void> finishGuardedPublication({
+    required String logicalStore,
+    required OwnerLegacyIntakeSource owner,
+    required LegacyTransferEvidenceSource transfer,
+  });
+}
+
+Future<void> _finishGuardedPublication(
+  LegacyAdoptionRecorder recorder,
+  String logicalStore,
+  OwnerLegacyIntakeSource owner,
+  LegacyTransferEvidenceSource transfer,
+) async {
+  if (recorder is GuardedLegacyPublication) {
+    await (recorder as GuardedLegacyPublication).finishGuardedPublication(
+      logicalStore: logicalStore,
+      owner: owner,
+      transfer: transfer,
+    );
+  }
+}
+
 /// The refusal reason for a judgment that is not an accepted adoption (port vocabulary; diagnostics allowlist).
 String legacyAdoptionRefusalReason(LegacyAdoptionJudgment judgment) =>
     switch (judgment) {
@@ -234,6 +257,9 @@ Future<void> adoptUnrecordedStore({
   required LegacyTransferEvidenceSource transfer,
   required LegacyAdoptionRecorder recorder,
 }) async {
+  if (nativeStatus['boundDbUuid'] == null) {
+    await _finishGuardedPublication(recorder, logicalStore, owner, transfer);
+  }
   if (!_adoptionPending(await identity.readCurrent())) return;
   await adoptLegacyStore(
     opening: NativeLedgerOpened(nativeStatus),
@@ -264,6 +290,7 @@ Future<void> approveHeldLegacyStore({
   if (observation.state != ControlRecoveryState.recovering) {
     throw const ControlV2ProtocolError('bootstrap_required_without_plan');
   }
+  await _finishGuardedPublication(recorder, logicalStore, owner, transfer);
   final current = await identity.readCurrent();
   if (_adoptionPending(current)) {
     await adoptLegacyStore(

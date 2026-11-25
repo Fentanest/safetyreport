@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248): runtime decision for shared files that a
 // device transfer copied in. T2 judges ONLY from positive evidence; a read failure is never Absent.
 //
@@ -23,6 +25,14 @@ class TransferIncarnation {
   final String reason; // 'read' | 'noSharedDb'
 }
 
+/// Raw SQLite values read from the same copy as [TransferIncarnation].
+class TransferCreationReceipt {
+  const TransferCreationReceipt(this.state, this.rows);
+
+  final TransferRead state;
+  final List<Object?>? rows;
+}
+
 /// T2(a) = the decisive set (non-transferable stores only, D247) was all read Absent;
 /// T2(b) = C row (installation/target/op mismatch) with a never-bound ledger and no pending op.
 enum TransferRoute { decisiveAbsent, cRowNeverBound }
@@ -44,6 +54,10 @@ class TransferEvidence {
     required this.quarantine,
     this.quarantineId,
     this.quarantinePhase,
+    this.creationReceipt = const TransferCreationReceipt(
+      TransferRead.unreadable,
+      null,
+    ),
     this.sharedDbIncarnation = const TransferIncarnation(
       TransferRead.absent,
       null,
@@ -74,9 +88,11 @@ class TransferEvidence {
   final String? quarantinePhase;
   final TransferIncarnation sharedDbIncarnation;
 
-  static const wireVersion = 1;
+  final TransferCreationReceipt creationReceipt;
 
-  /// Strict parse of the native `transferEvidence` reply (version 1). Any missing/extra key, unknown
+  static const wireVersion = 3;
+
+  /// Strict parse of the native `transferEvidence` reply (version 3). Any missing/extra key, unknown
   /// value or a shared file list different from [expectedSharedFiles] returns null: the caller treats
   /// null as unreadable (never Absent, never T).
   static TransferEvidence? fromWire(
@@ -97,12 +113,10 @@ class TransferEvidence {
 
   static Map<String, Object?> _object(Object? value, Set<String> keys) {
     if (value is! Map) throw const FormatException('not an object');
-    final map = Map<String, Object?>.from(value);
-    if (map.keys.toSet().length != keys.length ||
-        !map.keys.toSet().containsAll(keys)) {
+    if (value.length != keys.length || !keys.every(value.containsKey)) {
       throw const FormatException('key set');
     }
-    return map;
+    return Map<String, Object?>.from(value);
   }
 
   static T _enum<T extends Enum>(List<T> values, Object? wire) {
@@ -122,12 +136,13 @@ class TransferEvidence {
       'sharedFiles',
       'decisive',
       'ledger',
-      'cRowMismatch',
-      'personalAccountChange',
+      'creationReceipt',
       'quarantine',
       'sharedDbIncarnation',
     });
-    if (top['version'] != wireVersion) throw const FormatException('version');
+    if (top['version'] is! int || top['version'] != wireVersion) {
+      throw const FormatException('version');
+    }
     final files = _object(top['sharedFiles'], expectedFiles.toSet());
     final shared = <String, TransferRead>{};
     for (final name in expectedFiles) {
@@ -198,11 +213,9 @@ class TransferEvidence {
       ),
       nativeWorkState: _enum(TransferRead.values, decisive['nativeWorkState']),
       ledger: _enum(TransferLedger.values, top['ledger']),
-      cRowMismatch: _enum(TransferRead.values, top['cRowMismatch']),
-      personalAccountChange: _enum(
-        TransferRead.values,
-        top['personalAccountChange'],
-      ),
+      cRowMismatch: TransferRead.unreadable,
+      personalAccountChange: TransferRead.unreadable,
+      creationReceipt: _receipt(top['creationReceipt']),
       quarantine: qState,
       quarantineId: qId as String?,
       quarantinePhase: qPhase as String?,
@@ -213,6 +226,64 @@ class TransferEvidence {
       ),
     );
   }
+
+  static TransferCreationReceipt _receipt(Object? raw) {
+    final value = _object(raw, const {'state', 'rows'});
+    final state = _enum(TransferRead.values, value['state']);
+    final rows = value['rows'];
+    if (state == TransferRead.present && rows is List) {
+      return TransferCreationReceipt(
+        state,
+        List<Object?>.unmodifiable(rows.map(_unwrap)),
+      );
+    }
+    if (state != TransferRead.present && rows == null) {
+      return TransferCreationReceipt(state, null);
+    }
+    throw const FormatException('creationReceipt');
+  }
+
+  static Object? _unwrap(Object? envelope) {
+    final e = _object(envelope, const {'t', 'v'});
+    final v = e['v'];
+    switch (e['t']) {
+      case 'int' when v is int:
+        return v;
+      case 'text' when v is String:
+        return v;
+      case 'null' when v == null:
+        return null;
+      case 'real' when v is num:
+        return v.toDouble();
+      case 'blob' when v is String:
+        try {
+          return base64Decode(v);
+        } on FormatException {
+          throw const FormatException('blob');
+        }
+    }
+    throw const FormatException('envelope');
+  }
+
+  TransferEvidence withOwnerFacts({
+    required TransferRead cRowMismatch,
+    required TransferRead personalAccountChange,
+  }) => TransferEvidence(
+    sharedFiles: sharedFiles,
+    sharedPrefsKeys: sharedPrefsKeys,
+    nativeControlFamily: nativeControlFamily,
+    ownerCreationRecord: ownerCreationRecord,
+    attestationSequence: attestationSequence,
+    nativeWorkState: nativeWorkState,
+    ledger: ledger,
+    cRowMismatch: cRowMismatch,
+    personalAccountChange: personalAccountChange,
+    quarantine: quarantine,
+    quarantineId: quarantineId,
+    quarantinePhase: quarantinePhase,
+    sharedDbIncarnation: sharedDbIncarnation,
+    creationReceipt: creationReceipt,
+  );
 
   /// Quarantine ids are native-minted UUIDs; tests use short fixed ids, so only shape is checked here.
   static bool _uuidLike(String id) =>

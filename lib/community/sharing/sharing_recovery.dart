@@ -137,14 +137,12 @@ class SharingRecovery {
     );
     if (scope == null) return SharingRecoveryOutcome.failed;
     try {
-      final recorder =
-          recordConsent ??
-          (s) => recordLocalCaptureOrigin(
-            store: store,
-            scope: s,
-            contributorFingerprint: gate.lastStatus?.fingerprint,
-          );
-      await recorder(scope);
+      if (recordConsent != null) {
+        await recordConsent(scope);
+      } else if (await gate.recordConfirmedCaptureOrigin(store, scope) ==
+          CaptureOriginRecordResult.refused) {
+        return SharingRecoveryOutcome.failed;
+      }
     } catch (_) {
       return SharingRecoveryOutcome.failed;
     }
@@ -283,11 +281,10 @@ class SharingRecovery {
       );
       if (scope == null) return;
       try {
-        await recordLocalCaptureOrigin(
-          store: resolvedStore,
-          scope: scope,
-          contributorFingerprint: gate.lastStatus?.fingerprint,
-        );
+        if (await gate.recordConfirmedCaptureOrigin(resolvedStore, scope) ==
+            CaptureOriginRecordResult.refused) {
+          return;
+        }
       } catch (_) {
         return;
       }

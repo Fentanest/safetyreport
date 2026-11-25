@@ -20,6 +20,7 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
 import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
+import '../community/sharing/sharing_recovery.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
 import '../community/v3/client.dart' show V3Failure;
 import '../providers/report_provider.dart';
@@ -825,6 +826,23 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       _error = null;
     });
     final candidate = _checkedCandidate;
+    Future<({String owner, String loginInstance})?> consentIdentity() async {
+      if (candidate != null) {
+        if (!await _candidateCurrent(candidate)) return null;
+        final identity = _auth.sharingCandidateIdentity(candidate);
+        return identity == null ? null : (
+          owner: identity.owner, loginInstance: identity.loginEpoch,
+        );
+      }
+      final identity = await _auth.externalAuthSession();
+      final owner = identity?.ownerId;
+      final login = identity?.loginInstance;
+      if (identity?.usable != true || owner == null || login == null) return null;
+      return (owner: owner, loginInstance: login);
+    }
+
+    CaptureConsentAttempt? consentAttempt;
+    CommunityConsentResult? consentReply;
     var stage = 'share_start_session';
     try {
       if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
@@ -850,9 +868,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         // 기기 확인(Play Integrity). 시험에서는 주입된 증명을 쓴다.
         final proofPolicyVersion = policy.version;
         final proofHash = policy.consentTextSha256;
-        final proofEpoch = candidate == null
-            ? (await _auth.workLogIdentity())?.loginEpoch
-            : _auth.sharingCandidateIdentity(candidate)?.loginEpoch;
+        final proofIdentity = await consentIdentity();
+        if (proofIdentity == null) throw const AuthFenceWait('sharing_scope_changed');
         stage = 'share_start_proof';
         final proof = await (widget.proofBuilder?.call(policy) ??
             V3AppRuntime.consentProof(
@@ -864,16 +881,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                   : () => _candidateCurrent(candidate),
             ));
         if (!mounted || flow != _flowId) return;
-        final currentEpoch = candidate == null
-            ? (await _auth.workLogIdentity())?.loginEpoch
-            : await _candidateCurrent(candidate)
-                ? _auth.sharingCandidateIdentity(candidate)?.loginEpoch
-                : null;
+        final currentIdentity = await consentIdentity();
         // 생성 중 정책·로그인 epoch이 바뀌면 버린다(서버 policy_mismatch와 같은 처리).
         // community_onboarding_screen.dart isConsentProofStale과 같은 규칙.
         if (proofPolicyVersion != (_policy ?? policy).version ||
             proofHash != (_policy ?? policy).consentTextSha256 ||
-            proofEpoch != currentEpoch) {
+            proofIdentity != currentIdentity) {
           throw const CommunityAccountError(
             code: 'policy_mismatch',
             message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
@@ -881,7 +894,20 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         }
         if (!await _bindingCurrent() || flow != _flowId) return;
         stage = 'share_start_consent';
-        await client.consent(
+        if (widget.recordConsent == null) {
+          consentAttempt = await CaptureConsentAttempt.begin(
+            widget.store ?? await CommunityStore.open(),
+            proofIdentity,
+          );
+          if (consentAttempt == null ||
+              !await _bindingCurrent() ||
+              await consentIdentity() != proofIdentity ||
+              !mounted ||
+              flow != _flowId) {
+            throw const AuthFenceWait('sharing_scope_changed');
+          }
+        }
+        consentReply = await client.consent(
           proofId: proof,
           accessToken: token,
           policyVersion: policy.version,
@@ -953,6 +979,18 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _error = gate.notice ?? _startFailed);
         return;
       }
+      // Register/rebind can succeed after status was read. Get a status
+      // observation of the active connection before recording its grant.
+      if (widget.recordConsent == null && !gate.hasConfirmedCaptureWriter) {
+        final confirmed = await gate.refreshAfterChange();
+        if (!await _bindingCurrent() || !mounted || flow != _flowId) return;
+        if (!confirmed || !gate.hasConfirmedCaptureWriter || !gate.canEnter ||
+            gate.writerConnectionDelayed || gate.writerConnectionBlockCode != null ||
+            gate.writerSuperseded) {
+          setState(() => _error = gate.notice ?? _startFailed);
+          return;
+        }
+      }
       final grantId = gate.lastStatus?.consentGrantId;
       if (grantId == null || grantId.isEmpty) {
         setState(() => _error = '서버에서 동의가 확인되지 않았어요. 다시 확인해 주세요.');
@@ -971,14 +1009,22 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       // 최종 동의가 서버에서 확인된 순간: 원 grant·owner·DB scope를 영속으로
       // 남긴다(전송 작업 유무와 무관한 동의 사실).
       try {
-        final recorder =
-            widget.recordConsent ??
-            (s) async => recordLocalCaptureOrigin(
-              store: widget.store ?? await CommunityStore.open(),
-              scope: s,
-              contributorFingerprint: gate.lastStatus?.fingerprint,
-            );
-        await recorder(scope);
+        final recorder = widget.recordConsent;
+        if (recorder != null) {
+          await recorder(scope);
+        } else {
+          final reply = consentReply;
+          if ((reply != null && reply.grantId != grantId) ||
+              await gate.recordConfirmedCaptureOrigin(
+                    widget.store ?? await CommunityStore.open(),
+                    scope,
+                    consent: reply?.created == true ? consentAttempt : null,
+                    flowCurrent: () => mounted && flow == _flowId,
+                  ) ==
+                  CaptureOriginRecordResult.refused) {
+            throw const AuthFenceWait('sharing_scope_changed');
+          }
+        }
       } catch (_) {
         // 기록에 실패하면 시작하지 않는다. 다음 기회에 다시 시도한다.
         if (mounted && flow == _flowId) {
@@ -1012,6 +1058,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _showStartFailure(flow, stage, 'share_job_not_started');
         return;
       }
+      if (existing != null) {
+        final prefs = await SharedPreferences.getInstance();
+        if (!mounted || flow != _flowId) return;
+        await prefs.setString(SharingRecovery.grantKey, grantId);
+      }
+      if (!mounted || flow != _flowId) return;
       setState(() {
         _scope = scope;
         _progress = started;

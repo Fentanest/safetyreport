@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -6,7 +7,9 @@ import 'package:sqflite/sqflite.dart';
 import '../services/sqlite_connection.dart';
 import 'auth/bootstrap_first_bind.dart';
 import 'community_store.dart';
+import 'campaign/control/creation_activation.dart';
 import 'creation_scope_record.dart';
+import 'installation_identity_port.dart';
 
 /// OWNER implementation of [CreationIdentityReader]: strict read of the
 /// CURRENT no-backup creation record + SQL receipt v2 (optlink-4.9).
@@ -34,7 +37,17 @@ final class FileCreationIdentityReader implements CreationIdentityReader {
   final String? scopeRoot;
 
   @override
-  Future<CreationIdentityRead> readCurrent() async {
+  Future<CreationIdentityRead> readCurrent() => _readIdentity();
+
+  /// The legacy-login producer alone needs adoption provenance and activation.
+  Future<CreationIdentityPresent?> readActivatedLegacy(
+    String expectedDb,
+  ) async {
+    final read = await _readIdentity(legacyDb: expectedDb);
+    return read is CreationIdentityPresent ? read : null;
+  }
+
+  Future<CreationIdentityRead> _readIdentity({String? legacyDb}) async {
     final String canonical;
     try {
       canonical = await CreationScopeRecord.canonicalize(logicalStore);
@@ -98,6 +111,39 @@ final class FileCreationIdentityReader implements CreationIdentityReader {
         receipt.dbUuid != db ||
         receipt.logicalStore != canonical) {
       return const CreationIdentityMalformed('creation_binding_mismatch');
+    }
+    if (legacyDb != null) {
+      final origin = decoded['origin'];
+      final currentInstall = await InstallationIdentityPort.inspectExisting();
+      if (db != legacyDb ||
+          !RegExp(
+            r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+          ).hasMatch(op) ||
+          decoded['creator'] != 'legacy-adoption' ||
+          receipt.creator != 'legacy-adoption' ||
+          !const {
+            'legacy_empty_exception',
+            'legacy_never_bound_row_D244',
+            'legacy_never_bound_incarnation_D246',
+          }.contains(origin) ||
+          receipt.operation != origin ||
+          decoded['phase'] != 'ACTIVATED' ||
+          receipt.phase != 'activated' ||
+          receipt.installationId != decoded['installationId'] ||
+          currentInstall is! InstallationIdentityPresent ||
+          currentInstall.installId != receipt.installationId) {
+        return const CreationIdentityMalformed('creation_binding_mismatch');
+      }
+      try {
+        final activation = NeverBoundLedgerBinding.fromRecordValue(
+          jsonDecode(decoded['activation'] as String),
+        );
+        if (activation.creationOperationId != op || activation.dbUuid != db) {
+          return const CreationIdentityMalformed('creation_binding_mismatch');
+        }
+      } catch (_) {
+        return const CreationIdentityMalformed('creation_malformed');
+      }
     }
     return CreationIdentityPresent(
       logicalStore: canonical,

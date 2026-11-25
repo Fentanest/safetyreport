@@ -11,17 +11,16 @@ import 'private_files.dart';
 /// path. Existing public phase v1 strings remain readable and are never moved.
 class AccountRecoveryFiles {
   static const ownerMarker = '.account-change-recovery.json';
-  static Future<Directory> root({
-    Directory? rootOverride,
-  }) async => PrivateFiles.ensureDirectory(
-    rootOverride ??
-        Directory(
-          p.join(
-            (await getApplicationSupportDirectory()).path,
-            'account-change-recovery${appFlavor == 'staging' ? '-staging' : ''}',
-          ),
-        ),
+  static Future<Directory> location() async => Directory(
+    p.join(
+      (await getApplicationSupportDirectory()).path,
+      'account-change-recovery${appFlavor == 'staging' ? '-staging' : ''}',
+    ),
   );
+
+  static Future<Directory> root({Directory? rootOverride}) async =>
+      PrivateFiles.ensureDirectory(rootOverride ?? await location());
+
   static String _uuid() {
     final random = Random.secure();
     final bytes = List.generate(16, (_) => random.nextInt(256));

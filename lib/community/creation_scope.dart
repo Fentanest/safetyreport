@@ -349,6 +349,9 @@ abstract final class CreationScope {
       if (minted) fail(CreationScopeFailure.recordMalformed);
       return const PublicationSkipped();
     }
+    if (CreationScopeRecord.legacyOwnerDigest(decoded) != null) {
+      return const PublicationSkipped();
+    }
     try {
       if (phase == 'PREPARED') {
         await advanceRecordToSqlPrepared(target, scopeRoot: scopeRoot);

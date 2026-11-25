@@ -33,6 +33,7 @@ import 'community_auth_service.dart';
 import 'file_storage.dart';
 import 'local_db_service.dart';
 import 'sqlite_connection.dart';
+import 'transfer_intake.dart';
 
 /// 한 항목의 읽기 결과. 값(value)은 있을 때만 채운다.
 ///
@@ -567,6 +568,301 @@ final class OwnerBootstrapInspection {
 Future<Database> _openReadOnly(String path) =>
     openAppDatabase(path, readOnly: true, singleInstance: false);
 
+Future<
+  ({
+    BootstrapItem personalDb,
+    BootstrapItem personalOwner,
+    BootstrapItem personalPending,
+    BootstrapItem personalRestart,
+    BootstrapItem personalPhase,
+    BootstrapItem datasetExchangePersonal,
+  })
+>
+_inspectPersonalDatabase(
+  Future<void> Function(Future<void> Function()) closeQuietly,
+) async {
+  var personalDb = _unreadable;
+  var personalOwner = _unreadable;
+  var personalPending = _unreadable;
+  var personalRestart = _unreadable;
+  var personalPhase = _unreadable;
+  var datasetExchangePersonal = _unreadable;
+  try {
+    final personalPath = await LocalDbService.getDbPath();
+    final personalFile = File(personalPath);
+    if (!personalFile.existsSync()) {
+      personalDb = _absent;
+    } else {
+      String? identity;
+      try {
+        identity = await DatabaseFiles.identity(personalFile);
+      } catch (_) {
+        identity = null;
+      }
+      if (identity == null) {
+        personalDb = _unreadable;
+      } else {
+        personalDb = BootstrapItem(BootstrapItemState.present, {
+          'path': personalPath,
+          'identity': identity,
+        });
+        Database? pdb;
+        try {
+          pdb = await _openReadOnly(personalPath);
+          // 이후 await 사이에도 유효한 열린 핸들. 클로저 밖 직선 코드에서는
+          // non-null 지역 변수로 고정한다(promotion 유지용).
+          final personalDbOpen = pdb;
+          // sync_meta 항목 하나씩 독립 판정. 조회 오류는 unreadable이지
+          // absent가 아니다(catch가 null을 만들지 않는다).
+          Future<BootstrapItem> syncMetaItem(
+            String key, {
+            bool emptyIsAbsent = false,
+          }) async {
+            try {
+              final rows = await personalDbOpen.query(
+                'sync_meta',
+                columns: ['value'],
+                where: 'key = ?',
+                whereArgs: [key],
+              );
+              if (rows.isEmpty) return _absent;
+              final v = rows.single['value'];
+              if (v is! String) return _unreadable;
+              if (v.isEmpty && emptyIsAbsent) return _absent;
+              return BootstrapItem(BootstrapItemState.present, v);
+            } catch (_) {
+              return _unreadable;
+            }
+          }
+
+          final ownerItem = await syncMetaItem(
+            LocalDbService.kakaoMemberMetaKey,
+            emptyIsAbsent: true,
+          );
+          personalOwner = ownerItem.state == BootstrapItemState.present
+              ? const BootstrapItem(BootstrapItemState.present)
+              : ownerItem;
+          // Both account changes and a committed local owner awaiting recovery
+          // block intake. Report presence without exposing the operation ID.
+          Future<BootstrapItem> pendingItem(String key) async {
+            final item = await syncMetaItem(key);
+            if (item.state != BootstrapItemState.present) return item;
+            return (item.value as String).isEmpty ? _malformed : _present;
+          }
+
+          personalPending = _combineEvidence({
+            'official': await pendingItem(
+              LocalDbService.officialChangePendingKey,
+            ),
+            'owner': await pendingItem(
+              LocalDbService.localOwnerChangeCommitKey,
+            ),
+          });
+          final restartItem = await syncMetaItem(
+            LocalDbService.officialRestartKey,
+          );
+          // 계약 4.3 personal.restart: 'true'만 positive, 'false'·없음은
+          // neutral(absent), 그 밖의 값은 malformed다.
+          if (restartItem.state != BootstrapItemState.present) {
+            personalRestart = restartItem;
+          } else {
+            final flag = restartItem.value as String;
+            personalRestart = flag == 'true'
+                ? const BootstrapItem(BootstrapItemState.present)
+                : (flag == 'false' ? _absent : _malformed);
+          }
+          final phaseItem = await syncMetaItem(
+            LocalDbService.officialChangePhaseKey,
+          );
+          if (phaseItem.state != BootstrapItemState.present) {
+            personalPhase = phaseItem;
+          } else if ((phaseItem.value as String).isEmpty) {
+            // 계약 4.3 personal.phase: valid nonempty — 빈 값은 malformed다.
+            personalPhase = _malformed;
+          } else {
+            try {
+              final phase = jsonDecode(phaseItem.value as String);
+              // valid nonempty phase/op/target: stage가 비어 있지 않은 객체.
+              if (phase is! Map ||
+                  phase['stage'] is! String ||
+                  (phase['stage'] as String).isEmpty) {
+                personalPhase = _malformed;
+              } else {
+                personalPhase = BootstrapItem(BootstrapItemState.present, {
+                  'stage': phase['stage'],
+                  'remote_disposition': phase['remote_disposition'],
+                  'has_operation': phase['operation_id'] is String,
+                  'has_target': phase['target'] is String,
+                  'has_fence_change': phase['fence_change_id'] is String,
+                });
+              }
+            } catch (_) {
+              personalPhase = _malformed;
+            }
+          }
+
+          // 계약 4.3 meta.dataset_exchange (개인 쪽).
+          // pc_import_current:*: 표시 있으면 positive, 빈 값은 malformed.
+          BootstrapItem pcImport;
+          try {
+            final rows = await personalDbOpen.rawQuery(
+              "SELECT key, value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
+            );
+            if (rows.isEmpty) {
+              pcImport = _absent;
+            } else {
+              var bad = false;
+              for (final r in rows) {
+                final v = r['value'];
+                if (v is! String || v.isEmpty) {
+                  bad = true;
+                  break;
+                }
+              }
+              pcImport = bad ? _malformed : _present;
+            }
+          } catch (_) {
+            pcImport = _unreadable;
+          }
+          // legacy_reset: JSON이면 positive, 빈 값·형식 위반은 malformed.
+          BootstrapItem legacyReset;
+          try {
+            final rows = await personalDbOpen.query(
+              'sync_meta',
+              columns: ['value'],
+              where: 'key = ?',
+              whereArgs: [LocalDbService.legacyResetMetaKey],
+            );
+            if (rows.isEmpty) {
+              legacyReset = _absent;
+            } else {
+              final raw = rows.single['value'];
+              if (raw is! String || raw.isEmpty) {
+                legacyReset = _malformed;
+              } else {
+                try {
+                  jsonDecode(raw);
+                  legacyReset = _present;
+                } catch (_) {
+                  legacyReset = _malformed;
+                }
+              }
+            }
+          } catch (_) {
+            legacyReset = _unreadable;
+          }
+          datasetExchangePersonal = _combineEvidence({
+            'pc_import_current': pcImport,
+            'legacy_reset': legacyReset,
+          });
+        } catch (_) {
+          personalOwner = _unreadable;
+          personalPending = _unreadable;
+          personalRestart = _unreadable;
+          personalPhase = _unreadable;
+          datasetExchangePersonal = _unreadable;
+        } finally {
+          final pending = pdb;
+          if (pending != null) {
+            await closeQuietly(pending.close);
+          }
+        }
+      }
+    }
+  } catch (_) {
+    personalDb = _unreadable;
+    personalOwner = _unreadable;
+    personalPending = _unreadable;
+    personalRestart = _unreadable;
+    personalPhase = _unreadable;
+  }
+
+  return (
+    personalDb: personalDb,
+    personalOwner: personalOwner,
+    personalPending: personalPending,
+    personalRestart: personalRestart,
+    personalPhase: personalPhase,
+    datasetExchangePersonal: datasetExchangePersonal,
+  );
+}
+
+Future<BootstrapItem> _inspectPersonalExchange() async {
+  BootstrapItem fileExchange;
+  // 계약 4.3 file.exchange: 개인 DB 형제 exchange artefacts + 계정 변경
+  // 복구 artefacts. 어느 하나라도 있으면 present, 없으면 absent.
+  // 목록 실패는 unreadable이다(없음으로 치지 않는다).
+  // 자동 업그레이드 백업(`<db>.pre_v*.bak`)은 패턴이 달라서 닿지 않는다.
+  try {
+    final personalPath = await LocalDbService.getDbPath();
+    final sep = Platform.pathSeparator;
+    final parent = Directory(personalPath).parent;
+    final base = personalPath.split(sep).last;
+    var count = 0;
+    try {
+      for (final e in parent.listSync(followLinks: false)) {
+        final name = e.path.split(sep).last;
+        if (name == '$base.exchange.json' ||
+            name == '$base.exchange.json.tmp' ||
+            name == '$base.owner-change.json' ||
+            name == '$base.owner-change.json.tmp' ||
+            name.startsWith('$base.exchange-good-') ||
+            name.startsWith('$base.exchange-recovery')) {
+          count++;
+        }
+      }
+    } catch (_) {
+      throw const FileSystemException('교환 기록을 읽지 못했어요.');
+    }
+    try {
+      final root = await AccountRecoveryFiles.location();
+      final type = await FileSystemEntity.type(root.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        if (type != FileSystemEntityType.directory) {
+          throw const FileSystemException('교환 기록을 읽지 못했어요.');
+        }
+        for (final e in root.listSync(followLinks: false, recursive: true)) {
+          if (e is File) count++;
+        }
+      }
+    } catch (_) {
+      throw const FileSystemException('교환 기록을 읽지 못했어요.');
+    }
+    fileExchange = count > 0
+        ? BootstrapItem(BootstrapItemState.present, {'artifacts': count})
+        : _absent;
+  } catch (_) {
+    fileExchange = _unreadable;
+  }
+
+  return fileExchange;
+}
+
+/// Reads personal DB and exchange evidence while shared DB opens are fenced.
+Future<TransferRead> inspectTransferPersonalChange() async {
+  var closeFailed = false;
+  final personal = await _inspectPersonalDatabase((close) async {
+    try {
+      await close();
+    } catch (_) {
+      closeFailed = true;
+    }
+  });
+  final items = [
+    personal.personalPending,
+    personal.personalPhase,
+    await _inspectPersonalExchange(),
+  ];
+  if (items.any((item) => item.state == BootstrapItemState.present)) {
+    return TransferRead.present;
+  }
+  if (closeFailed ||
+      items.any((item) => item.state != BootstrapItemState.absent)) {
+    return TransferRead.unreadable;
+  }
+  return TransferRead.absent;
+}
+
 /// [communityPath]의 파일을 읽기 전용으로 직접 연다. CommunityStore 싱글톤을
 /// 거치지 않으므로 마이그레이션·lease·close에 영향을 주지 않는다.
 ///
@@ -1081,198 +1377,16 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     }
   }
 
-  var personalDb = _unreadable;
-  var personalOwner = _unreadable;
-  var personalPending = _unreadable;
-  var personalRestart = _unreadable;
-  var personalPhase = _unreadable;
-  var datasetExchangePersonal = _unreadable;
-  try {
-    final personalPath = await LocalDbService.getDbPath();
-    final personalFile = File(personalPath);
-    if (!personalFile.existsSync()) {
-      personalDb = _absent;
-    } else {
-      String? identity;
-      try {
-        identity = await DatabaseFiles.identity(personalFile);
-      } catch (_) {
-        identity = null;
-      }
-      if (identity == null) {
-        personalDb = _unreadable;
-      } else {
-        personalDb = BootstrapItem(BootstrapItemState.present, {
-          'path': personalPath,
-          'identity': identity,
-        });
-        Database? pdb;
-        try {
-          pdb = await _openReadOnly(personalPath);
-          // 이후 await 사이에도 유효한 열린 핸들. 클로저 밖 직선 코드에서는
-          // non-null 지역 변수로 고정한다(promotion 유지용).
-          final personalDbOpen = pdb;
-          // sync_meta 항목 하나씩 독립 판정. 조회 오류는 unreadable이지
-          // absent가 아니다(catch가 null을 만들지 않는다).
-          Future<BootstrapItem> syncMetaItem(
-            String key, {
-            bool emptyIsAbsent = false,
-          }) async {
-            try {
-              final rows = await personalDbOpen.query(
-                'sync_meta',
-                columns: ['value'],
-                where: 'key = ?',
-                whereArgs: [key],
-              );
-              if (rows.isEmpty) return _absent;
-              final v = rows.single['value'];
-              if (v is! String) return _unreadable;
-              if (v.isEmpty && emptyIsAbsent) return _absent;
-              return BootstrapItem(BootstrapItemState.present, v);
-            } catch (_) {
-              return _unreadable;
-            }
-          }
-
-          final ownerItem = await syncMetaItem(
-            LocalDbService.kakaoMemberMetaKey,
-            emptyIsAbsent: true,
-          );
-          personalOwner = ownerItem.state == BootstrapItemState.present
-              ? const BootstrapItem(BootstrapItemState.present)
-              : ownerItem;
-          // Both account changes and a committed local owner awaiting recovery
-          // block intake. Report presence without exposing the operation ID.
-          Future<BootstrapItem> pendingItem(String key) async {
-            final item = await syncMetaItem(key);
-            if (item.state != BootstrapItemState.present) return item;
-            return (item.value as String).isEmpty ? _malformed : _present;
-          }
-          personalPending = _combineEvidence({
-            'official': await pendingItem(
-              LocalDbService.officialChangePendingKey,
-            ),
-            'owner': await pendingItem(LocalDbService.localOwnerChangeCommitKey),
-          });
-          final restartItem = await syncMetaItem(
-            LocalDbService.officialRestartKey,
-          );
-          // 계약 4.3 personal.restart: 'true'만 positive, 'false'·없음은
-          // neutral(absent), 그 밖의 값은 malformed다.
-          if (restartItem.state != BootstrapItemState.present) {
-            personalRestart = restartItem;
-          } else {
-            final flag = restartItem.value as String;
-            personalRestart = flag == 'true'
-                ? const BootstrapItem(BootstrapItemState.present)
-                : (flag == 'false' ? _absent : _malformed);
-          }
-          final phaseItem = await syncMetaItem(
-            LocalDbService.officialChangePhaseKey,
-          );
-          if (phaseItem.state != BootstrapItemState.present) {
-            personalPhase = phaseItem;
-          } else if ((phaseItem.value as String).isEmpty) {
-            // 계약 4.3 personal.phase: valid nonempty — 빈 값은 malformed다.
-            personalPhase = _malformed;
-          } else {
-            try {
-              final phase = jsonDecode(phaseItem.value as String);
-              // valid nonempty phase/op/target: stage가 비어 있지 않은 객체.
-              if (phase is! Map ||
-                  phase['stage'] is! String ||
-                  (phase['stage'] as String).isEmpty) {
-                personalPhase = _malformed;
-              } else {
-                personalPhase = BootstrapItem(BootstrapItemState.present, {
-                  'stage': phase['stage'],
-                  'remote_disposition': phase['remote_disposition'],
-                  'has_operation': phase['operation_id'] is String,
-                  'has_target': phase['target'] is String,
-                  'has_fence_change': phase['fence_change_id'] is String,
-                });
-              }
-            } catch (_) {
-              personalPhase = _malformed;
-            }
-          }
-
-          // 계약 4.3 meta.dataset_exchange (개인 쪽).
-          // pc_import_current:*: 표시 있으면 positive, 빈 값은 malformed.
-          BootstrapItem pcImport;
-          try {
-            final rows = await personalDbOpen.rawQuery(
-              "SELECT key, value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
-            );
-            if (rows.isEmpty) {
-              pcImport = _absent;
-            } else {
-              var bad = false;
-              for (final r in rows) {
-                final v = r['value'];
-                if (v is! String || v.isEmpty) {
-                  bad = true;
-                  break;
-                }
-              }
-              pcImport = bad ? _malformed : _present;
-            }
-          } catch (_) {
-            pcImport = _unreadable;
-          }
-          // legacy_reset: JSON이면 positive, 빈 값·형식 위반은 malformed.
-          BootstrapItem legacyReset;
-          try {
-            final rows = await personalDbOpen.query(
-              'sync_meta',
-              columns: ['value'],
-              where: 'key = ?',
-              whereArgs: [LocalDbService.legacyResetMetaKey],
-            );
-            if (rows.isEmpty) {
-              legacyReset = _absent;
-            } else {
-              final raw = rows.single['value'];
-              if (raw is! String || raw.isEmpty) {
-                legacyReset = _malformed;
-              } else {
-                try {
-                  jsonDecode(raw);
-                  legacyReset = _present;
-                } catch (_) {
-                  legacyReset = _malformed;
-                }
-              }
-            }
-          } catch (_) {
-            legacyReset = _unreadable;
-          }
-          datasetExchangePersonal = _combineEvidence({
-            'pc_import_current': pcImport,
-            'legacy_reset': legacyReset,
-          });
-        } catch (_) {
-          personalOwner = _unreadable;
-          personalPending = _unreadable;
-          personalRestart = _unreadable;
-          personalPhase = _unreadable;
-          datasetExchangePersonal = _unreadable;
-        } finally {
-          final pending = pdb;
-          if (pending != null) {
-            await closeQuietly(pending.close);
-          }
-        }
-      }
-    }
-  } catch (_) {
-    personalDb = _unreadable;
-    personalOwner = _unreadable;
-    personalPending = _unreadable;
-    personalRestart = _unreadable;
-    personalPhase = _unreadable;
-  }
+  final (
+    :personalDb,
+    :personalOwner,
+    :personalPending,
+    :personalRestart,
+    :personalPhase,
+    :datasetExchangePersonal,
+  ) = await _inspectPersonalDatabase(
+    closeQuietly,
+  );
 
   var configurationRevision = _unreadable;
   var prefsV10Migrated = _unreadable;
@@ -1501,47 +1615,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     secureSessionRejected = _unreadable;
   }
 
-  // 계약 4.3 file.exchange: 개인 DB 형제 exchange artefacts + 계정 변경
-  // 복구 artefacts. 어느 하나라도 있으면 present, 없으면 absent.
-  // 목록 실패는 unreadable이다(없음으로 치지 않는다).
-  // 자동 업그레이드 백업(`<db>.pre_v*.bak`)은 패턴이 달라서 닿지 않는다.
-  try {
-    final personalPath = await LocalDbService.getDbPath();
-    final sep = Platform.pathSeparator;
-    final parent = Directory(personalPath).parent;
-    final base = personalPath.split(sep).last;
-    var count = 0;
-    try {
-      for (final e in parent.listSync(followLinks: false)) {
-        final name = e.path.split(sep).last;
-        if (name == '$base.exchange.json' ||
-            name == '$base.exchange.json.tmp' ||
-            name == '$base.owner-change.json' ||
-            name == '$base.owner-change.json.tmp' ||
-            name.startsWith('$base.exchange-good-') ||
-            name.startsWith('$base.exchange-recovery')) {
-          count++;
-        }
-      }
-    } catch (_) {
-      throw const FileSystemException('교환 기록을 읽지 못했어요.');
-    }
-    try {
-      final root = await AccountRecoveryFiles.root();
-      if (await root.exists()) {
-        for (final e in root.listSync(followLinks: false, recursive: true)) {
-          if (e is File) count++;
-        }
-      }
-    } catch (_) {
-      throw const FileSystemException('교환 기록을 읽지 못했어요.');
-    }
-    fileExchange = count > 0
-        ? BootstrapItem(BootstrapItemState.present, {'artifacts': count})
-        : _absent;
-  } catch (_) {
-    fileExchange = _unreadable;
-  }
+  fileExchange = await _inspectPersonalExchange();
 
   // dataset 교환 묶음 합치기(community + 개인).
   datasetExchange = _combineEvidence({

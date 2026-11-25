@@ -139,12 +139,14 @@ class AuthTransitionRequest {
     this.target,
     this.expected,
     this.bootstrap,
-    this.recovery,
-  );
+    this.recovery, {
+    this.expectedAbsent = false,
+  });
   final String operationId, dbUuid;
   final AuthTransitionTarget target;
   final AuthAuthoritySnapshot? expected;
   final bool bootstrap, recovery;
+  final bool expectedAbsent;
 }
 
 enum AuthTransitionStatus {
@@ -303,6 +305,7 @@ class AuthTransitionController {
     AuthTransitionTarget target, {
     String? operationId,
     bool bootstrap = false,
+    bool expectedAbsent = false,
     AuthAuthoritySnapshot? recoverPending,
   }) async {
     AuthCommitFence.requireOutsideSql();
@@ -316,6 +319,15 @@ class AuthTransitionController {
       'operation_invalid',
     );
     final before = await fence.readAuthority();
+    if (expectedAbsent) {
+      _require(
+        before == null &&
+            bootstrap &&
+            recoverPending == null &&
+            target.kind == AuthTransitionKind.login,
+        'auth_bootstrap_conflict',
+      );
+    }
     if (recoverPending != null) {
       _require(
         recoverPending.phase == AuthPhase.transitioning &&
@@ -344,6 +356,7 @@ class AuthTransitionController {
       before,
       bootstrap,
       recoverPending != null,
+      expectedAbsent: expectedAbsent,
     );
   }
 
@@ -373,6 +386,7 @@ class AuthTransitionController {
     required Future<void> Function(AuthTransitionCapability) effect,
     required Future<ExternalAuthSession?> Function() readSession,
     Future<bool> Function()? beforeBegin,
+    Future<bool> Function()? beforeLegacyBegin,
   }) {
     final source = protection;
     if (source == null) {
@@ -386,6 +400,7 @@ class AuthTransitionController {
         effect: effect,
         readSession: readSession,
         beforeBegin: beforeBegin,
+        beforeLegacyBegin: beforeLegacyBegin,
       ),
     );
   }
@@ -395,6 +410,7 @@ class AuthTransitionController {
     required Future<void> Function(AuthTransitionCapability) effect,
     required Future<ExternalAuthSession?> Function() readSession,
     Future<bool> Function()? beforeBegin,
+    Future<bool> Function()? beforeLegacyBegin,
   }) async {
     AuthCommitFence.requireOutsideSql();
     if (AuthExecutionContext.current != null ||
@@ -409,6 +425,7 @@ class AuthTransitionController {
             effect: effect,
             readSession: readSession,
             beforeBegin: beforeBegin,
+            beforeLegacyBegin: beforeLegacyBegin,
           ),
           null,
           refreshScope: () async {},
@@ -425,6 +442,7 @@ class AuthTransitionController {
     required Future<void> Function(AuthTransitionCapability) effect,
     required Future<ExternalAuthSession?> Function() readSession,
     Future<bool> Function()? beforeBegin,
+    Future<bool> Function()? beforeLegacyBegin,
   }) {
     final source = protection;
     if (source == null) {
@@ -439,6 +457,7 @@ class AuthTransitionController {
         effect: effect,
         readSession: readSession,
         beforeBegin: beforeBegin,
+        beforeLegacyBegin: beforeLegacyBegin,
       ),
     );
   }
@@ -449,6 +468,7 @@ class AuthTransitionController {
     required Future<void> Function(AuthTransitionCapability) effect,
     required Future<ExternalAuthSession?> Function() readSession,
     Future<bool> Function()? beforeBegin,
+    Future<bool> Function()? beforeLegacyBegin,
   }) async {
     AuthCommitFence.requireOutsideSql();
     _require(
@@ -497,6 +517,16 @@ class AuthTransitionController {
           );
         }
         return sessionLatch.run(() async {
+          _require(
+            request.expectedAbsent == (beforeLegacyBegin != null),
+            'auth_bootstrap_conflict',
+          );
+          if (beforeLegacyBegin != null && !await beforeLegacyBegin()) {
+            return const AuthTransitionResult(
+              AuthTransitionStatus.cancelled,
+              null,
+            );
+          }
           final begun = await _begin(request, admission!, grant);
           if (begun is AuthTransitionResult) {
             _diagnose(
@@ -616,6 +646,9 @@ class AuthTransitionController {
               );
             }
             return AuthTransitionResult(AuthTransitionStatus.unknown, current);
+          }
+          if (r.expectedAbsent) {
+            _require(current == null, 'auth_bootstrap_conflict');
           }
           if (current?.phase == AuthPhase.transitioning) {
             if (current!.pendingOpId == r.operationId) {

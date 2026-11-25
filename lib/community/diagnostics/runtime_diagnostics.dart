@@ -346,6 +346,12 @@ class RuntimeDiagnostics {
     // CREATION-SCOPE §5 legacy adoption gateway 거절 사유(D265, legacyAdoptionRefusalReason).
     'legacy_transferred',
     'legacy_transfer_unresolved',
+    'legacy_transfer_not_transferred',
+    'legacy_transfer_resume',
+    'neverBound',
+    'bound',
+    'ledger_not_read',
+    'unreadable',
     'legacy_quarantine_in_progress',
     'legacy_trace_present',
     'legacy_read_unreadable',

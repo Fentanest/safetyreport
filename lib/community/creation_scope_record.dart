@@ -121,6 +121,18 @@ final class CreationScopeException implements Exception {
 }
 
 abstract final class CreationScopeRecord {
+  /// Present only for Android legacy adoption guarded by persisted owner evidence.
+  /// Decode has already validated the optional envelope and the enclosing digest.
+  static String? legacyOwnerDigest(Map<String, Object?> record) {
+    final raw = record['intakeEvidence'];
+    if (raw is! String) return null;
+    final evidence = jsonDecode(raw);
+    if (evidence is! Map || evidence['androidOwnerEvidence'] is! Map) {
+      return null;
+    }
+    return (evidence['androidOwnerEvidence'] as Map)['digest'] as String?;
+  }
+
   static const recordSuffix = '.creation-record.json';
   static const tmpSuffix = '.creation-record.json.tmp';
   static const bakSuffix = '.creation-record.json.bak';
@@ -306,6 +318,21 @@ abstract final class CreationScopeRecord {
               evidence is! String ||
               sha256.convert(utf8.encode(evidence)).toString() != digest)) {
         return null;
+      }
+      if (evidence is String) {
+        // Older format 2 records predate this optional field.
+        final values = jsonDecode(evidence);
+        if (values is Map && values.containsKey('androidOwnerEvidence')) {
+          final marker = values['androidOwnerEvidence'];
+          if (marker is! Map ||
+              marker.length != 2 ||
+              marker['version'] is! int ||
+              marker['version'] != 1 ||
+              marker['digest'] is! String ||
+              !RegExp(r'^[0-9a-f]{64}$').hasMatch(marker['digest'] as String)) {
+            return null;
+          }
+        }
       }
       return {
         'creationOperationId': op,

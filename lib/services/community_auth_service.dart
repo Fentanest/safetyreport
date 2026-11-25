@@ -15,12 +15,21 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show
+        ValueNotifier,
+        visibleForTesting,
+        defaultTargetPlatform,
+        TargetPlatform;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../community/community_store.dart';
+import '../community/campaign/control/control_recovery_types.dart';
+import '../community/campaign/control/legacy_adoption_intake.dart';
+import '../community/campaign/control/legacy_owner_scope.dart';
+import '../community/creation_identity_reader.dart';
 import 'app_prefs_keys.dart';
 import 'community_auth_config.dart';
 import 'community_auth_link.dart';
@@ -774,6 +783,33 @@ class CommunityAuthService implements SharedScopeSessionReader {
         );
         return;
       }
+      if (verifiedProducer is ControllerSessionTransitions &&
+          original?.loginInstance == null &&
+          original != null &&
+          defaultTargetPlatform == TargetPlatform.android) {
+        final rebound = await _bindAdoptedLegacySession(
+          verifiedProducer,
+          current,
+        );
+        if (!current() || !identical(verifiedProducer, sessionTransitions)) {
+          return;
+        }
+        if (rebound != null) {
+          original = rebound;
+        } else if ((await verifiedProducer.controller.fence.readAuthority())
+                ?.phase ==
+            AuthPhase.transitioning) {
+          if (!current() || !identical(verifiedProducer, sessionTransitions)) {
+            return;
+          }
+          _emit(
+            CommunityAccountPhase.reauthRequired,
+            account: original.info,
+            notice: '이전 계정 변경을 확인하지 못했어요. 다시 로그인하거나 연결을 해제해 주세요.',
+          );
+          return;
+        }
+      }
       await _retireForeignSession();
       if (!current()) return;
       final pending = await _readPending();
@@ -799,6 +835,120 @@ class CommunityAuthService implements SharedScopeSessionReader {
       );
       await _emitStartupWait(current, original, readIdentity);
     }
+  }
+
+  Future<_StoredSession?> _bindAdoptedLegacySession(
+    ControllerSessionTransitions producer,
+    bool Function() current,
+  ) async {
+    final fence = producer.controller.fence;
+    final store = fence.store;
+    final identity = FileCreationIdentityReader(
+      logicalStore: store.path,
+      scopeRoot: store.creationScopeRoot,
+    );
+    final ownerReader = OwnerLegacyIntakeReader(authConfig: config);
+
+    Future<LegacyOwnerEvidence?> ownerEvidence() async {
+      final intake = await ownerReader.read(store.path, forLoginBinding: true);
+      if (intake.incarnation != fence.dbUuid ||
+          intake.reads.values.any(
+            (value) =>
+                value == RecoveryIntakeReadStatus.malformed ||
+                value == RecoveryIntakeReadStatus.unreadable,
+          ) ||
+          intake.reads['personalAccountChangePhase'] !=
+              RecoveryIntakeReadStatus.absent ||
+          intake.reads['personalAccountChangePending'] !=
+              RecoveryIntakeReadStatus.absent) {
+        return null;
+      }
+      return intake.ownerEvidence;
+    }
+
+    Future<String?> strictRaw() async {
+      try {
+        return await _storage.read(key: sessionKey);
+      } catch (_) {
+        throw const AuthStorageWait();
+      }
+    }
+
+    final raw = await strictRaw();
+    final first = LegacyOwnerLogin.read(raw, config);
+    if (first == null ||
+        first.tag != null ||
+        !current() ||
+        await _loginBusy() ||
+        await fence.readAuthority() != null) {
+      return null;
+    }
+    final pair = await identity.readActivatedLegacy(fence.dbUuid);
+    if (pair == null) return null;
+    final before = await ownerEvidence();
+    if (before == null) return null;
+    final tag = newUuidV4();
+    _StoredSession? latest;
+    try {
+      await producer.apply(
+        AuthSessionChange(
+          AuthTransitionTarget.login(first.owner, tag),
+          beforeLegacyBegin: () async {
+            final currentRaw = await strictRaw();
+            final observed = LegacyOwnerLogin.read(currentRaw, config);
+            if (!current() ||
+                !identical(sessionTransitions, producer) ||
+                observed == null ||
+                observed.tag != null ||
+                jsonEncode(observed.identity) != jsonEncode(first.identity) ||
+                await _loginBusy() ||
+                await fence.readAuthority() != null) {
+              return false;
+            }
+            final now = await identity.readActivatedLegacy(fence.dbUuid);
+            if (now?.creationOperationId != pair.creationOperationId ||
+                (await ownerEvidence())?.digest != before.digest ||
+                !current() ||
+                !identical(sessionTransitions, producer)) {
+              return false;
+            }
+            latest = _StoredSession.decode(currentRaw!);
+            return latest != null;
+          },
+        ),
+        effect: () async {
+          try {
+            await _storage.write(
+              key: sessionKey,
+              value: latest!.copyWith(loginInstance: tag).encode(),
+            );
+          } catch (_) {
+            throw const AuthStorageWait();
+          }
+        },
+        readSession: externalAuthSession,
+      );
+    } on AuthFenceWait {
+      // A concurrent producer or a lost finish response can have committed a
+      // binding. Only observe the current authority and session here.
+    }
+    final reboundRaw = await strictRaw();
+    final rebound = LegacyOwnerLogin.read(reboundRaw, config);
+    final authority = await fence.readAuthority();
+    if (!current() ||
+        !identical(sessionTransitions, producer) ||
+        rebound == null ||
+        rebound.tag == null ||
+        rebound.owner != first.owner ||
+        rebound.member != first.member ||
+        rebound.connectedAt != first.connectedAt ||
+        authority?.phase != AuthPhase.stable ||
+        authority?.ownerId != rebound.owner ||
+        authority?.loginInstance != rebound.tag ||
+        authority?.dbUuid != fence.dbUuid) {
+      return null;
+    }
+    return _StoredSession.decode(reboundRaw!);
   }
 
   Future<void> _emitStartupWait(
@@ -2665,6 +2815,7 @@ class _StoredSession {
       CommunityAccountInfo(displayName: displayName, connectedAt: connectedAt);
 
   _StoredSession copyWith({
+    String? loginInstance,
     String? accessToken,
     String? refreshToken,
     DateTime? expiresAt,
@@ -2674,7 +2825,7 @@ class _StoredSession {
     refreshToken: refreshToken ?? this.refreshToken,
     expiresAt: expiresAt ?? this.expiresAt,
     userId: userId,
-    loginInstance: loginInstance,
+    loginInstance: loginInstance ?? this.loginInstance,
     displayName: displayName,
     hasEmail: hasEmail,
     connectedAt: connectedAt,

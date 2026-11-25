@@ -9,6 +9,8 @@ import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/capture_origin_fixture.dart';
+
 void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
@@ -43,7 +45,7 @@ void main() {
   );
 
   Future<void> record({String local = 'local-1'}) =>
-      recordLocalCaptureOrigin(
+      seedCaptureOrigin(
         store: store,
         scope: scope(local: local),
         contributorFingerprint: 'fp-1',

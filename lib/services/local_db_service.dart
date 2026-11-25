@@ -752,6 +752,7 @@ class LocalDbService {
   }
 
   static Future<bool> prepareOfficialAccountChange({
+    int? diagnosticAttempt,
     Future<bool> Function()? confirmReset,
     required bool resetRequired,
     required String targetUsername,
@@ -766,6 +767,7 @@ class LocalDbService {
     String? scopeRoot,
   }) => runZoned(
     () => _OfficialAccountChange.run(
+      diagnosticAttempt: diagnosticAttempt,
       resetRequired: resetRequired,
       confirmReset: confirmReset,
       targetUsername: targetUsername,

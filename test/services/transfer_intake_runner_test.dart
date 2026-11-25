@@ -26,7 +26,7 @@ Map<String, Object?> _evidence({
     'phase': null,
   },
 }) => {
-  'version': 1,
+  'version': 3,
   'sharedFiles': {
     for (final f in transferSharedFiles)
       f: present.contains(f)
@@ -40,8 +40,9 @@ Map<String, Object?> _evidence({
     'nativeWorkState': decisive,
   },
   'ledger': 'neverBound',
-  'cRowMismatch': 'absent',
-  'personalAccountChange': 'absent',
+  'creationReceipt': present.contains('databases/community.db')
+      ? {'state': 'present', 'rows': <Object>[]}
+      : {'state': 'absent', 'rows': null},
   'quarantine': quarantine,
   'sharedDbIncarnation': {
     'state': 'absent',
@@ -485,7 +486,11 @@ void main() {
         _ => null,
       };
       final out = await runner().run();
-      expect(out.communityAllowed, isTrue, reason: 'legacy-adoption input only');
+      expect(
+        out.communityAllowed,
+        isTrue,
+        reason: 'legacy-adoption input only',
+      );
       expect(out.manifestFailure, isA<PlatformException>());
       expect(out.manifestIncarnations, isEmpty);
       final transfer = legacyTransferEvidenceFromF6(

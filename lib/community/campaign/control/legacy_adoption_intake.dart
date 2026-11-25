@@ -14,11 +14,9 @@
 //   D252 consentedNotLinked 값(secure 세션·consent 기록·setup_progress·
 //   processing identity·loginResidue 일체)은 never-bound intake에서 NOT_RUN이므로
 //   present면 흔적이다(CREATION-SCOPE R8-4b).
-// - 이 판독은 "자기 입양 변경 전 원 상태" 스냅숏이다(Q3). 호출자(게이트웨이)는
-//   `ensureDbIncarnation` 민팅·record·영수증 등 어떤 입양 변경보다 먼저 이
-//   `read`를 불러야 한다. recorder 쪽은 이 스냅숏을 다시 읽지 않고(판정
-//   `LegacyAdoptionAccepted`만 받음) 트랜잭션 안에서 incarnation 유무/일치만
-//   단언하므로, 순서가 어긋나면 fail-closed로 거절된다.
+// - 최초 판정은 입양 쓰기 전 스냅숏을 사용한다. 보호된 기록 경로는
+//   처음 판독한 원본과 현재 파일 정체·주인·범위를 대조한다. 재개할 때는
+//   PREPARED에 보존한 증거로 같은 연산을 확인한다.
 //
 // 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `OwnerLegacyIntakeSource`
 // 포트를 구현한다(통합 병합 때 `implements`를 붙였다): `Future<OwnerLegacyIntake> read(String logicalStore)`.
@@ -34,6 +32,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../../services/app_prefs_keys.dart';
 import '../../../services/app_storage_scope.dart';
+import '../../../services/community_auth_config.dart';
 import '../../../services/community_auth_service.dart';
 import '../../../services/control_bootstrap_inspection.dart'
     show
@@ -46,11 +45,15 @@ import '../../../services/file_storage.dart';
 import '../../../services/local_db_service.dart';
 import '../../../services/local_owner/direct_kakao_owner.dart';
 import '../../../services/sqlite_connection.dart';
+import '../../../services/standalone_auth_service.dart';
+import '../../auth/auth_commit_fence.dart';
 import '../../capture/capture_retry_store.dart';
+import '../../gate/gate_state.dart' show datasetKeyForOfficialId;
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
 import 'legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
+import 'legacy_owner_scope.dart';
 
 /// 서브소스 판독 실패의 파일-내부 구분: 표 소실은 malformed, 그 밖은 unreadable.
 /// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).
@@ -62,6 +65,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     this.documentsDir,
     this.accountRecoveryRoot,
     this.androidOwnerForTest,
+    this.authConfig,
   });
 
   /// 시험용 명시 경로(인자 주입). 없으면 제품 경로를 쓴다.
@@ -70,21 +74,182 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   final Directory? accountRecoveryRoot;
   @visibleForTesting
   final Future<bool> Function()? androidOwnerForTest;
+  final CommunityAuthConfig? authConfig;
 
   /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
   @override
-  Future<OwnerLegacyIntake> read(String logicalStore) async {
+  Future<OwnerLegacyIntake> read(
+    String logicalStore, {
+    bool forLoginBinding = false,
+  }) async {
     // prefs를 먼저 읽는다: meta.access denial pair가 community meta와
     // prefs revision을 함께 보기 때문이다(순서를 코드로 고정 — 호출 순서에
     // 기대지 않음).
+    final provider = CommunityAuthService.configuredProvider;
+    final accountRevision = provider?.accountIdentityRevision;
+    final credentials = StandaloneAuthService.credentialGeneration;
+    final directSequence = DirectKakaoOwner.lastVerifySeq;
+    bool current() =>
+        identical(provider, CommunityAuthService.configuredProvider) &&
+        accountRevision == provider?.accountIdentityRevision &&
+        credentials == StandaloneAuthService.credentialGeneration &&
+        directSequence == DirectKakaoOwner.lastVerifySeq;
     final prefsResult = await _readPrefs();
-    final community = await _readCommunity(
-      logicalStore,
-      prefsResult: prefsResult,
-    );
     final personal = await _readPersonal();
     final secure = await _readSecure();
     final files = await _readFiles();
+    final checkAndroid =
+        androidOwnerForTest == null &&
+        (Platform.isAndroid || authConfig != null);
+    final settings = prefsResult.settings;
+    final username = settings[AppPrefsKeys.standaloneUsername];
+    final dataset = username is String && username.trim().isNotEmpty
+        ? datasetKeyForOfficialId(username)
+        : null;
+    LegacyOwnerLogin? login;
+    bool? sameAndroidOwner;
+    LegacyOwnerEvidence? ownerEvidence;
+    var requiresSession = false;
+    Object? directIdentity;
+    try {
+      if (checkAndroid) {
+        final values = secure.values;
+        final member = personal.member;
+        if (values == null || settings.isEmpty) {
+          throw const FormatException('legacy_owner_storage');
+        }
+        final direct = DirectKakaoOwner.acceptedMarker(values);
+        final prefsDirect = settings[DirectKakaoOwner.prefsMemberIdKey];
+        if ((prefsDirect != null && !isLegacyKakaoMember(prefsDirect)) ||
+            (direct != null &&
+                prefsDirect != null &&
+                direct.member != prefsDirect) ||
+            username != null && username is! String ||
+            settings[AppPrefsKeys.communityOwnerQuarantined] == true ||
+            DirectKakaoOwner.hasPreparedMarker(values) ||
+            files.exchange == RecoveryIntakeReadStatus.unreadable ||
+            files.pendingExchange ||
+            !isLegacyKakaoMember(member) ||
+            values.containsKey(AppPrefsKeys.communityPendingLogin)) {
+          sameAndroidOwner = false;
+        } else {
+          final directMember = direct?.member ?? prefsDirect;
+          requiresSession = directMember == null;
+          login = LegacyOwnerLogin.read(
+            values[CommunityAuthService.sessionKey],
+            authConfig ??
+                CommunityAuthService.configuredProvider?.config ??
+                CommunityAuthConfig.fromEnvironment,
+          );
+          directIdentity = [direct?.member, direct?.nonce, prefsDirect];
+          sameAndroidOwner = requiresSession
+              ? login != null && login.member == member && dataset != null
+              : directMember == member &&
+                    (login == null || login.member == member);
+        }
+      }
+    } on FormatException {
+      sameAndroidOwner = false;
+    }
+    LegacyOwnerScope? scope;
+    final community = await _readCommunity(
+      logicalStore,
+      prefsResult: prefsResult,
+      readScope: sameAndroidOwner == true
+          ? (db) async {
+              scope = await readLegacyOwnerScope(
+                db,
+                login: login,
+                dataset: dataset,
+                requirePositive: requiresSession || forLoginBinding,
+                bindLegacyLogin: forLoginBinding,
+              );
+            }
+          : null,
+    );
+    if (sameAndroidOwner == true) {
+      final observed = scope;
+      final personalIdentity = personal.identity;
+      final sharedIdentity = community.identity;
+      if (!current() ||
+          observed == null ||
+          personalIdentity == null ||
+          sharedIdentity == null) {
+        sameAndroidOwner = false;
+      } else {
+        final personalPath = personalDbPath ?? await LocalDbService.getDbPath();
+        const generationKeys = [
+          'native_config_generation',
+          AppPrefsKeys.officialSessionEpoch,
+          DirectKakaoOwner.prefsOwnerRevisionKey,
+          AppPrefsKeys.sharingSelected,
+          AppPrefsKeys.communityOwnerQuarantined,
+        ];
+        final digest = legacyOwnerScopeDigest([
+          logicalStore,
+          sharedIdentity,
+          personalPath,
+          personalIdentity,
+          requiresSession,
+          personal.member,
+          directIdentity,
+          login?.identity,
+          dataset,
+          _scopeValues(observed),
+          personal.phase.name,
+          personal.restart.name,
+          personal.pending.name,
+          files.exchange.name,
+          files.pendingExchange,
+          for (final key in generationKeys) settings[key],
+        ]);
+        ownerEvidence = LegacyOwnerEvidence(
+          digest: digest,
+          usesSession: requiresSession,
+          protect: <T>(Future<T> Function() body) => AuthSessionWriterLatch()
+              .run(() => DatabaseStorage.withExchange(personalPath, body)),
+          reread: () async {
+            if (!current()) return null;
+            final next = await read(
+              logicalStore,
+              forLoginBinding: forLoginBinding,
+            );
+            if (!current() ||
+                next.reads['personalAccountChangePhase'] !=
+                    RecoveryIntakeReadStatus.absent ||
+                next.reads['personalAccountChangePending'] !=
+                    RecoveryIntakeReadStatus.absent ||
+                next.reads.values.any(
+                  (value) =>
+                      value == RecoveryIntakeReadStatus.unreadable ||
+                      value == RecoveryIntakeReadStatus.malformed,
+                )) {
+              return null;
+            }
+            return next.ownerEvidence;
+          },
+          checkSql: (db) async {
+            if (!current() ||
+                await DatabaseFiles.identity(File(logicalStore)) !=
+                    sharedIdentity ||
+                legacyOwnerScopeDigest(
+                      _scopeValues(
+                        await readLegacyOwnerScope(
+                          db,
+                          login: login,
+                          dataset: dataset,
+                          requirePositive: requiresSession || forLoginBinding,
+                          bindLegacyLogin: forLoginBinding,
+                        ),
+                      ),
+                    ) !=
+                    legacyOwnerScopeDigest(_scopeValues(observed))) {
+              throw const FormatException('legacy_owner_scope_changed');
+            }
+          },
+        );
+      }
+    }
 
     RecoveryIntakeReadStatus combine(List<RecoveryIntakeReadStatus> parts) {
       if (parts.contains(RecoveryIntakeReadStatus.malformed)) {
@@ -101,10 +266,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
     final reads = <String, RecoveryIntakeReadStatus>{
       'canonicalUuid': community.uuid,
-      'personalAccountChangePhase': combine([
-        personal.phase,
-        personal.restart,
-      ]),
+      'personalAccountChangePhase': combine([personal.phase, personal.restart]),
       'personalAccountChangePending': combine([
         personal.pending,
         community.sharedChange,
@@ -141,34 +303,55 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         secure.unknownSecure,
       ]),
     };
-    bool? sameAndroidOwner;
-    if (androidOwnerForTest != null || Platform.isAndroid) {
+    if (androidOwnerForTest case final readOwner?) {
       try {
-        sameAndroidOwner = await (androidOwnerForTest ?? _checkAndroidOwner)();
+        sameAndroidOwner = await readOwner();
       } catch (_) {
-        reads['personalAccountChangePending'] = RecoveryIntakeReadStatus.unreadable;
+        reads['personalAccountChangePending'] =
+            RecoveryIntakeReadStatus.unreadable;
       }
     }
     return OwnerLegacyIntake(
       reads: reads,
       sameAndroidOwner: sameAndroidOwner,
+      ownerEvidence: ownerEvidence,
       incarnation: community.uuid == RecoveryIntakeReadStatus.present
           ? community.incarnation
           : null,
     );
   }
 
-  static Future<bool> _checkAndroidOwner() async {
-    await LocalDbService.requireAccountChangeComplete();
-    final member = await DirectKakaoOwner.instance.currentKakaoId();
-    return await LocalDbService.checkOwner(member) == 'ok';
-  }
+  static List<Object?> _scopeValues(LegacyOwnerScope scope) => [
+    scope.local,
+    scope.positive,
+    scope.fingerprint,
+    scope.dataset,
+    scope.project,
+    scope.workGeneration,
+    scope.sourceGeneration,
+    scope.authority,
+  ];
+
+  // sqflite skips BEGIN/COMMIT for its readOnly transaction mode. Keep the
+  // snapshot explicit on the same coordinated handle.
+  static Future<T> _readSnapshot<T>(
+    Database db,
+    Future<T> Function(DatabaseExecutor) body,
+  ) => db.transaction((tx) async {
+    await tx.execute('BEGIN DEFERRED');
+    try {
+      return await body(tx);
+    } finally {
+      await tx.execute('ROLLBACK');
+    }
+  });
 
   // -- community.db ---------------------------------------------------------
 
   Future<_Community> _readCommunity(
     String logicalStore, {
     required _Prefs prefsResult,
+    Future<void> Function(DatabaseExecutor)? readScope,
   }) async {
     try {
       if (!await File(logicalStore).exists()) {
@@ -188,18 +371,34 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       return const _Community.unreadable();
     }
     try {
-      return await _readCommunityDb(
-        db,
-        prefsResult: prefsResult,
-      );
+      final identity = await DatabaseFiles.identity(File(logicalStore));
+      return await _readSnapshot(db, (tx) async {
+        final data = await _readCommunityDb(
+          tx,
+          prefsResult: prefsResult,
+          identity: identity,
+        );
+        try {
+          await readScope?.call(tx);
+        } on FormatException {
+          // Intact legacy rows may still be ineligible as owner evidence.
+        }
+        if (await DatabaseFiles.identity(File(logicalStore)) != identity) {
+          return const _Community.unreadable();
+        }
+        return data;
+      });
+    } catch (_) {
+      return const _Community.unreadable();
     } finally {
-      await db.close().catchError((_) {});
+      await db.close();
     }
   }
 
   Future<_Community> _readCommunityDb(
-    Database db, {
+    DatabaseExecutor db, {
     required _Prefs prefsResult,
+    required String identity,
   }) async {
     // 메타 전체를 한 번에 읽고 나서 분류한다(열거 후 필터 — 계약 aggregation).
     // P3: 문자열이 아닌 키·값 행은 조용히 버리지 않는다. 값 이상은 그 키의
@@ -255,7 +454,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
 
     // SQL 행 존재 검사. base표 소실은 malformed, lazy표 부재는 absent.
-    Future<RecoveryIntakeReadStatus> rows(String table, {required bool base}) async {
+    Future<RecoveryIntakeReadStatus> rows(
+      String table, {
+      required bool base,
+    }) async {
       try {
         final hit = await db.rawQuery('SELECT 1 FROM $table LIMIT 1');
         return hit.isEmpty
@@ -306,10 +508,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     ];
 
     // meta 키군: 정확한 키 + 접두사. 행 있음 → 값 비어 있으면 malformed.
-    RecoveryIntakeReadStatus metaHit(
-      String key, {
-      bool emptyMalformed = true,
-    }) {
+    RecoveryIntakeReadStatus metaHit(String key, {bool emptyMalformed = true}) {
       if (badMetaValues.contains(key)) {
         return RecoveryIntakeReadStatus.malformed;
       }
@@ -379,11 +578,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     // meta.access 6키 + D252 ownership_upload trio(NOT_RUN → present면 흔적).
     // prefs revision은 호출자가 함께 넘긴다(읽기 순서 의존 0).
     // 비문자열 값 키 집합도 함께 받아 그 키는 malformed로 올린다(P3).
-    final metaAccess = _combineMetaAccess(
-      meta,
-      prefsResult,
-      badMetaValues,
-    );
+    final metaAccess = _combineMetaAccess(meta, prefsResult, badMetaValues);
 
     // meta.progress 4키.
     final metaProgress = aggregateHits([
@@ -409,12 +604,12 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     // pc_import_current:* — 같은 계열이므로 dataset 교환으로 본다).
     RecoveryIntakeReadStatus historyPart =
         badMetaValues.contains('dataset_history')
-            ? RecoveryIntakeReadStatus.malformed
-            : _datasetHistory(meta['dataset_history']);
+        ? RecoveryIntakeReadStatus.malformed
+        : _datasetHistory(meta['dataset_history']);
     RecoveryIntakeReadStatus revisionPart =
         badMetaValues.contains('next_revision')
-            ? RecoveryIntakeReadStatus.malformed
-            : _nextRevision(meta['next_revision']);
+        ? RecoveryIntakeReadStatus.malformed
+        : _nextRevision(meta['next_revision']);
     final datasetExchange = aggregateHits([
       historyPart,
       revisionPart,
@@ -452,9 +647,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             !k.startsWith('ownership_upload:'))
           k,
     ];
-    final unclassified = (unknownTables.isNotEmpty ||
-            unknownMeta.isNotEmpty ||
-            badMetaKeys)
+    final unclassified =
+        (unknownTables.isNotEmpty || unknownMeta.isNotEmpty || badMetaKeys)
         ? RecoveryIntakeReadStatus.malformed
         : RecoveryIntakeReadStatus.absent;
 
@@ -470,8 +664,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       authority = classifyIntakeTableReadError(e, base: false);
     }
     try {
-      final prows =
-          await db.rawQuery('SELECT 1 FROM auth_transition_preparation LIMIT 1');
+      final prows = await db.rawQuery(
+        'SELECT 1 FROM auth_transition_preparation LIMIT 1',
+      );
       preparation = prows.isEmpty
           ? RecoveryIntakeReadStatus.absent
           : RecoveryIntakeReadStatus.present;
@@ -480,6 +675,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
 
     return _Community(
+      identity: identity,
       uuid: uuid,
       incarnation: incarnation,
       journalTables: journalTables,
@@ -499,7 +695,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     );
   }
 
-  Future<RecoveryIntakeReadStatus> _readContext(Database db) async {
+  Future<RecoveryIntakeReadStatus> _readContext(DatabaseExecutor db) async {
     List<Map<String, Object?>> rows;
     try {
       rows = await db.rawQuery('SELECT * FROM context');
@@ -582,19 +778,23 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
     // P1: 아래 4키(revoke·세대 2·귀속 원점)는 denial 유무와 무관하게 항상
     // 실제로 읽는다. 중립 pair가 있어도 건너뛰지 않는다(건너뛰면 흔적 승인).
-    parts.add(meta.containsKey('revoke_pending')
-        ? (meta['revoke_pending']!.isEmpty
-            ? RecoveryIntakeReadStatus.malformed
-            : RecoveryIntakeReadStatus.present)
-        : RecoveryIntakeReadStatus.absent);
+    parts.add(
+      meta.containsKey('revoke_pending')
+          ? (meta['revoke_pending']!.isEmpty
+                ? RecoveryIntakeReadStatus.malformed
+                : RecoveryIntakeReadStatus.present)
+          : RecoveryIntakeReadStatus.absent,
+    );
     for (final k in ['work_generation', 'source_generation']) {
       parts.add(_generationPart(meta[k], zeroNeutral: true, absentOk: true));
     }
-    parts.add(meta.containsKey('sharing_capture_origin_v1')
-        ? (meta['sharing_capture_origin_v1']!.isEmpty
-            ? RecoveryIntakeReadStatus.malformed
-            : RecoveryIntakeReadStatus.present)
-        : RecoveryIntakeReadStatus.absent);
+    parts.add(
+      meta.containsKey('sharing_capture_origin_v1')
+          ? (meta['sharing_capture_origin_v1']!.isEmpty
+                ? RecoveryIntakeReadStatus.malformed
+                : RecoveryIntakeReadStatus.present)
+          : RecoveryIntakeReadStatus.absent,
+    );
 
     if (denial == null) {
       // denial 없음: revision 단독 서브소스
@@ -623,12 +823,15 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         parts.add(RecoveryIntakeReadStatus.malformed);
       } else {
         final mrev = mrevRaw == null ? null : asInt(mrevRaw);
-        final neutral = denial == 'kakao_required' &&
+        final neutral =
+            denial == 'kakao_required' &&
             mrev != null &&
             mrev >= 1 &&
             prefs.revision == mrev;
         parts.add(
-          neutral ? RecoveryIntakeReadStatus.absent : RecoveryIntakeReadStatus.present,
+          neutral
+              ? RecoveryIntakeReadStatus.absent
+              : RecoveryIntakeReadStatus.present,
         );
         if (mrevRaw != null && mrev == null) {
           parts.add(
@@ -704,7 +907,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         : RecoveryIntakeReadStatus.absent;
   }
 
-  Future<RecoveryIntakeReadStatus> _readLeases(Database db) async {
+  Future<RecoveryIntakeReadStatus> _readLeases(DatabaseExecutor db) async {
     List<Map<String, Object?>> rows;
     try {
       rows = await db.rawQuery('SELECT name FROM leases');
@@ -728,12 +931,14 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   }
 
   Future<RecoveryIntakeReadStatus> _v3KeyGroup(
-    Database db,
+    DatabaseExecutor db,
     List<String> prefixes,
   ) async {
     try {
       final where = prefixes.map((p) => "key LIKE '$p%'").join(' OR ');
-      final hit = await db.rawQuery('SELECT 1 FROM v3_client_state WHERE $where LIMIT 1');
+      final hit = await db.rawQuery(
+        'SELECT 1 FROM v3_client_state WHERE $where LIMIT 1',
+      );
       return hit.isEmpty
           ? RecoveryIntakeReadStatus.absent
           : RecoveryIntakeReadStatus.present;
@@ -742,11 +947,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
   }
 
-  Future<RecoveryIntakeReadStatus> _v3Remaining(Database db) async {
-    const excluded = [
-      ..._v3BatchPrefixes,
-      ..._v3AckPrefixes,
-    ];
+  Future<RecoveryIntakeReadStatus> _v3Remaining(DatabaseExecutor db) async {
+    const excluded = [..._v3BatchPrefixes, ..._v3AckPrefixes];
     try {
       final where = excluded.map((p) => "key NOT LIKE '$p%'").join(' AND ');
       final hit = await db.rawQuery(
@@ -776,128 +978,153 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       return const _Personal.unreadable();
     }
     try {
-      Future<RecoveryIntakeReadStatus> item(
-        String key, {
-        required RecoveryIntakeReadStatus Function(String value) onValue,
-      }) async {
-        List<Map<String, Object?>> rows;
+      final identity = await DatabaseFiles.identity(File(path));
+      return await _readSnapshot(db, (tx) async {
+        Future<RecoveryIntakeReadStatus> item(
+          String key, {
+          required RecoveryIntakeReadStatus Function(String value) onValue,
+        }) async {
+          List<Map<String, Object?>> rows;
+          try {
+            rows = await tx.query(
+              'sync_meta',
+              columns: ['value'],
+              where: 'key = ?',
+              whereArgs: [key],
+            );
+          } catch (e) {
+            return classifyIntakeTableReadError(e, base: true);
+          }
+          if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
+          final v = rows.single['value'];
+          if (v is! String) return RecoveryIntakeReadStatus.unreadable;
+          if (v.isEmpty) return RecoveryIntakeReadStatus.malformed;
+          return onValue(v);
+        }
+
+        final phase = await item(
+          'official_account_change_phase_v1',
+          onValue: (v) {
+            try {
+              final decoded = jsonDecode(v);
+              if (decoded is! Map) return RecoveryIntakeReadStatus.malformed;
+              final stage = decoded['stage'];
+              return stage is String && stage.isNotEmpty
+                  ? RecoveryIntakeReadStatus.present
+                  : RecoveryIntakeReadStatus.malformed;
+            } catch (_) {
+              return RecoveryIntakeReadStatus.malformed;
+            }
+          },
+        );
+        RecoveryIntakeReadStatus restart;
         try {
-          rows = await db.query(
+          final rrows = await tx.query(
             'sync_meta',
             columns: ['value'],
             where: 'key = ?',
-            whereArgs: [key],
+            whereArgs: ['official_account_restart_required'],
           );
-        } catch (e) {
-          return classifyIntakeTableReadError(e, base: true);
-        }
-        if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
-        final v = rows.single['value'];
-        if (v is! String) return RecoveryIntakeReadStatus.unreadable;
-        if (v.isEmpty) return RecoveryIntakeReadStatus.malformed;
-        return onValue(v);
-      }
-
-      final phase = await item(
-        'official_account_change_phase_v1',
-        onValue: (v) {
-          try {
-            final decoded = jsonDecode(v);
-            if (decoded is! Map) return RecoveryIntakeReadStatus.malformed;
-            final stage = decoded['stage'];
-            return stage is String && stage.isNotEmpty
-                ? RecoveryIntakeReadStatus.present
-                : RecoveryIntakeReadStatus.malformed;
-          } catch (_) {
-            return RecoveryIntakeReadStatus.malformed;
-          }
-        },
-      );
-      RecoveryIntakeReadStatus restart;
-      try {
-        final rrows = await db.query(
-          'sync_meta',
-          columns: ['value'],
-          where: 'key = ?',
-          whereArgs: ['official_account_restart_required'],
-        );
-        if (rrows.isEmpty) {
-          restart = RecoveryIntakeReadStatus.absent;
-        } else {
-          final v = rrows.single['value'];
-          if (v is! String) {
-            restart = RecoveryIntakeReadStatus.unreadable;
-          } else if (v == 'true') {
-            restart = RecoveryIntakeReadStatus.present;
-          } else if (v == 'false') {
+          if (rrows.isEmpty) {
             restart = RecoveryIntakeReadStatus.absent;
           } else {
-            restart = RecoveryIntakeReadStatus.malformed;
+            final v = rrows.single['value'];
+            if (v is! String) {
+              restart = RecoveryIntakeReadStatus.unreadable;
+            } else if (v == 'true') {
+              restart = RecoveryIntakeReadStatus.present;
+            } else if (v == 'false') {
+              restart = RecoveryIntakeReadStatus.absent;
+            } else {
+              restart = RecoveryIntakeReadStatus.malformed;
+            }
           }
+        } catch (e) {
+          restart = classifyIntakeTableReadError(e, base: true);
         }
-      } catch (e) {
-        restart = classifyIntakeTableReadError(e, base: true);
-      }
-      final pending = await item(
-        'official_account_change_pending',
-        onValue: (_) => RecoveryIntakeReadStatus.present,
-      );
-
-      RecoveryIntakeReadStatus datasetExchange;
-      try {
-        final pc = await db.rawQuery(
-          "SELECT value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
+        final officialPending = await item(
+          'official_account_change_pending',
+          onValue: (_) => RecoveryIntakeReadStatus.present,
         );
-        final legacy = await db.query(
+
+        final ownerPending = await item(
+          LocalDbService.localOwnerChangeCommitKey,
+          onValue: (_) => RecoveryIntakeReadStatus.present,
+        );
+        final memberRows = await tx.query(
           'sync_meta',
           columns: ['value'],
           where: 'key = ?',
-          whereArgs: ['legacy_reset'],
+          whereArgs: [LocalDbService.kakaoMemberMetaKey],
         );
-        final parts = <RecoveryIntakeReadStatus>[];
-        if (pc.isEmpty) {
-          parts.add(RecoveryIntakeReadStatus.absent);
-        } else {
-          var bad = false;
-          for (final r in pc) {
-            final v = r['value'];
-            if (v is! String || v.isEmpty) bad = true;
-          }
-          parts.add(
-            bad ? RecoveryIntakeReadStatus.malformed : RecoveryIntakeReadStatus.present,
+        final member = memberRows.isEmpty ? null : memberRows.single['value'];
+        RecoveryIntakeReadStatus datasetExchange;
+        try {
+          final pc = await tx.rawQuery(
+            "SELECT value FROM sync_meta WHERE key GLOB 'pc_import_current:*'",
           );
-        }
-        if (legacy.isEmpty) {
-          parts.add(RecoveryIntakeReadStatus.absent);
-        } else {
-          final raw = legacy.single['value'];
-          if (raw is! String || raw.isEmpty) {
-            parts.add(RecoveryIntakeReadStatus.malformed);
+          final legacy = await tx.query(
+            'sync_meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: ['legacy_reset'],
+          );
+          final parts = <RecoveryIntakeReadStatus>[];
+          if (pc.isEmpty) {
+            parts.add(RecoveryIntakeReadStatus.absent);
           } else {
-            try {
-              jsonDecode(raw);
-              parts.add(RecoveryIntakeReadStatus.present);
-            } catch (_) {
+            var bad = false;
+            for (final r in pc) {
+              final v = r['value'];
+              if (v is! String || v.isEmpty) bad = true;
+            }
+            parts.add(
+              bad
+                  ? RecoveryIntakeReadStatus.malformed
+                  : RecoveryIntakeReadStatus.present,
+            );
+          }
+          if (legacy.isEmpty) {
+            parts.add(RecoveryIntakeReadStatus.absent);
+          } else {
+            final raw = legacy.single['value'];
+            if (raw is! String || raw.isEmpty) {
               parts.add(RecoveryIntakeReadStatus.malformed);
+            } else {
+              try {
+                jsonDecode(raw);
+                parts.add(RecoveryIntakeReadStatus.present);
+              } catch (_) {
+                parts.add(RecoveryIntakeReadStatus.malformed);
+              }
             }
           }
+          datasetExchange = parts.contains(RecoveryIntakeReadStatus.malformed)
+              ? RecoveryIntakeReadStatus.malformed
+              : parts.contains(RecoveryIntakeReadStatus.present)
+              ? RecoveryIntakeReadStatus.present
+              : RecoveryIntakeReadStatus.absent;
+        } catch (e) {
+          datasetExchange = classifyIntakeTableReadError(e, base: true);
         }
-        datasetExchange = parts.contains(RecoveryIntakeReadStatus.malformed)
-            ? RecoveryIntakeReadStatus.malformed
-            : parts.contains(RecoveryIntakeReadStatus.present)
-                ? RecoveryIntakeReadStatus.present
-                : RecoveryIntakeReadStatus.absent;
-      } catch (e) {
-        datasetExchange = classifyIntakeTableReadError(e, base: true);
-      }
-      return _Personal(
-        phase: phase,
-        restart: restart,
-        pending: pending,
-        datasetExchange: datasetExchange,
-      );
+        if (await DatabaseFiles.identity(File(path)) != identity) {
+          return const _Personal.unreadable();
+        }
+        return _Personal(
+          identity: identity,
+          member: member,
+          phase: phase,
+          restart: restart,
+          pending: ownerPending == RecoveryIntakeReadStatus.absent
+              ? officialPending
+              : ownerPending,
+          datasetExchange: datasetExchange,
+        );
+      });
+    } catch (_) {
+      return const _Personal.unreadable();
     } finally {
-      await db.close().catchError((_) {});
+      await db.close();
     }
   }
 
@@ -957,8 +1184,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       consentBad
           ? RecoveryIntakeReadStatus.malformed
           : consentSeen
-              ? RecoveryIntakeReadStatus.present
-              : RecoveryIntakeReadStatus.absent,
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent,
     );
     // attestation_pending·upload_session: {scope,value} 원 슬롯.
     for (final k in [
@@ -996,8 +1223,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         bad
             ? RecoveryIntakeReadStatus.malformed
             : count > 0
-                ? RecoveryIntakeReadStatus.present
-                : RecoveryIntakeReadStatus.absent,
+            ? RecoveryIntakeReadStatus.present
+            : RecoveryIntakeReadStatus.absent,
       );
     }
     // secure 잔여(community_*): 모름은 reject → malformed.
@@ -1009,6 +1236,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       unknownSecure++;
     }
     return _Secure(
+      values: all,
       accessEvidence: evidence,
       connection: single('community_connection_v1'),
       unknownSecure: unknownSecure > 0
@@ -1052,12 +1280,20 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         final decoded = jsonDecode(gateRaw);
         if (decoded is! Map ||
             decoded.keys.length != 4 ||
-            !{'state', 'owner', 'last_success_at', 'verified_at'}
-                .every(decoded.containsKey)) {
+            !{
+              'state',
+              'owner',
+              'last_success_at',
+              'verified_at',
+            }.every(decoded.containsKey)) {
           parts.add(RecoveryIntakeReadStatus.present);
         } else {
-          final neutral = {'mode_unselected', 'kakao_required', 'demo_mode'}
-                  .contains(decoded['state']) &&
+          final neutral =
+              {
+                'mode_unselected',
+                'kakao_required',
+                'demo_mode',
+              }.contains(decoded['state']) &&
               decoded['owner'] == null &&
               decoded['last_success_at'] == null &&
               decoded['verified_at'] is int;
@@ -1178,7 +1414,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       }
     }
     parts.add(
-      sawCorr ? RecoveryIntakeReadStatus.present : RecoveryIntakeReadStatus.absent,
+      sawCorr
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent,
     );
     // diagnostics_*는 owner 세그먼트가 unbound면 개인 진단이라 중립.
     var sawDiagnostics = false;
@@ -1208,10 +1446,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
     for (final k in prefs.getKeys()) {
       if (k.startsWith('diagnostics_health_pending:') &&
-          k
-                  .substring('diagnostics_health_pending:'.length)
-                  .split(':')
-                  .first !=
+          k.substring('diagnostics_health_pending:'.length).split(':').first !=
               'unbound') {
         sawDiagnostics = true;
         break;
@@ -1219,10 +1454,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
     for (final k in prefs.getKeys()) {
       if (k.startsWith('diagnostics_health_override:') &&
-          k
-                  .substring('diagnostics_health_override:'.length)
-                  .split(':')
-                  .first !=
+          k.substring('diagnostics_health_override:'.length).split(':').first !=
               'unbound') {
         sawDiagnostics = true;
         break;
@@ -1237,14 +1469,33 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     final status = parts.contains(RecoveryIntakeReadStatus.malformed)
         ? RecoveryIntakeReadStatus.malformed
         : parts.contains(RecoveryIntakeReadStatus.unreadable)
-            ? RecoveryIntakeReadStatus.unreadable
-            : parts.contains(RecoveryIntakeReadStatus.present)
-                ? RecoveryIntakeReadStatus.present
-                : RecoveryIntakeReadStatus.absent;
+        ? RecoveryIntakeReadStatus.unreadable
+        : parts.contains(RecoveryIntakeReadStatus.present)
+        ? RecoveryIntakeReadStatus.present
+        : RecoveryIntakeReadStatus.absent;
     return _Prefs(
       status,
       revision: revision,
       revisionBad: revisionBad,
+      settings: {
+        AppPrefsKeys.standaloneUsername: prefs.get(
+          AppPrefsKeys.standaloneUsername,
+        ),
+        AppPrefsKeys.officialSessionEpoch: prefs.get(
+          AppPrefsKeys.officialSessionEpoch,
+        ),
+        AppPrefsKeys.sharingSelected: prefs.get(AppPrefsKeys.sharingSelected),
+        AppPrefsKeys.communityOwnerQuarantined: prefs.get(
+          AppPrefsKeys.communityOwnerQuarantined,
+        ),
+        DirectKakaoOwner.prefsMemberIdKey: prefs.get(
+          DirectKakaoOwner.prefsMemberIdKey,
+        ),
+        DirectKakaoOwner.prefsOwnerRevisionKey: prefs.get(
+          DirectKakaoOwner.prefsOwnerRevisionKey,
+        ),
+        'native_config_generation': prefs.get('native_config_generation'),
+      },
     );
   }
 
@@ -1252,6 +1503,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
   Future<_Files> _readFiles() async {
     RecoveryIntakeReadStatus exchange;
+    var pendingExchange = false;
     try {
       final personalPath = personalDbPath ?? await LocalDbService.getDbPath();
       final sep = Platform.pathSeparator;
@@ -1263,17 +1515,25 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           final name = e.path.split(sep).last;
           if (name == '$base.exchange.json' ||
               name == '$base.exchange.json.tmp' ||
+              name == '$base.owner-change.json' ||
+              name == '$base.owner-change.json.tmp' ||
               name.startsWith('$base.exchange-good-') ||
               name.startsWith('$base.exchange-recovery')) {
             count++;
+            pendingExchange = true;
           }
         }
       } catch (_) {
         throw const FileSystemException('교환 기록을 읽지 못했어요.');
       }
       try {
-        final root = accountRecoveryRoot ?? await AccountRecoveryFiles.root();
-        if (await root.exists()) {
+        final root =
+            accountRecoveryRoot ?? await AccountRecoveryFiles.location();
+        final type = await FileSystemEntity.type(root.path, followLinks: false);
+        if (type != FileSystemEntityType.notFound) {
+          if (type != FileSystemEntityType.directory) {
+            throw const FileSystemException('legacy_recovery_path');
+          }
           await for (final e in root.list(
             followLinks: false,
             recursive: true,
@@ -1293,8 +1553,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
     RecoveryIntakeReadStatus captureRetry;
     try {
-      final docs = documentsDir ??
-          (await getApplicationDocumentsDirectory()).path;
+      final docs =
+          documentsDir ?? (await getApplicationDocumentsDirectory()).path;
       final legacy = File(p.join(docs, 'community_capture_retry.json'));
       var count = 0;
       var bad = false;
@@ -1332,14 +1592,18 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       captureRetry = bad
           ? RecoveryIntakeReadStatus.malformed
           : count > 0
-              ? RecoveryIntakeReadStatus.present
-              : RecoveryIntakeReadStatus.absent;
+          ? RecoveryIntakeReadStatus.present
+          : RecoveryIntakeReadStatus.absent;
     } on FormatException {
       captureRetry = RecoveryIntakeReadStatus.malformed;
     } catch (_) {
       captureRetry = RecoveryIntakeReadStatus.unreadable;
     }
-    return _Files(exchange: exchange, captureRetry: captureRetry);
+    return _Files(
+      exchange: exchange,
+      captureRetry: captureRetry,
+      pendingExchange: pendingExchange,
+    );
   }
 }
 
@@ -1347,6 +1611,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
 final class _Community {
   const _Community({
+    required this.identity,
     required this.uuid,
     required this.incarnation,
     required this.journalTables,
@@ -1366,23 +1631,25 @@ final class _Community {
   });
 
   const _Community.unreadable()
-      : uuid = RecoveryIntakeReadStatus.unreadable,
-        incarnation = null,
-        journalTables = const [RecoveryIntakeReadStatus.unreadable],
-        receiptTables = const [RecoveryIntakeReadStatus.unreadable],
-        captureProcessing = RecoveryIntakeReadStatus.unreadable,
-        metaReceipts = RecoveryIntakeReadStatus.unreadable,
-        context = RecoveryIntakeReadStatus.unreadable,
-        sharedChange = RecoveryIntakeReadStatus.unreadable,
-        authority = RecoveryIntakeReadStatus.unreadable,
-        preparation = RecoveryIntakeReadStatus.unreadable,
-        metaAccess = RecoveryIntakeReadStatus.unreadable,
-        metaProgress = RecoveryIntakeReadStatus.unreadable,
-        datasetExchange = RecoveryIntakeReadStatus.unreadable,
-        leases = RecoveryIntakeReadStatus.unreadable,
-        recoveryTables = const [RecoveryIntakeReadStatus.unreadable],
-        unclassified = RecoveryIntakeReadStatus.unreadable;
+    : identity = null,
+      uuid = RecoveryIntakeReadStatus.unreadable,
+      incarnation = null,
+      journalTables = const [RecoveryIntakeReadStatus.unreadable],
+      receiptTables = const [RecoveryIntakeReadStatus.unreadable],
+      captureProcessing = RecoveryIntakeReadStatus.unreadable,
+      metaReceipts = RecoveryIntakeReadStatus.unreadable,
+      context = RecoveryIntakeReadStatus.unreadable,
+      sharedChange = RecoveryIntakeReadStatus.unreadable,
+      authority = RecoveryIntakeReadStatus.unreadable,
+      preparation = RecoveryIntakeReadStatus.unreadable,
+      metaAccess = RecoveryIntakeReadStatus.unreadable,
+      metaProgress = RecoveryIntakeReadStatus.unreadable,
+      datasetExchange = RecoveryIntakeReadStatus.unreadable,
+      leases = RecoveryIntakeReadStatus.unreadable,
+      recoveryTables = const [RecoveryIntakeReadStatus.unreadable],
+      unclassified = RecoveryIntakeReadStatus.unreadable;
 
+  final String? identity;
   final RecoveryIntakeReadStatus uuid;
   final String? incarnation;
   final List<RecoveryIntakeReadStatus> journalTables;
@@ -1403,16 +1670,22 @@ final class _Community {
 
 final class _Personal {
   const _Personal({
+    required this.identity,
+    required this.member,
     required this.phase,
     required this.restart,
     required this.pending,
     required this.datasetExchange,
   });
   const _Personal.unreadable()
-      : phase = RecoveryIntakeReadStatus.unreadable,
-        restart = RecoveryIntakeReadStatus.unreadable,
-        pending = RecoveryIntakeReadStatus.unreadable,
-        datasetExchange = RecoveryIntakeReadStatus.unreadable;
+    : identity = null,
+      member = null,
+      phase = RecoveryIntakeReadStatus.unreadable,
+      restart = RecoveryIntakeReadStatus.unreadable,
+      pending = RecoveryIntakeReadStatus.unreadable,
+      datasetExchange = RecoveryIntakeReadStatus.unreadable;
+  final String? identity;
+  final Object? member;
   final RecoveryIntakeReadStatus phase;
   final RecoveryIntakeReadStatus restart;
   final RecoveryIntakeReadStatus pending;
@@ -1421,14 +1694,17 @@ final class _Personal {
 
 final class _Secure {
   const _Secure({
+    required this.values,
     required this.accessEvidence,
     required this.connection,
     required this.unknownSecure,
   });
   const _Secure.unreadable()
-      : accessEvidence = const [RecoveryIntakeReadStatus.unreadable],
-        connection = RecoveryIntakeReadStatus.unreadable,
-        unknownSecure = RecoveryIntakeReadStatus.unreadable;
+    : values = null,
+      accessEvidence = const [RecoveryIntakeReadStatus.unreadable],
+      connection = RecoveryIntakeReadStatus.unreadable,
+      unknownSecure = RecoveryIntakeReadStatus.unreadable;
+  final Map<String, String>? values;
   final List<RecoveryIntakeReadStatus> accessEvidence;
   final RecoveryIntakeReadStatus connection;
   final RecoveryIntakeReadStatus unknownSecure;
@@ -1439,12 +1715,15 @@ final class _Prefs {
     this.sharedAccess, {
     this.revision,
     this.revisionBad = false,
+    this.settings = const {},
   });
   const _Prefs.unreadable()
-      : sharedAccess = RecoveryIntakeReadStatus.unreadable,
-        revision = null,
-        revisionBad = false;
+    : sharedAccess = RecoveryIntakeReadStatus.unreadable,
+      revision = null,
+      revisionBad = false,
+      settings = const {};
   final RecoveryIntakeReadStatus sharedAccess;
+  final Map<String, Object?> settings;
 
   /// access_denial_revision pair용. null=없음.
   final int? revision;
@@ -1454,7 +1733,12 @@ final class _Prefs {
 }
 
 final class _Files {
-  const _Files({required this.exchange, required this.captureRetry});
+  const _Files({
+    required this.exchange,
+    required this.captureRetry,
+    required this.pendingExchange,
+  });
+  final bool pendingExchange;
   final RecoveryIntakeReadStatus exchange;
   final RecoveryIntakeReadStatus captureRetry;
 }
@@ -1504,8 +1788,7 @@ const _captureProcessingPrefixes = [
   'rebuild_',
 ];
 
-bool _isNoSuchTable(Object e) =>
-    e.toString().contains('no such table');
+bool _isNoSuchTable(Object e) => e.toString().contains('no such table');
 
 /// 서브소스 표 읽기 실패의 분류(계약 aggregation).
 /// - 표 소실: base표면 required-loss → malformed, lazy표면 never-created → absent.

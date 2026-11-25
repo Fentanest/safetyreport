@@ -24,6 +24,8 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/capture_origin_fixture.dart';
+
 const _rid = '91000001';
 const _rnum = 'SPP-2512-91000001';
 const _rdate = '2025-12-30';
@@ -105,7 +107,7 @@ void main() {
       'writer_epoch': 7,
     };
     await store.setContext(context);
-    await recordLocalCaptureOrigin(
+    await seedCaptureOrigin(
       store: store,
       scope: ShareUploadScope(
         projectNamespace: _ns,
