@@ -260,12 +260,13 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
               logicalStore,
               forLoginBinding: forLoginBinding,
             );
+            final reads = next.adoptionReads;
             if (!current() ||
-                next.reads['personalAccountChangePhase'] !=
+                reads['personalAccountChangePhase'] !=
                     RecoveryIntakeReadStatus.absent ||
-                next.reads['personalAccountChangePending'] !=
+                reads['personalAccountChangePending'] !=
                     RecoveryIntakeReadStatus.absent ||
-                next.reads.values.any(
+                reads.values.any(
                   (value) =>
                       value == RecoveryIntakeReadStatus.unreadable ||
                       value == RecoveryIntakeReadStatus.malformed,
@@ -312,7 +313,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       return RecoveryIntakeReadStatus.absent;
     }
 
-    final reads = <String, RecoveryIntakeReadStatus>{
+    final producer = community.producerInventory;
+    Map<String, RecoveryIntakeReadStatus> buildReads({
+      required bool includeProducers,
+    }) => <String, RecoveryIntakeReadStatus>{
       'canonicalUuid': community.uuid,
       'personalAccountChangePhase': combine([personal.phase, personal.restart]),
       'personalAccountChangePending': combine([
@@ -323,6 +327,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         ...community.journalTables,
         community.captureProcessing,
         files.captureRetry,
+        if (includeProducers) producer.sharedJournal,
       ]),
       'sharedReceipt': combine([
         ...community.receiptTables,
@@ -338,6 +343,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         prefsResult.sharedAccess,
         community.metaAccess,
         community.metaProgress,
+        if (includeProducers) producer.sharedAccessEvidence,
       ]),
       'exchangeHistory': combine([
         files.exchange,
@@ -345,12 +351,13 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         personal.datasetExchange,
       ]),
       'recoveryHistory': combine([
-        community.leases,
+        if (includeProducers) producer.recoveryHistory else community.leases,
         ...community.recoveryTables,
-        community.unclassified,
+        if (includeProducers) producer.unclassified else community.unclassified,
         secure.unknownSecure,
       ]),
     };
+    final reads = buildReads(includeProducers: false);
     if (androidOwnerForTest case final readOwner?) {
       try {
         sameAndroidOwner = await readOwner();
@@ -362,6 +369,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     return OwnerLegacyIntake(
       reads: reads,
       sameAndroidOwner: sameAndroidOwner,
+      sameOwnerReads: sameAndroidOwner == true
+          ? buildReads(includeProducers: true)
+          : null,
       ownerEvidence: ownerEvidence,
       producerInventory: community.producerInventory,
       incarnation: community.uuid == RecoveryIntakeReadStatus.present
@@ -736,14 +746,23 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
     return _Community(
       identity: identity,
-      producerInventory: badMetaKeys || unknownTables.isNotEmpty
-          ? (
-              sharedJournal: producerInventory.sharedJournal,
-              sharedAccessEvidence: producerInventory.sharedAccessEvidence,
-              recoveryHistory: producerInventory.recoveryHistory,
-              unclassified: RecoveryIntakeReadStatus.malformed,
-            )
-          : producerInventory,
+      producerInventory: (
+        sharedJournal: producerInventory.sharedJournal,
+        sharedAccessEvidence: producerInventory.sharedAccessEvidence,
+        recoveryHistory: aggregateHits([
+          producerInventory.recoveryHistory,
+          if (leases == RecoveryIntakeReadStatus.unreadable) leases,
+          if (leaseRows?.any((row) {
+                final name = row['name'];
+                return name is String && _isSharedLease(name);
+              }) ??
+              false)
+            RecoveryIntakeReadStatus.present,
+        ]),
+        unclassified: badMetaKeys || unknownTables.isNotEmpty
+            ? RecoveryIntakeReadStatus.malformed
+            : producerInventory.unclassified,
+      ),
       uuid: uuid,
       incarnation: incarnation,
       journalTables: journalTables,

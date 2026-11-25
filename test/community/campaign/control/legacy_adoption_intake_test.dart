@@ -9,6 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_store.dart';
+import 'package:safetyreport/community/campaign/control/creation_activation.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -19,6 +23,8 @@ import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../../../support/auth_protocol_adapter.dart';
 
 const _kept = '66666666-6666-4666-8666-666666666666';
 
@@ -226,18 +232,206 @@ void main() {
     Matcher refusesScope(String reason) =>
         throwsA(isA<FormatException>().having((e) => e.message, 'reason', reason));
 
-    test('unattributed journal rows coexist with an attributed current row', () async {
+    Future<String> with197ProducerRows() async {
       final path = await original();
-      await journal(path);
-      await unattributedJournal(path, datasetKey: dataset);
-      await unattributedJournal(path);
-      FlutterSecureStorage.setMockInitialValues({
-        AppPrefsKeys.communitySession: session(),
-      });
+      final db = await databaseFactory.openDatabase(path);
+      try {
+        await db.insert('meta', {
+          'key': 'raw_backfill_unstick',
+          'value': '2026-10-22.1',
+        });
+        await db.insert('leases', {
+          'name': 'raw_backfill',
+          'owner': 'raw-backfill:0f8fad5b-d9cb-469f-a165-70867728950e',
+          'until': '2026-10-22T04:00:00.000Z',
+        });
+      } finally {
+        await db.close();
+      }
+      return path;
+    }
 
-      expect((await scope(path)).positive, isTrue);
-      expect((await android(path)).sameAndroidOwner, isTrue);
+    final native = NativeRecoveryIntake.fromWire({
+      'version': 1,
+      'reads': {
+        'nativeValidControlRow': 'absent',
+        'creatorReceipt': 'absent',
+        'activationTrace': 'absent',
+        'currentGenerationTrace': 'absent',
+      },
     });
+    const transfer = LegacyTransferEvidence(
+      judgment: LegacyTransferJudgment.notTransferred,
+      quarantine: NoQuarantineManifest(),
+    );
+    LegacyAdoptionJudgment judge(OwnerLegacyIntake intake) =>
+        judgeLegacyAdoption(
+          legacyRow: NativeLegacyRow.v275NeverBound,
+          native: native,
+          owner: intake,
+          transfer: transfer,
+        );
+
+    Matcher malformed(String key) => isA<LegacyAdoptionRejected>()
+        .having((v) => v.source, 'read', key)
+        .having((v) => v.status, 'status', RecoveryIntakeReadStatus.malformed);
+
+    Future<void> markSameOwner() async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, member);
+    }
+
+    test(
+      '197 rows participate in verified owner adoption, its stored reads and recheck',
+      () async {
+        final path = await with197ProducerRows();
+        final unverified = await android(path);
+        expect(unverified.sameAndroidOwner, isFalse);
+        expect(unverified.adoptionReads, unverified.reads);
+        expect(judge(unverified), malformed('recoveryHistory'));
+
+        await markSameOwner();
+        final verified = await android(path);
+        expect(verified.sameAndroidOwner, isTrue);
+        expect(
+          verified.reads['recoveryHistory'],
+          RecoveryIntakeReadStatus.malformed,
+        );
+        expect(
+          verified.adoptionReads['sharedJournal'],
+          RecoveryIntakeReadStatus.present,
+        );
+        expect(
+          verified.adoptionReads['recoveryHistory'],
+          RecoveryIntakeReadStatus.present,
+        );
+        final accepted = judge(verified) as LegacyAdoptionAccepted;
+        const install = InstallationIdentityRead.present(
+          '7451b6c1-b5bf-436a-a9da-950d68cc3024',
+        );
+        final scope = await dir.createTemp('producer-scope-');
+        installAuthProtocolAdapter();
+        addTearDown(clearAuthProtocolAdapter);
+        final recorder = FileLegacyAdoptionRecorder(
+          scopeRoot: scope.path,
+          installPort: () async => install,
+          ensureInstallPort: () async => install,
+        );
+        final dbUuid = await recorder.recordAdoption(
+          logicalStore: path,
+          accepted: accepted,
+          legacyRow: NativeLegacyRow.v275NeverBound,
+          native: native,
+          owner: verified,
+          transfer: transfer,
+        );
+        await verified.ownerEvidence!.verify();
+        final record = await CreationScopeRecord.fileFor(
+          await CreationScopeRecord.canonicalize(path),
+          scopeRoot: scope.path,
+        );
+        final slot = CreationScopeRecord.decode(await record.readAsString())!;
+        expect(slot['phase'], 'PUBLISHED');
+        expect(slot['dbUuid'], dbUuid);
+        final intake = jsonDecode(slot['intakeEvidence'] as String) as Map;
+        expect(intake['readSet'], accepted.readSet);
+        expect(
+          (intake['owner'] as Map)['reads'],
+          verified.adoptionReads.map(
+            (key, status) => MapEntry(key, status.name),
+          ),
+        );
+      },
+    );
+
+    Future<void> rejectEvidence({
+      required String key,
+      required Future<void> Function(Database) alter,
+    }) async {
+      final path = await with197ProducerRows();
+      await markSameOwner();
+      final verified = await android(path);
+      expect(judge(verified), isA<LegacyAdoptionAccepted>());
+      final db = await databaseFactory.openDatabase(path);
+      try {
+        await alter(db);
+      } finally {
+        await db.close();
+      }
+      final observed = await android(path);
+      expect(observed.sameAndroidOwner, isTrue);
+      expect(judge(observed), malformed(key));
+      await expectLater(
+        verified.ownerEvidence!.verify(),
+        throwsA(isA<CreationActivationRefused>()),
+      );
+    }
+
+    test(
+      'D370 refuses a damaged capture origin',
+      () => rejectEvidence(
+        key: 'sharedAccessEvidence',
+        alter: (db) => db.insert('meta', {
+          'key': 'sharing_capture_origin_v1',
+          'value':
+              '{"revocation_revision":-1,"revoked_at":"2026-10-25T01:00:00Z"}',
+        }),
+      ),
+    );
+
+    test(
+      'D370 refuses an unsupported 197 producer value',
+      () => rejectEvidence(
+        key: 'sharedJournal',
+        alter: (db) => db.update('meta', {
+          'value': 'unsupported',
+        }, where: "key='raw_backfill_unstick'"),
+      ),
+    );
+
+    test(
+      'D370 refuses an unknown table beside 197 rows',
+      () => rejectEvidence(
+        key: 'recoveryHistory',
+        alter: (db) => db.execute('CREATE TABLE mystery_history (id INTEGER)'),
+      ),
+    );
+
+    test(
+      'D370 refuses unknown secure residue beside 197 rows',
+      () => rejectEvidence(
+        key: 'recoveryHistory',
+        alter: (_) async {
+          FlutterSecureStorage.setMockInitialValues({
+            'community_mystery_key': 'residue',
+          });
+        },
+      ),
+    );
+
+    test(
+      'D370 refuses an ordinary malformed meta row beside 197 rows',
+      () => rejectEvidence(
+        key: 'sharedJournal',
+        alter: (db) => db.insert('meta', {'key': 'raw_backfill', 'value': ''}),
+      ),
+    );
+
+    test(
+      'unattributed journal rows coexist with an attributed current row',
+      () async {
+        final path = await original();
+        await journal(path);
+        await unattributedJournal(path, datasetKey: dataset);
+        await unattributedJournal(path);
+        FlutterSecureStorage.setMockInitialValues({
+          AppPrefsKeys.communitySession: session(),
+        });
+
+        expect((await scope(path)).positive, isTrue);
+        expect((await android(path)).sameAndroidOwner, isTrue);
+      },
+    );
 
     test('unattributed journal rows alone do not prove the owner', () async {
       final path = await original();

@@ -851,15 +851,16 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
     Future<LegacyOwnerEvidence?> ownerEvidence() async {
       final intake = await ownerReader.read(store.path, forLoginBinding: true);
+      final reads = intake.adoptionReads;
       if (intake.incarnation != fence.dbUuid ||
-          intake.reads.values.any(
+          reads.values.any(
             (value) =>
                 value == RecoveryIntakeReadStatus.malformed ||
                 value == RecoveryIntakeReadStatus.unreadable,
           ) ||
-          intake.reads['personalAccountChangePhase'] !=
+          reads['personalAccountChangePhase'] !=
               RecoveryIntakeReadStatus.absent ||
-          intake.reads['personalAccountChangePending'] !=
+          reads['personalAccountChangePending'] !=
               RecoveryIntakeReadStatus.absent) {
         return null;
       }

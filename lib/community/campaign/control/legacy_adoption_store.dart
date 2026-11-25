@@ -100,7 +100,7 @@ String legacyAdoptionIntakeCanonical({
     'native': native.toWire(),
     'owner': {
       'reads': {
-        for (final e in owner.reads.entries) e.key: e.value.name,
+        for (final e in owner.adoptionReads.entries) e.key: e.value.name,
       },
       'incarnation': owner.incarnation,
     },

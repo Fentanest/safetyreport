@@ -43,9 +43,17 @@ final class OwnerLegacyIntake {
     this.sameAndroidOwner,
     this.ownerEvidence,
     this.producerInventory = unreadableLegacyProducerInventory,
-  }) : reads = Map.unmodifiable(reads) {
+    Map<String, RecoveryIntakeReadStatus>? sameOwnerReads,
+  }) : reads = Map.unmodifiable(reads),
+       _sameOwnerReads = sameOwnerReads == null
+           ? null
+           : Map.unmodifiable(sameOwnerReads) {
     if (reads.keys.toSet().difference(_ownerKeys).isNotEmpty ||
-        _ownerKeys.difference(reads.keys.toSet()).isNotEmpty) {
+        _ownerKeys.difference(reads.keys.toSet()).isNotEmpty ||
+        (_sameOwnerReads != null &&
+            (_sameOwnerReads.length != _ownerKeys.length ||
+                !_ownerKeys.every(_sameOwnerReads.containsKey) ||
+                _sameOwnerReads['canonicalUuid'] != reads['canonicalUuid']))) {
       throw const ControlV2ProtocolError('owner_intake_keys');
     }
     final present = reads['canonicalUuid'] == RecoveryIntakeReadStatus.present;
@@ -57,6 +65,12 @@ final class OwnerLegacyIntake {
     }
   }
   final Map<String, RecoveryIntakeReadStatus> reads;
+  final Map<String, RecoveryIntakeReadStatus>? _sameOwnerReads;
+
+  /// The exact ten OWNER reads used by adoption, publication, and rechecks.
+  Map<String, RecoveryIntakeReadStatus> get adoptionReads =>
+      sameAndroidOwner == true ? _sameOwnerReads ?? reads : reads;
+
   final String? incarnation;
 
   /// Null retains the original contract outside the Android migration.
@@ -200,7 +214,7 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
     );
   }
   final reads = <String, RecoveryIntakeReadStatus>{
-    ...owner.reads,
+    ...owner.adoptionReads,
     ...native.reads,
   };
   // Any failed read rejects before any positive is considered (catalog

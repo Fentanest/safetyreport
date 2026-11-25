@@ -424,6 +424,7 @@ void main() {
     'fallback D370 adopts the stored scope and the product producer binds the old login once',
     () async {
       final (store, saved) = await prepareFallback();
+      await store.setMeta('raw_backfill_unstick', '2026-10-22.1');
       final local = await store.localDatasetId();
       final dataset = datasetKeyForOfficialId('fixture_account');
       const secure = FlutterSecureStorage();

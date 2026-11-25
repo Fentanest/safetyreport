@@ -51,7 +51,7 @@ internal interface SourceDirectory : Closeable {
     fun <T> sharedLock(name: String, expected: SourceStat, block: () -> T): T
 }
 
-private class AndroidSourceDirectory(private val fd: ParcelFileDescriptor) : SourceDirectory {
+internal class AndroidSourceDirectory private constructor(private val fd: ParcelFileDescriptor) : SourceDirectory {
     private val anchor = File("/proc/self/fd/${fd.fd}")
     override val identity = Os.fstat(fd.fileDescriptor).sourceStat()
 
@@ -74,7 +74,7 @@ private class AndroidSourceDirectory(private val fd: ParcelFileDescriptor) : Sou
     }
 
     override fun directory(name: String, expected: SourceStat): SourceDirectory {
-        val raw = openChild(name, OsConstants.O_NONBLOCK)
+        val raw = openChild(name, directoryOnly)
         try {
             if (!expected.sameFile(Os.fstat(raw).sourceStat())) changed()
             return adopt(ParcelFileDescriptor.dup(raw))
@@ -90,7 +90,8 @@ private class AndroidSourceDirectory(private val fd: ParcelFileDescriptor) : Sou
         val raw = openChild(name, OsConstants.O_NONBLOCK)
         try {
             if (Os.fstat(raw).sourceStat() != expected) changed()
-            val value = FileInputStream(raw).use(block)
+            val duplicate = ParcelFileDescriptor.dup(raw)
+            val value = ParcelFileDescriptor.AutoCloseInputStream(duplicate).use(block)
             if (Os.fstat(raw).sourceStat() != expected || stat(name) != expected) changed()
             return value
         } finally {
@@ -106,6 +107,14 @@ private class AndroidSourceDirectory(private val fd: ParcelFileDescriptor) : Sou
     companion object {
         private val flags get() = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC
 
+        // O_DIRECTORY is not in the public Android SDK. Use the matching Linux
+        // ABI bits from the NDK fcntl.h headers, selected by Bionic's O_NOFOLLOW.
+        private val directoryOnly get() = when (OsConstants.O_NOFOLLOW) {
+            0x8000 -> 0x4000 // ARM and AArch64
+            0x20000 -> 0x10000 // x86, x86-64, and asm-generic
+            else -> error("unsupported directory open flags")
+        }
+
         private fun adopt(fd: ParcelFileDescriptor): AndroidSourceDirectory = try {
             AndroidSourceDirectory(fd)
         } catch (error: Exception) {
@@ -116,7 +125,7 @@ private class AndroidSourceDirectory(private val fd: ParcelFileDescriptor) : Sou
         fun open(root: File): SourceDirectory {
             val expected = Os.lstat(root.path).sourceStat()
             if (expected.type != SourceType.DIRECTORY) unsafe()
-            val raw = Os.open(root.path, flags or OsConstants.O_NONBLOCK, 0)
+            val raw = Os.open(root.path, flags or directoryOnly, 0)
             try {
                 if (!expected.sameFile(Os.fstat(raw).sourceStat())) changed()
                 return adopt(ParcelFileDescriptor.dup(raw))
