@@ -1,6 +1,6 @@
 [
   {
-    "id": "lib/announcements/announcement_presenter.dart#AnnouncementPresenter._fetch#reach-catch#0#9bce71f87a0a",
+    "id": "lib/announcements/announcement_presenter.dart#AnnouncementPresenter._fetch#reach-catch#0#d77dcd962a0a",
     "disposition": "no_official_transport",
     "reason": "고정 공지 endpoint의 일반 http.Client. 공식 연결 client/자격/typed 오류 진입 없음.",
     "owner": "AnnouncementPresenter._fetch",
@@ -8,7 +8,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/announcements/announcement_presenter.dart#AnnouncementPresenter._fetch#reach-catch#1#9bce71f87a0a",
+    "id": "lib/announcements/announcement_presenter.dart#AnnouncementPresenter._fetch#reach-catch#1#d77dcd962a0a",
     "disposition": "no_official_transport",
     "reason": "고정 공지 endpoint의 일반 http.Client. 공식 연결 client/자격/typed 오류 진입 없음.",
     "owner": "AnnouncementPresenter._fetch",
@@ -16,7 +16,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/announcements/announcement_presenter.dart#AnnouncementPresenter._fetch#reach-catch#2#9bce71f87a0a",
+    "id": "lib/announcements/announcement_presenter.dart#AnnouncementPresenter._fetch#reach-catch#2#d77dcd962a0a",
     "disposition": "no_official_transport",
     "reason": "고정 공지 endpoint의 일반 http.Client. 공식 연결 client/자격/typed 오류 진입 없음.",
     "owner": "AnnouncementPresenter._fetch",
@@ -342,7 +342,7 @@
     "test2": "failed preparation clears another account session"
   },
   {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#catch#0#9f9259066684",
+    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#catch#0#7ace0111f982",
     "disposition": "reviewed_owner",
     "reason": "안전신문고 로그인과 설정 저장 오류를 describeLoginFailure로 알린다. 공유 인증 오류는 같은 창에서 공유 설정을 열 수 있게 한다.",
     "owner": "_SettingsScreenState._showReloginDialog.submit",
@@ -352,7 +352,7 @@
     "test2": "a final shared auth error opens the sharing recovery screen"
   },
   {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#finally#0#9f9259066684",
+    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#finally#0#7ace0111f982",
     "disposition": "reviewed_owner",
     "reason": "진행 표시를 되돌린다. 오류 안내와 원래 로그인 결과는 catch 또는 성공 경로가 맡는다.",
     "owner": "_SettingsScreenState._showReloginDialog.submit",

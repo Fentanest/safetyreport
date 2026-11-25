@@ -248,7 +248,18 @@ class CommunityUploadController {
         if (due == null || due.isBefore(fallback)) due = fallback;
       }
     }
-    final jobDue = await _nextSharingJobDue?.call();
+    DateTime? jobDue;
+    try {
+      jobDue = await _nextSharingJobDue?.call();
+    } catch (error, stack) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.jobRecovery, error: error);
+      final report = onFailure;
+      if (report != null) {
+        report(error, stack);
+      } else {
+        debugPrint('normal_upload_schedule_failed:${error.runtimeType}');
+      }
+    }
     if (jobDue != null && (due == null || jobDue.isBefore(due))) due = jobDue;
     if (due == null || _build == null || _running) return;
     var delay = due.difference(_now());

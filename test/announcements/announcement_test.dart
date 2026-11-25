@@ -302,6 +302,74 @@ void main() {
       }
     });
 
+    for (final hasVersion in [false, true]) {
+      testWidgets('앱 업데이트는 버전 정보가 ${hasVersion ? '있는' : '없는'} 이전 캐시를 갱신한다', (
+        tester,
+      ) async {
+        final lastAttempt = net.clock.millisecondsSinceEpoch;
+        SharedPreferences.setMockInitialValues({
+          AnnouncementPresenter.prefsAttempt: lastAttempt,
+          AnnouncementPresenter.prefsCache: jsonEncode({
+            'mode': 'standalone',
+            if (hasVersion) 'version': '2.6.4',
+            'items': [ann('old-update', title: '새 버전 2.7.0으로 업데이트해 주세요')],
+          }),
+        });
+        net.advance(const Duration(minutes: 1));
+        net.install(version: '2.7.9');
+        net.handler = (_) => okJson(response([]));
+        final ctx = await pumpHost(tester);
+        await start(tester, ctx, mode: 'standalone');
+        expect(find.byKey(const Key('announcement_popup')), findsNothing);
+        await tester.runAsync(_drain);
+        expect(net.requests.single.url.queryParameters['version'], '2.7.9');
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getInt(AnnouncementPresenter.prefsAttempt),
+          net.clock.millisecondsSinceEpoch,
+        );
+        expect(jsonDecode(prefs.getString(AnnouncementPresenter.prefsCache)!), {
+          'mode': 'standalone',
+          'version': '2.7.9',
+          'items': [],
+        });
+      });
+    }
+
+    testWidgets('같은 앱 버전은 6시간 내 캐시를 사용한다', (tester) async {
+      final ctx = await pumpHost(tester);
+      await start(tester, ctx, mode: 'standalone');
+      await tester.tap(find.byKey(const Key('announcement_close')));
+      await tester.pumpAndSettle();
+      await tester.runAsync(_drain);
+
+      AnnouncementPresenter.resetForTest();
+      net.advance(const Duration(hours: 5, minutes: 59));
+      await start(tester, ctx, mode: 'standalone');
+      expect(find.byKey(const Key('announcement_popup')), findsOneWidget);
+      expect(net.requests, hasLength(1));
+      await tester.tap(find.byKey(const Key('announcement_close')));
+      await tester.pumpAndSettle();
+      await tester.runAsync(_drain);
+    });
+
+    testWidgets('앱 버전을 읽지 못하면 저장된 공지를 표시하지 않는다', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AnnouncementPresenter.prefsAttempt: net.clock.millisecondsSinceEpoch,
+        AnnouncementPresenter.prefsCache: jsonEncode({
+          'mode': 'standalone',
+          'version': '2.6.4',
+          'items': [ann('old-update')],
+        }),
+      });
+      ReportEnv.versionOverride = () async => null;
+      final ctx = await pumpHost(tester);
+      await start(tester, ctx, mode: 'standalone');
+      expect(find.byKey(const Key('announcement_popup')), findsNothing);
+      await tester.runAsync(_drain);
+      expect(net.requests, isEmpty);
+    });
+
     testWidgets('한 번에 하나, 닫으면 다음 것. 본문은 평문(HTML 그대로)', (tester) async {
       net.handler = (_) => okJson(
         response([

@@ -1,7 +1,8 @@
 // 앱 공지 가져오기·표시(CLIENT-RULES 9절). 카카오 로그인 없이 공개 키(apikey)만 쓴다.
 //
 // - 요청: GET {url}/functions/v1/app-announcements?app=mobile&mode=..&platform=..&version=.. (쿼리 정확히 4개)
-// - 6시간에 한 번만 가져온다(마지막 시도 시각 저장). 실패(네트워크·4xx·5xx·형식 이상)면 아무것도 띄우지 않고 다음 때를 기다린다.
+// - 6시간에 한 번 가져오며, 캐시의 앱 버전이 다르면 즉시 다시 가져온다.
+//   실패(네트워크·4xx·5xx·형식 이상)면 아무것도 띄우지 않고 다음 때를 기다린다.
 // - 한 번에 팝업 하나, 닫으면 다음 것. "보지 않기" 는 SharedPreferences `app_announcement_snooze.<id>`(만료 epoch ms),
 //   "닫기" 는 이번 실행 동안만(메모리).
 import 'dart:async';
@@ -146,8 +147,10 @@ class AnnouncementPresenter {
 
   // ── 가져오기 ─────────────────────────────────────────────────
 
-  /// 보일 후보. 6시간이 안 지났으면 마지막 정상 응답(캐시)을 다시 검사해서 쓰고, 지났으면 새로 가져온다.
+  /// 같은 앱 버전의 응답을 6시간 동안 재사용한다.
   static Future<List<AppAnnouncement>> _candidates(String mode) async {
+    final version = await ReportEnv.appVersion();
+    if (version == null) return const [];
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     final now = ReportEnv.now();
@@ -156,45 +159,60 @@ class AnnouncementPresenter {
         last == null ||
         now.millisecondsSinceEpoch - last >= fetchInterval.inMilliseconds ||
         now.millisecondsSinceEpoch < last; // 시계가 뒤로 갔으면 다시 가져온다.
-    if (!due) return _fromCache(prefs, mode);
+    if (!due) {
+      final raw = prefs.getString(prefsCache);
+      if (raw == null) return const []; // 실패 뒤 6시간 동안 다시 시도하지 않는다.
+      final cache = _decodeCache(raw);
+      if (cache != null && cache['version'] == version) {
+        return _fromCache(cache, mode, version);
+      }
+    }
 
     // 실패해도 다음 시도는 6시간 뒤(재시도 반복 없음).
     await prefs.setInt(prefsAttempt, now.millisecondsSinceEpoch);
     await prefs.remove(prefsCache);
-    final fetched = await _fetch(mode);
+    final fetched = await _fetch(mode, version);
     if (fetched == null) return const [];
     await prefs.setString(
       prefsCache,
       jsonEncode({
         'mode': mode,
+        'version': version,
         'items': [for (final a in fetched) a.toWire()],
       }),
     );
     return fetched;
   }
 
-  static List<AppAnnouncement> _fromCache(
-    SharedPreferences prefs,
-    String mode,
-  ) {
+  static Map<String, dynamic>? _decodeCache(String raw) {
     try {
-      final raw = prefs.getString(prefsCache);
-      if (raw == null) return const [];
       final d = jsonDecode(raw);
-      if (d is! Map || d['mode'] != mode || d['items'] is! List) {
-        return const [];
-      }
-      return [for (final e in d['items'] as List) ?AnnouncementParser.item(e)];
-    } catch (_) {
-      return const [];
+      return d is Map<String, dynamic> ? d : null;
+    } on FormatException {
+      return null;
     }
   }
 
-  static Future<List<AppAnnouncement>?> _fetch(String mode) async {
+  static List<AppAnnouncement> _fromCache(
+    Map<String, dynamic> cache,
+    String mode,
+    String expectedVersion,
+  ) {
+    final items = cache['items'];
+    if (cache['version'] != expectedVersion ||
+        cache['mode'] != mode ||
+        items is! List) {
+      return const [];
+    }
+    return [for (final item in items) ?AnnouncementParser.item(item)];
+  }
+
+  static Future<List<AppAnnouncement>?> _fetch(
+    String mode,
+    String version,
+  ) async {
     final cfg = ReportEnv.config;
     if (!cfg.isConfigured) return null;
-    final version = await ReportEnv.appVersion();
-    if (version == null) return null;
     final uri = Uri.parse('${cfg.supabaseUrl}/functions/v1/app-announcements')
         .replace(
           queryParameters: {

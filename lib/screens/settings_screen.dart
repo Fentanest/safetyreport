@@ -650,6 +650,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     loginGeneration ==
                         StandaloneAuthService.credentialGeneration) {
                   loggedInUser = null;
+                  retryOwner = false;
                   await StandaloneAuthService.clearToken();
                 }
               }
@@ -712,6 +713,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   kind: SrSnackKind.success,
                 );
               } catch (e, st) {
+                final ownerCheckFailed = retryOwner;
                 if (!applying) await discardCandidate();
                 final dbFailure = isDbFailure(e);
                 if (dbFailure) {
@@ -723,7 +725,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   );
                 }
                 recoverSharing = e is CommunityAccountError && e.isAuth;
-                err = retryOwner && !dbFailure
+                err = ownerCheckFailed && !dbFailure
                     ? '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.'
                     : describeLoginFailure(e);
               } finally {

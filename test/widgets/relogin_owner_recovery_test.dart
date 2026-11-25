@@ -151,6 +151,25 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> failOwnerCheck(WidgetTester tester, {required bool cancel}) async {
+    if (cancel) {
+      final choose = find.ancestor(
+        of: find.text('이 휴대폰 자료의 주인을 확인해 주세요.'),
+        matching: find.byType(AlertDialog),
+      );
+      await tester.tap(find.descendant(of: choose, matching: find.text('취소')));
+    } else {
+      await tester.tap(find.text('카카오계정 직접 입력'));
+    }
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        cancel ? '카카오 로그인을 취소했어요' : '카카오에 연결하지 못했어요',
+      ),
+      findsOneWidget,
+    );
+  }
+
   testWidgets(
     'upgraded database owner is verified and durably accepted before retry succeeds',
     (tester) async {
@@ -194,28 +213,48 @@ void main() {
         await tester.tap(find.text('로그인'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        if (cancel) {
-          final choose = find.ancestor(
-            of: find.text('이 휴대폰 자료의 주인을 확인해 주세요.'),
-            matching: find.byType(AlertDialog),
-          );
-          await tester.tap(
-            find.descendant(of: choose, matching: find.text('취소')),
-          );
-        } else {
-          await tester.tap(find.text('카카오계정 직접 입력'));
-        }
-        await tester.pumpAndSettle();
-        expect(
-          find.textContaining(cancel ? '카카오 로그인을 취소했어요' : '카카오에 연결하지 못했어요'),
-          findsOneWidget,
-        );
+        await failOwnerCheck(tester, cancel: cancel);
         backend.loginError = null;
+        expect(find.text('카카오로 주인 확인'), findsOneWidget);
         await tester.tap(find.text('카카오로 주인 확인'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await confirm(tester);
         expect(logins, 1);
+        expect(reports.applied, 1);
+      },
+    );
+
+    testWidgets(
+      'different official account restarts login after owner ${cancel ? 'cancellation' : 'network failure'}',
+      (tester) async {
+        const sessionKey = StandaloneAuthService.sessionStorageKey;
+        SettingsScreen.standaloneLoginOverride = (username, _) async {
+          logins++;
+          await StandaloneAuthService.saveToken('fixture', username: username);
+          return 'fixture';
+        };
+        if (!cancel) backend.loginError = const SocketException('fixture');
+        await open(tester);
+        await tester.enterText(find.widgetWithText(TextField, '아이디'), 'account-b');
+        await tester.tap(find.text('로그인'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(await storage.read(key: sessionKey), isNotNull);
+
+        await failOwnerCheck(tester, cancel: cancel);
+        expect(await storage.read(key: sessionKey), isNull);
+        expect(find.text('카카오로 주인 확인'), findsNothing);
+        expect(find.widgetWithText(FilledButton, '로그인'), findsOneWidget);
+        expect(logins, 1);
+        expect(reports.applied, 0);
+
+        backend.loginError = null;
+        await tester.tap(find.text('로그인'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await confirm(tester);
+        expect(logins, 2);
         expect(reports.applied, 1);
       },
     );

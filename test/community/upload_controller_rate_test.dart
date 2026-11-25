@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'sharing_fixture.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'package:safetyreport/community/capture/community_capture.dart'
+    show CaptureStoreUnavailable;
 import 'package:safetyreport/community/manifest_result.dart';
 // D124 (U2 S20): the upload controller must not re-run at once when the next-due time computed from state is
 // already past after a run that could not act on it (observed ~143 runs/min on the device).
@@ -81,6 +83,56 @@ void main() {
     ]);
     expect(lines.join('\n'), isNot(contains('private-token-canary')));
   });
+
+  test(
+    'a sharing job due lookup failure reports the error and keeps the retry timer',
+    () {
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+      final failure = CaptureStoreUnavailable('local_capture_scope_unavailable');
+      final errors = <Object>[];
+      final stacks = <StackTrace>[];
+
+      fakeAsync((fa) {
+        final uploader = _Fake('failed', () => base, () {});
+        final controller = CommunityUploadController(
+          now: () => base.add(fa.elapsed),
+          onFailure: (error, stack) {
+            errors.add(error);
+            stacks.add(stack);
+          },
+        );
+        var lookups = 0;
+        controller.start(
+          () async => uploader,
+          sharing: AllowedSharing(),
+          nextSharingJobDue: () async {
+            if (++lookups == 1) throw failure;
+            return null;
+          },
+        );
+        fa.flushMicrotasks();
+
+        expect(errors.single, same(failure));
+        expect(stacks.single.toString(), isNotEmpty);
+        expect(controller.scheduledAt, base.add(const Duration(seconds: 60)));
+        fa.elapse(const Duration(seconds: 59));
+        expect(uploader.runs, 1);
+        fa.elapse(const Duration(seconds: 1));
+        expect(uploader.runs, 2);
+        expect(lookups, 2);
+        controller.stop();
+      });
+
+      final stall = lines
+          .where((line) => line.startsWith('SR_U2 '))
+          .map((line) => jsonDecode(line.substring('SR_U2 '.length)) as Map)
+          .singleWhere((row) => row['event'] == 'uploadStall');
+      expect(stall['phase'], 'jobRecovery');
+      expect(stall['code'], 'unexpected');
+    },
+  );
 
   test(
     'superseded stops the timer even with overdue pending rows; explicit recovery wakes it',
