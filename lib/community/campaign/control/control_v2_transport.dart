@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 
 import 'control_recovery_types.dart';
+import 'd370_alias_evidence.dart';
 import 'control_v2_codec.dart';
 import 'completion_progress_types.dart';
 import 'legacy_recovery_approval.dart';
@@ -549,6 +550,46 @@ final class ControlV2Transport {
       'action': 'observe',
     }, 'recoveryReply');
     return ControlRecoveryReply.fromWire(reply);
+  }
+
+  Future<NativeRecoveryIntake?> readPinnedD370ProducerIntake() async {
+    final reply = await _rpcRaw('recoverControl', {
+      'protocol': 2,
+      'action': 'd370ProducerIntake',
+    }, 'd370ProducerReply');
+    final intake = reply['nativeIntake'];
+    return intake == null ? null : NativeRecoveryIntake.fromWire(intake);
+  }
+
+  Future<D370AliasEvidence> proposeD370Alias(String personalRole) async =>
+      D370AliasEvidence.fromWire(
+        await _rpcRaw('recoverControl', {
+          'protocol': 2,
+          'action': 'd370AliasPropose',
+          'personalRole': personalRole,
+        }, 'd370AliasReply'),
+      );
+
+  Future<D370AliasSealed> sealD370Alias(
+    String personalRole,
+    String challenge,
+    Map<String, Object?> intake,
+  ) async {
+    final reply = D370AliasEvidence.fromWire(
+      await _rpcRaw('recoverControl', {
+        'protocol': 2,
+        'action': 'd370AliasSeal',
+        'personalRole': personalRole,
+        'challenge': challenge,
+        'intake': intake,
+        'inputDigest': d370Digest(intake),
+      }, 'd370AliasReply'),
+    );
+    if (reply is! D370AliasSealed ||
+        d370Digest(reply.intake) != d370Digest(intake)) {
+      throw const ControlV2ProtocolError('d370_seal_mismatch');
+    }
+    return reply;
   }
 
   /// One native approval step of a recorded legacy adoption (CREATION-SCOPE §5, D265), answering [latest].

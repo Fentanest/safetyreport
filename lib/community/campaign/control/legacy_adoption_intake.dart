@@ -250,6 +250,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         ];
         ownerEvidence = LegacyOwnerEvidence(
           digest: digest,
+          personalRole: p.basename(personalPath),
           oldPathDigests: List.unmodifiable(oldPathDigests),
           usesSession: requiresSession,
           protect: <T>(Future<T> Function() body) => AuthSessionWriterLatch()

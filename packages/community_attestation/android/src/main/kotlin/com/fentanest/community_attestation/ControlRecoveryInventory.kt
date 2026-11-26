@@ -15,14 +15,27 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     internal var failReaderForTest:String?=null
     private val metadata=original.controlMetadata?.let {JSONObject(it)}
     private val source by lazy { RecoveryReadStorage(app) }
+    private var inspectAliases = false
+    private val privateFingerprints = linkedMapOf<String, String>()
+    private val aliasWitnesses = linkedMapOf<String, Set<D370AliasRole>>()
+
+    private fun noteAlias(sourceId: String, role: D370AliasRole, databaseName: String = "community.db") {
+        if (inspectAliases && source.historicalRootIsAlias(role.root, databaseName)) {
+            aliasWitnesses[sourceId] = aliasWitnesses[sourceId].orEmpty() + role
+        }
+    }
+
     private fun fields(): List<String> = source.names(Root.NO_BACKUP).orEmpty()
-    private fun bytes(root: Root, name: String): ByteArray =
-        source.bytes(root, name, 32 * 1024 * 1024)
+    private fun bytes(root: Root, name: String): ByteArray {
+        val bytes = source.bytes(root, name, 32 * 1024 * 1024)
             ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+        if (inspectAliases) privateFingerprints["${root.name}:$name"] = digestBytes(bytes)
+        return bytes
+    }
     private fun json(name: String): JSONObject = ControlRecoveryJson.objectFrom(bytes(Root.NO_BACKUP, name), 32 * 1024 * 1024)
     private fun found(value:Boolean)=if(value)NativeHistoryRead.PRESENT else NativeHistoryRead.ABSENT
     private fun lineage():List<String> = fields().filter {it.startsWith("campaign_control") && it !in setOf("campaign_control_v1.db","campaign_control_v1.db-wal","campaign_control_v1.db-shm","campaign_control_v1.db-journal","campaign_owner.lock") && !it.startsWith("campaign_control_probe-")}
-    private fun history():NativeHistoryRead {
+    private fun history(ignoreOwnJournal: Boolean = false):NativeHistoryRead {
         source.verifyControlLineage()
         val records=lineage()
         for(f in records) {
@@ -34,7 +47,11 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 else->throw IllegalArgumentException("unsupported native lineage")
             }
         }
-        return found(records.isNotEmpty())
+        val originalRecords = if (ignoreOwnJournal) records.filterNot {
+            it in setOf("campaign_control_recovery_v1.json", "campaign_control_recovery_v1.json.new")
+        } else records
+        if (originalRecords.isNotEmpty()) noteAlias("file.control_history", D370AliasRole.NO_BACKUP)
+        return found(originalRecords.isNotEmpty())
     }
     private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-")})
     private fun activation():NativeHistoryRead {
@@ -44,10 +61,15 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     private fun issuance():NativeHistoryRead {
         val names=listOf("config.json","outbox.json","result.json","token","hash").map {"attestation_spike.$it"}
         val matching = source.names(Root.FILES).orEmpty().filter { it in names }
-        for (name in matching) require((source.size(Root.FILES, name) ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)) > 0)
+        for (name in matching) {
+            val size = source.size(Root.FILES, name) ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+            require(size > 0)
+            if (inspectAliases) privateFingerprints["issuance:$name"] = size.toString()
+        }
         val prefs=app.getSharedPreferences("attestation_spike",Context.MODE_PRIVATE).all
         require(prefs.keys.all {it=="work_id"})
         prefs["work_id"]?.let {require(it is String);requireRecoveryUuid(it)}
+        if (matching.isNotEmpty()) noteAlias("native.issuance_probe", D370AliasRole.FILES)
         return found(matching.isNotEmpty() || prefs.containsKey("work_id"))
     }
     private fun sharedWork():NativeHistoryRead {
@@ -70,7 +92,11 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 else->positive=true
             }
         }
-        if(readWorkSnapshots(source, listOf(Root.NO_BACKUP, Root.DATABASES)))positive=true
+        if (readWorkSnapshots(source, listOf(Root.NO_BACKUP, Root.DATABASES)) { root, copy ->
+            if (inspectAliases) privateFingerprints["work:${root.name}"] = copy.contentFingerprint
+            val role = if (root == Root.NO_BACKUP) D370AliasRole.NO_BACKUP else D370AliasRole.DATABASES
+            noteAlias("native.shared_work", role, "androidx.work.workdb")
+        }) positive = true
         return found(positive)
     }
     // Separate producer validation from the existing twelve-source audit.
@@ -183,6 +209,9 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             } catch (_: org.json.JSONException) {
                 NativeHistoryRead.MALFORMED
             }
+            if (producerWorkLogs in setOf(NativeHistoryRead.PRESENT, NativeHistoryRead.ABSENT)) {
+                noteAlias("native.shared_worklogs", D370AliasRole.NO_BACKUP)
+            }
             if (legacyGap) NativeHistoryRead.MALFORMED else found(positive)
         } ?: run {
             producerWorkLogs = NativeHistoryRead.ABSENT
@@ -205,11 +234,20 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     }
     fun capture():NativeRecoveryAudit = captureWithProducerReads().first
 
-    internal fun captureWithProducerReads(): Pair<NativeRecoveryAudit, NativeHistoryRead> {
+    internal fun captureWithProducerReads(): Pair<NativeRecoveryAudit, NativeHistoryRead> =
+        captureInventory(ignoreOwnJournal = false, inspectAliases = false).let { it.ordinary to it.producerWorkLogs }
+
+    internal fun captureForD370(ignoreOwnJournal: Boolean): D370NativeInventory =
+        captureInventory(ignoreOwnJournal, inspectAliases = true)
+
+    private fun captureInventory(ignoreOwnJournal: Boolean, inspectAliases: Boolean): D370NativeInventory {
+        this.inspectAliases = inspectAliases
+        aliasWitnesses.clear()
+        privateFingerprints.clear()
         producerWorkLogs = NativeHistoryRead.UNREADABLE
         val required=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation").getJSONObject("byReadKey")
         val readers=linkedMapOf<String,()->NativeHistoryRead>(
-            "file.control_history" to ::history,"native.creation" to ::creation,"native.activation" to ::activation,
+            "file.control_history" to { history(ignoreOwnJournal) },"native.creation" to ::creation,"native.activation" to ::activation,
             "native.attestation_key" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.forRecoveryInventory(app).inspectRecoveryKeyHistory()}},
             "native.sequence_inventory" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.forRecoveryInventory(app).inspectRecoveryCounterHistory()}},
             "native.issuance_probe" to ::issuance,"native.shared_work" to ::sharedWork,"native.shared_worklogs" to ::workLogs,
@@ -228,7 +266,10 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             (ordinaryWorkLogs == NativeHistoryRead.MALFORMED && producerWorkLogs == NativeHistoryRead.UNREADABLE)) {
             producerWorkLogs = ordinaryWorkLogs
         }
-        return NativeRecoveryAudit.fromStatuses(statuses) to producerWorkLogs
+        return D370NativeInventory(
+            NativeRecoveryAudit.fromStatuses(statuses), producerWorkLogs, aliasWitnesses.toMap(),
+            digest(canonical(JSONObject(privateFingerprints))),
+        )
     }
 }
 /** Work DB community registration scan, shared by intake and the T2 decisive read.
@@ -251,13 +292,18 @@ private val neutralWorkNames=setOf("community-status-check-v3","community-diagno
 private val neutralWorkTags=setOf("community-task:community-status-check-v3","community-task:community-diagnostics-v1","com.fentanest.community_attestation.CommunityBackgroundWorker")
 private val neutralWorkClass="com.fentanest.community_attestation.CommunityBackgroundWorker"
 private val communityDiagnosticsNext=Regex("^community-diagnostics-next-v2:[0-9]+$")
-internal fun readWorkSnapshots(source: RecoveryReadStorage, roots: List<Root>): Boolean {
+internal fun readWorkSnapshots(
+    source: RecoveryReadStorage,
+    roots: List<Root>,
+    validated: (Root, RecoveryReadStorage.SqliteCopy) -> Unit = { _, _ -> },
+): Boolean {
     val seen = mutableSetOf<Any>()
     var present = false
     for (root in roots) {
         source.sqlite(root, "androidx.work.workdb", retryChanged = true) { copy ->
-            if (copy != null && seen.add(copy.identity)) {
-                if (readCommunityWorkDbTagsFiles(listOf(copy.file))) present = true
+            if (copy != null) {
+                if (seen.add(copy.identity) && readCommunityWorkDbTagsFiles(listOf(copy.file))) present = true
+                validated(root, copy)
             }
         }
     }
@@ -286,6 +332,13 @@ internal fun readCommunityWorkDbTagsFiles(files:List<File>):Boolean {
 
 internal data class NativeRecoveryAudit(val encoded:String) {
     fun json()=JSONObject(encoded)
+    fun withSourceRead(source: String, status: NativeHistoryRead): NativeRecoveryAudit {
+        val value = json()
+        val sources = value.getJSONObject("sources")
+        require(sources.has(source))
+        sources.put(source, status.wire)
+        return NativeRecoveryAudit(canonical(value))
+    }
     fun intake():JSONObject {
         val audit=json();val coverage=controlV2SourceEvidenceRules.getJSONObject("coverage")
         require(audit.keys().asSequence().toSet()==setOf("coverageRevision","catalogSha256","sources"))
@@ -303,6 +356,7 @@ internal data class NativeRecoveryAudit(val encoded:String) {
     }
     companion object {
         private val previousOwnerCatalogHashes = setOf(
+            "b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee",
             "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
             "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
         )

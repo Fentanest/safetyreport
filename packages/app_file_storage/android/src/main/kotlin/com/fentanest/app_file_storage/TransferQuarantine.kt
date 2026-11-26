@@ -54,6 +54,20 @@ object TransferQuarantine {
      * process death at that point. Null in production. */
     @Volatile internal var beginStepForTest: ((String) -> Unit)? = null
 
+    private var startupEngine: java.lang.ref.WeakReference<Any>? = null
+    private var startupObservation: StartupObservation? = null
+    private var releasedObservation: StartupObservation? = null
+
+    /** Private native proof of what the original process actually inspected. */
+    data class StartupObservation internal constructor(
+        val wire: String,
+        val sharedDbIdentity: String,
+    )
+
+    fun startupObservation(engine: Any): StartupObservation? = synchronized(lock) {
+        if (processFence || startupEngine?.get() !== engine) null else releasedObservation
+    }
+
     /** Process-wide (every engine of this process): the startup T2/T3 step has not finished normally. Set
      * fail-closed BEFORE T2 and cleared only after a completed (or no-op) decision. */
     @Volatile internal var processFence = false
@@ -168,7 +182,11 @@ object TransferQuarantine {
     internal fun incarnation(context: Context, dbRel: String = "databases/community.db"): JSONObject = communityRead(context, dbRel).incarnation
 
     /** One read of the copied community family: `sharedDbIncarnation` and the raw `creationReceipt` rows. */
-    internal data class CommunityRead(val incarnation: JSONObject, val receipt: JSONObject)
+    internal data class CommunityRead(
+        val incarnation: JSONObject,
+        val receipt: JSONObject,
+        val sharedDbIdentity: String? = null,
+    )
 
     /**
      * Both values come from ONE temporary copy and ONE connection. The original family (base, `-wal`, `-journal`)
@@ -222,7 +240,7 @@ object TransferQuarantine {
                 } catch (_: Exception) {
                     rows(TransferRead.UNREADABLE)
                 }
-                    CommunityRead(incarnation, raw)
+                    CommunityRead(incarnation, raw, copy.baseIdentity)
                 }
             }
         } catch (error: RecoverySourceFailure) {
@@ -278,7 +296,11 @@ object TransferQuarantine {
     }
 
     /** `transferEvidence` v3 (wire fixed in the F6 interface section). */
-    fun evidence(context: Context, sharedFiles: List<String>): JSONObject = synchronized(lock) {
+    fun evidence(context: Context, sharedFiles: List<String>): JSONObject = evidence(context, sharedFiles, null)
+
+    private fun evidence(context: Context, sharedFiles: List<String>, engine: Any?): JSONObject = synchronized(lock) {
+        val participates = engine != null && startupEngine?.get() === engine && processFence
+        if (participates) startupObservation = null
         val source = RecoveryReadStorage(context)
         val files = JSONObject()
         for (rel in sharedFiles) {
@@ -312,6 +334,12 @@ object TransferQuarantine {
             .put("quarantine", quarantine)
             .put("sharedDbIncarnation", community.incarnation)
             .put("creationReceipt", community.receipt)
+            .also { response ->
+                val identity = community.sharedDbIdentity
+                if (participates && identity != null) {
+                    startupObservation = StartupObservation(response.toString(), identity)
+                }
+            }
     }
 
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256").let { md ->
@@ -497,7 +525,7 @@ object TransferQuarantine {
         "transferManifestIncarnations" to emptySet(),
     )
 
-    fun call(context: Context, method: String, arguments: Any?): Any? {
+    fun call(context: Context, method: String, arguments: Any?, engine: Any? = null): Any? {
         val keys = argumentKeys[method] ?: throw IllegalArgumentException("transfer_method")
         val args: Map<*, *> = when (arguments) {
             null -> emptyMap<Any, Any>()
@@ -508,16 +536,35 @@ object TransferQuarantine {
         fun text(key: String) = args[key] as? String ?: throw ChannelArgumentsInvalid(method, key)
         fun texts(key: String) = (args[key] as? List<*>)?.map { it as? String ?: throw ChannelArgumentsInvalid(method, key) }
             ?: throw ChannelArgumentsInvalid(method, key)
+        if (method in setOf("transferQuarantineBegin", "transferQuarantineMove", "transferQuarantineRecordKeys", "transferQuarantineComplete")) {
+            synchronized(lock) {
+                startupObservation = null
+                releasedObservation = null
+            }
+        }
         return when (method) {
-            "transferEvidence" -> plain(evidence(context, texts("sharedFiles")))
+            "transferEvidence" -> plain(evidence(context, texts("sharedFiles"), engine))
             "transferQuarantineBegin" -> plain(begin(context, text("id"), text("route"), text("content"), texts("sharedFiles")))
             "transferQuarantineMove" -> { move(context, text("id")); null }
             "transferQuarantineRecordKeys" -> {
                 recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys")); null
             }
             "transferQuarantineComplete" -> { complete(context, text("id")); null }
-            "transferFenceCommunity" -> { processFence = true; null }
-            "transferReleaseCommunityFence" -> { processFence = false; null }
+            "transferFenceCommunity" -> synchronized(lock) {
+                processFence = true
+                startupEngine = engine?.let { java.lang.ref.WeakReference(it) }
+                startupObservation = null
+                releasedObservation = null
+                null
+            }
+            "transferReleaseCommunityFence" -> synchronized(lock) {
+                if (processFence && engine != null && startupEngine?.get() === engine) {
+                    releasedObservation = startupObservation
+                }
+                startupObservation = null
+                processFence = false
+                null
+            }
             "transferCommunityOpenAllowed" -> communityOpenAllowed(context)
             "transferManifestIncarnations" -> plain(manifestIncarnationWires(context))
             else -> throw IllegalArgumentException("transfer_method")

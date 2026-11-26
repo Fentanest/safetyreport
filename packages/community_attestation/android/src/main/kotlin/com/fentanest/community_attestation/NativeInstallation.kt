@@ -34,7 +34,7 @@ object NativeInstallation {
             if(probe.canonicalFile.name!="no_backup")return InstallationRead.Unreadable
         } catch(_:Exception) {return InstallationRead.Unreadable}
         if(!probe.exists())return InstallationRead.Absent
-        val root=try {context.noBackupFilesDir}catch(_:Exception){return InstallationRead.Unreadable}
+        val root=try {context.noBackupFilesDir.canonicalFile}catch(_:Exception){return InstallationRead.Unreadable}
         try { if(root.canonicalFile!=probe.canonicalFile)return InstallationRead.Unreadable }catch(_:Exception){return InstallationRead.Unreadable}
         val lock=File(root,"community_install.lock")
         if(!lock.exists()) {
@@ -92,7 +92,7 @@ object NativeInstallation {
         return inspectExisting(context)
     }
     @Synchronized fun id(context:Context):String {
-        val root=context.noBackupFilesDir
+        val root=context.noBackupFilesDir.canonicalFile
         NativeFileLocks.acquire(root,"community_install.lock").use {descriptor->
             val held=descriptor.stateProof()
             val file=NativeStorage.checkedState(context,File(root,"community_install.id").path,held)

@@ -1,3 +1,4 @@
+import 'dart:convert';
 // Common auth adapters. Product campaign/challenge scheduling is not installed.
 import 'dart:async';
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -12,6 +13,9 @@ import 'auth_control_sharing.dart';
 import 'bootstrap_first_bind.dart';
 import '../creation_activation_port.dart';
 import '../creation_identity_reader.dart';
+import '../campaign/control/d370_alias_evidence.dart';
+import '../campaign/control/legacy_adoption.dart';
+import '../../services/transfer_owner_facts.dart';
 import '../campaign/control/legacy_adoption_gateway.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
 import '../campaign/control/legacy_adoption_store.dart';
@@ -938,17 +942,60 @@ final class _OpenedStoreFirstBind implements BootstrapFirstBind {
     required Future<T> Function() verify,
   }) async {
     final store = await _store();
-    return ActivationFirstBind(
-      owner: FileCreationActivationPort(scopeRoot: store.creationScopeRoot),
-      identity: FileCreationIdentityReader(
-        logicalStore: store.path,
-        scopeRoot: store.creationScopeRoot,
-      ),
-    ).bind<T>(
-      capability: capability,
-      dbUuid: dbUuid,
-      nativeStatus: nativeStatus,
-      verify: verify,
+    final status = await nativeStatus();
+    Future<T> bindOriginal(Future<T> Function() checkedVerify) =>
+        ActivationFirstBind(
+          owner: FileCreationActivationPort(scopeRoot: store.creationScopeRoot),
+          identity: FileCreationIdentityReader(
+            logicalStore: store.path,
+            scopeRoot: store.creationScopeRoot,
+          ),
+        ).bind<T>(
+          capability: capability,
+          dbUuid: dbUuid,
+          nativeStatus: () async => status,
+          verify: checkedVerify,
+        );
+    if (status['boundDbUuid'] != null) return bindOriginal(verify);
+    final original = await creationRecordRead(
+      store.path,
+      scopeRoot: store.creationScopeRoot,
     );
+    final raw = original is CreationRecordPresent
+        ? original.record['intakeEvidence']
+        : null;
+    final fields = raw is String ? jsonDecode(raw) : null;
+    if (fields is! Map || fields['format'] != d370AliasIntakeFormat) {
+      return bindOriginal(verify);
+    }
+    final alias = decodeD370OwnerEnvelope(fields);
+    final input =
+        await (AuthControlWiring.legacyOwnerIntake ??
+                const OwnerLegacyIntakeReader())
+            .read(store.path);
+    final evidence = input.ownerEvidence;
+    if (evidence == null ||
+        input.sameAndroidOwner != true ||
+        evidence.digest != (alias['owner'] as Map)['digest'] ||
+        input.incarnation != dbUuid ||
+        alias['dbUuid'] != dbUuid) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
+    }
+    return evidence.protect(() async {
+      Future<void> recheck() async {
+        await evidence.verify();
+        final f6 = await const MainProcessTransferEvidence().read(store.path);
+        if (f6.judgment != LegacyTransferJudgment.notTransferred ||
+            f6.quarantine is QuarantineInProgress) {
+          throw const CreationActivationRefused('creation_binding_mismatch');
+        }
+      }
+
+      await recheck();
+      return bindOriginal(() async {
+        await recheck();
+        return verify();
+      });
+    });
   }
 }

@@ -11,6 +11,7 @@
 // absence, and the wire kind stays legacy_empty_exception_D228 for all three
 // routes; D244/D246 differ only in the OWNER record origin and kept D.
 import 'legacy_producer_inventory.dart';
+import 'd370_alias_evidence.dart';
 import 'legacy_owner_scope.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
@@ -188,6 +189,32 @@ final class LegacyAdoptionRejected extends LegacyAdoptionJudgment {
   const LegacyAdoptionRejected._(this.source, this.status);
   final String source;
   final RecoveryIntakeReadStatus status;
+}
+
+/// The alias evaluation is accepted only from the dedicated Android evidence
+/// type. Existing callers of judgeLegacyAdoption always use their own reads.
+LegacyAdoptionJudgment judgeD370AliasAdoption({
+  required NativeLegacyRow legacyRow,
+  required D370AliasEvidence evidence,
+  required NativeRecoveryIntake original,
+  required OwnerLegacyIntake owner,
+  required LegacyTransferEvidence transfer,
+}) {
+  if (owner.sameAndroidOwner != true ||
+      owner.ownerEvidence == null ||
+      controlV2Canonical(evidence.original.toWire()) !=
+          controlV2Canonical(original.toWire())) {
+    return const LegacyAdoptionRejected._(
+      'personalOwner',
+      RecoveryIntakeReadStatus.malformed,
+    );
+  }
+  return judgeLegacyAdoption(
+    legacyRow: legacyRow,
+    native: evidence.evaluation,
+    owner: owner,
+    transfer: transfer,
+  );
 }
 
 LegacyAdoptionJudgment judgeLegacyAdoption({

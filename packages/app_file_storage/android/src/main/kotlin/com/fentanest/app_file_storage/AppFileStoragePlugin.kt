@@ -85,11 +85,11 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         value
                     } else if (call.method.startsWith("transfer")) {
                         // optlink-4.9.1 F6 T2/T3: transferred-in evidence and the shared family quarantine.
-                        TransferQuarantine.call(app, call.method, call.arguments)
+                        TransferQuarantine.call(app, call.method, call.arguments, binding.binaryMessenger)
                     } else when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
                         "ensurePrivateDirectory" -> { PrivateFiles.ensureDirectory(app, call.argument<String>("path")!!); null }
-                        "holdExclusiveLock" -> PrivateFiles.holdExclusive(app, call.argument<String>("path")!!)
+                        "holdExclusiveLock" -> PrivateFiles.holdExclusive(app, call.argument<String>("path")!!, binding.binaryMessenger)
                         "verifyExclusiveLock" -> { PrivateFiles.verifyHold(call.argument<String>("id")!!); null }
                         "releaseExclusiveLock" -> { PrivateFiles.releaseHold(call.argument<String>("id")!!); null }
                         "createPrivateTemp" -> {

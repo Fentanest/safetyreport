@@ -41,6 +41,13 @@ internal fun canonical(v: Any?): String = when(v) {
     else -> invalid()
 }
 
+internal fun isD370NeverBoundControl(value: JSONObject): Boolean =
+    value.number("schemaVersion") in 1L..2L &&
+        value.text("resetState") == "Ready" &&
+        value.number("barrierGeneration") == 0L &&
+        listOf("boundDbUuid", "bootstrapVerified", "resetTargetUuid", "recoveryCandidate",
+            "recoveryApproval", "recoveryGatePhase", "activeDriver").none(value::has)
+
 /** Short control-only SQLite transactions. No community DB, engine or WM call here. */
 internal class CampaignLedger private constructor(
     internal val db: SQLiteDatabase,
@@ -242,6 +249,38 @@ internal class CampaignLedger private constructor(
         for(b in candidates)put("barrier",b.text("id"),b.put("state","Released").put("actualReleaseConfirmed",true))
         // Deliberately no writes to resetState, boundDbUuid or resetTargetUuid.
     }
+    internal var aliasFirstBinding: ((String, String, String) -> Unit)? = null
+
+    /** Read-only validation under the same owner/monitor as an ordinary bind.
+     * The caller supplies the actual attachment, never the Dart engine label. */
+    @Synchronized internal fun <T> whileD370NeverBound(
+        attachment: CampaignAttachment,
+        action: (JSONObject) -> T,
+    ): T {
+        checkOwner()
+        val c = control()
+        val bootstrap = c.optJSONObject("bootstrap") ?: throw ControlError("CompletionMismatch")
+        if (attachment.closed || attachment.admissionClosed || bootstrap.optString("engineId") != attachment.engineId ||
+            bootstrap.optString("rootId") != attachment.rootId || bootstrap.optString("producer") != "dartRoot" ||
+            !isD370NeverBoundControl(c) || c.text("health") != "Recovering" ||
+            v2.hasUncertainNativeControl()) throw ControlError("CompletionMismatch")
+        // beginBootstrap has been ACKed before the Dart store callback runs.
+        // The retained request_stream, producer and control.bootstrap rows are
+        // expected. Ongoing heads or receipts must finish their real ACK.
+        val activeTables = listOf("request_head", "pending_outcome", "operation_receipt", "participant",
+            "permit", "intent", "delivery", "barrier", "unit_retry", "evaluation_event")
+        if (activeTables.any { count(it) != 0L }) throw ControlError("CompletionMismatch")
+        for (producer in all("request_producer")) {
+            for (lane in listOf("work", "settle")) {
+                val state = producer.getJSONObject(lane)
+                if (state.has("current") || state.has("assignedSeq") || state.has("pendingCancel")) {
+                    throw ControlError("CompletionMismatch")
+                }
+            }
+        }
+        return action(c)
+    }
+
     @Synchronized internal fun recoveryLiveObservation() {
         checkOwner();val c=control()
         if(c.number("schemaVersion") !in 1L..2L || c.text("resetState") !in setOf("Ready","InProgress"))throw ControlError("Fault")
@@ -433,6 +472,7 @@ internal class CampaignLedger private constructor(
             originalRequest?.let {if(b.optString("consumerOwner")!=it.text("consumerOwner") || b.optString("producer")!=it.text("producer"))throw ControlError("IntentOwnerMismatch")}
             val dbUuid=a.text("dbUuid");UUID.fromString(dbUuid)
             if(c.text("resetState")!="Ready" && c.has("resetTargetUuid") && c.text("resetTargetUuid")!=dbUuid)throw ControlError("StorageWait")
+            if (!c.has("boundDbUuid")) aliasFirstBinding?.invoke(c.text("ledgerEpoch"), dbUuid, e)
             c.put("bootstrapVerified",obj("engineId" to e,"requestId" to a.text("requestId"),"capability" to a.text("capability"),"dbUuid" to dbUuid))
             c.put("boundDbUuid",dbUuid).put("resetState","Ready").put("health","Ready");c.remove("bootstrap");c.remove("resetTargetUuid");save(c)
             afterCommit {bootstrapGate.forget(b.text("id"));bootstrapWaiters.rowRemoved(b.text("id"))}

@@ -37,7 +37,18 @@ class ControlRecoveryNativeHostFixture {
         val repo=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"test/native/android_campaign_host/host-inputs.json").isFile}
         CampaignHostArtifact.requireCurrent(repo,File(requireNotNull(System.getProperty("recovery.host.artifact"))))
         val directory=File(requireNotNull(System.getProperty("recovery.host.root"))).also {it.mkdirs()}
-        val app=RuntimeEnvironment.getApplication();val context=object:ContextWrapper(app){override fun getApplicationContext():Context=this;override fun getNoBackupFilesDir()=directory}
+        var aliasLayout = false
+        val noBackup = File(directory, "no_backup")
+        val alias = File(directory, "os-spelling-no-backup")
+        val app=RuntimeEnvironment.getApplication()
+        val context=object:ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = if (aliasLayout) alias else directory
+            override fun getApplicationInfo() = if (!aliasLayout) super.getApplicationInfo()
+                else android.content.pm.ApplicationInfo(super.getApplicationInfo()).apply { dataDir = directory.path }
+            override fun getDatabasePath(name: String): File = if (aliasLayout) File(directory, "databases/$name")
+                else super.getDatabasePath(name)
+        }
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
         // Explicit host-only JCA store backed by a real public-JWK fixture file.
         // It emulates certificate retrieval, never Android hardware or a source verdict.
@@ -98,6 +109,44 @@ class ControlRecoveryNativeHostFixture {
                 val response=try {
                     require(!command.has("expect"));val op=if(command.optString("method").startsWith("worker."))command.text("method") else command.optString("op")
                     when(op) {
+                        "d370_alias_layout" -> {
+                            require(published() == null)
+                            check(current().storage == null)
+                            noBackup.mkdirs()
+                            File(directory, "databases").mkdirs()
+                            if (!java.nio.file.Files.isSymbolicLink(alias.toPath())) {
+                                java.nio.file.Files.createSymbolicLink(alias.toPath(), noBackup.toPath())
+                            }
+                            aliasLayout = true
+                            TransferDecisiveEvidence.install()
+                            obj("noBackup" to noBackup.path, "databases" to File(directory, "databases").path)
+                        }
+                        "d370_first_bind_check" -> {
+                            check(aliasLayout)
+                            val ledger = published() ?: throw ControlError("Fault")
+                            val epoch = ledger.v2Transaction { ledger.v2Read("control", "1")!!.text("ledgerEpoch") }
+                            val field = CampaignControl::class.java.getDeclaredField("owner").apply { isAccessible = true }
+                            val owner = field.get(null) as CampaignOwnerLock
+                            val io = ControlRecoveryIo(context, context.noBackupFilesDir) { owner.storageProof().check() }
+                            verifyD370FirstBind(context, io, epoch, command.text("dbUuid"), current().session.engineId) {
+                                current().messenger
+                            }
+                            obj("verified" to true)
+                        }
+                        "d370_installation" -> {
+                            check(aliasLayout)
+                            JSONObject(NativeInstallation.channelReply(NativeInstallation.ensureForAdoption(context)))
+                        }
+                        "d370_auth_acquire" -> {
+                            check(aliasLayout)
+                            obj("value" to SessionOperationFence.acquire(context.noBackupFilesDir,
+                                command.text("lease"), current().session.engineId))
+                        }
+                        "d370_auth_release" -> {
+                            check(aliasLayout)
+                            SessionOperationFence.release(context.noBackupFilesDir, command.text("lease"))
+                            obj("value" to null)
+                        }
                         "new_session"->{
                             val finished=sessions.values.filter {it.session.scopeClosed};for(old in finished){old.channel.detach();sessions.remove(old.session.sessionId)}
                             selected.set(create(command.text("kind"),command.optString("task").takeIf {it.isNotEmpty()}));snapshot()

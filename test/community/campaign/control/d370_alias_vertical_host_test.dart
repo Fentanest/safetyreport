@@ -1,0 +1,701 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:app_file_storage/app_file_storage.dart' show DatabaseStorage;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+import 'package:safetyreport/community/campaign/control/control_channel.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_store.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_activation_port.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../../../support/control_v2_native_process.dart';
+
+const _d = '37c8c2a0-2c09-47a2-8fcb-c6206ff02ed8';
+const _member = '12345';
+const _files = MethodChannel('com.fentanest.app_file_storage/files');
+
+class _GuardedBind implements BootstrapFirstBind {
+  const _GuardedBind(
+    this.owner,
+    this.identity,
+    this.scope,
+    this.path,
+    this.host,
+    this.alias,
+    this.onPhase,
+  );
+  final OwnerLegacyIntakeReader owner;
+  final CreationIdentityReader identity;
+  final String scope, path;
+  final ControlV2NativeProcess host;
+  final bool alias;
+  final void Function(_ActivationCut)? onPhase;
+  @override
+  Future<T> bind<T>({
+    required String capability,
+    required String dbUuid,
+    required Future<Map<String, Object?>> Function() nativeStatus,
+    required Future<T> Function() verify,
+  }) async {
+    final evidence = (await owner.read(path)).ownerEvidence!;
+    return evidence.protect(() async {
+      await evidence.verify();
+      return ActivationFirstBind(
+        owner: _CheckpointActivation(
+          FileCreationActivationPort(scopeRoot: scope),
+          onPhase,
+        ),
+        identity: identity,
+      ).bind(
+        capability: capability,
+        dbUuid: dbUuid,
+        nativeStatus: nativeStatus,
+        verify: () async {
+          if (alias) {
+            final wrong = await host.command({
+              'op': 'd370_first_bind_check',
+              'dbUuid': 'edb8922d-d6fd-43aa-a507-c3aeb7cc6907',
+            });
+            expect(wrong['code'], 'CompletionMismatch');
+          }
+          return verify();
+        },
+      );
+    });
+  }
+}
+
+enum _ActivationCut { activating, sqlActivated, activated }
+
+enum _NoticeCut { sourceVerified, pendingResolved }
+
+class _CheckpointActivation implements CreationActivationPort {
+  const _CheckpointActivation(this.inner, this.onPhase);
+  final CreationActivationPort inner;
+  final void Function(_ActivationCut)? onPhase;
+
+  @override
+  Future<OwnerCreationGuard> acquire({
+    required String logicalStore,
+    required String controlBootstrap,
+  }) async => _CheckpointGuard(
+    await inner.acquire(
+      logicalStore: logicalStore,
+      controlBootstrap: controlBootstrap,
+    ),
+    onPhase,
+  );
+}
+
+class _CheckpointGuard implements OwnerCreationGuard {
+  const _CheckpointGuard(this.inner, this.onPhase);
+  final OwnerCreationGuard inner;
+  final void Function(_ActivationCut)? onPhase;
+  @override
+  Future<CreationRecordObservation> observe() => inner.observe();
+
+  @override
+  Future<CreationRecordObservation> pinActivating(
+    CreationActivationBinding binding,
+  ) async {
+    final value = await inner.pinActivating(binding);
+    onPhase?.call(_ActivationCut.activating);
+    return value;
+  }
+
+  @override
+  Future<CreationRecordObservation> commitSqlActivated() async {
+    final value = await inner.commitSqlActivated();
+    onPhase?.call(_ActivationCut.sqlActivated);
+    return value;
+  }
+
+  @override
+  Future<CreationRecordObservation> persistExternalActivated() async {
+    final value = await inner.persistExternalActivated();
+    onPhase?.call(_ActivationCut.activated);
+    return value;
+  }
+
+  @override
+  Future<void> release() => inner.release();
+}
+
+Future<void> _seedWork(String path) async {
+  final db = await databaseFactoryFfi.openDatabase(path);
+  try {
+    await db.execute('PRAGMA user_version=24');
+    for (final name in [
+      'Dependency',
+      'WorkProgress',
+      'Preference',
+      'SystemIdInfo',
+    ]) {
+      await db.execute('CREATE TABLE $name (x TEXT)');
+    }
+    await db.execute(
+      'CREATE TABLE WorkSpec(id TEXT PRIMARY KEY, worker_class_name TEXT)',
+    );
+    await db.execute('CREATE TABLE WorkTag(tag TEXT, work_spec_id TEXT)');
+    await db.execute(
+      'CREATE TABLE WorkName(name TEXT PRIMARY KEY, work_spec_id TEXT)',
+    );
+    await db.execute(
+      'CREATE TABLE room_master_table(id INTEGER PRIMARY KEY, identity_hash TEXT)',
+    );
+    await db.execute(
+      "INSERT INTO room_master_table VALUES(42,'08b926448d86528e697981ddd30459f7')",
+    );
+    await db.execute(
+      "INSERT INTO WorkSpec VALUES('fixture','dev.fluttercommunity.workmanager.BackgroundWorker')",
+    );
+    await db.execute(
+      "INSERT INTO WorkName VALUES('community-upload-periodic','fixture')",
+    );
+  } finally {
+    await db.close();
+  }
+}
+
+List<int> _v1Pin() {
+  final coverage =
+      (ControlV2Contract.instance.schema['x-sourceEvidenceRules']
+              as Map)['coverage']
+          as Map;
+  final groups =
+      (coverage['nativeReplyAggregation'] as Map)['byReadKey'] as Map;
+  return utf8.encode(
+    jsonEncode({
+      'format': 1,
+      'legacyRow': null,
+      'audit': {
+        'coverageRevision': coverage['coverageRevision'],
+        'catalogSha256':
+            'b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee',
+        'sources': {
+          for (final key in groups.values.expand((values) => values as List))
+            key: {'native.shared_work', 'native.shared_worklogs'}.contains(key)
+                ? 'malformed'
+                : 'absent',
+        },
+      },
+    }),
+  );
+}
+
+enum _RecheckTamper {
+  personalFile,
+  sharedFile,
+  otherOwner,
+  revocation,
+  installation,
+  reset,
+  corruptWorkLogs,
+}
+
+Future<void> _replace(String path) async {
+  final copy = await File(path).copy('$path.fixture-replacement');
+  await copy.rename(path);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('get-first live', false, false, false, null, null, null, null),
+    ('observe-first held', true, false, false, null, null, null, null),
+    (
+      'lost seal reply and process death',
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null,
+    ),
+    ('new producer pin', false, false, true, null, null, null, null),
+    for (final phase in D370AliasCheckpoint.values)
+      (
+        'process death at ${phase.name}',
+        false,
+        false,
+        false,
+        phase,
+        null,
+        null,
+        null,
+      ),
+    for (final fault in _RecheckTamper.values)
+      (
+        'refuses restart after ${fault.name}',
+        false,
+        true,
+        false,
+        null,
+        fault,
+        null,
+        null,
+      ),
+    for (final step in _NoticeCut.values)
+      (
+        'process death after ${step.name}',
+        true,
+        false,
+        false,
+        null,
+        null,
+        step,
+        null,
+      ),
+    for (final step in _ActivationCut.values)
+      (
+        'process death at activation ${step.name}',
+        false,
+        false,
+        false,
+        null,
+        null,
+        null,
+        step,
+      ),
+  ]) {
+    test('$flow keeps the pin and D across a new process', () async {
+      final executable = Platform.environment['SR_CONTROL_RECOVERY_HOST']!;
+      var host = await ControlV2NativeProcess.start(executable);
+      addTearDown(() async {
+        DatabaseStorage.debugNativeBridge = false;
+        debugDefaultTargetPlatformOverride = null;
+        messenger.setMockMethodCallHandler(_files, null);
+        messenger.setMockMethodCallHandler(
+          AuthSessionWriterLatch.channel,
+          null,
+        );
+        MainProcessTransferEvidence.resetForTest();
+        await host.close();
+      });
+      final layout = await host.command({'op': 'd370_alias_layout'});
+      final noBackup = layout['noBackup'] as String;
+      final dir = layout['databases'] as String;
+      await databaseFactory.setDatabasesPath(dir);
+      final path = '$dir/community.db',
+          personalPath = '$dir/standalone_reports.db';
+      final scope = '$noBackup/creation-scope';
+      const oldInstall = 'a038b300-7dbb-4e58-9966-2c15cb8e29bb';
+      await File('$noBackup/community_install.id').writeAsString(oldInstall);
+      expect(await host.command({'op': 'd370_installation'}), {
+        'status': 'present',
+        'installId': oldInstall,
+      });
+      const attestation = MethodChannel(
+        'com.fentanest.mysafetyreport/attestation',
+      );
+      messenger.setMockMethodCallHandler(
+        attestation,
+        (_) => host.command({'op': 'd370_installation'}),
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(attestation, null));
+      await CommunityStore.open(path: path, scopeRoot: scope);
+      await CommunityStore.closeForTest(path);
+      final slotFile = await CreationScopeRecord.fileFor(
+        path,
+        scopeRoot: scope,
+      );
+      await slotFile.delete();
+      final shared = await databaseFactoryFfi.openDatabase(path);
+      await shared.delete(
+        'meta',
+        where: "key IN ('creation_receipt','db_incarnation')",
+      );
+      await shared.insert('meta', {'key': 'db_incarnation', 'value': _d});
+      await shared.insert('meta', {
+        'key': 'raw_backfill_unstick',
+        'value': '2026-10-22.1',
+      });
+      await shared.close();
+      final personal = await databaseFactoryFfi.openDatabase(personalPath);
+      await personal.execute(
+        'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+      );
+      await personal.insert('sync_meta', {
+        'key': LocalDbService.kakaoMemberMetaKey,
+        'value': _member,
+      });
+      await personal.close();
+      await Directory('$noBackup/work_logs').create();
+      await File('$noBackup/work_logs/state.json').writeAsString(
+        jsonEncode({
+          'format_version': 2,
+          'install_id': oldInstall,
+          'store_generation': controlV2NewNonce(),
+          'execution_high_water': 0,
+          'active': {},
+          'current': {},
+          'streams': {
+            controlV2NewNonce(): {
+              'owner': 'unbound',
+              'ack_seq': 0,
+              'last_seq': 2,
+              'gaps': [
+                {'from_seq': 1, 'to_seq': 2, 'reason': 'retention'},
+              ],
+            },
+          },
+        }),
+      );
+      await _seedWork('$noBackup/androidx.work.workdb');
+      final pin = File('$noBackup/native_origin_audit_v1.json');
+      var original = _v1Pin();
+      if (!fresh) await pin.writeAsBytes(original);
+      if (held) await File('$noBackup/campaign_control_v1.db').writeAsBytes([]);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: 'fixture_user',
+        DirectKakaoOwner.prefsMemberIdKey: _member,
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      await host.command({'op': 'storage_attach'});
+      messenger.setMockMethodCallHandler(_files, (call) async {
+        final r = await host.command({
+          'op': 'storage_call',
+          'method': call.method,
+          'args': call.arguments ?? <String, Object?>{},
+        });
+        if (r['storageError'] case final String code) {
+          throw PlatformException(code: code);
+        }
+        return r.containsKey('value') ? r['value'] : r;
+      });
+      messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, (
+        call,
+      ) async {
+        if (call.method == 'inspectExistingInstallation' ||
+            call.method == 'ensureInstallationForAdoption') {
+          return host.command({'op': 'd370_installation'});
+        }
+        final r = await host.command({
+          'op': call.method == 'authLockSessionAcquire'
+              ? 'd370_auth_acquire'
+              : 'd370_auth_release',
+          'lease': (call.arguments as Map)['lease_id'],
+        });
+        return r['value'];
+      });
+      DatabaseStorage.debugNativeBridge = true;
+      Future<void> startupF6() async {
+        final f6 = await TransferIntakeRunner(android: true).run();
+        expect(f6.failure, isNull);
+        expect(f6.decision, isA<NotTransferred>());
+        MainProcessTransferEvidence.record(f6);
+      }
+
+      await startupF6();
+      final base = host.directory.path;
+      final owner = OwnerLegacyIntakeReader(
+        personalDbPath: personalPath,
+        documentsDir: (await Directory('$base/docs').create()).path,
+        accountRecoveryRoot: await Directory('$base/exchange').create(),
+        authConfig: CommunityAuthConfig.validate(
+          url: 'https://fixture.example',
+          key: 'fixture',
+        ),
+      );
+      var store = await CommunityStore.open(path: path, scopeRoot: scope);
+      addTearDown(() => CommunityStore.closeForTest(path));
+      final identity = FileCreationIdentityReader(
+        logicalStore: path,
+        scopeRoot: scope,
+      );
+      OwnershipBroker.resetEngineForTest();
+      var lose = loseSeal;
+      var loseNotice = notice;
+      var activationOnce = activation;
+      var competingEngine = flow == 'get-first live';
+      CampaignControlClient newClient() =>
+          CampaignControlClient((method, args) async {
+            if (competingEngine && args['action'] == 'd370AliasSeal') {
+              competingEngine = false;
+              final snapshot = await host.command({'op': 'snapshot'});
+              final session = (snapshot['currentSession'] as Map)['sessionId'];
+              await host.command({'op': 'new_session', 'kind': 'engine'});
+              final lock = await host.command({
+                'op': 'd370_auth_acquire',
+                'lease': controlV2NewNonce(),
+              });
+              expect(lock['value'], isFalse);
+              final foreign = await host.invoke(method, args);
+              expect(foreign!['code'], 'CompletionMismatch');
+              expect(
+                await File(
+                  '$noBackup/native_d370_alias_transition_v1.json',
+                ).exists(),
+                isFalse,
+              );
+              await host.command({'op': 'use_session', 'sessionId': session});
+            }
+            if (lose && args['action'] == 'd370AliasSeal') {
+              lose = false;
+              host.dropReply = method;
+            }
+            if (loseNotice != null && args['action'] == loseNotice!.name) {
+              loseNotice = null;
+              host.dropReply = method;
+            }
+            return host.invoke(method, args);
+          }, newRequestId: controlV2NewNonce);
+      var client = newClient();
+      ObservedNativeLegacyIntake native() =>
+          ObservedNativeLegacyIntake(client.transport);
+      var cutOnce = cut;
+      final recorder = FileLegacyAdoptionRecorder(
+        scopeRoot: scope,
+        aliasCheckpointForTest: (phase) {
+          if (phase == cutOnce) {
+            cutOnce = null;
+            host.process.kill(ProcessSignal.sigkill);
+            throw StateError('host killed during alias publication');
+          }
+        },
+      );
+      const transfer = MainProcessTransferEvidence();
+      Future<void> restart() async {
+        final root = host.directory;
+        host.process.kill(ProcessSignal.sigkill);
+        await host.process.exitCode;
+        OwnershipBroker.resetEngineForTest();
+        host = await ControlV2NativeProcess.resume(executable, root);
+        await host.command({'op': 'd370_alias_layout'});
+        client = newClient();
+      }
+
+      if (held) {
+        final observed = await client.transport.observeRecovery();
+        expect(observed.phase.name, 'awaitingSource');
+        expect(
+          observed.nativeIntake!.reads['activationTrace']!.name,
+          'malformed',
+        );
+        await expectLater(
+          client.status(),
+          throwsA(
+            isA<ControlError>().having(
+              (error) => error.code,
+              'code',
+              'BootstrapRequired',
+            ),
+          ),
+        );
+        Future<void> approve() => approveHeldLegacyStore(
+          transport: client.transport,
+          logicalStore: path,
+          scopeRoot: scope,
+          identity: identity,
+          native: native(),
+          owner: owner,
+          transfer: transfer,
+          recorder: recorder,
+          newId: controlV2NewNonce,
+        );
+        if (notice == null) {
+          await approve();
+        } else {
+          await expectLater(approve(), throwsA(isA<StateError>()));
+          expect(loseNotice, isNull);
+          DatabaseStorage.debugNativeBridge = false;
+          await CommunityStore.closeForTest(path);
+          await restart();
+          await host.command({'op': 'storage_attach'});
+          DatabaseStorage.debugNativeBridge = true;
+          await startupF6();
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          if (notice == _NoticeCut.sourceVerified) {
+            final resumed = await client.transport.observeRecovery();
+            expect(resumed.phase.name, 'awaitingPending');
+            expect(resumed.recoveryId, observed.recoveryId);
+            expect(resumed.candidateEpoch, observed.candidateEpoch);
+            await approve();
+          }
+        }
+      }
+      Future<ControlBootstrapResult> bootstrap() async {
+        final status = await client.status();
+        return AuthControlBootstrap(
+          client: client,
+          newId: controlV2NewNonce,
+          firstBind: _GuardedBind(owner, identity, scope, path, host, !fresh, (
+            phase,
+          ) {
+            if (phase == activationOnce) {
+              activationOnce = null;
+              host.process.kill(ProcessSignal.sigkill);
+              throw StateError('host killed during alias activation');
+            }
+          }),
+          bootstrapDb: () async {
+            await adoptUnrecordedStore(
+              nativeStatus: status.data,
+              logicalStore: path,
+              identity: identity,
+              native: native(),
+              owner: owner,
+              transfer: transfer,
+              recorder: recorder,
+            );
+            return AuthControlWiring.ensureDbIncarnation(store);
+          },
+        ).run(endCapabilityOnFailure: true);
+      }
+
+      final transition = File('$noBackup/native_d370_alias_transition_v1.json');
+      String? sealedOperation;
+      if (loseSeal || cut != null || activation != null) {
+        if (loseSeal) {
+          expect((await bootstrap()).status, isNot(ControlBootstrapStatus.ran));
+          expect(await slotFile.exists(), isFalse);
+        } else {
+          try {
+            expect(
+              (await bootstrap()).status,
+              isNot(ControlBootstrapStatus.ran),
+            );
+          } on Exception {
+            // The socket may already have closed before cleanup can return.
+          }
+          expect(cutOnce, isNull);
+          expect(activationOnce, isNull);
+        }
+        sealedOperation =
+            (jsonDecode(await transition.readAsString()) as Map)['operationId']
+                as String;
+        DatabaseStorage.debugNativeBridge = false;
+        await CommunityStore.closeForTest(path);
+        if (tamper != null) {
+          switch (tamper) {
+            case _RecheckTamper.personalFile:
+              await _replace(personalPath);
+            case _RecheckTamper.sharedFile:
+              await _replace(path);
+            case _RecheckTamper.otherOwner:
+              final db = await databaseFactoryFfi.openDatabase(personalPath);
+              await db.update('sync_meta', {'value': '65432'});
+              await db.close();
+            case _RecheckTamper.revocation:
+              final db = await databaseFactoryFfi.openDatabase(path);
+              await db.insert('meta', {
+                'key': 'revoke_pending',
+                'value': '{"fixture":true}',
+              });
+              await db.close();
+            case _RecheckTamper.installation:
+              await File(
+                '$noBackup/community_install.id',
+              ).writeAsString(controlV2NewNonce());
+            case _RecheckTamper.corruptWorkLogs:
+              await File(
+                '$noBackup/work_logs/state.json',
+              ).writeAsString('invalid fixture bytes');
+            case _RecheckTamper.reset:
+              final db = await databaseFactoryFfi.openDatabase(
+                '$noBackup/campaign_control_v1.db',
+              );
+              final row = await db.query('control', where: "id='1'");
+              final value = jsonDecode(row.single['body'] as String) as Map;
+              value['resetState'] = 'InProgress';
+              value['resetTargetUuid'] = controlV2NewNonce();
+              await db.update('control', {
+                'body': jsonEncode(value),
+              }, where: "id='1'");
+              await db.close();
+          }
+        }
+        await restart();
+        await host.command({'op': 'storage_attach'});
+        DatabaseStorage.debugNativeBridge = true;
+        await startupF6();
+        store = await CommunityStore.open(path: path, scopeRoot: scope);
+      }
+      if (tamper != null) {
+        try {
+          expect((await bootstrap()).status, isNot(ControlBootstrapStatus.ran));
+        } on ControlError {
+          // A reset or invalid original can refuse before the store callback.
+        }
+        expect(await slotFile.exists(), isFalse);
+        expect(
+          (jsonDecode(await transition.readAsString()) as Map)['operationId'],
+          sealedOperation,
+        );
+        expect(await pin.readAsBytes(), original);
+        return;
+      }
+      final result = await bootstrap();
+      expect(result.status, ControlBootstrapStatus.ran, reason: result.reason);
+      if (fresh) {
+        original = await pin.readAsBytes();
+        final metadata = jsonDecode(utf8.decode(original)) as Map;
+        expect(metadata['format'], 2);
+        expect(
+          (metadata['producerEvidence'] as Map)['native.shared_worklogs'],
+          'present',
+        );
+        expect(await transition.exists(), isFalse);
+      }
+      final slot = CreationScopeRecord.decode(await slotFile.readAsString())!;
+      expect(slot['phase'], 'ACTIVATED');
+      expect(slot['dbUuid'], _d);
+      final envelope = jsonDecode(slot['intakeEvidence'] as String) as Map;
+      if (fresh) {
+        expect(envelope['format'], 'legacy-adoption-intake-v2');
+      } else {
+        expect(
+          decodeD370OwnerEnvelope(envelope)['operationId'],
+          slot['creationOperationId'],
+        );
+      }
+      if (sealedOperation != null) {
+        expect(slot['creationOperationId'], sealedOperation);
+      }
+      expect(await pin.readAsBytes(), original);
+      expect((await client.status()).data['boundDbUuid'], _d);
+      await CommunityStore.closeForTest(path);
+      await restart();
+      expect((await client.status()).data['boundDbUuid'], _d);
+      expect(await pin.readAsBytes(), original);
+      expect(
+        CreationScopeRecord.decode(
+          await slotFile.readAsString(),
+        )!['creationOperationId'],
+        slot['creationOperationId'],
+      );
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  }
+}

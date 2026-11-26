@@ -85,6 +85,15 @@ final class ControlV2NativeProcess {
     }
   }
 
+  /// Starts a new OS process over a test-owned family that survived a kill.
+  static Future<ControlV2NativeProcess> resume(
+    String executable,
+    Directory directory,
+  ) async => ControlV2NativeProcess._(
+    await Process.start(executable, [directory.path]),
+    directory,
+  );
+
   void _route(String line) {
     Object? response;
     try {

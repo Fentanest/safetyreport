@@ -242,7 +242,13 @@ class RecoveryReadStorage(private val context: Context) {
     }
 
     enum class Root { NO_BACKUP, FILES, DATABASES, DATA, FLUTTER }
-    class SqliteCopy internal constructor(val file: File, val identity: Any, val bytes: Long)
+    class SqliteCopy internal constructor(
+        val file: File,
+        val identity: Any,
+        val bytes: Long,
+        val baseIdentity: String,
+        val contentFingerprint: String,
+    )
 
     private val roots = StoragePaths.recoveryRoots(context)
     private val noBackup = roots.getValue(Root.NO_BACKUP)
@@ -331,12 +337,50 @@ class RecoveryReadStorage(private val context: Context) {
         if (requested.absoluteFile != reported && requested.absoluteFile != canonical) unsafe()
         return atFile<String?>(Root.DATABASES, name, null) { dir, leaf, stat ->
             dir.read(leaf, stat) {
-                when (val id = stat.identity) {
-                    is Pair<*, *> -> "${id.first}:${id.second}"
-                    else -> id.toString()
-                }
+                stat.identity.storageIdentity()
             }
         } ?: throw IOException("owner database missing")
+    }
+
+    /** Compare the historical OS spelling only after the role has been opened. */
+    fun historicalRootIsAlias(root: Root, databaseName: String = "community.db"): Boolean =
+        inDirectory(root, "", false, databaseName) {
+            when (root) {
+                Root.NO_BACKUP -> context.noBackupFilesDir.absoluteFile != noBackup
+                Root.FILES -> context.filesDir.absoluteFile != files
+                Root.DATABASES -> context.getDatabasePath(databaseName).absoluteFile.parentFile != File(data, "databases")
+                Root.DATA, Root.FLUTTER -> false
+            }
+        }
+
+    private fun Any.storageIdentity() = when (this) {
+        is Pair<*, *> -> "$first:$second"
+        else -> toString()
+    }
+
+    /** The two fixed OWNER database roles and the slot selected by their OS paths. */
+    fun sameOwnerDbIdentities(personalName: String): Pair<String, String> {
+        require(personalName in setOf("standalone_reports.db", "standalone_reports_demo.db"))
+        return ownerDbIdentity(context.getDatabasePath("community.db")) to
+            ownerDbIdentity(context.getDatabasePath(personalName))
+    }
+
+    fun requireD370OwnerLeases(personalName: String, engine: Any): Pair<String, String> {
+        require(personalName in setOf("standalone_reports.db", "standalone_reports_demo.db"))
+        val lock = PrivateFiles.requireOwnerSlotHold(context, File(data, "databases/community.db").path, engine)
+        val exchange = DatabaseBridge.requireOwnerExchange(File(data, "databases/$personalName"), engine)
+        return lock to exchange
+    }
+
+    fun controlBaseIdentity(): String? =
+        atFile(Root.NO_BACKUP, "campaign_control_v1.db", null) { dir, name, stat ->
+            dir.read(name, stat) { stat.identity.storageIdentity() }
+        }
+
+    fun sharedOwnerSlot(): Pair<String, ByteArray?> {
+        val path = File(data, "databases/community.db").path
+        val name = CreationScopeRecord.fileName(CreationScopeRecord.keyFor(path))
+        return path to bytes(Root.NO_BACKUP, "creation-scope/$name", 16384)
     }
 
     fun names(root: Root, directory: String = ""): List<String>? =
@@ -548,7 +592,15 @@ class RecoveryReadStorage(private val context: Context) {
                     if (suffix == "-shm" && a != null && b != null) !a.sameFile(b) || a.size != b.size
                     else a != b
                 }) changed()
-                SqliteCopy(File(temp, base), suffixes.map { before[it]?.identity }, primary.size)
+                SqliteCopy(
+                    File(temp, base), suffixes.map { before[it]?.identity }, primary.size,
+                    primary.identity.storageIdentity(),
+                    suffixes.joinToString("|") { part ->
+                        val stat = before[part]
+                        val hash = hashes.firstOrNull { it.first == part }?.second?.second?.joinToString("") { "%02x".format(it) }
+                        "$part:${stat?.identity?.storageIdentity()}:${stat?.size}:$hash"
+                    },
+                )
             }
             return read(copy)
         } catch (error: Throwable) {

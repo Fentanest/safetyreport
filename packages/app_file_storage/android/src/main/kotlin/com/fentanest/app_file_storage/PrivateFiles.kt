@@ -26,13 +26,13 @@ object PrivateFiles {
     /** The held path no longer names the locked file (deleted/replaced; dev/ino differ). */
     class HoldChanged : Exception("hold_changed")
 
-    private class Hold(val key: String, val file: File, val raf: RandomAccessFile, val lock: java.nio.channels.FileLock, val dev: Long, val ino: Long)
+    private class Hold(val key: String, val file: File, val raf: RandomAccessFile, val lock: java.nio.channels.FileLock, val dev: Long, val ino: Long, val engine: Any?)
     private val holds = ConcurrentHashMap<String, Hold>()
     private val heldPaths = ConcurrentHashMap.newKeySet<String>()
 
     /** OWNER creation guard lock (file-write boundary): exclusive, process-wide by canonical path (a POSIX lock alone
      * lets a second acquire in the same process succeed), non-blocking across processes. Returns the hold id. */
-    fun holdExclusive(context: Context, path: String): String {
+    fun holdExclusive(context: Context, path: String, engine: Any? = null): String {
         val file = path(context, path)
         val key = file.canonicalPath
         if (!heldPaths.add(key)) throw HoldBusy()
@@ -42,7 +42,7 @@ object PrivateFiles {
             val lock = raf.channel.tryLock() ?: throw HoldBusy()
             val stat = android.system.Os.fstat(raf.fd)
             val id = java.util.UUID.randomUUID().toString()
-            holds[id] = Hold(key, file, raf, lock, stat.st_dev, stat.st_ino)
+            holds[id] = Hold(key, file, raf, lock, stat.st_dev, stat.st_ino, engine)
             return id
         } catch (e: Throwable) {
             try { raf?.close() } catch (_: Exception) {}
@@ -62,6 +62,16 @@ object PrivateFiles {
         val hold = holds[id] ?: throw IllegalStateException("hold_released")
         val now = try { pathIdentity(hold.file) } catch (_: Exception) { throw HoldChanged() }
         if (now[0] != hold.dev || now[1] != hold.ino || !hold.lock.isValid) throw HoldChanged()
+    }
+
+    internal fun requireOwnerSlotHold(context: Context, target: String, engine: Any): String {
+        val root = CreationScopeRecord.root(context).canonicalFile
+        val file = CreationScopeRecord.fileFor(root, target).path + ".lock"
+        val id = holds.entries.singleOrNull { (_, held) -> held.key == file && held.engine === engine }?.key
+            ?: throw HoldChanged()
+        if (StoragePaths.isLink(File(file))) throw HoldChanged()
+        verifyHold(id)
+        return id
     }
 
     fun releaseHold(id: String) {

@@ -5,7 +5,8 @@ import org.json.JSONObject
 /** The original private source's declaration. Parsing it is NOT an independent source-read proof. */
 internal data class ControlRecoveryEvidence private constructor(val encoded:String) {
     fun json()=JSONObject(encoded)
-    val origin get()=RecoveryOrigin.entries.single {it.wire==json().text("kind")}
+    val isD370Alias get() = json().text("kind") == D370_ALIAS_KIND
+    val origin get()=if (isD370Alias) RecoveryOrigin.LEGACY_EXCEPTION else RecoveryOrigin.entries.single {it.wire==json().text("kind")}
     val phase get()=json().optString("phase").takeIf {it.isNotEmpty()}
     fun immutableIdentity():String=canonical(json().apply {remove("phase")})
     fun checkProgram(program:RecoveryProgram) {
@@ -38,6 +39,7 @@ internal data class ControlRecoveryEvidence private constructor(val encoded:Stri
         if(origin!=RecoveryOrigin.LEGACY_EXCEPTION)return
         val e=json();val record=obj("formatVersion" to 1,"recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"legacyIntakeId" to e.text("legacyIntakeId"),
             "adoptionOperationId" to e.text("adoptionOperationId"),"creationScopeId" to e.text("creationScopeId"),"dbUuid" to e.text("dbUuid"),"intakeReadSet" to e.getJSONObject("intakeReadSet"))
+        if (isD370Alias) record.put("receiptDigest", e.text("receiptDigest"))
         if(digest(canonical(record))!=e.text("intakeRecordSha256"))throw ControlError("CompletionMismatch")
     }
     companion object {

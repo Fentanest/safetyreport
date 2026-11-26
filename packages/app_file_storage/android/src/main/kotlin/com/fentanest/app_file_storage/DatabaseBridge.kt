@@ -58,6 +58,15 @@ internal object DatabaseBridge {
     /** Live-engine check for publication ownership (optlink-4.1 Q2). The owner
      * is the plugin channel identity, never a caller-supplied string. */
     @Synchronized fun isAttached(owner:String)=owner in attached
+    @Synchronized fun requireOwnerExchange(target: File, engine: Any): String {
+        val (id, entry) = held.entries.singleOrNull { (_, row) ->
+            row.path == target && bindings[row.owner] === engine &&
+                row.owner in attached && row.owner !in detaching && row.value is DatabaseCoordinator.Exchange
+        } ?: throw IllegalStateException("owner_exchange_changed")
+        (entry.value as DatabaseCoordinator.Exchange).checkFor(target)
+        return id
+    }
+
     /** A held-exchange token binds the publication to actual registry state:
      * it must name a live Exchange owned by [owner]. False refuses. */
     @Synchronized fun checkPublishExchange(owner:String,token:String):Boolean {

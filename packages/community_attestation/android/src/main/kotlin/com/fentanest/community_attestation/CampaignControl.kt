@@ -47,6 +47,12 @@ internal object CampaignControl {
             BootstrapIoGate.bindEngine(messenger,it.engineId)
         }
     }
+    private fun engineBinding(engine: String): Any? = synchronized(sessionBindings) {
+        sessionBindings.entries.singleOrNull { (_, session) ->
+            session.engineId == engine && !session.detached && !session.closing && !session.scopeClosed
+        }?.key
+    }
+
     internal fun releaseSession(messenger:BinaryMessenger,session:NativeCompletionSession)=synchronized(sessionBindings) {
         if(sessionBindings[messenger] === session && (session.scopeClosed || !session.rootWasEverAttached) && session.pendingCalls<=1)sessionBindings.remove(messenger)
     }
@@ -59,7 +65,7 @@ internal object CampaignControl {
     internal var afterOpenForTest:((SQLiteDatabase)->Unit)?=null
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     val runningWorkers=ConcurrentHashMap<String,Any>()
-    fun recover(context:Context,session:NativeCompletionSession,args:JSONObject):JSONObject {
+    fun recover(context:Context,session:NativeCompletionSession,args:JSONObject, engine: Any? = null):JSONObject {
         val request=ControlRecoveryRequest.parse(args)
         if(android.os.Build.VERSION.SDK_INT<28 || Application.getProcessName()!=context.applicationContext.packageName)throw ControlError("UnsupportedProcess")
         val coordinator=synchronized(this) {
@@ -70,7 +76,10 @@ internal object CampaignControl {
                 ControlRecoveryCoordinator(app,held){instance}.also {recovery=it}
             }
         }
-        return coordinator.call(session,request)
+        if (request.action in setOf(RecoveryAction.D370_PROPOSE, RecoveryAction.D370_SEAL)) {
+            return synchronized(this) { coordinator.call(session, request, engine) }
+        }
+        return coordinator.call(session,request,engine)
     }
     @Synchronized fun get(context:Context):CampaignLedger {
         beforeGetForTest?.invoke()
@@ -96,7 +105,8 @@ internal object CampaignControl {
         try {
             // Quarantine first: a disputed directory is refused before any probe or
             // pin write touches it (interrupted manifests stay byte-identical).
-            val controlFile=File(app.noBackupFilesDir,"campaign_control_v1.db")
+            val controlFile = try { recoveryIo.file("campaign_control_v1.db") }
+            catch (_: Exception) { throw ControlError("Fault") }
             val earlyQuarantine=NativeStorage.quarantineFiles(app,controlFile.path)
             if(earlyQuarantine.inspectBeforeOpen().status !in setOf("clean","clean_with_archive"))throw ControlError("Fault")
             if(!controlFile.exists() && listOf("-wal","-shm","-journal").any {File(controlFile.path+it).exists()})throw ControlError("Fault")
@@ -112,12 +122,13 @@ internal object CampaignControl {
             // Pre-open probe and capture. The pin is stored only after the open below,
             // once a possibly minted fingerprint is known (P1-2 (a)).
             val preProbe=ControlRecoveryProbe(recoveryIo).inspect()
-            val preAudit=if(preProbe.kind==RecoveryProbeKind.FAULT)null
-            else try {ControlRecoveryInventory(app,recoveryIo,preProbe).capture().also {it.intake()}}
+            val preCapture=if(preProbe.kind==RecoveryProbeKind.FAULT)null
+            else try {ControlRecoveryInventory(app,recoveryIo,preProbe).captureWithProducerReads().also {it.first.intake()}}
             catch(e:ControlError){throw e}
             catch(e:java.io.IOException){throw ControlError("Fault")}
             catch(e:android.database.SQLException){throw ControlError("Fault")}
             catch(e:java.sql.SQLException){throw ControlError("Fault")}
+            val preAudit = preCapture?.first
             val preFp=measuredFingerprintPresent(preProbe.controlMetadata)
             // A pending adoption/recovery plan routes to observe first instead of opening.
             val retained=try {ControlRecoveryJournal(recoveryIo).read()}catch(e:ControlError){throw e}catch(_:Exception){throw ControlError("Fault")}
@@ -128,7 +139,7 @@ internal object CampaignControl {
                 // a genuinely absent family is fresh genesis and opens normally.
                 if(preProbe.kind==RecoveryProbeKind.NEEDS_SOURCE && preProbe.inventory.any {it.present})holdRouting()
             }
-            val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
+            val file=controlFile
             var opened:SQLiteDatabase?=null
             fun openLedger():CampaignLedger {
                 check(lock.valid())
@@ -163,7 +174,7 @@ internal object CampaignControl {
                     fixed["native.control_valid_row"]=if(measuredVerdict=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT
                     NativeRecoveryAudit.fromStatuses(fixed)
                 }else preAudit
-                try {ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(finalAudit,measuredVerdict ?: preProbe.legacyRow))}
+                try {ControlRecoveryOriginAudit(recoveryIo).store(OriginAuditPin(finalAudit,measuredVerdict ?: preProbe.legacyRow,checkNotNull(preCapture).second))}
                 catch(e:PinWriteFailed) {
                     // TORN-WRITES: nothing reached the final name; a later call (or the next start) writes the pin
                     // again. Never a sticky Fault, never an in-place write.
@@ -174,6 +185,9 @@ internal object CampaignControl {
             if(measuredVerdict=="v275_never_bound" && !(retained?.origin==RecoveryOrigin.LEGACY_EXCEPTION && retained?.phase==RecoveryJournalPhase.APPROVED)) {
                 try {closeForTest?.invoke(opened!!) ?: opened!!.close()}catch(_:Exception){throw ControlError("Fault")}
                 holdRouting()
+            }
+            ledger.aliasFirstBinding = { epoch, d, engine ->
+                verifyD370FirstBind(app, recoveryIo, epoch, d, engine) { engineBinding(engine) }
             }
             instance=ledger
             // ENGINE-ORPHAN 3.2: storage binds community bootstrap leases to THIS ledger's capability gate.
@@ -259,7 +273,7 @@ internal class CampaignControlChannel(private val app:Context, private val messe
             try {
                 if(detached)throw ControlError("Foreign")
                 if(call.method=="recoverControl") {
-                    val value=CampaignControl.recover(app,completionSession,input)
+                    val value=CampaignControl.recover(app,completionSession,input,messenger)
                     main.post {result.success(codec(value))}
                     return@submit
                 }

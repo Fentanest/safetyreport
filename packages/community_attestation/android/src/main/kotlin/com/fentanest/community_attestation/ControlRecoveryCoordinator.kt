@@ -27,10 +27,21 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
     private var idle=false
     private var originalAudit:NativeRecoveryAudit?=null
     private val inspectedKeys=linkedMapOf<String,AttestationRuntime.ExistingSequence>()
-    @Synchronized fun call(session:NativeCompletionSession,request:ControlRecoveryRequest):JSONObject {
+    private val aliasTransition = D370AliasTransition(app, io)
+    private val aliasReceipts = D370AliasReceiptStore(io)
+
+    @Synchronized fun call(session:NativeCompletionSession,request:ControlRecoveryRequest, engine: Any? = null):JSONObject {
         if(session.closing || session.detached || session.scopeClosed)throw ControlError("CompletionUnavailable")
         return when(request.action) {
             RecoveryAction.OBSERVE->observe(session)
+            RecoveryAction.D370_PRODUCER -> {
+                val pin = originAudit.load()
+                obj("kind" to "d370ProducerIntake", "nativeIntake" to pin?.producerIntake())
+            }
+            RecoveryAction.D370_PROPOSE, RecoveryAction.D370_SEAL -> {
+                val bridge = engine ?: throw ControlError("CompletionMismatch")
+                aliasCall(session, bridge, request)
+            }
             RecoveryAction.INSPECT_SEQUENCE->{
                 val b=binding ?: throw ControlError("CompletionUnavailable")
                 b.checkInspection(session,request.payload);owner.storageProof().check()
@@ -49,6 +60,80 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
             }
         }
     }
+    private fun aliasCall(session: NativeCompletionSession, engine: Any, request: ControlRecoveryRequest): JSONObject {
+        owner.storageProof().check()
+        fun invoke(anchor: D370LedgerAnchor, read: () -> D370NativeInventory): JSONObject {
+            val value = if (request.action == RecoveryAction.D370_PROPOSE) {
+                aliasTransition.propose(session, engine, request.payload.text("personalRole"), anchor, read)
+            } else aliasTransition.seal(session, engine, request.payload, anchor, read)
+            check(controlV2Matches(controlV2Schemas.getJSONObject("d370AliasReply"), value))
+            return value
+        }
+        val live = published()
+        if (live != null) {
+            val attached = session.root ?: throw ControlError("CompletionMismatch")
+            if (session.boundLedger !== live) throw ControlError("CompletionMismatch")
+            return live.whileD370NeverBound(attached) { row ->
+                val identity = com.fentanest.app_file_storage.RecoveryReadStorage(app).controlBaseIdentity()
+                    ?: throw ControlError("CompletionMismatch")
+                val epoch = row.text("ledgerEpoch").also(::requireRecoveryUuid)
+                val anchor = D370LedgerAnchor.Live(epoch, digest("d370-control:$identity"))
+                invoke(anchor) {
+                    val probe = RecoveryProbeResult(RecoveryProbeKind.HEALTHY, emptyList(),
+                        RecoveryContinuity(row.number("schemaVersion"), epoch, null, "Ready", null),
+                        RecoveryReason.NONE, controlMetadata = canonical(row), priorRowsStatus = "absent",
+                        legacyRow = originAudit.load()?.legacyRow)
+                    ControlRecoveryInventory(app, io, probe).captureForD370(ignoreOwnJournal = false)
+                }
+            }
+        }
+
+        val retained = plan ?: throw ControlError("CompletionMismatch")
+        val active = binding ?: throw ControlError("CompletionMismatch")
+        if (active.session !== session) throw ControlError("CompletionMismatch")
+        val before = ControlRecoveryProbe(io).inspect()
+        verifyD370HeldOriginal(retained, before)
+        return invoke(d370HeldAnchor(retained)) {
+            val read = ControlRecoveryInventory(app, io, before).captureForD370(ignoreOwnJournal = true)
+            if (io.inventory() != retained.inventory) throw ControlError("CompletionMismatch")
+            read
+        }
+    }
+
+    private fun verifyD370Approval(session: NativeCompletionSession, evidence: ControlRecoveryEvidence, plan: RecoveryPlan) {
+        SessionOperationFence.requireEngineHold(app.noBackupFilesDir, session.engineId)
+        val receipt = aliasReceipts.load() ?: throw ControlError("CompletionMismatch")
+        val pinBytes = io.readNativeRecoveryMetadata(ORIGIN_PIN) ?: throw ControlError("CompletionMismatch")
+        val pin = OriginAuditPin.parse(ControlRecoveryJson.objectFrom(pinBytes))
+        receipt.assertOriginal(pinBytes, pin)
+        val value = evidence.json()
+        if (receipt.anchor != d370HeldAnchor(plan) || receipt.digest != value.text("receiptDigest") ||
+            receipt.operationId != value.text("legacyIntakeId") ||
+            receipt.operationId != value.text("adoptionOperationId") ||
+            receipt.installationId != value.text("creationScopeId") ||
+            receipt.dbUuid != value.text("dbUuid") ||
+            canonical(receipt.json().getJSONObject("intake").getJSONObject("readSet")) !=
+                canonical(value.getJSONObject("intakeReadSet"))) throw ControlError("CompletionMismatch")
+        val slot = receipt.requireOwnerSlot(app, "PUBLISHED", pin)
+        receipt.requirePreparedSql(app, slot)
+    }
+
+    private fun checkNativeSource(session: NativeCompletionSession, evidence: ControlRecoveryEvidence, plan: RecoveryPlan) {
+        if (evidence.isD370Alias) {
+            verifyD370Approval(session, evidence, plan)
+            return
+        }
+        val original = originalAudit?.intake() ?: throw ControlError("CompletionPending")
+        val pin = originAudit.load()
+        if (pin != null && pin.audit == originalAudit && evidence.json().getJSONObject("intakeReadSet").number("version") == 2L) {
+            pin.producerIntake()?.let { producer ->
+                evidence.checkOriginalNativeIntake(producer)
+                return
+            }
+        }
+        evidence.checkOriginalNativeIntake(original)
+    }
+
     private fun reply(session:NativeCompletionSession):JSONObject {
         failure?.let {return ControlRecoveryReply.fault(session,it).json()}
         if(idle)return ControlRecoveryReply.idle(session).copy(nativeIntake=originalAudit?.intake()).json()
@@ -65,7 +150,16 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
     private fun observe(session:NativeCompletionSession):JSONObject {
         owner.storageProof().check()
         if(failure!=null)return reply(session)
-        if(binding!=null || idle)return reply(session)
+        if (binding != null || idle) {
+            val previous = binding?.session
+            val retained = plan
+            if (previous != null && previous !== session && (previous.detached || previous.scopeClosed) &&
+                retained != null && retained.phase in setOf(RecoveryJournalPhase.PLANNED, RecoveryJournalPhase.AWAITING_PENDING) &&
+                session.kind == "engine" && aliasReceipts.load()?.anchor == d370HeldAnchor(retained)) {
+                binding = ControlRecoveryBinding(session, retained.recoveryId, retained.candidateEpoch)
+            }
+            return reply(session)
+        }
         // K: pin the original intake first (first open/probe wins, never recomputed).
         // No pin for a mint-pending row (schema-1 continuity without the measured
         // fingerprint): the first current-native open still has to write it in the
@@ -82,9 +176,10 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
             else {
                 val probe=ControlRecoveryProbe(io).inspect()
                 freshProbe=probe
-                val audit=ControlRecoveryInventory(app,io,probe).capture().also {it.intake()}
+                val (audit, producerWorkLogs) = ControlRecoveryInventory(app,io,probe).captureWithProducerReads()
+                audit.intake()
                 pin=if(mintPending(probe))null
-                else originAudit.store(OriginAuditPin(audit,probe.legacyRow))
+                else originAudit.store(OriginAuditPin(audit,probe.legacyRow,producerWorkLogs))
                 originalAudit=pin?.audit ?: audit
             }
         }
@@ -191,7 +286,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         if(plan.phase!=RecoveryJournalPhase.PLANNED && plan.phase!=RecoveryJournalPhase.AWAITING_PENDING)throw ControlError("CompletionMismatch")
         evidence.checkProgram(program)
         evidence.checkIntakeRecord(plan.recoveryId,plan.candidateEpoch)
-        evidence.checkOriginalNativeIntake(originalAudit?.intake() ?: throw ControlError("CompletionPending"))
+        checkNativeSource(session, evidence, plan)
         val identity=evidence.immutableIdentity()
         plan.legacyEvidence?.let {
             if(ControlRecoveryEvidence.parse(JSONObject(it)).immutableIdentity()!=identity)throw ControlError("CompletionMismatch")
@@ -219,7 +314,7 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         evidence.checkFinal()
         evidence.checkProgram(program)
         evidence.checkIntakeRecord(plan.recoveryId,plan.candidateEpoch)
-        evidence.checkOriginalNativeIntake(originalAudit?.intake() ?: throw ControlError("CompletionPending"))
+        checkNativeSource(session, evidence, plan)
         // K2 scope ends at the immutable-identity gate below; ControlRecoveryEvidenceTest
         // pins the replay and initial-record rules, and the crash-reentry tests below pin
         // the journal/lineage transitions. Current-transition validation beyond the native

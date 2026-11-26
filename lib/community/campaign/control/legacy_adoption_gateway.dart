@@ -11,6 +11,8 @@
 // (native intake: Kotlin via recoverControl observe; OWNER intake and recorder: OWNER; transfer evidence: F6).
 import 'dart:io';
 
+import 'package:app_file_storage/app_file_storage.dart' show DatabaseStorage;
+
 import '../../auth/bootstrap_first_bind.dart';
 import '../../creation_scope_record.dart';
 import 'control_recovery_types.dart';
@@ -59,6 +61,19 @@ abstract interface class GuardedLegacyPublication {
     required String logicalStore,
     required OwnerLegacyIntakeSource owner,
     required LegacyTransferEvidenceSource transfer,
+  });
+}
+
+abstract interface class GuardedD370AliasPublication {
+  Future<bool> hasPendingD370Alias(String logicalStore);
+
+  Future<String> recordD370Alias({
+    required String logicalStore,
+    required NativeLegacyRow legacyRow,
+    required NativeRecoveryIntake original,
+    required OwnerLegacyIntake owner,
+    required LegacyTransferEvidence transfer,
+    required ControlV2Transport transport,
   });
 }
 
@@ -143,12 +158,43 @@ Future<String> adoptLegacyStore({
           recheck: () => transfer.read(logicalStore),
         );
   final nativeIntake = await native.read();
+  final observedSource = native is ObservedNativeLegacyIntake ? native : null;
+  final guarded = recorder is GuardedD370AliasPublication
+      ? recorder as GuardedD370AliasPublication
+      : null;
+  final activeOwner =
+      (!Platform.isIOS && DatabaseStorage.platform.coordinated) &&
+      ownerIntake.sameAndroidOwner == true &&
+      ownerIntake.ownerEvidence != null;
+  final producer = activeOwner
+      ? await observedSource?._transport.readPinnedD370ProducerIntake()
+      : null;
+  final effective = producer ?? nativeIntake;
   final judgment = judgeLegacyAdoption(
     legacyRow: legacyRow,
-    native: nativeIntake,
+    native: effective,
     owner: ownerIntake,
     transfer: transferEvidence,
   );
+  if (observedSource != null &&
+      guarded != null &&
+      activeOwner &&
+      transferEvidence.judgment == LegacyTransferJudgment.notTransferred &&
+      transferEvidence.quarantine is! QuarantineInProgress &&
+      (await guarded.hasPendingD370Alias(logicalStore) ||
+          (producer == null &&
+              judgment is LegacyAdoptionRejected &&
+              judgment.source == 'activationTrace' &&
+              judgment.status == RecoveryIntakeReadStatus.malformed))) {
+    return guarded.recordD370Alias(
+      logicalStore: logicalStore,
+      legacyRow: legacyRow,
+      original: nativeIntake,
+      owner: ownerIntake,
+      transfer: transferEvidence,
+      transport: observedSource._transport,
+    );
+  }
   if (judgment is! LegacyAdoptionAccepted) {
     throw CreationActivationRefused(legacyAdoptionRefusalReason(judgment));
   }
@@ -156,7 +202,7 @@ Future<String> adoptLegacyStore({
     logicalStore: logicalStore,
     accepted: judgment,
     legacyRow: legacyRow,
-    native: nativeIntake,
+    native: effective,
     owner: ownerIntake,
     transfer: transferEvidence,
   );
@@ -249,6 +295,15 @@ Future<void> approveLegacyAdoption({
   }
 }
 
+Future<bool> _hasPendingD370Alias(
+  LegacyAdoptionRecorder recorder,
+  String logicalStore,
+) async =>
+    recorder is GuardedD370AliasPublication &&
+    await (recorder as GuardedD370AliasPublication).hasPendingD370Alias(
+      logicalStore,
+    );
+
 /// An interrupted adoption: the record slot exists but its SQL receipt is not committed yet. The recorder
 /// resumes that same slot; a committed adoption is never re-judged (its own writes would change the readings).
 bool _adoptionPending(CreationIdentityRead current) =>
@@ -276,7 +331,10 @@ Future<void> adoptUnrecordedStore({
   if (nativeStatus['boundDbUuid'] == null) {
     await _finishGuardedPublication(recorder, logicalStore, owner, transfer);
   }
-  if (!_adoptionPending(await identity.readCurrent())) return;
+  if (!_adoptionPending(await identity.readCurrent()) &&
+      !await _hasPendingD370Alias(recorder, logicalStore)) {
+    return;
+  }
   await adoptLegacyStore(
     opening: NativeLedgerOpened(nativeStatus),
     logicalStore: logicalStore,
@@ -311,7 +369,8 @@ Future<void> approveHeldLegacyStore({
   }
   await _finishGuardedPublication(recorder, logicalStore, owner, transfer);
   final current = await identity.readCurrent();
-  if (_adoptionPending(current)) {
+  if (_adoptionPending(current) ||
+      await _hasPendingD370Alias(recorder, logicalStore)) {
     await adoptLegacyStore(
       opening: NativeAdoptionRequired(observation),
       logicalStore: logicalStore,
@@ -325,13 +384,35 @@ Future<void> approveHeldLegacyStore({
   } else if (current is CreationIdentityUnreadable) {
     throw const CreationActivationRefused('creation_unreadable');
   }
-  await approveLegacyAdoption(
+  final source = await readLegacyRecoverySource(
+    logicalStore: logicalStore,
+    scopeRoot: scopeRoot,
+    sourceRevision: newId(),
+  );
+  Future<void> approve() => approveLegacyAdoption(
     transport: transport,
     observation: observation,
-    source: await readLegacyRecoverySource(
-      logicalStore: logicalStore,
-      scopeRoot: scopeRoot,
-      sourceRevision: newId(),
-    ),
+    source: source,
   );
+  if (source.aliasOwnerDigest case final digest?) {
+    final current = await owner.read(logicalStore);
+    final evidence = current.ownerEvidence;
+    if (evidence == null ||
+        current.sameAndroidOwner != true ||
+        evidence.digest != digest ||
+        current.incarnation != source.dbUuid) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
+    }
+    await evidence.protect(() async {
+      await evidence.verify();
+      final f6 = await transfer.read(logicalStore);
+      if (f6.judgment != LegacyTransferJudgment.notTransferred ||
+          f6.quarantine is QuarantineInProgress) {
+        throw const CreationActivationRefused('creation_binding_mismatch');
+      }
+      await approve();
+    });
+  } else {
+    await approve();
+  }
 }

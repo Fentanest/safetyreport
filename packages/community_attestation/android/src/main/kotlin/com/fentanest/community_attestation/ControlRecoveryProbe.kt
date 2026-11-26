@@ -5,7 +5,7 @@ import com.fentanest.app_file_storage.RecoveryFileIo
 import java.io.File
 
 internal enum class RecoveryProbeKind{HEALTHY,CONTROL_ONLY,NEEDS_SOURCE,FAULT}
-internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable",val legacyRow:String?=null)
+internal data class RecoveryProbeResult(val kind:RecoveryProbeKind,val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val reason:RecoveryReason,val emptyShape:String?=null,val controlMetadata:String?=null,val priorRowsStatus:String="unreadable",val legacyRow:String?=null,val d370IdleHistory:Boolean=false)
 /** Read a coherent work copy, never checkpoint/migrate/open the original family. No source approval. */
 internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
     internal var closeForTest:((SQLiteDatabase)->Unit)?=null
@@ -40,10 +40,17 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             val facts=RecoveryContinuity(control.number("schemaVersion"),control.text("ledgerEpoch"),optionalUuid("boundDbUuid"),control.text("resetState"),optionalUuid("resetTargetUuid"))
             var auxiliaryInvalid=false
             var priorRows="absent"
+            var retiredHistory = true
             db.rawQuery("PRAGMA quick_check",null).use {c ->if(!c.moveToFirst())auxiliaryInvalid=true else do {if(c.getString(0)!="ok")auxiliaryInvalid=true}while(c.moveToNext())}
             for(table in CampaignLedger.tables.filter {it!="control" && it in tables}) {
                 try {
-                    db.rawQuery("SELECT body FROM $table",null).use {c ->while(c.moveToNext()){if(priorRows=="absent")priorRows="present";CampaignLedger.validateStoredRecord(table,ControlRecoveryJson.objectFrom(c.getString(0).toByteArray(Charsets.UTF_8)))}}
+                    db.rawQuery("SELECT body FROM $table",null).use { c ->
+                        while (c.moveToNext()) {
+                            if (priorRows == "absent") priorRows = "present"
+                            val row = CampaignLedger.validateStoredRecord(table, ControlRecoveryJson.objectFrom(c.getString(0).toByteArray(Charsets.UTF_8)))
+                            if (!isRetiredD370History(table, row)) retiredHistory = false
+                        }
+                    }
                 }catch(_:Exception){auxiliaryInvalid=true;priorRows="malformed"}
             }
             io.step("probe_after_read")
@@ -54,7 +61,7 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             // never-bound. Business counts are NOT read here; the fingerprint
             // recorded them immutably at first open.
             val verdict=try {legacyRowStatus(control)}catch(_:Exception){null}
-            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows,verdict)
+            return RecoveryProbeResult(if(auxiliaryInvalid)RecoveryProbeKind.CONTROL_ONLY else RecoveryProbeKind.HEALTHY,before,facts,RecoveryReason.NONE,null,canonical(control),priorRows,verdict,retiredHistory && !auxiliaryInvalid)
         }catch(_:Exception) {
             return RecoveryProbeResult(RecoveryProbeKind.FAULT,before,null,RecoveryReason.UNKNOWN_METADATA)
         }finally {
@@ -67,6 +74,17 @@ internal class ControlRecoveryProbe(private val io:ControlRecoveryIo) {
             }
         }
     }
+    private fun isRetiredD370History(table: String, row: org.json.JSONObject): Boolean = when (table) {
+        "request_stream" -> row.opt("nonBootstrapUse") != true && row.opt("retiredUnknownLatch") != true
+        "request_producer" -> listOf("work", "settle").all { lane ->
+            val state = row.optJSONObject(lane) ?: return@all false
+            !state.has("current") && !state.has("assignedSeq") && !state.has("pendingCancel") &&
+                (state.opt("issued") as? Number)?.toLong() == (state.opt("retired") as? Number)?.toLong() &&
+                state.opt("issued") is Number
+        }
+        else -> false
+    }
+
     private fun emptyOrFault(db:SQLiteDatabase,tables:Set<String>,before:List<RecoveryFamilyPart>,shape:String):RecoveryProbeResult {
         if(tables.any {it!="android_metadata" && it !in CampaignLedger.tables})return RecoveryProbeResult(RecoveryProbeKind.FAULT,before,null,RecoveryReason.UNSUPPORTED_SCHEMA)
         for(table in tables) {

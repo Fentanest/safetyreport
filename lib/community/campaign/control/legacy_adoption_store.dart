@@ -39,12 +39,15 @@ import '../../creation_activation_port.dart' show creationScopeLockFile;
 import 'control_recovery_types.dart'
     show NativeRecoveryIntake, RecoveryIntakeReadStatus;
 import 'control_v2_codec.dart';
+import 'control_v2_transport.dart';
+import 'd370_alias_evidence.dart';
 import 'creation_activation.dart';
 import 'legacy_adoption.dart';
 import 'legacy_adoption_gateway.dart'
     show
         LegacyAdoptionRecorder,
         GuardedLegacyPublication,
+        GuardedD370AliasPublication,
         OwnerLegacyIntakeSource,
         LegacyTransferEvidenceSource;
 import 'legacy_owner_scope.dart';
@@ -119,45 +122,58 @@ String legacyAdoptionIntakeCanonical({
 
 // An interrupted 2.7.6 adoption must match the same reads under its exact
 // previous catalog. Only the catalog field differs in this comparison.
-String _previousCatalogIntakeDigest(String intake) {
+bool _matchesPreviousCatalog(String? recorded, String intake) {
   final evidence = jsonDecode(intake) as Map<String, Object?>;
-  evidence['ownerCatalogSha256'] =
-      'a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1';
-  return sha256.convert(utf8.encode(controlV2Canonical(evidence))).toString();
+  for (final hash in const [
+    'a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1',
+    'b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee',
+  ]) {
+    evidence['ownerCatalogSha256'] = hash;
+    if (sha256.convert(utf8.encode(controlV2Canonical(evidence))).toString() == recorded) {
+      return true;
+    }
+  }
+  return false;
 }
 
-/// [legacyAdoptionIntakeCanonical]의 sha256(소문자 hex 64자).
 String legacyAdoptionIntakeDigest({
   required NativeLegacyRow legacyRow,
   required NativeRecoveryIntake native,
   required OwnerLegacyIntake owner,
   required LegacyTransferEvidence transfer,
   required Map<String, Object?> readSet,
-}) =>
-    sha256
-        .convert(
-          utf8.encode(
-            legacyAdoptionIntakeCanonical(
-              legacyRow: legacyRow,
-              native: native,
-              owner: owner,
-              transfer: transfer,
-              readSet: readSet,
-            ),
-          ),
-        )
-        .toString();
+}) => sha256
+    .convert(
+      utf8.encode(
+        legacyAdoptionIntakeCanonical(
+          legacyRow: legacyRow,
+          native: native,
+          owner: owner,
+          transfer: transfer,
+          readSet: readSet,
+        ),
+      ),
+    )
+    .toString();
+
+enum D370AliasCheckpoint { prepared, sqlCommitted, sqlPrepared, published }
 
 /// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
 final class FileLegacyAdoptionRecorder
-    implements LegacyAdoptionRecorder, GuardedLegacyPublication {
+    implements
+        LegacyAdoptionRecorder,
+        GuardedLegacyPublication,
+        GuardedD370AliasPublication {
   const FileLegacyAdoptionRecorder({
     this.scopeRoot,
     this.installPort,
     this.ensureInstallPort,
+    this.aliasCheckpointForTest,
   });
 
   /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+  final void Function(D370AliasCheckpoint)? aliasCheckpointForTest;
+
   final String? scopeRoot;
 
   /// 설치 ID strict 판독기(재개 대조). 기본은 네이티브 port.
@@ -270,6 +286,9 @@ final class FileLegacyAdoptionRecorder
           }
         }
         if (existing != null) {
+          if (existing.aliasReceiptDigest != null) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
           final oldDigest = existing.ownerDigest;
           if ((oldDigest != null &&
                   evidence?.matchesStored(
@@ -318,6 +337,169 @@ final class FileLegacyAdoptionRecorder
     }
   }
 
+  @override
+  Future<bool> hasPendingD370Alias(String logicalStore) async {
+    final canonical = await CreationScopeRecord.canonicalize(logicalStore);
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    final slot = await _readSlot(file, canonical);
+    return slot?.aliasReceiptDigest != null &&
+        const {'PREPARED', 'SQL_PREPARED'}.contains(slot?.phase);
+  }
+
+  @override
+  Future<String> recordD370Alias({
+    required String logicalStore,
+    required NativeLegacyRow legacyRow,
+    required NativeRecoveryIntake original,
+    required OwnerLegacyIntake owner,
+    required LegacyTransferEvidence transfer,
+    required ControlV2Transport transport,
+  }) async {
+    final evidence = owner.ownerEvidence;
+    final personalRole = evidence?.personalRole;
+    if (evidence == null ||
+        owner.sameAndroidOwner != true ||
+        personalRole == null) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
+    }
+    final canonical = await CreationScopeRecord.canonicalizeOwnerDb(
+      logicalStore,
+    );
+    final file = await CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: scopeRoot,
+    );
+    await PrivateFiles.ensureDirectory(file.parent);
+    final hold = await PrivateFiles.holdExclusiveLock(
+      creationScopeLockFile(file),
+    );
+    try {
+      return await evidence.protect(
+        () => _holdSharedFile(canonical, () async {
+          await _verifyHold(hold);
+          await evidence.verify();
+          final currentTransfer = await transfer.recheck?.call() ?? transfer;
+          final slot = await _readSlot(file, canonical);
+          if (slot != null && slot.aliasReceiptDigest == null) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          if (slot == null) await _checkFreshStore(canonical);
+          final install = await _installForAdoption();
+          final native = await transport.proposeD370Alias(personalRole);
+          if (native is D370AliasProposal && slot != null) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          // A crash after seal can be followed by our own D/receipt SQL write.
+          // Rejudge the immutable accepted vector, with current ownership and F6
+          // separately rechecked under the same locks.
+          final before = native is D370AliasSealed && slot != null
+              ? _restoreD370Intake(native, owner)
+              : owner;
+          final accepted = judgeD370AliasAdoption(
+            legacyRow: legacyRow,
+            evidence: native,
+            original: original,
+            owner: before,
+            transfer: currentTransfer,
+          );
+          if (accepted is! LegacyAdoptionAccepted) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          final recorded =
+              jsonDecode(
+                    legacyAdoptionIntakeCanonical(
+                      legacyRow: legacyRow,
+                      native: original,
+                      owner: before,
+                      transfer: currentTransfer,
+                      readSet: accepted.readSet,
+                    ),
+                  )
+                  as Map;
+          final input = <String, Object?>{
+            'format': d370AliasIntakeFormat,
+            'operationId': native is D370AliasSealed
+                ? native.operationId
+                : newUuidV4(),
+            'dbUuid': native is D370AliasSealed
+                ? native.dbUuid
+                : accepted.keptDbUuid ?? newUuidV4(),
+            'owner': {
+              'digest': evidence.digest,
+              'incarnation': before.incarnation,
+            },
+            'transfer': recorded['transfer'],
+            'readSet': accepted.readSet,
+          };
+          final sealed = switch (native) {
+            D370AliasSealed() => native,
+            D370AliasProposal(:final challenge) =>
+              await transport.sealD370Alias(personalRole, challenge, input),
+          };
+          if (sealed.logicalStore != canonical ||
+              sealed.installationId != install ||
+              sealed.ownerDigest != evidence.digest ||
+              controlV2Canonical(sealed.intake) != controlV2Canonical(input) ||
+              (slot != null &&
+                  (slot.operationId != sealed.operationId ||
+                      slot.dbUuid != sealed.dbUuid ||
+                      slot.aliasReceiptDigest != sealed.digest))) {
+            throw const CreationActivationRefused('creation_binding_mismatch');
+          }
+          final envelope = sealed.ownerEnvelope;
+          final digest = sha256.convert(utf8.encode(envelope)).toString();
+          if (slot != null) {
+            return _resume(
+              hold: hold,
+              canonical: canonical,
+              record: slot,
+              accepted: accepted,
+              intakeDigest: digest,
+              intakeEvidence: envelope,
+              evidence: evidence,
+            );
+          }
+          return _fresh(
+            hold: hold,
+            canonical: canonical,
+            accepted: accepted,
+            intakeDigest: digest,
+            intakeEvidence: envelope,
+            evidence: evidence,
+            sealed: sealed,
+          );
+        }),
+      );
+    } finally {
+      await hold.release();
+    }
+  }
+
+  static OwnerLegacyIntake _restoreD370Intake(
+    D370AliasSealed sealed,
+    OwnerLegacyIntake current,
+  ) {
+    final input = sealed.intake;
+    final owner = input['owner'] as Map;
+    final prior = owner['incarnation'] as String?;
+    if (current.incarnation != prior && current.incarnation != sealed.dbUuid) {
+      throw const CreationActivationRefused('creation_db_mismatch');
+    }
+    final raw = (input['readSet'] as Map)['reads'] as Map;
+    return OwnerLegacyIntake(
+      reads: {
+        for (final key in current.adoptionReads.keys)
+          key: RecoveryIntakeReadStatus.values.byName(raw[key] as String),
+      },
+      incarnation: prior,
+      sameAndroidOwner: current.sameAndroidOwner,
+      ownerEvidence: current.ownerEvidence,
+    );
+  }
+
   static String _unmarkedIntake(String intake) => controlV2Canonical(
     (jsonDecode(intake) as Map)..remove('androidOwnerEvidence'),
   );
@@ -362,6 +544,7 @@ final class FileLegacyAdoptionRecorder
       scopeRoot: scopeRoot,
     );
     final original = await _readSlot(file, canonical);
+    if (original?.aliasReceiptDigest != null) return;
     if (original?.ownerDigest == null ||
         !const ['PREPARED', 'SQL_PREPARED'].contains(original?.phase)) {
       return;
@@ -540,6 +723,11 @@ final class FileLegacyAdoptionRecorder
         phase is! String) {
       throw const CreationActivationRefused('creation_malformed');
     }
+    final content = decoded['intakeEvidence'];
+    final fields = content is String ? jsonDecode(content) : null;
+    final alias = fields is Map && fields['format'] == d370AliasIntakeFormat
+        ? fields['receiptDigest'] as String
+        : null;
     final ownerMarker = CreationScopeRecord.legacyOwnerMarker(decoded);
     final ownerDigest = ownerMarker?['digest'] as String?;
     if (ownerDigest != null &&
@@ -555,6 +743,7 @@ final class FileLegacyAdoptionRecorder
       intakeDigest: decoded['intakeDigest'] as String?,
       ownerDigest: ownerDigest,
       ownerDigestVersion: ownerMarker?['version'] as int?,
+      aliasReceiptDigest: alias,
     );
   }
 
@@ -565,6 +754,7 @@ final class FileLegacyAdoptionRecorder
     required String intakeDigest,
     required String? intakeEvidence,
     required LegacyOwnerEvidence? evidence,
+    D370AliasSealed? sealed,
   }) async {
     final routeOrigin = accepted.route.recordOrigin;
     final keptDbUuid = accepted.keptDbUuid;
@@ -572,8 +762,11 @@ final class FileLegacyAdoptionRecorder
     await _checkFreshStore(canonical);
     await evidence?.verify();
     final install = await _installForAdoption();
-    final op = newUuidV4();
-    final d = keptDbUuid ?? newUuidV4();
+    if (sealed != null && sealed.installationId != install) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
+    }
+    final op = sealed?.operationId ?? newUuidV4();
+    final d = sealed?.dbUuid ?? keptDbUuid ?? newUuidV4();
     await evidence?.verify();
     await _verifyHold(hold);
     await _writeRecord(
@@ -585,6 +778,9 @@ final class FileLegacyAdoptionRecorder
       intakeDigest: intakeDigest,
       intakeEvidence: intakeEvidence,
     );
+    if (sealed != null) {
+      aliasCheckpointForTest?.call(D370AliasCheckpoint.prepared);
+    }
     await evidence?.verify();
     await _writeAdoptionReceiptTx(
       canonical: canonical,
@@ -595,9 +791,15 @@ final class FileLegacyAdoptionRecorder
       routeOrigin: routeOrigin,
       evidence: evidence,
     );
+    if (sealed != null) {
+      aliasCheckpointForTest?.call(D370AliasCheckpoint.sqlCommitted);
+    }
     await evidence?.verify();
     await _verifyHold(hold);
-    await _matureToPublished(canonical);
+    await _matureToPublished(canonical, alias: sealed);
+    if (sealed != null) {
+      aliasCheckpointForTest?.call(D370AliasCheckpoint.published);
+    }
     return d;
   }
 
@@ -622,8 +824,9 @@ final class FileLegacyAdoptionRecorder
     // 같은 관측으로 판정된 입양의 재개인지 intake digest로 대조한다(§5 intake
     // 묶음). 다른 원 판독값으로 판정된 입양은 이 슬롯을 이어 쓰지 않는다.
     if (record.intakeDigest != intakeDigest &&
-        (intakeEvidence == null ||
-            record.intakeDigest != _previousCatalogIntakeDigest(intakeEvidence))) {
+        (record.aliasReceiptDigest != null ||
+            intakeEvidence == null ||
+            !_matchesPreviousCatalog(record.intakeDigest, intakeEvidence))) {
       throw const CreationActivationRefused('creation_binding_mismatch');
     }
     if (record.phase == 'ACTIVATING' || record.phase == 'ACTIVATED') {
@@ -1018,12 +1221,18 @@ final class FileLegacyAdoptionRecorder
     }
   }
 
-  Future<void> _matureToPublished(String canonical) async {
+  Future<void> _matureToPublished(
+    String canonical, {
+    D370AliasSealed? alias,
+  }) async {
     try {
       await CreationScope.advanceRecordToSqlPrepared(
         canonical,
         scopeRoot: scopeRoot,
       );
+      if (alias != null) {
+        aliasCheckpointForTest?.call(D370AliasCheckpoint.sqlPrepared);
+      }
       await CreationScope.markRecordPublished(canonical, scopeRoot: scopeRoot);
     } on CreationScopeException catch (e) {
       throw _scopeToRefused(e);
@@ -1069,6 +1278,7 @@ final class _Slot {
     required this.intakeDigest,
     required this.ownerDigest,
     required this.ownerDigestVersion,
+    required this.aliasReceiptDigest,
   });
   final String operationId;
   final String dbUuid;
@@ -1078,4 +1288,5 @@ final class _Slot {
   final String? intakeDigest;
   final String? ownerDigest;
   final int? ownerDigestVersion;
+  final String? aliasReceiptDigest;
 }

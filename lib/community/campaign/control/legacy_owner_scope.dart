@@ -308,11 +308,13 @@ final class LegacyOwnerEvidence {
     required this.checkSql,
     this.version = 2,
     this.oldPathDigests = const [],
+    this.personalRole,
   });
 
   final String digest;
   final int version;
   final List<String> oldPathDigests;
+  final String? personalRole;
 
   bool matchesStored(int? storedVersion, String? storedDigest, String phase) {
     if (storedVersion == version && storedDigest == digest) return true;

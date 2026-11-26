@@ -14,6 +14,7 @@ import '../../creation_scope_record.dart';
 import '../../v3/canonical.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
+import 'd370_alias_evidence.dart';
 import 'creation_activation.dart';
 import 'legacy_adoption.dart';
 
@@ -48,6 +49,8 @@ final class LegacyRecoverySource {
     required this.dbUuid,
     required Map<String, Object?> intakeReadSet,
     required this.sourceRevision,
+    this.aliasReceiptDigest,
+    this.aliasOwnerDigest,
   }) : intakeReadSet = _readSet(intakeReadSet);
 
   final String legacyIntakeId;
@@ -56,6 +59,8 @@ final class LegacyRecoverySource {
   final String dbUuid;
   final Map<String, Object?> intakeReadSet;
   final String sourceRevision;
+  final String? aliasReceiptDigest;
+  final String? aliasOwnerDigest;
 
   static Map<String, Object?> _readSet(Map<String, Object?> raw) {
     ControlV2Contract.instance.validate('intakeReadSet', raw);
@@ -79,6 +84,7 @@ final class LegacyRecoverySource {
             'creationScopeId': creationScopeId,
             'dbUuid': dbUuid,
             'intakeReadSet': intakeReadSet,
+            'receiptDigest': ?aliasReceiptDigest,
           }),
         ),
       )
@@ -123,7 +129,10 @@ Map<String, Object?> legacyRecoveryArgs({
       'targetDbUuid': null,
     },
     'sourceEvidence': {
-      'kind': ControlRecoveryOrigin.legacyEmptyException.wire,
+      'kind': source.aliasReceiptDigest == null
+          ? ControlRecoveryOrigin.legacyEmptyException.wire
+          : d370AliasKind,
+      'receiptDigest': ?source.aliasReceiptDigest,
       'legacyIntakeId': source.legacyIntakeId,
       'adoptionOperationId': source.adoptionOperationId,
       'creationScopeId': source.creationScopeId,
@@ -191,13 +200,23 @@ Future<LegacyRecoverySource> readLegacyRecoverySource({
   }
   final evidence = record['intakeEvidence'];
   final Map<String, Object?> readSet;
+  String? aliasReceiptDigest;
+  String? aliasOwnerDigest;
   if (evidence is String) {
     final parsed = jsonDecode(evidence);
     if (parsed is! Map ||
-        parsed['format'] != 'legacy-adoption-intake-v2' ||
+        !const {
+          'legacy-adoption-intake-v2',
+          d370AliasIntakeFormat,
+        }.contains(parsed['format']) ||
         parsed['readSet'] is! Map ||
         (parsed['readSet'] as Map)['version'] != 2) {
       throw const CreationActivationRefused('creation_malformed');
+    }
+    if (parsed['format'] == d370AliasIntakeFormat) {
+      final alias = decodeD370OwnerEnvelope(parsed);
+      aliasReceiptDigest = alias['receiptDigest'] as String;
+      aliasOwnerDigest = (alias['owner'] as Map)['digest'] as String;
     }
     readSet = Map<String, Object?>.from(parsed['readSet'] as Map);
   } else {
@@ -220,5 +239,7 @@ Future<LegacyRecoverySource> readLegacyRecoverySource({
     dbUuid: d,
     intakeReadSet: readSet,
     sourceRevision: sourceRevision,
+    aliasReceiptDigest: aliasReceiptDigest,
+    aliasOwnerDigest: aliasOwnerDigest,
   );
 }

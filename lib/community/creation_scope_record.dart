@@ -21,6 +21,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import 'campaign/control/d370_alias_evidence.dart';
+
 /// 플랫폼이 확정한 no-backup 루트 (optlink-4.9 P2).
 ///
 /// 추정 규칙은 없다. Android는 네이티브 `getNoBackupFilesDir()` 값을 채널로
@@ -338,6 +340,15 @@ abstract final class CreationScopeRecord {
       if (evidence is String) {
         // Older format 2 records predate this optional field.
         final values = jsonDecode(evidence);
+        if (values is Map && values['format'] == d370AliasIntakeFormat) {
+          final alias = decodeD370OwnerEnvelope(values);
+          if (alias['operationId'] != op ||
+              alias['dbUuid'] != db ||
+              creator != 'legacy-adoption' ||
+              installId == null) {
+            return null;
+          }
+        }
         if (values is Map && values.containsKey('androidOwnerEvidence')) {
           final marker = values['androidOwnerEvidence'];
           if (marker is! Map ||

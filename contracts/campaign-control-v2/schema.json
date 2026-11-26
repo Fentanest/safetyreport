@@ -3904,6 +3904,81 @@
             "sourceEvidence"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": 2
+            },
+            "action": {
+              "const": "d370ProducerIntake"
+            }
+          },
+          "required": [
+            "protocol",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": 2
+            },
+            "action": {
+              "const": "d370AliasPropose"
+            },
+            "personalRole": {
+              "enum": [
+                "standalone_reports.db",
+                "standalone_reports_demo.db"
+              ]
+            }
+          },
+          "required": [
+            "protocol",
+            "action",
+            "personalRole"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": 2
+            },
+            "action": {
+              "const": "d370AliasSeal"
+            },
+            "personalRole": {
+              "enum": [
+                "standalone_reports.db",
+                "standalone_reports_demo.db"
+              ]
+            },
+            "challenge": {
+              "$ref": "#/$defs/uuid"
+            },
+            "intake": {
+              "$ref": "#/$defs/d370AliasIntake"
+            },
+            "inputDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "protocol",
+            "action",
+            "personalRole",
+            "challenge",
+            "intake",
+            "inputDigest"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -4982,6 +5057,55 @@
               }
             }
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "android_d370_alias_recheck_v1"
+            },
+            "legacyIntakeId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "adoptionOperationId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "creationScopeId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "dbUuid": {
+              "$ref": "#/$defs/uuid"
+            },
+            "phase": {
+              "enum": [
+                "eligible_input",
+                "published"
+              ]
+            },
+            "intakeReadSet": {
+              "$ref": "#/$defs/intakeReadSet"
+            },
+            "intakeRecordSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "receiptDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "kind",
+            "legacyIntakeId",
+            "adoptionOperationId",
+            "creationScopeId",
+            "dbUuid",
+            "phase",
+            "intakeReadSet",
+            "intakeRecordSha256",
+            "receiptDigest"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -5316,6 +5440,375 @@
         "bootstrap"
       ],
       "description": "optlink-4.9 D240: narrows the ticket to beginBootstrap/bootstrapDbVerified/bootstrapActualEnd; absent = UNKNOWN; signed in the ct2 core only when present."
+    },
+    "d370AliasIntake": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "legacy-adoption-intake-v3"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "dbUuid": {
+          "$ref": "#/$defs/uuid"
+        },
+        "owner": {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "incarnation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "digest",
+            "incarnation"
+          ],
+          "additionalProperties": false
+        },
+        "transfer": {
+          "type": "object",
+          "properties": {
+            "judgment": {
+              "const": "notTransferred"
+            },
+            "quarantine": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "none"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "complete"
+                    },
+                    "incarnationsRead": {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    "incarnations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/uuid"
+                      },
+                      "uniqueItems": true,
+                      "maxItems": 100
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "incarnationsRead",
+                    "incarnations"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "judgment",
+            "quarantine"
+          ],
+          "additionalProperties": false
+        },
+        "readSet": {
+          "$ref": "#/$defs/intakeReadSet"
+        }
+      },
+      "required": [
+        "format",
+        "operationId",
+        "dbUuid",
+        "owner",
+        "transfer",
+        "readSet"
+      ],
+      "additionalProperties": false
+    },
+    "d370AliasReceipt": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "android_d370_alias_recheck_v1"
+        },
+        "format": {
+          "const": 1
+        },
+        "readerRevision": {
+          "const": 1
+        },
+        "pinSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "catalogSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "snapshotSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "sources": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 4,
+          "propertyNames": {
+            "enum": [
+              "file.control_history",
+              "native.issuance_probe",
+              "native.shared_work",
+              "native.shared_worklogs"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "currentRead": {
+                "enum": [
+                  "present",
+                  "absent"
+                ]
+              },
+              "roles": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "NO_BACKUP",
+                    "FILES",
+                    "DATABASES"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "currentRead",
+              "roles"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "originalNativeRead": {
+          "$ref": "#/$defs/nativeIntakeReadSet"
+        },
+        "evaluationNativeRead": {
+          "$ref": "#/$defs/nativeIntakeReadSet"
+        },
+        "anchor": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "live"
+                },
+                "ledgerEpoch": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "controlIdentity": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "kind",
+                "ledgerEpoch",
+                "controlIdentity"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "held"
+                },
+                "recoveryId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "candidateEpoch": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "originalInventory": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "kind",
+                "recoveryId",
+                "candidateEpoch",
+                "originalInventory"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "installationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "logicalStore": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sharedIdentity": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "personalIdentity": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "personalRole": {
+          "enum": [
+            "standalone_reports.db",
+            "standalone_reports_demo.db"
+          ]
+        },
+        "ownerDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "f6Digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "dbUuid": {
+          "$ref": "#/$defs/uuid"
+        },
+        "inputDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "intake": {
+          "$ref": "#/$defs/d370AliasIntake"
+        }
+      },
+      "required": [
+        "kind",
+        "format",
+        "readerRevision",
+        "pinSha256",
+        "catalogSha256",
+        "snapshotSha256",
+        "sources",
+        "originalNativeRead",
+        "evaluationNativeRead",
+        "anchor",
+        "installationId",
+        "logicalStore",
+        "sharedIdentity",
+        "personalIdentity",
+        "personalRole",
+        "ownerDigest",
+        "f6Digest",
+        "operationId",
+        "dbUuid",
+        "inputDigest",
+        "intake"
+      ],
+      "additionalProperties": false
+    },
+    "d370AliasReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "android_d370_alias_recheck_v1"
+            },
+            "challenge": {
+              "$ref": "#/$defs/uuid"
+            },
+            "originalNativeRead": {
+              "$ref": "#/$defs/nativeIntakeReadSet"
+            },
+            "evaluationNativeRead": {
+              "$ref": "#/$defs/nativeIntakeReadSet"
+            }
+          },
+          "required": [
+            "kind",
+            "challenge",
+            "originalNativeRead",
+            "evaluationNativeRead"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "android_d370_alias_recheck_v1"
+            },
+            "receiptDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "sealed": {
+              "$ref": "#/$defs/d370AliasReceipt"
+            }
+          },
+          "required": [
+            "kind",
+            "receiptDigest",
+            "sealed"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "d370ProducerReply": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "d370ProducerIntake"
+        },
+        "nativeIntake": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/nativeIntakeReadSet"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "nativeIntake"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -6958,6 +7451,10 @@
       "bootstrapAvailabilityRpc",
       "completionProgressAck",
       "completionProgressEvent",
+      "d370AliasIntake",
+      "d370AliasReceipt",
+      "d370AliasReply",
+      "d370ProducerReply",
       "existingPublicKeyJwk",
       "intakeReadSet",
       "intentPurpose",
@@ -7039,7 +7536,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee",
+      "catalogSha256": "f10da5d323af13c54ad385b1345f42797002834d1fd587c051ba3a9a76311fd7",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -8182,5 +8679,14 @@
       "origin": "legacy_never_bound_incarnation_D246",
       "wireKind": "legacy_empty_exception_D228"
     }
+  },
+  "x-androidD370Alias": {
+    "receiptKind": "android_d370_alias_recheck_v1",
+    "ownerIntakeFormat": "legacy-adoption-intake-v3",
+    "platform": "android",
+    "pinProducerReaderRevision": 1,
+    "previousWriterFixture": "d370-alias-origin-pins.json",
+    "ordinaryNativeIntake": "unchanged original audit",
+    "receiptSource": "native-sealed and matched against the actual OWNER creation slot"
   }
 }

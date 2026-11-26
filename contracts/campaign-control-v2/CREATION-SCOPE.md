@@ -225,6 +225,31 @@ keys must be absent. The immutable OWNER record format 2 carries the hashed raw
 intake used for that decision. Replays use that record with its original op/D.
 Version 1 continues to accept only its historical all-absent approval.
 
+### Android D370 alias recovery
+
+The original native pin remains at `native_origin_audit_v1.json`. Format 1
+pins retain their bytes and continue to supply ordinary observations. A new
+installation writes format 2 with the original audit, reader revision and the
+producer work-log read from the same capture. The Android producer call reads
+that frozen producer projection for the verified OWNER path.
+
+The separate `android_d370_alias_recheck_v1` source uses the writer catalog
+fixture in `d370-alias-origin-pins.json`. Every historically malformed source
+must be a supported alias candidate with a currently validated artifact in its
+own OS role. The separate evaluation reports each candidate as present. Both
+the original native reads and the evaluation are bound to the sealed receipt.
+Native obtains the F6 startup observation and the active engine's ownership
+leases from their original channels.
+
+The proposal is read-only. Seal reads the native evidence again under the same
+authority and persists one bounded receipt before the OWNER creates its slot.
+The OWNER's `legacy-adoption-intake-v3` envelope includes the receipt digest.
+Recovery approval compares the durable receipt against the actual PUBLISHED
+slot. The first native bind checks the ACTIVATED slot and the exact sealed op
+and D. A replay reuses the sealed op/D and rechecks current installation,
+DB identities, F6 and OWNER authority. This source and its calls are Android
+only. The catalog used to project the original audit retains its digest.
+
 ### 5.0 D250 — gate markers are judged by VALUE (applies to D228, D244 and D246 trace reads)
 
 A v2.7.5 user who only reached the required-setup screen (no Kakao login, no consent, no link) gets

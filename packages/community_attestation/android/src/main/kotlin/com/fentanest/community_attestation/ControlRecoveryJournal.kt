@@ -10,7 +10,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Limited to the fixed native control namespace; no public path or file-management ABI. */
-internal class ControlRecoveryIo(app:Context,directory:File,private val proof:()->Unit) {
+internal class ControlRecoveryIo(private val app:Context,directory:File,private val proof:()->Unit) {
     val root=directory.canonicalFile
     internal val recovery=RecoveryFileIo.open(app,root)
     internal var cutForTest:((String)->Unit)?=null
@@ -26,6 +26,7 @@ internal class ControlRecoveryIo(app:Context,directory:File,private val proof:()
     companion object {
         /** The atomic-write staging folder name under the native root (TORN-WRITES). */
         const val STAGING="control-recovery-tmp"
+        internal val originMetadataLock = Any()
     }
     fun file(name:String):File {
         check();require(name.matches(Regex("[A-Za-z0-9_.-]{1,160}")) && name!="." && name!="..")
@@ -33,6 +34,16 @@ internal class ControlRecoveryIo(app:Context,directory:File,private val proof:()
     }
     fun step(point:String){check();cutForTest?.invoke(point);check()}
     fun read(file:File):ByteArray {check();require(file==this.file(file.name));require(file.isFile && file.length() in 1..16384);return file.readBytes().also {check()}}
+    fun readNativeRecoveryMetadata(name: String): ByteArray? {
+        check()
+        require(name in setOf(ORIGIN_PIN, D370AliasReceipt.FILE_NAME))
+        require(root == app.noBackupFilesDir.canonicalFile)
+        val source = com.fentanest.app_file_storage.RecoveryReadStorage(app)
+        val bytes = source.bytes(com.fentanest.app_file_storage.RecoveryReadStorage.Root.NO_BACKUP,
+            name, 16384)
+        check()
+        return bytes
+    }
     fun writeSynced(file:File,bytes:ByteArray) {
         check();require(file==this.file(file.name));require(bytes.size in 1..16384)
         recovery.writeSplitSynced(file,bytes,bytes.size/2,::step,SplitSyncPoints("journal_half_write","journal_before_file_fsync","journal_after_file_fsync","journal_after_close"))

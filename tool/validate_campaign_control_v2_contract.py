@@ -69,7 +69,8 @@ assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recovery
     'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
     'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet',
     'completionProgressEvent','completionProgressAck',
-    'args_awaitBootstrapAvailability','bootstrapAvailabilityRpc','bootstrapAvailabilityReply','intentPurpose'])
+    'args_awaitBootstrapAvailability','bootstrapAvailabilityRpc','bootstrapAvailabilityReply','intentPurpose',
+    'd370AliasIntake','d370AliasReceipt','d370AliasReply','d370ProducerReply'])
 old_defs = {k:copy.deepcopy(v) for k,v in schema['$defs'].items()
     if k not in baseline['newDefinitionNames']}
 # optlink-4.9 D240: the ONLY change to old ticket-shaped definitions is an optional

@@ -84,7 +84,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                 val value: Any? = when (call.method) {
                     "ownershipPublicationAcquire" -> OwnershipPublicationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "",engineId)
                     "ownershipPublicationRelease" -> { OwnershipPublicationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
-                    "authLockSessionAcquire" -> SessionOperationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "")
+                    "authLockSessionAcquire" -> SessionOperationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "",campaignChannel?.engineId ?: engineId)
                     "authLockSessionRelease" -> { SessionOperationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
                     "authLockAcquire" -> NativeOperationLocks.acquire(app,call.argument<String>("lease_id") ?: "")
                     "authLockRelease" -> {NativeOperationLocks.release(app,call.argument<String>("lease_id") ?: "");true}

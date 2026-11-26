@@ -27,7 +27,11 @@ internal enum class RecoveryState(val wire:String){IDLE("idle"),RECOVERING("reco
 internal enum class RecoveryPhase(val wire:String){NONE("none"),PRESERVING("preserving"),CANDIDATE("candidate"),AWAITING_SOURCE("awaiting_source"),AWAITING_PENDING("awaiting_pending"),APPROVING("approving"),APPROVED("approved"),BLOCKED("blocked")}
 internal enum class RecoveryOrigin(val wire:String){NONE("none"),CONTROL("verified_control_only"),CREATION("original_creation"),LEGACY_EXCEPTION("legacy_empty_exception_D228"),DEFERRED_IOS("deferred_ios")}
 internal enum class RecoveryReason(val wire:String){NONE("none"),UNKNOWN_METADATA("unknown_metadata"),UNSUPPORTED_SCHEMA("unsupported_schema"),ARCHIVE_MISMATCH("archive_mismatch"),CANONICAL_INVALID("canonical_invalid"),PENDING_INCONSISTENT("pending_inconsistent"),RESET_TARGET_UNKNOWN("reset_target_unknown"),SEQUENCE_UNKNOWN("sequence_unknown"),SOURCE_CHANGED("source_changed"),STORAGE_IO("storage_io"),LIVE_FAULT("live_fault"),UNSUPPORTED_SOURCE("unsupported_source"),AUTH_PENDING("auth_pending"),DEFERRED_IOS("deferred_ios")}
-internal enum class RecoveryAction(val wire:String){OBSERVE("observe"),INSPECT_SEQUENCE("inspectSequence"),SOURCE_VERIFIED("sourceVerified"),PENDING_RESOLVED("pendingResolved")}
+internal enum class RecoveryAction(val wire: String) {
+    OBSERVE("observe"), INSPECT_SEQUENCE("inspectSequence"),
+    SOURCE_VERIFIED("sourceVerified"), PENDING_RESOLVED("pendingResolved"),
+    D370_PRODUCER("d370ProducerIntake"), D370_PROPOSE("d370AliasPropose"), D370_SEAL("d370AliasSeal"),
+}
 internal enum class RecoveryProgramKind(val wire:String){BOOTSTRAP("bootstrap_only"),AUTH_PENDING("auth_pending"),DB_RESET("db_reset_existing")}
 internal data class RecoveryProgram(val kind:RecoveryProgramKind,val dbUuid:String,val pendingOperationId:String?,val targetDigest:String?,val authGeneration:Long?,val targetDbUuid:String?) {
     fun json():JSONObject=obj("kind" to kind.wire,"dbUuid" to dbUuid,"pendingOperationId" to pendingOperationId,"targetDigest" to targetDigest,"authGeneration" to authGeneration,"targetDbUuid" to targetDbUuid).also {
